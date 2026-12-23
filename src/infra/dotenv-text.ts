@@ -1,18 +1,20 @@
+// Windows PowerShell 5.1 writes UTF-16LE with `>` and `>>`, so one file can hold both encodings.
+const UTF8_LINE =
+  /\s{0,20}(?:$|(?:#(?!\S)|#?(?:export\s+)?[\w.-]+(?:\s*=|:\s))[^\0\n]*(?:\n(?!\0)|$))/;
+const UTF16_TEXT = new RegExp(
+  String.raw`(?:\xff\xfe|[^\0]\0)(?:(?!\r\n|(?:(?<=\n\0)|\n)${UTF8_LINE.source})[^]{2})*`,
+  "g",
+);
+
 export function decodeDotEnvText(content: Buffer): string {
-  let text = "";
-  let rest = content;
-  let utf16 = content[0] === 0xff && content[1] === 0xfe;
-  for (let nul = rest.indexOf(0); nul >= 0; nul = rest.indexOf(0)) {
-    const start = utf16 && !rest.subarray(0, nul).includes("\n") ? 0 : Math.max(0, nul - 1);
-    let end = start;
-    while (end < rest.length && (rest[end] !== 0x0a || rest[end + 1] !== 0)) {
-      end += 2;
-    }
-    const tail = end < rest.length ? undefined : rest.subarray(rest.lastIndexOf(0) + 1);
-    end = tail?.at(-1) === 0x0a && tail.includes("=") ? rest.length - tail.length : end + 2;
-    text += rest.toString("utf8", 0, start) + rest.toString("utf16le", start, end);
-    rest = rest.subarray(end);
-    utf16 = true;
+  const isBigEndian = content[0] === 0xfe;
+  if (isBigEndian) {
+    return content.toString("utf8");
   }
-  return text + rest.toString("utf8");
+  const utf8 = content
+    .toString("latin1")
+    .replace(UTF16_TEXT, (text) =>
+      Buffer.from(Buffer.from(text, "latin1").toString("utf16le")).toString("latin1"),
+    );
+  return Buffer.from(utf8, "latin1").toString("utf8");
 }

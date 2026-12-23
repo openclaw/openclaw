@@ -1,6 +1,6 @@
 import { symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   loadGlobalRuntimeDotEnvFilesAsyncCore,
@@ -32,35 +32,87 @@ it.each(["direct", "symlink"])("reads a %s .env file", (kind) => {
   );
 });
 
+const utf16 = (text: string) => Buffer.from(text, "utf16le");
+
+function loadGlobalEnv(...contents: Buffer[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  const stateEnvPath = tmpFile("mixed.env", Buffer.concat(contents));
+  loadGlobalRuntimeDotEnvFilesCore({ env, stateEnvPath });
+  return env;
+}
+
 it.each([
   ["utf8", "utf8", "utf8"],
   ["utf16le", "utf16le", "utf16le"],
   ["utf16le", "utf8", "utf8"],
   ["utf8", "utf16le", "utf8"],
   ["utf16le", "utf8", "utf16le"],
-] as const)("reads a .env file with %s, %s, then %s lines", (...encodings) => {
-  const lines = ["API_KEY=sécret\r\n", 'GREETING="Hello\r\n東京"\r\n', "CITY=上海"];
-  const byteOrderMark = encodings[0] === "utf16le" ? [0xff, 0xfe] : [];
-  const contents = Buffer.concat([
-    Buffer.from(byteOrderMark),
-    ...lines.map((line, index) => Buffer.from(line, encodings[index])),
-  ]);
-  expect(readDotEnvFile({ filePath: tmpFile(".env", contents) })?.entries).toEqual([
-    { key: "API_KEY", value: "sécret" },
-    { key: "GREETING", value: "Hello\n東京" },
-    { key: "CITY", value: "上海" },
-  ]);
+] as const)("loads a global .env with %s, %s, then %s lines", (...encodings) => {
+  const lines = ["API_KEY=sécret\r\n", 'GREETING="Hello\r\n上海"\r\n', 'HOTEL="上海丽晶"'];
+  const byteOrderMark = Buffer.from(encodings[0] === "utf16le" ? [0xff, 0xfe] : []);
+  expect(
+    loadGlobalEnv(
+      byteOrderMark,
+      ...lines.map((line, index) => Buffer.from(line, encodings[index])),
+    ),
+  ).toMatchObject({ API_KEY: "sécret", GREETING: "Hello\n上海", HOTEL: "上海丽晶" });
 });
 
-it("keeps UTF-8 lines added to a UTF-16 .env file without a final newline", () => {
+it.each([
+  {
+    name: "UTF-8 after an unfinished UTF-16 line",
+    contents: [utf16("\uFEFFREGION=eu"), Buffer.from("\nAPI_KEY=secret")],
+    expected: { REGION: "eu", API_KEY: "secret" },
+  },
+  {
+    name: "UTF-8 after a letter with a newline byte",
+    contents: [utf16("NAME=ਕ"), Buffer.from("\n\n# Keys\nAPI_KEY=secret\n"), utf16("TEAM=ops")],
+    expected: { NAME: "ਕ", API_KEY: "secret", TEAM: "ops" },
+  },
+  {
+    name: "a UTF-8 blank line between UTF-16 lines",
+    contents: [utf16("REGION=eu\r\n"), Buffer.from("\r\n"), utf16("TEAM=ops\r\n")],
+    expected: { REGION: "eu", TEAM: "ops" },
+  },
+  {
+    name: "UTF-16BE, which is not read",
+    contents: [utf16("\uFEFFREGION=eu\r\nTEAM=ops\r\n").swap16()],
+    expected: {},
+  },
+])("loads a global .env with $name", ({ contents, expected }) => {
+  expect(loadGlobalEnv(...contents)).toEqual(expected);
+});
+
+it("fills only unset variables from UTF-16 lines", () => {
+  const keys = ["SHELL_KEY", "SERVICE_KEY", "SAME_KEY", "FILE_KEY", "FALLBACK_KEY", "NEW_KEY"];
+  const settings = ["OPENCLAW_CONFIG_PATH", "HOME"];
   const contents = Buffer.concat([
-    Buffer.from("\uFEFFREGION=eu", "utf16le"),
-    Buffer.from("\nAPI_KEY=secret\n"),
+    Buffer.from("FILE_KEY=kept\n"),
+    utf16([...keys, ...settings].map((key) => `${key}=utf16\r\n`).join("")),
   ]);
-  expect(readDotEnvFile({ filePath: tmpFile(".env", contents) })?.entries).toEqual([
-    { key: "REGION", value: "eu" },
-    { key: "API_KEY", value: "secret" },
-  ]);
+  const env: NodeJS.ProcessEnv = { SHELL_KEY: "kept", SERVICE_KEY: "kept", SAME_KEY: "utf16" };
+  const onWarning = vi.fn();
+  const options = {
+    env,
+    stateEnvPath: tmpFile("mixed.env", contents),
+    additionalEnvPaths: [tmpFile("fallback.env", "FALLBACK_KEY=kept\n")],
+    overrideKeys: ["SERVICE_KEY", "SAME_KEY"],
+    onWarning,
+  };
+  const loaded = loadGlobalRuntimeDotEnvFilesCore(options);
+  loadGlobalRuntimeDotEnvFilesCore(options);
+  expect(env).toEqual({
+    SHELL_KEY: "kept",
+    SERVICE_KEY: "kept",
+    SAME_KEY: "utf16",
+    FILE_KEY: "kept",
+    FALLBACK_KEY: "kept",
+    NEW_KEY: "utf16",
+  });
+  expect(new Set(loaded.dotenvPresentKeys)).toEqual(new Set([...keys, ...settings]));
+  expect(loaded.stateEnvAppliedKeys).toEqual(["FILE_KEY", "NEW_KEY", "FALLBACK_KEY"]);
+  const ignored = ["FILE_KEY", "SERVICE_KEY", "FALLBACK_KEY", ...settings];
+  expect(onWarning.mock.calls.map(([message]) => message.split(" ")[1])).toEqual(ignored);
 });
 
 it("returns null for a missing file", () => {

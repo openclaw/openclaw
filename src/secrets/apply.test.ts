@@ -1284,7 +1284,7 @@ describe("secrets apply", () => {
     expect(nextConfig.plugins?.entries?.vault).toEqual({ enabled: true });
   });
 
-  it.each(["valid", "config", "config-env", "state-env", "utf16-env", "utf16-appended-env"])(
+  it.each(["valid", "config", "config-env", "state-env", "utf16-env"])(
     "safely rewrites config and external env files (%s bytes)",
     async (encoding) => {
       await writeProfiles({});
@@ -1302,34 +1302,36 @@ describe("secrets apply", () => {
             : encoding === "config-env"
               ? configEnvPath
               : fixture.envPath;
-        let bytes = await fs.readFile(file);
+        const bytes = await fs.readFile(file);
+        const marker = encoding === "config" ? "sk-openai-plaintext" : "UNRELATED=value";
+        const index = bytes.indexOf(marker);
+        expect(index).toBeGreaterThanOrEqual(0);
         if (encoding === "utf16-env") {
-          bytes = Buffer.from(`\uFEFF${bytes.toString("utf8")}`, "utf16le");
-        } else if (encoding === "utf16-appended-env") {
-          bytes = Buffer.concat([bytes, Buffer.from("TEAM=ops\r\n", "utf16le")]);
+          await fs.writeFile(file, `\uFEFFNAME=语\n${bytes.toString("utf8")}`, "utf16le");
         } else {
-          const marker = encoding === "config" ? "sk-openai-plaintext" : "UNRELATED=value";
-          const index = bytes.indexOf(marker);
-          expect(index).toBeGreaterThanOrEqual(0);
           bytes[index + (encoding === "config" ? 0 : "UNRELATED=".length)] = 0xff;
+          await fs.writeFile(file, bytes);
         }
-        await fs.writeFile(file, bytes);
         const paths = [configPath, configEnvPath, fixture.envPath];
         const before = await Promise.all(paths.map((pathname) => fs.readFile(pathname)));
         await expect(apply(scrubPlan())).rejects.toThrow(
-          encoding.startsWith("utf16") ? "Save it as UTF-8 first" : "valid UTF-8",
+          encoding === "utf16-env" ? "Save it as UTF-8 first" : "valid UTF-8",
         );
         expect(await Promise.all(paths.map((pathname) => fs.readFile(pathname)))).toEqual(before);
         return;
       }
 
+      const utf16Line = Buffer.from("TEAM=ops\r\n", "utf16le").toString();
+      await fs.appendFile(fixture.envPath, utf16Line);
       const applied = await apply(scrubPlan());
 
       expect(applied.changedFiles).toEqual(
         expect.arrayContaining([configEnvPath, fixture.envPath]),
       );
       await expect(fs.readFile(configEnvPath, "utf8")).resolves.toBe("UNRELATED=value\n");
-      await expect(fs.readFile(fixture.envPath, "utf8")).resolves.toBe("UNRELATED=value\n");
+      await expect(fs.readFile(fixture.envPath, "utf8")).resolves.toBe(
+        `UNRELATED=value\n${utf16Line}`,
+      );
     },
   );
 });

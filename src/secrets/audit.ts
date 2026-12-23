@@ -591,7 +591,9 @@ export async function runSecretsAudit(
     }
     collector.filesScanned.add(envPath);
     const knownKeys = new Set(listKnownSecretEnvVarNames());
-    for (const line of decodeDotEnvText(fs.readFileSync(envPath)).split(/\r?\n/)) {
+    const bytes = fs.readFileSync(envPath);
+    const text = `${bytes.toString("utf8")}\n${decodeDotEnvText(bytes)}`;
+    for (const line of new Set(text.split(/\r?\n/))) {
       const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
       if (!match) {
         continue;

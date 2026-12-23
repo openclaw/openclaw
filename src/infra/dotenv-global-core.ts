@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { readRegularFile, readRegularFileSync } from "@openclaw/fs-safe/advanced";
 import { parse as parseDotEnv } from "dotenv";
+import { stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
 import { resolveConfigDir } from "./config-dir.js";
 import { resolveGatewayDotEnvPath } from "./dotenv-global-paths.js";
 import { decodeDotEnvText } from "./dotenv-text.js";
@@ -11,6 +12,7 @@ import { resolveRequiredHomeDir } from "./home-dir.js";
 import { normalizeEnvVarKey } from "./host-env-security.js";
 
 const MAX_DOTENV_FILE_BYTES = 1024 * 1024;
+const reportedUtf16Keys = new Set<string>();
 
 type DotEnvWarning = (message: string, meta?: Record<string, unknown>) => void;
 
@@ -22,6 +24,7 @@ type DotEnvEntry = {
 type LoadedDotEnvFile = {
   filePath: string;
   entries: DotEnvEntry[];
+  utf16Entries: DotEnvEntry[];
 };
 
 export type GlobalRuntimeDotEnvOptions = {
@@ -38,15 +41,26 @@ type ReadDotEnvFileOptions = {
   filePath: string;
 };
 
-function parseDotEnvFile(params: ReadDotEnvFileOptions, content: Buffer): LoadedDotEnvFile {
+function toDotEnvEntries(params: ReadDotEnvFileOptions, vars: [string, string][]) {
   const entries: DotEnvEntry[] = [];
-  for (const [rawKey, value] of Object.entries(parseDotEnv(decodeDotEnvText(content)))) {
+  for (const [rawKey, value] of vars) {
     const key = normalizeEnvVarKey(rawKey, { portable: true });
     if (key && (params.entryFilter?.(key, value) ?? true)) {
       entries.push({ key, value });
     }
   }
-  return { filePath: params.filePath, entries };
+  return entries;
+}
+
+function parseDotEnvFile(params: ReadDotEnvFileOptions, content: Buffer): LoadedDotEnvFile {
+  const parsed = parseDotEnv(content);
+  const decoded = Object.entries(parseDotEnv(decodeDotEnvText(content)));
+  const utf16Vars = decoded.filter(([key, value]) => parsed[key] !== value);
+  return {
+    filePath: params.filePath,
+    entries: toDotEnvEntries(params, Object.entries(parsed)),
+    utf16Entries: toDotEnvEntries(params, utf16Vars),
+  };
 }
 
 export function readDotEnvFileCore(params: ReadDotEnvFileOptions): LoadedDotEnvFile | null {
@@ -80,6 +94,14 @@ export async function readDotEnvFileAsyncCore(
     return null;
   }
   return parseDotEnvFile(params, content);
+}
+
+function isOpenClawSetting(key: string): boolean {
+  return (
+    key.startsWith("OPENCLAW_") ||
+    key === "PI_CODING_AGENT_DIR" ||
+    stateDirectoryEnvironmentKeys.some((name) => name === key)
+  );
 }
 
 export function loadParsedDotEnvFiles(
@@ -147,6 +169,26 @@ export function loadParsedDotEnvFiles(
     }
   }
 
+  for (const { filePath, utf16Entries } of files) {
+    for (const { key, value } of utf16Entries) {
+      const name = key.toUpperCase();
+      const isInherited = preExistingKeys.has(key) && !normalizedOverrideKeys.has(name);
+      if (env[key] === value || isInherited) {
+        continue;
+      }
+      if (env[key] === undefined && !isOpenClawSetting(name)) {
+        env[key] = value;
+        appliedKeysByFile.set(filePath, [...(appliedKeysByFile.get(filePath) ?? []), key]);
+        continue;
+      }
+      const warning = `Ignoring ${key} in the UTF-16 text of ${filePath}. Save the file as UTF-8 to use it.`;
+      if (!reportedUtf16Keys.has(warning)) {
+        reportedUtf16Keys.add(warning);
+        onWarning?.(warning);
+      }
+    }
+  }
+
   normalizeFsSafeNativeEnv(env);
   for (const conflict of conflicts.values()) {
     const keys = [...conflict.keys].toSorted();
@@ -186,7 +228,11 @@ function applyGlobalDotEnvFiles(
   );
   const appliedKeysByFile = loadParsedDotEnvFiles(parsed, env, overrideKeys, onWarning);
   return {
-    dotenvPresentKeys: [...new Set(parsed.flatMap((file) => file.entries.map(({ key }) => key)))],
+    dotenvPresentKeys: [
+      ...new Set(
+        parsed.flatMap((file) => [...file.entries, ...file.utf16Entries].map(({ key }) => key)),
+      ),
+    ],
     stateEnvAppliedKeys: globalEnvs.flatMap((file) =>
       file ? (appliedKeysByFile.get(file.filePath) ?? []) : [],
     ),

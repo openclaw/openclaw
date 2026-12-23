@@ -415,17 +415,20 @@ async function projectPlanState(params: {
         continue;
       }
       const bytes = fs.readFileSync(envPath);
-      const current = decodeDotEnvText(bytes);
+      const current = bytes.toString("utf8");
       const scrubbed = scrubEnvRaw(current, scrubbedValues, knownSecretEnvVars);
+      let next = bytes;
       if (scrubbed !== current) {
-        if (bytes.includes(0)) {
-          throw new Error(
-            `File ${envPath} contains UTF-16 text, which Windows PowerShell 5.1 writes. Save it as UTF-8 first`,
-          );
-        }
         decodeUtf8Input(bytes, `File ${envPath}`);
         envRawByPath.set(envPath, scrubbed);
         changedFiles.add(envPath);
+        next = Buffer.from(scrubbed);
+      }
+      const text = decodeDotEnvText(next);
+      if (scrubEnvRaw(text, scrubbedValues, knownSecretEnvVars) !== text) {
+        throw new Error(
+          `File ${envPath} contains UTF-16 text, which Windows PowerShell 5.1 writes. Save it as UTF-8 first`,
+        );
       }
     }
   }
