@@ -1273,12 +1273,27 @@ it("keeps a worker's navigation across prompt notes written on another thread", 
       last = next;
     };
     const limits = { maxEvents: 2, maxBytes: 8192 };
-    const [cold, warm, noted] = await readWorker(
-      { scope, requests: [{ limits }, { limits }, { limits }] },
+    const [cold, warm, noted, unavailable, cancelled] = await readWorker(
+      {
+        scope,
+        requests: [
+          { limits },
+          { limits },
+          { limits },
+          { limits, linkExchange: "unavailable" },
+          { limits, linkExchange: "cancelled" },
+        ],
+      },
       async (index) => {
         if (index === 1) {
           note("native-turn:first");
           note("native-turn:second");
+        }
+        if (index === 2) {
+          note("native-turn:third");
+        }
+        if (index === 3) {
+          note("native-turn:fourth");
         }
       },
     );
@@ -1289,6 +1304,13 @@ it("keeps a worker's navigation across prompt notes written on another thread", 
       id: "q-1099",
       message: { __openclaw: { mirrorIdentity: "native-turn:second" } },
     });
+    expect(unavailable!.error).toBeUndefined();
+    expect(unavailable!.navigationRows).toBeGreaterThanOrEqual(1101);
+    expect(JSON.parse(unavailable!.json).events.at(-1)).toMatchObject({
+      message: { __openclaw: { mirrorIdentity: "native-turn:third" } },
+    });
+    expect(cancelled!.error).toContain("cancelled by its caller");
+    expect(cancelled!.navigationRows).toBe(0);
   }));
 
 it.each([
@@ -1373,7 +1395,9 @@ it.each([
           maxBytes: 8192,
         })
           .events.slice(1)
-          .map((event) => (event as { id: string }).id);
+          .map((event) =>
+            typeof event === "object" && event !== null && "id" in event ? event.id : undefined,
+          );
       };
       expect(read()).toEqual(["a", "b"]);
       expect(read()).toEqual(["a", "b"]);

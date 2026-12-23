@@ -11,6 +11,7 @@ import {
   sqlPublicationAnchor,
   type EngineConnection,
 } from "../../infra/sql-connection.js";
+import { assertSqliteDatabaseAdmissionWaitActive } from "../../infra/sqlite-database-admission-wait.js";
 import {
   canShareSqliteDatabaseAdmissions,
   getSqliteDatabaseAdmission,
@@ -21,6 +22,7 @@ import {
   type SqliteDatabaseAdmissionKey,
 } from "../../infra/sqlite-database-admission.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
 import { createModelContextPairing } from "./session-model-context-pairing.js";
 import {
@@ -258,8 +260,16 @@ export function publishMetadataOnlyGenerationChange(
 }
 
 export function refreshMetadataOnlyGenerations(database: EngineConnection): void {
-  if (!isPostgresSqlConnection(database) && !sqlPublicationAnchor(database).isTransaction) {
+  if (isPostgresSqlConnection(database) || sqlPublicationAnchor(database).isTransaction) {
+    return;
+  }
+  try {
     getSqliteDatabaseAdmission(database, metadataOnlyGenerations);
+  } catch (error) {
+    if (!(error instanceof SqliteWorkerError && error.code === "unavailable")) {
+      throw error;
+    }
+    assertSqliteDatabaseAdmissionWaitActive();
   }
 }
 

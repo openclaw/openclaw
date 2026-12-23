@@ -5,7 +5,9 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { enableNodeSqliteKyselyStatementCache } from "../../infra/kysely-sync-cache-state.js";
+import * as admissionWait from "../../infra/sqlite-database-admission-wait.js";
 import * as admission from "../../infra/sqlite-database-admission.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -612,6 +614,35 @@ it("keeps navigation warm after prompt recording but reads real edits and replac
       expect(read().events.at(-1)).toMatchObject({ message: { content: "Question 1099" } });
       expect(observed.scanned).toBeLessThanOrEqual(512);
       expect(loadTranscriptEventsSync(scope).at(-1)).toEqual(annotated);
+      const lookup = admission.getSqliteDatabaseAdmission;
+      const failLookup = (error: Error) => {
+        let pending = true;
+        return vi.spyOn(admission, "getSqliteDatabaseAdmission").mockImplementation((...args) => {
+          if (pending && args[1].name === "transcript.metadata-only-generations") {
+            pending = false;
+            throw error;
+          }
+          return lookup(...args);
+        });
+      };
+      {
+        using _ = failLookup(new SqliteWorkerError("relay closed", "unavailable"));
+        expect(read().events.at(-1)).toMatchObject({ message: { content: "Question 1099" } });
+      }
+      {
+        using _ = failLookup(new SqliteWorkerError("relay closed", "unavailable"));
+        using cancelled = vi
+          .spyOn(admissionWait, "assertSqliteDatabaseAdmissionWaitActive")
+          .mockImplementation(() => {
+            throw new SqliteWorkerError("exchange cancelled by its caller", "unavailable");
+          });
+        expect(read).toThrow("exchange cancelled by its caller");
+        expect(cancelled).toHaveBeenCalledOnce();
+      }
+      {
+        using _ = failLookup(new Error("disk failed"));
+        expect(read).toThrow("disk failed");
+      }
       const edited = {
         ...annotated,
         message: { ...annotated.message, content: "Edited question" },
