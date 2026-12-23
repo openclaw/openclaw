@@ -28,6 +28,10 @@ const learning = Type.Object(
         {
           ...RememberItem.properties,
           text: withoutDescription(RememberItem.properties.text),
+          excerpt: Type.Optional({
+            ...RememberInput.properties.excerpt,
+            description: "This item's own passage, if not result.excerpt.",
+          }),
           infer_subject: Type.Optional(withoutDescription(RememberItem.properties.infer_subject)),
           sourceRelativeDates: Type.Optional(
             Type.Record(

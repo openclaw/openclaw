@@ -97,6 +97,7 @@ export const operations = {
       legacyFlushRequestId?: string;
       authoredExcerpt?: string | null;
       workspace?: string;
+      lines?: Parameters<Storage["remember"]>[6];
     },
   ) =>
     s.remember(
@@ -106,6 +107,7 @@ export const operations = {
       input.legacyFlushRequestId,
       input.authoredExcerpt,
       input.workspace,
+      input.lines,
     ),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),
   partitions: (s: Storage) => s.partitions(),

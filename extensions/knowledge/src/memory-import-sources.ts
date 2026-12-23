@@ -28,6 +28,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   REMEMBER_ITEMS_MAX,
   RememberItem,
+  type CitedLines,
   type RememberResult,
 } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -253,6 +254,34 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
   return { ...learning, items };
 }
 
+export function importPassages({ excerpt, items }: MemoryImportLearning): MemoryImportLearning[] {
+  const passages: MemoryImportLearning[] = [];
+  for (const { excerpt: own = excerpt, ...item } of items) {
+    const last = passages.at(-1);
+    if (last?.excerpt === own) {
+      last.items.push(item);
+    } else {
+      passages.push({ excerpt: own, items: [item] });
+    }
+  }
+  return passages;
+}
+
+export function citedPublication(passages: readonly MemoryImportLearning[]) {
+  const items: RememberItem[] = [];
+  const lines: CitedLines[] = [];
+  let start = 1;
+  for (const passage of passages) {
+    const end = start + passage.excerpt.split(/\r?\n/u).length - 1;
+    for (const { sourceRelativeDates: _relative, ...item } of passage.items) {
+      items.push(item);
+      lines.push({ start_line: start, end_line: end });
+    }
+    start = end + 1;
+  }
+  return { excerpt: passages.map((passage) => passage.excerpt).join("\n"), items, lines };
+}
+
 const nullableString = Type.Union([Type.String(), Type.Null()]);
 const relativeEvidence = Type.Union([Type.Null(), relativeDate]);
 const claimKinds = RememberItem.properties.kind.anyOf.map((kind) => kind.const);
@@ -296,6 +325,8 @@ export const memoryNoteExtraction = {
       return { noDurableFacts: value.noDurableFacts.trim().slice(0, 500) };
     }
     const batches: MemoryImportLearning[] = [];
+    let batchBytes = 0;
+    let previous: string | undefined;
     let incomplete = false;
     for (const item of items) {
       if (!isRecord(item) || !Check(RememberItem.properties.kind, item.kind)) {
@@ -371,11 +402,21 @@ export const memoryNoteExtraction = {
         Object.assign(claim, candidate);
       }
       let batch = batches.at(-1);
-      if (batch?.excerpt !== excerpt || batch.items.length === REMEMBER_ITEMS_MAX) {
+      const bytes = Buffer.byteLength(excerpt);
+      const added = excerpt === previous ? 0 : bytes + 1;
+      if (
+        !batch ||
+        batch.items.length === REMEMBER_ITEMS_MAX ||
+        batchBytes + added > REMEMBER_EXCERPT_MAX_BYTES
+      ) {
         batch = { excerpt, items: [] };
         batches.push(batch);
+        batchBytes = bytes;
+      } else {
+        batchBytes += added;
       }
-      batch.items.push(claim);
+      batch.items.push(excerpt === batch.excerpt ? claim : { ...claim, excerpt });
+      previous = excerpt;
     }
     if (!batches.length && !incomplete) {
       throw new Error("Couldn’t extract facts from this note.");

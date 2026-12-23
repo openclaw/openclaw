@@ -101,6 +101,7 @@ export const RememberInput = Type.Object(
   { additionalProperties: false },
 );
 export type RememberInput = Static<typeof RememberInput>;
+export type CitedLines = { start_line: number; end_line: number };
 
 export const ConversationPlanInput = Type.Object(
   {

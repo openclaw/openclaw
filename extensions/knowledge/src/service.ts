@@ -24,9 +24,11 @@ import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
+  citedPublication,
   dailyNoteClaims,
   hasMemorySourceSelection,
   importLanceDbMemories,
+  importPassages,
   listMemoryImportPaths,
   memoryImportWorkspaceDir,
   memoryNoteExtraction,
@@ -54,6 +56,7 @@ import {
   NOTHING_SAVED,
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
+  type RememberResult,
 } from "./remember-contract.js";
 import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
@@ -416,7 +419,7 @@ export function createKnowledgeService(
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
-        const learning = decision && "items" in decision ? decision : undefined;
+        const passages = decision && "items" in decision ? importPassages(decision) : undefined;
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
@@ -425,7 +428,7 @@ export function createKnowledgeService(
         const listSources = () => (inventory ??= listMemoryImportPaths(tool, context.signal));
         const result = await withStore(
           context,
-          learning ? "write" : "progress",
+          passages ? "write" : "progress",
           async (runtime, access) => {
             const checkedSource: unknown =
               finishing && typeof observe === "function"
@@ -470,17 +473,22 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
+            let sourceHash = finishing?.file.sha256;
+            const offsets: Array<number | undefined> = [];
             if (finishing && decision) {
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import for this source.");
               }
-              source = await verifyMemoryImportSource(
-                tool,
-                finishing.file,
-                learning?.excerpt,
-                context.signal,
-              );
+              for (const passage of passages ?? [undefined]) {
+                const source = await verifyMemoryImportSource(
+                  tool,
+                  { ...finishing.file, sha256: sourceHash },
+                  passage?.excerpt,
+                  context.signal,
+                );
+                sourceHash = source.sha256;
+                offsets.push(source.offset);
+              }
             }
             return await runtime.enqueue(access.assertCurrent, async () => {
               const progress = api.runtime.state.openKeyedStoreV2<string | PendingImportDates>(
@@ -496,7 +504,7 @@ export function createKnowledgeService(
                 if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
+                if (!passages && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
@@ -522,7 +530,6 @@ export function createKnowledgeService(
                 }
                 const pendingKey = key(path + ":pending-dates");
                 const prior = await progress.lookup(pendingKey);
-                const sourceHash = source?.sha256;
                 const current =
                   typeof prior === "object" &&
                   (!sourceHash || !prior.sourceHash || prior.sourceHash === sourceHash)
@@ -531,18 +538,20 @@ export function createKnowledgeService(
                 const pending = current?.pendingDates ?? [];
                 const settled = new Set(current?.settledClaims);
                 let counts;
-                if (learning) {
-                  const checked = dailyNoteClaims(path, learning);
-                  let results;
-                  if (checked.items.length) {
-                    const publication = {
-                      excerpt: checked.excerpt,
-                      items: checked.items.map(
-                        ({ sourceRelativeDates: _relative, ...item }) => item,
-                      ),
-                    };
+                if (passages) {
+                  const checked = passages.map((passage) => dailyNoteClaims(path, passage));
+                  const cited = checked.filter((passage) => passage.items.length);
+                  let results: RememberResult[] = [];
+                  if (cited.length) {
+                    const { lines, ...publication } = citedPublication(cited);
                     const requestId = publicationRequestId(
-                      canonical(["memory-import", sourceKey, sha256, publication]),
+                      canonical([
+                        "memory-import",
+                        sourceKey,
+                        sha256,
+                        publication,
+                        ...(cited.length > 1 ? [lines] : []),
+                      ]),
                     );
                     const saved = await runtime.client.call("remember", access, {
                       value: {
@@ -552,9 +561,10 @@ export function createKnowledgeService(
                           : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
                         requestId,
                       },
+                      lines,
                     });
                     if (
-                      saved.items.length !== checked.items.length ||
+                      saved.items.length !== publication.items.length ||
                       (saved.receipt && saved.receipt.state !== "published")
                     ) {
                       throw new Error(
@@ -569,25 +579,32 @@ export function createKnowledgeService(
                   }
                   if (
                     pending.length ||
-                    checked.items.length !== learning.items.length ||
+                    checked.some(
+                      (passage, n) => passage.items.length !== passages[n]!.items.length,
+                    ) ||
                     finishing.operation === "save"
                   ) {
-                    await reconcileImportDates(
-                      pending,
-                      learning,
-                      checked.items,
-                      results ?? [],
-                      settled,
-                      async (query) => {
-                        const found = await runtime.client.call("lookup", access, {
-                          query,
-                          kind: "page",
-                          limit: 10,
-                        });
-                        return found.outcome === "found" ? found.hits[0]!.record.id : query;
-                      },
-                      source?.offset,
-                    );
+                    let settledItems = 0;
+                    for (const [n, passage] of passages.entries()) {
+                      const accepted = checked[n]!.items;
+                      await reconcileImportDates(
+                        pending,
+                        passage,
+                        accepted,
+                        results.slice(settledItems, settledItems + accepted.length),
+                        settled,
+                        async (query) => {
+                          const found = await runtime.client.call("lookup", access, {
+                            query,
+                            kind: "page",
+                            limit: 10,
+                          });
+                          return found.outcome === "found" ? found.hits[0]!.record.id : query;
+                        },
+                        offsets[n],
+                      );
+                      settledItems += accepted.length;
+                    }
                   }
                 }
                 if (pending.length || finishing.operation === "save") {
