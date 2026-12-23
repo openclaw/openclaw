@@ -4,6 +4,7 @@ import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/ind
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import {
+  formatChannelPluginNotInstalledMessage,
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
@@ -129,7 +130,7 @@ export async function channelsRemoveCommand(
       if (!plugin) {
         runtime.error(
           resolvedPluginState?.catalogEntry
-            ? `Channel plugin "${resolvedPluginState.catalogEntry.id}" is not installed. Run ${formatCliCommand(`openclaw channels add --channel ${resolvedPluginState.catalogEntry.id}`)} first.`
+            ? formatChannelPluginNotInstalledMessage({ id: resolvedPluginState.catalogEntry.id })
             : formatUnknownChannelMessage({ channel: resolvedChannel }),
         );
         runtime.exit(1);
