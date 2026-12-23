@@ -945,6 +945,8 @@
       "native-solo-8cpu-8workers:122cfdeb2f6b006ace10e2583ac92903cbb9137b74e884d7afba1d81560bc129": 123
     },
     "github": {
+      "agentic-agents-core-models-parallel#selector-92-cd2e57d76d1f#generation-3ee117c8fcd5#part-1-of-2#include-1-1cf801462524": 36,
+      "agentic-plugin-sdk#selector-124-e94a531e6562#generation-ff0c4ab55312#part-1-of-2#include-1-4d9bced7fb6c": 13,
       "bun-all:agentic-agents-core-auth-parallel": 58,
       "bun-all:agentic-agents-core-isolated": 43,
       "bun-all:agentic-agents-core-models-parallel": 236,
@@ -1960,6 +1962,10 @@
       "bun-all:core-unit-src-security-3": 253,
       "bun-all:core-unit-src-security-support": 41,
       "bun-all:core-unit-support": 72,
+      "core-runtime-config#selector-671-1bea64d61488#generation-ff395bd94644#part-1-of-12#include-10-03f6e57b0ffc": 449,
+      "core-runtime-infra-process#selector-178-bdae9737ab63#generation-31dde994d4ba#part-1-of-2#include-1-fe9e333fc908": 14,
+      "core-runtime-infra-storage-state#selector-1756-d61bee5a38d7#generation-7f268027ed3e#part-6-of-29#include-64-62b4325394e7": 776,
+      "core-unit-src-security-3#selector-268-9247f11928e9#generation-5ef09b77707e#part-1-of-2#include-2-501224e60b07": 26,
       "dual-all:release-full-agentic-agents-core-auth#selector-60-3d0ea3718f61#generation-47b9f245459d#part-1-of-1#include-60-56e0540a90c4": 238,
       "dual-all:release-full-agentic-agents-core-isolated#selector-15-3c7cb347abf9#generation-0a35d1ed15fe#part-1-of-1#include-15-52afc48b280c": 259,
       "dual-all:release-full-agentic-agents-core-models#selector-142-afd9b3d0da96#generation-eef82d3d1673#part-1-of-1#include-142-7ffa0ead5699": 435,
@@ -4537,7 +4543,7 @@
       }
     ]
   },
-  "source": "median of successful timing jobs from 10 CI and release-check runs: 49660257108, 49908930358, 49920501676, 49923997933, 49926520729, 49930519945, 49931344641, 49942588805, 49942691920, 49942812252; pull_request merge-ref runs: 49942588805, 49942691920, 49942812252; retired whole-file ci-workflow-planning timings after partitioning its tests into new file identities; real-Gateway UI median from successful scheduled-main jobs: 50161390190, 50149879879, 50113584710, 50100714965, 50088158493",
+  "source": "median of successful timing jobs from 10 CI and release-check runs: 49660257108, 49908930358, 49920501676, 49923997933, 49926520729, 49930519945, 49931344641, 49942588805, 49942691920, 49942812252; pull_request merge-ref runs: 49942588805, 49942691920, 49942812252; retired whole-file ci-workflow-planning timings after partitioning its tests into new file identities; real-Gateway UI median from successful scheduled-main jobs: 50161390190, 50149879879, 50113584710, 50100714965, 50088158493; scoped hosted compact medians: 51094704394, 51135486712, 51210531131",
   "toolingFileSeconds": {
     "boat": {},
     "blacksmith": {
