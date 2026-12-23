@@ -241,7 +241,7 @@ describe("memory index", () => {
   it("warns when the query embedding is all zeros and keeps keyword results", async () => {
     await writeMemory("2026-01-12.md", "Support");
     for (let index = 0; index < 200; index++) {
-      await writeMemory(`draft-${index}.md`, "AI draft");
+      await writeMemory(`2026-01-12-draft-${index}.md`, "AI draft");
     }
     const manager = await syncedManager(
       { provider: "openai", minScore: 0, ftsTokenizer: "trigram", documentPrefix: "alpha " },
