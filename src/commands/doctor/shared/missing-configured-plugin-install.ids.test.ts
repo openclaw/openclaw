@@ -118,8 +118,20 @@ describe("Doctor plugin installation intent", () => {
       expected: ["kimi"],
     },
     {
-      name: "preserves unrelated environment discoveries",
+      name: "preserves ambiguous discovery with an empty Kimi entry",
       cfg: { plugins: { entries: { kimi: {} } } },
+      env: { KIMI_API_KEY: "test-shared-key", GROQ_API_KEY: "test-groq-key" },
+      expected: ["kimi", "moonshot", "groq"],
+    },
+    {
+      name: "keeps both candidates when the Kimi settings object is empty",
+      cfg: { plugins: { entries: { kimi: { config: {} } } } },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      expected: ["kimi", "moonshot"],
+    },
+    {
+      name: "preserves unrelated environment discoveries",
+      cfg: { plugins: { entries: { kimi: { enabled: true } } } },
       env: { KIMI_API_KEY: "test-kimi-code-key", GROQ_API_KEY: "test-groq-key" },
       expected: ["kimi", "groq"],
     },

@@ -175,6 +175,12 @@ describe("configured plugin install release step", () => {
       pluginIds: ["kimi"],
     },
     {
+      source: "an empty Kimi entry leaves shared-key release backfill ambiguous",
+      cfg: { plugins: { entries: { kimi: {} } } },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi", "moonshot"],
+    },
+    {
       source: "enabled self-hosted K3 alongside Moonshot during release backfill",
       cfg: {
         plugins: { entries: { kimi: { enabled: true } } },
