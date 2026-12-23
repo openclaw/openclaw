@@ -496,7 +496,6 @@ export class Stores {
     }
   }
   start() {
-    ++this.epoch;
     this.current = true;
   }
   stop(settled: Promise<unknown> = Promise.resolve()): Promise<void> {
