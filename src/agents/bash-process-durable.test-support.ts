@@ -10,6 +10,8 @@ import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
+import { initSessionState } from "../auto-reply/reply/session.js";
+import { buildTestCtx } from "../auto-reply/reply/test-ctx.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import {
@@ -1199,6 +1201,33 @@ for (const [ended, startedAfterMs] of [
     });
   });
 }
+
+void it("delivers a result kept for the next start after its chat rolled over by itself", async () => {
+  await withResultOwedToNextStart(1, async ({ state, store }) => {
+    const { endedAt } = (await store.list())[0]!;
+    const agent = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
+    const hourAgo = Date.now() - 60 * 60_000;
+    writeSessionEntry(agent, sessionKey, {
+      sessionId,
+      sessionStartedAt: hourAgo,
+      lastInteractionAt: hourAgo,
+      updatedAt: hourAgo,
+    });
+    const { sessionEntry } = await initSessionState({
+      ctx: buildTestCtx({ Body: "hello", SessionKey: sessionKey }),
+      cfg: {
+        agents: { entries: { main: {} } },
+        session: { reset: { mode: "idle", idleMinutes: 30 } },
+      },
+      commandAuthorized: true,
+    });
+    assert.equal(sessionEntry.sessionId, sessionId);
+    assert.ok(sessionEntry.sessionStartedAt! > endedAt!, "the chat must have rolled over");
+    await initializeDurableProcesses();
+    await waitUntil(async () => (await store.list()).length === 0);
+    assert.equal((await readRetiredOutputs()).length, 1, "a rollover must not drop the result");
+  });
+});
 
 void it("withdraws a restored result when its chat is reset while a queue stays full", async () => {
   await withResultOwedToNextStart(1, async ({ store, logPath, stop }) => {
