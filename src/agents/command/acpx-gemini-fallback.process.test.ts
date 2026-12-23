@@ -29,7 +29,7 @@ const { readVisibleSessionTranscriptMessageEntries } = requireHost(
 const { agentCommandFromSystem } = requireHost(
   "../agent-command.ts",
 ) as typeof import("../agent-command.js");
-const { retirePreparedModelRuntimeAgent } = requireHost(
+const { acquireAgentRunPreparedModelRuntime, retirePreparedModelRuntimeAgent } = requireHost(
   "../prepared-model-runtime.ts",
 ) as typeof import("../prepared-model-runtime.js");
 
@@ -66,7 +66,11 @@ async function runCommand(cfg: OpenClawConfig, opts: AgentCommandOpts) {
 
 type ModelProfile = "auto" | "openclaw/gpt-5";
 const it = baseIt.extend<{
-  scenario: { seed: () => Promise<void>; fallback: (modelProfile: ModelProfile) => Promise<void> };
+  scenario: {
+    prepare: () => Promise<void>;
+    seed: () => Promise<void>;
+    fallback: (modelProfile: ModelProfile) => Promise<void>;
+  };
 }>({
   scenario: async ({ signal }, use) => {
     await withOpenClawTestState(
@@ -179,6 +183,19 @@ for (const item of [
         await withEnvAsync(
           { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
           async () => {
+            const prepare = async () => {
+              setRuntimeConfigSnapshot(cfg);
+              const lease = await acquireAgentRunPreparedModelRuntime(
+                {
+                  config: cfg,
+                  agentId: target.agentId,
+                  agentDir: state.agentDir(),
+                  workspaceDir: state.workspaceDir,
+                },
+                { abortSignal: signal },
+              );
+              await lease[Symbol.asyncDispose]();
+            };
             const seed = async () => {
               const initial = await runCommand(cfg, options("Establish Gemini."));
               expect(readAgentRunTerminalOutcome(initial)).toBe("completed");
@@ -331,7 +348,7 @@ for (const item of [
               ).toBe(nativeGeminiId);
             };
             try {
-              await use({ seed, fallback: checkFallback });
+              await use({ prepare, seed, fallback: checkFallback });
             } finally {
               await retirePreparedModelRuntimeAgent({
                 agentId: "main",
@@ -345,8 +362,12 @@ for (const item of [
   },
 });
 
-// Cold plugin loading belongs to establishing the existing Gemini session, not the
-// fallback deadline. Each case still owns its real seed process and isolated state.
+// Prepare the same runtime as the local command before timing the real Gemini
+// seed. Release the lease so each turn still acquires its own runtime.
+it.beforeEach(async ({ scenario }) => {
+  await fixture.track(scenario.prepare());
+}, 60_000);
+
 it.beforeEach(async ({ scenario }) => {
   await fixture.track(scenario.seed());
 }, 60_000);
