@@ -8,6 +8,7 @@ export * from "../providers/anthropic-thinking-replay.js";
 export * from "../providers/anthropic-tool-projection.js";
 export * from "../providers/anthropic-usage.js";
 export { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
+export { isAnthropicSearchContinuation } from "../transports/anthropic-search-replay.js";
 export {
   buildAnthropicSystemBlocks,
   isDirectAnthropicModel,

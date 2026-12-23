@@ -9,6 +9,7 @@ import type {
 import type {
   AssistantHistoryMessage,
   AssistantMessage,
+  Context,
   Model,
   ProviderReplayState,
 } from "@openclaw/llm-core";
@@ -134,7 +135,7 @@ function citationSuffix(citations: CitationWebSearchResultLocationParam[]): stri
 }
 function parseEntries(data: string): Entry[] | undefined {
   const parsed = safeParseJson(data);
-  if (!Array.isArray(parsed) || !parsed.length) {
+  if (!Array.isArray(parsed)) {
     return;
   }
   const entries: Entry[] = [];
@@ -186,7 +187,7 @@ export function saveSearchReplay(
   model: Model,
   options?: ReplayOptions,
 ) {
-  if (entries.length) {
+  if (entries.length || output.endTurn === false) {
     output.providerReplay = {
       v: 1,
       type: replayType,
@@ -285,6 +286,20 @@ export function restoreSearchReplay(
     }
   }
   return { before, text };
+}
+
+export function isAnthropicSearchContinuation(
+  message: Context["messages"][number] | undefined,
+  model: Model,
+  options?: ReplayOptions,
+): boolean {
+  return (
+    message?.role === "assistant" &&
+    message.stopReason === "stop" &&
+    message.endTurn === false &&
+    (model.api === "anthropic-messages" || model.api === "openclaw-anthropic-messages-transport") &&
+    restoreSearchReplay(message, model, options) !== undefined
+  );
 }
 
 export function createSearchCollector(onNetworkResult: (() => void) | undefined) {

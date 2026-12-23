@@ -1,3 +1,4 @@
+import { isAnthropicSearchContinuation } from "@openclaw/ai/internal/anthropic";
 import {
   resolveOpenAIReasoningEffortForModel,
   type OpenAIResponsesOptions,
@@ -427,7 +428,10 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
 ): StreamFn {
   return createPayloadPatchStreamWrapper(
     baseStreamFn,
-    ({ payload }) => {
+    ({ payload, model, context, options }) => {
+      if (isAnthropicSearchContinuation(context.messages?.at(-1), model, options)) {
+        return;
+      }
       const stripped = stripTrailingAnthropicAssistantPrefillWhenThinking(payload);
       if (stripped > 0) {
         onStripped?.(stripped);

@@ -189,6 +189,46 @@ it("rejects malformed hosted input without exposing its contents or replaying a 
   expect(message.providerReplay).toBeUndefined();
 });
 
+it("continues a text-only pause only for admitted search on the same session", async () => {
+  const input = {
+    model: { id: "claude-sonnet-5" },
+    context: { messages: [question] },
+    sessionId: "same",
+    cacheRetention: "none" as const,
+    events: [
+      anthropicMessageStart({ id: "msg_pause" }),
+      start(0, { type: "text", text: "Looking." }),
+      stop(0),
+      anthropicMessageDelta({ stop_reason: "pause_turn" }),
+      { type: "message_stop" },
+    ],
+  };
+  const denied = await captureAnthropicExchange("provider", input);
+  expect(denied.terminal.endTurn).toBeUndefined();
+  const onPayloadPatch = (payload: Record<string, unknown>) => {
+    payload.tools = [{ type: "web_search_20250305", name: "web_search" }];
+  };
+  const { terminal } = await captureAnthropicExchange("provider", { ...input, onPayloadPatch });
+  expect(terminal.endTurn).toBe(false);
+  for (const [tail, sessionId, continued] of [
+    [[terminal], "same", true],
+    [[terminal], "different", false],
+    [[terminal, { ...terminal, endTurn: true }], "same", false],
+    [[{ ...terminal, providerReplay: undefined }], "same", false],
+  ] as const) {
+    const { requests } = await captureAnthropicExchange("provider", {
+      ...input,
+      onPayloadPatch,
+      sessionId,
+      context: { messages: [question, ...tail] },
+    });
+    expect(requests[0]?.payload.messages).toEqual([
+      { role: "user", content: question.content },
+      ...(continued ? [{ role: "assistant", content: [{ type: "text", text: "Looking." }] }] : []),
+    ]);
+  }
+});
+
 it("replays a server search error without reporting network-result activity", async () => {
   const error = {
     ...result,

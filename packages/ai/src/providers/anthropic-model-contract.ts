@@ -18,6 +18,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { clampThinkingLevel } from "../model-utils.js";
 import type { AnthropicEffort } from "../provider-options.js";
+import { isAnthropicSearchContinuation } from "../transports/anthropic-search-replay.js";
 import type {
   Context,
   Model,
@@ -265,8 +266,15 @@ export function mapAnthropicStopReason(reason: string | undefined): StopReason {
   }
 }
 
-export function prepareClaudeNoPrefillRequestContext(model: Model, context: Context): Context {
-  if (!rejectsClaudeAssistantPrefill(model)) {
+export function prepareClaudeNoPrefillRequestContext(
+  model: Model,
+  context: Context,
+  options?: { sessionId?: string; authProfileId?: string },
+): Context {
+  if (
+    !rejectsClaudeAssistantPrefill(model) ||
+    isAnthropicSearchContinuation(context.messages.at(-1), model, options)
+  ) {
     return context;
   }
 

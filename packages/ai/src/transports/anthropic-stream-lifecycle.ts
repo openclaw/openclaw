@@ -701,6 +701,12 @@ export async function runAnthropicStreamLifecycle(params: {
           });
         }
         if (search) {
+          if (terminalStopReason === "pause_turn") {
+            if (!search.entries.length && !output.content.length) {
+              throw new Error("Anthropic paused hosted search without any content to continue");
+            }
+            output.endTurn = false;
+          }
           saveSearchReplay(output, search.entries, model, options);
         }
         refusalBuffer?.flush();

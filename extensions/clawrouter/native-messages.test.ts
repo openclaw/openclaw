@@ -1,4 +1,4 @@
-import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { Agent, type StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { attachModelProviderRequestTransport } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import { streamSimple } from "openclaw/plugin-sdk/llm";
@@ -73,12 +73,18 @@ function catalog() {
 }
 type Catalog = ReturnType<typeof catalog>;
 
-function searchCatalog(hostedTools: unknown, admission?: string, id = "anthropic") {
+function searchCatalog(
+  hostedTools: unknown,
+  admission?: string,
+  id = "anthropic",
+  upstreamId = upstream,
+) {
   const body = catalog();
   const row = body.providers[0];
   row.id = id;
   row.nativeBaseUrl = `/v1/native/${id}`;
-  row.models[0].id = `${id}/${upstream}`;
+  row.models[0].upstream = upstreamId;
+  row.models[0].id = `${id}/${upstreamId}`;
   row.routes[0].path = "/v1/messages";
   row.offers[0].modelId = row.models[0].id;
   row.offers[0].route = row.nativeBaseUrl + row.routes[0].path;
@@ -127,12 +133,13 @@ async function fixture(
   body: unknown = catalog(),
   modelId = selected,
   hold = false,
-  responseEvents: ReadonlyArray<{ type: string }> = events,
+  firstResponseEvents: ReadonlyArray<{ type: string }> = events,
 ) {
   const provider = await registerSingleProviderPlugin(plugin);
   const seen: Seen[] = [];
   const started = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
+  let responseEvents = firstResponseEvents;
   await withServer(
     (request, response) => {
       const chunks: Buffer[] = [];
@@ -152,6 +159,7 @@ async function fixture(
           const wire = responseEvents
             .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
             .join("");
+          responseEvents = events;
           if (hold) {
             response.write(wire.slice(0, wire.indexOf("event: message_delta")));
           } else {
@@ -713,6 +721,64 @@ it("replays hosted Messages blocks with the routed transcript identity and the u
     modelId,
     false,
     responseEvents,
+  );
+});
+
+it("resumes a paused hosted search through the Agent with signed thinking and no synthetic user turn", async () => {
+  const upstreamId = "claude-sonnet-5";
+  const body = searchCatalog(["web_search"], "admitted", "anthropic", upstreamId);
+  const row = body.providers[0];
+  const modelId = row.models[0].id;
+  const blocks = [
+    { type: "thinking", thinking: "Check the docs.", signature: "fixture-signature" },
+    { type: "server_tool_use", name: "web_search", id: "srvtoolu_1", input: { query: "docs" } },
+    { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [] },
+  ];
+  const paused = [
+    { type: "message_start", message: { ...events[0]?.message, model: upstreamId } },
+    ...blocks.flatMap((content_block, index) => [
+      { type: "content_block_start", index, content_block },
+      { type: "content_block_stop", index },
+    ]),
+    { type: "message_delta", delta: { stop_reason: "pause_turn" }, usage: { output_tokens: 8 } },
+    { type: "message_stop" },
+  ];
+  await fixture(
+    async ({ prepare, provider, seen }) => {
+      const model = await prepare();
+      const streamFn = provider.wrapStreamFn?.({
+        provider: model.provider,
+        modelId,
+        streamFn: streamSimple,
+        nativeWebSearchAllowedByToolPolicy: true,
+      });
+      if (!streamFn) {
+        throw new Error("missing registered stream hook");
+      }
+      const agent = new Agent({
+        initialState: { model, thinkingLevel: "medium" },
+        getApiKey: () => "synthetic-router-key",
+        streamFn,
+      });
+      await agent.prompt("Search for docs");
+      const requests = seen.filter(({ path }) => path === row.offers[0].route);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]?.body).toMatchObject({
+        model: upstreamId,
+        thinking: { type: "adaptive" },
+        tools: [{ type: "web_search_20250305", name: "web_search" }],
+        messages: [{ role: "user" }, { role: "assistant", content: blocks }],
+      });
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Hello" }],
+      });
+    },
+    body,
+    modelId,
+    false,
+    paused,
   );
 });
 
