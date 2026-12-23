@@ -349,6 +349,25 @@ class ChatAttachmentExporterTest {
     }
 
   @Test
+  fun aShareBatchStopsWhenTheSessionChanges() =
+    runBlocking<Unit> {
+      var owner = "gateway-a|a|main"
+      val calls = AtomicInteger()
+      val midway = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val exporter = ChatAttachmentExporter(app, scope, serving(calls = calls, midway = midway, release = release)) { owner }
+      val second = video.copy(key = "second")
+
+      val batch = scope.async { exporter.stageAll(listOf(video, second), ChatAttachmentAction.Share) }
+      withTimeout(10_000) { midway.await() }
+      owner = "gateway-a|b|main"
+      release.complete(Unit)
+
+      assertTrue(batch.await().isEmpty())
+      assertEquals(1, calls.get())
+    }
+
+  @Test
   fun aFailedStageLeavesNoDirectoryAndCanBeRetried() =
     runBlocking<Unit> {
       val attempts = AtomicInteger()

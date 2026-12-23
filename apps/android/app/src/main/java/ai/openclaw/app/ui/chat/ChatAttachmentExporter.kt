@@ -106,6 +106,18 @@ internal class ChatAttachmentExporter(
     }
   }
 
+  /** Stages a batch for one owner; empty when the user switches away before every file is requested. */
+  suspend fun stageAll(
+    descriptors: List<ChatAttachmentDescriptor>,
+    action: ChatAttachmentAction,
+  ): List<StagedChatAttachment> {
+    val startedBy = owner()
+    return descriptors.mapNotNull { descriptor ->
+      if (owner() != startedBy) return emptyList()
+      stage(descriptor, action)
+    }
+  }
+
   /** Returns null when another transfer owns the attachment or the fetch failed; [transfers] says why. */
   suspend fun stage(
     descriptor: ChatAttachmentDescriptor,

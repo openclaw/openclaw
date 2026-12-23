@@ -71,7 +71,7 @@ internal fun rememberChatAttachmentExportUi(exporter: ChatAttachmentExporter): C
       save = exporter::save,
       share = { attachments ->
         scope.launch {
-          val staged = attachments.mapNotNull { exporter.stage(it, ChatAttachmentAction.Share) }
+          val staged = exporter.stageAll(attachments, ChatAttachmentAction.Share)
           if (staged.isEmpty()) return@launch
           val title = attachments.singleOrNull()?.fileName ?: nativeString("Share attachments")
           runCatching { context.shareExportedFiles(staged.map { ExportedFile(it.file, it.mimeType) }, title) }
