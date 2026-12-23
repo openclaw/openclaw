@@ -144,12 +144,7 @@ function* readSessionTranscriptSearch(
       }
     }
   }
-  const search = admitStoreSearch(database.db, agentTranscriptSearchSchema);
-  const fullText = search.fullText;
-  if (!fullText) {
-    throw new DatabaseSearchCapabilityUnavailableError("fullText", search.diagnostics.join("; "));
-  }
-  const textIndex = search.text.transcript!;
+  const { fullText, textIndex } = transcriptIndex(connection);
   const fullQuery = sessionTranscriptSearchFtsQuery(query, params.match);
   const agentPrefix = toAgentStoreSessionKey({
     agentId: params.agentId,
@@ -678,4 +673,68 @@ function* readSessionTranscriptSearch(
     truncated: hits.length > limit || scanTruncated,
     ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
   };
+}
+
+function transcriptIndex(db: OpenClawAgentReadOnlyDatabase["db"]) {
+  const search = admitStoreSearch(db, agentTranscriptSearchSchema);
+  const fullText = search.fullText;
+  if (!fullText) {
+    throw new DatabaseSearchCapabilityUnavailableError("fullText", search.diagnostics.join("; "));
+  }
+  return { fullText, textIndex: search.text.transcript! };
+}
+
+export function readSearchOpenings(
+  db: OpenClawAgentReadOnlyDatabase["db"],
+  sessions: readonly { sessionKey: string; sessionId: string }[],
+) {
+  const kysely = getNodeSqliteKysely<DB>(db);
+  const { fullText, textIndex } = transcriptIndex(db);
+  const openings = new Map<string, string>();
+  for (let offset = 0; offset < sessions.length; offset += SESSION_SEARCH_COLD_FILTER_BATCH_SIZE) {
+    const batch = sessions.slice(offset, offset + SESSION_SEARCH_COLD_FILTER_BATCH_SIZE);
+    const query = kysely
+      .selectFrom("session_windows as w")
+      .innerJoin("session_transcript_index_state as s", "s.session_id", "w.session_id")
+      .leftJoin("session_transcript_cold_archives as c", "c.session_id", "w.session_id")
+      .where("c.session_id", "is", null)
+      .where("s.needs_rebuild", "=", 0)
+      .where((eb) =>
+        eb(
+          eb.refTuple("w.session_id", "w.session_key"),
+          "in",
+          batch.map(({ sessionId, sessionKey }) => eb.tuple(sessionId, sessionKey)),
+        ),
+      )
+      .select((eb) => {
+        const message = (position: number) =>
+          eb
+            .selectFrom("session_transcript_fts_rows as f")
+            .crossJoin("session_transcript_fts")
+            .whereRef("f.session_id", "=", "w.session_id")
+            .where("f.id", "=", fullText.identity(textIndex))
+            .orderBy("f.id")
+            .limit(1)
+            .offset(position)
+            .select((row) =>
+              row
+                .case()
+                .when("session_transcript_fts.role", "in", ["user", "assistant"])
+                .then(row.ref("session_transcript_fts.text"))
+                .end()
+                .as("text"),
+            );
+        return ["w.session_id", message(0).as("first"), message(1).as("second")];
+      });
+    for (const row of executeSqliteQuerySync(db, query).rows) {
+      openings.set(
+        row.session_id,
+        [row.first, row.second]
+          .map((text) => text?.slice(0, 1024))
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
+  }
+  return sessions.map(({ sessionId }) => openings.get(sessionId) ?? "");
 }
