@@ -1,6 +1,6 @@
 ---
 name: clawhub
-description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; offer plugin and skill installs; verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; link Template previews; offer plugin and skill installs; verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
@@ -92,19 +92,22 @@ categories and representative entries with package names and short descriptions;
 distinguish category filters from categories with published entries. Discovery
 is read-only; the `plugins` tool searches plugins, not Templates.
 
-When asked to install a Template, select its published release in **Customize →
-Templates → Add**. Templates are available by default, without a Labs switch.
-An explicit `gateway.controlUi.experimental.templates: false` remains an advanced
-opt-out; ask the administrator to enable it if disabled. Public registry reads
-are independent of that setting. Review workspace
-files, skills/plugins, MCP servers, and automations, and complete required
-trust/capability consent. Verify the new agent and report any remaining setup.
+Never add a Template yourself. For a named Template, link the exact published
+package. For a search, show only official matches if any exist. Otherwise say
+there was no official match and label community results. Ask the user to review
+any community package before adding it.
 
-For a reviewed local package, use `openclaw templates inspect <path>`, then
-`openclaw templates add <path> --dry-run --json` to preview and
-`openclaw templates add <path>` to apply. The CLI accepts a local package directory
-or `CLAW.md` path, or a ClawHub Template reference (`@publisher/slug`). See
-[Template review and Add details](https://docs.openclaw.ai/cli/templates).
+In Control UI chat, link the preview with the full package name encoded as one
+path segment, e.g. `[Peterbot](/templates/packages/%40steipete%2Fpeterbot)`.
+Include the configured Control UI base path. On other channels use the same path
+with the known user-facing Control UI origin. Never include credentials or guess
+a host. If the address is unknown, direct the user to **Customize → Templates**
+with the package name. Ask them to review the files, integrations, automations
+and permissions and click **Add** themselves. If Templates are disabled, ask the
+administrator to enable them.
+
+For a local package directory or `CLAW.md`, use `openclaw templates inspect <path>`
+for review and give the user the [Template review and Add instructions](https://docs.openclaw.ai/cli/templates).
 
 ## Manage installed skills
 
