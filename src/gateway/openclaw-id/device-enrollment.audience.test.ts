@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   bytesToBase64url,
   formatIrohEndpointKey,
@@ -12,6 +12,8 @@ import type { ClientTrust, Subject } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
 import { createMembershipApprovals } from "./membership-approval.js";
 import { listOwnerAttention } from "./owner-attention.js";
+
+afterEach(() => vi.useRealTimers());
 
 const refused = { ok: false, refused: "no_matching_request" };
 
@@ -191,6 +193,33 @@ it("retires cancelled owner attention and the exact persisted challenge on the n
   expect(f.attention()).toEqual([]);
   expect(await api.approve(request.operationId, request.code, guard)).toEqual(refused);
   expect(f.claim).not.toHaveBeenCalled();
+});
+
+it("keeps an owner request open across a late restart and refuses its code once replaced", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const f = fixture();
+  await f.open().serve(signal);
+  const operationId = f.bob.pending!.operationId;
+  vi.setSystemTime(Date.now() + 29 * 60_000);
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  expect(waiting.operationId).toBe(operationId);
+  const item = f.items.find((entry) => entry.accountId === "bob")!;
+  Object.assign(item, { requestId: "replacement", keys: pair(), operationId: undefined });
+  await api.serve(signal);
+  const replacement = api.pending()!;
+  expect(replacement.code).not.toBe(waiting.code);
+  expect(await api.approve(operationId, waiting.code, guard)).toEqual(refused);
+  expect(await api.approve(replacement.operationId, waiting.code, guard)).toEqual(refused);
+  expect(await api.approve(replacement.operationId, replacement.code, guard)).toEqual({ ok: true });
+  expect(f.claim).toHaveBeenCalledExactlyOnceWith(
+    "claw",
+    "holder",
+    "replacement",
+    expect.any(AbortSignal),
+    replacement.operationId,
+  );
 });
 
 it("claims only an exact approval and retains the read-only kit path", async () => {

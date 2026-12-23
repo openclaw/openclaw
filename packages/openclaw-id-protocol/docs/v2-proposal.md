@@ -688,8 +688,9 @@ nonblank strings of at most 256 UTF-16 code units. The root pin and digests are 
 SHA-256 commitments supplied by the pinned trust and grant owners; their input formats
 belong to the corresponding v2 statements. Reject duplicate fields before decoding.
 
-The Gateway prepares a two-minute request from authenticated, active v2 authority and
-an independently approved registration. Retain that exact pending request. The client
+The Gateway prepares a request from authenticated, active v2 authority and an
+independently approved registration. It lasts 30 minutes when a member asks the owner to
+approve and five minutes otherwise, including kit recovery. Retain that exact pending request. The client
 checks the account binding, Gateway signature, method, time, local endpoint and signer
 pair and takes the grant and scope from that challenge. At completion the authority owner must run the supplied decision
 inside its atomic consume-and-enroll transaction with fresh authority and pending state.
@@ -973,7 +974,14 @@ account and `scopeDigest` against the caller and `memberScopeDigest(memberRole)`
 contains no grant ID. The Gateway checks the live grant incarnation, role and scope
 when issuing the challenge and again before committing enrollment.
 
-**Client enrollment** (two minutes, one open request per account and claw):
+**Client enrollment** (one open request per account and claw):
+
+A member's request for owner approval (`askOwner: true`) lasts 30 minutes. Approval from
+the account's own device and kit recovery last five minutes. Discovery, the Gateway and
+the client each apply this limit, and the earliest deadline wins. A fresh `POST` from the
+same account replaces its own waiting approval request, so the earlier code can no longer
+be approved. A kit request, or an approval the Gateway has claimed, returns `409` until it
+settles or expires.
 
 1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys, peerKey, method, askOwner?}`
    → `201 {requestId}`. The holder lists requests at the same path with `GET`.
