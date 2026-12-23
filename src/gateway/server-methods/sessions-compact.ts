@@ -30,6 +30,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
+import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import {
@@ -400,16 +401,18 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           let transitionOpen = false;
           if (compactTransitionDb) {
             try {
-              beginSessionTransitionJournal(compactTransitionDb, {
-                intentId: operationId,
-                agentId: compactAgentId,
-                sessionKey: target.canonicalKey,
-                kind: "compaction",
-                predecessorSessionId: sessionId,
-                predecessorLifecycleRevision: lifecycleRevision ?? "v0",
-                predecessorRecipientEpoch: null,
-                now: Date.now(),
-              });
+              withSqliteDatabaseWriteScope(compactTransitionDb, [target.canonicalKey], () =>
+                beginSessionTransitionJournal(compactTransitionDb, {
+                  intentId: operationId,
+                  agentId: compactAgentId,
+                  sessionKey: target.canonicalKey,
+                  kind: "compaction",
+                  predecessorSessionId: sessionId,
+                  predecessorLifecycleRevision: lifecycleRevision ?? "v0",
+                  predecessorRecipientEpoch: null,
+                  now: Date.now(),
+                }),
+              );
               transitionOpen = true;
             } catch {
               transitionOpen = false;
@@ -424,16 +427,18 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               return;
             }
             transitionOpen = false;
-            if (committed) {
-              commitSessionTransitionJournal(compactTransitionDb, {
-                intentId: operationId,
-                committedSessionId: nextSessionId ?? sessionId,
-                committedLifecycleRevision: nextLifecycleRevision ?? lifecycleRevision ?? "v0",
-                committedRecipientEpoch: null,
-              });
-            } else {
-              abortSessionTransitionJournal(compactTransitionDb, operationId);
-            }
+            withSqliteDatabaseWriteScope(compactTransitionDb, [target.canonicalKey], () => {
+              if (committed) {
+                commitSessionTransitionJournal(compactTransitionDb, {
+                  intentId: operationId,
+                  committedSessionId: nextSessionId ?? sessionId,
+                  committedLifecycleRevision: nextLifecycleRevision ?? lifecycleRevision ?? "v0",
+                  committedRecipientEpoch: null,
+                });
+              } else {
+                abortSessionTransitionJournal(compactTransitionDb, operationId);
+              }
+            });
           };
           const emitCompacted = (compacted: boolean) =>
             emitSessionsChanged(context, {

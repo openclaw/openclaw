@@ -10,6 +10,7 @@ import {
   type ContinuationEffectKind,
 } from "./continuation-effect-ledger.js";
 import { reenterApprovedPendingAction } from "./continuation-owner-decisions.js";
+import { hasContinuationRouteBlock } from "./continuation-route-block.js";
 import {
   getActiveContinuationTurnContext,
   runWithContinuationTurnContext,
@@ -17,12 +18,6 @@ import {
 } from "./continuation-turn-context-store.js";
 import { openOpenClawAgentDatabase } from "./openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
-
-export {
-  getActiveContinuationTurnContext,
-  runWithContinuationTurnContext,
-  type ContinuationTurnExecutionContext,
-};
 
 export type ContinuationRouteHint = {
   agentId?: string;
@@ -131,34 +126,14 @@ function hasAdoptedEntryOrLiveInventoryWithoutContext(
     if (!db) {
       continue;
     }
-    if (hint.turnRunId) {
-      const byTurn = db
-        .prepare(`SELECT 1 FROM agent_delivery_adoptions WHERE execution_turn_run_id = ? LIMIT 1`)
-        .get(hint.turnRunId);
-      if (byTurn) {
-        return true;
-      }
-      const inv = db
-        .prepare(
-          `SELECT 1 FROM agent_turn_effect_inventory WHERE turn_run_id = ? AND sealed = 0 LIMIT 1`,
-        )
-        .get(hint.turnRunId);
-      if (inv) {
-        return true;
-      }
-    }
-    if (hint.sessionKey) {
-      const bySession = db
-        .prepare(
-          `SELECT 1 FROM agent_delivery_adoptions
-           WHERE agent_id = ? AND session_key = ?
-             AND dispatch_state IN ('not_sent', 'uncertain')
-           LIMIT 1`,
-        )
-        .get(agentId, hint.sessionKey);
-      if (bySession) {
-        return true;
-      }
+    if (
+      hasContinuationRouteBlock(db, {
+        agentId,
+        sessionKey: hint.sessionKey,
+        turnRunId: hint.turnRunId,
+      })
+    ) {
+      return true;
     }
   }
   return false;
@@ -186,11 +161,15 @@ export function claimActiveContinuationEffect(params: {
   egressIdempotencyKey?: string | null;
   invocationHandle?: { invocationKey?: string };
   routeHint?: ContinuationRouteHint;
+  routeClearance?: { isCurrent: () => boolean };
   now?: number;
 }): { opId: string; invocationKey: string; db: DatabaseSync } | undefined {
   const ctx = getActiveContinuationTurnContext();
   if (!ctx) {
-    if (hasAdoptedEntryOrLiveInventoryWithoutContext(params.routeHint)) {
+    if (
+      !params.routeClearance?.isCurrent() &&
+      hasAdoptedEntryOrLiveInventoryWithoutContext(params.routeHint)
+    ) {
       throw new ContinuationEffectBlockedError({ reason: "missing_continuation_context" });
     }
     return undefined;

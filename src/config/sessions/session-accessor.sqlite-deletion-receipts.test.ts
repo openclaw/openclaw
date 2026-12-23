@@ -25,6 +25,7 @@ import * as entries from "./session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "./session-accessor.sqlite-lifecycle.js";
 import { emptySessionEntryMaintenancePlan } from "./session-accessor.sqlite-maintenance-store.js";
 import { finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort as finalizeMaintenance } from "./session-accessor.sqlite-maintenance.js";
+import { assignSessionOwner } from "./session-accessor.sqlite-owner.js";
 import { applySessionEntryLifecycleMutation as mutate } from "./session-accessor.sqlite-projection.js";
 import * as reclamationWorker from "./session-accessor.sqlite-reclamation-worker.js";
 import * as sessionReferences from "./session-accessor.sqlite-references.js";
@@ -167,6 +168,27 @@ it.each([false, true])(
     expect(read(baseKey)?.sessionId).toBe(unrelatedSessionId);
   },
 );
+
+it("changes an owner without invalidating another session", async () => {
+  await seed();
+  await seed(baseKey, "unrelated-session");
+  const database = agentDb.openOpenClawAgentDatabase(toDatabaseOptions(scope()));
+  const token = (key: string) =>
+    admission.readSqliteDatabaseScopedWriteTokenForPath(database.path, [key]);
+  const before = token(sessionKey);
+  const unrelated = token(baseKey);
+  expect(unrelated).toBeTypeOf("string");
+
+  expect(
+    assignSessionOwner(
+      { sessionKey, storePath },
+      { owner: { type: "human", id: "new-owner" }, assignedBy: { type: "system", id: "test" } },
+    ),
+  ).toMatchObject({ actor: { id: "new-owner" } });
+
+  expect(token(sessionKey)).not.toBe(before);
+  expect(token(baseKey)).toBe(unrelated);
+});
 
 it("retires a replaced legacy key while retaining the transferred window scope", async () => {
   await seed();

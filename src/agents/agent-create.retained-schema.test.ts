@@ -167,10 +167,10 @@ it.each(["recovery-hold", "retained-deletion"] as const)(
     expect(await fs.readFile(pathname)).not.toEqual(original);
     expect(await readAgentDeletionRecoveryHoldsInWorker()).toEqual([]);
     expect(
-      (await fs.readdir(path.dirname(pathname))).some(
-        (name) => name.includes(".pre-startup-migration-") && name.endsWith(".scoped.bak"),
+      (await fs.readdir(path.dirname(pathname))).filter((name) =>
+        name.includes(".pre-startup-migration-"),
       ),
-    ).toBe(true);
+    ).toEqual([expect.stringMatching(/\.pre-startup-migration-[a-f0-9-]{36}\.bak$/u)]);
     expect(
       listSessionEntriesReadOnly({ agentId, env: state.env, storePath: pathname }),
     ).toMatchObject([
