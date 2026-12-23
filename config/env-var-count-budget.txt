@@ -40,4 +40,4 @@
 # OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT (#157860, owner-approved) is the Docker/Podman launcher handoff of the published host port for runtime-only browser origins.
 # OPENCLAW_GIT_LOG_ACTIVE carries the Git history-walk lock state into nested commands; renaming the worktree lock regex removed OPENCLAW_LOCK_PATTERN.
 # OPENCLAW_DISABLE_PORTALS and OPENCLAW_DISABLE_NODES independently disable their Gateway subsystems at startup.
-478
+477
