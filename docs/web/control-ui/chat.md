@@ -134,7 +134,7 @@ The model and thinking pickers patch the active session (`sessions.patch`) as pe
 
 ### Context breakdown
 
-The ring beside the model picker shows context usage, latest-run tokens, and the provider's plan quota or estimated cost. Select **View context** for a breakdown of messages, workspace memory, tool schemas, skills, and system prompt. Sizes are character-based estimates from the last matching run, not the provider's tokenizer. **Tools loaded on use** lists potential schema sizes for catalog tools without adding them to usage.
+The ring beside the model picker shows context usage, latest-run tokens, and the provider's plan quota or estimated cost. With breakdown access, select **View context** for a breakdown of messages, workspace memory, tool schemas, skills, and system prompt. Sizes are character-based estimates from the last matching run, not the provider's tokenizer. **Tools loaded on use** lists potential schema sizes for catalog tools without adding them to usage.
 
 The Context panel shows remaining space and reserve when a prompt budget is known (estimates, not an exact compaction point). **Compact** runs compaction when you have permission and no run is active; it keeps your draft.
 
