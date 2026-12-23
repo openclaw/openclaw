@@ -270,6 +270,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
           const first = runtime.snapshot();
           expect(first.effectiveModel.baseUrl).toBe(SUBSCRIPTION);
           expect(first.thinkLevel).toBe("low");
+          runtime.attemptedThinking.add("low");
           runtime.setThinkLevel("high");
           expect(runtime.snapshot().thinkLevel).toBe("high");
           policy
@@ -286,6 +287,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
           const next = runtime.snapshot();
           expect(next.effectiveModel.baseUrl).toBe(PLATFORM);
           expect(next.thinkLevel).toBe("medium");
+          expect(runtime.attemptedThinking).not.toContain("low");
           expect(next.canRetryThinkingLevel("high")).toBe(false);
           expect(first.canRetryThinkingLevel("high")).toBe(true);
           // Failure classification can inspect the refreshed owner before it

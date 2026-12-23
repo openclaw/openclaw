@@ -63,6 +63,37 @@ describe("pickFallbackThinkingLevel", () => {
     expect(result).toBe("medium");
   });
 
+  it("matches a mandatory effort against the endpoint's request mapping", () => {
+    const model = {
+      api: "openai-completions",
+      id: "test-model",
+      provider: "example",
+      reasoning: true,
+      thinkingLevelMap: { minimal: "ProviderLow" },
+    } as const;
+    const message =
+      'Reasoning is mandatory for this endpoint. Supported values are: "ProviderLow".';
+    expect(pickFallbackThinkingLevel({ message, model, attempted: new Set(["off"]) })).toBe(
+      "minimal",
+    );
+    expect(
+      pickFallbackThinkingLevel({ message, model, attempted: new Set(["off", "minimal"]) }),
+    ).toBeUndefined();
+    expect(
+      pickFallbackThinkingLevel({
+        message,
+        model: {
+          ...model,
+          compat: { reasoningEffortMap: { minimal: "Other", low: "ProviderLow" } },
+        },
+        attempted: new Set(["off"]),
+      }),
+    ).toBe("low");
+    expect(
+      pickFallbackThinkingLevel({ message, model, attempted: new Set(), canRetry: () => false }),
+    ).toBeUndefined();
+  });
+
   it("uses only the lowest advertised mandatory effort once", () => {
     const pick = (attempted: Set<"off" | "low" | "medium">) =>
       pickFallbackThinkingLevel({

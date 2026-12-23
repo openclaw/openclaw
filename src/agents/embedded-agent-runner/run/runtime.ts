@@ -70,12 +70,20 @@ export async function prepareEmbeddedRunRuntime(
       sourceReplyDeliveryRuntime.applyPreparedMode(params, mode);
       params.forceMessageTool = mode === "message_tool_only";
     }
+    let attemptedEndpoint = initialSnapshot.effectiveModel.baseUrl;
     const snapshot = () => {
       const current = transport.snapshot();
       const admitted = transport === initial ? current : initial.snapshot();
+      const effectiveModel = transport === initial ? admitted.effectiveModel : transportModel;
+      // Either credential refresh or connection recovery can move the request.
+      // A token refresh on the same endpoint must keep its failed efforts.
+      if (effectiveModel.baseUrl !== attemptedEndpoint) {
+        initial.attemptedThinking.clear();
+        attemptedEndpoint = effectiveModel.baseUrl;
+      }
       return {
         ...current,
-        effectiveModel: transport === initial ? admitted.effectiveModel : transportModel,
+        effectiveModel,
         transportConfig,
         thinking: admitted.thinking,
         canRetryThinkingLevel: admitted.canRetryThinkingLevel,

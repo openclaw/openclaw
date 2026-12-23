@@ -1,4 +1,6 @@
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import {
   ALL_THINKING_LEVELS,
   THINKING_LEVEL_RANKS,
@@ -11,6 +13,7 @@ import { isUnsupportedReasoningEffortParameterError } from "../failover/message-
 
 export function pickFallbackThinkingLevel(params: {
   message?: string;
+  model?: Parameters<typeof resolveOpenAIRequestReasoning>[0];
   attempted: Set<ThinkLevel>;
   canRetry?: (level: ThinkLevel) => boolean;
 }): ThinkLevel | undefined {
@@ -37,15 +40,28 @@ export function pickFallbackThinkingLevel(params: {
   if (requiresReasoning) {
     // A mandatory endpoint gets one try at its lowest mutually supported level.
     // Never walk up the advertised list after that level has failed.
-    const advertised = supported.map(normalizeThinkLevel);
+    const advertised = supported.map((value) => normalizeThinkLevel(value) ?? value);
+    const { model } = params;
+    const accepts = (level: ThinkLevel) => {
+      if (level === "off" || params.canRetry?.(level) === false) {
+        return false;
+      }
+      // An endpoint can advertise its wire name instead of the saved level.
+      // Use the request encoder's precedence for account and model mappings.
+      if (model && resolveOpenAIThinkingApi(model.api)) {
+        const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
+        if (!thinkingEnabled) {
+          return false;
+        }
+        return (
+          !advertised.length || advertised.includes(normalizeThinkLevel(effort) ?? effort ?? level)
+        );
+      }
+      return !advertised.length || advertised.includes(level);
+    };
     const minimum = ALL_THINKING_LEVELS.filter(isProviderThinkLevel)
       .toSorted((a, b) => THINKING_LEVEL_RANKS[a] - THINKING_LEVEL_RANKS[b])
-      .find(
-        (level) =>
-          level !== "off" &&
-          (!advertised.length || advertised.includes(level)) &&
-          params.canRetry?.(level) !== false,
-      );
+      .find(accepts);
     return minimum && !params.attempted.has(minimum) ? minimum : undefined;
   }
   const canRetry = (level: ThinkLevel) =>

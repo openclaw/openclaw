@@ -438,6 +438,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         assertActive();
         const fallbackThinking = pickFallbackThinkingLevel({
           message: formatErrorMessage(failure.error),
+          model: effectiveModel,
           attempted: attemptedThinking,
         });
         if (fallbackThinking) {

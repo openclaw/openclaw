@@ -73,7 +73,12 @@ export async function handleEmbeddedPromptFailure(input: {
     ReturnType<PreparedRuntime["snapshot"]>,
     "lastProfileId" | "thinkLevel" | "pluginHarnessOwnsTransport"
   > &
-    Partial<Pick<ReturnType<PreparedRuntime["snapshot"]>, "thinking" | "canRetryThinkingLevel">>;
+    Partial<
+      Pick<
+        ReturnType<PreparedRuntime["snapshot"]>,
+        "thinking" | "canRetryThinkingLevel" | "effectiveModel"
+      >
+    >;
   terminal: Pick<
     ReturnType<typeof projectAgentRunAttemptTerminal>,
     "promptError" | "promptErrorSource" | "aborted" | "externalAbort" | "timedOutByRunBudget"
@@ -278,6 +283,7 @@ export async function handleEmbeddedPromptFailure(input: {
       : pickFallbackThinkingLevel({
           message: errorText,
           attempted: preparedRuntime.attemptedThinking,
+          model: runtime.effectiveModel,
           canRetry: runtime.canRetryThinkingLevel,
         });
   if (fallbackThinking) {
