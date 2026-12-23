@@ -428,14 +428,20 @@ openclaw nodes notify --node <id> --title "Ping" --body "Remote gateway ready" -
 
 There is no global default-sound toggle in the app; callers choose a sound (or none) per request.
 
+## Open a conversation from a shortcut
+
+Use `openclaw://session?sessionKey=<encoded-full-session-key>` to open an
+existing conversation on the primary Gateway. Confirm **Open** in the app to
+continue. OpenClaw checks that the exact conversation exists and is accessible
+before opening it; an unavailable destination leaves the current conversation
+selected.
+
+The link grants no session access and supplies no new message or agent action.
+Normal chat behavior still applies after confirmation: opening a conversation
+may mark it as read, and previously queued messages may resume delivery and start
+an agent run.
+
 ## Related
 
 - [macOS app](/platforms/macos)
 - [Remote access](/gateway/remote)
-
-### Open a conversation from a shortcut
-
-Use `openclaw://session?sessionKey=<encoded-full-session-key>` to open an
-existing conversation on the primary Gateway. The app switches directly to that
-conversation without prompting. The link grants no session access, sends no
-message, and starts no agent run.
