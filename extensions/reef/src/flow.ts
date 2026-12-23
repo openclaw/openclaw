@@ -88,7 +88,9 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
     case "duplicate":
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     case "review-capacity":
-      throw new Error("Reef pending review capacity is exhausted");
+      throw new ReefOutboundRejectedError(
+        "Not sent. Reef’s review list is full. Contact your friend another way.",
+      );
     case "composition-failed":
       throw new Error("Reef outbound envelope composition failed");
   }

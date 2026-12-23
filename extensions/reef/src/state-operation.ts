@@ -19,8 +19,8 @@ import {
 } from "./state-format.js";
 import {
   assertReefIdentityMigrationComplete,
-  completedReefReviewToEvict,
   generateReefKeys,
+  ReefReviewCapacityError,
   reefReviewDecision,
 } from "./state-policy.js";
 import type { ReefKeys } from "./types.js";
@@ -29,7 +29,7 @@ export type ReefInboxCursorRecord = ReefIdentityBinding & { cursor: number };
 const REEF_INBOX_CURSOR_KEY = "current";
 type ReefReviewDecision = "none" | "pending" | { approved: boolean };
 
-export { ReefReviewCapacityError } from "./state-policy.js";
+export { ReefReviewCapacityError };
 
 export type ReefStateOperations = {
   "identity.generate": { input: undefined; output: ReefKeys };
@@ -63,9 +63,8 @@ export function requestReefReview(
       ? undefined
       : { approved: current.approved, approvalDigest: key };
   }
-  const evicted = completedReefReviewToEvict(tx.entries<ReefReviewRecord>(store), maxEntries);
-  if (evicted !== undefined) {
-    tx.delete(store, evicted);
+  if (tx.entries(store).length >= maxEntries) {
+    throw new ReefReviewCapacityError();
   }
   tx.set(store, key, recipient ? { review, recipient } : { review });
   return undefined;

@@ -54,7 +54,7 @@ describe("Reef worker outbound composition", () => {
     });
 
   beforeAll(async () => {
-    stores = flowStores(undefined, 1);
+    stores = flowStores(undefined, 2);
     trusted = openReefTrustStore(stores.runtime, cfg);
     audit = openReefAuditStore(stores.runtime, new Uint8Array(32).fill(1));
     await trusted.set("alice", peerTrust(peer));
@@ -453,26 +453,20 @@ describe("Reef worker outbound composition", () => {
   });
 
   it("keeps the guard audit on a review-capacity refusal without recording delivery", async () => {
-    const reviews = stores.reviews;
-    await reviews.request({
-      id: "occupied",
-      from: "bob#1",
-      to: "alice#1",
-      direction: "outbound",
-      bodyHash: "a".repeat(64),
-      approvalDigest: "b".repeat(64),
-      verdict: { ...allow, decision: "review" },
-    });
+    const denied = await requestReview();
+    await stores.reviews.decide(denied.digest, false);
+    await requestReview();
     const id = prepareReefMessageId();
     classify.classify.mockResolvedValue({ ...allow, decision: "review" });
     const commands = recordDispatches();
-    await expect(
-      makeFlow(reviews).send("alice", "private coordination", { messageId: id }),
-    ).rejects.toThrow("pending review capacity");
+    const refused = send(id);
+    await expect(refused).rejects.toThrow("review list is full");
+    await expect(refused).rejects.toSatisfy(isPermanentReefOutboundRejection);
     expect(commands()).toHaveLength(2);
     expect(fetcher).not.toHaveBeenCalled();
     expect(await events(id)).toEqual(["proposal", "guard_verdict"]);
     expect(await trusted.readOutboundDelivery("alice", id)).toBeUndefined();
+    await expect(send(denied.id)).rejects.toMatchObject({ reviewOutcome: "denied" });
   });
 
   it("reserves an in-flight message id without another worker request", async () => {

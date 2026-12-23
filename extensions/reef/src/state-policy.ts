@@ -4,25 +4,9 @@ import type { ReefReviewRecord } from "./state-format.js";
 
 export class ReefReviewCapacityError extends Error {
   constructor() {
-    super("Reef pending review capacity is exhausted");
+    super("Reef’s review list is full.");
     this.name = "ReefReviewCapacityError";
   }
-}
-
-export function completedReefReviewToEvict(
-  entries: Array<{ key: string; value: ReefReviewRecord; createdAt: number }>,
-  maxEntries: number,
-): string | undefined {
-  if (entries.length < maxEntries) {
-    return undefined;
-  }
-  const completed = entries
-    .filter((entry) => entry.value.approved !== undefined)
-    .toSorted((left, right) => left.createdAt - right.createdAt)[0];
-  if (!completed) {
-    throw new ReefReviewCapacityError();
-  }
-  return completed.key;
 }
 
 export function reefReviewDecision(
