@@ -11,6 +11,7 @@ import { runOutsideGatewayRootWorkAdmission } from "../../../process/gateway-wor
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
+import { singleSessionQueueTargetKey } from "../../session-method-policy.js";
 import {
   resolveChatSendSessionKey,
   selectRequestedSessionAgentId,
@@ -221,13 +222,8 @@ function browserQueueReceipt(
   params: Record<string, unknown> | undefined,
   getConfig: () => OpenClawConfig,
 ): BrowserReceipt {
-  if (method !== "chat.send" && method !== "chat.abort" && method !== "sessions.abort") {
-    return {};
-  }
+  const rawKey = singleSessionQueueTargetKey(method, params);
   const agentId = normalizeOptionalString(params?.agentId);
-  const rawKey = normalizeOptionalString(
-    method === "sessions.abort" ? params?.key : params?.sessionKey,
-  );
   if (
     !rawKey ||
     (method === "sessions.abort" &&

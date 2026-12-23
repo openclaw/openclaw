@@ -1,4 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
+import { SESSION_PATCH_ADDRESS_KEYS } from "./server-methods/session-unread-ack.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
 export function isAuthenticatedBrowserOperator(client: GatewayClient | null) {
@@ -45,6 +48,7 @@ type SessionMutationTargetField =
 
 type SessionTargetPolicy = {
   fields?: readonly SessionMutationTargetField[];
+  queueTarget?: "single" | "patch";
   required?: boolean;
   mayCreate?: boolean;
   readOnly?: boolean;
@@ -64,9 +68,18 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["board.widget.grant", { fields: ["sessionKey"], required: true }],
   ["board.widget.put", { fields: ["sessionKey"], required: true }],
   ["chat.videoUpload", { fields: ["sessionKey"], required: true }],
-  ["chat.abort", { fields: ["sessionKey"], required: true }],
+  ["chat.abort", { queueTarget: "single", fields: ["sessionKey"], required: true }],
   ["chat.inject", { fields: ["sessionKey"], required: true }],
-  ["chat.send", { fields: ["sessionKey"], required: true, runStart: true, mayCreate: true }],
+  [
+    "chat.send",
+    {
+      queueTarget: "single",
+      fields: ["sessionKey"],
+      required: true,
+      runStart: true,
+      mayCreate: true,
+    },
+  ],
   ["chat.steerNow", { fields: ["sessionKey"], required: true }],
   ["mcp.app.onboard", { fields: ["sessionKey"], required: true, runStart: true }],
   ["mcp.app.launch", { fields: ["sessionKey"], required: true, runStart: true }],
@@ -86,7 +99,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["send", { fields: ["sessionKey"], runStart: true }],
   ["session.discussion.open", { fields: ["sessionKey"], required: true }],
   ["sessions.processes.stop", { fields: ["key"], required: true }],
-  ["sessions.abort", { fields: ["key"], required: true }],
+  ["sessions.abort", { queueTarget: "single", fields: ["key"], required: true }],
   ["sessions.assignOwner", { fields: ["key"], required: true }],
   ["sessions.setInvolvement", { fields: ["key"], readOnly: true }],
   ["sessions.companion.ask", { fields: ["sessionKey"], readOnly: true }],
@@ -102,11 +115,14 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["sessions.github.action", { fields: ["sessionKey"], required: true }],
   ["sessions.github.confirm", { fields: ["sessionKey"], required: true }],
   ["sessions.fork", { fields: ["sessionKey"], required: true }],
-  ["sessions.patch", { fields: ["key", "sidebarParentKey"], required: true, mayCreate: true }],
+  [
+    "sessions.patch",
+    { queueTarget: "patch", fields: ["key", "sidebarParentKey"], required: true, mayCreate: true },
+  ],
   ["sessions.goal.update", { fields: ["sessionKey"], required: true }],
   ["sessions.goal.clear", { fields: ["sessionKey"], required: true }],
   ["sessions.providerReview.continue", { fields: ["sessionKey"], required: true, runStart: true }],
-  ["sessions.pluginPatch", { fields: ["key"], required: true }],
+  ["sessions.pluginPatch", { queueTarget: "single", fields: ["key"], required: true }],
   ["sessions.reset", { fields: ["key"], required: true }],
   ["sessions.rewind", { fields: ["sessionKey"], required: true }],
   ["sessions.send", { fields: ["key"], required: true, runStart: true, mayCreate: true }],
@@ -228,6 +244,41 @@ export function sessionMethodDatabaseAdmission(method: string): "read" | "write"
     method === "chat.metadata"
     ? "read"
     : "write";
+}
+
+const SINGLE_QUEUE_PATCH_FIELDS: ReadonlySet<string> = new Set([
+  ...SESSION_PATCH_ADDRESS_KEYS,
+  "label",
+  "autoLabel",
+  "icon",
+  "color",
+  "boardFace",
+  "boardPresentation",
+  "unread",
+  "expectedMarkedUnreadAt",
+  "thinkingLevel",
+  "fastMode",
+  "verboseLevel",
+  "traceLevel",
+  "reasoningLevel",
+  "responseUsage",
+] satisfies (keyof SessionsPatchParams)[]);
+
+export function singleSessionQueueTargetKey(
+  method: string,
+  params: Record<string, unknown> | undefined,
+): string | undefined {
+  const policy = SESSION_TARGET_POLICY_BY_METHOD.get(method);
+  if (
+    !params ||
+    !policy?.queueTarget ||
+    (policy.queueTarget === "patch" &&
+      Object.keys(params).some((field) => !SINGLE_QUEUE_PATCH_FIELDS.has(field)))
+  ) {
+    return undefined;
+  }
+  const field = policy.fields?.[0];
+  return field && normalizeOptionalString(params[field]);
 }
 
 export function sessionMutationTargetFields(method: string): readonly SessionMutationTargetField[] {

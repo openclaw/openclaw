@@ -28,6 +28,8 @@ function browser(connId: string, options: Parameters<typeof createDispatchTestHa
 }
 
 const key = "agent:main:main";
+const beta = "agent:research:beta";
+const twoAgentConfig = { agents: { entries: { main: {}, research: {} } } };
 const clear = { key, clearQueued: true };
 const withdraw = { sessionKey: key, runId: "old", discardPendingInput: true };
 const send = { sessionKey: key, message: "after", idempotencyKey: "new" };
@@ -96,9 +98,8 @@ it.each([
 });
 
 it("keeps disjoint chats on the same connection responsive while a clear is applying", async () => {
-  const config = { agents: { entries: { main: {}, research: {} } } };
   const dispatch = browser("viewer", {
-    buildRequestContext: () => ({ getRuntimeConfig: () => config }),
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
   });
   const apply = createEnteredGate();
   const starts: string[] = [];
@@ -110,15 +111,20 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
     }
   });
   const alpha = "agent:main:alpha";
-  const beta = "agent:research:beta";
   const requests = [dispatch("clear", "sessions.abort", { key: alpha, clearQueued: true })];
   try {
     await apply.entered;
     requests.push(
+      dispatch("alpha-patch", "sessions.patch", {
+        key: "alpha",
+        agentId: "main",
+        label: "renamed",
+      }),
       dispatch("alpha-send", "chat.send", { ...send, sessionKey: "alpha", agentId: "main" }),
       dispatch("leave-alpha", "sessions.messages.unsubscribe", { key: alpha, subscriptionId: "a" }),
       dispatch("watch-beta", "sessions.messages.subscribe", { key: beta, subscriptionId: "b" }),
       dispatch("view-beta", "sessions.viewers.set", { sessionKeys: [beta] }),
+      dispatch("patch-beta", "sessions.patch", { key: beta, label: "renamed" }),
     );
     for (const [name, sessionKey] of [
       ["cross-agent", beta],
@@ -132,9 +138,17 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
       );
     }
     requests.push(
-      dispatch("patch-beta", "sessions.patch", { key: beta, label: "renamed" }),
-      dispatch("send-after-patch", "chat.send", { ...send, sessionKey: beta }),
-      dispatch("after-patch", "sessions.abort", { key: beta, userInitiated: true }),
+      dispatch("read-beta", "sessions.patch", {
+        key: beta,
+        unread: false,
+        expectedMarkedUnreadAt: null,
+      }),
+      dispatch("plugin-beta", "sessions.pluginPatch", {
+        key: beta,
+        pluginId: "example",
+        namespace: "preferences",
+        value: true,
+      }),
       dispatch("unknown-stop", "sessions.abort", { runId: "run" }),
     );
     await dispatch("marker", "health");
@@ -143,49 +157,64 @@ it("keeps disjoint chats on the same connection responsive while a clear is appl
       "leave-alpha",
       "watch-beta",
       "view-beta",
+      "patch-beta",
       "cross-agent-stop",
       "cross-agent-send",
       "same-agent-stop",
       "same-agent-send",
+      "read-beta",
+      "plugin-beta",
       "marker",
     ]);
   } finally {
     apply.release();
     await Promise.all(requests);
   }
-  expect(starts.slice(-5)).toEqual([
-    "alpha-send",
-    "patch-beta",
-    "send-after-patch",
-    "after-patch",
-    "unknown-stop",
-  ]);
+  expect(starts.slice(-3)).toEqual(["alpha-patch", "alpha-send", "unknown-stop"]);
 });
 
-it("wakes a parked browser send when an earlier patch fails profile preparation", async () => {
-  const dispatch = browser("viewer");
-  const prepare = createEnteredGate();
-  vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
-    await prepare.wait();
-    throw new Error("fixture profile unavailable");
-  });
-  const starts: string[] = [];
-  handle.mockImplementation(({ req }) => {
-    starts.push(req.id);
-  });
-  const patch = dispatch("patch", "sessions.patch", { key, label: "renamed" }, "selected");
-  const failed = expect(patch).rejects.toThrow("fixture profile unavailable");
-  await prepare.entered;
-  const dependent = dispatch("send", "chat.send", send);
-  try {
-    await dispatch("marker", "health");
-    expect.soft(starts).toEqual(["marker"]);
-  } finally {
-    prepare.release();
-    await Promise.all([failed, dependent]);
-  }
-  expect(starts).toEqual(["marker", "send"]);
-});
+it.each([
+  ["an overlapping patch", "sessions.patch", { key: "main", agentId: "main", label: "renamed" }],
+  ["a sidebar move", "sessions.patch", { key: beta, sidebarParentKey: key }],
+  ["an archive", "sessions.patch", { key: beta, archived: true, expectedSessionId: "beta-id" }],
+  ["a model selection", "sessions.patch", { key: beta, model: "example/model" }],
+  ["an unscoped key", "sessions.patch", { key: "beta", label: "renamed" }],
+  ["a child creation", "sessions.create", { key: beta, parentSessionKey: key }],
+  ["a group rename", "sessions.groups.rename", { name: "before", to: "after" }],
+  [
+    "a bulk patch",
+    "sessions.patchMany",
+    { targets: [{ key: beta }, { key }], patch: { unread: false } },
+  ],
+] as const)(
+  "wakes a parked browser send when %s fails profile preparation",
+  async (_, method, params) => {
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+    });
+    const prepare = createEnteredGate();
+    vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+      await prepare.wait();
+      throw new Error("fixture profile unavailable");
+    });
+    const starts: string[] = [];
+    handle.mockImplementation(({ req }) => {
+      starts.push(req.id);
+    });
+    const mutation = dispatch("mutation", method, params, "selected");
+    const failed = expect(mutation).rejects.toThrow("fixture profile unavailable");
+    await prepare.entered;
+    const dependent = dispatch("send", "chat.send", send);
+    try {
+      await dispatch("marker", "health");
+      expect.soft(starts).toEqual(["marker"]);
+    } finally {
+      prepare.release();
+      await Promise.all([failed, dependent]);
+    }
+    expect(starts).toEqual(["marker", "send"]);
+  },
+);
 
 it.each(["applied", "failed", "cancelled"] as const)(
   "starts a later Stop when an earlier clear finishes profile preparation last (%s)",
@@ -248,9 +277,8 @@ it.each(["applied", "failed", "cancelled"] as const)(
 );
 
 it("lets a bounded Stop pass a parked roster and only disjoint earlier mutations", async () => {
-  const config = { agents: { entries: { main: {}, research: {} } } };
   const dispatch = browser("viewer", {
-    buildRequestContext: () => ({ getRuntimeConfig: () => config }),
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
   });
   const held = createEnteredGate();
   const apply = createEnteredGate();
