@@ -16,7 +16,6 @@ import {
   enqueueRequiredSystemEventEntry,
 } from "../infra/system-events.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
-import * as logger from "../logger.js";
 import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { fillSessionReadQueue, fillWriterQueue } from "./full-queues.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";

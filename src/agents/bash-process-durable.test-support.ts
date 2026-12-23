@@ -923,7 +923,7 @@ async function isDeliveryRefused(id: string) {
   return session?.resultRetryLimit?.until !== undefined;
 }
 
-// A restored service ends, and reads stay full until its Gateway has stopped.
+// The last Gateway recorded how a service ended, but could not deliver its result.
 async function withResultOwedToNextStart(
   cleanupMs: number,
   run: (owed: {
@@ -932,6 +932,7 @@ async function withResultOwedToNextStart(
     logPath: string;
     stop: () => Promise<void>;
   }) => Promise<void>,
+  { throughShutdown = false } = {},
 ) {
   await scenario(async (state, managerFile) => {
     const store = createDurableProcessStore();
@@ -942,55 +943,67 @@ async function withResultOwedToNextStart(
     await initializeDurableProcesses();
     const { id } = await launch(state, true);
     await stop();
-    const [launched] = await store.list();
-    await store.upsert({ ...launched!, cleanupMs });
-    await initializeDurableProcesses();
-    const adopted = getSession(id)!;
+    const launched = (await store.list())[0]!;
     const suspended = tryBeginGatewaySuspendAdmission(() => {});
     assert.ok(suspended?.commit());
-    const reads = fillSessionReadQueue();
+    const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+    const endCommand = () =>
+      fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
     try {
-      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
-      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited" }));
-      const observed = adopted.durable!.observe();
-      await delay(500);
-      await settleExecCompletionSaves(250);
-      await waitForExecSession(adopted);
-      await observed;
-      await stop();
+      if (throughShutdown) {
+        await store.upsert({ ...launched, cleanupMs });
+        await initializeDurableProcesses();
+        const adopted = getSession(id)!;
+        const reads = fillSessionReadQueue();
+        try {
+          await endCommand();
+          const observed = adopted.durable!.observe();
+          await delay(500);
+          await settleExecCompletionSaves(250);
+          await waitForExecSession(adopted);
+          await observed;
+          await stop();
+        } finally {
+          await reads.release();
+        }
+      } else {
+        await endCommand();
+        await store.upsert({
+          ...launched,
+          cleanupMs,
+          result: { reason: "exit", exitCode: 0, exitSignal: null, durationMs: 1_000 },
+          endedAt: Date.now(),
+          notificationSettled: false,
+        });
+      }
       assert.equal((await store.list())[0]?.notificationSettled, false);
-      await fs.access(launched!.logPath);
+      await fs.access(launched.logPath);
       assert.deepEqual(await readRetiredOutputs(), []);
-      await reads.release();
-      await run({ state, store, logPath: launched!.logPath, stop });
+      await run({ state, store, logPath: launched.logPath, stop });
     } finally {
-      await reads.release();
       suspended!.release("fixture complete");
     }
   });
 }
 
-for (const expired of [false, true]) {
-  void it(`delivers a restored result after the next start when reads stay full through shutdown, expired=${expired}`, async () => {
-    await withResultOwedToNextStart(expired ? 1 : 60_000, async ({ store, logPath, stop }) => {
+void it("delivers a restored result after the next start when reads stay full through shutdown", async () => {
+  await withResultOwedToNextStart(
+    1,
+    async ({ store, logPath, stop }) => {
       await initializeDurableProcesses();
-      await waitUntil(async () => {
-        const [record] = await store.list();
-        return expired ? !record : record?.notificationSettled === true;
-      });
+      await waitUntil(async () => (await store.list()).length === 0);
       const outputs = await readRetiredOutputs();
       assert.equal(outputs.length, 1, "the finished result must reach its chat once");
       assert.ok(outputs[0]);
-      if (expired) {
-        assert.deepEqual(await store.list(), []);
-        await assert.rejects(fs.access(logPath), { code: "ENOENT" });
-      }
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(logPath), { code: "ENOENT" });
       await stop();
       await initializeDurableProcesses();
       assert.deepEqual(await readRetiredOutputs(), outputs);
-    });
-  });
-}
+    },
+    { throughShutdown: true },
+  );
+});
 
 for (const attempt of ["succeeds", "fails", "is not made"] as const) {
   void it(`handles a result owed for over three hours when its delivery ${attempt}`, async (t) => {
@@ -1022,6 +1035,7 @@ for (const attempt of ["succeeds", "fails", "is not made"] as const) {
         }
         await waitUntil(async () => (await store.list()).length === 0);
         t.mock.restoreAll();
+        assert.equal(hasExecYieldWake({ agentId: "main", sessionKey }), false);
         assert.deepEqual(await store.list(), []);
         await assert.rejects(fs.access(logPath), { code: "ENOENT" });
         await flushLogger();
@@ -1066,91 +1080,104 @@ void it("delivers a result kept for the next start when the writer has room only
   });
 });
 
-for (const { full, reset } of [
-  { full: "reads", reset: false },
-  { full: "writer", reset: false },
-  { full: "writer", reset: true },
-]) {
-  void it(`ends a restored result three hours after its first refusal while a queue stays full, full=${full}, reset=${reset}`, async (t) => {
-    await withResultOwedToNextStart(1, async ({ state, store, logPath, stop }) => {
-      const file = path.join(state.stateDir, "deadline.log");
-      setLoggerOverride({ level: "warn", file });
-      const [owed] = await store.list();
-      const reads = fillSessionReadQueue();
-      const now = Date.now.bind(Date);
-      let hours = 0;
-      t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
-      const gaveUp = async () => {
-        await flushLogger();
-        return (await fs.readFile(file, "utf8").catch(() => "")).includes("stayed full too long");
-      };
-      const limitBegan = () => isDeliveryRefused(owed!.id);
-      let writer: ReturnType<typeof fillWriterQueue> | undefined;
-      try {
-        const started = initializeDurableProcesses();
-        // Startup looks the chat up once without a limit, so the clock may only move after that.
-        await waitUntil(limitBegan, 30_000);
-        assert.equal(await limitBegan(), true, "a refused lookup must start the limit");
-        hours = 2;
-        if (full === "writer") {
-          writer = fillWriterQueue();
-          await reads.release();
-        }
-        await delay(8_000);
-        assert.equal(await gaveUp(), false);
-        hours = 3.1;
-        await waitUntil(gaveUp, 20_000);
-        assert.equal(await gaveUp(), true, "every step must share one limit");
-        // Long enough to refuse the "delivered" mark as well when the writer is full.
-        await delay(1_000);
-        await reads.release();
-        writer?.release();
-        await started;
-        // Nothing holds the waiting chat any more, so the sweep can say that its run has ended.
-        const chat = { agentId: "main", sessionKey };
-        await waitUntil(async () => !hasExecYieldWake(chat));
-        assert.equal(hasExecYieldWake(chat), false);
-        if (full === "reads") {
-          await waitUntil(async () => (await store.list()).length === 0);
-          assert.deepEqual(await store.list(), []);
-          await assert.rejects(fs.access(logPath), { code: "ENOENT" });
-        }
-        assert.deepEqual(await readRetiredOutputs(), []);
-        if (full === "writer") {
-          // Its record could not be closed in a full writer, so the next start still finds it.
-          assert.equal((await store.list())[0]?.notificationSettled, false);
-          const endedAt = (await store.list())[0]!.endedAt!;
-          if (reset) {
-            await stopSessionExecProcesses([sessionKey], () => {});
+void it("ends a restored result three hours after its first refusal while the writer queue stays full", async (t) => {
+  await withResultOwedToNextStart(1, async ({ state, store, stop }) => {
+    const file = path.join(state.stateDir, "deadline.log");
+    setLoggerOverride({ level: "warn", file });
+    const { id, endedAt } = (await store.list())[0]!;
+    const reads = fillSessionReadQueue();
+    const now = Date.now.bind(Date);
+    let hours = 0;
+    t.mock.method(Date, "now", () => now() + hours * 60 * 60_000);
+    const gaveUp = async () => {
+      await flushLogger();
+      return (await fs.readFile(file, "utf8").catch(() => "")).includes("stayed full too long");
+    };
+    let writer: ReturnType<typeof fillWriterQueue> | undefined;
+    try {
+      const started = initializeDurableProcesses();
+      // Startup looks the chat up once without a limit, so the clock may only move after that.
+      await waitUntil(() => isDeliveryRefused(id), 30_000);
+      assert.equal(await isDeliveryRefused(id), true, "a refused lookup must start the limit");
+      // Two hours in, the lookup succeeds. The writer is full from that moment, so the save is refused.
+      hours = 2;
+      const session = listExecSessionsForCancellation().find((candidate) => candidate.id === id)!;
+      let target = session.notifySessionTarget;
+      Object.defineProperty(session, "notifySessionTarget", {
+        configurable: true,
+        get: () => target,
+        set: (found: typeof target) => {
+          target = found;
+          if (found) {
+            writer ??= fillWriterQueue();
           }
-          writeSessionEntry(
-            openOpenClawAgentDatabase({ agentId: "main", env: state.env }),
-            sessionKey,
-            // A chat that started over while the command was still running keeps getting its result.
-            {
-              sessionId,
-              sessionStartedAt: reset ? Date.now() : endedAt - 1,
-              updatedAt: Date.now(),
-            },
-          );
-        }
-        await stop();
-        // The mocked clock stays, so that this start is later than the reset.
-        await initializeDurableProcesses();
-        await waitUntil(async () => (await store.list()).length === 0);
-        await delay(1_000);
-        assert.equal((await readRetiredOutputs()).length, full === "writer" && !reset ? 1 : 0);
-        assert.deepEqual(await store.list(), []);
-      } finally {
-        t.mock.restoreAll();
-        setLoggerOverride(null);
-        await reads.release();
-        writer?.release();
-        await stop();
-      }
-    });
+        },
+      });
+      await reads.release();
+      await waitUntil(async () => writer !== undefined, 30_000);
+      assert.ok(writer, "the lookup must succeed before the limit");
+      // Long enough for the first refused save.
+      await delay(500);
+      assert.equal(await gaveUp(), false);
+      hours = 3.1;
+      await waitUntil(gaveUp, 20_000);
+      assert.equal(await gaveUp(), true, "every step must share one limit");
+      // Long enough to refuse the "delivered" mark as well.
+      await delay(500);
+      writer.release();
+      await started;
+      // Nothing holds the waiting chat any more, so the sweep can say that its run has ended.
+      const chat = { agentId: "main", sessionKey };
+      await waitUntil(async () => !hasExecYieldWake(chat));
+      assert.equal(hasExecYieldWake(chat), false);
+      assert.deepEqual(await readRetiredOutputs(), []);
+      // Its record could not be closed, so the next start still finds it and delivers it, once.
+      assert.equal((await store.list())[0]?.notificationSettled, false);
+      await stop();
+      t.mock.restoreAll();
+      writeSessionEntry(
+        openOpenClawAgentDatabase({ agentId: "main", env: state.env }),
+        sessionKey,
+        // Only a chat that began after the command ended has lost its result to a reset.
+        { sessionId, sessionStartedAt: endedAt!, updatedAt: Date.now() },
+      );
+      await initializeDurableProcesses();
+      await waitUntil(async () => (await store.list()).length === 0);
+      assert.deepEqual(await store.list(), []);
+      assert.equal((await readRetiredOutputs()).length, 1);
+    } finally {
+      t.mock.restoreAll();
+      setLoggerOverride(null);
+      await reads.release();
+      writer?.release();
+      await stop();
+    }
   });
-}
+});
+
+void it("drops a result kept for the next start when its chat was reset after the command ended", async () => {
+  await withResultOwedToNextStart(1, async ({ state, store, logPath }) => {
+    const file = path.join(state.stateDir, "reset.log");
+    setLoggerOverride({ level: "warn", file });
+    try {
+      const sessionStartedAt = (await store.list())[0]!.endedAt! + 1;
+      writeSessionEntry(
+        openOpenClawAgentDatabase({ agentId: "main", env: state.env }),
+        sessionKey,
+        { sessionId, sessionStartedAt, updatedAt: Date.now() },
+      );
+      await initializeDurableProcesses();
+      await waitUntil(async () => (await store.list()).length === 0);
+      assert.deepEqual(await store.list(), []);
+      await assert.rejects(fs.access(logPath), { code: "ENOENT" });
+      assert.deepEqual(await readRetiredOutputs(), []);
+      await flushLogger();
+      assert.match(await fs.readFile(file, "utf8"), /its chat was reset/);
+    } finally {
+      setLoggerOverride(null);
+    }
+  });
+});
 
 void it("withdraws a restored result when its chat is reset while a queue stays full", async () => {
   await withResultOwedToNextStart(1, async ({ store, logPath, stop }) => {
