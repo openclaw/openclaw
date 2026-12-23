@@ -431,7 +431,7 @@ export function resolveProgramFile(
     changedAwkPath?: boolean;
     expands?: (index: number) => boolean;
   },
-): { index: number; file: string } | null | "ambiguous" | "search" {
+): { index: number; file: string } | null | "ambiguous" | "search" | "multiple" {
   const spec = POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.find(
     (entry) => entry.flag === "<program>" && entry.names.includes(executable),
   );
@@ -441,6 +441,7 @@ export function resolveProgramFile(
   const awk = spec.names.includes("awk");
   let program: { index: number; file: string } | null = null;
   let backupSuffix = -1;
+  let multiple = false;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
     if (token === "--") {
@@ -528,7 +529,12 @@ export function resolveProgramFile(
       continue;
     }
     const file = value ?? argv[++index];
-    if (program || !file || file === "-") {
+    if (
+      !file ||
+      file === "-" ||
+      (program &&
+        (executable !== "sed" || context.expands?.(program.index) || context.expands?.(index)))
+    ) {
       return "ambiguous";
     }
     if (
@@ -544,12 +550,13 @@ export function resolveProgramFile(
     ) {
       return "search";
     }
+    multiple ||= program !== null;
     program = { index, file };
     if (last) {
       break;
     }
   }
-  return program;
+  return multiple ? "multiple" : program;
 }
 
 export function detectInterpreterInlineEvalArgv(

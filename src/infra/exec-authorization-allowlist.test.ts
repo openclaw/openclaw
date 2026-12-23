@@ -129,6 +129,21 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(false);
   });
 
+  it("matches the original two-file sed grant without granting a changed program", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [
+        { pattern: makeExecutable(cwd, "sed"), argPattern: "^-nf [.]/one -f [.]/two input$" },
+      ],
+    };
+    expect((await evaluate("sed -nf ./one -f ./two input", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sed -nf ./one -f ./three input", options)).allowlistSatisfied).toBe(
+      false,
+    );
+  });
+
   it("keeps a clustered sed file option eligible under the original grant", async () => {
     const cwd = makeExecApprovalsTempDir();
     const sed = makeExecutable(cwd, "sed");

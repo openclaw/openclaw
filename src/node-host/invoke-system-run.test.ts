@@ -1226,6 +1226,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     }
   });
 
+  it.runIf(process.platform !== "win32")(
+    "requires a grant for an expanded shell payload under skill trust",
+    async () => {
+      approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+      vi.stubEnv("PATH", "/bin:/usr/bin");
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        command: ["/bin/sh", "-c", 'bash -c "HOME=alternate; /bin/echo $PWD"'],
+        skillBinsCurrent: async () => [
+          { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
+        ],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+    },
+  );
+
   it("denies ./skill-bin even when autoAllowSkills trust entry exists", async () => {
     const { runCommand, sendInvokeResult, sendNodeEvent } = createInvokeSpies();
 

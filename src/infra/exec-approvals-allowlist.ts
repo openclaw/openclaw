@@ -695,11 +695,14 @@ async function evaluateAuthorizationPlan(params: {
         segment: candidate.sourceSegment,
         context,
       });
-      match = evaluation.match;
+      const requiresArguments =
+        segment.shellBinding === "multiple-programs" || candidate.sourceStep.dynamicShellPayload;
+      match = requiresArguments && !evaluation.match?.argPattern?.trim() ? null : evaluation.match;
       const assignment = candidate.sourceStep.assignment;
       if (
         match ||
-        ((!assignment || assignment === "inert") &&
+        (!requiresArguments &&
+          (!assignment || assignment === "inert") &&
           !candidate.reasons.includes("dynamic-assignment"))
       ) {
         satisfiedBy = await resolveSegmentSatisfaction({

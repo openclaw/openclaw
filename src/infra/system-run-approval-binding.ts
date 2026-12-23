@@ -29,6 +29,7 @@ import {
   PROGRAM_SEARCH_DENIED,
   resolveSystemRunMutableFileOperandTarget,
   unwrapSystemRunMutableFileOperandArgv,
+  UNBOUND_INTERPRETER,
   type SystemRunBindingFailure,
 } from "./system-run-mutable-file-operand.js";
 import {
@@ -224,6 +225,37 @@ export async function resolveMutableFileOperandSnapshot(params: {
     return target;
   }
   if (target.argvIndex === null) {
+    if (params.shellCommand?.includes("\n")) {
+      const plan = await planShellAuthorization({
+        command: params.shellCommand,
+        shellArgv: params.argv,
+        cwd: params.cwd,
+        env: params.env,
+      });
+      const commands = plan.ok
+        ? plan.groups.flatMap((group) =>
+            group.candidates.map((candidate) => candidate.sourceSegment),
+          )
+        : plan.inspection;
+      if (!Array.isArray(commands) || commands.length === 0) {
+        return UNBOUND_INTERPRETER;
+      }
+      const segments = segmentsForInspection(commands);
+      if (segments.some((segment) => segment.shellBinding === "changed-path")) {
+        return UNBOUND_LOOKUP;
+      }
+      for (const segment of segments) {
+        const nested = await resolveSystemRunMutableFileOperandTarget({
+          argv: segment.argv,
+          env: params.env,
+          cwd: params.cwd,
+          shellCommand: null,
+        });
+        if (!nested.ok || nested.argvIndex !== null) {
+          return UNBOUND_INTERPRETER;
+        }
+      }
+    }
     return { ok: true, snapshot: null };
   }
   const filePath =
@@ -247,10 +279,12 @@ export async function resolveMutableFileOperandSnapshot(params: {
 
 export async function revalidateApprovedMutableFileOperand(params: {
   snapshot: SystemRunApprovalFileOperand;
+  env?: NodeJS.ProcessEnv;
   argv: string[];
   cwd: string | undefined;
 }): Promise<boolean> {
   const current = await resolveMutableFileOperandSnapshot({
+    env: params.env,
     argv: params.argv,
     cwd: params.cwd,
     shellCommand: null,

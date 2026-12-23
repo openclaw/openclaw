@@ -603,6 +603,12 @@ export type SystemRunBindingFailure = {
   reason?: "unsupported-command-shape";
 };
 
+export const UNBOUND_INTERPRETER = {
+  ok: false,
+  reason: "unsupported-command-shape",
+  message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+} as const;
+
 export const PROGRAM_SEARCH_DENIED = {
   ok: false,
   message:
@@ -666,7 +672,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     if (program === "search") {
       return PROGRAM_SEARCH_DENIED;
     }
-    if (program === "ambiguous" || unwrapped.opaqueMultiplexerSeen) {
+    if (typeof program === "string" || unwrapped.opaqueMultiplexerSeen) {
       return {
         ok: false,
         message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
@@ -683,11 +689,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
         cwd: params.cwd,
       })
     ) {
-      return {
-        ok: false,
-        reason: "unsupported-command-shape",
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
-      };
+      return UNBOUND_INTERPRETER;
     }
     return { ok: true, argvIndex: null };
   }

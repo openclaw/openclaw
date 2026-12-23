@@ -416,6 +416,13 @@ function possibleVariable(
   };
 }
 
+function isReadOnlyTarget(shell: string, name: string, variable: VariableAttribute | undefined) {
+  return (
+    variable?.readOnly ||
+    ((!shell || shell === "bash" || shell === "sh") && BASH_READONLY_TARGETS.has(name))
+  );
+}
+
 function variableState(shell: ShellAttributes, name: string, global = false) {
   const local = shell.variables.get(name);
   const owner = shell.shadowed.get(name);
@@ -796,12 +803,15 @@ function recordStandaloneAssignment(
         Object.assign(context, prior);
       }
       const previous = variableState(attributes, target);
+      if (isReadOnlyTarget(shell, target, previous)) {
+        return true;
+      }
       if (array && !previous?.array) {
         attributes.variables.set(target, { ...previous, array: true });
       }
       const type = previous?.type;
       if (!effect && type !== "reference" && (type !== "integer" || numeric)) {
-        return;
+        return false;
       }
       const exported =
         attributes.autoExport || (previous?.exported ?? inheritedExport(target, state));
@@ -813,7 +823,7 @@ function recordStandaloneAssignment(
           written: true,
         });
         if (!exported || effect === "search") {
-          return;
+          return false;
         }
       }
       if (!wrapper) {
@@ -831,6 +841,7 @@ function recordStandaloneAssignment(
       } else if (loop && context.kind === "opaque" && !dynamic) {
         output.risks.push({ kind: "dynamic-assignment", span });
       }
+      return false;
     },
   });
 }
@@ -962,9 +973,10 @@ type WrapperPayload = {
 function recordCommandRisks(
   parsed: CommandArgv,
   target: number,
-  span: SourceSpan,
+  step: RecordedCommandStep,
   output: MutableExplanation,
 ): WrapperPayload | null {
+  const { span } = step;
   const { argv, dynamicArguments } = parsed;
   const executable = argv[0];
   if (!executable) {
@@ -999,10 +1011,9 @@ function recordCommandRisks(
     const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
-    if (
-      !dynamicArguments.some((argument) => argument.value === shellWrapperPayload) &&
-      canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
-    ) {
+    if (dynamicArguments.some((argument) => argument.value === shellWrapperPayload)) {
+      step.dynamicShellPayload = true;
+    } else if (canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)) {
       const spanBase = payloadBaseFromArguments(shellWrapperPayload, parsed.arguments);
       if (spanBase) {
         wrapperPayload = {
@@ -1121,7 +1132,6 @@ function visitNode(
     node.namedChildren.every((child) => child.type === "variable_name" || child.text === "-v")
   ) {
     const owner = normalizeExecutableToken(state.shellArgv[0] ?? "");
-    const bash = !owner || owner === "bash" || owner === "sh";
     for (const child of node.namedChildren) {
       if (child.type === "variable_name") {
         const name = child.text;
@@ -1129,7 +1139,7 @@ function visitNode(
           conditional,
           builtin: "unset",
           update(shell, uncertain) {
-            if ((bash && BASH_READONLY_TARGETS.has(name)) || variableState(shell, name)?.readOnly) {
+            if (isReadOnlyTarget(owner, name, variableState(shell, name))) {
               return true;
             }
             if (!uncertain && isHostExecutionEnvVarName(name)) {
@@ -1241,7 +1251,7 @@ function visitNode(
         const returns =
           builtin === "return" ||
           (index > 0 && parsed.dynamicArguments.some((arg) => arg === parsed.arguments[index - 1]));
-        let wrapperPayload = recordCommandRisks(parsed, index, span, output);
+        let wrapperPayload = recordCommandRisks(parsed, index, step, output);
         let trapBody: FunctionAction[] | undefined;
         if (builtin === "trap" && step.argv.length > index + 2) {
           const first = index + (step.argv[index + 1] === "--" ? 2 : 1);
@@ -1251,8 +1261,7 @@ function visitNode(
             argument &&
             handler &&
             handler !== "-" &&
-            !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler) &&
-            !parsed.dynamicArguments.includes(argument)
+            !/^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler)
           ) {
             const spanBase = payloadBaseFromArgument(argument, handler);
             if (spanBase) {

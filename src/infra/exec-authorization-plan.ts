@@ -182,7 +182,12 @@ async function commandSegmentFromStep(
     env: context.env,
     unknownInheritedEnv: context.unknownInheritedEnv,
   });
-  const programIndex = typeof selection === "string" ? selection : (selection?.index ?? null);
+  const multiplePrograms = selection === "multiple" && !assignment;
+  const programIndex = multiplePrograms
+    ? null
+    : typeof selection === "string"
+      ? selection
+      : (selection?.index ?? null);
   const scriptIndex =
     programIndex ??
     (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (assignment || step.text.includes("~"))
@@ -209,7 +214,9 @@ async function commandSegmentFromStep(
       )
     : await commandSegmentFromArgv(step.argv, context);
   segment.raw = step.text;
-  if (step.assignment) {
+  if (multiplePrograms) {
+    segment.shellBinding = "multiple-programs";
+  } else if (step.assignment) {
     segment.shellBinding = "unverified";
   }
   const executable = step.executable;

@@ -385,7 +385,13 @@ export async function processGatewayAllowlist(
     return deny(deniedReason);
   }
   let mutableFileBinding: SystemRunMutableFileBinding | undefined;
-  if (policyRequiresAsk || durableApprovalRequiresBinding) {
+  const inspectionSegments = segmentsForInspection(allowlistEval.segments);
+  if (
+    policyRequiresAsk ||
+    durableApprovalRequiresBinding ||
+    (allowlistSatisfied &&
+      inspectionSegments.some((segment) => segment.shellBinding === "changed-path"))
+  ) {
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
         ? { kind: "segments", segments: allowlistEval.segments }
@@ -472,7 +478,6 @@ export async function processGatewayAllowlist(
       };
     }
   }
-  const inspectionSegments = segmentsForInspection(allowlistEval.segments);
   const requiresAsk =
     policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand = allowlistEval.segments.some((segment) => segment.inspection)

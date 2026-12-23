@@ -651,6 +651,7 @@ async function revalidateSystemRunApprovedPathBindings(
     argv: phase.argv,
     cwd: phase.cwd,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
+    env: phase.env,
     executableBinding: phase.executableBinding,
     mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
   });
@@ -679,6 +680,7 @@ async function executeSystemRunPhase(
           argv: phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
+          env: phase.env,
         })
       : null;
   if (expectedMutableFileOperand && !expectedMutableFileOperand.ok) {
