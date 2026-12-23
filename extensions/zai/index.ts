@@ -67,12 +67,17 @@ function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
       transformProviderStreamMessages(
         stream,
         (message) => {
+          if (message.stopReason !== "error") {
+            return;
+          }
+          const code = message.errorCode?.trim();
+          if (!code || !PLAN_WINDOW_CODES.has(code)) {
+            return;
+          }
+          const text = message.errorMessage?.replace(/; Retry-After: \S+ seconds$/, "");
           if (
-            message.stopReason === "error" &&
-            message.errorCode &&
-            PLAN_WINDOW_CODES.has(message.errorCode.trim()) &&
-            (CODE_ONLY_429.test(message.errorMessage ?? "") ||
-              (message.errorCode === "1314" && message.errorMessage === EXPIRED_ENTERPRISE_PLAN))
+            CODE_ONLY_429.test(text ?? "") ||
+            (code === "1314" && text === EXPIRED_ENTERPRISE_PLAN)
           ) {
             message.errorType = "usage_limit_reached";
           }

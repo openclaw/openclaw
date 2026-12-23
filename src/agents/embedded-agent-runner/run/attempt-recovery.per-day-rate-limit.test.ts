@@ -180,6 +180,10 @@ it.each([
 
 it.each([
   ["1113", "Insufficient balance or no resource package. Please recharge."],
+  [
+    "1113",
+    "Insufficient balance or no resource package. Please recharge.; Retry-After: 30 seconds",
+  ],
   ["1316", "Usage limit reached for the past 5 hours. Insufficient balance for extra usage."],
   ["1318", "Usage limit reached. Extra usage is not available due to monthly spend limit."],
 ])("preserves billing for a Z.AI 429 with funding evidence (%s)", async (code, message) => {
@@ -189,12 +193,19 @@ it.each([
 
 it.each([
   ["1308", '429 {"code":"1308"}'],
+  ["1308", '429 {"code":"1308"}; Retry-After: 30 seconds'],
+  ["1314", "429 status code (no body); Retry-After: 0.5 seconds"],
   ["1113", '429: {"code":1113}'],
   [
     "1314",
     "429 Your enterprise package has expired. Please contact your enterprise administrator.",
   ],
+  [
+    "1314",
+    "429 Your enterprise package has expired. Please contact your enterprise administrator.; Retry-After: 30 seconds",
+  ],
 ])("recognizes a Z.AI plan limit in the projected response (%s)", async (code, message) => {
   const { assistant } = await zaiFailure(code, message);
+  expect(assistant.errorMessage).toBe(message);
   expect(assistant.errorType).toBe("usage_limit_reached");
 });
