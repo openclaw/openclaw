@@ -760,3 +760,55 @@ it.each([
       expect(() => authorization.assertCurrent()).toThrow("session changed before chat.send");
     }),
 );
+
+it.each([false, true])(
+  "chat.send admitted for an absent session adopts a sender creation only in the admitted physical store (replaced=%s)",
+  (replaced) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const original = state.statePath("original-store");
+      const replacement = state.statePath("replacement-store");
+      const selected = state.statePath("selected-store");
+      const cfg = { ...rolePolicyConfig(), session: { store: `${selected}/sessions.json` } };
+      const client = roleClient("write", "store-sender");
+      const senderId = client.authenticatedUserProfile!.profileId;
+      const writeStore = (directory: string, sessionKey: string, sessionId: string) => {
+        fs.mkdirSync(directory, { recursive: true });
+        const database = openOpenClawAgentDatabase({
+          agentId: "main",
+          path: `${directory}/openclaw-agent.sqlite`,
+        });
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey, storePath: database.path },
+          { sessionId, updatedAt: 1, visibility: "shared", createdActor: createdActor(senderId) },
+        );
+        return database.path;
+      };
+      writeStore(original, "agent:main:unrelated", "unrelated");
+      writeStore(replacement, "agent:main:unrelated", "unrelated");
+      fs.symlinkSync(original, selected, "junction");
+      const authorization = await authorize(client, session, () => cfg);
+      using _ = { [Symbol.dispose]: () => authorization.release?.() };
+      authorization.assertCurrent();
+      if (replaced) {
+        fs.unlinkSync(selected);
+        fs.symlinkSync(replacement, selected, "junction");
+      }
+      const databasePath = writeStore(replaced ? replacement : original, session.sessionKey, "new");
+      const created = loadExactSessionEntryReadOnly({
+        ...session,
+        storePath: databasePath,
+      })!.entry;
+      const adoption = authorization.adoptConcurrentSessionCreation!({
+        ...session,
+        sessionId: created.sessionId,
+        lifecycleRevision: created.lifecycleRevision,
+        assertAdoptedEntry: () => {},
+      });
+      if (replaced) {
+        await expect(adoption).rejects.toThrow("session changed before chat.send");
+        return;
+      }
+      await adoption;
+      authorization.assertCurrent();
+    }),
+);
