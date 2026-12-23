@@ -358,7 +358,43 @@ describe("sessions_search tool", () => {
     expectSearch(requests, "main", ["global"]);
   });
 
-  it("refuses a shared channel transcript when the caller is in a thread", async () => {
+  it.each([
+    {
+      messageProvider: "discord",
+      conversationId: "4321",
+      chatType: "channel" as const,
+      messageThreadId: undefined,
+    },
+    {
+      messageProvider: "matrix",
+      conversationId: "room",
+      chatType: "group" as const,
+      messageThreadId: "one",
+    },
+  ])(
+    "verifies the channel peer independently of the active thread for $messageProvider",
+    async (facts) => {
+      const sessionKey = `agent:main:${facts.messageProvider}:channel:${facts.conversationId}`;
+      const origin = { ...facts, sessionKey, accountId: "default" };
+      const requests: CallGatewayRequest[] = [];
+      const tool = createTool({
+        agentSessionKey: sessionKey,
+        agentThreadId: facts.messageThreadId,
+        requests,
+      });
+      const run = () => search(tool, { recoverCurrent: true });
+      for (const conflict of [{ conversationId: "elsewhere" }, { messageThreadId: "two" }]) {
+        expect((await asCaller(run, { ...origin, ...conflict })).details).toMatchObject({
+          status: "forbidden",
+        });
+      }
+      expect(requests).toEqual([]);
+      expect((await asCaller(run, origin)).details).toMatchObject({ results: [] });
+      expect(readSessionRecovery(requests[0]?.params)?.topic).toMatchObject(origin);
+    },
+  );
+
+  it("refuses a shared channel transcript without independently verified origin", async () => {
     const route = (threadId: string) =>
       resolveThreadSessionKeys({
         baseSessionKey: "agent:main:clickclack:channel:channel:alpha",

@@ -287,33 +287,39 @@ function resolveRecoveryTopic(
       : undefined;
   }
   const route = resolveSessionConversationRef(key, { bundledFallback: false });
-  if (messageProvider === "slack" && chatType !== "direct") {
-    const room = route?.baseConversationId.toLowerCase();
+  if (!route) {
+    return delivery?.peerKind === "direct" &&
+      chatType === "direct" &&
+      suffix.threadId &&
+      suffix.threadId === messageThreadId
+      ? topic
+      : undefined;
+  }
+  if (route.channel !== messageProvider || chatType === "direct") {
+    return undefined;
+  }
+  if (messageProvider === "slack") {
+    const room = route.baseConversationId.toLowerCase();
     const workspaceRoom =
       origin.groupSpace && `team:${origin.groupSpace}:channel:${conversationId}`.toLowerCase();
-    if (!room || (room !== conversationId.toLowerCase() && room !== workspaceRoom)) {
+    if (room !== conversationId.toLowerCase() && room !== workspaceRoom) {
       return undefined;
     }
     if (!suffix.threadId) {
       const rootEntryId = typeof entry === "function" ? entry() : entry;
       return rootEntryId ? { ...topic, rootEntryId } : undefined;
     }
-  }
-  const routedThread = route?.threadId ?? suffix.threadId;
-  if (!messageThreadId || (route && route.channel !== messageProvider)) {
+  } else if (route.baseConversationId !== conversationId) {
     return undefined;
   }
-  if (
-    messageProvider === "telegram" &&
-    (route?.baseConversationId !== conversationId || chatType !== "group")
-  ) {
-    return undefined;
+  const routedThread = route.threadId ?? suffix.threadId;
+  if (routedThread) {
+    return routedThread === messageThreadId ? topic : undefined;
   }
-  return (
-    routedThread
-      ? routedThread === messageThreadId
-      : route?.kind === "channel" && route.rawId === messageThreadId
-  )
+  if (!messageThreadId) {
+    return topic;
+  }
+  return (messageProvider === "discord" ? route.rawId === messageThreadId : bound != null)
     ? topic
     : undefined;
 }
