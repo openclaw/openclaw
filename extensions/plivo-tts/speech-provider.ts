@@ -48,7 +48,7 @@ const ULAW_8K: PlivoOutputFormat = { container: "raw", encoding: "pcm_mulaw", sa
 
 type PlivoProviderConfig = {
   authId?: string;
-  authToken?: string;
+  apiKey?: string;
   voiceId: string;
   language?: PlivoLanguage;
   pace?: number;
@@ -82,8 +82,9 @@ function normalizePlivoProviderConfig(rawConfig: Record<string, unknown>): Plivo
   const raw = asOptionalRecord(providers?.plivo);
   return {
     authId: trimToUndefined(raw?.authId),
-    // The auth token lives in the shared apiKey slot so host SecretRef resolution covers it.
-    authToken: normalizeResolvedSecretInputString({
+    // The auth token stays in the shared apiKey slot: host SecretRef resolution covers it, and
+    // the host passes this normalized config back through readPlivoProviderConfig.
+    apiKey: normalizeResolvedSecretInputString({
       value: raw?.apiKey,
       path: "tts.providers.plivo.apiKey",
     }),
@@ -100,10 +101,10 @@ function readPlivoProviderConfig(config: SpeechProviderConfig): PlivoProviderCon
 }
 
 function resolvePlivoCredentials(
-  config: Pick<PlivoProviderConfig, "authId" | "authToken">,
+  config: Pick<PlivoProviderConfig, "authId" | "apiKey">,
 ): { authId: string; authToken: string } | undefined {
   const authId = config.authId ?? trimToUndefined(process.env.PLIVO_AUTH_ID);
-  const authToken = config.authToken ?? trimToUndefined(process.env.PLIVO_AUTH_TOKEN);
+  const authToken = config.apiKey ?? trimToUndefined(process.env.PLIVO_AUTH_TOKEN);
   if (!authId || !authToken || !PLIVO_AUTH_ID_PATTERN.test(authId)) {
     return undefined;
   }

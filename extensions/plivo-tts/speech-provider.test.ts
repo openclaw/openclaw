@@ -88,6 +88,28 @@ describe("plivo speech provider", () => {
     });
   });
 
+  it("keeps configured credentials after the host resolves the provider config", async () => {
+    vi.stubEnv("PLIVO_AUTH_ID", undefined);
+    vi.stubEnv("PLIVO_AUTH_TOKEN", "env-token");
+    const providerConfig = provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: { providers: { plivo: { authId: AUTH_ID, apiKey: AUTH_TOKEN } } },
+      timeoutMs: 30_000,
+    });
+    assert(providerConfig, "Expected resolved Plivo config");
+    const expected = `Basic ${Buffer.from(`${AUTH_ID}:${AUTH_TOKEN}`).toString("base64")}`;
+
+    await provider.synthesize({ ...request, providerConfig });
+    expect(new Headers(lastCall().init.headers).get("authorization")).toBe(expected);
+
+    vi.stubEnv("PLIVO_AUTH_TOKEN", undefined);
+    expect(await provider.isConfiguredAsync?.({ providerConfig, timeoutMs: 5_000 })).toBe(true);
+    fetchMock.mockClear().mockResolvedValueOnce(Response.json({ objects: [] }));
+    await provider.listVoices?.({ providerConfig });
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(new Headers(init.headers).get("authorization")).toBe(expected);
+  });
+
   it("reads credentials from the environment", async () => {
     vi.stubEnv("PLIVO_AUTH_ID", AUTH_ID);
     vi.stubEnv("PLIVO_AUTH_TOKEN", AUTH_TOKEN);

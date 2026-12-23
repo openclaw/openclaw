@@ -89,7 +89,7 @@ Copy your Auth ID and Auth Token from the [Plivo console](https://cx.plivo.com),
 | Voice note | MP3, 44.1 kHz (no Opus output) |
 | Telephony  | Raw μ-law, 8 kHz               |
 
-Telephony audio is already 8 kHz μ-law, so [Voice Call](/plugins/voice-call) passes it to the carrier without resampling.
+[Voice Call](/plugins/voice-call) can play this telephony audio without resampling on Twilio calls with `streaming.enabled`. Calls carried by Plivo do not use it: they speak through Plivo's own `<Speak>` voices, or through the realtime provider's voice when `realtime.enabled` is set.
 
 ## Directives
 
