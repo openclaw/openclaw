@@ -42,3 +42,13 @@ it("keeps voice rows keyed through streaming updates and reordered speaker turns
   expect(updated[0]?.querySelector(".agent-chat__voice-turn-stream")).not.toBeNull();
   expect(view.container.querySelector("strong")).toBeNull();
 });
+
+it("trims caption text like the saved message it becomes", () => {
+  const view = mountSolid(RealtimeTalkConversation, {
+    assistantName: "Scout",
+    entries: [{ id: "a", role: "assistant", text: " No problem.\n\n", isStreaming: false }],
+  });
+  expect(view.container.querySelector(".agent-chat__voice-turn-text")?.textContent).toBe(
+    "No problem.",
+  );
+});
