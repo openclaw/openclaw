@@ -667,6 +667,29 @@ it("records external installation without claiming an updater attempt", () => {
   });
 });
 
+it.runIf(process.platform === "linux")(
+  "checks installed builds without spawning system gzip",
+  () => {
+    const root = tempDirs.make("openclaw-first-hop-build-");
+    makeSource("2026.11.1", root);
+    const source = fs.readFileSync(
+      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
+      "utf8",
+    );
+    const check = source.slice(
+      source.indexOf("assert_installed_build()"),
+      source.indexOf("setup_lane()"),
+    );
+    fs.writeFileSync(path.join(root, "gzip"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+    const script = `${check}
+      package_root() { echo "$ROOT/package"; }
+      assert_installed_build "$ROOT/source.tgz" "$ROOT/result"`;
+    execFileSync("bash", ["-ec", script], {
+      env: { ...process.env, ROOT: root, PATH: `${root}:${process.env.PATH}` },
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "accepts only protected database snapshots owned by successful lane updates",
   () => {

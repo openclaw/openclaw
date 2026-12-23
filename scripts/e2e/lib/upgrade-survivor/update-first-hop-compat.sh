@@ -267,7 +267,7 @@ record_service_state() {
 
 assert_installed_build() {
   local expected_package="$1" output="$2"
-  tar -xOf "$expected_package" package/dist/build-info.json \
+  tar -I "node scripts/e2e/lib/update-fixture-gzip.mjs" -xOf "$expected_package" package/dist/build-info.json \
     >"$output.expected" 2>"$output.tar.stderr"
   cp "$(package_root)/dist/build-info.json" "$output"
   if ! cmp -s "$output.expected" "$output"; then
