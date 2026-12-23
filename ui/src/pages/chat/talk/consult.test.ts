@@ -347,7 +347,9 @@ describe("RealtimeTalkSession consult handoff", () => {
       const consult = start();
 
       await vi.advanceTimersByTimeAsync(499);
-      if (!silent) expect(submit).not.toHaveBeenCalled();
+      if (!silent) {
+        expect(submit).not.toHaveBeenCalled();
+      }
       await vi.advanceTimersByTimeAsync(1);
       await consult;
 
