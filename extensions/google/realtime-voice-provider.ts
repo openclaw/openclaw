@@ -714,6 +714,8 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       functionResponse.scheduling = FunctionResponseScheduling.WHEN_IDLE;
       if (options?.willContinue === true) {
         functionResponse.willContinue = true;
+      } else if (options?.preferSilent === true) {
+        functionResponse.scheduling = FunctionResponseScheduling.SILENT;
       }
     } else if (options?.willContinue === true) {
       this.rejectToolResult(

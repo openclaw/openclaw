@@ -331,9 +331,11 @@ export function submitTalkRealtimeRelayToolResult(
       ? {
           ...params,
           result: buildAlreadyDeliveredToolResult(),
-          options: forced
-            ? { ...params.options, suppressResponse: true }
-            : { ...params.options, ...suppressedToolResultOptions(session) },
+          options: {
+            ...params.options,
+            ...(suppressedToolResultOptions(session) ?? { preferSilent: true }),
+            ...(forced ? { suppressResponse: true } : {}),
+          },
         }
       : { ...params, result: spoken?.result ?? params.result },
   );

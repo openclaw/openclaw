@@ -378,7 +378,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
   const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
-    options: providerOptions,
+    options: providerOptions ?? (params.options?.preferSilent ? { preferSilent: true } : undefined),
     turnId,
     epoch: session.toolResultEpoch,
   };

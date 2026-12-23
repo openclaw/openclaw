@@ -73,6 +73,7 @@ export type RealtimeVoiceToolCallEvent = {
 
 export type RealtimeVoiceToolResultOptions = {
   suppressResponse?: boolean;
+  preferSilent?: boolean;
   willContinue?: boolean;
 };
 
