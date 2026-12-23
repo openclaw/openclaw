@@ -442,6 +442,7 @@ it.each([
 
 it.each([
   ["wrapStreamFn", true, undefined, true, true],
+  ["wrapStreamFn", true, undefined, false, true, "/alternate/v1/messages"],
   ["wrapStreamFn", false, undefined, false, true],
   ["wrapStreamFn", undefined, undefined, false, true],
   ["wrapStreamFn", true, { enabled: false }, false, true],
@@ -450,9 +451,13 @@ it.each([
   ["wrapSimpleCompletionStreamFn", true, undefined, false, true],
 ] as const)(
   "%s applies the Messages search decision (allowed %s, config %j, inject %s, supportsTools %s)",
-  async (hook, allowed, search, inject, supportsTools) => {
+  async (hook, allowed, search, inject, supportsTools, routePath?: string) => {
     const body = searchCatalog(["web_search"], "admitted");
     const row = body.providers[0];
+    if (routePath) {
+      row.routes[0].path = routePath;
+      row.offers[0].route = row.nativeBaseUrl + routePath;
+    }
     await fixture(
       async ({ provider, prepare, seen }) => {
         const model = await prepare();

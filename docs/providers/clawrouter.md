@@ -201,7 +201,7 @@ hosted `web_search`. The catalog for your key must advertise both:
 - `nativeCapabilities.version` `clawrouter.native-capabilities.v1` with `web_search` in the
   selected endpoint's `hostedTools` (`nativeCapabilities.endpoints.responses.hostedTools` or
   `nativeCapabilities.endpoints.messages.hostedTools`)
-- on the exact eligible Responses or native Messages offer, `hostedToolAdmission.version`
+- on the eligible Responses offer or the native `/v1/native/anthropic/v1/messages` offer, `hostedToolAdmission.version`
   `clawrouter.hosted-tool-admission.v1` and `hostedToolAdmission.web_search`
   `admitted`
 

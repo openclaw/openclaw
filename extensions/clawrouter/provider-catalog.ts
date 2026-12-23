@@ -429,6 +429,7 @@ function buildRoutedModel(
       hostedWebSearchAdmitted =
         provider.id === "anthropic" &&
         endpoint === "messages" &&
+        messages.url === `${rootUrl}/v1/native/anthropic/v1/messages` &&
         admitsHostedWebSearch(messages.hostedToolAdmission);
     } else {
       const legacyRoute = provider.routes.find(
