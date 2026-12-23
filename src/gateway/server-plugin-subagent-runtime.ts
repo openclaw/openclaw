@@ -209,6 +209,7 @@ export function createGatewaySubagentRuntime(
       },
       {
         resolveGatewayContext,
+        ...(!scope?.client && scope?.pluginId ? { pluginRuntimeOwnerId: scope.pluginId } : {}),
         ...(!scope?.client && canTrustedOfficialPluginRequestScopes(scope ?? {})
           ? { operatorRoleActor: { kind: "system" as const } }
           : {}),

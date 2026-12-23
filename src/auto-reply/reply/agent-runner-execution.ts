@@ -164,6 +164,7 @@ async function executeAgentTurnInternalLoop(
     params.sessionCtx.Surface ??
     params.sessionCtx.Provider;
   const shouldSurfaceToControlUi = isInternalMessageChannel(messageProvider);
+  const compactionNotices = { enabled: shouldNotifyUserAboutCompaction(runtimeConfig) };
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(runId);
   if (params.sessionKey) {
     registerAgentRunContext(runId, {
@@ -174,6 +175,7 @@ async function executeAgentTurnInternalLoop(
       lifecycleGeneration,
       verboseLevel: params.resolvedVerboseLevel,
       isControlUiVisible: shouldSurfaceToControlUi,
+      webchatCompactionNotices: shouldSurfaceToControlUi && compactionNotices.enabled,
       ...internalTurnRunProjection(
         params.followupRun.run.inputProvenance,
         shouldSurfaceToControlUi,
@@ -386,7 +388,6 @@ async function executeAgentTurnInternalLoop(
       },
     };
   };
-  const notifyUserAboutCompaction = shouldNotifyUserAboutCompaction(runtimeConfig);
   let cycle: AgentFallbackCycleResult;
   let liveModelSwitchRetries = 0;
   const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
@@ -443,7 +444,7 @@ async function executeAgentTurnInternalLoop(
         presentation,
         directBlockDeliveries,
         createAgentRunStartCallbacks,
-        notifyUserAboutCompaction,
+        compactionNotices,
         timing: agentTurnTiming,
         modelPatch,
         shouldSurfaceToControlUi,

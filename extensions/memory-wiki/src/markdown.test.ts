@@ -37,6 +37,26 @@ it.each([
   expect(slugifyWikiSegment(input)).toBe(expected);
 });
 
+it.each(["\n", "\r\n"])("requires a complete closing frontmatter line with %j", (eol) => {
+  const header = ["---", "id: entity.example", "---draft: true", "title: Example"].join(eol);
+  expect(parseWikiMarkdown(header)).toEqual({
+    hasFrontmatter: false,
+    frontmatter: {},
+    body: header,
+  });
+  const frontmatter = { id: "entity.example", "---draft": true, title: "Example" };
+  expect(parseWikiMarkdown(header + eol + "---")).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "",
+  });
+  expect(parseWikiMarkdown([header, "---  ", "# Body"].join(eol))).toEqual({
+    hasFrontmatter: true,
+    frontmatter,
+    body: "# Body",
+  });
+});
+
 describe("human Notes blocks", () => {
   const start = "<!-- openclaw:human:start -->";
   const end = "<!-- openclaw:human:end -->";
@@ -144,6 +164,16 @@ it.each(["Plain", "[x]", "[x", "]", "a\\", "`C:\\x[y]`", "*raw* _text_ &amp; <ta
     }
   },
 );
+
+it("keeps external Markdown links and images out of vault targets", () => {
+  const markdown = [
+    "![Logo](//cdn.example.org/logo.svg)",
+    "[Repository](git+ssh://example.org/team/repo)",
+    "[Call](matrix.to-v2:room)",
+    "[Local note](./team+notes.md#agenda)",
+  ].join("\n\n");
+  expect(extractWikiLinks(markdown, "entities/guide.md")).toEqual(["entities/team+notes.md"]);
+});
 
 it("filters literal links while parsing CommonMark destinations", () => {
   const markdown = [

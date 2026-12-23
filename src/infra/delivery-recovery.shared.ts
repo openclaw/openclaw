@@ -306,6 +306,7 @@ function createRecoveryClaim(limit = Number.POSITIVE_INFINITY) {
 
 export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntry>(scheduling?: {
   maxConcurrentLanes: number;
+  shouldInspect?: (entry: T, now: number) => boolean;
 }) {
   const withClaim = createRecoveryClaim();
   const withDrainClaim = createRecoveryClaim();
@@ -319,6 +320,7 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
     },
 
     async scan(options: DeliveryRecoveryScanOptions<T>): Promise<void> {
+      const scanStartedAt = Date.now();
       let stopped = false;
       const scanEntries = async (entries: readonly T[]) => {
         for (const entry of entries) {
@@ -331,6 +333,10 @@ export function createDeliveryRecoveryCoordinator<T extends DeliveryRecoveryEntr
             break;
           }
 
+          if (scheduling?.shouldInspect?.(entry, scanStartedAt) === false) {
+            options.onClaimConflict?.(entry);
+            continue;
+          }
           const claim = await withClaim(entry.id, async () => {
             const current = await options.loadEntry(entry.id);
             if (!current) {

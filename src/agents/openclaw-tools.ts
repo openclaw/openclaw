@@ -324,6 +324,7 @@ function* createOpenClawToolsSteps(
     requesterRunSessionKey: trimmedRunSessionKey,
     requesterAgentId: sessionAgentId,
     requesterOrigin: widgetDeliveryContext,
+    inputProvenance: options.inputProvenance ?? options.recordedInputProvenance,
     workspaceDir,
     sandbox,
   };
@@ -556,6 +557,7 @@ function* createOpenClawToolsSteps(
                 agentId: sessionAgentId,
                 githubIdentitySettingsAvailable:
                   options?.clientCaps?.includes("ui-agent-github-settings") === true,
+                clientCaps: options.listingClientCaps,
               }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed

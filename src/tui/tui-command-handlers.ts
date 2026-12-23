@@ -31,7 +31,14 @@ import {
   resolveTuiCommandDescriptor,
   type TuiCommandHandlerName,
 } from "./tui-command-rows.js";
+import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import { formatTuiErrorMessage } from "./tui-formatters.js";
+import {
+  toTuiChatAttachment,
+  toTuiImageSource,
+  type TuiPendingImageAttachment,
+} from "./tui-image-attachments.js";
+import { isSameTuiQueueScope } from "./tui-message-queue.js";
 import {
   captureTuiSessionIncarnation,
   captureTuiSessionSelection,
@@ -52,7 +59,6 @@ import {
   tuiSessionActionBlockedMessage,
   type TuiChatSubmitBlock,
   type TuiChatSubmitSnapshot,
-  type TuiEditorSubmit,
 } from "./tui-submit-state.js";
 import type { GatewayStatusSummary, TuiHistoryLoadResult } from "./tui-types.js";
 
@@ -94,6 +100,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     refreshAgents,
     abortActive,
     setActivityStatus,
+    onEmojiShortcodesChanged,
     applySessionInfoFromPatch,
     applySessionMutationResult,
     noteLocalRunId,
@@ -188,7 +195,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       ) {
         chatLog.addSystem("initial message not sent — retry it after the session is ready");
       } else {
-        await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
+        await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
       }
       tui.requestRender();
     };
@@ -420,6 +427,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           state.showThinking = value === "on";
           void loadHistory("toggle-thinking");
         }
+        if (id === "emoji") {
+          state.emojiShortcodesEnabled = value === "on";
+          onEmojiShortcodesChanged?.();
+        }
+        if (id === "busyEnter" && (value === "auto" || value === "steer" || value === "queue")) {
+          state.busyEnterMode = value;
+        }
         tui.requestRender();
       },
       () => closeOverlayAndRender(overlayHandle),
@@ -502,6 +516,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         state.sessionInfo.inputTokens = null;
         state.sessionInfo.outputTokens = null;
         state.sessionInfo.totalTokens = null;
+        context.pauseMessageQueue?.();
         tui.requestRender();
         if (applySessionMutationResult(result, selection)) {
           incarnation = captureTuiSessionIncarnation(state);
@@ -549,6 +564,18 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           thinkingLevels: state.sessionInfo.thinkingLevels,
         }),
       );
+    },
+    attach: async (args) => {
+      const rawPath = args.trim();
+      if (!rawPath) {
+        chatLog.addSystem("usage: /attach <image-path>");
+        return;
+      }
+      if (!context.attachImageFromPath) {
+        chatLog.addSystem("image attachments are not available in this session");
+        return;
+      }
+      await context.attachImageFromPath(rawPath);
     },
     "browser-setup": async (args) => {
       if (!context.localCli) {
@@ -633,7 +660,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           ["json", "Machine-readable context report"] as const,
         ].map(([value, description]) => ({ value, label: value, description }));
         const selector = createSearchableSelectList(items, 9);
-        openSelector(selector, (value) => sendMessage(`/context ${value}`), picker);
+        openSelector(
+          selector,
+          (value) => sendMessage(`/context ${value}`, opts.timeoutMs, undefined, []),
+          picker,
+        );
       } else {
         await sendCommand();
       }
@@ -650,7 +681,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           chatLog.addSystem(result.text);
           await refreshSessionInfo();
           if (result.continuationPrompt && isCurrent()) {
-            await sendMessage(result.continuationPrompt);
+            await sendMessage(result.continuationPrompt, opts.timeoutMs, undefined, []);
           }
         },
       );
@@ -812,6 +843,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
+      clearQueue();
       await abortActive({ wholeSession: true });
     },
     settings: openSettings,
@@ -846,7 +878,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
-    const sendCommand = () => sendMessage(raw, opts.timeoutMs, input);
+    const sendCommand = () =>
+      sendMessage(
+        raw,
+        opts.timeoutMs,
+        input,
+        descriptor && commandName !== "followup" ? [] : input?.attachments,
+      );
     if (descriptor?.handler) {
       await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
     } else if (
@@ -860,23 +898,49 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+  const unconfirmedSends = new Set<SessionSelection>();
+  const clearQueue = () => {
+    const selection = captureTuiSessionSelection(state);
+    for (const send of unconfirmedSends) {
+      if (isSameTuiQueueScope(send, selection)) {
+        unconfirmedSends.delete(send);
+      }
+    }
+    context.clearMessageQueue?.();
+  };
+
+  const sendMessage = async (
+    text: string,
+    timeoutMs = opts.timeoutMs,
+    input?: TuiEditorSubmit,
+    explicitAttachments?: readonly TuiPendingImageAttachment[],
+  ) => {
     if (isAbortRequestText(text) && context.cancelQueuedStartupSubmit?.()) {
       tui.requestRender();
       return;
     }
     const admission = resolveMessageAdmission(text, input?.snapshot);
     if (admission.status === "blocked") {
-      input?.restoreDraft();
+      input?.restoreDraft?.();
       reportBlockedMessageSubmit(admission);
       return;
     }
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
     if (isAbortRequestText(text)) {
+      clearQueue();
       await abortActive({ wholeSession: true });
       return;
     }
+    const chosenAttachments = explicitAttachments ?? input?.attachments;
+    const pendingAttachments =
+      chosenAttachments !== undefined
+        ? [...chosenAttachments]
+        : isBtw
+          ? []
+          : (context.takePendingAttachments?.() ?? []);
+    const chatAttachments = pendingAttachments.map(toTuiChatAttachment);
+    const pendingImageSources = pendingAttachments.map(toTuiImageSource);
     const runId = randomUUID();
     const {
       selection: sendSelection,
@@ -884,6 +948,17 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       isCurrent: isCurrentSendViewport,
     } = captureTuiSessionIncarnation(state);
     const sendScope = readTuiSessionProjectionScope(state);
+    if (!isBtw) {
+      unconfirmedSends.add(sendSelection);
+    }
+    let returnedToQueue = false;
+    const holdQueueAfterFailedSend = () => {
+      if (unconfirmedSends.delete(sendSelection)) {
+        returnedToQueue = input?.restoreFailedSend !== undefined;
+        input?.restoreFailedSend?.();
+        context.pauseMessageQueue?.(sendSelection);
+      }
+    };
     const dropFailedSend = (failedRunId: string) => {
       reduceTuiSessionProjection(state, {
         type: "sendFailed",
@@ -892,17 +967,33 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       });
       chatLog.dropPendingUser(failedRunId);
     };
+    let sendFailed = true;
     try {
       if (!isBtw) {
         if (opts.local === true && state.activeChatRunId) {
           chatLog.reserveAssistantSlot(state.activeChatRunId);
         }
-        chatLog.addPendingUser(runId, text);
+        if (pendingImageSources.length > 0) {
+          chatLog.addPendingUser(runId, text, { images: pendingImageSources });
+        } else {
+          chatLog.addPendingUser(runId, text);
+        }
+        const pendingContent: Array<Record<string, unknown>> = [];
+        if (text) {
+          pendingContent.push({ type: "text", text });
+        }
+        for (const image of pendingAttachments) {
+          pendingContent.push({
+            type: "image",
+            data: image.content,
+            mimeType: image.mimeType,
+          });
+        }
         reduceTuiSessionProjection(state, {
           type: "sendPending",
           message: {
             role: "user",
-            content: [{ type: "text", text }],
+            content: pendingContent.length > 0 ? pendingContent : [{ type: "text", text }],
             __openclaw: { idempotencyKey: `${runId}:user` },
           },
           runId,
@@ -920,8 +1011,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         ...sessionAgent(sendSelection),
         sessionId: sendSessionId,
         message: text,
+        ...(chatAttachments.length > 0 ? { attachments: chatAttachments } : {}),
         thinking: opts.thinking,
         deliver: deliverDefault,
+        ...(input?.queueMode ? { queueMode: input.queueMode } : {}),
         timeoutMs,
         runId,
       });
@@ -929,8 +1022,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       const rekeyed = acceptedRunId !== runId;
       const terminalAckStatus = normalizeTerminalChatSendAckStatus(sendResult.status);
       const terminalAck = terminalAckStatus !== undefined;
-      const terminalAckFailure = terminalAck && terminalAckStatus !== "ok";
+      sendFailed = terminalAck && terminalAckStatus !== "ok";
       const current = isCurrentSendViewport();
+      if (sendFailed) {
+        holdQueueAfterFailedSend();
+      }
+      unconfirmedSends.delete(sendSelection);
       if (!current || (isBtw && terminalAck)) {
         forgetRunId?.(runId);
         if (rekeyed) {
@@ -941,7 +1038,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           clearPendingSubmit(state, acceptedRunId);
           consumeCompletedRunForPendingSend?.(acceptedRunId);
         } else if (current) {
-          if (terminalAckFailure) {
+          if (sendFailed) {
             chatLog.addSystem(`btw failed: ${TERMINAL_CHAT_SEND_FAILURE_MESSAGE}`);
           }
           tui.requestRender();
@@ -997,7 +1094,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (terminalAck) {
         clearPendingSubmit(state, acceptedRunId);
         forgetLocalRunId?.(acceptedRunId);
-        if (terminalAckFailure) {
+        if (sendFailed) {
           dropFailedSend(acceptedRunId);
         }
         if (state.activeChatRunId === acceptedRunId) {
@@ -1007,7 +1104,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (!isCurrentSendViewport()) {
           return;
         }
-        if (terminalAckFailure) {
+        if (sendFailed) {
           chatLog.addSystem(`send failed: ${TERMINAL_CHAT_SEND_FAILURE_MESSAGE}`);
           setActivityStatus("error");
         } else if (!state.activeChatRunId && !hasPendingSubmit(state)) {
@@ -1039,6 +1136,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       }
     } catch (err) {
       forgetRunId?.(runId);
+      holdQueueAfterFailedSend();
       if (!isCurrentSendViewport()) {
         clearPendingSubmit(state, runId);
         return;
@@ -1060,6 +1158,15 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         setActivityStatus(canceled ? "aborted" : "error");
       }
       tui.requestRender();
+    } finally {
+      if (
+        sendFailed &&
+        !returnedToQueue &&
+        pendingAttachments.length > 0 &&
+        (isCurrentSendViewport() || !matchesTuiSessionSelection(state, sendSelection))
+      ) {
+        context.restorePendingAttachments?.(pendingAttachments, text, sendSelection);
+      }
     }
   };
 

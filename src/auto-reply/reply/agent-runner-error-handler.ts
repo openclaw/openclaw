@@ -60,7 +60,7 @@ import {
   buildExternalRunFailureReply,
   isVerboseFailureDetailEnabled,
   markAgentRunFailureReplyPayload,
-  resolveAgentRunFailureText,
+  resolveAgentRunFailure,
   resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCycleState } from "./agent-runner-fallback-cycle.types.js";
@@ -120,19 +120,15 @@ export async function handleAgentExecutionError(params: {
   resolveVisibleReplyDelivery: () => Promise<boolean>;
   modelPatch: { fail: (error: unknown) => Promise<void> };
 }): Promise<ErrorAction> {
-  const turn = params.turn;
-  const err = params.error;
-  const settlementTrace = {
-    config: params.runtimeConfig,
-    attributes: { runId: params.runId },
-    omitErrorMessage: true,
-  };
-  const failModelPatch = () =>
-    measureDiagnosticsTimelineSpan(
-      "reply.failure_settlement.model_patch",
-      () => params.modelPatch.fail(err),
-      settlementTrace,
-    );
+  const { turn, error: err, runtimeConfig } = params;
+  const { run } = turn.followupRun;
+  const measureSettlement = <T>(step: string, work: () => Promise<T>) =>
+    measureDiagnosticsTimelineSpan(`reply.failure_settlement.${step}`, work, {
+      config: runtimeConfig,
+      attributes: { runId: params.runId },
+      omitErrorMessage: true,
+    });
+  const failModelPatch = () => measureSettlement("model_patch", () => params.modelPatch.fail(err));
   const postCompactionModelFailure =
     params.state.postCompactionModelAttempted && params.state.pendingLifecycleTerminal
       ? true
@@ -143,7 +139,7 @@ export async function handleAgentExecutionError(params: {
       createAgentLifecycleTerminalBackstop({
         runId: params.runId,
         sessionKey: turn.sessionKey,
-        onTerminalEvent: turn.followupRun.run.internalEventExecution?.onTerminalEvent,
+        onTerminalEvent: run.internalEventExecution?.onTerminalEvent,
         startedAt: params.state.turnStartedAtMs,
         getLifecycleGeneration: () => params.state.lifecycleGeneration,
         resolveTerminationFields: (error) =>
@@ -156,6 +152,12 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return terminal;
   };
+  const currentExpectation = () =>
+    resolveReplyExpectation({
+      ...run,
+      replyOperation: turn.replyOperation,
+      scheduledAutomation: run.scheduledAutomation !== undefined,
+    });
   const settleFailure = async (
     {
       isGenericRunnerFailure = false,
@@ -171,51 +173,41 @@ export async function handleAgentExecutionError(params: {
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
     const suppressErrorNotice =
       deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
-    const errorNotice = summaryAsTitle
-      ? payload.text
-      : appendFailoverErrorDetail(payload.text, err);
-    if (!summaryAsTitle) {
-      payload.text = appendAudienceFailureDetail(
-        payload.text,
-        err,
-        turn.sessionCtx,
-        params.runtimeConfig,
-      );
-    }
+    const visibleReplyDelivered =
+      isGenericRunnerFailure &&
+      currentExpectation() === "optional" &&
+      (await measureSettlement("visible_reply_delivery", params.resolveVisibleReplyDelivery));
+    const { text, ...notice } = resolveAgentRunFailure({
+      text: summaryAsTitle
+        ? payload.text
+        : appendAudienceFailureDetail(payload.text, err, turn.sessionCtx, runtimeConfig),
+      inputProvenance: run.inputProvenance,
+      replyExpectation: currentExpectation(),
+      isGenericRunnerFailure,
+      visibleReplyDelivered,
+    });
     takePendingLifecycleTerminal().emit("error", err, {
-      ...(!isGenericRunnerFailure && {
-        errorNotice,
-        ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
-        ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
-          ? { providerAuthoredErrorNotice: true }
-          : {}),
-      }),
+      ...(isGenericRunnerFailure
+        ? notice
+        : {
+            errorNotice: summaryAsTitle
+              ? payload.text
+              : appendFailoverErrorDetail(payload.text, err),
+            ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+            ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
+              ? { providerAuthoredErrorNotice: true }
+              : {}),
+          }),
       ...terminalMetadata,
       ...(suppressErrorNotice ? { suppressErrorNotice: true } : {}),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
-    const replyExpectation = resolveReplyExpectation({
-      ...turn.followupRun.run,
-      replyOperation: turn.replyOperation,
-      scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
-    });
-    payload.text = resolveAgentRunFailureText({
-      text: payload.text,
-      replyExpectation,
-      isGenericRunnerFailure,
-      visibleReplyDelivered:
-        replyExpectation === "optional" && isGenericRunnerFailure
-          ? await measureDiagnosticsTimelineSpan(
-              "reply.failure_settlement.visible_reply_delivery",
-              params.resolveVisibleReplyDelivery,
-              settlementTrace,
-            )
-          : false,
-    });
     return {
       kind: "final",
-      payload: suppressErrorNotice ? {} : markAgentRunFailureReplyPayload(payload),
+      payload: suppressErrorNotice
+        ? {}
+        : markAgentRunFailureReplyPayload({ ...payload, text }, isGenericRunnerFailure),
       postCompactionModelFailure,
     };
   };
@@ -269,14 +261,7 @@ export async function handleAgentExecutionError(params: {
         turn.replyOperation,
       )
     ) {
-      runState.replyCompletion = resolveReplyCompletion(
-        resolveReplyExpectation({
-          ...turn.followupRun.run,
-          replyOperation: turn.replyOperation,
-          scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
-        }),
-        "pending",
-      );
+      runState.replyCompletion = resolveReplyCompletion(currentExpectation(), "pending");
       takePendingLifecycleTerminal().emit("end", undefined, {
         yielded: true,
         terminalReply: { disposition: "empty" },

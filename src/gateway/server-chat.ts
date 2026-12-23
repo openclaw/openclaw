@@ -388,11 +388,11 @@ export function createAgentEventHandler({
     clearPendingTerminalLifecycleError(evt.runId, evt.lifecycleGeneration);
     const terminalPersistence =
       sessionKey && projectSessionLifecycle
-        ? persistGatewaySessionLifecycleEventForEvent({
+        ? sessionLifecyclePublisher.persist({
             sessionKey,
             agentId: sessionAgentId,
             event: evt,
-            ...(clientRunId !== evt.runId ? { clientRunId } : {}),
+            clientRunId,
           })
         : undefined;
     if (!replyDispatchOwnsCompletion) {
@@ -1004,6 +1004,11 @@ export function createAgentEventHandler({
         : null;
     const agentPayload = {
       ...eventForClients,
+      ...(evt.stream === "compaction" &&
+        evt.data.phase === "context_bounded" &&
+        runContext?.webchatCompactionNotices && {
+          data: { ...eventForClients.data, webchatNotice: true },
+        }),
       ...(!isControlUiVisible && {
         sessionId: eventForClients.sessionId ?? runContext?.sessionId,
       }),

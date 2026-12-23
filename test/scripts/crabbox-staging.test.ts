@@ -1382,8 +1382,36 @@ fs.opendirSync=(path,...args)=>{const directory=originalDirectory(path,...args);
 describe.skipIf(process.platform === "win32")(
   "staging recovery through the real producer and wrapper",
   () => {
+    it.runIf(process.platform === "linux" && lstatSync(tmpdir()).birthtimeMs > 0)(
+      "checks birthtime after Linux device renumbering",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare();
+          const path = join(stage.root, "staging.json");
+          const receipt = JSON.parse(readFileSync(path, "utf8"));
+          for (const identity of [
+            receipt.syncRootIdentity,
+            receipt.rootIdentity,
+            receipt.payloadIdentity,
+            receipt.claims.anchor,
+          ]) {
+            identity.dev = String(BigInt(identity.dev) + 1n);
+            identity.stable.volume = "device:" + identity.dev;
+          }
+          const original = JSON.stringify(receipt);
+          const payload = receipt.payloadIdentity.stable;
+          payload.birthtimeNs = String(BigInt(payload.birthtimeNs) + 1n);
+          writeFileSync(path, JSON.stringify(receipt));
+          expect((await f.recover(stage)).report.reason).toContain("identity changed");
+          writeFileSync(path, original);
+          const { report } = await f.recover(stage);
+          expect(report.recovered, report.reason).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+    );
+
     it(
-      "recovers unchanged staging during shared Git writes and preserves changed staging",
+      "recovers unchanged staging during shared Git writes in a large store and preserves changed staging",
       async () =>
         withFixture(async (f) => {
           const before = f.git("rev-parse", "HEAD");
@@ -1413,11 +1441,28 @@ describe.skipIf(process.platform === "win32")(
 import cp from "node:child_process";
 import {join,basename} from "node:path";
 import {syncBuiltinESMExports} from "node:module";
+const repo=${JSON.stringify(f.source)};
+const fanout=join(repo,".git/objects/ab");
+fs.mkdirSync(fanout,{recursive:true});
+const loose=fs.lstatSync(join(repo,"source.txt"),{bigint:true});
+const {readdirSync,opendirSync,lstatSync}=fs;
+const name=i=>i.toString(16).padStart(38,"0");
+let extra=250_001;
+fs.readdirSync=(path,...args)=>path===fanout?Array.from({length:extra},(_,i)=>name(i)):readdirSync(path,...args);
+fs.opendirSync=(path,...args)=>{
+  const dir=opendirSync(path,...args);
+  if(path===fanout){
+    let i=0;
+    dir.readSync=()=>i<extra?{name:name(i++)}:null;
+  }
+  return dir;
+};
+fs.lstatSync=(path,...args)=>typeof path==="string"&&path.startsWith(fanout+"/")?loose:lstatSync(path,...args);
 const spawn=cp.spawn;
 cp.spawn=(binary,args,options)=>{
   const child=spawn(binary,args,options);
   if(basename(binary)==="git"&&args.includes("fsck")){
-    const repo=${JSON.stringify(f.source)};
+    extra=0;
     const packs=join(repo,".git/objects/pack");
     const now=new Date(Date.now()+60000);
     for(const name of fs.readdirSync(packs)){if(name.endsWith(".pack"))fs.utimesSync(join(packs,name),now,now);}
@@ -1437,8 +1482,8 @@ syncBuiltinESMExports();
               .filter(Boolean)
               .join(" "),
           });
-          expect(existsSync(marker)).toBe(true);
           expect(recovered.status, recovered.stderr + recovered.stdout).toBe(0);
+          expect(existsSync(marker)).toBe(true);
           expect(recovered.report).toMatchObject({ id: stage.receipt.id, recovered: true });
           const policies = f.nodePolicies();
           expect(new Set(policies.map(({ entry }) => entry))).toEqual(

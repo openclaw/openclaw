@@ -21,7 +21,7 @@ tar -tf "$archive" | grep -Fx 'package/assets/icon.png'
 
 The manual ClawHub Publish workflow builds and validates the packed plugin. Start with the default dry run; configure trusted publishing before publishing a release.`;
 
-const CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF = "9d49df109d4ad3dc8a6ecf05d26b39f46d294721";
+const CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF = "5aa9ab8c76673cc49a95121c52e2b60d48299f74";
 
 const workflow = `name: ClawHub Publish
 

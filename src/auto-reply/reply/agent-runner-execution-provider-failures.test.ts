@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { prepareAttempt } from "../../agents/embedded-agent-runner/run/terminal-preparation.test-support.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
@@ -12,6 +13,7 @@ import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.j
 import * as profileSelection from "../../agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../agents/model-profile-thinking.test-support.js";
 import { resolveThinkingDefault } from "../../agents/model-thinking-default.js";
+import { makeEmbeddedRunnerAttempt } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.core.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
@@ -1203,20 +1205,35 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
     const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
-    const payload = await rejectedPayload(
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new FailoverError(periodicLimitMessage, {
         reason: "rate_limit",
         provider: "anthropic",
         model: "claude-opus-4-1",
         rawError: periodicLimitMessage,
       }),
-      4,
+    );
+    const payload = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createNonDirectFailureSessionCtx(
+          expectDefined(NON_DIRECT_FAILURE_SURFACE_CASES[4], "failure surface"),
+        ),
+        followupRun: createFollowupRun({
+          config: {
+            ui: { prefs: { locale: "en" } },
+            agents: { defaults: { userTimezone: "UTC" } },
+          },
+        }),
+      }),
     );
     expect(payload.isError).toBe(true);
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).toContain("weekly limit");
-    expect(payload.text).toContain("resets 6pm");
+    expect(payload.text).toContain("retry in 18 hours");
+    expect(payload.text).toContain("Nov 26, 2026");
+    expect(payload.text).toContain("6:00 PM UTC");
     expect(payload.text).not.toContain("few minutes");
   });
 
@@ -1558,6 +1575,47 @@ describe("executeAgentTurn: provider failures", () => {
       }
     }
   });
+
+  it.each([
+    { audience: "direct", shared: false, showDetail: true },
+    { audience: "direct with details off", shared: false, showDetail: false },
+    { audience: "group", shared: true, showDetail: false },
+  ])(
+    "shows an unclassified terminal error before the tool warning ($audience)",
+    async ({ shared, showDetail }) => {
+      const rawError =
+        "We couldn't read the audio input. Please remove or replace the affected audio attachment and try again.";
+      const { payloads } = await prepareAttempt({
+        attempt: makeEmbeddedRunnerAttempt({
+          terminal: { kind: "failed", source: "prompt", error: rawError },
+          lastToolError: { toolName: "remote_exec", error: "exit code 1" },
+        }),
+        terminalState: {
+          outcome: { reason: "failed", status: "error", error: rawError },
+          signalOwnedInterruption: false,
+        },
+      });
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: { durationMs: 1, error: { kind: "incomplete_turn", message: rawError } },
+      });
+      const result = await executeTestTurn({
+        followupRun: createFollowupRun({
+          config: shared ? {} : { messages: { providerErrorDetails: { direct: showDetail } } },
+        }),
+        sessionCtx: shared
+          ? createNonDirectFailureSessionCtx(NON_DIRECT_FAILURE_SURFACE_CASES[0])
+          : createDirectFailureSessionCtx("telegram"),
+      });
+      if (result.kind !== "success") {
+        throw new Error("Expected the returned terminal error to settle");
+      }
+      expect(result.runResult.payloads?.map(({ text }) => text)).toEqual([
+        `⚠️ OpenClaw couldn’t finish this reply.${showDetail ? `\n\nError details: ${rawError}` : ""}`,
+        "⚠️ Remote Exec failed",
+      ]);
+    },
+  );
 
   it("strips personal details from the opted-in group reason", async () => {
     const error = () =>
