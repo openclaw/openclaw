@@ -89,6 +89,10 @@ async function readSessionTranscriptCorpusArtifacts(
   scope: SessionTranscriptCorpusScope,
   options: SessionTranscriptCorpusOptions,
 ): Promise<SessionTranscriptCorpusArtifact[]> {
+  const target = options.target;
+  if (target && !target.artifactPath) {
+    return [];
+  }
   const artifactDirs = new Map<string, string>();
   for (const dir of scope.artifactDirs) {
     artifactDirs.set(await normalizeRealComparablePathAsync(dir), dir);
@@ -96,16 +100,40 @@ async function readSessionTranscriptCorpusArtifacts(
   const artifacts: SessionTranscriptCorpusArtifact[] = [];
   const seen = new Set<string>();
   for (const dir of artifactDirs.values()) {
-    let entries: Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch (error) {
-      if (isFileMissingError(error) && error.code === "ENOENT") {
+    let paths: string[];
+    if (target?.artifactPath) {
+      const name = path.basename(target.artifactPath);
+      if (
+        path.join(dir, name) !== target.artifactPath ||
+        !isUsageCountedSessionTranscriptFileName(name) ||
+        !isSessionArchiveArtifactName(name)
+      ) {
         continue;
       }
-      throw error;
+      try {
+        if (!(await fs.lstat(target.artifactPath)).isFile()) {
+          continue;
+        }
+      } catch (error) {
+        if (isFileMissingError(error) && error.code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
+      paths = [target.artifactPath];
+    } else {
+      let entries: Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (isFileMissingError(error) && error.code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
+      paths = sessionTranscriptArtifactPaths(dir, entries);
     }
-    for (const artifactPath of sessionTranscriptArtifactPaths(dir, entries)) {
+    for (const artifactPath of paths) {
       const comparablePath = await normalizeRealComparablePathAsync(artifactPath);
       if (seen.has(comparablePath)) {
         continue;
@@ -131,7 +159,8 @@ export async function listSessionTranscriptCorpusEntriesForAgent(
   agentId: string,
   options: SessionTranscriptCorpusOptions = {},
 ): Promise<SessionTranscriptCorpusEntry[]> {
-  const { config, ...capturedOptions } = options;
+  const { config, target, ...rest } = options;
+  const capturedOptions = { ...rest, ...(target ? { target: { ...target } } : {}) };
   const scope = resolveSessionTranscriptCorpusScope(agentId, config ?? getRuntimeConfig());
   const prepareArtifacts = () => readSessionTranscriptCorpusArtifacts(scope, capturedOptions);
   return readSessionTranscriptCorpusInWorker(scope, capturedOptions, prepareArtifacts);

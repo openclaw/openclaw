@@ -157,6 +157,7 @@ it("reads selected raw history without embedding secrets while honoring source s
             search.sources.some((source) => source === "sessions"))
         ) {
           expect(await reader.listSources()).toContain(sourcePath);
+          using directoryReads = vi.spyOn(fs, "readdir");
           const source = await reader.open(sourcePath);
           const lines: string[] = [];
           await expect(
@@ -167,6 +168,13 @@ it("reads selected raw history without embedding secrets while honoring source s
             lineCount: 1,
           });
           expect(lines).toEqual(["User: Keep the blue notebook."]);
+          const roots = new Set([
+            path.dirname(storePath),
+            resolveSessionTranscriptsDirForAgent("main"),
+          ]);
+          expect(
+            directoryReads.mock.calls.filter(([directory]) => roots.has(String(directory))),
+          ).toEqual([]);
           if (search.sources.some((source) => source === "sessions")) {
             expect(await reader.listSources()).toContain(groupPath);
             const groupSource = await reader.open(groupPath);

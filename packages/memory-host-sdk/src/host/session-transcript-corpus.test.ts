@@ -205,15 +205,27 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         );
         await fs.writeFile(archivePath, "retained transcript");
         await fs.writeFile(path.join(sessionsDir, "loose.jsonl"), "unowned live file");
+        const sessionId = archiveTablePresent ? "recorded-cron" : "cron-thread";
         await upsertSessionEntryCore(
           {
             sessionKey: "agent:main:cron:job-1:run:run-1",
             storePath: path.join(sessionsDir, "sessions.json"),
           },
-          { sessionId: "cron-thread", updatedAt: 1 },
+          { sessionId, updatedAt: 1 },
         );
         const { db } = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
-        if (!archiveTablePresent) {
+        if (archiveTablePresent) {
+          db.prepare(
+            `INSERT INTO session_transcript_archives
+              (session_id, generation, session_key, reason, encoding, archive_blob, archive_sha256, archive_name, created_at, published_at)
+             VALUES (?, 'target', ?, 'deleted', 'identity', X'', ?, ?, 1, 1)`,
+          ).run(
+            sessionId,
+            "agent:main:cron:job-1:run:run-1",
+            "0".repeat(64),
+            path.basename(archivePath),
+          );
+        } else {
           db.exec("DROP TABLE session_transcript_archives");
         }
         expect(tableExists(db, "session_transcript_archives")).toBe(archiveTablePresent);
@@ -225,7 +237,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         expect(actual.find((entry) => entry.artifactKind === "active-session")).toMatchObject({
           agentId: "main",
           sessionFile: "agent:main:cron:job-1:run:run-1",
-          sessionId: "cron-thread",
+          sessionId,
           generatedByCronRun: true,
           sessionKind: "cron",
           transcriptSource: "sqlite",
@@ -233,11 +245,17 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         const archive = actual.find((entry) => entry.artifactKind === "archive-artifact");
         expect(archive).toMatchObject({
           sessionFile: archivePath,
-          sessionId: "cron-thread",
+          sessionId,
           generatedByCronRun: true,
           sessionKind: "cron",
         });
         expect(archive?.contentRevision !== undefined).toBe(includeContentRevision);
+        await expect(
+          listCorpus("main", {
+            ...options,
+            target: { sessionId: "stale-hint", artifactPath: archivePath },
+          }),
+        ).resolves.toEqual([archive]);
         expect(tableExists(db, "session_transcript_archives")).toBe(archiveTablePresent);
       });
     },
@@ -320,21 +338,21 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       }
 
       using revisions = vi.spyOn(transcriptStats, "readTranscriptStatsBatchReadOnlySync");
-      const entries = readSessionTranscriptCorpusInventory(
-        {
-          cfg: { session: { store: storePath } },
-          env: state.env,
-          normalizedAgentId: "main",
-          storePath,
-          isSharedFixedStore: true,
-          artifactDirs: [],
-        },
-        {},
-        ["local-last", "other-last"].map((id) => ({
-          path: path.join(state.sessionsDir(), `${id}.jsonl.deleted.2026-02-16T22-27-33.000Z`),
-        })),
+      const scope = {
+        cfg: { session: { store: storePath } },
+        env: state.env,
+        normalizedAgentId: "main",
         storePath,
-      );
+        isSharedFixedStore: true,
+        artifactDirs: [],
+      };
+      const artifacts = ["local-last", "other-last"].map((id) => ({
+        path: path.join(state.sessionsDir(), `${id}.jsonl.deleted.2026-02-16T22-27-33.000Z`),
+      }));
+      const inventory = (
+        target?: Parameters<typeof readSessionTranscriptCorpusInventory>[1]["target"],
+      ) => readSessionTranscriptCorpusInventory(scope, { target }, artifacts, storePath);
+      const entries = inventory();
 
       const contentRevision = expect.stringMatching(/^sqlite:/);
       expect(entries).toMatchObject([
@@ -346,6 +364,50 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         scopes.map((scope) => scope.agentId),
       );
       expect(new Set(revisionOwners)).toEqual(new Set(["main"]));
+      revisions.mockClear();
+      expect(inventory({ sessionId: "local-last" })).toEqual(
+        entries.filter(
+          (entry) => entry.transcriptSource === "sqlite" && entry.sessionId === "local-last",
+        ),
+      );
+      expect(
+        revisions.mock.calls.flatMap(([scopes]) => scopes.map((scope) => scope.sessionId)),
+      ).toEqual(["local-last"]);
+      revisions.mockClear();
+      expect(inventory({ sessionId: "local-last", artifactPath: artifacts[0]!.path })).toEqual(
+        entries.filter((entry) => entry.artifactKind === "archive-artifact"),
+      );
+      expect(inventory({ sessionId: "other-last", artifactPath: artifacts[1]!.path })).toEqual([]);
+      expect(revisions).not.toHaveBeenCalled();
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:local-last", storePath },
+        { parentSessionKey: "agent:main:lineage-parent" },
+      );
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:lineage-parent", storePath },
+        { sessionId: "lineage-parent", spawnedBy: "agent:main:lineage-ancestor" },
+      );
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:lineage-ancestor", storePath },
+        { sessionId: "lineage-ancestor" },
+      );
+      const before = inventory({ sessionId: "local-last" })[0]!;
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:lineage-ancestor", storePath },
+        { spawnedBy: "agent:main:cron:nightly:run:one" },
+      );
+      revisions.mockClear();
+      expect(inventory({ sessionId: "local-last" })).toMatchObject([
+        { generatedByCronRun: true, sessionKind: "cron", contentRevision: before.contentRevision },
+      ]);
+      expect(
+        revisions.mock.calls.flatMap(([scopes]) => scopes.map((scope) => scope.sessionId)),
+      ).toEqual(["local-last"]);
+      await upsertSessionEntryCore(
+        { sessionKey: "agent:main:local-last", storePath },
+        { sessionId: "replacement" },
+      );
+      expect(inventory({ sessionId: "local-last" })).toEqual([]);
     });
   });
 
@@ -367,6 +429,26 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       expect(entries).toEqual([
         expect.objectContaining({ sessionKey, contentRevision: expect.stringMatching(/^sqlite:/) }),
       ]);
+      const archive = path.join(
+        state.sessionsDir(),
+        "revision-corpus.jsonl.deleted.2026-02-16T22-27-33.000Z",
+      );
+      await fs.writeFile(archive, "");
+      using directoryReads = vi.spyOn(fs, "readdir");
+      await expect(
+        listCorpus("main", {
+          config: { session: { store: storePath } },
+          readOnly: true,
+          target: { sessionId: "revision-corpus", artifactPath: archive },
+        }),
+      ).resolves.toMatchObject([
+        {
+          artifactKind: "archive-artifact",
+          sessionFile: archive,
+          contentRevision: expect.stringMatching(/^file:/),
+        },
+      ]);
+      expect(directoryReads).not.toHaveBeenCalled();
       expect(leases.all(agentPath).filter((row) => !admitted.has(row.lease_id))).toEqual([]);
     });
   });

@@ -81,26 +81,53 @@ export async function openMemoryHistoryReader(
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
     return config.enabled && config.sources.includes("sessions");
   };
+  const discover = async () => {
+    const known = new Map<string, Source>();
+    const sources = await listMemorySessionCorpusEntries({
+      config: cfg,
+      agentId,
+      onExcluded: (entry) => known.set(pathOf(entry), entry),
+    });
+    for (const entry of sources) {
+      known.set(pathOf(entry), entry);
+    }
+    return { sources, known };
+  };
+  let inventory: ReturnType<typeof discover> | undefined;
+  let missingSourceRescanned = false;
   const selected = async (sourcePath?: string, onExcluded?: (entry: Source) => void) => {
     assertCurrent();
     const settings = resolveMemorySearchSourceConfig(cfg, agentId);
     if (!settings.enabled || !settings.sources.includes("sessions")) {
       return [];
     }
-    const sources = (
-      await listMemorySessionCorpusEntries({
+    let entries: Source[];
+    if (sourcePath) {
+      const previouslyDiscovered = inventory !== undefined;
+      let source = (await (inventory ??= discover())).known.get(sourcePath);
+      if (!source && previouslyDiscovered && !missingSourceRescanned) {
+        missingSourceRescanned = true;
+        source = (await (inventory = discover())).known.get(sourcePath);
+      }
+      if (!source) {
+        return [];
+      }
+      entries = await listMemorySessionCorpusEntries({
         config: cfg,
         agentId,
+        target: {
+          sessionId: source.sessionId,
+          ...(source.transcriptSource === "sqlite" ? {} : { artifactPath: source.sessionFile }),
+        },
         onExcluded,
-        ...(sourcePath
-          ? {
-              selectTargets: (
-                entries: Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>,
-              ) => entries.filter((entry) => pathOf(entry) === sourcePath),
-            }
-          : {}),
-      })
-    ).filter((entry) => entry.sessionKey !== excludedSessionKey);
+      });
+    } else {
+      entries = (await (inventory = discover())).sources;
+    }
+    const sources = entries.filter(
+      (entry) =>
+        entry.sessionKey !== excludedSessionKey && (!sourcePath || pathOf(entry) === sourcePath),
+    );
     const visible = await filterMemorySearchHitsBySessionVisibility({
       cfg,
       agentId,
@@ -135,7 +162,10 @@ export async function openMemoryHistoryReader(
     throw error;
   }
   return {
-    close: admitted.close,
+    close() {
+      inventory = undefined;
+      admitted.close();
+    },
     signal: context.signal,
     assertCurrent,
     async listSources() {
