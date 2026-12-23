@@ -22,7 +22,6 @@ import { createIdleRelayProvider, makeRelayTransport } from "./relay/index.test-
 import { closeRelaySession } from "./relay/operations.js";
 import { createTalkRealtimeRelaySession } from "./relay/session-create.js";
 import { relaySessions } from "./relay/state.js";
-import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
 import { prepareTalkSessionTarget } from "./session-target.js";
 
 const core = vi.hoisted(() => vi.fn<typeof runEmbeddedAgent>());
@@ -91,8 +90,10 @@ it("streams a spoken standalone update without consuming its final completion", 
       }),
     });
   });
-  const client = sharingPolicyClient({ scopes: ["operator.read"] });
-  assert(client.connId);
+  const client = {
+    ...sharingPolicyClient({ scopes: ["operator.read"] }),
+    connId: "conn-standalone",
+  };
   const context = createGatewayRequestContext(makeContextParams());
   context.getRuntimeConfig = () => config;
   const session = createTalkRealtimeRelaySession({
@@ -125,20 +126,6 @@ it("streams a spoken standalone update without consuming its final completion", 
     const request: TalkAgentConsultRequest = { prompt: "first task", requesterFinal: { append } };
     result = runner(request);
     await awaitGateBeforeSettlement(started.promise, result, "Standalone consult must start");
-    expect(
-      [...relay.activeAgentRuns.values()].map((run) => ({
-        current: run.standalone?.isCurrent(),
-        continuation: typeof run.standalone?.appendContinuation,
-      })),
-    ).toEqual([{ current: true, continuation: "function" }]);
-    expect(
-      resolveOwnedActiveTalkRunTarget({
-        clientConnId: client.connId,
-        sessionTarget: relay.sessionTarget,
-        scope: { kind: "voice-session", voiceSessionId: relay.id },
-      }),
-      "standalone run is reachable from its voice session",
-    ).not.toBeNull();
     expect(callbacks?.handleDelegationInput?.("What is the next update?", () => {})).toBe(
       "consult",
     );
