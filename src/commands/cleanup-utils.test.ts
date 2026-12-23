@@ -83,6 +83,13 @@ const fsSafeMocks = vi.hoisted(() => ({
   movePathToTrash: vi.fn(async (targetPath: string) => `${targetPath}.trashed`),
 }));
 
+const packageSlotMocks = vi.hoisted(() => ({ ownedPrefix: false }));
+
+vi.mock("../infra/package-release-slot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/package-release-slot.js")>()),
+  isOpenClawOwnedPackagePrefix: () => packageSlotMocks.ownedPrefix,
+}));
+
 vi.mock("../infra/fs-safe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/fs-safe.js")>()),
   movePathToTrash: fsSafeMocks.movePathToTrash,
@@ -822,6 +829,34 @@ describe("cleanup path removals", () => {
     expect(fixture.runtime.log).toHaveBeenCalledWith(
       expect.stringContaining(path.basename(launcher)),
     );
+  });
+
+  it("keeps the installer-provisioned CLI when only state is removed", async () => {
+    const fixture = await cleanupFixture();
+    packageSlotMocks.ownedPrefix = true;
+    const launcher = path.join(fixture.stateDir, "bin", "openclaw");
+    const tools = path.join(fixture.stateDir, "tools");
+    const node = path.join(tools, "node");
+    const packageRoot = path.join(node, "lib", "node_modules", "openclaw");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(launcher, "#!/bin/sh\n");
+    await fs.mkdir(packageRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packageRoot, "package.json"),
+      JSON.stringify({ name: "openclaw" }),
+    );
+
+    const removed = await fixture.remove({}, { preserveInstallation: "service" });
+
+    expect(fixture.runtime.error.mock.calls.map(([message]) => String(message)).join("\n")).toBe(
+      "",
+    );
+    expect(removed).toBe(true);
+    await expect(fs.access(launcher)).resolves.toBeUndefined();
+    await expect(fs.access(node)).resolves.toBeUndefined();
+    await expect(fs.access(path.join(fixture.stateDir, "openclaw.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("keeps the canonical state lock visible until state removal completes", async () => {
