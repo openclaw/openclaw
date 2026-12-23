@@ -509,6 +509,14 @@ function runCleanup(
 it.skipIf(process.platform === "win32").each(["reset", "state", "all"] as const)(
   "handles the install-cli.sh launcher and private Node installation through %s cleanup",
   async (scope) => {
+    if (scope === "all" && process.platform === "darwin") {
+      const removePath = cleanupUtils.removePath;
+      vi.spyOn(cleanupUtils, "removePath").mockImplementation((target, runtime, options) =>
+        target === "/Applications/OpenClaw.app"
+          ? Promise.resolve({ ok: true })
+          : removePath(target, runtime, options),
+      );
+    }
     const state = await makeState();
     const runtime = "tools/node-v24.24.0";
     const pkg = `${runtime}/lib/node_modules/openclaw`;
