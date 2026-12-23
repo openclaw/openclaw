@@ -14,6 +14,7 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
+  readResponseTextLimited,
   resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
@@ -43,6 +44,10 @@ import {
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import {
+  resolveHttpResponseRetryFloorSeconds,
+  sleepWithAbort,
+} from "openclaw/plugin-sdk/retry-runtime";
+import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -59,7 +64,7 @@ import {
   isGoogleGemini3ProModel,
   resolveGoogleGemini3ThinkingLevel,
 } from "./thinking-api.js";
-import { collectGoogleTransportApiKeys } from "./transport-api-keys.js";
+import { collectGoogleTransportApiKeys, hasGoogleAuthHeader } from "./transport-api-keys.js";
 import {
   finalizeGoogleContinuationRequest,
   type prepareGoogleContinuation,
@@ -80,7 +85,10 @@ import type {
   GoogleTransportOptions,
 } from "./transport-stream-types.js";
 import { isGoogleVertexCredentialsMarker } from "./vertex-adc-config.js";
-import { resolveGoogleVertexAuthorizedUserHeaders } from "./vertex-adc.js";
+import {
+  clearGoogleVertexAdcTokenCache,
+  resolveGoogleVertexAuthorizedUserHeaders,
+} from "./vertex-adc.js";
 
 const GOOGLE_NATIVE_VIDEO_MIME: ReadonlySet<string> = new Set([
   "video/mp4",
@@ -97,6 +105,9 @@ const GOOGLE_VIDEO_MIME_OMISSION = "(video omitted: unsupported Google video MIM
 
 const GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS = 45_000;
 const GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_ENV = "OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS";
+const GOOGLE_VERTEX_STREAM_MAX_RETRIES = 2;
+const GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS = 250;
+const GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS = 2_000;
 const GOOGLE_VERTEX_MODEL_RESOURCE_PREFIX =
   /^(?:projects\/[^/]+\/locations\/[^/]+\/)?publishers\/google\/models\//u;
 
@@ -356,6 +367,89 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
+async function resolveGoogleVertexStreamRetryDelayMs(
+  response: Response,
+  retryIndex: number,
+  maxDelayMs: number,
+  signal?: AbortSignal,
+): Promise<number | undefined> {
+  let bodyText: string | undefined;
+  try {
+    bodyText = await readResponseTextLimited(response.clone(), 16 * 1024, { signal });
+  } catch {
+    signal?.throwIfAborted();
+  }
+  const floorSeconds = resolveHttpResponseRetryFloorSeconds({
+    headers: response.headers,
+    status: response.status,
+    bodyText,
+  });
+  if (floorSeconds !== undefined) {
+    const floorMs = Math.ceil(floorSeconds * 1_000);
+    return floorMs > maxDelayMs ? undefined : floorMs;
+  }
+  const backoffMs = GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS * 2 ** (retryIndex - 1);
+  return Math.min(maxDelayMs, Math.round(backoffMs * (1 + 0.25 * Math.random())));
+}
+
+function usesEffectiveGoogleVertexAdc(
+  apiKey: string | undefined,
+  modelHeaders: ModelRequestHeaders | undefined,
+  optionHeaders: ModelRequestHeaders | undefined,
+): boolean {
+  return (
+    isGoogleVertexCredentialsMarker(apiKey) &&
+    !hasGoogleAuthHeader(modelHeaders) &&
+    !hasGoogleAuthHeader(optionHeaders)
+  );
+}
+
+async function fetchGooglePreStreamResponse(params: {
+  kind: CanonicalGoogleTransportApi;
+  guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
+  url: string;
+  headers: Record<string, string>;
+  body: BodyInit;
+  maxRetryDelayMs?: number;
+  signal?: AbortSignal;
+}): Promise<Response> {
+  const maxRetries = params.kind === "google-vertex" ? GOOGLE_VERTEX_STREAM_MAX_RETRIES : 0;
+  const requestedMaxDelayMs = params.maxRetryDelayMs;
+  const maxDelayMs =
+    requestedMaxDelayMs !== undefined &&
+    Number.isFinite(requestedMaxDelayMs) &&
+    requestedMaxDelayMs >= 0
+      ? Math.min(Math.floor(requestedMaxDelayMs), GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS)
+      : GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS;
+  for (let retryIndex = 1; ; retryIndex += 1) {
+    const response = await params.guardedFetch(params.url, {
+      method: "POST",
+      headers: params.headers,
+      body: params.body,
+      signal: params.signal,
+    });
+    if (
+      response.ok ||
+      retryIndex > maxRetries ||
+      (response.status !== 429 && response.status !== 503) ||
+      params.signal?.aborted
+    ) {
+      return response;
+    }
+    const delayMs = await resolveGoogleVertexStreamRetryDelayMs(
+      response,
+      retryIndex,
+      maxDelayMs,
+      params.signal,
+    );
+    if (delayMs === undefined) {
+      return response;
+    }
+    await response.body?.cancel().catch(() => undefined);
+    await sleepWithAbort(delayMs, params.signal, { ref: false });
+  }
+}
+
 async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<GoogleSseAttempt> {
   const attemptSignal =
     params.firstResponseTimeoutMs > 0
@@ -367,16 +461,20 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       params.request,
       params.videoSlots,
       params.historicalAudio,
+      params.originalContents,
     );
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
       assertGoogleRequestSize(body.byteLength);
     }
     signal?.throwIfAborted();
-    const response = await params.guardedFetch(params.url, {
-      method: "POST",
+    const response = await fetchGooglePreStreamResponse({
+      kind: params.kind,
+      guardedFetch: params.guardedFetch,
+      url: params.url,
       headers: params.headers,
       body,
+      maxRetryDelayMs: params.options?.maxRetryDelayMs,
       signal,
     });
     await notifyProviderHttpResponse({
@@ -458,7 +556,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
         const requestModel = input === model.input ? model : { ...model, input };
         const providerContext =
           supportsGoogleNativeVideo(requestModel) ||
-          (kind === "google-generative-ai" && input.includes("audio"))
+          ((kind === "google-generative-ai" || kind === "google-vertex") && input.includes("audio"))
             ? await resolveProviderContext(context, options)
             : context;
         const videoSlots: GoogleVideoSlots = new Map();
@@ -485,6 +583,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               }
             : undefined,
         );
+        const originalContents = params.contents;
         const nextParams = await applyProviderPayloadHook(options, params, canonicalModel);
         params = nextParams as GoogleGenerateContentRequest;
         const trustedVideoSlots: Record<string, unknown>[] = [];
@@ -578,6 +677,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             continuationHeaders = headers;
           }
           const requestContext = {
+            kind,
             model,
             options,
             guardedFetch,
@@ -586,6 +686,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             request,
             videoSlots: trustedVideoSlots,
             historicalAudio,
+            originalContents,
             finalJson,
             requireEof: routedContinuation,
           };
@@ -622,6 +723,22 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           }
           return retryAttempt;
         };
+        const openGoogleVertexSseWithAdcRefresh = async (apiKeyForRequest: string | undefined) => {
+          try {
+            return await openSse(apiKeyForRequest);
+          } catch (error) {
+            if (
+              kind !== "google-vertex" ||
+              !usesEffectiveGoogleVertexAdc(apiKeyForRequest, model.headers, options?.headers) ||
+              !(error instanceof Error && "status" in error && error.status === 401) ||
+              options?.signal?.aborted
+            ) {
+              throw error;
+            }
+            clearGoogleVertexAdcTokenCache();
+            return await openSse(apiKeyForRequest);
+          }
+        };
         const apiKeys =
           kind === "google-generative-ai"
             ? collectGoogleTransportApiKeys(model, options, apiKey)
@@ -634,7 +751,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
                 transientRetry: providerOperationRetryConfig("read"),
                 execute: openSse,
               })
-            : await openSse(apiKey);
+            : await openGoogleVertexSseWithAdcRefresh(apiKey);
         await consumeGoogleGenerateContentStream({
           chunks: continuation ? continuation.observe(sse.chunks, output) : sse.chunks,
           model: canonicalModel,

@@ -370,6 +370,12 @@ public enum OpenClawChatGatewayPayloadCodec {
         case sessionSuggestion = "session.suggestion"
     }
 
+    private static func preferenceEvent(_ change: PreferencesChangedPayload?) -> OpenClawChatTransportEvent? {
+        let keys = change?.keys ?? []
+        if keys.contains("ui.railShortcuts") { return .personalPinsChanged }
+        return keys.contains { $0.hasPrefix(ChatModelFavorites.keyPrefix) } ? .modelFavoritesChanged : nil
+    }
+
     /// Checks only the name, before a transport buffers or decodes the payload.
     /// Session, agent, reason, and stream selection remain with the event consumers.
     public static func acceptsEvent(_ frame: EventFrame) -> Bool {
@@ -391,8 +397,7 @@ public enum OpenClawChatGatewayPayloadCodec {
                 modelCatalogChanged: payload?.modelCatalogChanged != false || payload?.authChanged == true,
                 agentID: payload?.agentId)
         case .preferencesChanged:
-            return decode(PreferencesChangedPayload.self)?.keys
-                .contains("ui.railShortcuts") == true ? .personalPinsChanged : nil
+            return self.preferenceEvent(decode(PreferencesChangedPayload.self))
         case .configChanged:
             #if os(iOS)
             return self.configChangeEvent(decode(ConfigChangedPayload.self))

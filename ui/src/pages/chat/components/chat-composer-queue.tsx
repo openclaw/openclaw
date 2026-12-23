@@ -17,7 +17,7 @@ import { connectedElementRef, elementRef } from "../../../lib/reactive/element-r
 import { t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
-import { isQueuedSendInlineState } from "../chat-progress.ts";
+import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
 import {
   describeChatQueueAttachmentLabels,
@@ -151,7 +151,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
       (item) =>
         item.sendState !== "submitting" &&
         item.sendState !== "sending" &&
-        !isQueuedSendInlineState(item),
+        !shouldRenderQueuedSendInThread(item),
     );
     const edit = props.queuedEdit;
     if (
@@ -194,9 +194,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
             ),
             tone: "paused",
           }
-        : visibleQueue().some((item) => item.sendState === "waiting-model") && !props.offline
-          ? { label: t("chat.queue.states.applyingSettings"), tone: "settings" }
-          : null;
+        : null;
   });
   let scrollRegion: HTMLDivElement | undefined;
   onSettled(() => () => {
@@ -340,6 +338,12 @@ function ChatQueueItem(rowProps: {
   const stateLabel = (): string | null => {
     if (item().cancelled) {
       return t("chat.queue.notSent");
+    }
+    if (item().waitingFor === "automation") {
+      return t("chat.queue.states.waitingForAutomation");
+    }
+    if (item().waitingFor === "background") {
+      return t("chat.queue.states.waitingForBackground");
     }
     if (item().serverQueued) {
       return t("chat.queue.states.followup");

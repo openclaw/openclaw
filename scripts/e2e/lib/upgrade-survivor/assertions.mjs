@@ -2012,7 +2012,9 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
           warning.pluginId === "codex" &&
           warning.reason === outcome.message &&
           warning.guidance?.includes(repairCommand) &&
-          warning.message?.includes(`Run \`${repairCommand}\``),
+          warning.message?.includes(
+            `Stop the Gateway, run \`${repairCommand}\` to retry, then start the Gateway again, even if the update fails.`,
+          ),
       ),
       "missing Codex update omitted matching actionable recovery guidance",
     );

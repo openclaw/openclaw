@@ -254,6 +254,7 @@ export type ReplyPayloadMetadata = {
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;
+  ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };

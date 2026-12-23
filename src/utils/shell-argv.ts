@@ -51,6 +51,7 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
 };
 
@@ -149,7 +150,11 @@ function splitQuotedArgs(
       }
       options.onUnquotedGlob(tokens.length);
     }
-    if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
+    if (
+      rejectShellSyntax &&
+      (/[;&|<>$`\r\n(){}]/u.test(ch) ||
+        (ch === "~" && (!options?.allowLiteralTilde || !wordStarted || /[=:]$/u.test(buf))))
+    ) {
       return null;
     }
     if (/\s/.test(ch)) {

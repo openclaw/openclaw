@@ -9,21 +9,7 @@ read_when:
 
 # Worker-local inference
 
-OpenClaw sessions on a paired device or cloud worker now run every turn on the
-Gateway. The Gateway calls the model with its own configured credentials, and
-the coding tools run on the device over the node sandbox. Worker-local
-inference, where the device called the model with node-local credentials, is
-no longer supported for OpenClaw sessions.
-
-A device profile with `settings.inference: "worker"` is refused for OpenClaw
-sessions:
-
-- `sessions.dispatch`, **Move**, and required-profile admission refuse it
-  before any device is allocated or the current placement is released.
-- Automatic recovery of a session already placed with worker inference stops
-  and asks you to dispatch again.
-- A turn on an already-active worker-inference placement fails before any
-  tool runs.
+OpenClaw sessions on a paired device or cloud worker run every turn on the Gateway, with the Gateway's own model credentials. A device profile with `settings.inference: "worker"` is refused: dispatch and moves stop before a device is allocated, and a session already placed that way fails its next turn before any tool runs.
 
 Other runtimes that use remote execution, such as Codex, ignore the setting.
 
@@ -48,11 +34,7 @@ Keep the device profile and switch it to Gateway inference:
 }
 ```
 
-Configure the model and its credentials on the Gateway under
-`models.providers`, as for any Gateway-local session. Node-local model
-endpoints, API keys, and secret headers are no longer used for OpenClaw turns.
-Remove them from the node configuration when nothing else on the node needs
-them.
+Configure the model and its credentials on the Gateway under `models.providers`. Remove model endpoints and API keys from the node if nothing else there needs them.
 
 Then move each affected session:
 
@@ -78,12 +60,7 @@ use Gateway inference.
 
 ## Upgrade and downgrade
 
-Upgrading does not rewrite profiles. Active environments keep the inference
-choice recorded when they were allocated, so a session placed with worker
-inference before the upgrade fails its next turn with the guidance above until
-you reclaim it and dispatch again.
+Upgrading does not rewrite profiles. Reclaim and dispatch each session that was placed with worker inference.
 
 Before downgrading to a build that still runs worker-local inference, reclaim
-every device placement while the current Gateway and node are running, then
-restore the profile and node-local model configuration you need on the older
-build. Do not leave active placements for an older Gateway to recover.
+every device placement while the current Gateway and node are running. Then restore the profile and node model configuration for the older build.

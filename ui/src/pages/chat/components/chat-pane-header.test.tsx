@@ -341,18 +341,17 @@ describe("chat pane header", () => {
     expect(container.querySelector("openclaw-chat-header-session-menu")).not.toBeNull();
   });
 
-  it("translates the saved-conversation status through the header's English catalog registration", () => {
-    const { container, update } = mountHeader({
-      savedConversation: true,
-      gatewayStatus: { kind: "reconnecting" },
-    });
-    const savedStatus = () => text(container, ".chat-pane__connection-state");
-    expect(savedStatus()).toBe("Reconnecting · Saved conversation");
+  it("shows only the connection state in the status pill", () => {
+    const { container, update } = mountHeader({ gatewayStatus: { kind: "connecting" } });
+    const status = () => text(container, ".chat-pane__connection-state");
+    expect(status()).toBe("Connecting");
+    update({ gatewayStatus: { kind: "reconnecting" } });
+    expect(status()).toBe("Reconnecting");
     update({ gatewayStatus: undefined });
     absent(container, ".chat-pane__connection");
     update({ gatewayStatus: { kind: "offline" } });
-    expect(savedStatus()).toBe("Disconnected · Saved conversation");
-    update({ savedConversation: false, gatewayStatus: { kind: null } });
+    expect(status()).toBe("Disconnected");
+    update({ gatewayStatus: { kind: null } });
     absent(container, ".chat-pane__connection");
   });
 

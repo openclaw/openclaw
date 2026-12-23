@@ -142,6 +142,7 @@ if (!gatewayRun) {
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
+  if (path.isAbsolute(process.argv0)) process.execPath = process.argv0;
   const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8"); // A committed release rewrites it; start() reloads.
   let child;
   let stopping = false;

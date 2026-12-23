@@ -214,7 +214,7 @@ export function createWorkerTaskHost(
       trackSqliteDatabaseAdmissionWorker(worker);
       attributeWorkerToPool(worker, pool, workerClass, {
         floor: policyOwner.retainOneIdleWorker ? 1 : 0,
-        cap,
+        cap: cap + (policyOwner.stalledTasks?.extraWorkers ?? 0),
         pointReadCap: cap + 1,
         idleTimeoutMs: options.idleTimeoutMs ?? 60_000,
         burstIdleTimeoutMs: options.burstIdleTimeoutMs,
