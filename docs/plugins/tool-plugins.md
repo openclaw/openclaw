@@ -183,8 +183,12 @@ Context fields are facts for your plugin's policy, not authority. Never take the
 | `runId`                              | Host run id of the turn that built the tool.                                                                                                                                                                                                                              |
 | `inputProvenance`                    | Host-stamped origin of the turn's input, when known. A missing origin does not prove human input, and `external_user` does not grant owner permissions.                                                                                                                   |
 | `backgroundRun`                      | Set in a hidden background fork started with [`api.runtime.subagent.runForkedTurn`](/plugins/sdk-runtime#forked-turns-with-plugin-tools): `sourceSessionKey` and `ownerPluginId`. Absent for forks core starts.                                                           |
-| `requesterProfile?.id`               | On a personal Control UI turn, the person who started it. `requesterSenderId` remains the transport sender.                                                                                                                                                               |
+| `requesterProfile?.id`               | The verified person who started the turn. See [who started a turn](#who-started-a-turn).                                                                                                                                                                                  |
 | `senderIsOwner`                      | Whether the sender is the owner. Use it for availability, not as the final check before an effect.                                                                                                                                                                        |
+
+<a id="who-started-a-turn" />
+
+`requesterProfile` is set when a person signs in personally to the Control UI or a native app, or writes from a channel account [linked to their profile](/concepts/user-model#channel-identity-links). It is absent for the shared Owner profile, unlinked or unverified senders, automations, subagents and other internal turns. It names a person and grants no permission. When someone else steers the turn, it still names the person who started it. `requesterSenderId` remains the transport sender.
 
 A background exec completion wake carries `{ kind: "internal_system", sourceTool: "exec", runId }`. Compare that `runId` with the one your factory saw earlier in the session to recognize work that turn started. A wake is never an owner turn.
 

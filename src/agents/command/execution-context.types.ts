@@ -37,6 +37,7 @@ export type AgentRunMessageContext = Pick<
   | "senderIsOwner"
   | "gitContributorProfileId"
   | "mcpRequesterProfileId"
+  | "requesterProfileId"
   | "sourceReplyDeliveryMode"
   | "taskSuggestionDeliveryMode"
 > & {

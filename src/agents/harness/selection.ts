@@ -635,6 +635,7 @@ export async function runAgentHarnessAttempt(
                 sessionPersistence: internalParams.sessionPersistence,
                 trigger: internalParams.trigger,
                 mcpRequesterProfileId: internalParams.mcpRequesterProfileId,
+                requesterProfileId: internalParams.requesterProfileId,
                 bindWatchdogAttempt: internalParams.bindWatchdogAttempt,
                 joinObservation: internalParams.joinObservation,
                 queueInputAdapter,

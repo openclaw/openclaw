@@ -24,6 +24,7 @@ export type QueuedAgentRunParams = {
   requesterOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   mcpRequesterProfileId?: string;
+  requesterProfileId?: string;
   conversationId?: string | null;
   messageThreadId?: string | number;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;

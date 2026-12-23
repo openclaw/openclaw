@@ -21,6 +21,7 @@ import {
 } from "../harness/host-requester.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
+import { resolveRunRequesterProfileId } from "../run-requester-profile.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { isSessionProjectMoveEligible } from "../session-project-guidance.js";
 import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
@@ -184,6 +185,7 @@ export function buildCliMcpGrantContext(params: {
   const factoryInputProvenance =
     params.run.inputProvenance ??
     readCurrentUserInputProvenance(params.run, params.run.promptOrigin === "host");
+  const requesterProfileId = resolveRunRequesterProfileId(params.run);
   const sourceReplyOnly =
     params.run.inputProvenance?.kind === "inter_session" &&
     params.run.inputProvenance.sourceTool === "subagent_announce" &&
@@ -284,6 +286,7 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.gitContributorProfileId
       ? { gitContributorProfileId: params.run.gitContributorProfileId }
       : {}),
+    ...(requesterProfileId ? { requesterProfileId } : {}),
     nodeExecAllowed: true,
     ...(execSession ? { execSession } : {}),
     ...(execOverrides ? { execOverrides } : {}),

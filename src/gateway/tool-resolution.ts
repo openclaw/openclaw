@@ -462,6 +462,7 @@ export async function resolveGatewayScopedTools(
     replyToMode: params.replyToMode,
     onYield: params.onYield,
     requesterSenderId: senderId,
+    requesterProfileId: params.requesterProfileId,
     sessionControlAuthority,
     sandboxSessionRenameOnly,
     conversationReadOrigin: params.conversationReadOrigin,

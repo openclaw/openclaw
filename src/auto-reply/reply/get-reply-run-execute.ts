@@ -46,7 +46,11 @@ import { getCommandSenderAuthority } from "../command-sender-authority.js";
 import { readChannelCommandSource } from "../command-source.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { getGroupThreadTurn } from "../group-thread-context.js";
-import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
+import {
+  getRequesterProfile,
+  readTurnRequesterProfileId,
+  transferRequesterProfile,
+} from "../requester-profile.js";
 import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
@@ -621,6 +625,7 @@ export async function executePreparedReplyRun(
         !ctx.InternalTurnSource && (!inputProvenance || inputProvenance.kind === "external_user")
           ? getCommandSenderAuthority(ctx)?.()
           : undefined,
+      requesterProfileId: readTurnRequesterProfileId(ctx, opts?.operatorAuthority),
       traceAuthorized: senderIsOwner || (ctx.GatewayClientScopes ?? []).includes("operator.admin"),
       traceLevelOverride: params.directives.traceLevel,
       verboseLevelOverride: params.directives.verboseLevel,

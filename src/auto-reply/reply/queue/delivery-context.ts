@@ -67,6 +67,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
     stableStringify(run.operatorAuthority?.participationCeiling ?? null),
     execution.senderId ?? "",
     execution.mcpRequesterProfileId ?? "",
+    execution.requesterProfileId ?? "",
     JSON.stringify(execution.channelContext ?? null),
     stableStringify(execution.conversationToolPolicy ?? null),
     execution.senderE164 ?? "",

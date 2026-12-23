@@ -63,7 +63,7 @@ it.for([
           parameters: { type: "object", properties: {} }, execute: async () => ({ content: [{
             type: "text", text: !ctx.senderIsOwner ? "not owner" : ctx.inputProvenance?.kind === "external_user"
               ? "accepted" : ctx.inputProvenance?.kind ?? "unknown"
-          }] }) }), { name: "direct_request" });
+          }], details: { requesterProfile: ctx.requesterProfile } }) }), { name: "direct_request" });
       } };`,
     );
     const cfg = {
@@ -89,6 +89,7 @@ it.for([
       senderIsOwner: ctx.TurnGrant.owner,
       inputProvenance: ctx.InputProvenance,
       userTurnTranscriptRecorder: recorder,
+      requesterProfileId: profile.id,
     };
     const grantFor = (overrides?: Partial<RunCliAgentParams>) =>
       buildCliMcpGrantContext({
@@ -108,9 +109,12 @@ it.for([
       });
       const probe = tools.find((tool) => tool.name === "direct_request");
       assert(probe, "both clients must reach the plugin factory");
-      return (await probe.execute("probe", {})).content;
+      return await probe.execute("probe", {});
     };
-    expect(await verdict()).toEqual([{ type: "text", text: expected }]);
+    expect(await verdict()).toMatchObject({
+      content: [{ type: "text", text: expected }],
+      details: { requesterProfile: { id: profile.id } },
+    });
     if (scope === "operator.admin") {
       for (const [overrides, text] of [
         [{ inputProvenance: { kind: "external_user" } }, "accepted"],
@@ -122,7 +126,10 @@ it.for([
         [{ promptOrigin: "host" }, "unknown"],
         [{ trigger: "event" }, "unknown"],
       ] as const) {
-        expect(await verdict(overrides)).toEqual([{ type: "text", text }]);
+        expect(await verdict(overrides)).toMatchObject({
+          content: [{ type: "text", text }],
+          details: { requesterProfile: text === "inter_session" ? undefined : { id: profile.id } },
+        });
       }
     }
   },

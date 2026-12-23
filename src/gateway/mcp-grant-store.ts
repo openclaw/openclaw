@@ -108,6 +108,7 @@ export type McpLoopbackRequestContext = {
   cronCreatorCallerOrigin?: CronScheduledToolCallerOrigin;
   senderIsOwner: boolean;
   gitContributorProfileId?: string;
+  requesterProfileId?: string;
   nodeExecAllowed?: boolean;
   execSession?: ExecSessionDefaults;
   sessionProjectMoveEligible?: boolean;
