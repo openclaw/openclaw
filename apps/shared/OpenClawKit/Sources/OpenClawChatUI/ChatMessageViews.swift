@@ -782,7 +782,16 @@ enum ChatUserMessageDisclosurePolicy {
     }
 
     static func collapsedPreview(_ text: String) -> String? {
-        guard self.prefix(text) != nil else { return nil }
+        guard let original = self.prefix(text) else { return nil }
+        if original.localizedCaseInsensitiveContains("<details") {
+            if original.utf16.count == self.collapsedCharacterLimit,
+               let next = text.dropFirst(original.count).first, !next.isWhitespace,
+               let space = original.lastIndex(where: \.isWhitespace)
+            {
+                return String(original[..<space])
+            }
+            return original
+        }
         return self
             .prefix(
                 text,
@@ -831,9 +840,11 @@ enum ChatUserMessageDisclosurePolicy {
             let space = excerpt.lastIndex(where: \.isWhitespace) ?? text.startIndex
             let link = ChatMarkdownPreprocessor.lastPreviewLink(in: String(excerpt), continuation: text[end...])
             if let link, link.range.upperBound > end {
-                if !text[..<link.range.lowerBound].contains(where: { !$0.isWhitespace }) {
+                let lead = text[..<link.range.lowerBound]
+                if lead.utf16.count < self.collapsedCharacterLimit || lead.allSatisfy(\.isWhitespace) {
                     guard !link.label.isEmpty else { return String(excerpt) }
-                    return self.prefix(link.label, lines: lineLimit, characters: characters) ?? link.label
+                    let fallback = (String(lead) + link.label).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return self.prefix(fallback, lines: lineLimit, characters: characters) ?? fallback
                 }
                 end = link.range.lowerBound
             } else if !text[end].isWhitespace {
@@ -1204,15 +1215,16 @@ extension ChatMessageBubble {
         let shown = collapsed ? preview ?? text : text
         let fits = self.previewFits && shown == text
 
+        let interactive = collapsed && !self.isForwardedRun && shown.localizedCaseInsensitiveContains("<details")
         let rendered = self.messageMarkdown(shown, textColor: textColor, includeMentions: shown == text)
             .modifier(ChatPreviewFade(
                 isCollapsed: collapsed,
                 lineLimit: self.isForwardedRun ? ChatUserMessageDisclosurePolicy.forwardedLineLimit : nil,
-                sourceHeight: self.isForwardedRun ? nil : self.sourceHeight,
+                sourceHeight: self.isForwardedRun || interactive ? nil : self.sourceHeight,
                 hasPartialTail: collapsed && shown != text &&
                     ChatUserMessageDisclosurePolicy.hasPartialTail(shown, in: text),
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
-        if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
+        if collapsed, !interactive, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
             let accessible = fits ? text : ChatUserMessageDisclosurePolicy.accessiblePreview(
                 prefix,
                 shown: shown,

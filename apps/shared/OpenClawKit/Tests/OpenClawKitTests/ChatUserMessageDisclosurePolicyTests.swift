@@ -123,6 +123,7 @@ struct ChatUserMessageDisclosurePolicyTests {
         let leadingBreak = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview("\n" + link))
         #expect(leadingBreak == "Trail map")
         #expect(preview == "Trail map")
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview("See " + link) == "See Trail map")
         let start = String(repeating: "x", count: 700)
         #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(start + " " + link) == start)
     }
@@ -202,6 +203,13 @@ struct ChatUserMessageDisclosurePolicyTests {
         let body = "<summary>Guide</summary>\n<details>\n<summary>[Map](https://example.org/)</summary>\nHidden\n</details>"
         #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details open>\n\(body)\n</details>") == ["example.org"])
         #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details>\n\(body)\n</details>") == ["example.org"])
+    }
+
+    @Test func `interactive previews do not mount the next link below the fold`() {
+        let details = "<details>\n<summary>Route</summary>\n[Map](https://maps.example.org/)\n</details>"
+        let original = details + (1...8).map { "\n- Stop \($0)" }.joined()
+        let text = original + "\n- [Hidden](https://maps.example.org/)\n- Finish"
+        #expect(ChatUserMessageDisclosurePolicy.collapsedPreview(text) == original)
     }
 
     @Test func `remote images rendered as links keep their favicon`() {
