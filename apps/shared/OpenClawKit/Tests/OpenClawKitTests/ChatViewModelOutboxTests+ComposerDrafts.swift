@@ -14,18 +14,23 @@ private func composerDraftModel(
     _ outbox: OpenClawChatSQLiteTranscriptCache,
     healthy: Bool = false,
     activeAgentID: String? = "main",
-    sessionRoutingContract: String? = "per-sender|main|main") async -> OpenClawChatViewModel
+    sessionRoutingContract: String? = "per-sender|main|main") -> OpenClawChatViewModel
 {
-    await makeOutboxViewModel(
+    let vm = OpenClawChatViewModel(
+        sessionKey: "main",
         transport: OutboxTestTransport(healthy: healthy),
+        activeAgentId: activeAgentID,
+        sessionRoutingContract: sessionRoutingContract,
         outbox: outbox,
-        activeAgentID: activeAgentID,
-        sessionRoutingContract: sessionRoutingContract)
+        modelPickerStore: ChatModelPickerStore(
+            defaults: UserDefaults(suiteName: "ChatViewModelOutboxTests.\(UUID().uuidString)") ?? .standard))
+    vm.outboxRetryDelaysMs = [1, 1]
+    return vm
 }
 
 @MainActor
 private func saveDraftThroughComposer(_ text: String, in store: OpenClawChatSQLiteTranscriptCache) async {
-    let writer = await composerDraftModel(store)
+    let writer = composerDraftModel(store)
     await settleComposerDraft(writer)
     writer.input = text
     writer.detachTransport()
@@ -78,7 +83,7 @@ extension ChatViewModelOutboxTests {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         let bytes = Data("png bytes".utf8)
-        let first = await composerDraftModel(store)
+        let first = composerDraftModel(store)
         await settleComposerDraft(first)
         first.input = "half-written thought"
         first.attachments.append(OpenClawPendingAttachment(
@@ -89,7 +94,7 @@ extension ChatViewModelOutboxTests {
 
         let reopened = try OpenClawClientDatabases(directoryURL: databaseDirectory)
         defer { try? reopened.close() }
-        let second = await composerDraftModel(reopened.store(gatewayID: store.gatewayID))
+        let second = composerDraftModel(reopened.store(gatewayID: store.gatewayID))
         defer { second.detachTransport() }
         await settleComposerDraft(second)
         #expect(second.input == "half-written thought")
@@ -102,7 +107,7 @@ extension ChatViewModelOutboxTests {
     func `a send clears its saved draft without waiting for the save pause`(healthy: Bool) async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let vm = await composerDraftModel(store, healthy: healthy)
+        let vm = composerDraftModel(store, healthy: healthy)
         defer { vm.detachTransport() }
         vm.load()
         await vm.bootstrapTask?.value
@@ -158,7 +163,7 @@ extension ChatViewModelOutboxTests {
         defer { try? reopened.close() }
         let reopenedStore = reopened.store(gatewayID: store.gatewayID)
         #expect(await reopenedStore.loadComposerDraft(key: key) == edited)
-        let restored = await composerDraftModel(reopenedStore)
+        let restored = composerDraftModel(reopenedStore)
         defer { restored.detachTransport() }
         await settleComposerDraft(restored)
         #expect(restored.input == "a")
@@ -169,8 +174,9 @@ extension ChatViewModelOutboxTests {
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         await saveDraftThroughComposer("stored draft", in: store)
 
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
         defer { vm.detachTransport() }
+        try #require(vm.composerDraftSync.loadingKey != nil)
         vm.input = "quick prompt"
         vm.send()
         try await waitForOutboxState { !vm.isSubmittingDraft }
@@ -186,8 +192,9 @@ extension ChatViewModelOutboxTests {
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         await saveDraftThroughComposer("stored draft", in: store)
 
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
         defer { vm.detachTransport() }
+        try #require(vm.composerDraftSync.loadingKey != nil)
         vm.input = "typed before load"
         vm.switchSession(to: "agent:main:other")
         #expect(vm.input.isEmpty)
@@ -201,7 +208,7 @@ extension ChatViewModelOutboxTests {
     @Test @MainActor func `a draft bound through the agent catalog keeps saving after the catalog resets`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let vm = await composerDraftModel(store, activeAgentID: nil, sessionRoutingContract: nil)
+        let vm = composerDraftModel(store, activeAgentID: nil, sessionRoutingContract: nil)
         defer { vm.detachTransport() }
         vm.agentCatalog = OpenClawChatAgentsListResponse(
             defaultId: "main", agents: [], sessionRoutingContract: "per-sender|main|main")
@@ -223,14 +230,14 @@ extension ChatViewModelOutboxTests {
     @Test @MainActor func `a replacement model reads the draft its predecessor was still writing`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let first = await composerDraftModel(store)
+        let first = composerDraftModel(store)
         await settleComposerDraft(first)
         first.attachments.append(OpenClawPendingAttachment(
             url: nil, data: Data([7]), fileName: "photo.png", mimeType: "image/png", preview: nil))
         first.input = "typed just before the rebuild"
         first.detachTransport()
 
-        let second = await composerDraftModel(store)
+        let second = composerDraftModel(store)
         defer { second.detachTransport() }
         await settleComposerDraft(second)
         #expect(second.input == "typed just before the rebuild")
@@ -242,14 +249,16 @@ extension ChatViewModelOutboxTests {
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         await saveDraftThroughComposer("stored draft", in: store)
 
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
+        defer { vm.detachTransport() }
+        try #require(vm.composerDraftSync.loadingKey != nil)
         vm.input = "typed before load"
         await settleComposerDraft(vm)
         #expect(vm.input == "stored draft\n\ntyped before load")
         vm.detachTransport()
         await settleComposerDraft(vm)
 
-        let rebuilt = await composerDraftModel(store)
+        let rebuilt = composerDraftModel(store)
         defer { rebuilt.detachTransport() }
         await settleComposerDraft(rebuilt)
         #expect(rebuilt.input == "stored draft\n\ntyped before load")
@@ -260,7 +269,7 @@ extension ChatViewModelOutboxTests {
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
         await saveDraftThroughComposer("stored draft", in: store)
 
-        let vm = await composerDraftModel(store, activeAgentID: nil, sessionRoutingContract: nil)
+        let vm = composerDraftModel(store, activeAgentID: nil, sessionRoutingContract: nil)
         defer { vm.detachTransport() }
         vm.input = "typed offline"
         vm.syncActiveAgentId("main")
@@ -322,7 +331,7 @@ extension ChatViewModelOutboxTests {
 
         let reopened = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? reopened.close() }
-        let restored = await composerDraftModel(reopened.store(gatewayID: store.gatewayID))
+        let restored = composerDraftModel(reopened.store(gatewayID: store.gatewayID))
         defer { restored.detachTransport() }
         await settleComposerDraft(restored)
         #expect(restored.input == expected)
@@ -331,7 +340,7 @@ extension ChatViewModelOutboxTests {
     @Test @MainActor func `attachments stay with their session draft across switches`() async throws {
         let (store, _, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
         defer { vm.detachTransport() }
         await settleComposerDraft(vm)
         vm.input = "caption for main"
@@ -352,7 +361,7 @@ extension ChatViewModelOutboxTests {
     @Test @MainActor func `a failed text save is retried by the next flush`() async throws {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
         defer { vm.detachTransport() }
         await settleComposerDraft(vm)
         try await setDraftWritesFail(true, table: "composer_drafts", in: databases)
@@ -370,7 +379,7 @@ extension ChatViewModelOutboxTests {
     @Test @MainActor func `a failed text save survives a switch away and back`() async throws {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
         defer { vm.detachTransport() }
         await settleComposerDraft(vm)
         vm.input = "first version"
@@ -394,7 +403,7 @@ extension ChatViewModelOutboxTests {
     @Test @MainActor func `a failed attachment save keeps the attachment and blocks a switch`() async throws {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }
-        let vm = await composerDraftModel(store)
+        let vm = composerDraftModel(store)
         defer { vm.detachTransport() }
         await settleComposerDraft(vm)
         try await setDraftWritesFail(true, table: "composer_draft_attachments", in: databases)
