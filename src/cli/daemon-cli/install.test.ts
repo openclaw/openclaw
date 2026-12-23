@@ -3,10 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
+import {
+  ServiceInspectionError,
+  ServiceStartRefusalError,
+} from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
+import * as wsl from "../../infra/wsl.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
@@ -124,6 +128,53 @@ describe("runDaemonInstall", () => {
 
     expectFailure("Runtime pin migration conflict");
     expectNoCalls(pinSnapshotMock, buildGatewayInstallPlanMock, service.install);
+  });
+
+  it("adds foreground hints only when service inspection reports no service manager", async () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(wsl, "isWSL").mockResolvedValue(false);
+    delete process.env.OPENCLAW_PROFILE;
+    delete process.env.OPENCLAW_CONTAINER_HINT;
+
+    const unavailableMessage =
+      "No supported service manager detected. Manage the Gateway through the supervisor or terminal that started it.";
+    const userBusError = new ServiceInspectionError("systemd-user-bus-unavailable");
+    for (const error of [
+      new ServiceInspectionError("service-manager-unavailable"),
+      userBusError,
+      new Error(unavailableMessage),
+    ]) {
+      service.readCommand.mockRejectedValueOnce(error);
+      await runDaemonInstall({ json: true });
+    }
+
+    expect(actionState.failed).toEqual([
+      {
+        message: unavailableMessage,
+        hints: [
+          "systemd user services are unavailable; install/enable systemd or run the gateway under your supervisor.",
+          "If you're in a container, run the gateway in the foreground instead of as a service: `openclaw gateway run`.",
+        ],
+      },
+      { message: userBusError.message },
+      { message: "SERVICE_DEFINITION_UNKNOWN: Service definition cannot be safely inspected." },
+    ]);
+  });
+
+  it("adds WSL hints when service inspection reports no service manager", async () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(wsl, "isWSL").mockResolvedValue(true);
+    service.readCommand.mockRejectedValueOnce(
+      new ServiceInspectionError("service-manager-unavailable"),
+    );
+
+    await runDaemonInstall({ json: true });
+
+    expect(actionState.failed[0]?.hints).toEqual([
+      "WSL2 needs systemd enabled: edit /etc/wsl.conf and add systemd=true under [boot].",
+      "Then run: wsl --shutdown (from PowerShell) and reopen your distro.",
+      "Verify: systemctl --user status",
+    ]);
   });
 
   it.each([true, false])(

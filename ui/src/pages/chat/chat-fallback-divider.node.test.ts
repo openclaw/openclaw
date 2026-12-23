@@ -364,6 +364,49 @@ describe("model fallback transcript dividers", () => {
       expect(items[0]).not.toHaveProperty("handoffDetail");
     });
 
+    it("keeps one reason while the reply, notice and next input arrive separately", () => {
+      const live = {
+        runId: "run-1",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 3,
+        sentAt: 2500,
+        reason: "rate_limit",
+      };
+      const messages: unknown[] = [userTurn(2000)];
+      const notices = () =>
+        buildItems({ messages: [...messages], liveContextHandoff: live }).filter(
+          (item) => item.kind === "notice" || item.kind === "divider",
+        );
+      const handoff = {
+        label: "Context handoff fixture/a → fixture/b",
+        description: "Reason: rate limit",
+      };
+      expect(notices()).toEqual([expect.objectContaining(handoff)]);
+      const saved = reply("b", 3000, {
+        previousModel: "fixture/a",
+        omitted: 3,
+        promptTokensBefore: 21500,
+      });
+      messages.push(
+        prompt({ ...saved, __openclaw: { ...saved["__openclaw"], runId: live.runId } }, 9500),
+      );
+      const recorded = { ...handoff, handoffMetric: "21.5k → 9.5k tokens" };
+      expect(notices()).toEqual([expect.objectContaining(recorded)]);
+      messages.push({
+        ...notice,
+        openclawDeliveryMirror: {
+          ...notice.openclawDeliveryMirror,
+          toModel: live.route,
+          reason: "timeout",
+        },
+      });
+      messages.push(userTurn(4000));
+      expect(notices()).toEqual([
+        expect.objectContaining({ ...recorded, description: "Reason: timeout" }),
+      ]);
+    });
+
     it("labels the running turn's switch from its live handoff until a reply records it", () => {
       const live = {
         runId: "run-live",

@@ -303,6 +303,13 @@ describe("doctorCommand", () => {
     });
   });
 
+  it.each(["", "   "])("rejects store %j before taking maintenance ownership", async (store) => {
+    await expect(
+      doctorCommand(undefined, { sessionSqlite: "compact", sessionSqliteStore: store }),
+    ).rejects.toThrow("--session-sqlite-store must not be empty");
+    expectUnused(mocks.withDoctorSqliteMaintenanceLock, mocks.runDoctorSessionSqlite);
+  });
+
   it("rejects an explicit store combined with all agents before taking maintenance ownership", async () => {
     await expect(
       doctorCommand(undefined, {

@@ -491,6 +491,7 @@ describe("native plugin session actions", () => {
   it("binds composer actions to the invoking pane's live draft until the pane retires", async () => {
     const { element, run } = await mountActions({ placement: "composer" });
     let draft = "fix the bug";
+    let hasAttachments = false;
     const setDraft = vi.fn((text: string) => {
       draft = text;
     });
@@ -503,6 +504,7 @@ describe("native plugin session actions", () => {
     element.composer = {
       draft: "stale render",
       getDraft: () => draft,
+      hasAttachments: () => hasAttachments,
       onDraftChange: setDraft,
       tasks: () => tasks,
       loadTasks: async () => tasks,
@@ -517,9 +519,13 @@ describe("native plugin session actions", () => {
     expect(composer.draft).toBe("fix the login bug");
     composer.setDraft(composer.draft.toUpperCase());
     expect(draft).toBe("FIX THE LOGIN BUG");
+    expect(composer.hasAttachments).toBe(false);
+    hasAttachments = true;
+    expect(composer.hasAttachments).toBe(true);
 
     element.sessionKey = "agent:main:other";
     expect(() => composer.draft).toThrow("view has ended");
+    expect(() => composer.hasAttachments).toThrow("view has ended");
     expect(() => composer.setDraft("stale")).toThrow("view has ended");
     expect(setDraft).toHaveBeenCalledOnce();
     expect(draft).toBe("FIX THE LOGIN BUG");

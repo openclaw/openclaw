@@ -130,6 +130,5 @@ After **Stop cloud device…**, the machine can stay `destroying` for a while, a
 - [Sandboxing](/gateway/sandboxing) — limiting the damage local tools can cause
 - [Sessions CLI](/cli/sessions) — inspecting stored sessions
 - [Configuration reference](/gateway/configuration-reference)
-- [`openclaw worker`](/cli/worker) — the runtime entry point used inside a worker
 - [Gateway RPC methods](/gateway/protocol/rpc-methods) — RPC method families and events
 - [Operator scopes](/gateway/operator-scopes) — the scopes worker calls need

@@ -1404,12 +1404,8 @@ describe("native pending assignment inventory through registered monitor admissi
           role: "custom",
           customType: "openclaw.system-note",
           display: true,
-          content: expect.stringContaining(
-            "A Codex subagent finished with status succeeded, but its result couldn't be delivered to this chat",
-          ),
-        });
-        expect(notes[0]?.message).toMatchObject({
-          content: expect.stringContaining("child session key: codex-thread:child-thread"),
+          content:
+            "OpenClaw couldn’t deliver a background task’s result and has stopped retrying. Check the helper’s chat in Codex. Not sure which one? Ask an admin to check the Gateway logs at the time of this notice.",
         });
       }
       parent.closeCaller();

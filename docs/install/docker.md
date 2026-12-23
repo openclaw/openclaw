@@ -15,16 +15,22 @@ If users do not trust each other, run a separate Gateway for each group. See [Se
 
 ## Prerequisites
 
+- Git
 - Docker Desktop (or Docker Engine) + Docker Compose v2
 - At least 6 GB RAM to build from source; pre-built images do not need this
 - On a VPS/public host, review [Security hardening for network exposure](/gateway/security), especially the Docker `DOCKER-USER` firewall chain
 
 ## Containerized Gateway
 
+Get the setup files from `main`:
+
+```bash
+git clone --depth 1 --branch main https://github.com/openclaw/openclaw.git
+cd openclaw
+```
+
 <Steps>
   <Step title="Build the image">
-    From the repo root:
-
     ```bash
     ./scripts/docker/setup.sh
     ```

@@ -8,10 +8,12 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import {
   describeSessionsSendTool,
   SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
+  SESSIONS_SEND_RESULT_GUIDANCE,
 } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
+import { withOrchestratorOwner } from "./session-orchestrator-grant.js";
 import {
   PlacedSessionsSendSchema,
   PLACED_SESSIONS_SEND_DESCRIPTION,
@@ -28,13 +30,15 @@ import {
 import {
   SessionsSendToolSchema,
   SessionsSendOutputSchema,
-  WorkerReviewSendSchema,
+  WorkerSendSchema,
 } from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
+  const ownerMode =
+    opts?.agentId && getInProcessGatewayToolContext()?.startupRequiredAgentId === opts.agentId;
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
@@ -44,14 +48,16 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
-      : describeSessionsSendTool({
-          allowThreadTargets:
-            (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
-        }),
+      : ownerMode
+        ? `Send as the owner to an existing independent worker by sessionKey or label. Use followup for a separate turn or steer for an active turn. Set timeoutSeconds above zero to wait for a reply. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        : describeSessionsSendTool({
+            allowThreadTargets:
+              (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
+          }),
     parameters: opts?.workerPlacement
       ? PlacedSessionsSendSchema
-      : opts?.agentId && getInProcessGatewayToolContext()?.isSessionOrchestrator?.(opts.agentId)
-        ? WorkerReviewSendSchema
+      : ownerMode
+        ? WorkerSendSchema
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
@@ -100,11 +106,15 @@ async function executeSessionsSendWithDeadline(
     return await raceWithTimeout(
       async () => {
         const execution = withSessionsSendRequesterSource(boundedOptions, () =>
-          executeSessionsSend(
-            boundedOptions,
-            toolCallId,
-            { params, mode, timeoutSeconds, onAdmissionComplete: admissionComplete.resolve },
-            retain,
+          withOrchestratorOwner(
+            { agentId: opts?.agentId, sessionId: opts?.agentSessionId, signal },
+            () =>
+              executeSessionsSend(
+                boundedOptions,
+                toolCallId,
+                { params, mode, timeoutSeconds, onAdmissionComplete: admissionComplete.resolve },
+                retain,
+              ),
           ),
         );
         const admissionExpired = await raceWithTimeout(

@@ -23,6 +23,8 @@ export type CommandHandlerContext = {
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
   cancelQueuedStartupSubmit?: () => boolean;
+  clearMessageQueue?: () => void;
+  pauseMessageQueue?: (scope?: { sessionKey: string; agentId: string }) => void;
   setActivityStatus: SetTuiActivityStatus;
   onEmojiShortcodesChanged?: () => void;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;
@@ -46,6 +48,10 @@ export type CommandHandlerContext = {
   localCli?: ReturnType<typeof createTuiLocalCliRunner>;
   attachImageFromPath?: (rawPath: string) => Promise<void>;
   takePendingAttachments?: () => TuiPendingImageAttachment[];
-  restorePendingAttachments?: (attachments: readonly TuiPendingImageAttachment[]) => void;
+  restorePendingAttachments?: (
+    attachments: readonly TuiPendingImageAttachment[],
+    text: string,
+    selection: { sessionKey: string; agentId: string },
+  ) => void;
   requestExit: (result?: Partial<TuiResult>) => void;
 };

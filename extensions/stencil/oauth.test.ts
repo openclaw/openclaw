@@ -128,6 +128,34 @@ it("survives dropped connections before and after approval", async () => {
   expect(guardedFetch).toHaveBeenCalledTimes(6);
 });
 
+it("finishes the account lookup when the code expires right after approval", async () => {
+  device({ expires_in: 3 });
+  reply({ error: "authorization_pending" }, 400);
+  reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
+  reply({ error: "temporarily_unavailable" }, 503);
+  reply({ sub: "account-1" });
+  const result = expect(loginStencilOAuth(context().ctx)).resolves.toMatchObject({
+    access: "access",
+    accountId: "account-1",
+  });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await result;
+});
+
+it("stops a failing account lookup without blaming the approved code", async () => {
+  device({ expires_in: 3 });
+  reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });
+  guardedFetch.mockImplementation(async () => ({
+    response: Response.json({ error: "temporarily_unavailable" }, { status: 503 }),
+    release: async () => {},
+  }));
+  const rejection = expect(loginStencilOAuth(context().ctx)).rejects.toThrow(
+    "could not load your account",
+  );
+  await vi.advanceTimersByTimeAsync(61_000);
+  await rejection;
+});
+
 it("rejects a sign-in without the account id that token rotation needs", async () => {
   device();
   reply({ access_token: "access", refresh_token: "refresh", expires_in: 3600 });

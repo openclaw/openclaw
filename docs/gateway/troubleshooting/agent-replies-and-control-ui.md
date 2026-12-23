@@ -22,6 +22,7 @@ An error that names the **Gateway state database** means OpenClaw could not read
 - **Transcript writer ownership error:** retry in the same session. If it repeats, check the Gateway logs.
 - **`UNAVAILABLE` with `details.code: "SQLITE_FULL"`:** the disk is full. Free space first. If `retryable` is false, check whether the session or change already exists before you retry, because it may have been saved.
 - **Conversation is blocked after a storage error:** let current work finish and reopen the conversation. If it is still blocked, restart OpenClaw.
+- **`Session entry committed`:** OpenClaw saved a session entry, but the turn may not have finished. Reopen the conversation and check any tool or command results before retrying.
 
 OpenClaw does not rerun the failed run for you. To see what happened, use `openclaw logs --follow`. Do not run full database compaction while agents are working.
 

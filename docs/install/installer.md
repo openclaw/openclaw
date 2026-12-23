@@ -463,17 +463,18 @@ directory, not a drive root. Your `PATH` does not change.
 <AccordionGroup>
   <Accordion title="Flags reference">
 
-| Flag                        | Description                                                |
-| --------------------------- | ---------------------------------------------------------- |
-| `-InstallMethod npm\|git`   | Install method (default: `npm`)                            |
-| `-Tag <tag\|version\|spec>` | npm dist-tag, version, or package spec (default: `latest`) |
-| `-GitDir <path>`            | Checkout directory (default: `%USERPROFILE%\openclaw`)     |
-| `-NoOnboard`                | Skip onboarding                                            |
-| `-NoGitUpdate`              | Skip `git pull`                                            |
-| `-DryRun`                   | Print actions only                                         |
-| `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged  |
-| `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`        |
-| `-Help`                     | Show usage for downloaded scriptblock invocation           |
+| Flag                        | Description                                                       |
+| --------------------------- | ----------------------------------------------------------------- |
+| `-InstallMethod npm\|git`   | Install method (default: `npm`)                                   |
+| `-Tag <tag\|version\|spec>` | npm dist-tag, version, or package spec (default: `latest`)        |
+| `-GitDir <path>`            | Checkout directory (default: `%USERPROFILE%\openclaw`)            |
+| `-NoOnboard`                | Skip onboarding                                                   |
+| `-NoGitUpdate`              | Skip `git pull`                                                   |
+| `-DryRun`                   | Print actions only                                                |
+| `-NodeOnly`                 | Install only a private Node runtime; leave PATH unchanged         |
+| `-NodePrefix <path>`        | Required absolute private directory for `-NodeOnly`               |
+| `-NodeVersion <version>`    | Exact Node version (`x.y.z`) for `-NodeOnly` (default: latest 26) |
+| `-Help`                     | Show usage for downloaded scriptblock invocation                  |
 
   </Accordion>
 
