@@ -359,6 +359,7 @@ abstract class OpenClawMcpHttpTransport implements Transport {
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
   protected closed = false;
+  protected readonly taskCalls = new Set<unknown>();
   private closeEmitted = false;
 
   protected emitClose(): void {
@@ -387,7 +388,9 @@ abstract class OpenClawMcpHttpTransport implements Transport {
               ...message,
               error: { ...message.error, message: this.redactErrorMessage(message.error.message) },
             }
-          : carryMcpTaskHandle(message),
+          : "result" in message && this.taskCalls.delete(message.id)
+            ? carryMcpTaskHandle(message)
+            : message,
       );
     // oxlint-disable-next-line unicorn/prefer-add-event-listener
     this.transport.onclose = () => this.emitClose();
@@ -630,6 +633,9 @@ export class OpenClawStreamableHTTPClientTransport extends OpenClawMcpHttpTransp
       "method" in message &&
       (message.method === "server/discover" || (this.protocolVersion ?? "") >= "2026-07-28")
     ) {
+      if (message.method === "tools/call" && "id" in message) {
+        this.taskCalls.add(message.id);
+      }
       return this.transport.send(
         {
           ...message,

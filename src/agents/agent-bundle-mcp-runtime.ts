@@ -866,7 +866,8 @@ function createServerMcpRuntime(
       const task = tasks.createFollowedMcpTask({
         handle,
         get: (signal) => runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get")),
-        cancel: () => requestTask("tasks/cancel"),
+        cancel: (signal) =>
+          runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
         retired: lifecycleAbortController.signal,
         assertCurrent: options?.assertCurrent,
         validateResult,
@@ -876,9 +877,8 @@ function createServerMcpRuntime(
         settle: async (settleOptions) =>
           toLegacyMcpCallToolResult(await task.settle(settleOptions)),
       };
-      const backgrounded = await options?.followTask?.(followed);
-      if (backgrounded) {
-        return backgrounded;
+      if (options?.followTask) {
+        return await options.followTask(followed);
       }
       const signal = getSessionMcpRequestSignal();
       try {

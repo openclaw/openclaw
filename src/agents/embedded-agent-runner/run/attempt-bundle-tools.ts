@@ -199,6 +199,11 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     sessionId: attempt.sessionId,
     sessionKey: taskSessionKey,
     scopeKey: resolveProcessToolScopeKey({ sessionKey: taskSessionKey }),
+    allowBackground:
+      !attempt.oneShotCliRun &&
+      attempt.trigger !== "cron" &&
+      !participationCeiling &&
+      tools.some((tool) => tool.name === "process"),
     backgroundMs: execConfig.backgroundMs,
     cleanupMs: execConfig.cleanupMs,
     eventRouting: resolveEventSessionRoutingPolicy({
@@ -239,16 +244,10 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
               },
             }
           : {}),
-        followTask:
-          attempt.oneShotCliRun ||
-          attempt.trigger === "cron" ||
-          participationCeiling ||
-          !tools.some((tool) => tool.name === "process")
-            ? undefined
-            : async (...task) => {
-                const { followMcpTaskInBackground } = await import("../../mcp-task-background.js");
-                return await followMcpTaskInBackground(taskDefaults, ...task);
-              },
+        followTask: async (...task) => {
+          const { followMcpTask } = await import("../../mcp-task-background.js");
+          return await followMcpTask(taskDefaults, ...task);
+        },
         reservedToolNames: [
           ...tools.map((tool) => tool.name),
           ...(clientTools?.map((tool) => tool.function.name) ?? []),

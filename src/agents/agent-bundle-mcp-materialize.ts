@@ -524,31 +524,31 @@ export async function materializeBundleMcpToolsForRun(params: {
           }
           const { serverName, toolName } = tool;
           const { followTask } = params;
-          const followed: Parameters<SessionMcpRuntime["callTool"]>[3][] =
-            followTask && !tool.uiResourceUri
-              ? [
-                  {
-                    followTask: (task) =>
-                      followTask(
-                        task,
-                        {
-                          serverName,
-                          toolName,
-                          label: `${serverName}: ${tool.title ?? toolName}`,
-                          acquireLease: () => {
-                            const release = params.runtime.acquireLease?.();
-                            return () =>
-                              void releaseSessionMcpRuntime({
-                                runtime: params.runtime,
-                                releaseLease: release,
-                              });
-                          },
+          const followed: Parameters<SessionMcpRuntime["callTool"]>[3][] = followTask
+            ? [
+                {
+                  followTask: (task) =>
+                    followTask(
+                      task,
+                      {
+                        serverName,
+                        toolName,
+                        label: `${serverName}: ${tool.title ?? toolName}`,
+                        waits: Boolean(tool.uiResourceUri),
+                        acquireLease: () => {
+                          const release = params.runtime.acquireLease?.();
+                          return () =>
+                            void releaseSessionMcpRuntime({
+                              runtime: params.runtime,
+                              releaseLease: release,
+                            });
                         },
-                        signal,
-                      ),
-                  },
-                ]
-              : [];
+                      },
+                      signal,
+                    ),
+                },
+              ]
+            : [];
           const result = await withRunElicitation(serverName, signal, appRequester, () =>
             runtime.callTool(serverName, toolName, input, ...followed),
           );

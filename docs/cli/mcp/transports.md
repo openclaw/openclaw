@@ -98,7 +98,7 @@ A server that uses MCP `2026-07-28` can answer a tool call with a job instead of
 - If the Gateway restarts or you change that server's settings, OpenClaw loses track of the job and says so in the chat. The server may still finish it, but the result does not arrive.
 - If the job asks for input, OpenClaw cancels it.
 
-Subagents, automations, agents without the `process` tool, and tools that open an [MCP App](/cli/mcp/apps) wait for the job to finish instead of moving it to the background. A Codex or CLI runtime that connects to the server itself handles jobs in its own way.
+Incognito chats, subagents, automations, agents without the `process` tool, and tools that open an [MCP App](/cli/mcp/apps) wait for the job to finish instead of moving it to the background. A Codex or CLI runtime that connects to the server itself handles jobs in its own way.
 
 ## OAuth workflow
 

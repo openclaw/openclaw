@@ -9,6 +9,7 @@ import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import type { McpTaskFollower } from "./agent-bundle-mcp-types.js";
 import { createProcessSessionId } from "./bash-process-id.js";
 import {
@@ -46,35 +47,41 @@ import {
 
 const DEFAULT_FOREGROUND_MS = 10_000;
 
-type McpTaskResult = NonNullable<Awaited<ReturnType<McpTaskFollower>>>;
+type McpTaskResult = Awaited<ReturnType<McpTaskFollower>>;
 
-async function renderResult(result: McpTaskResult): Promise<string> {
-  const blocks = projectMcpCallToolResult(result, {}).content.map(async (block) => {
-    if (block.type === "text") {
-      return block.text;
-    }
-    const { saveMediaBuffer } = await import("../media/store.js");
-    return await saveMediaBuffer(Buffer.from(block.data, "base64"), block.mimeType).then(
-      (saved) => `Image: ${saved.path}`,
-      () => "The job returned an image that OpenClaw could not save.",
-    );
-  });
-  return (await Promise.all(blocks)).join("\n");
+async function renderResult(result: McpTaskResult, session: ProcessSession): Promise<string> {
+  const { content } = projectMcpCallToolResult(result, {});
+  const rendered = await Promise.all(
+    content.map(async (block) => {
+      if (block.type === "text") {
+        return block.text;
+      }
+      const { saveMediaBuffer } = await import("../media/store.js");
+      return await saveMediaBuffer(Buffer.from(block.data, "base64"), block.mimeType).then(
+        (saved) => `Image: ${saved.path}`,
+        () => "The job returned an image that OpenClaw could not save.",
+      );
+    }),
+  );
+  session.mcpTaskImages = rendered
+    .filter((_, index) => content[index]?.type === "image")
+    .join("\n");
+  return rendered.join("\n");
 }
 
-export async function followMcpTaskInBackground(
+export async function followMcpTask(
   defaults: ExecToolDefaults & { requestOwners?: readonly ExecRequestOwner[] },
   ...[task, call, signal]: Parameters<McpTaskFollower>
-): Promise<McpTaskResult | undefined> {
+): Promise<McpTaskResult> {
   const notification = resolveExecNotificationDefaults(defaults);
   const { notifySessionKey } = notification;
-  if (
+  const waits =
+    call.waits ||
+    defaults.allowBackground === false ||
     !notifySessionKey ||
     isOneShotRunSessionKey(notifySessionKey) ||
-    (await notification.resolveSubagentSession())
-  ) {
-    return undefined;
-  }
+    isIncognitoSessionKey(notifySessionKey) ||
+    (await notification.resolveSubagentSession());
 
   const startedAt = Date.now();
   const owners = defaults.requestOwners;
@@ -92,7 +99,7 @@ export async function followMcpTaskInBackground(
         agentId: defaults.agentId,
         eventRouting: defaults.eventRouting,
         notifyDeliveryContext: notification.notifyDeliveryContext,
-        notifyOnExit: true,
+        notifyOnExit: !waits,
         notifyOnExitEmptySuccess: true,
         exitNotified: false,
         startedAt,
@@ -186,7 +193,10 @@ export async function followMcpTaskInBackground(
           signal: stopController.signal,
           onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
         });
-        const text = await renderResult(result);
+        if (!session.backgrounded) {
+          settled.resolve(result);
+        }
+        const text = session.backgrounded ? await renderResult(result, session) : "";
         if (result.isError) {
           await finish(failure(text));
         } else {
@@ -259,9 +269,11 @@ export async function followMcpTaskInBackground(
       ],
     });
   };
-  const timer = setTimeout(yieldToBackground, defaults.backgroundMs ?? DEFAULT_FOREGROUND_MS);
+  const timer = waits
+    ? undefined
+    : setTimeout(yieldToBackground, defaults.backgroundMs ?? DEFAULT_FOREGROUND_MS);
   const onAbort = () => {
-    if (isAcceptedTurnHandoff(signal?.reason)) {
+    if (!waits && isAcceptedTurnHandoff(signal?.reason)) {
       yieldToBackground();
       return;
     }

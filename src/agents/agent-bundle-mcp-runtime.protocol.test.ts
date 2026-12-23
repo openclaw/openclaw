@@ -290,7 +290,11 @@ it("follows a call the server turns into a task and cancels it when the caller s
         method === "tools/call"
           ? target === "ordinary"
             ? { content: [], _meta: { "openclaw/mcpTask": task } }
-            : { ...task, resultType: "task" }
+            : {
+                ...task,
+                resultType: "task",
+                status: target === "finishes" ? "completed" : "working",
+              }
           : target === "finishes"
             ? {
                 ...task,
@@ -479,7 +483,12 @@ it.each([
             }
           : message.method === "tools/list"
             ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
-            : { content: [{ type: "text", text: "pong" }] };
+            : {
+                resultType: "task",
+                taskId: "unasked",
+                status: "working",
+                content: [{ type: "text", text: "pong" }],
+              };
       respondJson(response, { jsonrpc: "2.0", id: message.id, result });
     });
   });

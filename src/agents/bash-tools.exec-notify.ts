@@ -342,6 +342,9 @@ function prepareExecExitWake(
         : `${preview} (process log has the rest):\n${output}`;
     }
   }
+  if (session.mcpTaskImages) {
+    summary = `${summary}\n${session.mcpTaskImages}`;
+  }
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 

@@ -19,7 +19,7 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
 const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
 const JSON_RPC_INTERNAL_ERROR = -32603;
-const CANCEL_CONFIRMATION_MS = 5_000;
+const CANCEL_CONFIRMATION_MS = 10_000;
 
 const mcpTaskSchema = z.looseObject({
   taskId: z.string().min(1),
@@ -85,26 +85,29 @@ function isRefusal(error: unknown): boolean {
 export function createFollowedMcpTask(params: {
   handle: McpTask;
   get: (signal?: AbortSignal) => Promise<McpTask>;
-  cancel: () => Promise<unknown>;
+  cancel: (signal?: AbortSignal) => Promise<unknown>;
   retired: AbortSignal;
   assertCurrent?: () => void;
   validateResult?: (result: CallToolResult) => void;
 }): McpFollowedTask<CallToolResult> {
   return {
     async cancel() {
-      await params.cancel();
-      const deadline = monotonicNow() + CANCEL_CONFIRMATION_MS;
-      while (["working", "input_required"].includes((await params.get()).status)) {
-        if (monotonicNow() >= deadline) {
-          throw new Error("the server accepted the request but still reports the job as running");
+      const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
+      try {
+        await params.cancel(signal);
+        while (["working", "input_required"].includes((await params.get(signal)).status)) {
+          await sleepWithAbort(MIN_POLL_INTERVAL_MS, signal);
         }
-        await sleepWithAbort(MIN_POLL_INTERVAL_MS);
+      } catch (error) {
+        throw signal.aborted
+          ? new Error("the server did not report in time that the job ended", { cause: error })
+          : error;
       }
     },
     async settle(options) {
       const { signal, onStatus } = options ?? {};
       const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
-      let task = params.handle;
+      let task: McpTask = { ...params.handle, status: "working" };
       let reported: string | undefined;
       let unreachableSince: number | undefined;
       for (;;) {

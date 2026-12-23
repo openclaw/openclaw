@@ -57,9 +57,15 @@ export type McpFollowedTask<Result = CallToolResult> = {
 
 export type McpTaskFollower = (
   task: McpFollowedTask,
-  call: { serverName: string; toolName: string; label: string; acquireLease: () => () => void },
+  call: {
+    serverName: string;
+    toolName: string;
+    label: string;
+    waits: boolean;
+    acquireLease: () => () => void;
+  },
   signal?: AbortSignal,
-) => Promise<CallToolResult | undefined>;
+) => Promise<CallToolResult>;
 
 export type McpRequestOptions = {
   failureBackoff?: "track" | "ignore";
@@ -104,7 +110,7 @@ export type SessionMcpRuntime = {
     options?: {
       _meta?: Record<string, unknown>;
       assertCurrent?: () => void;
-      followTask?: (task: McpFollowedTask) => Promise<CallToolResult | undefined>;
+      followTask?: (task: McpFollowedTask) => Promise<CallToolResult>;
     },
   ) => Promise<CallToolResult>;
   listTools?: (serverName: string, params?: { cursor?: string }) => Promise<ListToolsResult>;
