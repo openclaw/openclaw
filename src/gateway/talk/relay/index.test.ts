@@ -1723,6 +1723,27 @@ describe("talk realtime gateway relay", () => {
     });
   });
 
+  it("keeps queued intermediate speech when a non-continuing native final completes", async () => {
+    const fixture = await createForcedConsultFixture(["native-call"]);
+    providerEvent(fixture.bridgeRequest, "response.created", { responseId: "earlier-response" });
+    const middle = fixture.submit({ result: "forty-two" }, { willContinue: true });
+    const final = fixture.submit({ result: "Original task complete" });
+    expect(fixture.submitToolResult).toHaveBeenCalledExactlyOnceWith(
+      "native-call",
+      { result: "Original task complete" },
+      undefined,
+    );
+    fixture.bridgeRequest?.onResponseDone?.({
+      status: "completed",
+      responseId: "earlier-response",
+    });
+    await middle;
+    await final;
+    expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("forty-two"),
+    );
+  });
+
   it("uses native continuations for intermediate replies when the final uses native delivery", async () => {
     const accepted = createDeferred();
     const fixture = await createForcedConsultFixture(["native-call"], {
