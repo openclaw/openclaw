@@ -1,5 +1,43 @@
 import { describe, expect, it } from "vitest";
-import { pluginMutationBlockedReason } from "./plugins-page-model.ts";
+import {
+  inspectedClawHubRelease,
+  presentedInstalledPlugin,
+  pluginMutationBlockedReason,
+} from "./plugins-page-model.ts";
+import { createInspectResult, createPlugin } from "./plugins-page.test-support.ts";
+
+it("only presents a differing inspected release for its own current installation", () => {
+  const owner = createPlugin({
+    origin: "global",
+    version: "1.2.3",
+    clawhubPackage: "@example/workboard",
+  });
+  const read = createInspectResult({
+    plugin: { ...owner, version: "1.2.5" },
+    source: {
+      kind: "clawhub",
+      packageName: owner.clawhubPackage,
+      integrity: "a".repeat(64),
+      integrityKind: "sha256",
+    },
+    overview: { recommendedPrompts: ["Plan."] },
+  });
+  const release = inspectedClawHubRelease(owner, read);
+  expect(presentedInstalledPlugin(owner, release)).toMatchObject({
+    version: "1.2.5",
+    recommendedPrompts: ["Plan."],
+  });
+  expect(presentedInstalledPlugin({ ...owner }, release)).toMatchObject({ version: "1.2.3" });
+  for (const inspection of [
+    { ...read, source: { kind: "git" as const } },
+    { ...read, source: { ...read.source!, packageName: "@other/workboard" } },
+    { ...read, source: { ...read.source!, integrity: undefined } },
+    { ...read, plugin: { ...read.plugin, id: "sibling" } },
+    { ...read, plugin: { ...read.plugin, installed: false } },
+  ]) {
+    expect(inspectedClawHubRelease(owner, inspection)).toBeUndefined();
+  }
+});
 
 describe("plugin mutation access copy", () => {
   it("distinguishes a member restriction from a browser missing admin access", () => {

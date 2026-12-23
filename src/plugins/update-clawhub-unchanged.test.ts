@@ -258,6 +258,18 @@ it("binds a release to the registry version even when its bundle declares an old
     expect(read(manifestVersion, "1.2.2")).toBeUndefined();
     expect(read(version)).toBeUndefined();
     expect(read("1.2.2")).toBeUndefined();
+    const install = vi.spyOn(installer, "installPluginFromArchive");
+    const before = await fs.stat(path.join(installPath, bundleManifest));
+    const consent = vi.fn(acceptCapabilities);
+    const repeat = await updateNpmInstalledPlugins({
+      config: result.config,
+      onCapabilityConsent: consent,
+    });
+    expect(install).not.toHaveBeenCalled();
+    expect(consent).not.toHaveBeenCalled();
+    expect(repeat.changed).toBe(false);
+    expect(repeat.config.plugins?.installs?.demo).toEqual(saved);
+    expect((await fs.stat(path.join(installPath, bundleManifest))).ino).toBe(before.ino);
     const check = await updateNpmInstalledPlugins({ config: result.config, dryRun: true });
     expect(check.outcomes).toMatchObject([
       { status: "unchanged", currentVersion: version, nextVersion: version },

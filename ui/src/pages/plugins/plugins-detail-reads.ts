@@ -8,10 +8,11 @@ import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { inspectPlugin } from "../../lib/plugins/capability-consent-error.ts";
 import { loadPluginDiscoveryDetail, type PluginDiscoveryEntry } from "../../lib/plugins/index.ts";
 import { pluginRowKey } from "./plugin-row-message.tsx";
-import type {
-  createPluginsPageState,
-  PluginsPageCatalogDetail,
-  PluginsPageDetail,
+import {
+  inspectedClawHubRelease,
+  type createPluginsPageState,
+  type PluginsPageCatalogDetail,
+  type PluginsPageDetail,
 } from "./plugins-page-model.ts";
 import type { PluginsRouteData } from "./route-data.ts";
 import type { PluginToolPreview } from "./tool-preview.tsx";
@@ -70,7 +71,10 @@ export function createPluginDetailReads(options: {
     const gateway = options.gateway();
     const canInspect = !pluginId || state.busy[pluginRowKey(pluginId)] !== "uninstall";
     const current = state.detail;
-    const previous = current?.pluginId === pluginId ? current : null;
+    const previous =
+      current?.pluginId === pluginId && (!current?.release || current.release.owner === plugin)
+        ? current
+        : null;
     const initial = pluginId
       ? {
           ...previous,
@@ -90,7 +94,10 @@ export function createPluginDetailReads(options: {
     }
     const { client } = scope;
     let ownedDetail: PluginsPageDetail = initial;
-    const isCurrent = () => gateway.isCurrent(scope) && state.detail === ownedDetail;
+    const isCurrent = () =>
+      gateway.isCurrent(scope) &&
+      state.detail === ownedDetail &&
+      state.result?.plugins.includes(plugin);
     const publish = (patch: Partial<PluginsPageDetail>) => {
       if (!isCurrent()) {
         return;
@@ -111,11 +118,23 @@ export function createPluginDetailReads(options: {
       if (!isCurrent()) {
         return;
       }
+      const release = inspectedClawHubRelease(plugin, inspected);
+      const catalogForInstall = (detail: PluginsPageDetail["catalog"]) =>
+        !release ||
+        release.plugin.version === plugin.version ||
+        (detail?.detail.origin === "clawhub" &&
+          detail.plugin.id === plugin.catalogId &&
+          detail.detail.packageName === plugin.clawhubPackage &&
+          detail.detail.selectedRelease?.version === release.plugin.version)
+          ? detail
+          : undefined;
+      const initialCatalog = catalogForInstall(inspected.catalog ?? initial.catalog);
       publish({
+        release,
         inspection: inspected,
         tools: undefined,
-        catalog: inspected.catalog ?? initial.catalog,
-        catalogLoading: Boolean(plugin.catalogId && !inspected.catalog && !initial.catalog),
+        catalog: initialCatalog,
+        catalogLoading: Boolean(plugin.catalogId && !initialCatalog),
       });
       void tools.then((toolCatalog) => {
         if (!toolCatalog) {
@@ -144,9 +163,9 @@ export function createPluginDetailReads(options: {
           client,
           plugin.catalogId,
           undefined,
-          plugin.version,
+          release?.plugin.version ?? plugin.version,
         );
-        publish({ catalog: catalogDetail, catalogLoading: false });
+        publish({ catalog: catalogForInstall(catalogDetail), catalogLoading: false });
       } catch {
         publish({ catalogLoading: false });
       }

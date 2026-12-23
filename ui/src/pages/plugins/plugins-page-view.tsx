@@ -328,6 +328,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           pluginId={detailProps.pluginId}
           installProgress={page().consent.getActiveInstall(pluginRowKey(detailProps.pluginId))}
           inspection={inspection() ?? null}
+          release={page().state.detail?.release}
           onConnectProvider={
             inspection()?.plugin.id === detailProps.pluginId &&
             inspection()?.providerSignIn &&

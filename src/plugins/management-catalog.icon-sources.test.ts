@@ -81,14 +81,28 @@ it("uses the owned exact release URL with the installed file as fallback without
 });
 
 it("retains the installed file and offers only the recorded release for a legacy receipt", async () => {
-  const legacy = { ...receipt, clawhubReleasePresentation: undefined };
-  const remote = { kind: "clawhub", baseUrl, packageName, version };
+  const integrity = "a".repeat(64);
+  const legacy = { ...receipt, integrity, clawhubReleasePresentation: undefined };
+  const remote = {
+    kind: "clawhub",
+    baseUrl,
+    packageName,
+    legacyRelease: { baseUrl, packageName, version, integrity, pinned: false },
+  };
   expect(await sources(legacy)).toEqual([file, remote]);
   expect(await sources(legacy, { file: false })).toEqual([remote]);
   expect(await sources(legacy, { file: false, version: "2.0.0" })).toEqual([]);
   expect(
-    await sources({ ...legacy, spec: "clawhub:@example/maps@2.0.0" }, { file: false }),
+    await sources(
+      { ...legacy, integrity: undefined, spec: "clawhub:@example/maps@2.0.0" },
+      { file: false },
+    ),
   ).toEqual([]);
+  expect(
+    await sources({ ...legacy, spec: "clawhub:@example/maps@2.0.0" }, { file: false }),
+  ).toEqual([
+    { ...remote, legacyRelease: { ...remote.legacyRelease, version: "2.0.0", pinned: true } },
+  ]);
   expect(catalog.loadConfiguredHostedOfficialExternalPluginCatalogEntries).not.toHaveBeenCalled();
 });
 

@@ -18,6 +18,7 @@ import { readRemoteMediaBuffer } from "../media/fetch.js";
 import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import { createImageProcessor, MAX_IMAGE_INPUT_PIXELS } from "../media/image-ops.js";
 import { resolveClawHubCatalogIconUrl } from "../plugins/catalog-icon-registry.js";
+import { recoverInstalledClawHubRelease } from "../plugins/clawhub-release-presentation.js";
 import {
   resolveManagedPluginIconSources,
   resolveManagedPluginActivityIconSource,
@@ -292,6 +293,16 @@ async function loadPluginIcon(
       }
     } else {
       try {
+        if (source.legacyRelease) {
+          const release = await recoverInstalledClawHubRelease(source.legacyRelease);
+          if (release?.iconUrl) {
+            const image = await loadCatalogIcon({ iconUrl: release.iconUrl, requireHttps: true });
+            if (image) {
+              return image;
+            }
+          }
+          continue;
+        }
         const value = await fetchClawHubJson<unknown>({
           ...source,
           skipAuth: true,
@@ -304,13 +315,6 @@ async function loadPluginIcon(
         }
         if (value.package.name !== source.packageName) {
           throw new Error("ClawHub plugin icon response changed the requested package identity.");
-        }
-        if (
-          source.version &&
-          (value.package.family !== "bundle-plugin" ||
-            value.package.latestVersion !== source.version)
-        ) {
-          continue;
         }
         const owner = value.owner;
         if (owner != null && !isRecord(owner)) {
@@ -469,7 +473,7 @@ export async function handlePluginIconHttpRequest(
       Array.isArray(pluginIcon) &&
       pluginIcon.some(
         (source) =>
-          source.kind === "clawhub-release" || (source.kind === "clawhub" && source.version),
+          source.kind === "clawhub-release" || (source.kind === "clawhub" && source.legacyRelease),
       )
         ? "private, no-cache"
         : undefined,

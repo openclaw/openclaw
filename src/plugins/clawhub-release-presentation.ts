@@ -1,7 +1,9 @@
 import { asRecord, omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { ClawHubReleasePresentationSchema } from "../config/zod-schema.installs.js";
-import { resolveClawHubImageUrl } from "../infra/clawhub-client.js";
+import { fetchClawHubJson, resolveClawHubImageUrl } from "../infra/clawhub-client.js";
+import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
+import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "../shared/catalog-icon-url.js";
 import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
@@ -96,4 +98,74 @@ export function readInstalledClawHubPresentation(
     return undefined;
   }
   return release;
+}
+
+export type ClawHubReleaseLookup = {
+  baseUrl: string;
+  packageName: string;
+  version: string;
+  integrity: string;
+  pinned: boolean;
+};
+
+export async function recoverInstalledClawHubRelease(
+  lookup: ClawHubReleaseLookup,
+): Promise<ClawHubReleasePresentation | undefined> {
+  const { packageName, baseUrl } = lookup;
+  const integrity = normalizeClawHubSha256Integrity(lookup.integrity);
+  if (!integrity) {
+    return undefined;
+  }
+  const signal = AbortSignal.timeout(5_000);
+  for (const requested of lookup.pinned ? [lookup.version] : [lookup.version, undefined]) {
+    if (signal.aborted) {
+      break;
+    }
+    try {
+      const response = asRecord(
+        await fetchClawHubJson<unknown>({
+          baseUrl,
+          path: `/api/v1/packages/${encodeURIComponent(packageName)}/detail`,
+          search: { version: requested },
+          skipAuth: true,
+          signal,
+          retryTransientReads: false,
+        }),
+      );
+      const pkg = asRecord(response.package);
+      const release = asRecord(response.version);
+      const version = release.version;
+      if (
+        pkg.name !== packageName ||
+        pkg.family !== "bundle-plugin" ||
+        typeof version !== "string" ||
+        !isExactRegistryVersion(version) ||
+        (requested && requested !== version) ||
+        typeof release.sha256hash !== "string" ||
+        normalizeClawHubSha256Integrity(release.sha256hash) !== integrity
+      ) {
+        continue;
+      }
+      const presentation = parseClawHubReleasePresentation({
+        response,
+        packageName,
+        version,
+        baseUrl,
+      });
+      const packageIcon = pkg.latestVersion === version ? pkg.icon : undefined;
+      return {
+        packageName,
+        version,
+        ...presentation,
+        iconUrl:
+          presentation?.iconUrl ??
+          (typeof packageIcon === "string"
+            ? normalizeCatalogIconUrl(resolveClawHubImageUrl(packageIcon, baseUrl) ?? packageIcon)
+            : undefined),
+      };
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }

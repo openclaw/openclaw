@@ -80,7 +80,7 @@ beforeEach(() => {
     "fetch",
     vi.fn((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
-      if (url.href === metadataUrl) {
+      if (url.href === metadataUrl || url.href === `${metadataUrl}/detail?version=1.0.0`) {
         return mocks.fetchMetadata(input, init);
       }
       if (url.origin === `http://127.0.0.1:${port}`) {
@@ -102,12 +102,12 @@ async function request(method = "GET", etag?: string | null) {
   return response;
 }
 
-function expectPublicMetadataRequest() {
+function expectPublicMetadataRequest(expectedUrl = metadataUrl) {
   expect(mocks.fetchMetadata).toHaveBeenCalledOnce();
   const call = mocks.fetchMetadata.mock.calls[0];
   const input = call?.[0];
   expect(input instanceof Request ? input.url : input instanceof URL ? input.href : input).toBe(
-    metadataUrl,
+    expectedUrl,
   );
   expect(new Headers(call?.[1]?.headers).has("Authorization")).toBe(false);
 }
@@ -187,23 +187,36 @@ describe("ClawHub branding through the public icon route", () => {
   });
 
   it.each([
-    [packageName, "1.0.0", 200],
-    [packageName, "2.0.0", 404],
-    [packageName, undefined, 404],
-    ["@other/calendar", "1.0.0", 404],
+    [packageName, "1.0.0", 200, "a"],
+    [packageName, "2.0.0", 404, "a"],
+    [packageName, "1.0.0", 404, "b"],
+    [packageName, undefined, 404, "a"],
+    ["@other/calendar", "1.0.0", 404, "a"],
   ] as const)(
     "serves a legacy receipt only for the exact current package and release: %s@%s",
-    async (name, latestVersion, status) => {
-      mocks.resolveIconSource.mockResolvedValue([{ ...source, version: "1.0.0" }]);
+    async (name, latestVersion, status, digest) => {
+      mocks.resolveIconSource.mockResolvedValue([
+        {
+          ...source,
+          legacyRelease: {
+            baseUrl: source.baseUrl,
+            packageName,
+            version: "1.0.0",
+            integrity: "a".repeat(64),
+            pinned: true,
+          },
+        },
+      ]);
       mocks.fetchMetadata.mockImplementation(async () =>
         Response.json({
           package: { name, family: "bundle-plugin", latestVersion, icon: packageUrl },
+          version: { version: latestVersion, sha256hash: digest.repeat(64) },
           owner: { image: publisherUrl },
         }),
       );
       const response = await request();
       expect(response.status).toBe(status);
-      expectPublicMetadataRequest();
+      expectPublicMetadataRequest(`${metadataUrl}/detail?version=1.0.0`);
       expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
         status === 200 ? [packageUrl] : [],
       );

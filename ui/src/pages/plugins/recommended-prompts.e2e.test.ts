@@ -481,6 +481,65 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it("uses the inspected published version instead of the legacy embedded version for details and desktop links", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const legacy = { ...installed, version: "1.2.3", recommendedPrompts: undefined };
+    const version = "1.2.5";
+    const description = "Installed 1.2.5 release details";
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: {
+        ...responses(legacy),
+        "plugins.list": inventory([legacy]),
+        "plugins.inspect": {
+          ...calendarInspection,
+          plugin: { ...legacy, version, description },
+          source: {
+            ...calendarInspection.source,
+            integrity: "a".repeat(64),
+            integrityKind: "sha256",
+          },
+          overview: { recommendedPrompts: [prompts[1]] },
+        },
+        "plugins.catalog.get": {
+          cases: [
+            {
+              match: { id: calendarDiscoveryPlugin.id, version },
+              response: publishedRelease(version, [prompts[1]]),
+            },
+            {
+              match: { id: calendarDiscoveryPlugin.id },
+              response: publishedRelease(legacy.version, [prompts[0]]),
+            },
+          ],
+        },
+      },
+    });
+    try {
+      await page.goto(new URL(tryPath(prompts[0]), server.baseUrl).href);
+      const displayed = recommendation(page);
+      await displayed.first().waitFor();
+      expect(
+        await displayed
+          .locator(".plugin-recommended-prompts__text > span:last-child")
+          .allTextContents(),
+      ).toEqual([prompts[1]]);
+      await page.getByText(description, { exact: true }).waitFor();
+      await page.getByText(version, { exact: true }).first().waitFor();
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      expect(
+        (await gateway.getRequests("plugins.catalog.get")).map((read) => read.params),
+      ).not.toContainEqual({ id: calendarDiscoveryPlugin.id, version: legacy.version });
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      await expectUnsent(page, gateway, prompts[1]);
+      expect((await gateway.getRequests("plugins.catalog.get")).map((read) => read.params)).toEqual(
+        [{ id: calendarDiscoveryPlugin.id }, { id: calendarDiscoveryPlugin.id, version }],
+      );
+    } finally {
+      await context.close();
+    }
+  });
   it.each(["install", "enable", "cancel", "failure", "policy", "supersede"] as const)(
     "uses the existing activation flow for a desktop prompt handoff: %s",
     async (outcome) => {

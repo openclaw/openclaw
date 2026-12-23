@@ -16,7 +16,47 @@ registerPluginManagementEnglish();
 
 export type PluginMutationAction = "install" | "enable" | "disable" | "uninstall";
 
+export type InspectedClawHubRelease = { owner: PluginCatalogItem; plugin: PluginCatalogItem };
+
+export function inspectedClawHubRelease(
+  owner: PluginCatalogItem,
+  inspection: PluginsInspectResult,
+): InspectedClawHubRelease | undefined {
+  const { plugin, source } = inspection;
+  if (
+    !owner.installed ||
+    owner.recommendedPrompts !== undefined ||
+    !owner.clawhubPackage ||
+    !plugin.installed ||
+    plugin.id !== owner.id ||
+    !plugin.version ||
+    source?.kind !== "clawhub" ||
+    source.packageName !== owner.clawhubPackage ||
+    (plugin.version !== owner.version && !source.integrity)
+  ) {
+    return undefined;
+  }
+  return {
+    owner,
+    plugin: {
+      ...owner,
+      version: plugin.version,
+      name: plugin.name,
+      description: plugin.description ?? owner.description,
+      recommendedPrompts: inspection.overview?.recommendedPrompts,
+    },
+  };
+}
+
+export function presentedInstalledPlugin(
+  owner: PluginCatalogItem,
+  release?: InspectedClawHubRelease,
+) {
+  return release?.owner === owner ? release.plugin : owner;
+}
+
 export type PluginsPageDetail = {
+  release?: InspectedClawHubRelease;
   catalog?: PluginDiscoveryDetailResult;
   catalogLoading?: boolean;
   tools?: PluginToolPreview[];

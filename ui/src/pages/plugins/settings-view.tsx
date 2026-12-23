@@ -45,7 +45,11 @@ import {
   type PluginRowMessage,
 } from "./plugin-row-message.tsx";
 import type { PluginDetailRead } from "./plugins-detail-reads.ts";
-import type { PluginMutationAction } from "./plugins-page-model.ts";
+import {
+  presentedInstalledPlugin,
+  type InspectedClawHubRelease,
+  type PluginMutationAction,
+} from "./plugins-page-model.ts";
 import { PluginArtTile } from "./presentation.tsx";
 import { PluginRecommendedPrompts } from "./recommended-prompts.tsx";
 import {
@@ -124,6 +128,7 @@ export type DetailProps = SharedProps &
     onOpenMcpServer: (server: PluginMcpPreview) => void;
     settingsHref?: string;
     inspection: PluginsInspectResult | null;
+    release?: InspectedClawHubRelease;
     inspectionRead: PluginDetailRead;
     catalog?: PluginDiscoveryDetailResult;
     catalogLoading?: boolean;
@@ -340,7 +345,10 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
 }
 function PluginOverview(props: DetailProps): JSX.Element {
   const plugin = createMemo(() =>
-    props.result!.plugins.find((entry) => entry.id === props.pluginId)!,
+    presentedInstalledPlugin(
+      props.result!.plugins.find((entry) => entry.id === props.pluginId)!,
+      props.release,
+    ),
   );
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);

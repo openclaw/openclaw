@@ -13,6 +13,7 @@ import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import {
+  type ClawHubReleaseLookup,
   isInstalledClawHubBundle,
   matchesInstalledClawHubRelease,
   readInstalledClawHubPresentation,
@@ -84,7 +85,7 @@ export type ManagedPluginClawHubIconSource = {
   kind: "clawhub";
   baseUrl: string;
   packageName: string;
-  version?: string;
+  legacyRelease?: ClawHubReleaseLookup;
 };
 
 type ManagedPluginIconCandidate =
@@ -163,7 +164,12 @@ export async function resolvePluginIconSources(params: {
   if (isInstalledClawHubBundle(installed)) {
     const legacy = resolveLegacyInstalledClawHubRelease(installed);
     if (legacy) {
-      sources.push({ kind: "clawhub", ...legacy });
+      sources.push({
+        kind: "clawhub",
+        baseUrl: legacy.baseUrl,
+        packageName: legacy.packageName,
+        legacyRelease: legacy,
+      });
       return sources;
     }
     const iconUrl = readInstalledClawHubPresentation(installed)?.iconUrl;
@@ -592,6 +598,7 @@ function resolveLegacyInstalledClawHubRelease(params: {
     installRecord?.clawhubReleasePresentation ||
     installRecord?.clawhubFamily === "code-plugin" ||
     !installRecord?.clawhubUrl ||
+    !installRecord.integrity ||
     !packageName ||
     !version ||
     !isExactRegistryVersion(version)
@@ -599,14 +606,20 @@ function resolveLegacyInstalledClawHubRelease(params: {
     return undefined;
   }
   const spec = parseClawHubPluginSpec(installRecord.resolvedSpec ?? installRecord.spec ?? "");
-  if (
-    spec &&
-    (spec.name !== packageName ||
-      (spec.version && isExactRegistryVersion(spec.version) && spec.version !== version))
-  ) {
+  if (spec && spec.name !== packageName) {
     return undefined;
   }
-  return { baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl), packageName, version };
+  const pin = spec?.version && isExactRegistryVersion(spec.version) ? spec.version : undefined;
+  if (installRecord.clawhubBundleManifestVersion && pin && pin !== version) {
+    return undefined;
+  }
+  return {
+    baseUrl: resolveClawHubBaseUrl(installRecord.clawhubUrl),
+    packageName,
+    version: pin ?? version,
+    integrity: installRecord.integrity,
+    pinned: Boolean(pin || installRecord.clawhubBundleManifestVersion),
+  };
 }
 
 export function resolveInstalledPluginPresentation(params: {
@@ -630,7 +643,10 @@ export function resolveInstalledPluginPresentation(params: {
   const description =
     release?.shortDescription ?? normalizeOptionalString(listing?.description) ?? localDescription;
   const version =
-    release?.version ?? legacyRelease?.version ?? record.packageVersion ?? manifest?.version;
+    release?.version ??
+    (legacyRelease ? params.installRecord?.version : undefined) ??
+    record.packageVersion ??
+    manifest?.version;
   return {
     plugin: { name, ...(description ? { description } : {}), ...(version ? { version } : {}) },
     longDescription: release?.longDescription,

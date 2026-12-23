@@ -20,6 +20,7 @@ import {
   resolvePluginPackageDeclaredSurface,
 } from "./capability-summary.js";
 import { projectClawHubPluginInspection } from "./catalog-discovery.js";
+import { recoverInstalledClawHubRelease } from "./clawhub-release-presentation.js";
 import {
   appendPluginControlPlaneWorkspaceDiagnostic,
   resolvePluginControlPlaneWorkspace,
@@ -638,25 +639,20 @@ export const inspectManagedPlugin = withManagedPluginCache(
         enabled &&
         manifest?.providerAuthChoices?.length &&
         hasProviderModelSignIn({ ...params, pluginId, env, metadataSnapshot: metadata });
-      const recommendedPrompts =
-        presentation.recommendedPrompts ??
-        (presentation.legacyRelease
-          ? await fetchClawHubPluginDetail({
-              ...presentation.legacyRelease,
-              skipAuth: true,
-              signal: AbortSignal.timeout(5_000),
-            }).then(
-              (detail) =>
-                detail.family === "bundle-plugin" ? detail.recommendedPrompts : undefined,
-              () => undefined,
-            )
-          : undefined);
+      const recovered = presentation.legacyRelease
+        ? await recoverInstalledClawHubRelease(presentation.legacyRelease)
+        : undefined;
+      const description =
+        recovered?.longDescription ?? recovered?.shortDescription ?? presentation.longDescription;
+      const recommendedPrompts = recovered?.recommendedPrompts ?? presentation.recommendedPrompts;
       return {
         ok: true,
         plugin: {
           id: pluginId,
           ...presentation.plugin,
-          ...(presentation.longDescription ? { description: presentation.longDescription } : {}),
+          ...(recovered ? { version: recovered.version } : {}),
+          ...(recovered?.displayName ? { name: recovered.displayName } : {}),
+          ...(description ? { description } : {}),
           origin: record.origin,
           installed: true,
           enabled,

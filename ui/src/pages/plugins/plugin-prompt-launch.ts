@@ -10,7 +10,6 @@ import {
   type PluginCatalogItem,
   type PluginDiscoveryDetailResult,
   type PluginMutationResult,
-  type PluginsInspectResult,
 } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -20,6 +19,8 @@ import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
 import type { createPluginsConsent } from "./plugins-consent.ts";
 import {
   installRequestForDiscoveryDetail,
+  inspectedClawHubRelease,
+  presentedInstalledPlugin,
   type createPluginsPageState,
 } from "./plugins-page-model.ts";
 
@@ -65,14 +66,6 @@ export function createPluginPromptLaunch(host: {
     installed.clawhubPackage === catalog.detail.packageName &&
     Boolean(installed.version) &&
     installed.version === catalog.detail.selectedRelease?.version;
-  const installedPrompts = (
-    installed: PluginCatalogItem,
-    inspection = host.state.detail?.inspection,
-  ) =>
-    installed.recommendedPrompts ??
-    (inspection?.plugin.id === installed.id && inspection.plugin.version === installed.version
-      ? inspection.overview?.recommendedPrompts
-      : undefined);
   const findInstalled = (
     catalog: PluginDiscoveryDetailResult | null | undefined,
     pluginId = catalog?.plugin.local.installed ? catalog.plugin.local.pluginId : undefined,
@@ -88,9 +81,20 @@ export function createPluginPromptLaunch(host: {
   };
   const selected = () => {
     const catalog = host.state.detail?.catalog ?? host.state.catalogDetail?.result;
-    const installed = findInstalled(catalog, host.state.detail?.pluginId);
+    const owner = findInstalled(catalog, host.state.detail?.pluginId);
+    const installed = owner && presentedInstalledPlugin(owner, host.state.detail?.release);
+    const inspection = host.state.detail?.inspection;
+    const localPrompts =
+      installed &&
+      inspection &&
+      (!installed.clawhubPackage || inspection.source?.kind !== "clawhub") &&
+      inspection.plugin.id === installed.id &&
+      inspection.plugin.version === installed.version
+        ? inspection.overview?.recommendedPrompts
+        : undefined;
     const prompts = installed
-      ? (installedPrompts(installed) ??
+      ? (installed.recommendedPrompts ??
+        localPrompts ??
         (isClawHubBundle(catalog, installed) ? undefined : catalog?.detail.recommendedPrompts))
       : host.state.result && !host.state.detail && !catalog?.plugin.local.installed
         ? catalog?.detail.recommendedPrompts
@@ -331,27 +335,40 @@ export function createPluginPromptLaunch(host: {
       resolving = controller;
       host.publish();
       let catalog: PluginDiscoveryDetailResult;
-      let inspection: PluginsInspectResult | undefined;
+      let installed: PluginCatalogItem | undefined;
       let prompt: string | undefined;
       try {
         catalog = await loadPluginDiscoveryDetail(scope.client, catalogId, controller.signal);
-        const local = findInstalled(catalog);
-        if (
-          isCurrent() &&
-          catalog.plugin.id === catalogId &&
-          isClawHubBundle(catalog, local) &&
-          local?.clawhubPackage === catalog.detail.packageName &&
-          local?.version &&
-          catalog.detail.selectedRelease?.version !== local.version
-        ) {
-          catalog = await loadPluginDiscoveryDetail(
-            scope.client,
-            catalogId,
-            controller.signal,
-            local.version,
-          );
-        }
         if (!isCurrent() || catalog.plugin.id !== catalogId) {
+          return;
+        }
+        const owner = findInstalled(catalog);
+        const installedBundle = owner && isClawHubBundle(catalog, owner);
+        installed = owner;
+        if (installedBundle) {
+          if (owner.clawhubPackage !== catalog.detail.packageName) {
+            return;
+          }
+          if (owner.recommendedPrompts === undefined) {
+            const read = await inspectPlugin(scope.client, owner.id);
+            if (!isCurrent() || findInstalled(catalog) !== owner) {
+              return;
+            }
+            installed = inspectedClawHubRelease(owner, read)?.plugin;
+          }
+          if (!installed?.version || !installed.recommendedPrompts?.length) {
+            return;
+          }
+          if (catalog.detail.selectedRelease?.version !== installed.version) {
+            catalog = await loadPluginDiscoveryDetail(
+              scope.client,
+              catalogId,
+              controller.signal,
+              installed.version,
+            );
+          }
+        }
+        if (!isCurrent() || catalog.plugin.id !== catalogId || findInstalled(catalog) !== owner) {
           return;
         }
         if (catalog.detail.remoteError) {
@@ -361,26 +378,20 @@ export function createPluginPromptLaunch(host: {
         if (catalog.detail.origin !== "clawhub") {
           return;
         }
+        if (
+          installedBundle &&
+          (!isClawHubBundle(catalog, installed) ||
+            !installed ||
+            !matchesInstalledRelease(catalog, installed))
+        ) {
+          return;
+        }
         const encoder = new TextEncoder();
         prompt = catalog.detail.recommendedPrompts?.find(
           (text) => bytesToHex(sha256(encoder.encode(text))) === example,
         );
-        const installed = findInstalled(catalog);
-        if (
-          prompt &&
-          installed &&
-          isClawHubBundle(catalog, installed) &&
-          matchesInstalledRelease(catalog, installed) &&
-          !installedPrompts(installed)
-        ) {
-          const read = await inspectPlugin(scope.client, installed.id);
-          if (
-            read.plugin.installed &&
-            read.source?.kind === "clawhub" &&
-            read.source.packageName === catalog.detail.packageName
-          ) {
-            inspection = read;
-          }
+        if (installedBundle && prompt && !installed?.recommendedPrompts?.includes(prompt)) {
+          return;
         }
       } catch {
         reportLookupFailure();
@@ -392,15 +403,6 @@ export function createPluginPromptLaunch(host: {
         }
       }
       if (isCurrent() && prompt) {
-        const installed = findInstalled(catalog);
-        if (
-          installed &&
-          isClawHubBundle(catalog, installed) &&
-          (!matchesInstalledRelease(catalog, installed) ||
-            !installedPrompts(installed, inspection)?.includes(prompt))
-        ) {
-          return;
-        }
         if (!installed && catalog.plugin.local.installed) {
           return;
         }
