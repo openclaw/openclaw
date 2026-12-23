@@ -244,7 +244,7 @@ describe("memory index", () => {
       await writeMemory(`draft-${index}.md`, "AI draft");
     }
     const manager = await syncedManager(
-      { provider: "openai", minScore: 0, ftsTokenizer: "trigram" },
+      { provider: "openai", minScore: 0, ftsTokenizer: "trigram", documentPrefix: "alpha " },
       true,
     );
     using query = vi.spyOn(provider(manager), "embed").mockResolvedValue([0, 0, 0, 0]);
