@@ -31,6 +31,8 @@ import { mkdirSafeDir } from "./test-helpers/fs-fixtures.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const docsUrl = "https://docs.example.test/mcp";
+const alphaDocsUrl = "https://alpha-docs.example.test/mcp";
+const unusedDocsUrl = "https://unused-docs.example.test/mcp";
 const docsServer = { url: docsUrl, transport: "streamable-http", auth: "oauth" } as const;
 const signedIn = { tokens: { access_token: "fixture-access", token_type: "Bearer" } };
 
@@ -43,10 +45,27 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+function writeNativeDocsPlugin(rootDir: string, pluginId: string, url: string) {
+  mkdirSafeDir(rootDir);
+  createColdPluginFixture({
+    rootDir,
+    pluginId,
+    manifest: {
+      providers: [],
+      channels: [],
+      channelConfigs: {},
+      providerAuthChoices: [],
+      mcpServers: { docs: { ...docsServer, url } },
+    },
+  });
+}
+
 async function installMcpPlugin(params: {
   enabled: boolean;
   servers?: OpenClawConfig["mcp"];
-  cursor?: "shared" | "only" | "workspace-shared";
+  cursor?: "shared" | "only";
+  cursorUrl?: string;
+  workspaces?: readonly { id: string; url: string }[];
 }) {
   const root = tempDirs.make("managed-uninstall-mcp-oauth-");
   const configPath = path.join(root, "openclaw.json");
@@ -54,26 +73,20 @@ async function installMcpPlugin(params: {
   const extensionsDir = path.join(stateDir, "extensions");
   const pluginId = params.cursor ? "cursor-docs" : "docs-plugin";
   const pluginRoot = resolvePluginInstallDir(pluginId, extensionsDir);
-  const workspaceShared = params.cursor === "workspace-shared";
-  const betaWorkspace = path.join(root, "beta");
-  const nativeRoot = resolvePluginInstallDir(
-    "docs-plugin",
-    workspaceShared ? path.join(betaWorkspace, ".openclaw", "extensions") : extensionsDir,
-  );
+  const nativeRoot = resolvePluginInstallDir("docs-plugin", extensionsDir);
   if (params.cursor !== "only") {
-    mkdirSafeDir(nativeRoot);
-    createColdPluginFixture({
-      rootDir: nativeRoot,
-      pluginId: "docs-plugin",
-      manifest: {
-        providers: [],
-        channels: [],
-        channelConfigs: {},
-        providerAuthChoices: [],
-        mcpServers: { docs: docsServer },
-      },
-    });
+    writeNativeDocsPlugin(nativeRoot, "docs-plugin", docsUrl);
   }
+  const workspaces = (params.workspaces ?? []).map(({ id, url }) => {
+    const workspace = path.join(root, id);
+    const workspacePluginId = `${id}-docs-plugin`;
+    writeNativeDocsPlugin(
+      resolvePluginInstallDir(workspacePluginId, path.join(workspace, ".openclaw", "extensions")),
+      workspacePluginId,
+      url,
+    );
+    return { id, workspace, pluginId: workspacePluginId, url };
+  });
   const installRecord: PluginInstallRecord = {
     source: "path",
     sourcePath: path.join(root, "source"),
@@ -84,7 +97,9 @@ async function installMcpPlugin(params: {
     await writeBundleTextFiles(pluginRoot, {
       ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
       "mcp.json": JSON.stringify({
-        mcpServers: { docs: { type: "streamable-http", url: docsUrl, auth: "oauth" } },
+        mcpServers: {
+          docs: { type: "streamable-http", url: params.cursorUrl ?? docsUrl, auth: "oauth" },
+        },
       }),
     });
     if (params.cursor === "only") {
@@ -96,21 +111,19 @@ async function installMcpPlugin(params: {
   const config: OpenClawConfig = {
     plugins: {
       entries: {
-        ...(params.cursor === "shared" || workspaceShared
-          ? { "docs-plugin": { enabled: true } }
-          : {}),
+        ...(params.cursor === "shared" ? { "docs-plugin": { enabled: true } } : {}),
+        ...Object.fromEntries(
+          workspaces.map((workspace) => [workspace.pluginId, { enabled: true }]),
+        ),
         [pluginId]: { enabled: params.enabled },
       },
       load: { paths: params.cursor === "shared" ? [pluginRoot, nativeRoot] : [pluginRoot] },
     },
-    ...(workspaceShared
+    ...(workspaces.length > 0
       ? {
           agents: {
             ownership: "explicit",
-            entries: {
-              alpha: { workspace: path.join(root, "alpha") },
-              beta: { workspace: betaWorkspace },
-            },
+            entries: Object.fromEntries(workspaces.map(({ id, workspace }) => [id, { workspace }])),
           },
         }
       : {}),
@@ -129,7 +142,7 @@ async function installMcpPlugin(params: {
       installRecords: { [pluginId]: installRecord },
     }),
   );
-  return { pluginId, pluginRoot, config };
+  return { pluginId, pluginRoot, config, workspaces };
 }
 
 const operator = operatorMcpOAuthIdentity("docs", docsUrl);
@@ -210,22 +223,55 @@ it.each(["management", "cli"] as const)(
   },
 );
 
-it("keeps both sign-ins on CLI uninstall when another agent workspace uses the endpoint", async () => {
-  const { pluginId, pluginRoot } = await installMcpPlugin({
-    enabled: true,
-    cursor: "workspace-shared",
-  });
-  for (const identity of [operator, requester]) {
-    seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
-  }
+const alpha = { id: "alpha", url: alphaDocsUrl };
+const beta = { id: "beta", url: docsUrl };
 
-  await uninstall(pluginId, "cli");
+it.each([
+  { caller: "management", first: alpha, second: beta, url: docsUrl },
+  { caller: "management", first: beta, second: alpha, url: docsUrl },
+  { caller: "cli", first: alpha, second: beta, url: docsUrl },
+  { caller: "cli", first: beta, second: alpha, url: docsUrl },
+  { caller: "management", first: alpha, second: beta, url: unusedDocsUrl },
+  { caller: "cli", first: beta, second: alpha, url: unusedDocsUrl },
+] as const)(
+  "checks sign-ins for $url on $caller uninstall with $first.id before $second.id",
+  async ({ caller, first, second, url }) => {
+    const { pluginId, pluginRoot, config, workspaces } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      cursorUrl: url,
+      workspaces: [first, second],
+    });
+    for (const workspace of workspaces) {
+      const loaded = loadEnabledBundleMcpConfig({ workspaceDir: workspace.workspace, cfg: config });
+      expect(loaded.pluginIdsByServer).toEqual({ docs: workspace.pluginId });
+      expect(loaded.config.mcpServers.docs?.url).toBe(workspace.url);
+    }
+    const unusedSignIn = url === unusedDocsUrl ? { credentialState: "cleared" } : signedIn;
+    const credentials = [
+      { identity: operator, remaining: signedIn },
+      { identity: requester, remaining: signedIn },
+      {
+        identity: operatorMcpOAuthIdentity("docs", unusedDocsUrl),
+        remaining: unusedSignIn,
+      },
+      {
+        identity: requesterMcpOAuthIdentity("docs", unusedDocsUrl, { requesterSenderId: "alice" }),
+        remaining: unusedSignIn,
+      },
+    ];
+    for (const { identity } of credentials) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
 
-  expect(fs.existsSync(path.join(pluginRoot, "mcp.json"))).toBe(false);
-  for (const identity of [operator, requester]) {
-    expect((await readMcpOAuthStore(identity.storeKey)).tokens).toEqual(signedIn.tokens);
-  }
-});
+    await uninstall(pluginId, caller);
+
+    expect(fs.existsSync(path.join(pluginRoot, "mcp.json"))).toBe(false);
+    for (const { identity, remaining } of credentials) {
+      expect(await readMcpOAuthStore(identity.storeKey)).toEqual(remaining);
+    }
+  },
+);
 
 it("keeps sign-ins when uninstall authority ends while cleanup waits for the credential", async () => {
   await installMcpPlugin({ enabled: true });
@@ -257,14 +303,25 @@ it("keeps sign-ins when uninstall authority ends while cleanup waits for the cre
   expect((await readMcpOAuthStore(operator.storeKey)).tokens).toEqual(signedIn.tokens);
 });
 
-it("keeps sign-ins that a configured server with the same endpoint still uses", async () => {
-  const { pluginId } = await installMcpPlugin({
-    enabled: true,
-    servers: { servers: { docs: docsServer } },
-  });
-  seedMcpOAuthStoreForTest(operator.storeKey, signedIn);
+it.each([
+  { caller: "management", enabled: true },
+  { caller: "management", enabled: false },
+  { caller: "cli", enabled: false },
+] as const)(
+  "keeps both sign-ins on $caller uninstall with a configured server (enabled: $enabled)",
+  async ({ caller, enabled }) => {
+    const { pluginId } = await installMcpPlugin({
+      enabled: true,
+      servers: { servers: { docs: enabled ? docsServer : { ...docsServer, enabled: false } } },
+    });
+    for (const identity of [operator, requester]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
 
-  await uninstallManagedPlugin({ pluginId });
+    await uninstall(pluginId, caller);
 
-  expect((await readMcpOAuthStore(operator.storeKey)).tokens).toEqual(signedIn.tokens);
-});
+    for (const identity of [operator, requester]) {
+      expect(await readMcpOAuthStore(identity.storeKey)).toEqual(signedIn);
+    }
+  },
+);

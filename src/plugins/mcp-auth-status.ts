@@ -104,20 +104,35 @@ export function listPluginMcpOAuthEndpoints(
 export async function clearRemovedPluginMcpOAuth(params: {
   endpoints: readonly PluginMcpOAuthEndpoint[];
   config: OpenClawConfig;
-  metadata?: PluginMetadataSnapshot;
+  survivingMetadata?: readonly PluginMetadataSnapshot[];
   assertCurrent: () => void;
 }): Promise<string[]> {
   if (params.endpoints.length === 0) {
     return [];
   }
-  const servers = resolveEffectiveMcpServers(params.config, params.metadata);
+  const workspaceServers =
+    params.survivingMetadata?.map((metadata) =>
+      resolveEffectiveMcpServers(params.config, metadata),
+    ) ?? [];
   const { clearMcpOAuthServer } = await import("../agents/mcp-oauth.js");
   const warnings: string[] = [];
   for (const { serverName, url } of params.endpoints) {
-    const configured = resolveMcpTransportConfig(serverName, servers?.[serverName], {
-      logWarnings: false,
-    });
+    const configured = resolveMcpTransportConfig(
+      serverName,
+      params.config.mcp?.servers?.[serverName],
+      { logWarnings: false },
+    );
     if (configured?.kind === "http" && configured.url === url) {
+      continue;
+    }
+    if (
+      workspaceServers.some((servers) => {
+        const server = resolveMcpTransportConfig(serverName, servers?.[serverName], {
+          logWarnings: false,
+        });
+        return server?.kind === "http" && server.url === url;
+      })
+    ) {
       continue;
     }
     try {
