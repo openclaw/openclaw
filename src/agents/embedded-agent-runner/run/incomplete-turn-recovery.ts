@@ -12,6 +12,7 @@ import {
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
+import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
@@ -31,6 +32,7 @@ import {
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
 import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
+import { isFailoverProviderRefusal } from "../embedded-cyber-failover.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -53,6 +55,7 @@ import {
   type IncompleteTurnAttempt,
 } from "./incomplete-turn-classification.js";
 import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
+import { resolveProviderRefusal } from "./provider-refusal.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalTimeout,
@@ -108,25 +111,40 @@ export async function resolveReplyAfterFailedModelStep(
   if (custody !== "owed") {
     return custody;
   }
+  const lastMessage = attempt.messagesSnapshot.at(-1);
+  const refusedMessage =
+    lastMessage?.role === "assistant" &&
+    isFailoverProviderRefusal(resolveProviderRefusal(lastMessage))
+      ? lastMessage
+      : undefined;
+  const refusedText = refusedMessage ? resolveRawAssistantAnswerText(refusedMessage) : "";
   if (
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
       assistantTexts: attempt.assistantTexts
         .slice(attempt.answerSegments?.at(-1)?.textEnd ?? 0)
-        .filter((text) => text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT),
-      messagesSnapshot: attempt.messagesSnapshot.map((message) =>
-        message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
-          ? {
-              ...message,
-              content: message.content.filter(
-                (block) => block.type !== "text" || block.text !== REPETITIVE_OUTPUT_STOPPED_TEXT,
-              ),
-            }
-          : message,
-      ),
+        .filter(
+          (text) =>
+            text.trim() !== REPETITIVE_OUTPUT_STOPPED_TEXT && !refusedText.includes(text.trim()),
+        ),
+      messagesSnapshot: attempt.messagesSnapshot
+        .map((message) =>
+          message.role === "assistant" && message.errorCode === REPETITIVE_OUTPUT_ERROR_CODE
+            ? {
+                ...message,
+                content: message.content.filter(
+                  (block) => block.type !== "text" || block.text !== REPETITIVE_OUTPUT_STOPPED_TEXT,
+                ),
+              }
+            : message,
+        )
+        .slice(0, refusedMessage ? -1 : undefined),
     })
   ) {
     return "composed";
+  }
+  if (refusedText.trim()) {
+    return "owed";
   }
   const delivery = await observeReplyDelivery(
     observer,

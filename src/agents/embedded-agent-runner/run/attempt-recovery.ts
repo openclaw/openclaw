@@ -7,6 +7,7 @@ import { isTransientNetworkError } from "../../../infra/retryable-network-errors
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { hasRunningCommandFromRun } from "../../bash-process-registry.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   describeFailoverError,
@@ -553,9 +554,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.fallbackConfigured &&
     params.isFinalFallbackAttempt === false &&
     runContext !== undefined;
+  const commandStillRunning = hasRunningCommandFromRun(params.runId);
   const canHandOffSilentTurn =
     modelWentSilent &&
     canFallback &&
+    !commandStillRunning &&
     settledRunTools &&
     canContinueTranscript &&
     canContinueToolResults &&
@@ -710,13 +713,16 @@ export async function recoverEmbeddedRunAttempt(input: {
   let keepPromptFailureOnModel = false;
   const refusalHandoff =
     canFallback &&
+    !commandStillRunning &&
     !promptError &&
     isFailoverProviderRefusal(resolveProviderRefusal(recoveryAssistant)) &&
     (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
   const modelHandoff =
     refusalHandoff ||
     (canFallback &&
-      (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent));
+      (failureReason === "rate_limit" ||
+        failureReason === "billing" ||
+        (modelWentSilent && !commandStillRunning)));
   if (
     !currentAttemptReplaySafe ||
     !attempt.replayMetadata.replaySafe ||
@@ -738,6 +744,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       !canContinueTranscript ||
       !canContinueToolResults ||
       attempt.itemLifecycle.activeCount !== 0 ||
+      (modelWentSilent && canFallback && commandStillRunning) ||
       (terminalAssistantError && !refusalHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");

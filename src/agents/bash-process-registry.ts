@@ -919,6 +919,10 @@ export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
 }
 
+export function hasRunningCommandFromRun(runId: string): boolean {
+  return listRunningSessions().some((session) => session.startedByRunId === runId);
+}
+
 export function listFinishedSessions() {
   return Array.from(finishedSessions.values());
 }

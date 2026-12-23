@@ -25,12 +25,14 @@ const BACKUP = "steady-backup";
 const REFUSING_PRIMARY = "refusing-primary";
 const REFUSING_BACKUP = "refusing-backup";
 const ANSWER = "The note was saved once.";
+const PARTIAL = "Checking the saved no";
 
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
   route: "chat" | "scheduled";
   toolOutlivesRun?: boolean;
   refusal?: string;
+  partialText?: string;
   toolStaysInBackground?: boolean;
 };
 
@@ -57,9 +59,20 @@ function anthropicToolTurn(input: unknown): string {
   ]);
 }
 
-function anthropicRefusal(category: string): string {
+function anthropicRefusal(category: string, partialText?: string): string {
   return anthropicStream([
     { type: "message_start", message: { id: "msg_refusal", usage: { input_tokens: 3 } } },
+    ...(partialText
+      ? [
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: partialText },
+          },
+          { type: "content_block_stop", index: 0 },
+        ]
+      : []),
     {
       type: "message_delta",
       delta: { stop_reason: "refusal", stop_details: { type: "refusal", category } },
@@ -95,7 +108,7 @@ async function startSuite() {
           const body = await readRequestText(request);
           const { model, tools } = JSON.parse(body) as { model: string; tools?: unknown[] };
           const effect = {
-            command: `echo ran >> ${effects}${scenario.toolOutlivesRun ? "; sleep 60" : ""}${scenario.toolStaysInBackground ? "; sleep 5" : ""}`,
+            command: `echo ran >> ${effects}${scenario.toolOutlivesRun ? "; sleep 60" : ""}${scenario.toolStaysInBackground ? "; sleep 45" : ""}`,
             yieldMs: scenario.toolStaysInBackground ? 500 : 60_000,
           };
           if (request.url?.endsWith("/messages")) {
@@ -108,7 +121,7 @@ async function startSuite() {
             response.end(
               requests.length === 1
                 ? anthropicToolTurn(effect)
-                : anthropicRefusal(scenario.refusal ?? "bio"),
+                : anthropicRefusal(scenario.refusal ?? "bio", scenario.partialText),
             );
             return;
           }
@@ -260,7 +273,11 @@ async function startSuite() {
       { timeoutMs: TURN_TIMEOUT_MS + 5_000 },
     );
     const history = await client.request<{ messages: unknown[] }>("chat.history", { sessionKey });
-    return { status: completed.status, shown: JSON.stringify([chatEvents, history.messages]) };
+    return {
+      status: completed.status,
+      shown: JSON.stringify([chatEvents, history.messages]),
+      history: history.messages,
+    };
   };
 
   const runScheduled = async () => {
@@ -289,7 +306,7 @@ async function startSuite() {
         { timeout: TURN_TIMEOUT_MS, interval: 250 },
       )
       .toBeDefined();
-    return { status: entry?.status, shown: JSON.stringify(entry) };
+    return { status: entry?.status, shown: JSON.stringify(entry), history: [] };
   };
 
   return {
@@ -299,10 +316,12 @@ async function startSuite() {
       requests.length = 0;
       chatEvents.length = 0;
       await rm(effects, { force: true });
-      const { status, shown } = await (next.route === "chat" ? runChat() : runScheduled());
+      const { status, shown, history } = await (next.route === "chat" ? runChat() : runScheduled());
       const outcome = {
         status,
         shown,
+        history,
+        finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
         models: requests.map((request) => request.model),
         lastBody: requests.at(-1)?.body ?? "",
         effects: (await readFile(effects, "utf8")).trim().split("\n"),
@@ -389,6 +408,42 @@ it.each([
     expect(outcome.status).toBe("ok");
     expect(outcome.shown).toContain(ANSWER);
     expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it(
+  "replaces refused partial text with one answer from the backup",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      refusal: "bio",
+      partialText: PARTIAL,
+      backup: "answers",
+    });
+    console.log(`PARTIAL-VIEW ${outcome.shown}`);
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([REFUSING_PRIMARY, REFUSING_PRIMARY, BACKUP]);
+    expect(outcome.finals).toHaveLength(1);
+    expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
+    expect(JSON.stringify(outcome.finals)).not.toContain(PARTIAL);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toContain("The provider refused this request");
+  },
+);
+
+it(
+  "does not hand a silent turn to the backup while a background command is running",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "answers",
+      toolStaysInBackground: true,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).not.toContain(BACKUP);
+    expect(outcome.shown).toContain("The AI model stopped responding");
   },
 );
 
