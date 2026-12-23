@@ -665,39 +665,56 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
   }, 90_000);
 
   it("updates old machine chats when the Gateway starts on PostgreSQL", async () => {
-    const { anchor } = await bootstrapped();
-    const schema = quoteIdentifier(anchor.namespace);
-    await queryRows(
-      `INSERT INTO ${schema}.worker_environments (
-        environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
-        state, created_at_ms, updated_at_ms, state_changed_at_ms
-      ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3)`,
-      [JSON.stringify({ provider: "device", settings: {}, executionMode: "worker-turn" })],
-    );
-    await queryRows(
-      `INSERT INTO ${schema}.worker_session_placements (
-        session_id, agent_id, session_key, execution_mode, state, environment_id,
-        transition_generation, active_owner_epoch, workspace_base_manifest_ref,
-        remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
-        state_changed_at_ms, terminal_at_ms
-      ) VALUES
-        ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
-          4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
-        ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
-          4, 3, NULL, NULL, NULL, 'worker lost', 1, 2, 3, 5),
-        ('local', 'main', 'agent:main:local', NULL, 'local', NULL,
-          0, NULL, NULL, NULL, NULL, NULL, 1, 2, 3, NULL)`,
-      [],
-    );
-    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+    const current = await fixture();
+    const startGateway = async () => {
       const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
-      const gateway = await startClaimedGateway(claim, () =>
+      return await startClaimedGateway(claim, () =>
         startGatewayServer(claim.port, {
           bind: "loopback",
           auth: { mode: "token", token: "postgres-bootstrap-synthetic-token" },
           controlUiEnabled: false,
         }),
       );
+    };
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      const firstGateway = await startGateway();
+      try {
+        await firstGateway.startupSettled;
+      } finally {
+        await firstGateway.close({ reason: "PostgreSQL schema created" });
+      }
+      await closeStateDatabaseForTest();
+      const anchor = await readPostgresAnchor(current);
+      if (!anchor) {
+        throw new Error("Gateway start did not open shared state");
+      }
+      const schema = quoteIdentifier(anchor.namespace);
+      await queryRows(
+        `INSERT INTO ${schema}.worker_environments (
+          environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
+          state, created_at_ms, updated_at_ms, state_changed_at_ms
+        ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3)`,
+        [JSON.stringify({ provider: "device", settings: {}, executionMode: "worker-turn" })],
+      );
+      await queryRows(
+        `INSERT INTO ${schema}.worker_session_placements (
+          session_id, agent_id, session_key, execution_mode, state, environment_id,
+          transition_generation, active_owner_epoch, workspace_base_manifest_ref,
+          remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
+          state_changed_at_ms, terminal_at_ms
+        ) VALUES
+          ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
+            4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
+          ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
+            4, 3, NULL, NULL, NULL, 'worker lost', 1, 2, 3, 5),
+          ('local', 'main', 'agent:main:local', NULL, 'local', NULL,
+            0, NULL, NULL, NULL, NULL, NULL, 1, 2, 3, NULL)`,
+        [],
+      );
+      clearSecretsRuntimeSnapshot();
+      resetConfigRuntimeState();
+      resetDatabaseEngineSelectionForTest();
+      const gateway = await startGateway();
       try {
         await gateway.startupSettled;
         expect(getDatabaseProcessRole()).toBe("gateway");
