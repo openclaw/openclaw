@@ -105,6 +105,7 @@ export type ClawHubReleaseLookup = {
   packageName: string;
   version: string;
   integrity: string;
+  artifactKind?: PluginInstallRecord["artifactKind"];
   pinned: boolean;
 };
 
@@ -135,14 +136,21 @@ export async function recoverInstalledClawHubRelease(
       const pkg = asRecord(response.package);
       const release = asRecord(response.version);
       const version = release.version;
+      const artifact = asRecord(release.artifact);
+      const digest =
+        lookup.artifactKind === "npm-pack"
+          ? artifact.kind === "npm-pack"
+            ? artifact.sha256
+            : undefined
+          : release.sha256hash;
       if (
         pkg.name !== packageName ||
         pkg.family !== "bundle-plugin" ||
         typeof version !== "string" ||
         !isExactRegistryVersion(version) ||
         (requested && requested !== version) ||
-        typeof release.sha256hash !== "string" ||
-        normalizeClawHubSha256Integrity(release.sha256hash) !== integrity
+        typeof digest !== "string" ||
+        normalizeClawHubSha256Integrity(digest) !== integrity
       ) {
         continue;
       }

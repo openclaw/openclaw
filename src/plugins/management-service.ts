@@ -300,7 +300,9 @@ export const listManagedPlugins = withManagedPluginCache(
               : "disabled",
         removable,
         hasNativeUi: manifest ? Boolean(manifest.controlUi) : undefined,
-        recommendedPrompts: presentation.recommendedPrompts,
+        recommendedPrompts: presentation.legacyRelease
+          ? undefined
+          : presentation.recommendedPrompts,
       };
       Object.assign(plugin, projectPluginCatalogCategoryFacts(manifest, enabled));
       if (record.packageName) {

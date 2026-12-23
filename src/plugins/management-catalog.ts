@@ -618,6 +618,7 @@ function resolveLegacyInstalledClawHubRelease(params: {
     packageName,
     version: pin ?? version,
     integrity: installRecord.integrity,
+    artifactKind: installRecord.artifactKind,
     pinned: Boolean(pin || installRecord.clawhubBundleManifestVersion),
   };
 }

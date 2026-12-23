@@ -140,7 +140,7 @@ describe("managed plugin inspection", () => {
     },
   );
 
-  it.each(["same", "pinned", "unpinned"])(
+  it.each(["same", "pinned", "unpinned", "npm-pack", "local-prompts"])(
     "recovers only the digest-matched prompts of a persisted pre-presentation receipt: %s",
     async (scenario) => {
       const stateDir = dirs.make("openclaw-legacy-release-");
@@ -148,6 +148,7 @@ describe("managed plugin inspection", () => {
       const packageName = "@partner/maps";
       const version = "1.2.3";
       const published = scenario === "same" ? version : "1.2.5";
+      const localPrompts = scenario === "local-prompts" ? ["Local fallback."] : undefined;
       const digest = "a".repeat(64);
       const baseUrl = "https://registry.example.test";
       const installRecord = {
@@ -156,6 +157,7 @@ describe("managed plugin inspection", () => {
         clawhubFamily: "bundle-plugin" as const,
         clawhubPackage: packageName,
         version,
+        artifactKind: scenario === "npm-pack" ? ("npm-pack" as const) : ("legacy-zip" as const),
         integrity: `sha256-${Buffer.from(digest, "hex").toString("base64")}`,
         spec: `clawhub:${packageName}${scenario === "pinned" ? `@${published}` : ""}`,
         installPath: "/tmp/maps",
@@ -173,7 +175,11 @@ describe("managed plugin inspection", () => {
         categories: ["tools"],
         installRecord: records![id],
       });
-      Object.assign(metadata.plugins[0]!, { format: "bundle", version });
+      Object.assign(metadata.plugins[0]!, {
+        format: "bundle",
+        version,
+        recommendedPrompts: localPrompts,
+      });
       mocks.metadata.mockReturnValue(metadata);
       const catalog = await vi.importActual<typeof import("../infra/clawhub-plugin-catalog.js")>(
         "../infra/clawhub-plugin-catalog.js",
@@ -188,7 +194,16 @@ describe("managed plugin inspection", () => {
         },
         version: {
           version: returnedVersion,
-          sha256hash: returnedVersion === published ? digest : "b".repeat(64),
+          sha256hash:
+            scenario !== "npm-pack" && returnedVersion === published ? digest : "b".repeat(64),
+          ...(scenario === "npm-pack"
+            ? {
+                artifact: {
+                  kind: "npm-pack",
+                  sha256: returnedVersion === published ? digest : "c".repeat(64),
+                },
+              }
+            : {}),
           pluginManifestSummary: {
             configFields: [],
             bundledSkills: [],
@@ -228,17 +243,23 @@ describe("managed plugin inspection", () => {
         expect.objectContaining({
           baseUrl,
           path: "/api/v1/packages/%40partner%2Fmaps/detail",
-          ...(scenario === "unpinned" ? {} : { search: { version: published } }),
+          ...(scenario === "pinned" || scenario === "same"
+            ? { search: { version: published } }
+            : {}),
           skipAuth: true,
         }),
       );
       request.mockResolvedValue({
         ...response(published),
-        version: { ...response(published).version, sha256hash: "b".repeat(64) },
+        version: {
+          ...response(published).version,
+          sha256hash: scenario === "npm-pack" ? digest : "b".repeat(64),
+          artifact: { kind: "npm-pack", sha256: "b".repeat(64) },
+        },
       });
-      expect((await inspect()).overview?.recommendedPrompts).toBeUndefined();
+      expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
       request.mockResolvedValue(response("2.0.0"));
-      expect((await inspect()).overview?.recommendedPrompts).toBeUndefined();
+      expect((await inspect()).overview?.recommendedPrompts).toEqual(localPrompts);
       expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir })).toEqual(
         records,
       );
