@@ -142,6 +142,9 @@ it.each<MigratedPackageFinalizationCase>([
 ])(
   "retains the backup across migrated finalization (pending=$pending, status=$status, start=$candidateStartAttempted, backup=$backup, windows=$windows, completion=$completion, recovered=$recovered, diagnostics=$diagnostics)",
   async (scenario) => {
+    if (scenario.restartPending) {
+      vi.spyOn(childCommands, "runUtf8CommandWithTimeout").mockResolvedValue(candidateContract);
+    }
     await expectMigratedPackageFinalization(dirs.make("migrated-readiness-pending-"), scenario);
   },
 );
