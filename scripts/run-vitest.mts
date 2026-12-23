@@ -1168,6 +1168,8 @@ export async function runVitest(
           ),
           getVitestWorkerDescriptor()?.preset,
         ),
+        undefined,
+        Boolean(canonicalSelection && collectVitestFileFilters(vitestArgs).length > 0),
       );
   const withCacheSlot = createVitestCacheSlots();
   let interrupted: NodeJS.Signals | undefined;

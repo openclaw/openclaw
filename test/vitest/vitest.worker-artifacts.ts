@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import type { Plugin } from "vite";
 import { parseCLI, type Vitest } from "vitest/node";
@@ -10,18 +11,20 @@ import {
 } from "../../scripts/lib/vitest-worker-artifacts.mts";
 import {
   nativeSchtasksIntegrationEnabled,
+  runtimeProcessDeclarationEntries,
   vitestWorkerDeclarationEntries,
 } from "../../scripts/lib/vitest-worker-declarations.mts";
 import { getVitestWorkerDescriptor } from "../../scripts/lib/vitest-worker-descriptor.mts";
 
+const declarationName = (source: string) => path.basename(source).replace(/\.[cm]?[jt]s$/u, "");
 const declarationNames = new Set(
-  Object.values(vitestWorkerDeclarationEntries).map((source) =>
-    path.basename(source).replace(/\.[cm]?[jt]s$/u, ""),
-  ),
+  Object.values(vitestWorkerDeclarationEntries).map(declarationName),
 );
+const runtimeNames = new Set(Object.values(runtimeProcessDeclarationEntries).map(declarationName));
+const fixtureNames = [...declarationNames].filter((name) => !runtimeNames.has(name));
 const ownerKey = Symbol.for("openclaw.vitest.compiled-subprocess-owner");
 const declarationPrefix = "\0openclaw:compiled-subprocess:";
-type WorkerOwner = { acquire: () => Promise<string>; transformed: () => void };
+type WorkerOwner = { acquire: (declaration: string) => Promise<string>; transformed: () => void };
 type WorkerVitest = Vitest & { [ownerKey]?: WorkerOwner };
 
 export function compiledSubprocessesPlugin(): Plugin {
@@ -48,7 +51,8 @@ export function compiledSubprocessesPlugin(): Plugin {
       if (!instance[ownerKey]) {
         const directory = supplied.directory;
         const transforms = batchVitestWork(sendVitestWork);
-        let preparation: Promise<string> | undefined;
+        let full: Promise<string> | undefined;
+        let runtime: Promise<string> | undefined;
         let failure: unknown;
         const ownerDisconnected = () => {
           failure = new Error("Compiled subprocess owner disconnected before Vitest closed");
@@ -63,14 +67,26 @@ export function compiledSubprocessesPlugin(): Plugin {
         process.channel?.unref();
         instance[ownerKey] = {
           transformed: transforms.record,
-          acquire() {
-            return (preparation ??= (async () => {
-              await requestVitestWorkerArtifacts().catch((error: unknown) => {
-                failure = error;
-                throw error;
-              });
-              return directory;
-            })());
+          acquire(declaration) {
+            const request = async (runtimeOnly: boolean) =>
+              (await requestVitestWorkerArtifacts(undefined, undefined, runtimeOnly).catch(
+                (error: unknown) => {
+                  failure = error;
+                  throw error;
+                },
+              )) ?? directory;
+            // A selected test that names a fixture needs the full generation anyway.
+            const runtimeOnly =
+              !full &&
+              runtimeNames.has(declarationName(declaration)) &&
+              (runtime !== undefined ||
+                !vitest.state.getPaths().some((file) => {
+                  const source = fs.readFileSync(file, "utf8");
+                  return fixtureNames.some((name) => source.includes(`/${name}.`));
+                }));
+            return runtimeOnly
+              ? (runtime ??= request(true))
+              : (full ??= Promise.resolve(runtime).then(() => request(false)));
           },
         };
         process.once("exit", () => {
@@ -122,7 +138,10 @@ export function compiledSubprocessesPlugin(): Plugin {
         return null;
       }
       const declaration = id.slice(declarationPrefix.length);
-      const compiled = resolveVitestWorkerDeclaration(declaration, await owner.acquire());
+      const compiled = resolveVitestWorkerDeclaration(
+        declaration,
+        await owner.acquire(declaration),
+      );
       return `export * from ${JSON.stringify(compiled)};`;
     },
   };

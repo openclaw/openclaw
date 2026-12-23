@@ -291,3 +291,62 @@ it.each([
     expect(fs.readdirSync(path.dirname(f.occupied))).toEqual([path.basename(f.occupied)]);
   },
 );
+
+it.for([false, true])(
+  "serves a runtime request and a later fixture request from separate generations (runtime build fails: %s)",
+  async (fails) => {
+    const root = tempDirs.make("vitest-worker-narrow-");
+    const ownerUrl = copyWorkerRunFixture(root);
+    const input = writeFixture(root, "fixture-input.ts", "export {};\n");
+    writeFixture(
+      root,
+      "scripts/lib/vitest-worker-compiler.mts",
+      `import { writeWorkerFixtureManifest } from ${JSON.stringify(manifestFixture)};
+const runtime = process.argv[3] === '--preset=runtime';
+if (runtime && ${fails}) throw new Error('controlled runtime build failure');
+writeWorkerFixtureManifest(process.argv[2], { [${JSON.stringify(input)}]: 'export {};\\n' },
+  { 'probe.js': 'export const preset = ' + JSON.stringify(runtime ? 'runtime' : 'full') });
+`,
+    );
+    const leaf = writeFixture(
+      root,
+      "leaf.mjs",
+      `import assert from 'node:assert/strict';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { requestVitestWorkerArtifacts as request } from ${JSON.stringify(fixtureUrl(root, "vitest-worker-artifacts"))};
+const load = async (directory) => (await import(pathToFileURL(path.join(directory, 'dist/probe.js')).href)).preset;
+try {
+  if (${fails}) {
+    await assert.rejects(request(undefined, undefined, true), /build failed with exit code 1/);
+  } else {
+    const runtime = await request(undefined, undefined, true);
+    const full = await request();
+    assert.notEqual(runtime, full);
+    assert.deepEqual([await load(runtime), await load(full)], ['runtime', 'full']);
+  }
+} finally {
+  process.disconnect();
+}
+`,
+    );
+    const probe = writeFixture(
+      root,
+      "probe.mjs",
+      `import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import { createVitestWorkerRun } from ${JSON.stringify(ownerUrl)};
+const owner = createVitestWorkerRun(process.env, undefined, 'full', process.execPath, true);
+const child = spawn(process.execPath, [${JSON.stringify(leaf)}], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+const [code] = await owner.borrow(child, once(child, 'close'));
+if (${fails}) await assert.rejects(owner.dispose(), /build failed with exit code 1/);
+else await owner.dispose();
+assert.equal(code, 0);
+assert.deepEqual(fs.readdirSync('.artifacts/vitest-workers'), []);
+`,
+    );
+    await runProbe(root, probe, { CI: "1" });
+  },
+);

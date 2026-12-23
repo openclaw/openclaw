@@ -151,13 +151,14 @@ export function isVitestWorkerDeclaration(id: string): boolean {
 export function requestVitestWorkerArtifacts(
   signal?: AbortSignal,
   onProgress?: () => void,
-): Promise<void> {
+  runtimeOnly = false,
+): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     if (!process.send || !process.connected) {
       reject(new Error("Compiled subprocess owner IPC is unavailable"));
       return;
     }
-    const finish = (error?: Error) => {
+    const finish = (error?: Error, directory?: string) => {
       signal?.removeEventListener("abort", onAbort);
       process.off("message", onMessage);
       process.off("disconnect", onDisconnect);
@@ -165,7 +166,7 @@ export function requestVitestWorkerArtifacts(
       if (error) {
         reject(error);
       } else {
-        resolve();
+        resolve(directory);
       }
     };
     const onAbort = () => finish(new Error("Compiled subprocess preparation request canceled"));
@@ -183,7 +184,10 @@ export function requestVitestWorkerArtifacts(
         if (descriptor && "sourceDependencies" in message && !("error" in message)) {
           descriptor.sourceDependencies = message.sourceDependencies;
         }
-        finish("error" in message ? new Error(String(message.error)) : undefined);
+        finish(
+          "error" in message ? new Error(String(message.error)) : undefined,
+          "directory" in message ? String(message.directory) : undefined,
+        );
       }
     };
     process.on("message", onMessage);
@@ -198,7 +202,9 @@ export function requestVitestWorkerArtifacts(
       process.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
       process.env.OPENCLAW_VITEST_OBSERVATION_AUDIT_ONLY !== "1"
         ? { type: VITEST_WORKER_PREPARE_REQUEST, sourceDependencies: true }
-        : VITEST_WORKER_PREPARE_REQUEST;
+        : runtimeOnly
+          ? { type: VITEST_WORKER_PREPARE_REQUEST, runtimeOnly }
+          : VITEST_WORKER_PREPARE_REQUEST;
     process.send(request, (error) => {
       if (error) {
         finish(error);

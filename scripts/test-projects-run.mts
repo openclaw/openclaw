@@ -620,6 +620,8 @@ export async function runTestProjects(
           supportsPreset(shouldUseToolingOnlyVitestWorkers),
           getVitestWorkerDescriptor()?.preset,
         ),
+        undefined,
+        compiled.length === 1,
       );
       for (const { spec } of compiled) {
         spec.workerRun = workers;

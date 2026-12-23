@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { acquireManagedCleanup } from "./managed-cleanup-handoff.mts";
+import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
 import { createVitestResourceOwner } from "./vitest-resource-ownership.mts";
 import { batchVitestWork, observeVitestWork } from "./vitest-work-progress.mts";
 import {
@@ -47,7 +48,14 @@ export function createVitestWorkerRun(
   parent?: VitestWorkerDescriptor,
   requestedPreset?: VitestWorkerPreset,
   compilerExecPath = process.execPath,
-) {
+  // Focused runs may serve runtime declarations from their own smaller generation.
+  narrow = false,
+  shared: {
+    borrowers: Promise<unknown>[];
+    preparing: Set<() => void>;
+    compilerAbort: AbortController;
+  } = { borrowers: [], preparing: new Set(), compilerAbort: new AbortController() },
+): VitestWorkerRun {
   const preset = parent ? (parent.preset ?? "full") : (requestedPreset ?? "full");
   if (preset !== "full" && requestedPreset !== undefined && requestedPreset !== preset) {
     throw new Error(
@@ -61,15 +69,17 @@ export function createVitestWorkerRun(
     | undefined;
   let disposal: Promise<void> | undefined;
   let releaseCleanup: Awaited<ReturnType<typeof acquireManagedCleanup>>;
-  const borrowers: Promise<unknown>[] = [];
-  const preparing = new Set<() => void>();
+  const { borrowers, preparing, compilerAbort } = shared;
+  // CI restores a full seed; a narrower request would miss it and compile again.
+  const servesRuntime =
+    narrow && !parent && preset === "full" && !(isCiLikeEnv(env) && useVitestWorkerCache(env));
+  let runtimeRun: VitestWorkerRun | undefined;
   const preparationAdvanced = () => {
     for (const record of preparing) {
       record();
     }
   };
   let channelError: Error | undefined;
-  const compilerAbort = new AbortController();
   let compilerJoined = true;
   let resources: ReturnType<typeof createVitestResourceOwner> | undefined;
   let resourcesReleased = true;
@@ -163,7 +173,7 @@ export function createVitestWorkerRun(
     completion: Promise<T>,
     onProgress?: () => void,
   ): Promise<T> {
-    let request: Promise<void> | undefined;
+    const requests = new Map<boolean, Promise<void>>();
     const transformed = onProgress && observeVitestWork(onProgress);
     const onMessage = (message: unknown) => {
       transformed?.(message);
@@ -174,13 +184,36 @@ export function createVitestWorkerRun(
         message.type === VITEST_WORKER_PREPARE_REQUEST &&
         "sourceDependencies" in message &&
         message.sourceDependencies === true;
-      if ((message !== VITEST_WORKER_PREPARE_REQUEST && !sourceDependencies) || request) {
+      const runtimeOnly =
+        message !== null &&
+        typeof message === "object" &&
+        "type" in message &&
+        message.type === VITEST_WORKER_PREPARE_REQUEST &&
+        "runtimeOnly" in message;
+      if (
+        (message !== VITEST_WORKER_PREPARE_REQUEST && !sourceDependencies && !runtimeOnly) ||
+        requests.has(runtimeOnly)
+      ) {
         return;
       }
-      request = (async () => {
-        let reply: { type: string; error?: string; sourceDependencies?: unknown } = {
-          type: VITEST_WORKER_PREPARE_REPLY,
-        };
+      const run =
+        runtimeOnly && servesRuntime && !preparation && !disposal
+          ? (runtimeRun ??= createVitestWorkerRun(
+              env,
+              undefined,
+              "runtime",
+              compilerExecPath,
+              false,
+              shared,
+            ))
+          : { descriptor: { directory }, prepare };
+      const request = (async () => {
+        let reply: {
+          type: string;
+          directory?: string;
+          error?: string;
+          sourceDependencies?: unknown;
+        } = { type: VITEST_WORKER_PREPARE_REPLY, directory: run.descriptor.directory };
         let completed = 0;
         const advance = () => {
           onProgress?.();
@@ -191,8 +224,10 @@ export function createVitestWorkerRun(
         const verified = batchVitestWork(advance, env);
         try {
           preparing.add(advance);
-          const manifest = await prepare().finally(() => preparing.delete(advance));
-          await verifyVitestWorkerArtifacts(directory, manifest, { onVerified: verified.record });
+          const manifest = await run.prepare().finally(() => preparing.delete(advance));
+          await verifyVitestWorkerArtifacts(run.descriptor.directory, manifest, {
+            onVerified: verified.record,
+          });
           if (disposal) {
             throw new Error("Compiled subprocess owner is closing");
           }
@@ -225,6 +260,7 @@ export function createVitestWorkerRun(
           });
         }
       })();
+      requests.set(runtimeOnly, request);
       if (!disposal) {
         onProgress?.();
       }
@@ -245,7 +281,7 @@ export function createVitestWorkerRun(
       try {
         await joined;
       } finally {
-        await request;
+        await Promise.all(requests.values());
       }
     })();
     borrowers.push(ownedCompletion);
@@ -279,7 +315,7 @@ export function createVitestWorkerRun(
         compilerAbort.abort();
         const settled = await Promise.allSettled(borrowers);
         const uncertain = settled.find((result) => result.status === "rejected");
-        const [cleanupOutcome] = await Promise.allSettled([
+        const [cleanupOutcome, runtimeOutcome] = await Promise.allSettled([
           (async () => {
             try {
               const manifest = await preparation;
@@ -314,6 +350,7 @@ export function createVitestWorkerRun(
               }
             }
           })(),
+          runtimeRun?.dispose({ interrupted }),
         ]);
         try {
           await releaseCleanup?.(!uncertain && compilerJoined && resourcesReleased, true);
@@ -326,9 +363,18 @@ export function createVitestWorkerRun(
         if (cleanupOutcome.status === "rejected") {
           throw cleanupOutcome.reason;
         }
+        if (runtimeOutcome.status === "rejected") {
+          throw runtimeOutcome.reason;
+        }
       })());
     },
   };
 }
 
-export type VitestWorkerRun = ReturnType<typeof createVitestWorkerRun>;
+export type VitestWorkerRun = {
+  descriptor: VitestWorkerDescriptor & { preset: VitestWorkerPreset };
+  prepare(): Promise<VitestWorkerManifest>;
+  borrow<T>(child: ChildProcess, completion: Promise<T>, onProgress?: () => void): Promise<T>;
+  withBorrower<T>(run: (onReady: (child: ChildProcess) => void) => Promise<T>): Promise<T>;
+  dispose(options?: { interrupted?: boolean }): Promise<void>;
+};
