@@ -691,9 +691,8 @@ describe("doctor health contributions", () => {
     const ctx = createDoctorContext({
       cfg: { agents: { defaults: { workspace }, entries: { main: { workspace, agentDir } } } },
     });
-    const repair = await vi.importActual<typeof import("./doctor-repair-flow.js")>(
-      "./doctor-repair-flow.js",
-    );
+    const repair =
+      await vi.importActual<typeof import("./doctor-repair-flow.js")>("./doctor-repair-flow.js");
     mocks.runDoctorHealthRepairs.mockImplementationOnce(repair.runDoctorHealthRepairs);
     await contribution.run(ctx);
     showDoctorHealthSummary(ctx);
