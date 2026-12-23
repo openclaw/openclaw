@@ -215,9 +215,24 @@ describe("irc setup", () => {
       expected: { ...savedConnection, host: "IRC.example.com", nick: "renamed" },
     },
     {
+      name: "keeps omitted settings when the port and TLS setting are repeated",
+      input: { host: "irc.example.com", port: "6667", tls: false, nick: "openclaw" },
+      expected: savedConnection,
+    },
+    {
       name: "clears omitted options on another host",
       input: { host: "irc.example.org", nick: "openclaw" },
       expected: { enabled: true, host: "irc.example.org", nick: "openclaw" },
+    },
+    {
+      name: "clears omitted options on another port",
+      input: { host: "irc.example.com", port: "7000", nick: "openclaw" },
+      expected: { enabled: true, host: "irc.example.com", port: 7000, nick: "openclaw" },
+    },
+    {
+      name: "clears omitted options when TLS is turned on",
+      input: { host: "irc.example.com", nick: "openclaw", tls: true },
+      expected: { enabled: true, host: "irc.example.com", nick: "openclaw", tls: true },
     },
     {
       name: "clears the password when only the environment names the host",
@@ -237,38 +252,9 @@ describe("irc setup", () => {
       },
     },
     {
-      name: "selects the TLS port when TLS is turned on",
-      saved: { port: 7000 },
-      input: { host: "irc.example.com", nick: "openclaw", tls: true },
-      expected: { ...savedConnection, port: 6697, tls: true },
-    },
-    {
-      name: "replaces port 6667 when no TLS setting is saved",
-      saved: { tls: undefined },
-      input: { host: "irc.example.com", nick: "openclaw", tls: true },
-      expected: { ...savedConnection, port: 6697, tls: true },
-    },
-    {
-      name: "leaves the port unset when no port or TLS setting is saved",
-      saved: { port: undefined, tls: undefined },
-      input: { host: "irc.example.com", nick: "openclaw", tls: true },
-      expected: { ...savedConnection, port: undefined, tls: true },
-    },
-    {
-      name: "keeps a custom port when no TLS setting is saved",
-      saved: { port: 7000, tls: undefined },
-      input: { host: "irc.example.com", nick: "openclaw", tls: true },
-      expected: { ...savedConnection, port: 7000, tls: true },
-    },
-    {
-      name: "uses the given port when TLS is turned on",
-      input: { host: "irc.example.com", port: "7000", nick: "openclaw", tls: true },
-      expected: { ...savedConnection, port: 7000, tls: true },
-    },
-    {
       name: "clears saved settings for environment configuration",
-      input: { useEnv: true },
-      expected: { enabled: true },
+      input: { useEnv: true, host: "irc.example.com" },
+      expected: { enabled: true, host: "irc.example.com" },
     },
   ])("$name when an account is added again", ({ saved, input, expected }) => {
     vi.stubEnv("IRC_HOST", savedConnection.host);
@@ -281,15 +267,15 @@ describe("irc setup", () => {
     ).toEqual(ircConfig(expected));
   });
 
-  it("gives a named account its own TLS port over an inherited plaintext port", () => {
-    const cfg = ircConfig({ ...savedConnection, accounts: { work: { nick: "work" } } });
-    const input = { host: savedConnection.host, nick: "work", tls: true };
+  it("keeps the channels of a named account that inherits its connection", () => {
+    const work = { nick: "work", channels: ["#work"] };
+    const input = { host: savedConnection.host, nick: "renamed" };
     const next: CoreConfig = ircSetupAdapter.applyAccountConfig({
-      cfg,
+      cfg: ircConfig({ ...savedConnection, accounts: { work } }),
       accountId: "work",
       input,
     } as never);
-    expect(next.channels?.irc?.accounts?.work).toEqual({ enabled: true, port: 6697, ...input });
+    expect(next.channels?.irc?.accounts?.work).toEqual({ enabled: true, ...work, ...input });
   });
 
   it("configures host and nick via setup prompts", async () => {

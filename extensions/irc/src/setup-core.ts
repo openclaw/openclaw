@@ -114,23 +114,12 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     });
     const portInput =
       typeof setupInput.port === "number" ? String(setupInput.port) : (setupInput.port ?? "");
-    const host = setupInput.host?.trim();
-    const saved =
-      accountId === DEFAULT_ACCOUNT_ID ? cfg.channels?.irc : mergeIrcAccountConfig(cfg, accountId);
-    const keepsHost =
-      !setupInput.useEnv &&
-      Boolean(host) &&
-      host?.toLowerCase() === saved?.host?.trim().toLowerCase();
-    const savedTls = saved?.tls ?? saved?.port !== 6667;
-    const turnsOnTls = keepsHost && setupInput.tls && !savedTls;
     const patch: Partial<IrcAccountConfig> = {
       enabled: true,
-      host,
+      host: setupInput.host?.trim(),
       port: portInput
         ? (parseTcpPort(portInput) ?? (setupInput.tls === false ? 6667 : 6697))
-        : turnsOnTls
-          ? 6697
-          : undefined,
+        : undefined,
       tls: setupInput.tls,
       nick: setupInput.nick?.trim(),
       username: setupInput.username?.trim(),
@@ -138,11 +127,19 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
       password: setupInput.password?.trim(),
       channels: setupInput.channels,
     };
+    const saved =
+      accountId === DEFAULT_ACCOUNT_ID ? cfg.channels?.irc : mergeIrcAccountConfig(cfg, accountId);
+    const keepsConnection =
+      !setupInput.useEnv &&
+      patch.host &&
+      patch.host.toLowerCase() === saved?.host?.trim().toLowerCase() &&
+      (patch.port ?? saved.port) === saved.port &&
+      (patch.tls ?? saved.tls) === saved.tls;
     return patchScopedAccountConfig({
       cfg: namedConfig,
       channelKey: channel,
       accountId,
-      patch: keepsHost
+      patch: keepsConnection
         ? Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined))
         : patch,
     }) as CoreConfig;
