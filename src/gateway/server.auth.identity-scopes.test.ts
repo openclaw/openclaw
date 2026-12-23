@@ -1071,7 +1071,7 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
   },
 );
 
-test("limits Serve backgrounds to the signed-in Mac or browser profile", async () => {
+test("keeps Serve backgrounds scoped to the verified profile", async () => {
   const login = "background@example.com";
   testTailscaleWhois.value = { login, name: "Background reader" };
   await configureTailscale();
@@ -1108,10 +1108,6 @@ test("limits Serve backgrounds to the signed-in Mac or browser profile", async (
         fetch(url, { headers: { ...headers, authorization: `Bearer ${deviceToken}` } });
       expect((await read()).status).toBe(200);
       if (!token) {
-        expect((await fetch(url, { headers })).status).toBe(403);
-        const browser = await tailscale(login, { prePairDevice: false });
-        expectScopes(browser.connected, ["operator.read"]);
-        expect(responseAuth(browser.connected)?.deviceToken).toBeUndefined();
         expect((await fetch(url, { headers })).status).toBe(200);
 
         const other = "other@example.com";

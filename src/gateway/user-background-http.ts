@@ -53,6 +53,7 @@ export async function handleUserBackgroundHttpRequest(
     res,
     ...options,
     requiredOperatorMethod: "users.background.get",
+    allowTailscalePresentationRead: true,
     allowQueryToken: false,
     resolveDeviceLogin(identity) {
       for (const client of options.clients ?? []) {
