@@ -6,7 +6,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { resolveEmbeddedRuntimeModelPolicy } from "./embedded-agent-runner/run/setup.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { providerConfig } from "./model-catalog-fixtures.test-support.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import { prepareCapturedRuntimeFacts } from "./prepared-model-runtime.configured-catalog.js";
 import {
@@ -249,24 +249,37 @@ describe("configured catalog authority", () => {
       expect(budget([discovered], fallback, config)).toBe(64_000);
     }
   });
-  it("retains only same-account inventory after failure", () => {
+  it.each(["a", undefined])("retains same-account inventory only (%s)", async (profileId) => {
+    const { accountAudioInput } = await import("./model-input.js");
+    const route = { api: discovered.api, baseUrl: discovered.baseUrl };
+    const audio = (outcomes: ModelCatalogSnapshot["providerOutcomes"]) =>
+      accountAudioInput(discovered.provider, discovered.id, route, { profileId: "a", outcomes });
     const accepted = prepareModelCatalogPublication(
       {
         entries: [discovered],
         routeVariants: [],
-        providerOutcomes: [{ provider: "fixture", status: "ready", profileId: "a" }],
+        providerOutcomes: [
+          {
+            provider: "fixture",
+            status: "ready",
+            profileId: "a",
+            listedModelIds: [discovered.id],
+            modelAudioInput: { ...route, byModel: { [discovered.id]: true } },
+          },
+        ],
       },
       new Map(),
       undefined,
       auth("account-a"),
       (provider) => provider,
     );
+    expect(audio(accepted.catalog.providerOutcomes)).toBe(true);
     for (const account of ["account-a", "account-b"]) {
       const failed = prepareModelCatalogPublication(
         {
           entries: [],
           routeVariants: [],
-          providerOutcomes: [{ provider: "fixture", status: "unavailable", profileId: "a" }],
+          providerOutcomes: [{ provider: "fixture", status: "unavailable", profileId }],
         },
         new Map(),
         { ...accepted, providers: new Map() },
@@ -281,6 +294,7 @@ describe("configured catalog authority", () => {
       );
       if (account === "account-a") {
         expect(catalog.entries).toContainEqual(discovered);
+        expect(audio(failed.catalog.providerOutcomes)).toBe(false);
         expect(catalog.staticEntries).not.toContainEqual(fallback);
         expect(failed.discoveryOrigins).toEqual(accepted.discoveryOrigins);
       } else {
