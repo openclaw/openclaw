@@ -61,6 +61,7 @@ export async function handleGoogleChatAction({
     assertDirectAdapterHandoff,
   });
   const upload = {
+    cfg,
     account,
     space,
     assertDirectAdapterHandoff,

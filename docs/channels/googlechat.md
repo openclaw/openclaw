@@ -201,7 +201,7 @@ Notes:
 - Group keys must be stable space ids (`spaces/<spaceId>`). Display-name keys are deprecated and logged as such.
 - `dangerouslyAllowNameMatching` re-enables mutable email principal matching for allowlists (break-glass compatibility mode). Doctor warns about email entries.
 - `typingIndicator`: `message` (default) posts a `_<Bot> is typing..._` placeholder and edits it into the first reply. `none` disables it. `reaction` needs user OAuth, so it falls back to `message` with a logged error.
-- `mediaMaxMb` caps each inbound attachment (default 20). Google Drive files are not downloaded; the agent is told to ask for a direct upload.
+- `mediaMaxMb` caps each inbound attachment (default 20 MB). Google Drive files are not downloaded; the agent is told to ask for a direct upload. Outbound local-file uploads use the shared media byte policy instead: the Google Chat account's `mediaMaxMb` (or channel-level `channels.googlechat.mediaMaxMb`) takes precedence, then `agents.defaults.mediaMaxMb`, then the shared 5 MiB default. Google Chat also limits uploads to 200 MiB. Configure the account or channel `mediaMaxMb` to raise the outbound limit; this does not change the separate inbound default.
 - Bot-authored messages are ignored by default. With `allowBots: true`, accepted bot messages use shared [bot loop protection](/channels/bot-loop-protection): configure `channels.defaults.botLoopProtection`, then override with `channels.googlechat.botLoopProtection` or `channels.googlechat.groups.<space>.botLoopProtection`.
 
 The plugin signs in as a service account, so features that need Google user authentication are not available:
@@ -211,7 +211,7 @@ The plugin signs in as a service account, so features that need Google user auth
 
 ### Send files as the bot
 
-For a private Google Chat app, OpenClaw can attach local files to final replies or sends in spaces and DMs in the app's Workspace organization that don't allow external users. No user OAuth setup is needed. Files must be accessible to OpenClaw and accepted by [Google Chat's upload limits](https://developers.google.com/workspace/chat/api/reference/rest/v1/media/upload). Regular sends still display HTTP(S) media as links.
+For a private Google Chat app, OpenClaw can attach local files to final replies or sends in spaces and DMs in the app's Workspace organization that don't allow external users. No user OAuth setup is needed. The outbound size limit comes from the applicable account or channel `mediaMaxMb`, then `agents.defaults.mediaMaxMb`, and defaults to 5 MiB if neither is set; Google Chat's 200 MiB upload ceiling still applies. Regular sends still display HTTP(S) media as links.
 
 ```bash
 openclaw message send --channel googlechat --target spaces/AAAA --media ./report.pdf

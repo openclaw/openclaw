@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { GoogleChatApiError } from "./api.js";
 
 const resolveGoogleChatAccount = vi.hoisted(() => vi.fn());
 const sendGoogleChatMessage = vi.hoisted(() => vi.fn());
@@ -36,7 +37,10 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  resolveGoogleChatAccount.mockReturnValue({ credentialSource: "service-account" });
+  resolveGoogleChatAccount.mockReturnValue({
+    accountId: "default",
+    credentialSource: "service-account",
+  });
   resolveGoogleChatOutboundSpace.mockResolvedValue("spaces/AAA");
 });
 
@@ -51,13 +55,14 @@ function send(
   params: Record<string, unknown>,
   action: ChannelMessageActionContext["action"] = "send",
   mediaLocalRoots?: readonly string[],
+  cfg: ChannelMessageActionContext["cfg"] = {},
 ) {
   return googlechatMessageActions.handleAction({
     channel: "googlechat",
     action,
     params,
     mediaLocalRoots,
-    cfg: {},
+    cfg,
     accountId: "default",
   });
 }
@@ -87,6 +92,61 @@ it.each([
 });
 
 const attachment = { attachmentDataRef: { attachmentUploadToken: "uploaded" } };
+
+it("rejects oversized local media before upload using the configured outbound limit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "googlechat-size-"));
+  const file = join(dir, "large.pdf");
+  try {
+    await writeFile(file, Buffer.alloc(1024, 1));
+    await expect(
+      send({ to: "spaces/AAA", media: file }, "send", [dir], {
+        agents: { defaults: { mediaMaxMb: 0.0001 } },
+      }),
+    ).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringMatching(/Media exceeds .* limit/i),
+    });
+    expect(uploadGoogleChatAttachment).not.toHaveBeenCalled();
+    expect(sendGoogleChatMessage).not.toHaveBeenCalled();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("classifies an upload timeout as retryable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "googlechat-timeout-"));
+  const file = join(dir, "small.pdf");
+  try {
+    await writeFile(file, Buffer.from("safe fixture"));
+    const timeout = new Error("upload timed out");
+    timeout.name = "TimeoutError";
+    uploadGoogleChatAttachment.mockRejectedValueOnce(timeout);
+    await expect(send({ to: "spaces/AAA", media: file }, "send", [dir])).rejects.toMatchObject({
+      retryable: true,
+    });
+    expect(sendGoogleChatMessage).not.toHaveBeenCalled();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("preserves the provider's 403 diagnostic and adds upload eligibility guidance", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "googlechat-denied-"));
+  const file = join(dir, "small.pdf");
+  try {
+    await writeFile(file, Buffer.from("safe fixture"));
+    uploadGoogleChatAttachment.mockRejectedValueOnce(
+      new GoogleChatApiError(403, "permissionDenied: policy detail"),
+    );
+    await expect(send({ to: "spaces/AAA", media: file }, "send", [dir])).rejects.toMatchObject({
+      retryable: false,
+      message: expect.stringContaining("permissionDenied: policy detail"),
+    });
+    expect(sendGoogleChatMessage).not.toHaveBeenCalled();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 it("uploads a local file once, preserves remote links, and posts the uploaded reference in thread", async () => {
   const dir = await mkdtemp(join(tmpdir(), "googlechat-file-"));

@@ -52,6 +52,7 @@ const noTypingAccount: ResolvedGoogleChatAccount = {
 
 const SPACE = "spaces/AAA";
 const ROOT = `${SPACE}/threads/root`;
+const SOURCE = `${SPACE}/messages/inbound`;
 const REQUESTED = `${SPACE}/threads/requested`;
 const TYPING = `${SPACE}/messages/typing`;
 const MEDIA = "https://example.invalid/reply.png";
@@ -208,13 +209,52 @@ describe("Google Chat reply delivery", () => {
           durable({ mediaUrl: "/tmp/reply.pdf", replyToId: ROOT }, { kind: "final" }),
         ).resolves.toEqual({
           to: SPACE,
-          replyToId: ROOT,
+          replyToId: null,
           threadId: ROOT,
+          requiredCapabilities: {
+            text: true,
+            media: true,
+            messageSendingHooks: true,
+            thread: true,
+          },
         });
       },
     );
     expect(mocks.deleteGoogleChatMessage).toHaveBeenCalledExactlyOnceWith(typingTarget);
     expect(mocks.updateGoogleChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a top-level local attachment out of the ambient thread when reply mode is off", async () => {
+    const topLevelAccount: ResolvedGoogleChatAccount = {
+      ...account,
+      config: { ...account.config, replyToMode: "off" },
+    };
+    await harness.process(
+      { account: topLevelAccount, runtime: createRuntimeSpies(), core, config: {} },
+      async (delivery) => {
+        const durable = "durable" in delivery ? delivery.durable : undefined;
+        expect(typeof durable).toBe("function");
+        if (typeof durable !== "function") {
+          throw new Error("Expected Google Chat's durable delivery selector");
+        }
+        await expect(
+          durable({ mediaUrl: "/tmp/reply.pdf", replyToId: SOURCE }, { kind: "final" }),
+        ).resolves.toMatchObject({
+          to: SPACE,
+          replyToId: null,
+          threadId: null,
+          requiredCapabilities: {
+            text: true,
+            media: true,
+            messageSendingHooks: true,
+          },
+        });
+      },
+    );
+    expect(mocks.deleteGoogleChatMessage).toHaveBeenCalledExactlyOnceWith({
+      account: topLevelAccount,
+      messageName: TYPING,
+    });
   });
 
   it.each([

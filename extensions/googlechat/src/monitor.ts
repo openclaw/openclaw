@@ -407,9 +407,21 @@ async function processGoogleChatEvent(
                 return false;
               }
               const threadId = normalizedPayload.replyToId?.trim() || undefined;
-              const deliveryTarget = threadId
-                ? { to: spaceId, replyToId: threadId, threadId }
-                : { to: spaceId, replyToId: null };
+              const deliveryTarget = hasFiles
+                ? {
+                    to: spaceId,
+                    replyToId: null,
+                    threadId: threadId ?? null,
+                    requiredCapabilities: {
+                      text: true,
+                      media: true,
+                      messageSendingHooks: true,
+                      ...(threadId ? { thread: true } : {}),
+                    },
+                  }
+                : threadId
+                  ? { to: spaceId, replyToId: threadId, threadId }
+                  : { to: spaceId, replyToId: null };
               return typingMessage
                 ? cleanupTypingMessage().then(() => deliveryTarget)
                 : deliveryTarget;

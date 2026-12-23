@@ -190,6 +190,69 @@ describe("googlechatPlugin outbound", () => {
       ).toThrow("require remote HTTP(S) URLs");
     }
   });
+
+  it("chunks an oversized media caption and attaches the upload only to its first message", async () => {
+    const cfg = createGoogleChatCfg();
+    const attachment = { attachmentDataRef: { attachmentUploadToken: "uploaded" } };
+    uploadGoogleChatOutboundMediaMock.mockResolvedValue(attachment);
+    sendGoogleChatMessageMock
+      .mockResolvedValueOnce({
+        messageName: "spaces/AAA/messages/msg-1",
+        threadName: "spaces/AAA/threads/thread-1",
+      })
+      .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/msg-2" });
+    const text = `${"first line\n".repeat(4_000)}last line`;
+
+    const result = await googlechatMessageAdapter.send.media({
+      cfg,
+      to: "spaces/AAA",
+      text,
+      mediaUrl: "/tmp/image.png",
+      threadId: "thread-original",
+    });
+
+    expect(sendGoogleChatMessageMock).toHaveBeenCalledTimes(2);
+    const [first, second] = sendGoogleChatMessageMock.mock.calls.map(([request]) => request);
+    expect(Buffer.byteLength(first.text, "utf8")).toBeLessThanOrEqual(32_000);
+    expect(Buffer.byteLength(second.text, "utf8")).toBeLessThanOrEqual(32_000);
+    expect(first.text).toContain("first line");
+    expect(second.text).toContain("last line");
+    expect(first).toMatchObject({ attachments: [attachment], thread: "thread-original" });
+    expect(second).toMatchObject({ thread: "spaces/AAA/threads/thread-1" });
+    expect(second).not.toHaveProperty("attachments");
+    expect(result.receipt.platformMessageIds).toEqual([
+      "spaces/AAA/messages/msg-1",
+      "spaces/AAA/messages/msg-2",
+    ]);
+  });
+
+  it("reports the accepted media receipt when a later caption chunk fails", async () => {
+    const cfg = createGoogleChatCfg();
+    const onDeliveryResult = vi.fn();
+    uploadGoogleChatOutboundMediaMock.mockResolvedValue({
+      attachmentDataRef: { attachmentUploadToken: "uploaded" },
+    });
+    sendGoogleChatMessageMock
+      .mockResolvedValueOnce({ messageName: "spaces/AAA/messages/msg-accepted" })
+      .mockImplementationOnce(async () => {
+        expect(onDeliveryResult).toHaveBeenCalledOnce();
+        throw new Error("second chunk failed");
+      });
+    await expect(
+      googlechatMessageAdapter.send.media({
+        cfg,
+        to: "spaces/AAA",
+        text: `${"line\n".repeat(4_000)}tail`,
+        mediaUrl: "/tmp/image.png",
+        onDeliveryResult,
+      }),
+    ).rejects.toMatchObject({
+      code: "CHANNEL_PARTIAL_DELIVERY",
+      deliveryResult: { messageIds: ["spaces/AAA/messages/msg-accepted"] },
+      visibleReplySent: true,
+    });
+    expect(onDeliveryResult).toHaveBeenCalledOnce();
+  });
 });
 
 describe("googlechatPlugin threading", () => {
