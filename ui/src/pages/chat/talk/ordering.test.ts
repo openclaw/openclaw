@@ -393,6 +393,14 @@ describe("browser Talk provider item ordering", () => {
       ];
       await waitForFast(() => expect(call.saved()).toEqual(expected));
       expect(call.texts()).toEqual(expected);
+      const persistedIds = new Map(
+        call
+          .writes()
+          .map(({ params }) => [params.text, `voice:${params.voiceSessionId}:${params.entryId}`]),
+      );
+      expect(call.entryStates().map(({ text, transcriptId }) => [text, transcriptId])).toEqual(
+        expected.map((text) => [text, persistedIds.get(text)]),
+      );
       expect(call.close).not.toHaveBeenCalled();
     },
   );
