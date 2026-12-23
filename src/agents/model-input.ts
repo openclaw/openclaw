@@ -17,6 +17,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
 import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
@@ -115,6 +116,30 @@ export function supportsRecordingRuntime(runtime: string): boolean {
   return runtime === OPENCLAW_AGENT_RUNTIME_ID || runtime === "codex";
 }
 
+export function selectedRuntimeRejectsRecording(
+  decisions: ReturnType<typeof createModelCatalogDecisions>,
+  runtimeId: string,
+  config: OpenClawConfig,
+  credential: SelectedModelCredential | undefined,
+): boolean {
+  const harness = decisions.pluginRegistry?.agentHarnesses.find(
+    (registration) => registration.harness.id === runtimeId,
+  )?.harness;
+  return (
+    harness?.supportsRecordingInput?.({
+      config,
+      preparedAuth:
+        credential && credential.source !== "harness"
+          ? {
+              source: credential.source,
+              mode: credential.mode,
+              requirement: credential.requirement,
+            }
+          : credential,
+    }) === false
+  );
+}
+
 export function nativeRuntimeRejectsAudio(
   variant: (ModelCatalogEntry & { [nativeCatalogProfile]?: string }) | undefined,
   route: RecordingRoute,
@@ -209,7 +234,16 @@ export async function captureQueuedRecordingRevision(target: {
   }
   const { entry, evaluation } = decisions.prepareRuntimeVariant(row, runtimeId)();
   const pin = decisions.pinnedProfileForEntry(entry);
-  if (evaluation.availability === false || (pin && pin !== evaluation.selectedProfileId)) {
+  if (
+    evaluation.availability === false ||
+    (pin && pin !== evaluation.selectedProfileId) ||
+    selectedRuntimeRejectsRecording(
+      decisions,
+      runtimeId,
+      owner.config,
+      evaluation.selectedCredential,
+    )
+  ) {
     return undefined;
   }
   return recordingDestinationRevision({

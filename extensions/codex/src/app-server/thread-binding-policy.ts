@@ -9,6 +9,7 @@ import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
   listAllCodexAppServerModels,
   type CodexAppServerModel,
+  type CodexModelListObserver,
 } from "./models.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -41,6 +42,7 @@ const multiAgentVersionSnapshots = new WeakMap<
 async function readCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
+  observe?: CodexModelListObserver,
 ): Promise<CodexMultiAgentVersions> {
   const cached = multiAgentVersionSnapshots.get(client);
   if (cached) {
@@ -48,6 +50,7 @@ async function readCodexMultiAgentVersions(
   }
   const versions = listAllCodexAppServerModels({
     includeHidden: true,
+    observe,
     request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
       client.request<T>(method, requestParams, {
         signal,
@@ -96,6 +99,7 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   signal: AbortSignal | undefined;
   binding: CodexAppServerThreadBinding;
   requestedModel: string;
+  observeModels?: CodexModelListObserver;
 }): Promise<boolean> {
   const bindingModel = params.binding.model;
   if (
@@ -105,7 +109,11 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   ) {
     return false;
   }
-  const versions = await readCodexMultiAgentVersions(params.client, params.signal);
+  const versions = await readCodexMultiAgentVersions(
+    params.client,
+    params.signal,
+    params.observeModels,
+  );
   const bindingVersion = resolveCodexMultiAgentVersion(versions, bindingModel);
   const requestedVersion = resolveCodexMultiAgentVersion(versions, params.requestedModel);
   return Boolean(bindingVersion && requestedVersion && bindingVersion !== requestedVersion);

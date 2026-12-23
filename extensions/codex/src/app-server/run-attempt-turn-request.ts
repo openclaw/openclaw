@@ -36,8 +36,9 @@ import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
 import { getCodexInferenceThread } from "./inference-routing.js";
+import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
-import { listAllCodexAppServerModels } from "./models.js";
+import { codexCatalogExcludesAudio, listAllCodexAppServerModels } from "./models.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -261,7 +262,7 @@ export async function prepareCodexAttemptTurnRequest(
       Boolean(retained?.["__openclaw"]?.chatSendRuntime?.recordingRevision);
     const verifyRecording =
       hasAudio &&
-      !connection.ownsLocalExecution(turnAppServer) &&
+      !ownsCodexAppServerProcess(turnAppServer.start) &&
       Boolean(connection.startupPreparedAuth || connection.startupClientAuthProfileId);
     let account: CodexGetAccountResponse | undefined;
     if (selected || verifyRecording || (hasAudio && publishedCatalog)) {
@@ -357,17 +358,16 @@ export async function prepareCodexAttemptTurnRequest(
         }
       }
     }
-    if (hasAudio && catalog) {
-      const key = catalog.models.some((entry) => entry.model === selectedModel) ? "model" : "id";
-      if (
-        catalog.models.some(
-          (entry) => entry[key] === selectedModel && !entry.inputModalities.includes("audio"),
-        )
-      ) {
-        throw new Error(
-          "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
-        );
-      }
+    if (
+      hasAudio &&
+      ((catalog && codexCatalogExcludesAudio(catalog.models, selectedModel)) ||
+        selectedThread.preparedAudioRestrictions?.some((excludesAudio) =>
+          excludesAudio(turnClient, selectedModel),
+        ))
+    ) {
+      throw new Error(
+        "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
+      );
     }
     if (cyberAccessProgram === undefined) {
       delete turnStartParams.cyberAccessProgram;
@@ -550,6 +550,7 @@ export async function prepareCodexAttemptTurnRequest(
         }),
       );
       acceptedTurnId = startedTurn.turn.id;
+      assertAccountCurrent = undefined;
       for (const input of turnStartParams.input) {
         if (input.type === "skill") {
           params.hostCapabilities.recordNativeSkillUse?.({

@@ -62,11 +62,27 @@ export async function listCodexAppServerModels(
   );
 }
 
+export type CodexModelListObserver = () => (models: readonly CodexAppServerModel[]) => void;
+
+export function codexCatalogExcludesAudio(
+  models: readonly CodexAppServerModel[],
+  selectedModel: string,
+) {
+  const key = models.some((entry) => entry.model === selectedModel) ? "model" : "id";
+  return models.some(
+    (entry) => entry[key] === selectedModel && !entry.inputModalities.includes("audio"),
+  );
+}
+
 export async function listAllCodexAppServerModels(
-  options: CodexAppServerListModelsOptions & { maxPages?: number } = {},
+  options: CodexAppServerListModelsOptions & {
+    maxPages?: number;
+    observe?: CodexModelListObserver;
+  } = {},
 ): Promise<CodexAppServerModelListResult> {
   const maxPages = floorPositiveFiniteNumber(options.maxPages) ?? 20;
   return await withCodexAppServerModelRequest(options, async (request) => {
+    const observed = options.observe?.();
     const models: CodexAppServerModel[] = [];
     let nextCursor: string | undefined;
     for (let page = 0; page < maxPages; page += 1) {
@@ -77,10 +93,11 @@ export async function listAllCodexAppServerModels(
       models.push(...result.models);
       nextCursor = result.nextCursor;
       if (!nextCursor) {
-        return { models };
+        break;
       }
     }
-    return { models, nextCursor, truncated: true };
+    observed?.(models);
+    return nextCursor ? { models, nextCursor, truncated: true } : { models };
   });
 }
 

@@ -1,5 +1,5 @@
 import type { CodexAppServerClient } from "./client.js";
-import { listAllCodexAppServerModels } from "./models.js";
+import { listAllCodexAppServerModels, type CodexModelListObserver } from "./models.js";
 import type { CodexServiceTier } from "./protocol.js";
 import {
   CodexAppServerScopedRequestRejectedError,
@@ -9,6 +9,7 @@ import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 
 export async function resolveCodexUltrafastServiceTier(params: {
   enabled: boolean;
+  observeModels?: CodexModelListObserver;
   serviceTier?: CodexServiceTier | null;
   model?: string;
   modelProvider?: string;
@@ -32,6 +33,7 @@ export async function resolveCodexUltrafastServiceTier(params: {
   try {
     const catalog = await listAllCodexAppServerModels({
       includeHidden: true,
+      observe: params.observeModels,
       request: (request) => {
         const timeoutMs = deadline - performance.now();
         if (timeoutMs <= 0) {

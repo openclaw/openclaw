@@ -13,6 +13,7 @@ import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-l
 import {
   nativeRuntimeRejectsAudio,
   selectedAccountAudioInput,
+  selectedRuntimeRejectsRecording,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
   supportsRecordingInput,
@@ -199,6 +200,8 @@ export function recordingDecision(input: {
     choice.unavailableReason === "missing-auth" ||
     choice.unavailableReason === "cooldown";
   if (
+    (chosen &&
+      selectedRuntimeRejectsRecording(chosen, runtimeId, cfg, evaluation?.selectedCredential)) ||
     (entry &&
       nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry, profileId)) ||
     (choice.available === false &&

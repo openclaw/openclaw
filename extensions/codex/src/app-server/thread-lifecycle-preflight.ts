@@ -178,6 +178,7 @@ export async function prepareCodexThreadRequestContext(
   const serviceTier = options.serviceTierAdmission
     ? options.serviceTierAdmission.tier
     : await resolveCodexUltrafastServiceTier({
+        observeModels: params.observeModels,
         enabled: fastMode === "ultrafast" && params.appServer.enableUltrafast !== false,
         serviceTier:
           params.appServer.serviceTier === "ultrafast" ? "priority" : params.appServer.serviceTier,
@@ -396,6 +397,7 @@ export async function publishCodexThreadInferenceBinding(
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
+      preparedAudioRestrictions: params.preparedAudioRestrictions,
       preparedToolResultMaxBytes: readCodexThreadToolResultMaxBytes(
         params.client,
         binding.threadId,

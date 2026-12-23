@@ -35,6 +35,7 @@ import {
   createContextEngine,
   DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
 } from "./run-attempt.context-engine.test-support.js";
+import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import {
   readCodexAppServerBinding,
   writeCodexAppServerBinding,
@@ -578,6 +579,11 @@ it.each([
   "resume-approved",
   "resume-switched",
   "resume-different-user",
+  "resume-catalog-text",
+  "ultrafast-text",
+  "ultrafast-audio",
+  "ultrafast-text-only",
+  "ultrafast-invalidated",
   "catalog-text",
   "catalog-audio",
   "catalog-duplicate",
@@ -590,11 +596,13 @@ it.each([
   "changed-again",
   "changed-on-reread",
   "changed-before-write",
+  "notified-after-write",
   "text-only",
   "key-to-chatgpt",
   "key-to-key",
   "key-text-only",
   "owned-key",
+  "sandbox-owned-key",
 ])("only submits audio to a verified Codex destination (%s)", async (scenario) => {
   const observed = scenario.endsWith("switched")
     ? "other"
@@ -603,7 +611,10 @@ it.each([
       : "approved";
   const params = createTestParams();
   const profileId = "openai:recording";
-  const platform = scenario.startsWith("key-") || scenario === "owned-key";
+  if (scenario === "sandbox-owned-key") {
+    params.sandbox = createSandboxContext({});
+  }
+  const platform = scenario.startsWith("key-") || scenario.endsWith("owned-key");
   const textOnly = scenario.endsWith("text-only");
   const api = platform ? "openai-responses" : "openai-chatgpt-responses";
   params.provider = "openai";
@@ -635,6 +646,10 @@ it.each([
       requestTransportOverrides: "none",
     },
   };
+  const ultrafast = scenario.startsWith("ultrafast-");
+  if (ultrafast) {
+    params.fastMode = "ultrafast";
+  }
   const catalog = scenario.startsWith("catalog-");
   if (catalog) {
     params.cyberAccessProgram = "daybreak_blue";
@@ -662,7 +677,7 @@ it.each([
       dynamicToolsFingerprint: "[]",
       webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
       authProfileId: profileId,
-      model: native.model,
+      model: scenario === "resume-catalog-text" ? "previous-model" : native.model,
       modelProvider: native.modelProvider,
     });
   } else if (!textOnly) {
@@ -677,16 +692,31 @@ it.each([
       if (method === "thread/resume") {
         return threadStartResult("thread-1");
       }
-      if (catalog && method === "model/list") {
+      if (
+        (scenario === "notified-after-write" && method === "turn/start") ||
+        (scenario === "ultrafast-invalidated" && method === "thread/start")
+      ) {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+        if (method === "turn/start") {
+          return turnStartResult("turn-1");
+        }
+      }
+      if ((catalog || ultrafast || scenario === "resume-catalog-text") && method === "model/list") {
         const row = (audio: boolean) => ({
           ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
+          ...(ultrafast
+            ? { serviceTiers: [{ id: "ultrafast", name: "Ultrafast", description: "Faster" }] }
+            : {}),
           availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
         });
         return {
           data:
             scenario === "catalog-duplicate"
               ? [row(true), row(false)]
-              : [row(scenario === "catalog-audio")],
+              : [row(scenario.endsWith("-audio"))],
           nextCursor: null,
         };
       }
@@ -736,10 +766,9 @@ it.each([
     };
   }
   const run = runCodexAppServerAttempt(params, {
-    pluginConfig:
-      scenario === "owned-key"
-        ? {}
-        : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+    pluginConfig: scenario.endsWith("owned-key")
+      ? {}
+      : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
   });
   await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
   const turns = harness.requests.filter(({ method }) => method === "turn/start");
@@ -752,19 +781,42 @@ it.each([
   if (resume) {
     expect(requestsFor(harness, "thread/resume")).toHaveLength(1);
   }
+  if (ultrafast || scenario === "resume-catalog-text") {
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(reads).toBe(textOnly ? 0 : 1);
+    if (ultrafast && scenario !== "ultrafast-text") {
+      expect(turns).toMatchObject([{ params: { serviceTier: "ultrafast" } }]);
+    }
+  }
   if (scenario === "resume-approved") {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
     expect(turns).toMatchObject([{ params: { threadId: "thread-1", input: [{ type: "text" }] } }]);
     expect(requestsFor(harness, "account/read")).toHaveLength(1);
-  } else if (catalog && scenario !== "catalog-audio") {
+  } else if (
+    (catalog && scenario !== "catalog-audio") ||
+    scenario === "ultrafast-text" ||
+    scenario === "resume-catalog-text"
+  ) {
     expect(requestsFor(harness, "model/list")).toHaveLength(1);
     expect(turns).toHaveLength(0);
     await expect(run).rejects.toThrow("audio input");
   } else if (textOnly) {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
     expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);
-  } else if (["approved", "late-login", "owned-key", "catalog-audio"].includes(scenario)) {
+  } else if (
+    [
+      "approved",
+      "late-login",
+      "owned-key",
+      "sandbox-owned-key",
+      "catalog-audio",
+      "notified-after-write",
+      "ultrafast-audio",
+      "ultrafast-invalidated",
+    ].includes(scenario)
+  ) {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(requestsFor(harness, "turn/interrupt")).toHaveLength(0);
     expect(turns).toMatchObject([
       {
         params: {

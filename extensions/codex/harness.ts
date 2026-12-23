@@ -16,6 +16,8 @@ import {
   CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
 } from "./native-tool-policy.js";
 import { readCodexPluginConfig as readWorkerPluginConfig } from "./src/app-server/config-parsing.js";
+import { resolveArgs } from "./src/app-server/config-utils.js";
+import { ownsCodexAppServerProcess } from "./src/app-server/launch-args.js";
 import { hasManagedCodexAppServerBinary } from "./src/app-server/managed-binary.js";
 import { readCodexRuntimeModelId } from "./src/app-server/model-runtime.js";
 import { sessionBindingIdentity } from "./src/app-server/session-binding-record.js";
@@ -337,6 +339,23 @@ export function createCodexAppServerAgentHarness(
     },
     readModelCatalogReadiness: (params) =>
       modelCatalog?.read(params, resolveAttemptPluginConfig(params.config)),
+    supportsRecordingInput: ({ config, preparedAuth }) => {
+      if (
+        preparedAuth?.requirement !== "api-key" ||
+        preparedAuth.source === "harness" ||
+        preparedAuth.mode === "oauth"
+      ) {
+        return true;
+      }
+      const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
+      return (
+        appServer?.homeScope === "user" ||
+        ownsCodexAppServerProcess({
+          transport: appServer?.transport ?? "stdio",
+          args: resolveArgs(appServer?.args, process.env.OPENCLAW_CODEX_APP_SERVER_ARGS),
+        })
+      );
+    },
     filterModelServiceTiers: ({ config, serviceTiers }) => {
       const appServer = asOptionalRecord(
         asOptionalRecord(resolveAttemptPluginConfig(config))?.appServer,

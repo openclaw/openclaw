@@ -371,14 +371,19 @@ async function withCodexHomeEnvironment(
   return nextStartOptions;
 }
 
+export function resolveCodexChatgptUserId(accessToken: string) {
+  const auth = decodeOpenAICodexJwtPayload(accessToken)?.["https://api.openai.com/auth"];
+  const userId = isRecord(auth) ? (auth.chatgpt_user_id ?? auth.user_id) : undefined;
+  return typeof userId === "string" && userId.trim() ? userId : undefined;
+}
+
 export function resolveCodexChatgptLoginIdentity(
   login: Extract<CodexLoginAccountParams, { type: "chatgptAuthTokens" }>,
 ) {
-  const auth = decodeOpenAICodexJwtPayload(login.accessToken)?.["https://api.openai.com/auth"];
-  const userId = isRecord(auth) ? (auth.chatgpt_user_id ?? auth.user_id) : undefined;
+  const userId = resolveCodexChatgptUserId(login.accessToken);
   return {
     chatgptAccountId: login.chatgptAccountId,
-    ...(typeof userId === "string" && userId.trim() ? { chatgptUserId: userId } : {}),
+    ...(userId ? { chatgptUserId: userId } : {}),
   };
 }
 
@@ -504,6 +509,12 @@ export async function refreshCodexAppServerAuthTokens(
     (params.authHandoff && loginParams.chatgptAccountId !== params.authHandoff.chatgptAccountId)
   ) {
     throw codexWorkspaceChangedError("during");
+  }
+  const previousUser = params.authHandoff?.chatgptUserId;
+  if (previousUser && resolveCodexChatgptUserId(loginParams.accessToken) !== previousUser) {
+    throw new Error(
+      "ChatGPT user changed during token refresh. Select the original profile and retry.",
+    );
   }
   return {
     accessToken: loginParams.accessToken,

@@ -152,6 +152,7 @@ export async function resumePendingCodexThread(
       signal: params.signal,
       binding,
       requestedModel: params.params.modelId,
+      observeModels: params.observeModels,
     }))
   ) {
     throw new Error(

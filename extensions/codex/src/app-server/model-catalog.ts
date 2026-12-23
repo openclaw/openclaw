@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { CODEX_MODEL_CACHE_TTL_MS, rememberCodexAccessProgramCatalog } from "./access-program.js";
+import { resolveCodexChatgptUserId } from "./auth-bridge.js";
 import {
   resolveCodexAppServerAuthProfileId,
   resolveCodexAppServerAuthProfileStore,
@@ -16,7 +17,7 @@ import {
 } from "./client.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
-import { isCodexAppServerProxyLaunch } from "./launch-args.js";
+import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
 import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
@@ -43,6 +44,7 @@ function isModelInputType(value: string): value is ModelInputType {
 function resolveSharedCatalogProfileId(
   store: AuthProfileStore | undefined,
   accountId: string | undefined,
+  userId: string | undefined,
 ): string | undefined {
   if (!store || !accountId) {
     return undefined;
@@ -55,7 +57,8 @@ function resolveSharedCatalogProfileId(
     const identity = resolveOpenAICodexAuthIdentity(
       credential.type === "oauth" ? credential : { access: credential.token ?? "" },
     );
-    if (identity.accountId === accountId) {
+    const access = credential.type === "oauth" ? credential.access : (credential.token ?? "");
+    if (identity.accountId === accountId && resolveCodexChatgptUserId(access) === userId) {
       if (match) {
         return undefined;
       }
@@ -116,6 +119,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
     models: CodexAppServerModel[];
     accountScoped: boolean;
     chatgptAccountId?: string;
+    chatgptUserId?: string;
     client: CodexAppServerClient;
     account: string;
     isCurrent: () => boolean;
@@ -183,8 +187,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
         return { entries: [] };
       }
       const options = resolveCodexAppServerRuntimeOptions({ pluginConfig: configured });
-      const ownsLocalProcess =
-        options.start.transport === "stdio" && !isCodexAppServerProxyLaunch(options.start.args);
+      const ownsLocalProcess = ownsCodexAppServerProcess(options.start);
       const authProfileStore =
         options.start.homeScope === "agent"
           ? await resolveCodexAppServerAuthProfileStore({
@@ -274,6 +277,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             return {
               models: listed.models,
               accountScoped,
+              chatgptUserId: settled.userId ?? undefined,
               chatgptAccountId:
                 accountType === "chatgpt" ? settled.workspaceRouting?.chatgptAccountId : undefined,
               client,
@@ -321,7 +325,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
             : undefined;
       const catalogProfile = ownsLocalProcess
         ? authProfileId
-        : resolveSharedCatalogProfileId(authProfileStore, result.chatgptAccountId);
+        : resolveSharedCatalogProfileId(
+            authProfileStore,
+            result.chatgptAccountId,
+            result.chatgptUserId,
+          );
       return {
         entries: codexAppServerModelsToCatalogEntries(
           models,

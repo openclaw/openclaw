@@ -296,7 +296,13 @@ export async function runAgentHarnessAttempt(
   if (requestedAudio && selection.ownerPluginId === harness.id) {
     const { supportsRecordingRuntime, resolveAttemptProviderInput, recordingMatchesAttempt } =
       await import("../model-input.js");
-    if (supportsRecordingRuntime(harness.id)) {
+    if (
+      supportsRecordingRuntime(harness.id) &&
+      harness.supportsRecordingInput?.({
+        config: params.config ?? {},
+        preparedAuth: resolveAgentHarnessPreparedAuthSupport({ plan: params.runtimePlan?.auth }),
+      }) !== false
+    ) {
       const runtime = params.preparedModelRuntime;
       const profileId = params.authProfileId;
       const credential = profileId && params.authProfileStore?.profiles[profileId];

@@ -316,6 +316,38 @@ describe("Codex app-server model catalog", () => {
     }
   });
 
+  it("only attributes shared restrictions to a matching workspace and user", async () => {
+    profiles.store = {
+      version: 1,
+      profiles: {
+        "openai:one": createCodexTestOAuthProfile("shared", "alice"),
+        "openai:two": createCodexTestOAuthProfile("shared", "bob"),
+        "openai:work": createCodexTestOAuthProfile("work", "alice"),
+      },
+    };
+    const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
+    const config = { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } };
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    for (const [workspace, userId, expected] of [
+      ["shared", "alice", "openai:one"],
+      ["shared", "bob", "openai:two"],
+      ["work", "bob", undefined],
+      ["shared", null, undefined],
+      ["work", null, undefined],
+      ["work", "alice", "openai:work"],
+    ] as const) {
+      mockDiscovery(() => ({
+        requiresOpenaiAuth: true,
+        userId,
+        account: { type: "chatgpt", email: "shared@example.test", planType: "plus" },
+        workspaceRouting: { chatgptAccountId: workspace },
+      }));
+      const [row] = await loadCodexAppServerModelCatalog(params, config);
+      expect(row?.input).toEqual(["text"]);
+      expect.soft(Reflect.get(row!, catalogProfile), `${workspace}/${userId}`).toBe(expected);
+    }
+  });
+
   it("keeps a pinned text-only catalog independent of the account used to read it", async () => {
     profiles.store = {
       version: 1,

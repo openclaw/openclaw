@@ -275,6 +275,76 @@ it.each([false, true])(
   },
 );
 
+it.each([true, false])(
+  "checks recording against the selected credential, not every available account (key first: %s)",
+  async (keyFirst) => {
+    const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+    const registry = createEmptyPluginRegistry();
+    registry.agentHarnesses.push({
+      pluginId: "codex",
+      source: "test",
+      harness: {
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: true }),
+        supportsRecordingInput: ({ preparedAuth }) => preparedAuth?.requirement !== "api-key",
+        runAttempt: vi.fn(),
+      },
+    });
+    const model = { ...openaiModel, input: ["text" as const, "audio" as const] };
+    const ctx = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        auth: {
+          order: {
+            openai: keyFirst ? ["openai:key", "openai:chat"] : ["openai:chat", "openai:key"],
+          },
+        },
+        agents: {
+          defaults: {
+            model: `openai/${model.id}`,
+            models: { [`openai/${model.id}`]: { agentRuntime: { id: "codex" } } },
+          },
+        },
+      },
+      catalog: [
+        model,
+        {
+          ...model,
+          api: "openai-chatgpt-responses",
+          baseUrl: "https://chatgpt.com/backend-api/codex",
+        },
+      ],
+      catalogComplete: true,
+      pluginRegistry: registry,
+      preparedAuthStore: modelAuthStore({
+        "openai:key": { type: "api_key", provider: "openai", key: "fixture" },
+        "openai:chat": oauth("chat"),
+      }),
+    });
+    const response = await requestModelsList(ctx, {
+      agentId: "main",
+      view: "configured",
+      includeDetails: true,
+      recordingTarget: { provider: "openai", model: model.id, agentRuntime: "codex" },
+    });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({
+          id: model.id,
+          available: true,
+          agentRuntime: expect.objectContaining({ id: "codex" }),
+          input: keyFirst
+            ? expect.not.arrayContaining(["audio"])
+            : expect.arrayContaining(["audio"]),
+        }),
+      ]),
+      recording: { supported: !keyFirst },
+    });
+  },
+);
+
 it.each([
   { discovery: undefined, advertised: true, supported: true },
   { discovery: undefined, advertised: false, supported: false },

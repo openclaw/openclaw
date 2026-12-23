@@ -184,6 +184,7 @@ export function ensureCodexAppServerClientRuntime(
         throw new Error("Codex app-server client closed during ChatGPT token refresh.");
       }
       runtime.authHandoff = {
+        ...authHandoff,
         accessFingerprint: fingerprintTokenAuthProfileCacheKey(tokens.accessToken),
         chatgptAccountId: tokens.chatgptAccountId,
       };
