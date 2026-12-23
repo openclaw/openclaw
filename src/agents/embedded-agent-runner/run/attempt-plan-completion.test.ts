@@ -6,6 +6,7 @@ import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
+import { createAgentToolResultMiddlewareRunner } from "../../harness/tool-result-middleware.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import {
   createAssistant,
@@ -507,15 +508,19 @@ it("does not checkpoint a final history page reached across a gap", () => {
   expect(work.publicationWindow(key, 1000)).toBe(1046);
 });
 
-it.each([false, true, "unstamped", "stale"])("reserves slots: %s", (emptyRefill) => {
+it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {
   const empty = "agent:main:empty";
   const readable = "agent:main:readable";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
     "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
-  const observe = (name: string, details: Record<string, unknown>) =>
+  const observe = (name: string, details: Record<string, unknown>) => {
+    if (name === "sessions_history" && typeof details.sessionKey === "string") {
+      work.historyAfter(details.sessionKey, details);
+    }
     work.observe(name, { details }, false);
+  };
   observe("sessions_list", {
     sessions: [
       { key: empty, updatedAt: 2000 },
@@ -665,10 +670,11 @@ it.each([false, true, "unstamped", "stale"])("reserves slots: %s", (emptyRefill)
   });
   if (emptyRefill) {
     expect(work.check()).toContain(`"${readable}" with offset 0`);
-    if (emptyRefill === "unstamped") {
+    if (emptyRefill === "unstamped" || emptyRefill === "lost") {
+      const details = emptyRefill === "lost" ? { ...unstamped } : unstamped;
       work.observe(
         "sessions_history",
-        snapshotToolSearchTargetTranscriptResult({ content: [], details: unstamped }),
+        snapshotToolSearchTargetTranscriptResult({ content: [], details }),
         false,
       );
       expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
@@ -682,13 +688,22 @@ it.each([false, true, "unstamped", "stale"])("reserves slots: %s", (emptyRefill)
     work.historyAfter(readable, page);
     if (emptyRefill === "stale") {
       Object.assign(page, { hasMore: true, nextOffset: 1 });
-      observe("sessions_history", page);
-      observe("sessions_history", continuation);
+      work.observe("sessions_history", { details: page }, false);
+      work.observe("sessions_history", { details: continuation }, false);
       expect(() => work.publicationWindow(readable, 4900)).toThrow("No complete read");
       return;
     }
     refresh(6000);
-    observe("sessions_history", page);
+    const runner = createAgentToolResultMiddlewareRunner({ runtime: "openclaw" }, [
+      ({ result }) => ({ result: structuredClone(result) }),
+    ]);
+    const copied = await runner.applyToolResultMiddleware({
+      toolCallId: "history",
+      toolName: "sessions_history",
+      args: {},
+      result: { content: [], details: page },
+    });
+    work.observe("sessions_history", snapshotToolSearchTargetTranscriptResult(copied), false);
     expect(work.publicationWindow(readable, 4900)).toBe(5500);
     refill([replacement], 7000);
     expect(work.inventory()?.outstanding).toEqual([replacement]);

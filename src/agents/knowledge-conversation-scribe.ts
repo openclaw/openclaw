@@ -300,8 +300,8 @@ export class ConversationScribeWork {
       const read = conversationReadActivity.get(data);
       const activity = read?.activity;
       if (
-        read &&
-        (read.scan !== this.inventoryScan ||
+        this.batch &&
+        (read?.scan !== this.inventoryScan ||
           read.activity === null ||
           (data.offset !== 0 && read.activity !== window.updatedAt))
       ) {
