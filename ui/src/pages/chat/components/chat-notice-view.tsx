@@ -51,7 +51,6 @@ export function ChatNotice(props: ChatNoticeProps) {
           item={props.item}
           recovery={props.recovery}
           modelCatalog={props.modelCatalog}
-          allowTextRecovery={props.allowTextRecovery}
         />
       </ChatLazyBoundary>
     </Show>

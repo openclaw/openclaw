@@ -41,6 +41,7 @@ export type SystemAgentCommandDeps = {
   loadOverview?: typeof loadSystemAgentOverview;
   applyPluginRuntime?: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   gatewayHostLifecycle?: import("../gateway/server-public.js").GatewayHostLifecycle;
+  isChannelAccountStopped?: (channel: string, accountId: string) => boolean;
   setupSurface?: "cli" | "gateway";
 };
 
