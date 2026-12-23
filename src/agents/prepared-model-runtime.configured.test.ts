@@ -250,10 +250,16 @@ describe("configured catalog authority", () => {
     }
   });
   it.each(["a", undefined])("retains same-account inventory only (%s)", async (profileId) => {
-    const { accountAudioInput } = await import("./model-input.js");
+    const { resolveAttemptProviderInput } = await import("./model-input.js");
     const route = { api: discovered.api, baseUrl: discovered.baseUrl };
-    const audio = (outcomes: ModelCatalogSnapshot["providerOutcomes"]) =>
-      accountAudioInput(discovered.provider, discovered.id, route, { profileId: "a", outcomes });
+    const audio = (catalog: ModelCatalogSnapshot) =>
+      resolveAttemptProviderInput(
+        { ...discovered, input: ["text"] },
+        undefined,
+        catalog,
+        undefined,
+        "a",
+      )?.includes("audio") === true;
     const accepted = prepareModelCatalogPublication(
       {
         entries: [discovered],
@@ -273,7 +279,7 @@ describe("configured catalog authority", () => {
       auth("account-a"),
       (provider) => provider,
     );
-    expect(audio(accepted.catalog.providerOutcomes)).toBe(true);
+    expect(audio(accepted.catalog)).toBe(true);
     for (const account of ["account-a", "account-b"]) {
       const failed = prepareModelCatalogPublication(
         {
@@ -294,7 +300,12 @@ describe("configured catalog authority", () => {
       );
       if (account === "account-a") {
         expect(catalog.entries).toContainEqual(discovered);
-        expect(audio(failed.catalog.providerOutcomes)).toBe(false);
+        expect(
+          audio({
+            ...failed.catalog,
+            entries: [{ ...discovered, input: ["text", "audio"] }],
+          }),
+        ).toBe(false);
         expect(catalog.staticEntries).not.toContainEqual(fallback);
         expect(failed.discoveryOrigins).toEqual(accepted.discoveryOrigins);
       } else {

@@ -978,8 +978,12 @@ fn reply_recovery_candidate(
             if abort["runId"] != key || !same_write || !is_completed_history_reply(message) {
                 return Err("Gateway history could not confirm the stopped reply.".into());
             }
-        } else if message["__openclaw"].get("mirrorOrigin").is_some() {
-            // Mirrored rows have their own write key; only the run ID identifies the turn.
+        } else if message["__openclaw"].get("mirrorOrigin").is_some()
+            || keys[1]
+                .or(keys[2])
+                .and_then(Value::as_str)
+                .is_some_and(|key| key.starts_with("cli-assistant:"))
+        {
             let [run, metadata_key, write_key] = keys;
             if run.and_then(Value::as_str) != Some(key) {
                 continue;
@@ -3071,6 +3075,23 @@ mod tests {
         );
         let mut messages = vec![anchor.clone(), commentary.clone(), final_message.clone()];
         match case {
+            "cli" | "cli-conflicting-write" | "cli-wrong-run" | "cli-commentary-only" => {
+                messages[1]["__openclaw"]["idempotencyKey"] =
+                    json!(format!("cli-assistant:{key}:narration:0"));
+                let write = json!(format!("cli-assistant:{key}"));
+                messages[2]["api"] = json!("cli");
+                messages[2]["idempotencyKey"] = write.clone();
+                messages[2]["__openclaw"]["idempotencyKey"] = write;
+                if case == "cli-conflicting-write" {
+                    messages[2]["idempotencyKey"] = json!("cli-assistant:other");
+                }
+                if case == "cli-wrong-run" {
+                    messages[2]["__openclaw"]["runId"] = json!("other");
+                }
+                if case == "cli-commentary-only" {
+                    messages.pop();
+                }
+            }
             "length" => messages[2]["stopReason"] = json!("length"),
             "missing-anchor" => {
                 messages[0]["idempotencyKey"] = json!("unrelated:user");
@@ -3163,7 +3184,13 @@ mod tests {
         }
         let success = matches!(
             case,
-            "recent" | "length" | "two-page" | "injected" | "stopped" | "anchor-display-clipped"
+            "recent"
+                | "cli"
+                | "length"
+                | "two-page"
+                | "injected"
+                | "stopped"
+                | "anchor-display-clipped"
         );
         let mut page = history_page(
             json!(messages),
@@ -3254,6 +3281,7 @@ mod tests {
     async fn anchored_history_recovers_recent_turns_without_exhausting_the_session() {
         for case in [
             "recent",
+            "cli",
             "length",
             "two-page",
             "injected",
@@ -3268,6 +3296,9 @@ mod tests {
     async fn anchored_history_rejects_incomplete_windows_without_resending() {
         for case in [
             "missing-anchor",
+            "cli-conflicting-write",
+            "cli-wrong-run",
+            "cli-commentary-only",
             "late-media",
             "user-run-id",
             "anchor-conflict",

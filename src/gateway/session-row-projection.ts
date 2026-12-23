@@ -25,6 +25,7 @@ import { createSessionProjectionDrain, yieldSessionListWork } from "./session-pr
 import { createSessionRowChildProjection } from "./session-row-child-activity.js";
 import * as rowMembership from "./session-row-membership-read.js";
 import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
+import type { SessionDeviceFilter } from "./session-row-placement-projection.types.js";
 import type { readPreparedSessionRows } from "./session-row-prepared-read.js";
 import * as rowRelations from "./session-row-projection-ancestors.js";
 import {
@@ -900,8 +901,16 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     }),
     ensureMaterialized,
     prepareSelection,
-    withSelectionPreparation,
+    withSelectionPreparation<T>(
+      consume: (filter?: SessionDeviceFilter) => Promise<T>,
+      environmentId?: string,
+    ) {
+      return environmentId
+        ? withSelectionPreparation(() => placementFacts.withDeviceFilter(environmentId, consume))
+        : withSelectionPreparation(consume);
+    },
     needsSelectionPreparation: selectionNeedsPreparation,
+    needsEntryPreparation: () => dirty.size > 0 || rowFacts.needsPreparation(),
     ...membershipRead,
     get materializedCount() {
       return materializedCount;

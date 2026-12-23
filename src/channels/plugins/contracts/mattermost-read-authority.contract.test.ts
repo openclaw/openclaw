@@ -243,7 +243,7 @@ describe("Mattermost registered message reads", () => {
       { currentChatType: "direct", currentMessagingTarget: "user:cccccccccccccccccccccccccc" },
       CURRENT,
       { ok: true, channelId: CURRENT, messages: [{ id: POST.id }] },
-      [currentMetadataPath, postsPath(CURRENT)],
+      [postsPath(CURRENT)],
     ));
 
   it("directory resolution retains authority", () =>
@@ -271,7 +271,7 @@ describe("Mattermost registered message reads", () => {
       { allowOtherChannel: false },
       OTHER,
       "Mattermost read target channel is not allowed",
-      [metadataPath, metadataPath],
+      [metadataPath],
     ));
 
   it.each<Revocation>([
@@ -284,13 +284,13 @@ describe("Mattermost registered message reads", () => {
       owner === "turn"
         ? "message action turn capability is no longer active"
         : "Plugin mattermost was reloaded during the read. Retry the action.",
-      at === metadataPath ? [metadataPath] : [metadataPath, metadataPath, postsPath(OTHER)],
+      at === metadataPath ? [metadataPath] : [metadataPath, postsPath(OTHER)],
       [owner, at, status],
     ),
   );
 
   it("checks bundled read authority after DNS preparation before each request", async () => {
-    for (const expectedRequests of [[], [metadataPath], [metadataPath, metadataPath]]) {
+    for (const expectedRequests of [[], [metadataPath]]) {
       await withReadFixture({ origin: "bundled" }, async ({ read, requests, revoke }) => {
         let lookups = 0;
         preparation.afterLookup = () => {

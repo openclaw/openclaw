@@ -344,6 +344,9 @@ export type PluginManifest = {
   id: string;
   configSchema: JsonSchemaObject;
   categories?: PluginCategorySlug[];
+  homepage?: string;
+  privacyPolicyUrl?: string;
+  termsOfServiceUrl?: string;
   backupResources?: PluginManifestBackupResource[];
   requiresPlugins?: string[];
   enabledByDefault?: boolean;
