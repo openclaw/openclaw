@@ -98,7 +98,7 @@ const enNewSessionSetup = {
     offlineFor: "Offline for {duration}",
     lastSeen: "Last seen {time}",
     nodeUpdateRequired:
-      "Update this device: run {updateCommand}, then reconnect. For a headless device, run {restartCommand}.",
+      "Update this device: stop its node, run {updateCommand}, then start the node again.",
     nodeCommandPendingApproval:
       "Ask an admin to approve the pending command request, or pick another device.",
     nodeCommandUndeclared:
@@ -218,7 +218,8 @@ const enNewSessionSetup = {
     persistentEnvironmentHint: "Reusable device",
     disposableEnvironmentHint: "Disposable device",
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",
-    updateAction: "This device needs an update. Run the following command:",
+    updateAction:
+      "This device needs an update. If its node runs as a service, run these in order, the last one even if the update fails:",
     updateNeeded: "This device needs an update.",
     updateOlder: "This device runs an older OpenClaw version than the Gateway.",
     updateDevice: "Update",
@@ -227,7 +228,7 @@ const enNewSessionSetup = {
     updateRestarting: "Restarting into {version}…",
     updateFailed: "Update failed: {reason}",
     updateDone: "Updated to {version}",
-    reconnectAction: "Then reconnect the device. For a headless device, run:",
+    reconnectAction: "Installed with npx, running in a terminal, or using the OpenClaw app?",
     runsOnGateway: "Runs on this computer",
     autoDeviceHint: "Chooses the least-busy connected device",
     autoDeviceHintEligible: "Chooses the first eligible connected device",
