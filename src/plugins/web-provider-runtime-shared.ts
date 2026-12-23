@@ -75,8 +75,7 @@ export type WebProviderRuntimeResolution<TEntry> = {
     params: Pick<
       ResolvePluginWebProvidersParams,
       "config" | "workspaceDir" | "env" | "onlyPluginIds" | "manifestRecords"
-    > &
-      Pick<ResolvePluginWebProvidersParams, "mode">,
+    >,
   ) => TEntry[] | null;
 };
 
@@ -127,25 +126,38 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
   if (params.mode === "setup") {
+    const activation = deps.resolveBundledResolutionConfig({
+      config: params.config,
+      workspaceDir,
+      env,
+      ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+    });
+    const config = activation.config ?? params.config;
+    const activationSourceConfig = activation.activationSourceConfig ?? params.config;
     const discoveredPluginIds =
       deps.resolveCandidatePluginIds({
-        config: params.config,
+        config,
         workspaceDir,
         env,
         onlyPluginIds: params.onlyPluginIds,
         origin: params.origin,
-        ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+        ...(activation.manifestRecords
+          ? { manifestRecords: activation.manifestRecords }
+          : params.manifestRecords
+            ? { manifestRecords: params.manifestRecords }
+            : {}),
       }) ?? [];
     const manifestRecords =
+      activation.manifestRecords ??
       params.manifestRecords ??
       getCurrentPluginMetadataSnapshot({
-        config: params.config,
+        config,
         env,
         workspaceDir,
         allowWorkspaceScopedSnapshot: true,
       })?.plugins;
-    const activationSource = createPluginActivationSource({ config: params.config });
-    const normalizedConfig = normalizePluginsConfig(params.config?.plugins);
+    const activationSource = createPluginActivationSource({ config: activationSourceConfig });
+    const normalizedConfig = normalizePluginsConfig(config?.plugins);
     const manifests =
       manifestRecords && new Map(manifestRecords.map((manifest) => [manifest.id, manifest]));
     const pluginIds = discoveredPluginIds.filter((pluginId) => {
@@ -158,22 +170,12 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         origin: manifest.origin,
         channelIds: manifest.channels,
         config: normalizedConfig,
-        rootConfig: params.config,
+        rootConfig: activationSourceConfig,
         activationSource,
+        autoEnabledReason: activation.autoEnabledReasons[manifest.id]?.[0],
         enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
       }).enabled;
     });
-    const bundledArtifactProviders = deps.resolveBundledPublicArtifactProviders?.({
-      config: params.config,
-      workspaceDir,
-      env,
-      onlyPluginIds: pluginIds,
-      ...(manifestRecords ? { manifestRecords } : {}),
-      mode: params.mode,
-    });
-    if (bundledArtifactProviders) {
-      return bundledArtifactProviders;
-    }
     const loaded = loadRegistry(
       buildPluginRuntimeLoadOptions(
         {

@@ -333,7 +333,7 @@ async function resolveBundledWebProviders(params: {
       : params.kind === "fetch"
         ? "bundled-or-official"
         : undefined;
-  if (onlyPluginIds) {
+  if (onlyPluginIds && !params.inspectionMode) {
     const resolve =
       params.kind === "search"
         ? resolveBundledExplicitWebSearchProvidersFromPublicArtifacts
@@ -346,7 +346,7 @@ async function resolveBundledWebProviders(params: {
     if (bundled && bundled.length > 0) {
       return bundled;
     }
-  } else if (!params.hasCustomPluginRisk) {
+  } else if (!params.inspectionMode && !params.hasCustomPluginRisk) {
     const artifacts = await loadRuntimeWebToolsPublicArtifacts();
     const resolve =
       params.kind === "search"

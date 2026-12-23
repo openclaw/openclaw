@@ -1079,19 +1079,24 @@ describe("web-provider-runtime-shared", () => {
     });
   });
 
-  it("serves setup reads from bundled public artifacts before loading plugins", () => {
-    const resolveBundledPublicArtifactProviders = vi.fn(() => ["artifact"]);
+  it("loads setup reads in an independent plugin scope", () => {
+    const mapRegistryProviders = vi.fn(() => ["provider"]);
+    const loadedRegistry = createEmptyPluginRegistry();
+    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
 
     const providers = resolvePluginWebProviders(
       { config: {}, mode: "setup" },
-      resolution({ mapRegistryProviders: vi.fn(() => []), resolveBundledPublicArtifactProviders }),
+      resolution({ mapRegistryProviders }),
     );
 
-    expect(providers).toEqual(["artifact"]);
-    expect(resolveBundledPublicArtifactProviders).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: "setup" }),
+    expect(providers).toEqual(["provider"]);
+    expect(mocks.loadOpenClawPlugins).toHaveBeenCalledWith(
+      expect.objectContaining({ activate: false }),
     );
-    expect(mocks.loadOpenClawPlugins).not.toHaveBeenCalled();
+    expect(mapRegistryProviders).toHaveBeenCalledWith({
+      registry: loadedRegistry,
+      onlyPluginIds: ["brave"],
+    });
   });
 
   it("does not synthesize trust for an unapproved workspace provider during setup inspection", () => {

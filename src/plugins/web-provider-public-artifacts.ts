@@ -20,7 +20,6 @@ type BundledWebProviderPublicArtifactParams = {
   env?: PluginLoadOptions["env"];
   onlyPluginIds?: readonly string[];
   manifestRecords?: readonly PluginManifestRecord[];
-  mode?: "runtime" | "setup";
 };
 
 function filterAllowlistedBundledPluginIds(
@@ -54,13 +53,7 @@ function resolveBundledCandidatePluginIds(
       ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
     };
   }
-  const resolution =
-    params.mode === "setup"
-      ? {
-          config: params.config,
-          manifestRecords: params.manifestRecords,
-        }
-      : resolveBundledWebProviderResolutionConfig(params);
+  const resolution = resolveBundledWebProviderResolutionConfig(params);
   const candidates = resolveManifestDeclaredWebProviderCandidates({
     contract: params.contract,
     configKey: params.contract === "webSearchProviders" ? "webSearch" : "webFetch",
