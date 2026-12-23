@@ -91,6 +91,41 @@ describe("installPackageDir", () => {
     return { fixtureRoot, sourceDir, targetDir };
   }
 
+  it("preserves install input before creating a nested staging base", async () => {
+    const { sourceDir, fixtureRoot } = await createSourceFixture();
+    const alias = path.join(fixtureRoot, "alias");
+    await fs.symlink(sourceDir, alias, "junction");
+    const result = await installPackageDir(
+      updateOptions(sourceDir, path.join(alias, "new", "demo")),
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("where the install is staged"),
+    });
+    expect(await fs.readdir(sourceDir)).toEqual([]);
+  });
+
+  it.each(["same", "sibling", "dependencies"])(
+    "preserves install input control: %s",
+    async (kind) => {
+      const { targetDir } = await createFixture("control");
+      const source = kind === "sibling" ? targetDir + "-next" : targetDir;
+      const target = kind === "dependencies" ? path.join(targetDir, "node_modules") : targetDir;
+      await fs.mkdir(path.join(source, "node_modules"), { recursive: true });
+      await fs.writeFile(path.join(source, "node_modules", "dep"), "ok");
+      const result = await installPackageDir({
+        ...updateOptions(source, target),
+        publishDependenciesOnly: kind === "dependencies",
+      });
+      expect(result).toEqual({ ok: true });
+      expect(await fs.readFile(path.join(targetDir, "node_modules", "dep"), "utf8")).toBe("ok");
+      expect(await fs.stat(source)).toBeDefined();
+      if (kind !== "sibling") {
+        expect(await fs.readFile(path.join(targetDir, "marker.txt"), "utf8")).toBe("old");
+      }
+    },
+  );
+
   async function writeManifest(
     sourceDir: string,
     overrides: {

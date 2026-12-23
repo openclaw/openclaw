@@ -51,6 +51,17 @@ function exists(root: string, ...parts: string[]) {
   return fs.existsSync(path.join(root, ...parts));
 }
 
+it("preserves install input before plugin target creation", async () => {
+  const { pluginDir } = setupNativePluginInstallFixture();
+  const extensionsDir = path.join(pluginDir, "state", "extensions");
+  const result = await installPluginFromPath({ path: pluginDir, extensionsDir, mode: "update" });
+  expect(result).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("where the install is staged"),
+  });
+  expect(exists(pluginDir, "state")).toBe(false);
+});
+
 it.each(["directory", "archive"] as const)(
   "retains caller-owned rollback and staged artifact review for a %s",
   async (source) => {
