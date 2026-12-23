@@ -23,10 +23,12 @@ struct ChatMermaidTheme: Hashable, Sendable {
 }
 
 struct ChatMermaidRequest: Hashable, Sendable {
-    let source: String
+    var source: String
     let width: Int
     let displayScale: Double
     let theme: ChatMermaidTheme
+    /// Points of the diagram the bitmap keeps from its top; the SVG stays whole.
+    var visibleHeight: Double?
 
     var isValid: Bool {
         // These are the shared renderer's admission limits, checked before
@@ -45,6 +47,30 @@ struct ChatMermaidRequest: Hashable, Sendable {
             "widthCssPx": self.width,
             "theme": self.theme.arguments,
         ]
+    }
+}
+
+enum ChatMermaidSource {
+    /// The same flowchart drawn top to bottom, or nil when `source` isn't a sideways flowchart.
+    static func upright(_ source: String) -> String? {
+        var lines = source.components(separatedBy: "\n")
+        var closing: String?
+        for index in lines.indices {
+            let line = lines[index].trimmingCharacters(in: .whitespaces)
+            if let end = closing {
+                if line.hasSuffix(end) { closing = nil }
+            } else if line == "---" {
+                closing = "---"
+            } else if line.hasPrefix("%%{") {
+                if !line.hasSuffix("}%%") { closing = "}%%" }
+            } else if !line.isEmpty, !line.hasPrefix("%%") {
+                guard let match = lines[index].prefixMatch(of: /(\s*(?:flowchart-elk|flowchart|graph)\s+)(?:LR|RL)\b/)
+                else { return nil }
+                lines[index].replaceSubrange(match.range, with: match.1 + "TB")
+                return lines.joined(separator: "\n")
+            }
+        }
+        return nil
     }
 }
 
@@ -71,6 +97,7 @@ enum ChatMermaidFailure: Error, Equatable {
 struct ChatMermaidResponse {
     let svg: String
     let size: CGSize
+    let bitmapSize: CGSize
 
     init?(body: String, expectedID: UUID, request: ChatMermaidRequest) throws {
         // Bound the bridge envelope before decoding; the SVG itself remains
@@ -91,11 +118,13 @@ struct ChatMermaidResponse {
               width.rounded(.up) == width, height.rounded(.up) == height
         else { throw ChatMermaidFailure.invalidResult }
         let size = CGSize(width: width, height: height)
-        guard Self.isSafeBitmap(size: size, scale: request.displayScale) else {
+        let bitmapSize = CGSize(width: width, height: min(height, request.visibleHeight ?? height))
+        guard Self.isSafeBitmap(size: bitmapSize, scale: request.displayScale) else {
             throw ChatMermaidFailure.tooLarge
         }
         self.svg = svg
         self.size = size
+        self.bitmapSize = bitmapSize
     }
 
     static func isSafeBitmap(size: CGSize, scale: Double) -> Bool {

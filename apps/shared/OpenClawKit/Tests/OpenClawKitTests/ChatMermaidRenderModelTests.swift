@@ -43,6 +43,34 @@ struct ChatMermaidRenderModelTests {
         }
     }
 
+    @Test(arguments: [
+        ("flowchart LR\nA-->B", "flowchart TB\nA-->B"),
+        ("  graph RL;A-->B", "  graph TB;A-->B"),
+        (
+            "---\ntitle: LR\n---\n%% flowchart LR\n%%{init: {}}%%\nflowchart LR\nsubgraph S\ndirection LR\nend",
+            "---\ntitle: LR\n---\n%% flowchart LR\n%%{init: {}}%%\nflowchart TB\nsubgraph S\ndirection LR\nend"),
+        ("flowchart TD\nA-->B", nil),
+        ("flowchart\nLR-->B", nil),
+        ("stateDiagram-v2\ndirection LR\nA-->B", nil),
+        ("sequenceDiagram\nA->>B: graph LR", nil),
+    ] as [(String, String?)])
+    func `only a sideways flowchart turns upright`(source: String, upright: String?) {
+        #expect(ChatMermaidSource.upright(source) == upright)
+    }
+
+    @Test func `a tall diagram fits the bitmap limit through its visible part`() throws {
+        let id = UUID()
+        let body = try self.message(id: id, width: 320, height: 4000)
+        var request = self.request()
+        #expect(throws: ChatMermaidFailure.tooLarge) {
+            try ChatMermaidResponse(body: body, expectedID: id, request: request)
+        }
+        request.visibleHeight = 280
+        let response = try #require(try ChatMermaidResponse(body: body, expectedID: id, request: request))
+        #expect(response.size.height == 4000)
+        #expect(response.bitmapSize.height == 280)
+    }
+
     @Test func `old bridge responses cannot settle a newer job`() throws {
         let body = try self.message(id: UUID(), width: 320, height: 120)
         #expect(try ChatMermaidResponse(body: body, expectedID: UUID(), request: self.request()) == nil)

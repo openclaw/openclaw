@@ -12,6 +12,15 @@ struct ChatMermaidRenderedImage {
     let svg: String
     let size: CGSize
     let byteCount: Int
+    /// How far the diagram shrank to fit its width; 1 at its natural size.
+    let scale: Double
+
+    static func scale(svg: String, width: Double) -> Double {
+        guard let match = svg.prefix(2000).firstMatch(of: /viewBox="[-\d.]+ [-\d.]+ ([\d.]+)/),
+              let natural = Double(match.1), natural > 0
+        else { return 1 }
+        return min(1, width / natural)
+    }
 }
 
 @MainActor
@@ -242,7 +251,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
     }
 
     private func capture(_ response: ChatMermaidResponse, for job: Job, webView: WKWebView) {
-        self.layout(webView, size: response.size)
+        self.layout(webView, size: response.bitmapSize)
         self.trace("snapshot-started", job: job)
         // Snapshot widths are points and WebKit multiplies them by its own
         // device scale. Read that producer fact instead of assuming UIScreen's scale.
@@ -255,7 +264,7 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                 return
             }
             let configuration = WKSnapshotConfiguration()
-            configuration.rect = CGRect(origin: .zero, size: response.size)
+            configuration.rect = CGRect(origin: .zero, size: response.bitmapSize)
             configuration.snapshotWidth = NSNumber(value: response.size.width * job.request.displayScale / scale)
             configuration.afterScreenUpdates = true
             webView.takeSnapshot(with: configuration) { [weak self, weak webView, weak job] image, error in
@@ -269,7 +278,8 @@ final class ChatMermaidRenderer: NSObject, WKNavigationDelegate {
                     image: image,
                     svg: response.svg,
                     size: response.size,
-                    byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count)))
+                    byteCount: byteCount + response.svg.utf8.count + job.request.source.utf8.count,
+                    scale: ChatMermaidRenderedImage.scale(svg: response.svg, width: response.size.width))))
             }
         }
     }

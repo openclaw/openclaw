@@ -11,6 +11,7 @@ import UIKit
 struct ChatMermaidBlockView: View {
     let source: String
     var bodyScale: CGFloat = 1
+    var isAnswer = false
 
     @Environment(\.self) private var environment
     @Environment(\.displayScale) private var displayScale
@@ -19,6 +20,7 @@ struct ChatMermaidBlockView: View {
     @State private var result: Result<ChatMermaidRenderedImage, ChatMermaidFailure>?
     @State private var token: UUID?
     @State private var renderSelection = ChatMermaidRenderSelection()
+    #if os(macOS)
     @State private var showSource = false
     @State private var isHovered = false
     /// Keep the selected preview stable while rotation re-renders the inline diagram.
@@ -29,25 +31,37 @@ struct ChatMermaidBlockView: View {
         let svg: String
         let background: String
     }
+    #else
+    @Environment(\.openClawChatBlockReader) private var reader
+    @ScaledMetric(relativeTo: .body) private var sourceLineHeight: CGFloat = 20
+
+    /// Source lines shown while there is no drawing: as tall as a clipped drawing and its footer.
+    static let sourceLines = 11
+    private static let clippedHeight: CGFloat = 212
+    /// A clipped drawing is drawn a little smaller, so its window holds more of it.
+    private static let clippedScale = 0.8
+    private static let wholeHeight: CGFloat = 240
+    /// Below this the labels are too small to read in the reply.
+    private static let readableScale = 0.75
+    #endif
 
     var body: some View {
-        ChatContentBlock(label: self.blockLabel) {
-            #if os(iOS)
-            if self.rendered != nil {
-                Button { self.expand() } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .frame(width: ChatCopyButton.controlSize, height: ChatCopyButton.controlSize)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Expand diagram")
-                .chatContentBlockAction()
-            } else if self.result == nil {
-                ProgressView().controlSize(.small)
+        self.block
+            .onGeometryChange(for: Int.self) { geometry in
+                Int(geometry.size.width.rounded(.up))
+            } action: { self.width = $0 }
+            .onChange(of: self.request, initial: true) { _, request in self.render(request) }
+            .onDisappear {
+                self.renderSelection = ChatMermaidRenderSelection()
+                self.cancel()
             }
-            #endif
+    }
+
+    #if os(macOS)
+    private var block: some View {
+        ChatContentBlock {
             ChatCopyButton(text: self.source, label: "Copy diagram source", revealed: self.isHovered)
                 .chatContentBlockAction()
-            #if os(macOS)
             Menu {
                 Button {
                     ChatPasteboard.copy(self.source)
@@ -86,7 +100,6 @@ struct ChatMermaidBlockView: View {
             .fixedSize()
             .help("Diagram options")
             .chatContentBlockAction()
-            #endif
         } content: {
             if self.showSource {
                 self.sourceView
@@ -107,26 +120,6 @@ struct ChatMermaidBlockView: View {
                 .accessibilityLabel("Mermaid diagram")
                 .accessibilityHint("Expand diagram")
             } else {
-                #if os(iOS)
-                ChatCodeBlockBody(
-                    block: ChatCodeBlock(language: "mermaid", code: self.source, isComplete: true),
-                    bodyScale: self.bodyScale)
-                if self.result != nil {
-                    Divider()
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.circle")
-                        Text("Couldn’t render this diagram")
-                        if self.canRetry {
-                            Spacer()
-                            Button("Try again") { self.render(self.request, retry: true) }
-                        }
-                    }
-                    .font(OpenClawChatTypography.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, ChatContentBlockMetrics.inset)
-                    .frame(minHeight: 44)
-                }
-                #else
                 VStack(alignment: .leading, spacing: 8) {
                     self.status
                         .font(OpenClawChatTypography.caption)
@@ -135,35 +128,14 @@ struct ChatMermaidBlockView: View {
                 }
                 .padding(.horizontal, ChatContentBlockMetrics.inset)
                 .padding(.bottom, ChatContentBlockMetrics.inset)
-                #endif
             }
         }
-        .onGeometryChange(for: Int.self) { geometry in
-            Int(geometry.size.width.rounded(.up))
-        } action: { self.width = $0 }
-        .onChange(of: self.request, initial: true) { _, request in self.render(request) }
-        .onDisappear {
-            self.renderSelection = ChatMermaidRenderSelection()
-            self.cancel()
-        }
         .onHover { self.isHovered = $0 }
-        #if os(macOS)
         .sheet(item: self.$expanded) { self.preview($0) }
-        #else
-        .fullScreenCover(item: self.$expanded) { self.preview($0) }
-        #endif
-    }
-
-    private var blockLabel: String? {
-        #if os(iOS)
-        self.rendered == nil ? "mermaid" : nil
-        #else
-        nil
-        #endif
     }
 
     private func preview(_ selected: PreviewSelection) -> some View {
-        ChatMermaidPreviewView(svg: selected.svg, background: selected.background, source: self.source)
+        ChatMermaidPreviewView(svg: selected.svg, background: selected.background)
     }
 
     private func expand() {
@@ -173,30 +145,10 @@ struct ChatMermaidBlockView: View {
             background: self.cssColor(Self.surface))
     }
 
-    #if os(iOS)
-    static let surface = OpenClawChatTheme.contentBlock
-    #else
-    static let surface = OpenClawChatTheme.assistantBubble
-    #endif
-
     private var sourceView: some View {
         ChatCodeBlockView(
             block: ChatCodeBlock(language: nil, code: self.source, isComplete: true),
             bodyScale: self.bodyScale)
-    }
-
-    private var rendered: ChatMermaidRenderedImage? {
-        guard case let .success(image)? = self.result else { return nil }
-        return image
-    }
-
-    private var canRetry: Bool {
-        guard case let .failure(error)? = self.result else { return false }
-        switch error {
-        case .busy, .unavailable, .timedOut, .invalidResult: return true
-        case let .rendering(_, retryable): return retryable
-        case .invalidRequest, .tooLarge: return false
-        }
     }
 
     @ViewBuilder
@@ -209,6 +161,131 @@ struct ChatMermaidBlockView: View {
         } else {
             Text(
                 "Diagram unavailable. Check the syntax or simplify the diagram. You can still read or copy its source.")
+        }
+    }
+    #else
+    @ViewBuilder
+    private var block: some View {
+        if let rendered = self.rendered {
+            self.drawing(rendered)
+                .onChange(of: rendered.svg, initial: true) { _, svg in
+                    self.reader?.follow(self.codeBlock, svg: Self.readerSVG(svg))
+                }
+        } else {
+            self.pendingSource
+        }
+    }
+
+    private var codeBlock: ChatCodeBlock {
+        ChatCodeBlock(language: "mermaid", code: self.source, isComplete: true)
+    }
+
+    private func drawing(_ rendered: ChatMermaidRenderedImage) -> some View {
+        let isClipped = rendered.size.height > Self.wholeHeight
+        let isPartial = isClipped || rendered.scale < Self.readableScale
+        let scale = isClipped && rendered.scale == 1 ? Self.clippedScale : 1
+        return Button {
+            self.reader?.open(self.codeBlock, svg: Self.readerSVG(rendered.svg), isShort: !isPartial)
+        } label: {
+            ChatContentBlock {
+                OpenClawPlatformImageFactory.image(rendered.image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: rendered.size.width * scale)
+                    .padding(.vertical, ChatContentBlockMetrics.inset)
+                    .frame(
+                        maxWidth: .infinity,
+                        minHeight: isClipped ? nil : self.sourceHeight(isPartial: isPartial),
+                        maxHeight: isClipped ? Self.clippedHeight : nil,
+                        alignment: isClipped ? .top : .center)
+                    .clipped()
+                    .modifier(ChatBlockClipFade(isClipped: isClipped))
+                if isPartial {
+                    ChatBlockFooterLabel(title: String(localized: "Show full diagram"))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Mermaid diagram")
+        .accessibilityHint("Expand diagram")
+        .accessibilityAction(named: "Copy diagram source") { ChatPasteboard.copy(self.source) }
+    }
+
+    /// The source block a drawing replaces; a shorter drawing keeps that height so the reply doesn't shrink.
+    private func sourceHeight(isPartial: Bool) -> CGFloat {
+        let lines = self.codeBlock.lineCount
+        let text = CGFloat(min(lines, Self.sourceLines)) * self.sourceLineHeight * self.bodyScale
+        let top = ChatContentBlockMetrics.headerHeight + ChatCodeBlockBody.topInset
+        let bottom = lines > Self.sourceLines ? 0 : ChatContentBlockMetrics.inset
+        return top + text + bottom - (isPartial ? ChatBlockFooterLabel.height : 0)
+    }
+
+    @ViewBuilder
+    private var pendingSource: some View {
+        let lines = self.codeBlock.lineCount
+        let isClipped = lines > Self.sourceLines
+        ChatContentBlock(label: self.codeBlock.language) {
+            ChatCopyButton(text: self.source, label: "Copy diagram source")
+                .chatContentBlockAction()
+        } content: {
+            ChatCodeBlockBody(
+                block: isClipped ? self.codeBlock.head(Self.sourceLines) : self.codeBlock,
+                bodyScale: self.bodyScale,
+                isAnswer: self.isAnswer,
+                clippedLines: isClipped ? Self.sourceLines : nil)
+            if self.result != nil {
+                HStack(spacing: 6) {
+                    Text("Couldn’t render this diagram")
+                        .font(OpenClawChatTypography.footnote)
+                    Spacer(minLength: 0)
+                    if self.canRetry {
+                        Button {
+                            self.render(self.request, retry: true)
+                        } label: {
+                            Text("Try again").font(OpenClawChatTypography.footnoteSemiBold)
+                                .frame(minHeight: ChatBlockFooterLabel.height)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, ChatContentBlockMetrics.inset)
+                .frame(minHeight: ChatBlockFooterLabel.height)
+                if isClipped {
+                    ChatBlockFooter(title: ChatCodeBlock.showAllLines(lines)) {
+                        self.reader?.open(self.codeBlock, isShort: false)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The sheet draws on its own background, so the diagram's boxes stand out from it.
+    private static func readerSVG(_ svg: String) -> String {
+        svg.replacing(/<rect x="0" y="0" width="100%" height="100%"[^>]*\/>/, with: "", maxReplacements: 1)
+    }
+    #endif
+
+    #if os(iOS)
+    static let surface = OpenClawChatTheme.contentBlock
+    private static let visibleHeight: Double? = 280
+    #else
+    static let surface = OpenClawChatTheme.assistantBubble
+    private static let visibleHeight: Double? = nil
+    #endif
+
+    private var rendered: ChatMermaidRenderedImage? {
+        guard case let .success(image)? = self.result else { return nil }
+        return image
+    }
+
+    private var canRetry: Bool {
+        guard case let .failure(error)? = self.result else { return false }
+        switch error {
+        case .busy, .unavailable, .timedOut, .invalidResult: return true
+        case let .rendering(_, retryable): return retryable
+        case .invalidRequest, .tooLarge: return false
         }
     }
 
@@ -225,7 +302,8 @@ struct ChatMermaidBlockView: View {
                 border: self.cssColor(OpenClawChatTheme.divider),
                 accent: self.cssColor(OpenClawChatTheme.accent),
                 fontFamily: "sans-serif",
-                darkMode: self.colorScheme == .dark))
+                darkMode: self.colorScheme == .dark),
+            visibleHeight: Self.visibleHeight)
     }
 
     private func cssColor(_ color: Color) -> String {
@@ -242,10 +320,45 @@ struct ChatMermaidBlockView: View {
         self.cancel()
         self.result = nil
         guard let request else { return }
-        self.token = ChatMermaidRenderer.shared.render(request) { result in
+        self.start(request) { result in
+            #if os(iOS)
+            self.settle(result, for: request)
+            #else
             self.result = result
+            #endif
         }
     }
+
+    private func start(_ request: ChatMermaidRequest, completion: @escaping ChatMermaidRenderer.Completion) {
+        // A cached drawing completes before `render` returns, possibly after starting the next request.
+        if let token = ChatMermaidRenderer.shared.render(request, completion: completion) {
+            self.token = token
+        }
+    }
+
+    #if os(iOS)
+    /// A sideways flowchart too wide to read is drawn top to bottom when that reads larger.
+    private func settle(
+        _ result: Result<ChatMermaidRenderedImage, ChatMermaidFailure>,
+        for request: ChatMermaidRequest)
+    {
+        guard case let .success(original) = result, original.scale < Self.readableScale,
+              let source = ChatMermaidSource.upright(request.source)
+        else {
+            self.result = result
+            return
+        }
+        var upright = request
+        upright.source = source
+        self.start(upright) { redrawn in
+            if case let .success(image) = redrawn, image.scale > original.scale {
+                self.result = redrawn
+            } else {
+                self.result = result
+            }
+        }
+    }
+    #endif
 
     private func cancel() {
         if let token = self.token {
@@ -255,53 +368,15 @@ struct ChatMermaidBlockView: View {
     }
 }
 
+#if os(macOS)
 @MainActor
 private struct ChatMermaidPreviewView: View {
     let svg: String
     let background: String
-    let source: String
-    @State private var showsSource = false
     @Environment(\.dismiss) private var dismiss
     @State private var failed = false
 
     var body: some View {
-        #if os(iOS)
-        NavigationStack {
-            Group {
-                if self.showsSource || self.failed {
-                    ScrollView {
-                        ChatCodeBlockBody(
-                            block: ChatCodeBlock(language: "mermaid", code: self.source, isComplete: true),
-                            bodyScale: 1)
-                            .padding(.top)
-                    }
-                } else {
-                    ChatMermaidSvgView(svg: self.svg, background: self.background, onFailure: { self.failed = true })
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ChatMermaidBlockView.surface)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close diagram preview", systemImage: "xmark") { self.dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    ChatCopyButton(text: self.source, label: "Copy diagram source")
-                }
-                ToolbarItem(placement: .bottomBar) {
-                    if !self.failed {
-                        Picker("Diagram view", selection: self.$showsSource) {
-                            Text("Diagram").tag(false)
-                            Text("Source").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(idealWidth: 220)
-                    }
-                }
-            }
-        }
-        #else
         VStack(spacing: 0) {
             HStack {
                 Spacer()
@@ -327,12 +402,12 @@ private struct ChatMermaidPreviewView: View {
         .frame(minWidth: 500, idealWidth: 900, minHeight: 350, idealHeight: 600)
         // Mac sheets default to a form width; fit both axes so Expand honors the ideal size.
         .presentationSizing(.fitted)
-        #endif
     }
 }
+#endif
 
 @MainActor
-private struct ChatMermaidSvgView {
+struct ChatMermaidSvgView {
     let svg: String
     let background: String
     let onFailure: @MainActor () -> Void
@@ -356,7 +431,12 @@ private struct ChatMermaidSvgView {
         view.backgroundColor = .clear
         #endif
         let encoded = Data(self.svg.utf8).base64EncodedString()
-        // Script-free SVG stays an image; auto margins center short diagrams without clipping tall ones.
+        #if os(macOS)
+        let layout = "img{display:block;width:100%;height:auto;margin:auto 0}"
+        #else
+        let layout = "body{box-sizing:border-box;padding:8px 16px 32px}img{max-width:100%;height:auto;margin:0 auto}"
+        #endif
+        // Script-free SVG stays an image; on the Mac auto margins center short diagrams without clipping tall ones.
         view.loadHTMLString("""
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none';
@@ -365,7 +445,7 @@ private struct ChatMermaidSvgView {
         <style>
         html,body{margin:0;height:100%;background:\(self.background)}
         body{display:flex}
-        img{display:block;width:100%;height:auto;margin:auto 0}
+        \(layout)
         </style>
         </head><body><img alt="" src="data:image/svg+xml;base64,\(encoded)"></body></html>
         """, baseURL: nil)
