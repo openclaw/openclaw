@@ -453,6 +453,7 @@ describe("splitMediaFromOutput", () => {
     ["/tmp/album.v1/photo.png copy.png", "MEDIA:/tmp/album.v1/photo.png copy.png"],
     ["./screenshots/image.png", "MEDIA:./screenshots/image.png"],
     ["media/inbound/image.png", "MEDIA:media/inbound/image.png"],
+    ["reports/Sample Folder/Sample Report.pdf", "MEDIA:reports/Sample Folder/Sample Report.pdf"],
     ["media://inbound/image.png", "MEDIA:media://inbound/image.png"],
     ["./screenshot.png", " MEDIA:./screenshot.png"],
     ["./screenshot.png", "  MEDIA:./screenshot.png"],
@@ -563,6 +564,14 @@ describe("splitMediaFromOutput", () => {
     ],
     ['MEDIA:"/tmp/ends" "/tmp/second.png"', ["/tmp/ends", "/tmp/second.png"]],
     ["MEDIA:media/a.png media/b.png", ["media/a.png", "media/b.png"]],
+    [
+      "MEDIA:media/First Album/one.png media/Second Album/two.png",
+      ["media/First Album/one.png", "media/Second Album/two.png"],
+    ],
+    [
+      "MEDIA:media\\First  Album\\one.png https://example.com/two.png",
+      ["media\\First  Album\\one.png", "https://example.com/two.png"],
+    ],
     ["MEDIA:/tmp/a.png media/b.png", ["/tmp/a.png", "media/b.png"]],
     ["MEDIA:./a.png ./b.png", ["./a.png", "./b.png"]],
     ["MEDIA:/tmp/a.png https://example.com/b.png", ["/tmp/a.png", "https://example.com/b.png"]],
