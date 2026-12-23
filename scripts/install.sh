@@ -2406,6 +2406,10 @@ install_node_with_user_prefix() {
     finish_linux_node_install
 }
 
+should_install_node_with_user_prefix() {
+    { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
+        node_version_is_supported && ! node_binary_has_safe_sqlite node
+}
 
 install_node() {
     if [[ "$OS" == "macos" ]]; then
@@ -2421,7 +2425,15 @@ install_node() {
         ui_success "Node.js installed"
         print_active_node_paths || true
     elif [[ "$OS" == "linux" ]]; then
-        require_sudo
+        if ! require_sudo suggest-install-cli &&
+            ! { command -v pacman &> /dev/null && is_arch_linux; } &&
+            ! { command -v apk &> /dev/null && is_alpine_linux; } &&
+            ! should_install_node_with_user_prefix; then
+            ui_error "Could not get administrator privileges with sudo"
+            echo "  Check your sudo access or re-run as root."
+            print_install_cli_hint
+            return 1
+        fi
 
         ui_info "Installing Linux build tools (make/g++/cmake/python3)"
         if install_build_tools_linux; then
@@ -2432,8 +2444,7 @@ install_node() {
 
 
 
-        if { command -v dnf &> /dev/null || command -v yum &> /dev/null; } &&
-            node_version_is_supported && ! node_binary_has_safe_sqlite node; then
+        if should_install_node_with_user_prefix; then
             install_node_with_user_prefix
             return 0
         fi
@@ -2512,6 +2523,17 @@ check_git() {
     return 1
 }
 
+print_install_cli_hint() {
+    if command -v apk &> /dev/null; then
+        return 0
+    fi
+    echo "  If Git is already installed, you can install without administrator access:"
+    echo "    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash"
+    echo "  Without Git, ask an administrator to install it first."
+    echo "  By default, this installs the latest release under ~/.openclaw."
+    echo "  Other options: https://docs.openclaw.ai/install/installer#install-clish"
+}
+
 require_sudo() {
     if [[ "$OS" != "linux" ]]; then
         return 0
@@ -2522,12 +2544,13 @@ require_sudo() {
     if command -v sudo &> /dev/null; then
         if ! sudo -n true >/dev/null 2>&1; then
             ui_info "Administrator privileges required; enter your password"
-            sudo -v
+            sudo -v || return $?
         fi
         return 0
     fi
     ui_error "sudo is required for system installs on Linux"
     echo "  Install sudo or re-run as root."
+    [[ "${1:-}" != suggest-install-cli ]] || print_install_cli_hint
     exit 1
 }
 

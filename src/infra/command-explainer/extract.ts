@@ -748,7 +748,7 @@ function recordStandaloneAssignment(
     hasArrayKey(value) ||
     (!loop && node.descendantsOfType(expansions).length > 0);
   const target = name?.type === "subscript" ? name.firstNamedChild?.text : name?.text;
-  if (dynamic) {
+  if (!loop || dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
@@ -828,7 +828,7 @@ function recordStandaloneAssignment(
         if (!wrapper.assignment || wrapper.assignment === "inert" || context.kind === "opaque") {
           wrapper.assignment = context.kind;
         }
-      } else if (context.kind === "opaque" && !dynamic) {
+      } else if (loop && context.kind === "opaque" && !dynamic) {
         output.risks.push({ kind: "dynamic-assignment", span });
       }
     },
@@ -863,6 +863,7 @@ const STATEMENT_SHAPES = new Map<string, CommandShape>([
   ["pipeline", "pipeline"],
   ["if_statement", "if"],
   ["for_statement", "for"],
+  ["c_style_for_statement", "for"],
   ["while_statement", "while"],
   ["case_statement", "case"],
   ["subshell", "subshell"],
