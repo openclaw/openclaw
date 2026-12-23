@@ -13,9 +13,10 @@ import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { AgentModelConfig } from "../config/types.agents-shared.js";
 import type { AgentConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
+import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   hasAgentRosterProperty,
   listAgentIds,
@@ -27,7 +28,10 @@ import {
   withAgentRosterFactsBatch,
 } from "./agent-scope-config.js";
 import { resolveCanonicalWorkspacePath } from "./workspace-state-identity.js";
-export { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
+export {
+  hasLegacyAutoFallbackWithoutOrigin,
+  hasSessionAutoModelFallbackProvenance,
+} from "../config/sessions/model-override-provenance.js";
 export { resolveEffectiveAgentSkillFilter as resolveAgentSkillsFilter } from "../skills/discovery/agent-filter.js";
 export {
   listAgentEntries,
@@ -76,14 +80,46 @@ function autoFallbackPrimaryProbeStateKey(params: {
   ].join("\0");
 }
 
-function pruneAutoFallbackPrimaryProbeState(state: Map<string, number>, now: number): void {
-  const staleBefore = now - AUTO_FALLBACK_PRIMARY_PROBE_INTERVAL_MS;
-  for (const [key, lastProbeAt] of state) {
-    if (lastProbeAt < staleBefore) {
-      state.delete(key);
+let probeExpiry: ReturnType<typeof setTimeout> | undefined;
+
+function publishProbeChange(key: string) {
+  const sessionKey = key.slice(0, key.indexOf("\0"));
+  if (sessionKey) {
+    emitSessionLifecycleEvent({
+      sessionKey,
+      scope: "runtime",
+      reason: "model-retry",
+      catalogChanged: true,
+    });
+  }
+}
+
+function refreshProbeExpiry() {
+  clearTimeout(probeExpiry);
+  probeExpiry = undefined;
+  const now = Date.now();
+  let next = Infinity;
+  const changed: string[] = [];
+  for (const [key, at] of autoFallbackPrimaryProbeState) {
+    const expiry = at + AUTO_FALLBACK_PRIMARY_PROBE_INTERVAL_MS;
+    if (
+      expiry <= now ||
+      autoFallbackPrimaryProbeState.size > AUTO_FALLBACK_PRIMARY_PROBE_MAX_KEYS
+    ) {
+      autoFallbackPrimaryProbeState.delete(key);
+      changed.push(key);
+    } else {
+      next = Math.min(next, expiry);
     }
   }
-  pruneMapToMaxSize(state, AUTO_FALLBACK_PRIMARY_PROBE_MAX_KEYS);
+  if (Number.isFinite(next)) {
+    probeExpiry = runOutsideAsyncWorkScope(() =>
+      setTimeout(refreshProbeExpiry, next - now).unref(),
+    );
+  }
+  for (const key of changed) {
+    publishProbeChange(key);
+  }
 }
 
 export type AutoFallbackPrimaryProbe = {
@@ -103,25 +139,6 @@ type AutoFallbackSessionEntry = Pick<
   | "modelOverrideFallbackOriginProvider"
   | "modelOverrideFallbackOriginModel"
 >;
-
-/** Detects old auto-fallback session entries that lack primary-origin metadata. */
-export function hasLegacyAutoFallbackWithoutOrigin(
-  entry:
-    | Pick<
-        AutoFallbackSessionEntry,
-        | "modelOverrideSource"
-        | "modelOverrideFallbackOriginProvider"
-        | "modelOverrideFallbackOriginModel"
-      >
-    | null
-    | undefined,
-): boolean {
-  return (
-    entry?.modelOverrideSource === "auto" &&
-    (!normalizeOptionalString(entry.modelOverrideFallbackOriginProvider) ||
-      !normalizeOptionalString(entry.modelOverrideFallbackOriginModel))
-  );
-}
 
 export function resolveAutoFallbackPrimaryProbe(params: {
   entry:
@@ -168,7 +185,7 @@ export function resolveAutoFallbackPrimaryProbe(params: {
 
   const now = Date.now();
   const state = params.probeState ?? autoFallbackPrimaryProbeState;
-  pruneAutoFallbackPrimaryProbeState(state, now);
+
   const key = autoFallbackPrimaryProbeStateKey({
     sessionKey: params.sessionKey,
     primaryProvider: originProvider,
@@ -204,8 +221,13 @@ export function markAutoFallbackPrimaryProbe(params: {
     primaryProvider: params.probe.provider,
     primaryModel: params.probe.model,
   });
+  const previous = autoFallbackPrimaryProbeState.get(key);
+  autoFallbackPrimaryProbeState.delete(key);
   autoFallbackPrimaryProbeState.set(key, now);
-  pruneAutoFallbackPrimaryProbeState(autoFallbackPrimaryProbeState, now);
+  refreshProbeExpiry();
+  if (previous === undefined || now - previous >= AUTO_FALLBACK_PRIMARY_PROBE_INTERVAL_MS) {
+    publishProbeChange(key);
+  }
 }
 
 export function entryMatchesAutoFallbackPrimaryProbe(
@@ -257,7 +279,6 @@ export function resolveAgentExecutionContract(
   return agentContract ?? defaultContract;
 }
 
-/** The tool repeat guard is on unless `tools.loopDetection.enabled` is false (agent over global). */
 export function isAgentToolRepeatGuardEnabled(cfg: OpenClawConfig | undefined, agentId?: string) {
   const agentSetting =
     cfg && agentId ? resolveAgentConfig(cfg, agentId)?.tools?.loopDetection?.enabled : undefined;
@@ -302,8 +323,6 @@ export function setAgentEffectiveModelPrimary(
 ): AgentModelPrimaryWriteTarget {
   const id = normalizeAgentId(agentId);
   const target = options.target ?? (options.forceAgent ? "agent" : undefined);
-  // An explicit agent target pins the write even without an existing model,
-  // so a per-agent override never rewrites the shared default route.
   if (target !== "defaults" && (target === "agent" || resolveAgentExplicitModelPrimary(cfg, id))) {
     const entry = resolveMutableAgentEntry(cfg, id);
     if (entry) {
@@ -362,8 +381,6 @@ export function resolveSubagentModelConfigSelectionResult(params: {
     params.agentConfigOverride ??
     (params.agentId ? resolveAgentConfig(params.cfg, params.agentId) : undefined);
   const agentModel = resolveAgentModelConfigForRuntime(agentConfig);
-  // Keep cron and fallback routing aligned with native spawn: per-agent subagent,
-  // then the global subagent default, then agent-primary inheritance.
   const candidates = [
     [agentConfig?.subagents?.model, "subagent"],
     [params.cfg.agents?.defaults?.subagents?.model, "default-subagent"],
