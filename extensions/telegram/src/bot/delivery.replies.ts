@@ -27,8 +27,7 @@ import {
   canonicalizeTelegramPresentationPayload,
   resolveTelegramInteractiveTextFallback,
 } from "../interactive-fallback.js";
-import { isTelegramFileRejection } from "../network-errors.js";
-import { planTelegramMediaBatches } from "../outbound-media-batches.js";
+import { deliverTelegramMediaBatches } from "../outbound-media-batches.js";
 import {
   prepareTelegramOutboundMedia,
   resolveTelegramOutboundMediaSenders,
@@ -39,7 +38,6 @@ import { TELEGRAM_RICH_TEXT_LIMIT } from "../rich-message.js";
 import { isTelegramEmptyContentError } from "../rich-plain-fallback.js";
 import {
   isTelegramCaptionTooLongError,
-  isTelegramPhotoLimitError,
   isTelegramVoiceMessagesForbiddenError,
 } from "../send-error-predicates.js";
 import {
@@ -222,6 +220,7 @@ function createReplyDeliverer(
     let firstDeliveredMessageId: number | undefined;
     let visibleFallbackText: string | undefined;
     let firstDeliveredCaption: string | undefined;
+    let pendingFollowUpText: string | undefined;
     const mediaUrls: string[] = [];
     const observeMedia = async (
       part: TelegramPreparedSender["parts"][number],
@@ -307,24 +306,11 @@ function createReplyDeliverer(
         }),
       };
       if (batch.length > 1) {
-        let album: Awaited<ReturnType<TelegramPreparedSender["sendPhotoAlbum"]>>;
-        try {
-          album = await sender.sendPhotoAlbum({
-            files: batch.map((item) => item.mediaPlan.file),
-            requestParams: mediaParams,
-            plainCaption,
-          });
-        } catch (error) {
-          if (!isTelegramPhotoLimitError(error)) {
-            throw error;
-          }
-          mediaPlan.followUpText = undefined;
-          batch.reduce((_previous, item) => item).mediaPlan.followUpText = followUpText;
-          for (const item of batch) {
-            await deliverMediaBatch([item]);
-          }
-          return;
-        }
+        const album = await sender.sendPhotoAlbum({
+          files: batch.map((item) => item.mediaPlan.file),
+          requestParams: mediaParams,
+          plainCaption,
+        });
         await sender.acceptMany(album.parts, (part) => observeMedia(part, album.captionRemoved), {
           mediaUrls: batch.map((item) => item.mediaUrl),
           partialDeliveryResult: () => ({
@@ -428,11 +414,16 @@ function createReplyDeliverer(
         });
       }
       markReplyApplied(progress, replyToMessageId);
-      if (followUpText) {
+      pendingFollowUpText ??= followUpText;
+    };
+    const deliverFollowUpText = async () => {
+      const text = pendingFollowUpText;
+      pendingFollowUpText = undefined;
+      if (text) {
         try {
           const followUpMessageId = await deliverTextReply({
             ...params,
-            text: followUpText,
+            text,
             quote: undefined,
           });
           if (followUpMessageId === undefined) {
@@ -453,39 +444,22 @@ function createReplyDeliverer(
         }
       }
     };
-    const attemptMedia = async (batch: [PreparedMedia, ...PreparedMedia[]]) => {
-      const acceptedCount = mediaUrls.length;
-      const index = firstDeliveredMessageId === undefined ? 0 : 1;
-      if ((index === 0) !== (batch[0].index === 0)) {
-        batch[0] = await prepareMedia(batch[0].mediaUrl, index, batch[0].media);
-      }
-      try {
-        await deliverMediaBatch(batch);
-        return [];
-      } catch (error) {
-        if (
-          mediaUrls.length > acceptedCount ||
-          isChannelPartialDeliveryError(error) ||
-          !isTelegramFileRejection(error)
-        ) {
-          throw error;
-        }
-        config.runtime.error?.(danger(`telegram media rejected: ${formatErrorMessage(error)}`));
-        return batch;
-      }
-    };
-    const rejected: PreparedMedia[] = [];
-    for await (const batch of planTelegramMediaBatches({
+    const failed = await deliverTelegramMediaBatches({
+      sender,
       mediaUrls: params.mediaList,
       prepare: prepareMedia,
       canGroup: (item) => item.mediaSender.label === "photo" && !params.replyMarkup,
-    })) {
-      rejected.push(...(await attemptMedia(batch)));
-    }
-    const failed: PreparedMedia[] = [];
-    for (const item of rejected) {
-      failed.push(...(await attemptMedia([item])));
-    }
+      send: async (batch) => {
+        const index = firstDeliveredMessageId === undefined ? 0 : 1;
+        if ((index === 0) !== (batch[0].index === 0)) {
+          batch[0] = await prepareMedia(batch[0].mediaUrl, index, batch[0].media);
+        }
+        await deliverMediaBatch(batch);
+      },
+      afterBatch: deliverFollowUpText,
+      onRejected: (error) =>
+        config.runtime.error?.(danger(`telegram media rejected: ${formatErrorMessage(error)}`)),
+    });
     if (failed.length > 0) {
       const textPending = firstDeliveredMessageId === undefined;
       const text = describeFailedMedia(
