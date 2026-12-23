@@ -42,7 +42,7 @@ For agent-authored or otherwise non-trivial work, create or reuse the issue firs
 
 A bug-fix PR needs one of:
 
-- **A real failure:** link an issue that describes what happened, or describe the affected version, steps and observed result yourself. If the issue already explains the failure, link it once and summarize the impact. Share redacted diagnostics when they help someone reproduce the problem.
+- **A real failure:** link an issue that describes what happened, or describe the affected version, steps and observed result yourself. If the issue already explains the failure, link it once and summarize the impact. Otherwise include or link redacted logs or output from the failing run.
 - **A maintainer-accepted issue:** for problems you can't show failing in a real run, such as ones found by reading code ("this could truncate an emoji", "this input is not validated"), open an issue and wait for a maintainer to accept it before opening the PR.
 
 How you found the bug doesn't matter; whether it fails for real does. PRs with neither are closed without review, however correct the code is.

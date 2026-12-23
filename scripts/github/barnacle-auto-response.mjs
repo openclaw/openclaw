@@ -388,25 +388,19 @@ function isInfraLikeFile(filename) {
   );
 }
 
-function isStandaloneSkillSubmission(files) {
-  const addedSkillRoots = files
-    .filter(
-      (file) => file.status === "added" && /^skills\/(?:[^/]+\/)+SKILL\.md$/i.test(file.filename),
-    )
-    .map((file) => file.filename.slice(0, -"SKILL.md".length).toLowerCase());
-  const isInAddedSkillRoot = (filename) => {
-    const normalizedFilename = filename.toLowerCase();
-    return addedSkillRoots.some((root) => normalizedFilename.startsWith(root));
-  };
+function isStandaloneSubmission(files, entryPattern) {
+  const roots = files
+    .filter((file) => file.status === "added" && entryPattern.test(file.filename))
+    .map((file) => file.filename.slice(0, file.filename.lastIndexOf("/") + 1).toLowerCase());
+  const inSubmission = (filename) =>
+    typeof filename === "string" && roots.some((root) => filename.toLowerCase().startsWith(root));
 
   return (
-    addedSkillRoots.length > 0 &&
+    roots.length > 0 &&
     files.every(
       (file) =>
-        isInAddedSkillRoot(file.filename) &&
-        (file.status !== "renamed" ||
-          (typeof file.previous_filename === "string" &&
-            isInAddedSkillRoot(file.previous_filename))),
+        inSubmission(file.filename) &&
+        (file.status !== "renamed" || inSubmission(file.previous_filename)),
     )
   );
 }
@@ -492,15 +486,14 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
     labelsToAdd.push(candidateLabels.riskyInfra);
   }
 
-  const addsPluginManifest = files.some(
-    (file) =>
-      file.status === "added" && /^extensions\/[^/]+\/openclaw\.plugin\.json$/i.test(file.filename),
-  );
-  if (addsPluginManifest && !clearDesignContext) {
+  if (
+    !clearDesignContext &&
+    isStandaloneSubmission(files, /^extensions\/[^/]+\/openclaw\.plugin\.json$/i)
+  ) {
     labelsToAdd.push(candidateLabels.externalPluginCandidate);
   }
 
-  if (isStandaloneSkillSubmission(files)) {
+  if (isStandaloneSubmission(files, /^skills\/(?:[^/]+\/)+SKILL\.md$/i)) {
     labelsToAdd.push(skillCloseLabel);
   }
 

@@ -513,19 +513,27 @@ describe("barnacle-auto-response", () => {
         [candidateLabels.externalPluginCandidate, "trigger-response"],
         labelEvent("trigger-response"),
       ),
-      [file("src/plugins/loader.ts")],
+      [file("src/plugins/loader.ts"), file("extensions/example/openclaw.plugin.json", "added")],
     );
     expectNoActions(calls, ["addLabels", "createComment", "update"]);
   });
 
-  it("distinguishes a plugin mentioned in prose from a new plugin manifest", () => {
+  it("reserves plugin routing for changes confined to new plugin directories", () => {
     const change = pr("Load third-party plugins after restart", "Installed plugins disappeared.");
     expect(classifyPullRequestCandidateLabels(change, [file("src/plugins/loader.ts")])).toEqual([]);
+    const manifest = file("extensions/example/openclaw.plugin.json", "added");
     expect(
       classifyPullRequestCandidateLabels(change, [
-        file("extensions/example/openclaw.plugin.json", "added"),
+        manifest,
+        file("extensions/example/index.ts", "added"),
       ]),
     ).toEqual([candidateLabels.externalPluginCandidate]);
+    expect(
+      classifyPullRequestCandidateLabels(change, [
+        manifest,
+        file("extensions/example/loader.ts", "renamed", "src/plugins/loader.ts"),
+      ]),
+    ).toEqual([]);
   });
 
   it("retires old template labels without closing the PR or changing review labels", async () => {
