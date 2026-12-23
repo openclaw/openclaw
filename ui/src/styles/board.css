@@ -7,9 +7,7 @@ openclaw-board-view {
 
 .board-document__content > openclaw-board-view,
 .board-session-surface__board > openclaw-board-view {
-  display: block;
   flex: 1 1 0;
-  min-width: 0;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
@@ -98,8 +96,7 @@ openclaw-board-view {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
-.board-tabs__overflow,
-.board-widget__menu {
+.board-tabs__overflow {
   margin-left: auto;
   position: relative;
 }
@@ -284,7 +281,7 @@ openclaw-board-widget-cell {
 }
 
 .board-widget__menu {
-  margin-left: 0;
+  position: relative;
 }
 
 .board-widget__menu-trigger {
@@ -632,13 +629,15 @@ openclaw-board-widget-cell {
   }
 }
 
-.board-document__content .board-view--plugin-page .board-widget__bar {
-  padding-left: 16px;
-}
+.board-document__content .board-view--plugin-page {
+  .board-widget__bar {
+    padding-left: 16px;
+  }
 
-.board-document__content .board-view--plugin-page .board-widget__drag-handle,
-.board-document__content .board-view--plugin-page .board-widget__resize-handle {
-  display: none;
+  .board-widget__drag-handle,
+  .board-widget__resize-handle {
+    display: none;
+  }
 }
 
 .board-widget--page-chrome {
