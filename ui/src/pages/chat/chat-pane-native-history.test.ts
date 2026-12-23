@@ -10,6 +10,7 @@ import {
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { recordNonTranscriptInputHistory } from "./input-history.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
 
@@ -128,9 +129,17 @@ it("hands an empty cursor reset to authoritative history instead of adopting an 
       : page([7, 8]);
   });
   await loadChatHistory(state, { deferBranches: true });
+  recordNonTranscriptInputHistory(state, "/stop");
+  state.handleChatDraftChange("Keep this note");
+  const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("/stop");
 
   await pane.loadOlderMessages();
 
+  expect(state.chatMessage).toBe("Keep this note");
+  expect(state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(state.chatMessage).toBe("/stop");
   expect(sequences(state.chatMessages)).toEqual([7, 8]);
   expect(request.mock.calls).toHaveLength(3);
   expect(request.mock.calls[2]![1]).not.toHaveProperty("cursor");
