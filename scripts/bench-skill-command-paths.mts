@@ -139,6 +139,7 @@ console.log("seeded");
 `;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const liveChildren = new Set<ChildProcess>();
 const skillMd = (name: string) =>
   `---\nname: ${name}\ndescription: proof skill ${name}\n---\nFollow the proof.\n`;
 
@@ -208,7 +209,10 @@ function startChurn(home: string): ChildProcess[] {
     (function loop(){ for(let k=0;k<100;k++){ const n=names[(i++)%names.length];
       try{ fs.realpathSync(path.join(root,n,"SKILL.md")); fs.statSync(path.join(root,n)); }catch{} }
       setTimeout(loop,5); })();`;
-  return [spawn(process.execPath, ["-e", code], { stdio: "ignore" })];
+  const child = spawn(process.execPath, ["-e", code], { stdio: "ignore" });
+  liveChildren.add(child);
+  child.once("exit", () => liveChildren.delete(child));
+  return [child];
 }
 
 type Phase = {
@@ -262,6 +266,8 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
     ["--import", path.join(repo, "scripts/tsx.mjs"), path.join(workDir, "gateway-host.mts")],
     { cwd: repo, env, stdio: ["ignore", "pipe", "pipe", "ipc"] },
   );
+  liveChildren.add(host);
+  host.once("exit", () => liveChildren.delete(host));
   let hostLog = "";
   host.stdout.on("data", (d) => (hostLog += d));
   host.stderr.on("data", (d) => (hostLog += d));
@@ -397,6 +403,14 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string) {
 const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-bench-skill-paths-"));
 fs.writeFileSync(path.join(workDir, "gateway-host.mts"), HOST_SOURCE);
 fs.writeFileSync(path.join(workDir, "seed-session.mts"), SEED_SOURCE);
+for (const repo of [BASE, HEAD]) {
+  const dirty = spawnSync("git", ["-C", repo, "status", "--porcelain", "--untracked-files=no"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  if (dirty) {
+    throw new Error(`checkout ${repo} has uncommitted tracked changes; commit or stash first`);
+  }
+}
 const revertHooks: (() => void)[] = [];
 try {
   revertHooks.push(applyHook(BASE));
@@ -406,6 +420,9 @@ try {
   throw err;
 }
 const revertOnSignal = () => {
+  for (const child of liveChildren) {
+    child.kill("SIGKILL");
+  }
   revertHooks.forEach((revert) => revert());
   process.exit(130);
 };
