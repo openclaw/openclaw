@@ -657,6 +657,12 @@ it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
     stream.enqueue(new Uint8Array([1]));
     await vi.advanceTimersByTimeAsync(20_000);
     view.expectImages();
+    const local = previewBlobs.get(displayed.src);
+    releaseChatAttachmentPayloads(ownedAttachments);
+    displayed.click();
+    const pending = expectDefined(open.mock.calls[0]?.[0], "viewer during download");
+    expect(previewBlobs.get(pending.src)).toBe(expectDefined(local, "upload"));
+    pending.release?.();
     stream.enqueue(new Uint8Array([2]));
     stream.close();
     await settleMedia();
@@ -668,7 +674,7 @@ it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
     expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
 
     displayed.click();
-    const viewer = expectDefined(open.mock.calls[0]?.[0], "open viewer");
+    const viewer = expectDefined(open.mock.calls[1]?.[0], "open viewer");
     view.publish({}, []);
     await settleMedia();
     expect(previewBlobs.has(url)).toBe(false);

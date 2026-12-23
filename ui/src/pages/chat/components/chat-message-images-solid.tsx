@@ -7,6 +7,7 @@ import { chatImageDisplayKey, isChatThumbnail } from "../../../lib/chat/row-disp
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
+import { payloads } from "../attachment-payload-lifecycle.ts";
 import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 import { ImageFrame, updateImagePreview, type ImagePresentation } from "./chat-image-frame.tsx";
 import {
@@ -58,6 +59,7 @@ const IMAGE_HANDOFF_IDLE_MS = 30_000;
 type RetainedInlineImage = {
   status: "retaining";
   previewUrl: string;
+  previewBlob?: Blob;
   controller?: AbortController;
   timeout?: ReturnType<typeof setTimeout>;
 };
@@ -66,6 +68,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
   let active = true;
   let loadedBlob: Blob | undefined;
+  let inlineBlob: Blob | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
   const displayKey = (image: ImageBlock) => chatImageDisplayKey(image, previewWidth);
   let currentImage: ImageBlock | undefined;
@@ -222,8 +225,11 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         isCanonicalInboundMediaSource(image.url) &&
         loadedElement?.getAttribute("src") === previous.url &&
         loadedElement.naturalWidth > 0
-          ? { status: "retaining", previewUrl: previous.url }
+          ? { status: "retaining", previewUrl: previous.url, previewBlob: inlineBlob }
           : undefined;
+      inlineBlob = image.url?.startsWith("blob:")
+        ? Array.from(payloads.values()).find((item) => item.previewUrl === image.url)?.blob
+        : undefined;
       const inlineReplacement =
         options?.localSubmission &&
         previous &&
@@ -363,7 +369,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       ) {
         void downloadThumbnail(retained, displayUrl);
       }
-      return { previewUrl: retained?.previewUrl ?? displayUrl, previewBlob: loadedBlob };
+      return {
+        previewUrl: retained?.previewUrl ?? displayUrl,
+        previewBlob: retained?.status === "retaining" ? retained.previewBlob : loadedBlob,
+      };
     }
     return renderManagedImage(image, subscriptionOptions, displayUrl);
   }
