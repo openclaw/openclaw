@@ -429,15 +429,35 @@ enum ChatMarkdownInlineChips {
             }
         }
         let processed = ChatMarkdownPreprocessor.preprocess(markdown: excerpt, preserveImagePositions: true)
-        func collectText(_ markdown: String) {
-            collect(Document(parsing: markdown))
-            guard markdown.localizedCaseInsensitiveContains("<details") else { return }
-            for case let .disclosure(details) in ChatMarkdownBlockSegmenter.segments(
-                markdown: markdown,
-                isComplete: true)
-            {
-                if let summary = details.summary { collect(Document(parsing: summary)) }
+        func collectBlocks(_ blocks: [ChatMarkdownBlock]) {
+            for block in blocks {
+                switch block {
+                case let .disclosure(details):
+                    if let summary = details.summary { collect(Document(parsing: summary)) }
+                    if details.isExpanded { collectBlocks(details.blocks) }
+                case let .quote(nested): collectBlocks(nested)
+                case let .prose(text): collect(Document(parsing: text))
+                case let .heading(heading): collect(Document(parsing: heading.markdown))
+                case let .table(table):
+                    for cell in table.header + table.rows.flatMap(\.self) {
+                        collect(Document(parsing: cell))
+                    }
+                case let .list(list): collectList(list)
+                case .code, .math, .thematicBreak: break
+                }
             }
+        }
+        func collectList(_ list: ChatMarkdownList) {
+            for item in list.items.flatMap(\.content) {
+                switch item {
+                case let .markdown(text): collectText(text)
+                case let .list(nested): collectList(nested)
+                case .code: break
+                }
+            }
+        }
+        func collectText(_ markdown: String) {
+            collectBlocks(ChatMarkdownBlockSegmenter.segments(markdown: markdown, isComplete: true))
         }
         collectText(processed.cleaned)
         for part in processed.parts {

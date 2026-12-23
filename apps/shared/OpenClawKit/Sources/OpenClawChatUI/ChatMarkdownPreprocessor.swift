@@ -130,16 +130,11 @@ enum ChatMarkdownPreprocessor {
         }
         let complete = parsed(excerpt)
         let tail = excerpt[(complete?.range.upperBound ?? excerpt.startIndex)...]
-        if tail.contains("](") {
-            for suffix in [")", "\")", "')", ">)"] {
-                if let link = parsed(excerpt + suffix), link.range.upperBound > excerpt.endIndex { return link }
+        if tail.contains("["), !continuation.isEmpty {
+            let probe = String(decoding: continuation.utf16.prefix(4096), as: UTF16.self)
+            if let link = parsed(excerpt + probe), link.range.upperBound > excerpt.endIndex {
+                return link
             }
-        }
-        if tail.contains("["), !continuation.isEmpty,
-           let link = parsed(excerpt + continuation.prefix(128)),
-           link.range.lowerBound < excerpt.endIndex, link.range.upperBound > excerpt.endIndex
-        {
-            return link
         }
         return complete
     }

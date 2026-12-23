@@ -791,6 +791,13 @@ enum ChatUserMessageDisclosurePolicy {
                 finishWord: true) ?? text
     }
 
+    static func accessiblePreview(_ prefix: String, shown: String) -> String {
+        if shown.hasPrefix(prefix) { return ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown) }
+        if prefix.hasPrefix(shown) { return shown }
+        let label = prefix.drop(while: { $0.isWhitespace }).dropFirst()
+        return self.prefix(shown, characters: label.utf16.count) ?? shown
+    }
+
     static func hasPartialTail(_ preview: String, in text: String) -> Bool {
         guard preview.utf16.count == self.collapsedCharacterLimit * 2,
               let next = text.dropFirst(preview.count).first else { return false }
@@ -825,7 +832,8 @@ enum ChatUserMessageDisclosurePolicy {
             let link = ChatMarkdownPreprocessor.lastPreviewLink(in: String(excerpt), continuation: text[end...])
             if let link, link.range.upperBound > end {
                 if !text[..<link.range.lowerBound].contains(where: { !$0.isWhitespace }) {
-                    return link.label.isEmpty ? String(excerpt) : link.label
+                    guard !link.label.isEmpty else { return String(excerpt) }
+                    return self.prefix(link.label, lines: lineLimit, characters: characters) ?? link.label
                 }
                 end = link.range.lowerBound
             } else if !text[end].isWhitespace {
@@ -1205,9 +1213,7 @@ extension ChatMessageBubble {
                     ChatUserMessageDisclosurePolicy.hasPartialTail(shown, in: text),
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
         if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
-            let accessible = fits || !shown.hasPrefix(prefix) ? shown : ChatMarkdownPreprocessor.accessibleExcerpt(
-                prefix,
-                from: shown)
+            let accessible = fits ? text : ChatUserMessageDisclosurePolicy.accessiblePreview(prefix, shown: shown)
             let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
             rendered
                 .background {

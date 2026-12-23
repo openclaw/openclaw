@@ -170,6 +170,27 @@ struct ChatUserMessageDisclosurePolicyTests {
         #expect(ChatMarkdownInlineChips.faviconHosts(in: text) == ["example.org"])
     }
 
+    @Test func `an unfinished link does not discard the rest of the preview`() throws {
+        let text = "Intro [draft](https://example.org/" + String(repeating: "x", count: 1600) + " is unfinished"
+        let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(shown.utf16.count == 1400)
+    }
+
+    @Test func `a fallback label keeps the original accessibility boundary`() throws {
+        let label = String(repeating: "x", count: 800) + "MARKER" + String(repeating: "y", count: 94)
+        let text = "[\(label)](https://example.org/" + String(repeating: "z", count: 1000) + ")"
+        let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
+        let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        #expect(shown == label)
+        #expect(ChatUserMessageDisclosurePolicy.accessiblePreview(prefix, shown: shown) == String(label.prefix(699)))
+    }
+
+    @Test func `only visible nested disclosure summaries provide favicon hosts`() {
+        let body = "<summary>Guide</summary>\n<details>\n<summary>[Map](https://example.org/)</summary>\nHidden\n</details>"
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details open>\n\(body)\n</details>") == ["example.org"])
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details>\n\(body)\n</details>").isEmpty)
+    }
+
     @Test func `remote images rendered as links keep their favicon`() {
         #expect(ChatMarkdownInlineChips
             .faviconHosts(in: "![Trail map](https://example.org/map.png)") == ["example.org"])
