@@ -292,7 +292,7 @@ struct ChatToolGroupSheet: View {
                         .onChange(of: self.path, initial: true) { previous, current in
                             if !current.isEmpty { self.followsLiveTail = false }
                             if current.isEmpty, let focus = previous.last ?? self.focusedCallID {
-                                proxy.scrollTo(focus, anchor: .center)
+                                proxy.scrollTo(focus)
                             }
                         }
                     }
@@ -368,16 +368,16 @@ struct ChatToolGroupSheet: View {
                     .font(OpenClawChatTypography.settingsBody)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .chatTextShimmer(step.item.isPending)
+                    .modifier(ChatTextShimmer(active: step.item.isPending, highlight: .primary))
                 ToolSheetStatus(step: step, isRow: true)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            .padding(.vertical, 8)
             Spacer(minLength: 0)
         }
         .frame(minHeight: 54)
-        .padding(.vertical, 4)
         .contentShape(Rectangle())
     }
 
@@ -557,8 +557,9 @@ extension View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
-                        Text(verbatim: title).font(OpenClawChatTypography.settingsBody.weight(.semibold))
+                    VStack(spacing: 1) {
+                        Text(verbatim: title)
+                            .font(OpenClawChatTypography.display(size: 17, weight: .semibold, relativeTo: .headline))
                         detail.font(OpenClawChatTypography.caption).foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)
