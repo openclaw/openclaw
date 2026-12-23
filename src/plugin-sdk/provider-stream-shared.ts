@@ -426,11 +426,17 @@ export function resolveOpenAICompatibleEffortTiers<
   const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
   const format =
     model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
+  // The payload policy merges standalone template options first. A template
+  // in extra_body replaces that whole object, even if it omits the switch.
+  const template =
+    body?.chat_template_kwargs !== undefined
+      ? body.chat_template_kwargs
+      : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs);
   const switchValue =
     format === "qwen"
       ? body?.enable_thinking
       : format === "qwen-chat-template"
-        ? asOptionalObjectRecord(body?.chat_template_kwargs)?.enable_thinking
+        ? asOptionalObjectRecord(template)?.enable_thinking
         : undefined;
   const configured = body?.reasoning_effort;
   const override =

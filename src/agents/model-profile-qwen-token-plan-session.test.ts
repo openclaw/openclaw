@@ -219,9 +219,31 @@ const explicitUpper = { reasoning_effort: "xhigh" };
 const proxyMax = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "max"] };
 const explicitMax = { reasoning_effort: "max" };
 const highOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["high"] };
+const maxOnly = { supportedReasoningEfforts: ["max"] };
 const disabledSwitch = { thinking: { type: "disabled" } };
+const binaryTemplate = {
+  thinkingFormat: "qwen-chat-template" as const,
+  supportsReasoningEffort: false,
+};
+const templateOff = { chat_template_kwargs: { enable_thinking: false } };
+const templateOn = { chat_template_kwargs: { enable_thinking: true } };
+const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
 
 it.each([
+  ["zai", "glm-5.2", "high", binaryTemplate, {}, templateOff, undefined, undefined, templateOff],
+  ["zai", "glm-5.2", "off", binaryTemplate, {}, templateOn, undefined, undefined, templateOnCamel],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    binaryTemplate,
+    templateOff,
+    templateOff,
+    undefined,
+    undefined,
+    templateOnCamel,
+  ],
+  ["zai", "glm-5.3", "off", maxOnly, {}, {}, "max"],
   [
     "zai",
     "glm-5.4",
@@ -298,6 +320,7 @@ it.each([
     expected,
     effort,
     thinkingLevelMap?: typeof hiddenUpper,
+    templateParams?: typeof templateOff | typeof templateOnCamel,
   ) => {
     const plugin = requireRegisteredProvider(providers, providerId);
     const model = attachModelProviderRuntimePluginHandle(
@@ -312,7 +335,9 @@ it.each([
       }),
       { provider: providerId, modelId: id, plugin },
     );
-    const config = { agents: { entries: { worker: { params: { extraBody } } } } };
+    const config = {
+      agents: { entries: { worker: { params: { ...templateParams, extraBody } } } },
+    };
     const requests: Request[] = [];
     const host = captureHost(requests, id);
     const send = host.plugin.wrapSimpleCompletionStream({
@@ -349,6 +374,26 @@ it.each([
 );
 
 it.each([
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    "chatTemplateKwargs",
+    binaryTemplate,
+    templateOff.chat_template_kwargs,
+    undefined,
+    templateOff,
+  ],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "off",
+    "chat_template_kwargs",
+    binaryTemplate,
+    templateOn.chat_template_kwargs,
+    undefined,
+    templateOn,
+  ],
   ["zai", "glm-5.4", "off", "extra_body", {}, { thinking: explicitThinking }],
   ["zai", "glm-5.4", "off", "extraBody", {}, { thinking: explicitThinking }],
   ["zai", "glm-5.2", "high", "extraBody", offOrHigh, { reasoning_effort: "none" }],

@@ -21,6 +21,7 @@ import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./copilot-dyn
 import { ensureCustomApiRegistered } from "./custom-api-registry.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
 import {
+  CHAT_TEMPLATE_KWARGS_KEYS,
   createOpenAICompletionsPayloadPolicyWrapper,
   EXTRA_BODY_KEYS,
 } from "./openai-completions-payload-policy.js";
@@ -90,6 +91,9 @@ export function configureAiTransportRuntimeHost(): void {
         const extraBody = completions
           ? resolveAliasedParamValue(sources, EXTRA_BODY_KEYS)
           : undefined;
+        const template = completions
+          ? resolveAliasedParamValue(sources, CHAT_TEMPLATE_KWARGS_KEYS)
+          : undefined;
         const providerStreamFn = wrapProviderSimpleCompletionStreamFn({
           ...params,
           config,
@@ -99,7 +103,9 @@ export function configureAiTransportRuntimeHost(): void {
             config: params.context.config as OpenClawConfig | undefined,
             model: params.context.model as ProviderRuntimeModel,
             modelParams: { ...modelParams, ...agentModelParams },
-            ...(extraBody !== undefined ? { extraParams: { extra_body: extraBody } } : {}),
+            ...(extraBody !== undefined || template !== undefined
+              ? { extraParams: { extra_body: extraBody, chat_template_kwargs: template } }
+              : {}),
             modelCallUrgency: "background",
           },
         });
