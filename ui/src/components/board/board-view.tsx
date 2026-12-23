@@ -138,6 +138,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
             state.drop?.resized === rect.name ? undefined : owner.contentHeights.get(rect.name),
           fitAutoContent,
           pageChrome: rect.name === props.pageWidgetName,
+          fillsPage: pluginPage && visible,
           tabs,
           session: props.session,
           sessionKey: snapshot?.sessionKey ?? "",

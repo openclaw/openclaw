@@ -600,7 +600,7 @@ function BoardWidgetCellContent(
         <Show when={!props.pageChrome}>
           <div class="board-widget__chrome">
             <header class="board-widget__bar">
-              <Show when={canMutate()}>
+              <Show when={canMutate() && !props.fillsPage}>
                 <span
                   class="board-widget__drag-handle"
                   aria-hidden="true"
@@ -666,7 +666,7 @@ function BoardWidgetCellContent(
             </div>
           </Show>
         </div>
-        <Show when={canMutate() && !props.pageChrome}>
+        <Show when={canMutate() && !props.pageChrome && !props.fillsPage}>
           <span
             class="board-widget__resize-handle"
             aria-hidden="true"
@@ -693,6 +693,7 @@ export const BoardWidgetCell = defineSolidBridge<BoardWidgetCellProps, BoardWidg
       contentHeightPx: { default: undefined, attribute: false },
       fitAutoContent: { default: false, type: Boolean },
       pageChrome: { default: false, type: Boolean },
+      fillsPage: { default: false, type: Boolean },
       tabs: { default: [], attribute: false },
       session: { default: { sessionKey: "" }, attribute: false },
       sessionKey: { default: "", attribute: false },

@@ -186,6 +186,7 @@ it.each([
   await settleCells(view);
   expect(element.querySelectorAll(".board-widget__bar")).toHaveLength(1);
   expect(element.querySelector(".board-view--page") !== null).toBe(page);
+  expect(element.querySelector(".board-widget__resize-handle") === null).toBe(page);
 });
 
 it("leaves the page layout while a plugin's board has company", async () => {
