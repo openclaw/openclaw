@@ -256,20 +256,39 @@ function admissionError(error: unknown, facts: Facts): never {
   throw error;
 }
 
-/** A role alone must not outlive OpenClaw ID access that was the person's only way in. */
-export async function assertOpenClawIdAccessRemains(
+function resolveAdmissionAuth(context: OperatorAdmissionContext, config: OpenClawConfig) {
+  const resolver = context.resolveGatewayContext
+    ? getCanonicalGatewayContextResolver(context.resolveGatewayContext)
+    : undefined;
+  return (
+    (resolver && getGatewayControlUiIngressHost(resolver)?.getResolvedAuth()) ||
+    resolveGatewayAuthForConfig({ config })
+  );
+}
+
+/** A role alone must not outlive the sign-in that was the person's only way in. */
+export async function assertSignInRemains(
   identity: PreparedUserProfileIdentity,
+  context: OperatorAdmissionContext,
   config: OpenClawConfig,
 ): Promise<void> {
   const { profile } = identity.readCurrentFacts();
   const accounts = profile.openclawIdAccountIds;
+  const auth = resolveAdmissionAuth(context, config);
+  const allowUsers = auth.mode === "trusted-proxy" ? auth.trustedProxy?.allowUsers : undefined;
+  const removedFromProxy =
+    profile.emails.length > 0 &&
+    allowUsers?.length &&
+    !allowUsers.some((user) => profile.emails.includes(user.trim().toLowerCase()));
   if (
-    !accounts?.length ||
-    profile.emails.length > 0 ||
-    profile.hasOtherIdentity ||
+    (!removedFromProxy &&
+      (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity)) ||
     (await listCanonicalUserChannelIdentities(profile.profileId)).length > 0
   ) {
     return;
+  }
+  if (!accounts?.length) {
+    throw new OperatorRefusalError("requester-access-ended");
   }
   if (config.gateway?.openclawId?.enabled) {
     await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
@@ -357,12 +376,6 @@ export async function prepareOperatorAdmission(
       );
     }
     const config = readConfig();
-    const resolver = context.resolveGatewayContext
-      ? getCanonicalGatewayContextResolver(context.resolveGatewayContext)
-      : undefined;
-    const ingressAuth =
-      (resolver && getGatewayControlUiIngressHost(resolver)?.getResolvedAuth()) ||
-      resolveGatewayAuthForConfig({ config });
     return {
       config,
       context,
@@ -371,7 +384,7 @@ export async function prepareOperatorAdmission(
       paired,
       browserPeerKey,
       channel,
-      ingressAuth,
+      ingressAuth: resolveAdmissionAuth(context, config),
     };
   } catch (error) {
     ingress?.release();

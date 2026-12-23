@@ -394,9 +394,14 @@ it.each([
     }),
 );
 
-async function roleOnlyTurn(stateDir: string, profileId: string) {
+async function roleOnlyTurn(
+  stateDir: string,
+  profileId: string,
+  auth?: NonNullable<OpenClawConfig["gateway"]>["auth"],
+) {
   const config: OpenClawConfig = {
     gateway: {
+      auth,
       openclawId: { enabled: true },
       roles: {
         default: "worker",
@@ -475,6 +480,22 @@ it.each([
     }
   }),
 );
+
+it("stops role-only session turns for a person removed from the proxy's allowed users", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = ensureProfileForEmail("Alice");
+    const allow = (...allowUsers: string[]) =>
+      roleOnlyTurn(stateDir, id, {
+        mode: "trusted-proxy",
+        trustedProxy: { userHeader: "x-forwarded-user", allowUsers },
+      });
+    expect(await (await allow("Alice", "bob"))()).toEqual(["operator.write"]);
+    expect(await (await allow())()).toEqual(["operator.write"]);
+    const removed = await allow("bob");
+    await expect(removed()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    linkUserChannelIdentity(id, { channelId: "telegram", accountId: "default", senderId: "42" });
+    expect(await removed()).toEqual(["operator.write"]);
+  }));
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
