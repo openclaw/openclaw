@@ -3,6 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { claimNodeHostRuntimeActivation } from "../../node-host-launcher.mjs";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
@@ -721,16 +722,23 @@ it.each(
         "lost-observation",
         "consent-failed",
       ] as const
-    ).map((outcome) => ({ storedChannel, outcome })),
+    ).map((outcome) => ({
+      storedChannel,
+      outcome,
+      selectionLocked: storedChannel === "stable" && outcome === "succeeded",
+    })),
   ),
 )(
-  "persists the correct channel after $outcome (previous=$storedChannel)",
-  async ({ storedChannel, outcome }) => {
+  "persists the correct channel after $outcome (previous=$storedChannel, nodeLocked=$selectionLocked)",
+  async ({ storedChannel, outcome, selectionLocked }) => {
     install.kind = "package";
     await fs.rm(path.join(root, ".git"), { recursive: true });
     const runtime = path.join(home.home, ".openclaw", "node-runtime");
     const retained = path.join(runtime, "releases", "2026.12.2-beta.1");
     await fs.mkdir(retained, { recursive: true });
+    using _ = selectionLocked
+      ? { [Symbol.dispose]: claimNodeHostRuntimeActivation(runtime) }
+      : null;
     for (const name of ["current", "current.previous"]) {
       await fs.symlink(
         retained,
@@ -794,6 +802,18 @@ it.each(
     } else {
       await update;
     }
+    if (outcome === "succeeded") {
+      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({ status: "succeeded" }),
+      );
+      expect(process.exitCode).toBe(0);
+      if (selectionLocked) {
+        expect(defaultRuntime.error).toHaveBeenCalledWith(
+          expect.stringMatching(/^Warning:.*previous version.*retry/s),
+        );
+        expect((await fs.stat(path.join(runtime, "activation.lock"))).isFile()).toBe(true);
+      }
+    }
     if (outcome === "local-failed") {
       expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -811,7 +831,7 @@ it.each(
       checkOnStart: false,
     });
     for (const name of ["current", "current.previous"]) {
-      if (outcome === "succeeded") {
+      if (outcome === "succeeded" && !selectionLocked) {
         await expect(fs.lstat(path.join(runtime, name))).rejects.toMatchObject({ code: "ENOENT" });
       } else {
         expect(await fs.realpath(path.join(runtime, name))).toBe(await fs.realpath(retained));

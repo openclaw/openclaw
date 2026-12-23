@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { claimNodeHostRuntimeActivation } from "../../../node-host-launcher.mjs";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
@@ -217,13 +218,15 @@ describe("successful update finalization ordering", () => {
     { name: "failed explicit update", channel: "stable", failed: true, keep: true },
     { name: "parent-owned finalization", channel: "stable", deferred: true, keep: true },
     { name: "Gateway-owned restart", channel: "stable", restartPending: true, keep: true },
+    { name: "busy activation lock", channel: "stable", locked: true, keep: true },
   ])(
     "reconciles node selection after $name",
-    async ({ channel, tag, current, failed, deferred, restartPending, keep }) => {
+    async ({ channel, tag, current, failed, deferred, restartPending, locked, keep }) => {
       const stateDir = tempDirs.make("node-update-selection-");
       const runtime = path.join(stateDir, "node-runtime");
       const retained = path.join(runtime, "releases", "2026.4.25-beta.1");
       await fs.mkdir(retained, { recursive: true });
+      using _ = locked ? { [Symbol.dispose]: claimNodeHostRuntimeActivation(runtime) } : null;
       for (const name of ["current", "current.previous"]) {
         await fs.symlink(
           retained,
@@ -276,9 +279,17 @@ describe("successful update finalization ordering", () => {
         }
       }
       expect((await fs.stat(retained)).isDirectory()).toBe(true);
-      await expect(fs.lstat(path.join(runtime, "activation.lock"))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
+      if (locked) {
+        expect(mocks.printResult.mock.lastCall?.[0]).toMatchObject({ status: "ok" });
+        expect(defaultRuntime.error).toHaveBeenCalledWith(
+          expect.stringMatching(/^Warning:.*previous version.*retry/s),
+        );
+        expect((await fs.stat(path.join(runtime, "activation.lock"))).isFile()).toBe(true);
+      } else {
+        await expect(fs.lstat(path.join(runtime, "activation.lock"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
     },
   );
 

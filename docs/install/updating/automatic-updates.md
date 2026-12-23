@@ -43,8 +43,11 @@ To opt out, set this on the node machine:
 Turning automatic updates off keeps the version the node already selected. To switch
 back to stable or choose a version, run `openclaw update --channel stable` or
 `openclaw update --tag <version>` on the node machine, then restart the node. After
-the update passes its compatibility checks and succeeds, the next node start uses
-that version, even if the installed package was already current.
+compatibility checks, a successful explicit update makes the next node start use that
+version, even if the package was already current. If a warning says the saved node
+version could not be reset, the update itself completed but the node may still start
+its previous version. Resolve the reported issue and retry the version switch before
+restarting the node.
 
 To check a node's running version, run `openclaw nodes status --json` against its Gateway
 and read `nodes[].version`. `openclaw --version` shows the installed CLI version, which
