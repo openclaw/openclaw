@@ -371,7 +371,14 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
           nodeId: authz.normalizedTargetDeviceId,
           controlId: "node.update",
         });
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "node update denied"));
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "Only an admin can update another device from here. Run openclaw update on it.",
+          ),
+        );
         return;
       }
       const session = await context.nodeRegistry.getCurrentConnected(nodeId);

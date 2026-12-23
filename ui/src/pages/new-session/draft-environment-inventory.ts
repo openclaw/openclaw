@@ -7,8 +7,6 @@ export class DraftEnvironmentInventory {
   environments: DraftEnvironment[] | null = null;
   ready = false;
   #status: "initial" | "pending" | "complete" | "error" = "initial";
-  /** What the current list was read for. A reload for the same inputs keeps that list usable. */
-  #settledFor: readonly unknown[] | undefined;
   #request: object | undefined;
   #complete: Promise<void> = Promise.resolve();
   #refresh: Promise<void> | undefined;
@@ -27,7 +25,7 @@ export class DraftEnvironmentInventory {
   ) {}
 
   get settled() {
-    return this.#settledFor !== undefined;
+    return this.#status === "complete";
   }
   get read() {
     return this.#status === "initial" ? undefined : this.#complete;
@@ -39,10 +37,6 @@ export class DraftEnvironmentInventory {
       this.retire();
       this.changed();
       return Promise.resolve();
-    }
-    const inputs = [client, runtimeId, agentId, isAdmin, skip];
-    if (!inputs.every((value, index) => value === this.#settledFor?.[index])) {
-      this.#settledFor = undefined;
     }
     const request = {};
     this.#request = request;
@@ -66,7 +60,6 @@ export class DraftEnvironmentInventory {
           : environments.filter((env) => !env.id.startsWith("node:ssh:"));
         this.ready = true;
         this.#status = "complete";
-        this.#settledFor = inputs;
         this.#retryAttempt = 0;
       })
       .catch(() => {
@@ -74,7 +67,6 @@ export class DraftEnvironmentInventory {
           return;
         }
         this.#status = "error";
-        this.#settledFor = undefined;
         if (this.#retryAttempt < CLOUD_PROFILE_RETRY_DELAYS_MS.length) {
           this.#retryTimer = globalThis.setTimeout(
             () => {
@@ -115,7 +107,6 @@ export class DraftEnvironmentInventory {
     this.#request = undefined;
     this.#refresh = undefined;
     this.#status = "initial";
-    this.#settledFor = undefined;
     this.ready = false;
     if (clear) {
       this.environments = null;
