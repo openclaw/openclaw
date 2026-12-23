@@ -97,6 +97,9 @@ export function versionMenu(
     }
     askButton.lastChild!.textContent = askLabel();
     head.classList.toggle("knowledge-historical", Boolean(entry) || r.lifecycle !== "active");
+    for (const detail of head.querySelectorAll<HTMLElement>("h2 ~ *")) {
+      detail.hidden = Boolean(entry);
+    }
     grid.hidden = Boolean(entry);
     older.hidden = !entry;
     if (!entry) {
@@ -118,6 +121,8 @@ export function versionMenu(
         offset = page.content?.nextOffset ?? null;
       }
       const body = raw.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+      const source = el("details", undefined, "knowledge-technical-details");
+      source.append(el("summary", t("knowledge.files.viewMarkdown")), el("pre", raw));
       older.replaceChildren(
         foldTimeline(markdownView(withoutTitleHeading(body, r.title), open, links)),
         el(
@@ -129,6 +134,7 @@ export function versionMenu(
           }),
           "knowledge-summary-meta",
         ),
+        source,
       );
     } catch (error) {
       if (s.version === entry) {

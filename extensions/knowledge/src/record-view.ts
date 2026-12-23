@@ -77,6 +77,7 @@ export async function showDetail(
     content,
   } = ui;
   const pending: Promise<unknown>[] = [];
+  let historyError: unknown;
   const [result, history] = await Promise.all([
     feature.invoke("record_detail", {
       id,
@@ -90,6 +91,7 @@ export async function showDetail(
       if (s.version) {
         throw error;
       }
+      historyError = error;
       return undefined;
     }),
   ]);
@@ -532,6 +534,13 @@ export async function showDetail(
   }
   const { files, filePanel, checkpointValue, technical } = fileDetails(ui, r, id, n);
   aside.append(connections, files);
+  if (!history) {
+    files.open = true;
+    filePanel.prepend(
+      failure(historyError),
+      button(t("knowledge.common.retry"), () => void load()),
+    );
+  }
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);
     if (sources) {

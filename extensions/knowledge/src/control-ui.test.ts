@@ -894,45 +894,62 @@ it.each([
   ["relationship", "active", 2],
 ])("offers earlier versions of a %s (%s) with %i saved", async (kind, lifecycle, count) => {
   const saved = { id: "fictional_garden", path: "fictional-garden.md", provenance: "agent" };
-  const { request } = mountView(
+  const failing = ["history"];
+  const { request } = mount(
+    [],
+    failing,
     { record: saved.id },
     {
-      record_detail: {
-        view: "content",
-        record: {
-          ...saved,
-          kind,
-          type: "project",
-          title: "Fictional garden",
-          hash: `hash-${count}`,
-          revision: count,
-          lifecycle,
-          valid: true,
-          body: "Twelve beds.",
+      actions: {
+        record_detail: {
+          view: "content",
+          record: {
+            ...saved,
+            kind,
+            type: "project",
+            title: "Fictional garden",
+            hash: `hash-${count}`,
+            revision: count,
+            lifecycle,
+            valid: true,
+            body: "Twelve beds.",
+          },
+          content: { offset: 0, totalChars: 12, nextOffset: null },
         },
-        content: { offset: 0, totalChars: 12, nextOffset: null },
+        history: {
+          entries: Array.from({ length: count }, (_, index) => ({
+            ...saved,
+            sequence: count - index,
+            at: `2026-12-1${count - index}T12:00:00.000Z`,
+            revision: count - index,
+            hash: `hash-${count - index}`,
+          })),
+          mutations: [],
+          nextOffset: null,
+        },
+        revision: {
+          raw: "---\naliases: [Old name]\n---\nEight beds.\n",
+          content: { nextOffset: null },
+        },
       },
-      history: {
-        entries: Array.from({ length: count }, (_, index) => ({
-          ...saved,
-          sequence: count - index,
-          at: `2026-12-1${count - index}T12:00:00.000Z`,
-          revision: count - index,
-          hash: `hash-${count - index}`,
-        })),
-        mutations: [],
-        nextOffset: null,
-      },
-      revision: { raw: "---\ntitle: Garden\n---\nEight beds.\n", content: { nextOffset: null } },
     },
   );
+  await shows("history failed");
   await shows("Twelve beds.");
+  failing.pop();
+  [...document.querySelectorAll("button")].find((node) => node.textContent === "Retry")!.click();
+  await vi.waitFor(() =>
+    expect($(".knowledge-content")!.textContent).not.toContain("history failed"),
+  );
   expect(document.querySelectorAll('[title="Versions"]')).toHaveLength(count - 1);
+  expect($(".knowledge-inline-facts")!.hidden).toBe(false);
   if (count > 1) {
     HTMLElement.prototype.hidePopover = () => {};
     document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
     await shows("Eight beds.");
     expect($(".knowledge-entity-grid")!.hidden).toBe(true);
+    expect($(".knowledge-inline-facts")!.hidden).toBe(true);
+    expect($(".knowledge-content pre")!.textContent).toContain("Old name");
     expect(request).toHaveBeenCalledWith(
       "plugins.sessionAction",
       expect.objectContaining({ payload: expect.objectContaining({ sequence: 1 }) }),
