@@ -86,6 +86,14 @@ export type MemoryHistoryReader = {
   open(sourcePath: string): Promise<MemoryHistorySource | null>;
 };
 
+export async function admitMemoryHistoryImport(params: {
+  requestId: string;
+  agentIds: string[];
+}): Promise<void> {
+  const runtime = await import("./memory-host-history.runtime.js");
+  return runtime.admitMemoryHistoryImport(params);
+}
+
 export async function openMemoryHistoryReader(
   params: MemoryHistoryOpenParams,
 ): Promise<MemoryHistoryReader> {

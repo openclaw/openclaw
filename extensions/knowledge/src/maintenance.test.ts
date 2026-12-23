@@ -27,6 +27,12 @@ vi.mock("openclaw/plugin-sdk/resource-profile", async (importOriginal) => ({
   getResourceProfile: vi.fn(() => "standard"),
 }));
 
+const admitHistory = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("openclaw/plugin-sdk/memory-host-search", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/memory-host-search")>()),
+  admitMemoryHistoryImport: admitHistory,
+}));
+
 const tempDirs = useTestTempDirs();
 
 function fakeScheduler(start: any) {
@@ -104,6 +110,19 @@ it.each([false, true])(
     const { host, boot } = await fixture({ enabled: false });
     const id = randomUUID();
     host.host.config.agents.list.push({ id: "added-later" });
+    const currentConfig = host.api.runtime.config.current;
+    host.api.runtime.config.current = () => ({
+      ...currentConfig(),
+      agents: {
+        entries: {
+          main: {},
+          ops: { memory: { search: { rememberAcrossConversations: true } } },
+          idle: {},
+          "added-later": {},
+        },
+      },
+      memory: { search: { sources: ["memory"], experimental: { sessionMemory: false } } },
+    });
     const on = vi.fn();
     const register = vi.fn();
     const run = vi.fn().mockRejectedValue(new Error("Model unavailable"));
@@ -152,9 +171,9 @@ it.each([false, true])(
     await scheduler.fire("knowledge-memory-import");
     expect(run.mock.calls.map(([request]) => request.agentId)).toEqual(["ops", "idle"]);
     for (const [request] of run.mock.calls) {
-      expect(request.toolBindings.knowledge_memory_import_progress.selection.sources).toContain(
-        "sessions",
-      );
+      const importRequest = request.toolBindings.knowledge_memory_import_progress;
+      expect(importRequest.requestId).toBe(id);
+      expect(importRequest.selection.sources.includes("sessions")).toBe(request.agentId === "ops");
     }
   },
 );

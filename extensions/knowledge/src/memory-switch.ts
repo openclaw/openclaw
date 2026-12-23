@@ -70,9 +70,8 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     if (!current || !signal) {
       return;
     }
-    const options = defaultOptions("memory");
-    options.sources.push("sessions");
-    const message = setupPrompt(scribeSetup("memory", "once", options));
+    const { resolveMemorySearchSourceConfig } =
+      await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
     for (const agent of current.agents) {
       if (signal.aborted || current !== batch) {
         return;
@@ -80,6 +79,12 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
       if (!unfinished(agent)) {
         continue;
       }
+      const options = defaultOptions("memory");
+      const search = resolveMemorySearchSourceConfig(api.runtime.config.current(), agent.id);
+      if (search.enabled && search.sources.includes("sessions")) {
+        options.sources.push("sessions");
+      }
+      const message = setupPrompt(scribeSetup("memory", "once", options));
       agent.status = "importing";
       if (!(await save(current))) {
         return;
@@ -96,6 +101,7 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
             abortSignal: signal,
             toolBindings: {
               knowledge_memory_import_progress: {
+                requestId: id,
                 selection: { kind: "memory", sources: options.sources },
                 onResult: (success: boolean, reason?: string) => {
                   complete = success;
@@ -147,6 +153,20 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
     const agents: ImportAgent[] = previous
       ? previous.filter((agent) => roster.has(agent.id))
       : Array.from(roster, (agentId) => ({ id: agentId, status: "pending" }));
+    if (retry) {
+      const { resolveMemorySearchSourceConfig } =
+        await import("openclaw/plugin-sdk/memory-core-host-runtime-core");
+      const agentIds = agents
+        .filter((agent) => {
+          const search = resolveMemorySearchSourceConfig(api.runtime.config.current(), agent.id);
+          return agent.status === "failed" && search.enabled && search.sources.includes("sessions");
+        })
+        .map((agent) => agent.id);
+      if (agentIds.length) {
+        const { admitMemoryHistoryImport } = await import("openclaw/plugin-sdk/memory-host-search");
+        await admitMemoryHistoryImport({ requestId: id, agentIds });
+      }
+    }
     batch = { id, agents };
     if (retry) {
       for (const agent of agents) {

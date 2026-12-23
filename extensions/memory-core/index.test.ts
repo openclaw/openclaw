@@ -17,6 +17,11 @@ const closeAllMemorySearchManagersMock = vi.hoisted(() => vi.fn(async () => {}))
 const getMemorySearchManagerMock = vi.hoisted(() => vi.fn(async () => ({ manager: null })));
 const readForWrite = vi.hoisted(() => vi.fn());
 const historyLoaded = vi.hoisted(() => vi.fn());
+const admitHistory = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("openclaw/plugin-sdk/memory-host-search", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/memory-host-search")>()),
+  admitMemoryHistoryImport: admitHistory,
+}));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 vi.mock("openclaw/plugin-sdk/config-mutation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/config-mutation")>()),
@@ -410,12 +415,28 @@ describe("memory-core plugin runtime registration", () => {
       respond,
     });
     expect(runtime.agent.resolveAgentWorkspaceDir).toHaveBeenCalledWith(saved, "main");
+    expect(admitHistory).toHaveBeenCalledWith({
+      requestId: expect.any(String),
+      agentIds: ["main", "research"],
+    });
     expect(runtime.config.mutateConfigFile).toHaveBeenCalledWith({
       baseHash: "saved",
       afterWrite: { mode: "auto" },
       mutate: expect.any(Function),
     });
     expect(respond).toHaveBeenCalledWith(true, { blocked: null });
+    admitHistory.mockRejectedValueOnce(new Error("History source unavailable"));
+    readForWrite.mockResolvedValueOnce({
+      snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
+    });
+    await expect(
+      start({
+        context: { configRevisionProjector: { projectRawHash: (hash: string) => hash } },
+        params: { baseHash: "saved" },
+        respond,
+      }),
+    ).rejects.toThrow("History source unavailable");
+    expect(runtime.config.mutateConfigFile).toHaveBeenCalledTimes(1);
   });
 
   it("leaves cold-start indexing demand-driven until a manager has run", async () => {

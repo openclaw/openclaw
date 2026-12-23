@@ -407,9 +407,34 @@ export function createRuntimeAgent(
                   runtime,
                   undefined,
                 );
-              const result = memoryImport
-                ? await memoryImportResult.run(memoryImport.onResult, execute)
-                : await execute();
+              let result: Awaited<ReturnType<typeof execute>>;
+              if (memoryImport) {
+                const runImport = () => memoryImportResult.run(memoryImport.onResult, execute);
+                if (memoryImport.selection.sources.includes("sessions")) {
+                  if (
+                    !memoryImport.requestId ||
+                    !opts.agentId ||
+                    config.current().plugins?.entries?.knowledge?.config?.memoryImportId !==
+                      memoryImport.requestId
+                  ) {
+                    throw new Error("Retry the history import from Memory settings.");
+                  }
+                  const { runWithMemoryHistoryImportAdmission } =
+                    await import("../../plugin-sdk/memory-host-history.runtime.js");
+                  result = await runWithMemoryHistoryImportAdmission(
+                    {
+                      requestId: memoryImport.requestId,
+                      agentId: opts.agentId,
+                      signal: opts.abortSignal,
+                    },
+                    runImport,
+                  );
+                } else {
+                  result = await runImport();
+                }
+              } else {
+                result = await execute();
+              }
               if (cfg && voice) {
                 const { resolveDiscordVoiceReply } = await import("./discord-voice-reply.js");
                 return resolveDiscordVoiceReply(result, cfg, opts.accountId);

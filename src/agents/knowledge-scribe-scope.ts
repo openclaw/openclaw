@@ -39,12 +39,17 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
 }
 
 export function isMemoryImportRequest(value: unknown): value is {
+  requestId?: string;
   selection: MemoryScribeSelection;
   onResult: (complete: boolean, refusal?: string) => void;
 } {
   return Boolean(
     value &&
     typeof value === "object" &&
+    (!("requestId" in value) ||
+      (typeof value.requestId === "string" &&
+        value.requestId.length > 0 &&
+        value.requestId.length <= 256)) &&
     "selection" in value &&
     isMemoryScribeSelection(value.selection) &&
     "onResult" in value &&
