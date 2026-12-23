@@ -34,6 +34,7 @@ import {
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../routing/session-key.js";
+import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { backupBulkSessionSources, bulkSessionSources } from "./doctor-session-sqlite-bulk.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
@@ -49,27 +50,39 @@ import {
 
 type SessionStoreTarget = ResolvedSessionStoreTarget & { sqlitePath?: string };
 
-export function needsOfflineSessionImport(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
-  const { targets } = resolveDoctorSessionSqliteTargets({
-    cfg,
-    env,
-    allAgents: true,
-    mode: "import",
-  });
-  return Boolean(
-    bulkSessionSources(
+function selectImportTargets(
+  candidates: SessionStoreTarget[],
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+) {
+  return selectSessionStoreMaintenanceTargets(
+    candidates.map((target) => ({ target, sqlitePath: resolveTargetSqlitePath(target, env) })),
+    { cfg, env },
+  );
+}
+
+export function needsOfflineSessionImport(
+  candidates: SessionStoreTarget[],
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+) {
+  const targets = selectImportTargets(candidates, cfg, env);
+  const pending = withExistingOpenClawStateDatabaseCurrentReadOnly(
+    ({ db }) =>
       targets.filter(
-        (target) =>
+        ({ target, sqlitePath }) =>
           !readDeferredPluginSessionImport({
+            database: db,
             target,
+            sqlitePath,
             cfg,
             env,
-            sqlitePath: resolveTargetSqlitePath(target, env),
             purpose: "readiness",
           }),
       ),
-    ),
+    { env, allowNativeRead: true },
   );
+  return Boolean(bulkSessionSources((pending ?? targets).map(({ target }) => target)));
 }
 
 export async function prepareDoctorSessionSqliteTargets(
@@ -303,12 +316,8 @@ export function resolveDoctorSessionSqliteTargets(params: {
     const candidates = discoversHistory
       ? resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env })
       : resolveAllAgentSessionStoreTargetsSync(params.cfg, { env: params.env });
-    const targets = candidates.map((target) => ({
-      target,
-      sqlitePath: resolveTargetSqlitePath(target, params.env),
-    }));
     return {
-      targets: selectSessionStoreMaintenanceTargets(targets, params).map(({ target }) => target),
+      targets: selectImportTargets(candidates, params.cfg, params.env).map(({ target }) => target),
       knownTargets: candidates,
     };
   }
