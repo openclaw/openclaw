@@ -3448,6 +3448,9 @@ jobs:
               if [[ -f src/infra/process-clock.bun.test.ts ]]; then
                 OPENCLAW_TEST_BUN_LAUNCHER=1 pnpm test src/infra/process-clock.bun.test.ts
               fi
+              if [[ -f src/infra/update-managed-service-handoff-engine.test.ts ]]; then
+                OPENCLAW_TEST_BUN_LAUNCHER=1 pnpm test src/infra/update-managed-service-handoff-engine.test.ts --testNamePattern "settles PostgreSQL"
+              fi
               ;;
             *)
               echo "Unsupported checks-fast task: $TASK" >&2
