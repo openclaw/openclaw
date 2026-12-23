@@ -127,6 +127,10 @@ struct OpenClawIDV2Device: Sendable {
         ])
     }
 
+    static func enrollmentWindowMs(askOwner: Bool) -> Int64 {
+        askOwner ? 30 * 60000 : 5 * 60000
+    }
+
     func enrollment(
         context: OpenClawIDClientRecoveryContext,
         request: OpenClawIDCanonicalJSON,
@@ -145,10 +149,12 @@ struct OpenClawIDV2Device: Sendable {
                 throw OpenClawIDNodeEnrollmentError.malformed
             }
         }
+        let operationID = try fields["operationId"]!.text()
+        let askOwner = context.role == .member && method == "approval" && operationID.utf8.starts(with: "owner:".utf8)
         guard context.role != .node, ["kit", "approval"].contains(method),
-              nowMs >= 0, expires > nowMs, expires - nowMs <= 120_000,
+              nowMs >= 0, expires > nowMs, expires - nowMs <= Self.enrollmentWindowMs(askOwner: askOwner),
               try OpenClawIDClientRecoveryContext.validField(fields["grantId"]!.text()),
-              try OpenClawIDClientRecoveryContext.validField(fields["operationId"]!.text())
+              OpenClawIDClientRecoveryContext.validField(operationID)
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         for name in ["rootPin", "bindingDigest", "scopeDigest", "predecessorDigest", "challenge"] {
             let text = try fields[name]!.text()

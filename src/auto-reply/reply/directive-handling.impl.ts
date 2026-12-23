@@ -218,6 +218,7 @@ export async function handleDirectiveOnly(
         model: modelSelection.model,
         catalog: thinkingCatalog ?? [],
         rawRuntime: directives.rawModelRuntime,
+        prepareNativeCatalog: (operation) => operation(),
         sessionEntry,
         profileOverride,
       })
