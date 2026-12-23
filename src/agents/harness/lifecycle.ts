@@ -429,6 +429,14 @@ export async function runAgentHarnessLifecycleAttempt(
     transcriptOwner?.declarePromptProjection(undefined);
   }
 
+  if (
+    result.terminal.kind === "failed" &&
+    result.replayMetadata?.replaySafe === true &&
+    result.replayMetadata.hadPotentialSideEffects === false
+  ) {
+    recordAgentHarnessPreflightOwner(result.terminal.error, harness.id);
+  }
+
   diagnostics.complete({
     ...agentRunCompletion(result),
     messageContent: agentRunMessageContent(
