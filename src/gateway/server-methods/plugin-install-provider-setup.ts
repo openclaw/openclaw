@@ -37,7 +37,9 @@ function planInstalledSearch(
         "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
     };
   }
-  const readyIds = known.map((entry) =>
+  const allowed = known.filter((entry) => !entry.enabled || entry.route.kind !== "disabled");
+  const considered = allowed.length ? allowed : known;
+  const readyIds = considered.map((entry) =>
     entry.providers
       .filter(
         (provider) => provider.pluginId === pluginId && provider.available && provider.configured,
@@ -45,7 +47,7 @@ function planInstalledSearch(
       .map((provider) => provider.id),
   );
   const shared = (readyIds[0] ?? []).filter((id) => readyIds.every((ids) => ids.includes(id)));
-  const candidates = known.map((entry) =>
+  const candidates = considered.map((entry) =>
     planInstalledWebSearch(entry, pluginId, known.length > 1, shared),
   );
   const plan =

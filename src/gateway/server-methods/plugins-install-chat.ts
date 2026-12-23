@@ -3,6 +3,7 @@ import { resolveManagedPluginMetadata } from "../../plugins/management-service.j
 import { readPluginMcpAuthStatus } from "../../plugins/mcp-auth-status.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { continuePluginCardChat } from "./plugin-card-chat.js";
+import { PROVIDER_SLOT_CHANGED } from "./plugin-install-provider-slots.js";
 import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 
 export async function setUpInstalledPlugins(
@@ -51,11 +52,15 @@ export async function setUpInstalledPlugins(
           providers,
           metadata,
         ));
-      } catch {
+      } catch (error) {
         hints = [
           "Could not confirm this plugin's provider setup. Tell the user to check Settings; do not claim a default changed.",
         ];
-        notices = ["Could not confirm this plugin's provider setup. Check Settings."];
+        notices = [
+          error instanceof Error && error.message === PROVIDER_SLOT_CHANGED
+            ? "The plugin is installed. Its tool defaults were not applied because a provider setting changed during the install, and that newer setting was kept. To use this plugin for a tool, choose it in Settings."
+            : "The plugin is installed, but its tool defaults could not be confirmed. Check the provider chosen for each tool in Settings.",
+        ];
       }
     }
     if (!continueChat) {

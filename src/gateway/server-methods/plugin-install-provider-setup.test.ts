@@ -34,6 +34,7 @@ async function withInstall(
     saved?: string;
     keyedFor?: string;
     needsSetup?: boolean;
+    denied?: string;
   },
   run: (install: {
     setup: (target: typeof chat | undefined, pluginIds: string[]) => Promise<unknown>;
@@ -68,7 +69,9 @@ async function withInstall(
               provider: options.autoDetectedFor ? null : (options.saved ?? "brave"),
               model: { runtime: "openclaw" },
               route: !options.autoDetectedFor
-                ? { kind: "managed", provider: "brave", label: "Brave" }
+                ? request.agentId === options.denied
+                  ? { kind: "disabled", label: "Search disabled", testable: false }
+                  : { kind: "managed", provider: "brave", label: "Brave" }
                 : request.agentId === options.autoDetectedFor
                   ? { kind: "managed", provider: "duckduckgo", label: "DuckDuckGo" }
                   : { kind: "native", provider: "anthropic", label: "Native web search" },
@@ -77,7 +80,9 @@ async function withInstall(
                   "example",
                   "duckduckgo",
                   "DuckDuckGo",
-                  !options.needsSetup && request.agentId !== options.notReady,
+                  !options.needsSetup &&
+                    request.agentId !== options.notReady &&
+                    request.agentId !== options.denied,
                 ),
                 ...(options.keyedFor
                   ? [
@@ -128,6 +133,11 @@ it.each([
   ["in a chat", chat, {}],
   ["outside chat", undefined, {}],
   ["outside chat on a Gateway with several agents", undefined, { agents: twoAgents }],
+  [
+    "outside chat when an agent that is not allowed to search lacks the provider",
+    undefined,
+    { agents: twoAgents, denied: "research" },
+  ],
   [
     "outside chat when only one agent has the key for the plugin's keyed provider",
     undefined,

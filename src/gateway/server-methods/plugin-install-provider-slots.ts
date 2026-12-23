@@ -32,9 +32,11 @@ function displayList(values: readonly string[]): string {
   return values.slice(0, 3).map(displayRef).join(", ") + (values.length > 3 ? ", …" : "");
 }
 
+export const PROVIDER_SLOT_CHANGED = "Provider settings changed during installation.";
+
 export function assertProviderSlotUnchanged(unchanged: boolean): void {
   if (!unchanged) {
-    throw new Error("Provider settings changed during installation.");
+    throw new Error(PROVIDER_SLOT_CHANGED);
   }
 }
 

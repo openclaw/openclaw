@@ -400,6 +400,28 @@ describe("plugin install from a chat card", () => {
     ).toContain(change);
   });
 
+  it("says the plugin installed and the newer setting was kept if a provider setting changed during install", async () => {
+    await using f = await createFixture({ active: false });
+    installedMetadata.mockReturnValue(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: plugin.id, origin: "global", contracts: { webSearchProviders: ["example"] } },
+        ],
+      }),
+    );
+    providerSetup.mockRejectedValue(new Error("Provider settings changed during installation."));
+    expect(await requestInstall(f)).toMatchObject([
+      true,
+      {
+        plugin,
+        warnings: [
+          "The plugin is installed. Its tool defaults were not applied because a provider setting changed during the install, and that newer setting was kept. To use this plugin for a tool, choose it in Settings.",
+        ],
+      },
+      undefined,
+    ]);
+  });
+
   it("does not continue an ordinary plugin without a new, enabled, loaded install and an existing target", async () => {
     await using f = await createFixture({ active: false });
     const key = f.scope.sessionKey;
