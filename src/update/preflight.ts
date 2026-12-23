@@ -200,10 +200,13 @@ export async function preflight(params: {
     return { ok: true };
   } catch (error) {
     reason = error instanceof UpdatePreMutationError ? error.reason : reason;
-    if (reason === "prefix-not-writable" && hasErrnoCode(error, "ENOENT")) {
+    if (
+      (reason === "unsupported-install" || reason === "prefix-not-writable") &&
+      hasErrnoCode(error, "ENOENT")
+    ) {
       return refuse(
         "interrupted",
-        `The update folder '${params.prefix}' disappeared. No new version was activated. Run \`openclaw update\` again.`,
+        `The update stopped because files are missing: ${formatErrorMessage(error)}. No new version was activated. Run \`openclaw update\` again. If that command is missing too, reinstall OpenClaw.`,
       );
     }
     if (
