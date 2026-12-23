@@ -180,7 +180,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         origin: params.origin,
         ...(candidateManifestRecords ? { manifestRecords: candidateManifestRecords } : {}),
       }) ??
-      [];
+      (params.mode === "setup" ? [] : undefined);
     const manifestRecords =
       activation.manifestRecords ??
       params.manifestRecords ??
@@ -190,33 +190,13 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
         workspaceDir,
         allowWorkspaceScopedSnapshot: true,
       })?.plugins;
-    const activationSource = createPluginActivationSource({ config: activationSourceConfig });
-    const normalizedConfig = normalizePluginsConfig(config?.plugins);
-    const manifests =
-      manifestRecords && new Map(manifestRecords.map((manifest) => [manifest.id, manifest]));
-    const pluginIds =
-      params.mode === "setup"
-        ? discoveredPluginIds
-        : discoveredPluginIds.filter((pluginId) => {
-            const manifest = manifests?.get(pluginId);
-            if (!manifest) {
-              return true;
-            }
-            return resolveEffectivePluginActivationState({
-              id: manifest.id,
-              origin: manifest.origin,
-              channelIds: manifest.channels,
-              config: normalizedConfig,
-              rootConfig: activationSourceConfig,
-              activationSource,
-              autoEnabledReason: activation.autoEnabledReasons[manifest.id]?.[0],
-              enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
-            }).enabled;
-          });
     const loaded = loadRegistry(
       buildPluginRuntimeLoadOptions(
         {
-          config: withActivatedPluginIds({ config, pluginIds }),
+          config:
+            params.mode === "setup"
+              ? withActivatedPluginIds({ config, pluginIds: discoveredPluginIds ?? [] })
+              : config,
           activationSourceConfig,
           autoEnabledReasons: activation.autoEnabledReasons,
           workspaceDir,
@@ -228,7 +208,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
             : {}),
         },
         {
-          onlyPluginIds: pluginIds,
+          onlyPluginIds: discoveredPluginIds,
           cache: true,
           activate: false,
           pendingStateMigrations: params.pendingStateMigrations,
@@ -236,7 +216,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
       ),
     );
     return selectLoaded(loaded, (registry) =>
-      deps.mapRegistryProviders({ registry, onlyPluginIds: pluginIds }),
+      deps.mapRegistryProviders({ registry, onlyPluginIds: discoveredPluginIds }),
     );
   }
 

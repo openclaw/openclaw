@@ -1142,7 +1142,7 @@ describe("web-provider-runtime-shared", () => {
     expect(resolveBundledPublicArtifactProviders).not.toHaveBeenCalled();
   });
 
-  it("does not synthesize trust for an unapproved workspace provider during restart inspection", () => {
+  it("lets the loader enforce activation for an unapproved workspace provider", () => {
     const loadedRegistry = createEmptyPluginRegistry();
     const manifestRecords = [
       createPluginManifestRecordFixture({
@@ -1165,9 +1165,30 @@ describe("web-provider-runtime-shared", () => {
     );
 
     expect(providers).toEqual(["provider"]);
-    expect(loadedPluginScopes()).toEqual([[]]);
+    expect(loadedPluginScopes()).toEqual([["workspace-provider"]]);
+    expect(requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]).values).toMatchObject({
+      config: {},
+    });
     expect(resolveCandidatePluginIds).toHaveBeenCalledWith(
       expect.objectContaining({ manifestRecords }),
+    );
+  });
+
+  it("preserves unrestricted provider discovery during restart inspection", () => {
+    const loadedRegistry = createEmptyPluginRegistry();
+    const resolveCandidatePluginIds = vi.fn(() => undefined);
+    const mapRegistryProviders = vi.fn(() => ["provider"]);
+    mocks.loadOpenClawPlugins.mockReturnValue(loadedRegistry);
+
+    const providers = resolvePluginWebProviders(
+      { config: {}, mode: "inspection" },
+      resolution({ resolveCandidatePluginIds, mapRegistryProviders }),
+    );
+
+    expect(providers).toEqual(["provider"]);
+    expect(loadedPluginScopes()).toEqual([undefined]);
+    expect(resolveCandidatePluginIds).toHaveBeenCalledWith(
+      expect.objectContaining({ onlyPluginIds: undefined }),
     );
   });
 
