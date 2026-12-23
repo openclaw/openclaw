@@ -141,6 +141,52 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     },
   );
 
+  it.each(["requirements", "managed file", "MDM"] as const)(
+    "rejects %s that enable scheduled apps without a saved grant",
+    async (source) => {
+      const params = createMcpParams(["*"]);
+      params.trigger = "cron";
+      params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+      const harness = createStartedThreadHarness(async (method) => {
+        if (method === "configRequirements/read") {
+          return {
+            requirements:
+              source === "requirements" ? { featureRequirements: { apps: true } } : null,
+          };
+        }
+        if (method === "config/read" && source !== "requirements") {
+          const metadata = {
+            name:
+              source === "managed file"
+                ? {
+                    type: "legacyManagedConfigTomlFromFile",
+                    file: "/fixture/managed_config.toml",
+                  }
+                : { type: "legacyManagedConfigTomlFromMdm" },
+            version: "sha256:managed-apps-enabled",
+          };
+          const config = { features: { apps: true }, apps: { calendar: { enabled: true } } };
+          return {
+            config,
+            origins: { "features.apps": metadata },
+            layers: [{ ...metadata, config }],
+          };
+        }
+        if (method === "thread/start" || method === "thread/resume") {
+          throw new Error("unexpected scheduled thread start");
+        }
+        return undefined;
+      });
+      await expect(
+        runCodexAppServerAttempt(params, {
+          pluginConfig: { codexPlugins: { enabled: true, allow_all_plugins: true } },
+        }),
+      ).rejects.toThrow("reauthorize the automation from a fresh owner turn");
+      expect(harness.requests.map((request) => request.method)).not.toContain("thread/start");
+      expect(harness.requests.map((request) => request.method)).not.toContain("thread/resume");
+    },
+  );
+
   it.each([
     { reason: "cancellation", rejectCleanup: true },
     { reason: "authority closure", rejectCleanup: false },

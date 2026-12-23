@@ -124,7 +124,11 @@ function codexManagedLayerEnables(
 export function describeCodexDeniedFeatureRecovery(
   feature: string,
   depthLimitedFeatures: ReadonlySet<string>,
+  scheduledAppsDenied = false,
 ): string {
+  if (feature === "apps" && scheduledAppsDenied) {
+    return "reauthorize the automation from a fresh owner turn";
+  }
   return depthLimitedFeatures.has(feature)
     ? "raise agents.defaults.subagents.maxSpawnDepth so this subagent is below the nesting limit"
     : "remove the conflicting tool from this agent's tools.deny";
@@ -139,6 +143,7 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
   options: {
     deniedFeatures: readonly string[];
     depthLimitedFeatures?: readonly string[];
+    scheduledAppsDenied?: boolean;
     restrictedSurfaceFeatures?: ReadonlySet<string>;
     deniedPluginIds?: readonly string[];
     askUserDenied?: boolean;
@@ -174,7 +179,11 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
           const recovery = joinCodexRecoverySteps(
             options.restrictedSurfaceFeatures?.has(feature) === true &&
               "select an agent tool policy that allows this feature",
-            describeCodexDeniedFeatureRecovery(feature, depthLimitedFeatures),
+            describeCodexDeniedFeatureRecovery(
+              feature,
+              depthLimitedFeatures,
+              options.scheduledAppsDenied,
+            ),
           );
           throw new Error(
             `Codex tool policy cannot override managed feature ${feature}: managed configuration pins features.${key} on. Ask your administrator to allow disabling features.${key}, or ${recovery}; no turn was started.`,

@@ -613,6 +613,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
     requiredNativeShell?: boolean;
     additionalDeniedFeatures?: readonly string[];
     depthLimitedFeatures?: readonly string[];
+    scheduledAppsDenied?: boolean;
     denyWebSearch?: boolean;
     allowedManagedRequirementsFingerprint?: string;
     allowConfiguredManagedHooks?: boolean;
@@ -705,7 +706,11 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
         const recovery = joinCodexRecoverySteps(
           deniedBySurface && "select an agent tool policy that allows this feature",
           deniedByAgent &&
-            describeCodexDeniedFeatureRecovery(canonicalFeature, depthLimitedFeatures),
+            describeCodexDeniedFeatureRecovery(
+              canonicalFeature,
+              depthLimitedFeatures,
+              options.scheduledAppsDenied,
+            ),
         );
         throw new Error(
           `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or ${recovery}; no turn was started.`,

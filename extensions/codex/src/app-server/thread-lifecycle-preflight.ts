@@ -599,11 +599,14 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     params.params.scheduledRuntimeAuthority === undefined;
   const leafSubagent = params.nativeExecutionPolicy?.subagentControlScope === "none";
   const depthLimitedFeatures = leafSubagent ? ["multi_agent", "multi_agent_v2"] : [];
+  const scheduledAppsDenied =
+    params.params.trigger === "cron" && !params.params.scheduledRuntimeAuthority;
   const additionalDeniedFeatures = [
     ...collectCodexSafeDenyRequiredDisabledFeatures(
       params.params.pluginHarnessToolPolicySafeDeniedTools,
     ),
     ...depthLimitedFeatures,
+    ...(scheduledAppsDenied ? ["apps"] : []),
   ];
   if (restrictedToolSurface && params.nativeCodeModeEnabled !== false) {
     throw new Error("Codex restricted tool surfaces require native code mode to be disabled");
@@ -641,6 +644,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
           additionalDeniedFeatures:
             additionalDeniedFeatures.length > 0 ? additionalDeniedFeatures : undefined,
           depthLimitedFeatures: depthLimitedFeatures.length > 0 ? depthLimitedFeatures : undefined,
+          scheduledAppsDenied,
           denyWebSearch: webSearchDenied,
           allowedManagedRequirementsFingerprint:
             params.params.requireWorkspaceOnly === true
@@ -684,6 +688,7 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     assertCodexManagedConfigDoesNotPinDeniedSettings(effectiveConfig, {
       deniedFeatures: additionalDeniedFeatures,
       depthLimitedFeatures,
+      scheduledAppsDenied,
       restrictedSurfaceFeatures: restrictedToolSurface
         ? CODEX_RING_ZERO_RESTRICTED_FEATURES
         : undefined,
