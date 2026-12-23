@@ -1,7 +1,7 @@
+import { emitAgentEventWithAssistantSourceIfCurrent } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   embeddedAgentLog,
   emitAgentEvent as emitGlobalAgentEvent,
-  emitAgentEventWithAssistantSourceIfCurrent,
   formatSubagentProgressReference,
   projectAgentActivityItem,
   type ToolProgressDetailMode,
