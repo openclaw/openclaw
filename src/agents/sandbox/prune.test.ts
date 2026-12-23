@@ -104,7 +104,11 @@ const browserEntry = (image = "openclaw-sandbox-browser:trixie-slim") => ({
   cdpPort: 9222,
 });
 function cacheBrowser(key: string | DisposableStack = "agent:coder:main") {
-  const cached = { containerName: "browser-1", bridge: { server: {} } as never };
+  const cached = {
+    scopeKey: typeof key === "string" ? key : "agent:coder:main",
+    containerName: "browser-1",
+    bridge: { server: {} } as never,
+  };
   BROWSER_BRIDGES.set(key, cached);
   return cached;
 }

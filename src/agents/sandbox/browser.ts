@@ -240,7 +240,7 @@ async function ensureSandboxBrowserContainer(
   };
   const bridgeKey = params.lifetime ?? params.scopeKey;
   for (const [key, cached] of BROWSER_BRIDGES) {
-    if (typeof key !== "string" && key.disposed && cached.containerName === containerName) {
+    if (typeof key !== "string" && key.disposed && cached.scopeKey === params.scopeKey) {
       await stopCachedBrowserBridge(key, cached, params.assertCurrent);
     }
   }
@@ -584,6 +584,7 @@ async function ensureSandboxBrowserContainer(
       params.assertCurrent?.();
       BROWSER_BRIDGES.set(bridgeKey, {
         bridge,
+        scopeKey: params.scopeKey,
         containerName,
         authToken: desiredAuthToken,
         authPassword: desiredAuthPassword,

@@ -2,6 +2,7 @@ import { type BrowserBridge, stopBrowserBridgeServer } from "../../plugin-sdk/br
 
 export type CachedBrowserBridge = {
   bridge: BrowserBridge;
+  scopeKey: string;
   containerName: string;
   authToken?: string;
   authPassword?: string;

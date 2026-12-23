@@ -226,7 +226,7 @@ function seedExistingBrowser(
   dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(hash);
-  const bridge = { containerName: browserName, bridge: { server: { listening: true } } };
+  const bridge = { scopeKey, containerName: browserName, bridge: { server: { listening: true } } };
   if (cached) {
     BROWSER_BRIDGES.set(scopeKey, bridge);
   }
@@ -864,7 +864,13 @@ describe("sandbox browser lifecycle", () => {
 
       first.dispose();
       firstCurrent = false;
-      await ensureTestSandboxBrowser({ ...custody(managed, () => {}), lifetime: third });
+      const nextConfig = buildConfig(false);
+      nextConfig.browser.containerPrefix = "renamed-";
+      const nextBrowser = await ensureTestSandboxBrowser({
+        ...custody(managed, () => {}),
+        lifetime: third,
+        cfg: nextConfig,
+      });
       const firstBridge = await expectDefined(
         startBrowserBridgeServer.mock.results[0],
         "first browser bridge",
@@ -876,6 +882,10 @@ describe("sandbox browser lifecycle", () => {
       expect(BROWSER_BRIDGES.size).toBe(2);
 
       await stopCachedBrowserBridgesForContainer(browserName);
+      expect(BROWSER_BRIDGES.size).toBe(1);
+      await stopCachedBrowserBridgesForContainer(
+        expectDefined(nextBrowser, "next browser").containerName,
+      );
       expect(BROWSER_BRIDGES.size).toBe(0);
       expect(stopBrowserBridgeServer).toHaveBeenCalledTimes(3);
     },
