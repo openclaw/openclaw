@@ -302,7 +302,7 @@ describe("sessions_send dispatch admission", () => {
             expect.stringContaining("Review the updated report"),
           ]);
         } else {
-          expect(result.details).toMatchObject({
+          expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "accepted",
             targetDisposition: "steered",
           });

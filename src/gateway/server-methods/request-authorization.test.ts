@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import {
   createAgentDatabaseInspectionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
+import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import {
   authorizationClient,
   sendAuthorizationRequest,
@@ -75,6 +77,55 @@ it("dispatches an admitted agent-only send while another agent is preparing", as
   const respond = await send();
   expect(respond).toHaveBeenCalledWith(true, { sent: true });
   expect(handler).toHaveBeenCalledTimes(1);
+});
+
+it("allows saved peer recovery during startup without admitting new agent input", async () => {
+  const runId = "saved-peer-input";
+  const handler = vi.fn<GatewayRequestHandler>(({ respond }) => respond(true, { accepted: true }));
+  const send = () =>
+    sendAuthorizationRequest(
+      "agent",
+      { agentId: "main", message: "Retained guidance", idempotencyKey: runId },
+      {
+        scopes: ["operator.admin"],
+        context: { unavailableGatewayMethods: new Set(["agent"]) },
+        extraHandlers: { agent: handler },
+      },
+    );
+  expectRpcError(await send(), { code: "UNAVAILABLE", retryable: true });
+  expect(handler).not.toHaveBeenCalled();
+  const message: PersistedUserTurnMessage = {
+    role: "user",
+    content: [{ type: "text", text: "Retained guidance" }],
+    timestamp: 1,
+    provenance: {
+      kind: "inter_session",
+      sourceTool: "sessions_send",
+      sourceSessionKey: "agent:main:sender",
+    },
+  };
+  const target = {
+    agentId: "main",
+    storePath: "unused.sqlite",
+    sessionKey: "agent:main:recipient",
+    sessionId: "recipient",
+    inputId: "saved-input",
+    runId,
+    message,
+    requestHash: "saved-hash",
+  };
+  expectRpcError(await queuedChatInputAdmission.run({ target }, send), {
+    code: "UNAVAILABLE",
+    retryable: true,
+  });
+  expect(handler).not.toHaveBeenCalled();
+  expect(
+    await queuedChatInputAdmission.run(
+      { target: { ...target, messageJson: JSON.stringify(message) } },
+      send,
+    ),
+  ).toHaveBeenCalledWith(true, { accepted: true });
+  expect(handler).toHaveBeenCalledOnce();
 });
 
 it.each([true, false])(

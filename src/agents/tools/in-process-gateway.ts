@@ -17,6 +17,7 @@ import {
 import { retainInternalApprovalCommitGuard } from "../../gateway/internal-approval-authority.js";
 import { resolveLeastPrivilegeOperatorScopesForMethod } from "../../gateway/method-scopes.js";
 import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
+import { bindQueuedChatInputAdmission } from "../../gateway/queued-chat-input-admission.js";
 import type {
   GatewayAgentRunTaskOwner,
   GatewayContextResolver,
@@ -413,15 +414,17 @@ export function bindAgentToolGatewayRequest(options?: {
   const runInCallerContext = AsyncLocalStorage.snapshot();
   return async <T>(request: AgentToolGatewayRequest): Promise<T> =>
     await runInCallerContext(
-      bindSessionSendDeliveryContext(() =>
-        callAgentToolGatewayRequestBound<T>(
-          request,
-          resolveGatewayContext,
-          agentToolGatewayRuntimeIdentities.get(request),
-          assertCallerCurrent,
-          (!resolver && !admitted) ||
-            (options?.hostedOnly === true && admitted?.localEmbedded === true),
-          options?.forwardAbortSignal,
+      bindQueuedChatInputAdmission(
+        bindSessionSendDeliveryContext(() =>
+          callAgentToolGatewayRequestBound<T>(
+            request,
+            resolveGatewayContext,
+            agentToolGatewayRuntimeIdentities.get(request),
+            assertCallerCurrent,
+            (!resolver && !admitted) ||
+              (options?.hostedOnly === true && admitted?.localEmbedded === true),
+            options?.forwardAbortSignal,
+          ),
         ),
       ),
     );
