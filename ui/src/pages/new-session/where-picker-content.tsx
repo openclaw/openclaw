@@ -98,6 +98,7 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
       throw new UserFacingError(t("common.offline"));
     }
     await client.request("node.update", { nodeId });
+    await props.params.gateway.inventory.refresh();
   };
   const gatewayIcon = <Icon name="home" />;
   const cloudProfilesCompletion = createMemo(

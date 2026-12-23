@@ -50,7 +50,8 @@ finish, and it still refuses a release that would change the state database sche
 
 The device installs the Gateway's version when that version is published, newer than its
 own, and allowed on its `update.channel`. Otherwise it installs the newest release on its
-channel. It never downgrades. If the new version cannot reconnect, the device goes back
+channel. If an automatic update is already downloading or waiting, the device uses that one.
+It never downgrades. If the new version cannot reconnect, the device goes back
 to the previous one and the tooltip shows why. If the new version runs but cannot be saved
 for the next start, the tooltip says that the next start may use the previous version.
 

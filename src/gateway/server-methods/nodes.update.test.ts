@@ -27,7 +27,8 @@ async function startUpdate(h: NodeEventHarness) {
     .map(([data]) => JSON.parse(String(data)))
     .find((message) => message.event === "node.invoke.request");
   const invoke = expectDefined(frame, "update request sent to the node").payload;
-  const { requestId, targetVersion } = JSON.parse(invoke.paramsJSON);
+  const { targetVersion } = JSON.parse(invoke.paramsJSON);
+  const requestId = "request-1";
   expect(invoke.command).toBe(NODE_UPDATE_COMMAND);
   expect(targetVersion).toBe(VERSION);
   h.nodeRegistry.handleInvokeResult({
@@ -35,10 +36,9 @@ async function startUpdate(h: NodeEventHarness) {
     nodeId: "node-1",
     connId: "old",
     ok: true,
-    payloadJSON: JSON.stringify({ requestId, accepted: true }),
+    payloadJSON: JSON.stringify({ requestId }),
   });
   expect(await pending).toHaveBeenCalledWith(true, { nodeId: "node-1", requestId }, undefined);
-  expect(status(h)).toEqual({ requestId, phase: "preparing", targetVersion });
   await h.send(client, { requestId, phase: "restarting", targetVersion }, "node.update.status");
   return { requestId, targetVersion };
 }

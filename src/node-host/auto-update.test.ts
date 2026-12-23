@@ -314,11 +314,11 @@ describe("requested node update", () => {
     recentActivation();
     const host = start(true);
     await host.advance(0, { discover: 1, prepare: 0 });
-    expect(host.controller.request({ requestId: "request-1" })).toBe(true);
+    const requestId = host.controller.request();
     await host.advance(0, { prepare: 1, pause: 1, restart: 0 });
     await host.advance(30_000, { pause: 2, restart: 0 });
     expect(host.statuses().at(-1)).toMatchObject({
-      requestId: "request-1",
+      requestId,
       phase: "waiting",
       targetVersion: candidate.version,
       reason: expect.stringContaining("active work"),
@@ -328,7 +328,7 @@ describe("requested node update", () => {
     expect(mocks.restart).toHaveBeenCalledWith({
       runtimeRoot: candidate.runtimeRoot,
       version: candidate.version,
-      requestId: "request-1",
+      requestId,
     });
     expect(host.statuses().at(-1)).toMatchObject({ phase: "restarting" });
   });
@@ -338,79 +338,77 @@ describe("requested node update", () => {
     const host = start(true);
     await host.advance(0, { discover: 1 });
     for (const targetVersion of ["2026.9.16", "2026.9.19-beta.1", "2026.9.19"]) {
-      host.controller.request({ requestId: targetVersion, targetVersion });
+      const requestId = host.controller.request(targetVersion);
       await host.advance(0, { prepare: 0 });
       expect(host.statuses().at(-1)).toEqual({
-        requestId: targetVersion,
+        requestId,
         phase: "done",
         targetVersion: "2026.9.17",
         reason: "Already on the newest usable version (2026.9.17).",
       });
     }
     mocks.published.mockResolvedValue({ tag: "2026.9.19", version: "2026.9.19" });
-    host.controller.request({ requestId: "published", targetVersion: "2026.9.19" });
+    host.controller.request("2026.9.19");
     await host.advance(0, { prepare: 1 });
     expect(mocks.prepare).toHaveBeenCalledWith(
       expect.objectContaining({ targetVersion: "2026.9.19" }),
     );
   });
 
-  it.each(["discovery", "download"] as const)(
-    "runs its own target selection when requested during an automatic %s",
+  it("runs its own target selection when requested during an automatic discovery", async () => {
+    const manual = { ...candidate, version: "2026.9.19" };
+    const discovery = hold({ tag: "latest", version: "2026.9.17" });
+    mocks.discover.mockImplementationOnce(() => discovery.promise);
+    mocks.published.mockResolvedValue({ tag: manual.version, version: manual.version });
+    mocks.prepare.mockResolvedValue(manual);
+    const host = start();
+    await host.advance(0, { discover: 1, prepare: 0 });
+    const requestId = host.controller.request(manual.version);
+    discovery.resolve({ tag: "latest", version: "2026.9.17" });
+    await host.advance(0, { prepare: 1, restart: 1, accepted: 1 });
+    expect(mocks.restart).toHaveBeenCalledWith({
+      runtimeRoot: manual.runtimeRoot,
+      version: manual.version,
+      requestId,
+    });
+    expect(host.statuses().map(({ phase }) => phase)).toEqual(["preparing", "restarting"]);
+  });
+
+  it.each(["download", "wait"] as const)(
+    "adopts an automatic update when requested during its %s",
     async (stage) => {
-      const manual = { ...candidate, version: "2026.9.19" };
-      const pending = hold<void>(undefined);
-      if (stage === "discovery") {
-        mocks.discover.mockImplementationOnce(() =>
-          pending.promise.then(() => ({ tag: "latest", version: "2026.9.17" })),
-        );
-      } else {
-        mocks.prepare.mockImplementationOnce(() => pending.promise.then(() => candidate));
+      const download = hold(candidate);
+      if (stage === "download") {
+        mocks.prepare.mockImplementationOnce(() => download.promise);
       }
-      mocks.published.mockResolvedValue({ tag: manual.version, version: manual.version });
-      const host = start();
-      await host.advance(0, { discover: 1, prepare: stage === "download" ? 1 : 0 });
-      mocks.prepare.mockResolvedValue(manual);
-      host.controller.request({ requestId: "manual", targetVersion: manual.version });
-      pending.resolve();
-      await host.advance(0, { restart: 1, accepted: 1 });
+      const host = start(true);
+      await host.advance(0, { prepare: 1, pause: stage === "wait" ? 1 : 0 });
+      const requestId = host.controller.request("2026.9.19");
+      download.resolve(candidate);
+      await host.advance(0, { prepare: 1, restart: 0 });
+      expect(host.statuses().at(-1)).toMatchObject({ requestId, phase: "waiting" });
+      recentActivation();
+      host.runtime.tryPauseForUpdate.mockResolvedValue(true);
+      await host.advance(30_000, { prepare: 1, restart: 1, accepted: 1 });
       expect(mocks.restart).toHaveBeenCalledWith({
-        runtimeRoot: manual.runtimeRoot,
-        version: manual.version,
-        requestId: "manual",
+        runtimeRoot: candidate.runtimeRoot,
+        version: candidate.version,
+        requestId,
       });
-      expect(host.statuses().map(({ phase, targetVersion }) => [phase, targetVersion])).toEqual([
-        ["preparing", manual.version],
-        ["preparing", manual.version],
-        ["restarting", manual.version],
-      ]);
     },
   );
 
-  it("keeps the unsaved-update warning in every later result and after a reconnect", async () => {
-    mocks.discover.mockResolvedValue({ tag: "latest", version: null });
-    const host = start();
-    await host.advance(0, { discover: 1 });
-    const warning = "It could not be saved for the next start.";
-    host.controller.reportOutcome({ requestId: "first", phase: "done", reason: warning });
-    host.controller.request({ requestId: "again" });
-    await host.advance(0, { discover: 2, prepare: 0 });
-    const again = host.statuses().at(-1);
-    expect(again).toMatchObject({ requestId: "again", phase: "done" });
-    expect(again?.reason).toMatch(/^Already on the newest usable version .*It could not be saved/);
+  it("joins a running request and sends its status again", async () => {
+    const host = start(true);
+    await host.advance(0, { prepare: 1 });
+    const requestId = host.controller.request();
+    await host.advance(0, { pause: 2 });
+    const waiting = host.statuses().at(-1);
+    expect(waiting).toMatchObject({ requestId, phase: "waiting" });
     const sent = host.statuses().length;
-    host.controller.wake();
-    await host.advance(0, { discover: 3 });
-    expect(host.statuses().slice(sent)).toEqual([again]);
-
-    mocks.discover.mockResolvedValue({ tag: "latest", version: null, error: "offline" });
-    host.controller.request({ requestId: "offline" });
-    await host.advance(0, { discover: 4 });
-    expect(host.statuses().at(-1)).toMatchObject({
-      requestId: "offline",
-      phase: "failed",
-      reason: expect.stringMatching(/offline.*It could not be saved/),
-    });
+    expect(host.controller.request()).toBe(requestId);
+    await host.advance(0, { prepare: 1, pause: 2 });
+    expect(host.statuses().slice(sent)).toEqual([waiting]);
   });
 
   it("reports a refused state schema and local policy as failures", async () => {
@@ -418,19 +416,19 @@ describe("requested node update", () => {
     const host = start();
     await host.advance(0, { discover: 1 });
     mocks.prepare.mockRejectedValueOnce(new Error("state schema 9 is not supported"));
-    host.controller.request({ requestId: "schema", targetVersion: "2026.9.19" });
+    const refused = host.controller.request("2026.9.19");
     await host.advance(0, { prepare: 1, restart: 0 });
     expect(host.statuses().at(-1)).toMatchObject({
-      requestId: "schema",
+      requestId: refused,
       phase: "failed",
       targetVersion: candidate.version,
       reason: "state schema 9 is not supported",
     });
     mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };
-    host.controller.request({ requestId: "policy" });
+    const disabled = host.controller.request();
     await host.advance(0, { prepare: 1, restart: 0 });
     expect(host.statuses().at(-1)).toMatchObject({
-      requestId: "policy",
+      requestId: disabled,
       phase: "failed",
       reason: expect.stringContaining("nodeHost.autoUpdate.enabled"),
     });

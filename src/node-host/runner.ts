@@ -653,37 +653,21 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
 
   async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
-    const request = safeParseJsonRecord(frame.paramsJSON ?? "");
-    if (typeof request?.requestId !== "string") {
-      await responder.error("INVALID_REQUEST", "requestId required");
-      return;
-    }
-    const { requestId, targetVersion } = request;
-    try {
-      if (canAutoUpdate()) {
-        await loadAutoUpdater();
-      }
-    } catch (error) {
-      await responder.error("UNAVAILABLE", formatErrorMessage(error));
-      return;
-    }
-    const accepted = autoUpdater?.request({
-      requestId,
-      ...(typeof targetVersion === "string" ? { targetVersion } : {}),
-    });
-    if (accepted) {
-      await responder.json({ requestId, accepted });
+    const targetVersion = safeParseJsonRecord(frame.paramsJSON ?? "")?.targetVersion;
+    const requestId = autoUpdater?.request(
+      typeof targetVersion === "string" ? targetVersion : undefined,
+    );
+    if (requestId) {
+      await responder.json({ requestId });
     } else {
-      await responder.error("UNAVAILABLE", "This device is already restarting or stopping.");
+      await responder.error(
+        "UNAVAILABLE",
+        "This device is starting, restarting or stopping. Try again in a moment.",
+      );
     }
   }
 
   async function startAutoUpdate(): Promise<void> {
-    await loadAutoUpdater();
-    autoUpdater?.wake();
-  }
-
-  async function loadAutoUpdater(): Promise<void> {
     autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({
@@ -699,23 +683,24 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       }
     });
     await autoUpdateStart;
+    autoUpdater?.wake();
   }
 
-  const stopWatchingUpdateOutcome = canAutoUpdate()
-    ? onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
-        void loadAutoUpdater().then(
-          () =>
-            autoUpdater?.reportOutcome({
-              requestId,
-              phase: error && version !== VERSION ? "failed" : "done",
-              targetVersion: version,
-              ...(error ? { reason: error } : {}),
-            }),
-          (cause: unknown) =>
-            writeStderrLine(`node host update result failed: ${formatErrorMessage(cause)}`),
-        );
-      })
-    : () => {};
+  if (canAutoUpdate()) {
+    onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
+      void startAutoUpdate().then(
+        () =>
+          autoUpdater?.reportOutcome({
+            requestId,
+            phase: error && version !== VERSION ? "failed" : "done",
+            targetVersion: version,
+            ...(error ? { reason: error } : {}),
+          }),
+        (cause: unknown) =>
+          writeStderrLine(`node host update result failed: ${formatErrorMessage(cause)}`),
+      );
+    });
+  }
 
   let stopping = false;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
@@ -729,7 +714,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   };
   const stopClientAndMcp = async () => {
     stopping = true;
-    stopWatchingUpdateOutcome();
     try {
       autoUpdateAbort.abort();
       await autoUpdateStart?.catch(() => undefined);

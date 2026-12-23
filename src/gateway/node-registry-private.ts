@@ -722,28 +722,22 @@ export function settleNodeUpdateOnConnect(
   if (!status) {
     return;
   }
-  if (status.phase === "done" || status.phase === "failed") {
-    const order = compareOpenClawVersions(version, status.targetVersion) ?? -1;
-    if (status.phase === "done" ? order !== 0 : order >= 0) {
-      setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
-    }
-    return;
-  }
-  const { requestId, targetVersion } = status;
-  setNodeUpdateStatus(
-    nodeRegistry,
-    nodeId,
-    status.phase !== "restarting"
-      ? undefined
-      : version === targetVersion
-        ? { requestId, phase: "done", targetVersion }
+  const { requestId, phase, targetVersion } = status;
+  const reached = (compareOpenClawVersions(version, targetVersion) ?? -1) >= 0;
+  if (phase === "restarting") {
+    setNodeUpdateStatus(nodeRegistry, nodeId, {
+      requestId,
+      targetVersion,
+      ...(reached
+        ? { phase: "done" as const }
         : {
-            requestId,
-            phase: "failed",
-            targetVersion,
+            phase: "failed" as const,
             reason: `The node reconnected on ${version ?? "an unknown version"} instead of ${targetVersion ?? "the new version"}.`,
-          },
-  );
+          }),
+    });
+  } else if (phase === "failed" ? reached : phase !== "done" || version !== targetVersion) {
+    setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
+  }
 }
 
 export function invokeLifecycleNodeRegistry(

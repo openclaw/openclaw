@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   ErrorCodes,
   errorShape,
@@ -25,12 +25,7 @@ import {
 import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
 import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
-import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "../events.js";
-import {
-  invokeNodeUpdate,
-  readNodeUpdateStatus,
-  setNodeUpdateStatus,
-} from "../node-registry-private.js";
+import { invokeNodeUpdate } from "../node-registry-private.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import type { NodeSession } from "../node-session.types.js";
 import { invalidateNodeWakeState } from "../node-wake-state.js";
@@ -400,27 +395,13 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const publish = (status: ReturnType<typeof readNodeUpdateStatus>) => {
-        setNodeUpdateStatus(context.nodeRegistry, nodeId, status);
-        context.broadcast(
-          GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
-          { nodeId },
-          { dropIfSlow: true },
-        );
-      };
-      const previous = readNodeUpdateStatus(context.nodeRegistry, nodeId);
-      const requestId = randomUUID();
-      publish({ requestId, phase: "preparing", targetVersion: VERSION });
       const result = await invokeNodeUpdate(context.nodeRegistry, {
         nodeId,
         expectedConnId: session.connId,
-        params: { requestId, targetVersion: VERSION },
+        params: { targetVersion: VERSION },
         timeoutMs: 30_000,
       });
       if (!result.ok) {
-        if (readNodeUpdateStatus(context.nodeRegistry, nodeId)?.requestId === requestId) {
-          publish(previous);
-        }
         respond(
           false,
           undefined,
@@ -431,6 +412,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const requestId = safeParseJsonRecord(result.payloadJSON ?? "")?.requestId;
       respond(true, { nodeId, requestId }, undefined);
     });
   },

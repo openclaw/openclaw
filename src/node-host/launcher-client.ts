@@ -107,9 +107,9 @@ export type NodeUpdateOutcome = { requestId: string; version: string; error?: st
 /** The launcher sends this once, to the process that connects after an explicit update. */
 export function onNodeHostLauncherUpdateOutcome(
   listener: (outcome: NodeUpdateOutcome) => void,
-): () => void {
+): void {
   const target: EventEmitter = launcherChannel() ?? process;
-  const onMessage = (message: unknown) => {
+  target.on("message", (message: unknown) => {
     if (
       isRecord(message) &&
       message.type === "openclaw.node.update-outcome" &&
@@ -122,9 +122,7 @@ export function onNodeHostLauncherUpdateOutcome(
         ...(typeof message.error === "string" ? { error: message.error } : {}),
       });
     }
-  };
-  target.on("message", onMessage);
-  return () => target.off("message", onMessage);
+  });
 }
 
 function requestLauncherReply(request: object, responseType: string): Promise<void> {

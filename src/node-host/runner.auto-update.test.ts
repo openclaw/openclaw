@@ -323,7 +323,7 @@ describe("node runner auto-update handoff", () => {
           id: "invoke-1",
           nodeId: "device-test",
           command: "node.update.v1",
-          paramsJSON: JSON.stringify({ requestId: "request-1" }),
+          paramsJSON: JSON.stringify({ targetVersion: VERSION }),
         },
       });
       const sentStatuses = () =>
@@ -335,14 +335,15 @@ describe("node runner auto-update handoff", () => {
         });
       await vi.waitFor(() =>
         expect(sentStatuses()).toContainEqual(
-          expect.objectContaining({ requestId: "request-1", phase: "done" }),
+          expect.objectContaining({ requestId: expect.any(String), phase: "done" }),
         ),
       );
+      const [{ requestId }] = sentStatuses();
       expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
         id: "invoke-1",
         nodeId: "device-test",
         ok: true,
-        payloadJSON: JSON.stringify({ requestId: "request-1", accepted: true }),
+        payloadJSON: JSON.stringify({ requestId }),
       });
       expect(mocks.activeRuntime.invoke).not.toHaveBeenCalled();
 
