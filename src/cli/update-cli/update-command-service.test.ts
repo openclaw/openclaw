@@ -439,6 +439,7 @@ describe("maybeRestartService", () => {
       }),
     );
     expect(result.steps).toContainEqual(expect.objectContaining({ warnings: [warning] }));
+    expect(result.verification?.settled).not.toBe(false);
   });
   it("records measured reconciliation child timing in the outcome and run history", async () => {
     const { result, restart, read } = await serviceHistory(
@@ -569,6 +570,7 @@ describe("maybeRestartService", () => {
           expect(result.steps[0]?.advisory?.message).toContain(outcome);
           return;
         }
+        expect(result.verification?.settled).toBe(false);
         if (outcome !== "definition unchanged") {
           expect(result.steps[0]?.advisory?.message).toContain(outcome);
         }
@@ -805,6 +807,7 @@ describe("maybeRestartService", () => {
       expect(onVerificationFailure).not.toHaveBeenCalled();
       expect(result.status).toBe("ok");
       if (scenario !== "unmasked") {
+        expect(result.verification?.settled).toBe(false);
         expect(result.steps).toContainEqual(
           expect.objectContaining({
             exitCode: 0,

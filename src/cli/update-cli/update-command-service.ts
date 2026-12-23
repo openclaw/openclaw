@@ -274,6 +274,7 @@ export async function maybeRestartService(
     }
     await recordFailedUpdateGatewayState(params.opts.run, activation.serviceEnv, assertCurrent);
     assertCurrent();
+    activation.result.verification = { ...activation.result.verification, settled: false };
     return "reconciliation-pending" as const;
   };
   const serviceDefinitionRefused = async (refusal: SystemdServiceStartRefusal) => {
@@ -287,6 +288,7 @@ export async function maybeRestartService(
       await recordFailedUpdateGatewayState(params.opts.run, activation.serviceEnv, assertCurrent);
       assertCurrent();
     }
+    activation.result.verification = { ...activation.result.verification, settled: false };
     return "reconciliation-pending" as const;
   };
   const assertRestartFailureCurrent = (failure: unknown) => {

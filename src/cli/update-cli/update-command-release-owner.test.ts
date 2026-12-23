@@ -216,7 +216,13 @@ async function converted(relativeSlot = "openclaw") {
 
 it.each([
   { name: "explicit release switch", channel: "stable", keep: false },
-  { name: "explicit node-only switch", tag: "1.0.0", nodeOnly: true, keep: false },
+  {
+    name: "explicit node-only switch",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "no-service",
+    keep: false,
+  },
   { name: "plain update", keep: true },
   { name: "automatic file target", tag: "file:/installed", automatic: true, keep: true },
   { name: "dry run", channel: "stable", dryRun: true, keep: true },
@@ -309,7 +315,7 @@ it.each([
         process.exitCode = failed ? 1 : 0;
         if (pending) {
           const run = { runId: createUpdateRun({ trigger: "cli" }).runId, env: process.env };
-          const reconciliation = pending === "reconciliation" || pending === "reconciled";
+          const reconciliation = ["reconciliation", "reconciled", "no-service"].includes(pending);
           const startFailed = pending === "start-failed";
           const result: UpdateRunResult = {
             status: reconciliation || startFailed ? "ok" : "skipped",
@@ -320,14 +326,20 @@ it.each([
                 : "gateway-readiness-unverified",
             mode: "npm",
             steps: reconciliation || startFailed ? [] : (readinessPending.steps ?? []),
-            verification: startFailed ? { serviceRunning: false } : undefined,
+            verification: startFailed
+              ? { serviceRunning: false }
+              : pending === "reconciliation"
+                ? { settled: false }
+                : undefined,
             durationMs: 0,
           };
           if (reconciliation) {
             recordServiceReconciliationWarning(
               result,
               process.env,
-              "Service definition needs repair.",
+              pending === "no-service"
+                ? "Gateway restart skipped: no Gateway service or listener is running."
+                : "Service definition needs repair.",
             );
           }
           if (pending === "reconciled") {

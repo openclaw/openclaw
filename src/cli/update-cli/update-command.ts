@@ -78,13 +78,11 @@ export async function updateCommand(
   const opts: UpdateCommandOptions = {
     ...inputOpts,
     onResult(result) {
-      const verified = result.steps.findLast((step) => step.name === "gateway verification");
       restartUnconfirmed =
         inputOpts.restart !== false &&
         (isUpdateGatewayReadinessPending(result) ||
           result.verification?.serviceRunning === false ||
-          (!(verified?.exitCode === 0 && !verified.advisory) &&
-            result.steps.some((step) => step.name === "managed-service-reconciliation")));
+          result.verification?.settled === false);
       inputOpts.onResult?.(result);
     },
   };
