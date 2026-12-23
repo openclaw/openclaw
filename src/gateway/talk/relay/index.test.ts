@@ -1744,8 +1744,10 @@ describe("talk realtime gateway relay", () => {
     if (!relay) {
       throw new Error("missing relay fixture");
     }
-    if (forced) {
-      const handle = relay.harness.forcedConsults.prepare("And the photos?", { id: "steered" });
+    const handle = forced
+      ? relay.harness.forcedConsults.prepare("And the photos?", { id: "steered" })
+      : undefined;
+    if (handle) {
       relay.harness.forcedConsults.markStarted(handle);
     }
     consultCall(captured.request, "steered-item", forced ? "native-steered" : "steered", "Photos?");

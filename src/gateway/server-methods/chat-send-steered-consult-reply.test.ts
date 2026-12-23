@@ -4,6 +4,10 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import {
+  PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+  renderClassifiedAssistantRequestFailureCopy,
+} from "../../shared/provider-run-failure-presentation.js";
 import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../shared/run-failure-notice.js";
 import { TALK_CONSULT_VOICE_REPLY_FIELD } from "../../shared/talk-consult-voice-reply.js";
 import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
@@ -222,7 +226,42 @@ describe("steered realtime Talk consult reply", () => {
       "hidden provider details",
       { errorNotice: "Provider is busy. Try again." },
       { messages: { providerErrorDetails: { direct: false } } },
-      "Provider is busy. Try again.",
+      RUN_FAILURE_FALLBACK_SUMMARY,
+    ],
+    [
+      "a raw error notice without a public summary",
+      {
+        livenessState: "blocked",
+        errorNotice:
+          "LLM request rejected: ENOENT: PRIVATE_DIAGNOSTIC /home/agent/.openclaw/x.jsonl",
+        errorObservation: {
+          provider: "stub",
+          model: "scripted",
+          failoverReason: "format",
+          providerRuntimeFailureKind: "schema",
+          httpStatus: 400,
+        },
+      },
+      undefined,
+      PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+    ],
+    [
+      "a raw notice with an error details suffix",
+      {
+        errorNotice: "PRIVATE_DIAGNOSTIC rejected\n\nError details: upstream said no",
+        errorObservation: { failoverReason: "rate_limit", httpStatus: 429 },
+      },
+      undefined,
+      renderClassifiedAssistantRequestFailureCopy({ reason: "rate_limit", status: 429 }),
+    ],
+    [
+      "an auth failure",
+      {
+        errorNotice: "PRIVATE_DIAGNOSTIC 401 for key in /home/agent/.openclaw/auth.json",
+        errorObservation: { failoverReason: "auth", httpStatus: 401 },
+      },
+      undefined,
+      renderClassifiedAssistantRequestFailureCopy({ reason: "auth", status: 401 }),
     ],
   ] as const)(
     "never exposes the private provider error for %s",
