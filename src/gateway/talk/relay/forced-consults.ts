@@ -29,7 +29,7 @@ import {
 } from "./state.js";
 
 const FORCED_CONSULT_FALLBACK_DELAY_MS = 200;
-const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
+export const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
 
 const FORCED_CONSULT_CHECKING_PROMPT = [
   "Briefly tell the person that you are checking with OpenClaw.",

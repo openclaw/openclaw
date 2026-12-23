@@ -33,6 +33,7 @@ import {
 import { createRelayAgentRunRegistration } from "./agent-consult.js";
 import { scheduleRelayCancellationDeadline } from "./cancellation-deadline.js";
 import {
+  FORCED_CONSULT_RESULT_MAX_CHARS,
   buildAlreadyDeliveredToolResult,
   submitForcedTalkRealtimeRelayToolResult,
   submitRelayAgentControlProviderResults,
@@ -325,7 +326,7 @@ export function submitTalkRealtimeRelayToolResult(
     params.result,
     session.spokenSteeredReplies?.get(runId),
   );
-  const forced = session.harness.forcedConsults.handles().some(({ id }) => id === params.callId);
+  const forced = isForcedConsultCall(session, params.callId);
   return submitRelayToolResult(
     spoken?.allSpoken
       ? {
@@ -339,6 +340,10 @@ export function submitTalkRealtimeRelayToolResult(
         }
       : { ...params, result: spoken?.result ?? params.result },
   );
+}
+
+function isForcedConsultCall(session: RelaySession, callId: string): boolean {
+  return session.harness.forcedConsults.handles().some(({ id }) => id === callId);
 }
 
 function relayCallsForRun(connId: string, runId: string) {
@@ -366,6 +371,10 @@ export function submitTalkRealtimeRelayRunResult(params: {
     const epoch = session.toolResultEpoch;
     const superseded =
       session.pendingFinalToolResults.has(callId) || session.toolCalls.hasCancelled(callId);
+    // Forced consults speak a capped prompt, so a longer reply was not heard in full.
+    const cut =
+      isForcedConsultCall(session, callId) &&
+      (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
     const submit = async () => {
       await submitTalkRealtimeRelayToolResult({
         relaySessionId: session.id,
@@ -375,6 +384,7 @@ export function submitTalkRealtimeRelayRunResult(params: {
       });
       if (
         spoken &&
+        !cut &&
         !superseded &&
         session.toolResultEpoch === epoch &&
         session.toolCalls.isAgentCompleted(callId)

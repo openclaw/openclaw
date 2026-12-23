@@ -1824,6 +1824,42 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    { label: "forced at the speech limit", forced: true, length: 1_800, removed: true },
+    { label: "forced over the speech limit", forced: true, length: 1_801, removed: false },
+    { label: "native over the speech limit", forced: false, length: 1_801, removed: true },
+  ])(
+    "counts a steered reply as spoken only in full: $label",
+    async ({ forced, length, removed }) => {
+      const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+      const { captured, session } = await createRunRelay({ submitToolResult });
+      const relay = expectDefined(relaySessions.get(session.relaySessionId), "relay fixture");
+      consultCall(captured.request, "call-1", "call-1", "Check the storage");
+      if (forced) {
+        relay.harness.forcedConsults.markStarted(
+          expectDefined(
+            relay.harness.forcedConsults.prepare("And the photos?", { id: "steered" }),
+            "forced consult",
+          ),
+        );
+      } else {
+        consultCall(captured.request, "steered-item", "steered", "And the photos?");
+      }
+      await registerRun(session, "steered", "run-steered");
+      const reply = "a".repeat(length);
+      submitSteeredReply(reply, "run-1");
+      await nextEventLoopTurn();
+
+      await submitResult(session, "call-1", { result: `${reply}\n\nStorage is fine.` });
+
+      expect(submitToolResult).toHaveBeenLastCalledWith(
+        "call-1",
+        { result: removed ? "Storage is fine." : `${reply}\n\nStorage is fine.` },
+        undefined,
+      );
+    },
+  );
+
   it("leaves the call to the client when the provider rejects the run result", async () => {
     const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
     submitToolResult.mockRejectedValueOnce(new Error("offline"));
