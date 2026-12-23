@@ -382,7 +382,7 @@ export async function runSetupMigrationImport(params: {
       let ctx: MigrationProviderContext = {
         config: targetConfig,
         stateDir,
-        source: sourceDir,
+        source: detection?.source && !params.opts.importSource?.trim() ? undefined : sourceDir,
         overwrite: false,
         logger: migrationLogger,
         includeSecrets: importSecrets,
