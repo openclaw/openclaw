@@ -6,6 +6,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { decryptAuditText } from "../protocol/audit.js";
 import {
   bodyHash,
+  REEF_ENVELOPE_MAX_AGE_SECONDS,
   validateMessageBody,
   type Envelope,
   type MessageBody,
@@ -39,6 +40,7 @@ import {
 
 export type ReefOutboundFailure =
   | { kind: "unapproved" | "review-expired" | "peer-changed" | "duplicate" }
+  | { kind: "awaiting-receipt" }
   | { kind: "review-capacity" }
   | { kind: "composition-failed" }
   | {
@@ -160,9 +162,6 @@ export function runReefOutboundOperation(
     ) {
       return { kind: "unapproved" };
     }
-    if (delivery !== undefined) {
-      return { kind: "duplicate" };
-    }
     const to = formatHandleEpoch(input.peer, friend.keyEpoch);
     let body = input.body;
     let resendDisabled = input.resendDisabled;
@@ -248,6 +247,21 @@ export function runReefOutboundOperation(
           })
         : [];
     let resumed = candidates[0];
+    if (delivery !== undefined) {
+      if (!input.resumeReview && resumed?.value.approved && !resumed.value.recipient) {
+        const saved = ReefOutboundDeliverySchema.parse(delivery);
+        if (
+          !saved.rejection &&
+          saved.bodyHash === proposalHash &&
+          matchesReefPeerIdentity(friend, saved.recipient) &&
+          saved.sentAt &&
+          now < saved.sentAt + REEF_ENVELOPE_MAX_AGE_SECONDS * 1000
+        ) {
+          return { kind: "awaiting-receipt" };
+        }
+      }
+      return { kind: "duplicate" };
+    }
     if (resumed && (input.resumeReview || resumed.value.approved === true)) {
       const saved = findReefProposal(
         tx,

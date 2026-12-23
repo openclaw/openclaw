@@ -140,7 +140,9 @@ describe("reefOutboundAdapter", () => {
   });
 
   it("keeps only held conversation turns queued for reply correlation", async () => {
-    const { flow } = await createFlow({ verdicts: [{ ...allow, decision: "review" }] });
+    const { flow, stores, relay } = await createFlow({
+      verdicts: [{ ...allow, decision: "review" }],
+    });
     const authority = createReefRuntimeAuthority();
     authority.activate({ flow, friends: {}, reviews: {} } as never);
     try {
@@ -153,6 +155,12 @@ describe("reefOutboundAdapter", () => {
           ...(preparedMessageId ? { retryAfterReview: true } : {}),
         });
       }
+      const held = (await stores.reviews.list()).find((review) => review.id === messageId);
+      await flow.decideReview(held!.approvalDigest, true);
+      await expect(
+        reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+      ).rejects.toMatchObject({ retryAfterReview: true });
+      expect(relay.sendEnvelope).toHaveBeenCalledOnce();
     } finally {
       authority.release();
     }

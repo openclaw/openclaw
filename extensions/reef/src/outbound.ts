@@ -15,6 +15,7 @@ import {
   isPermanentReefOutboundRejection,
   prepareReefMessageId,
   type ReefMessageFlow,
+  ReefReviewPendingError,
 } from "./flow.js";
 import { getActiveReef } from "./runtime.js";
 
@@ -121,7 +122,10 @@ async function send({
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
     }
-    if (cause instanceof PipelineError && cause.reviewOutcome === "pending") {
+    if (
+      cause instanceof ReefReviewPendingError ||
+      (cause instanceof PipelineError && cause.reviewOutcome === "pending")
+    ) {
       throw new PlatformMessageNotDispatchedError(cause.message, {
         cause,
         retryable: preparedMessageId ? "after_review" : false,

@@ -83,6 +83,8 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
       );
     case "peer-changed":
       throw new ReefPeerTrustChangedError(peer);
+    case "awaiting-receipt":
+      throw new ReefReviewPendingError("Reef is waiting for confirmation of this message.");
     case "duplicate":
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     case "review-capacity":
@@ -124,6 +126,7 @@ type ReefSendContext = {
 };
 
 export class ReefReviewSendError extends Error {}
+export class ReefReviewPendingError extends Error {}
 
 export class ReefMessageFlow {
   private readonly parkedEntries = new Map<
@@ -241,6 +244,9 @@ export class ReefMessageFlow {
     const id = approval?.id ?? context.messageId ?? prepareReefMessageId();
     const pendingKey = `${peer}:${id}`;
     if (this.pendingOutbound.has(pendingKey)) {
+      if (context.messageId && this.pendingOutbound.get(pendingKey)) {
+        throw new ReefReviewPendingError("Reef is already sending this message.");
+      }
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     }
     if (
