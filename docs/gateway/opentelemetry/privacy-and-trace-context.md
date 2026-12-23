@@ -31,7 +31,7 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
-Tool calls to HTTP and SSE MCP servers carry the same header, sent only to the configured server URL's origin. If the server's `headers` config already sets `traceparent`, that value is kept.
+MCP trace propagation is off by default. To let a trusted server and its proxies correlate requests with your traces, enable trace export and set `mcp.servers.<name>.propagateTraceparent: true`. OpenClaw adds `traceparent` only to Streamable HTTP and SSE resource POSTs on the configured origin, checking each redirect. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
 
 ## Control UI browser telemetry
 

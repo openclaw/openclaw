@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { formatPropagatedDiagnosticTraceparent } from "../infra/diagnostic-trace-propagation.js";
+import {
+  formatPropagatedDiagnosticTraceparent,
+  hasDiagnosticTracePropagationConsumer,
+} from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
@@ -12,15 +15,6 @@ import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-opti
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
-
-const fetchWithUndiciGuard = async (
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> =>
-  (await loadUndiciRuntimeDeps().fetch(
-    input instanceof Request ? input.url : input,
-    init as Parameters<ReturnType<typeof loadUndiciRuntimeDeps>["fetch"]>[1],
-  )) as unknown as Response;
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
@@ -65,32 +59,30 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   };
 }
 
-function withActiveTraceparent(
-  request: ReturnType<typeof resolveFetchRequest>,
-  scopedOrigin: string | undefined,
-): RequestInit | undefined {
-  const init = request.init;
+function withMcpTraceparent(url: string | URL, init: RequestInit | undefined, origin: string) {
   if (
     init?.method?.toUpperCase() !== "POST" ||
-    !scopedOrigin ||
-    new URL(request.url).origin !== scopedOrigin
+    !hasDiagnosticTracePropagationConsumer() ||
+    new URL(url).origin !== origin
   ) {
     return init;
   }
   const headers = new Headers(init.headers);
-  const traceparent = headers.has("traceparent")
-    ? undefined
-    : formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext());
-  if (!traceparent) {
+  if (headers.has("traceparent")) {
     return init;
   }
-  headers.set("traceparent", traceparent);
+  const parent = formatPropagatedDiagnosticTraceparent(getActiveDiagnosticTraceContext());
+  if (!parent) {
+    return init;
+  }
+  headers.set("traceparent", parent);
   return { ...init, headers };
 }
 
 function buildMcpHttpFetchWithRedirectPolicy(
   params: McpHttpFetchParams,
   redirectPolicy: "replay" | "reject",
+  propagateTraceparent = false,
 ): FetchLike {
   const needsCustomDispatcher =
     params.sslVerify === false || Boolean(params.clientCert || params.clientKey);
@@ -99,6 +91,17 @@ function buildMcpHttpFetchWithRedirectPolicy(
     ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.resourceUrl)
     : undefined;
   const guardedFetch = params.dedicatedConnection ? fetchWithSsrFGuard : fetchWithProviderHttpGuard;
+
+  async function fetchWithUndiciGuard(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const url = input instanceof Request ? input.url : input;
+    const requestInit =
+      propagateTraceparent && scopedOrigin ? withMcpTraceparent(url, init, scopedOrigin) : init;
+    const { fetch } = loadUndiciRuntimeDeps();
+    return (await fetch(url, requestInit as Parameters<typeof fetch>[1])) as unknown as Response;
+  }
 
   let customConnect: Record<string, unknown> | undefined;
   const resolveCustomDispatcherPolicy = (url: URL): PinnedDispatcherPolicy | undefined => {
@@ -127,7 +130,7 @@ function buildMcpHttpFetchWithRedirectPolicy(
     const guardedFetchOptions = {
       outboundHttpFamily: "mcp" as const,
       url: request.url,
-      init: withActiveTraceparent(request, scopedOrigin),
+      init: request.init,
       fetchImpl: fetchWithUndiciGuard,
       maxRedirects: MCP_HTTP_MAX_REDIRECTS,
       ...(redirectPolicy === "reject"
@@ -162,8 +165,10 @@ function buildMcpHttpFetchWithRedirectPolicy(
   };
 }
 
-export function buildMcpHttpFetch(params: McpHttpFetchParams): FetchLike {
-  return buildMcpHttpFetchWithRedirectPolicy(params, "replay");
+export function buildMcpHttpFetch(
+  params: McpHttpFetchParams & { propagateTraceparent?: boolean },
+): FetchLike {
+  return buildMcpHttpFetchWithRedirectPolicy(params, "replay", params.propagateTraceparent);
 }
 
 export function buildMcpOAuthHttpFetch(params: McpOAuthHttpFetchParams): FetchLike {

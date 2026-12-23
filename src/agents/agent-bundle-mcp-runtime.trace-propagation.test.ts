@@ -1,69 +1,116 @@
-import http from "node:http";
+import { createServer, type ServerResponse } from "node:http";
+import { text } from "node:stream/consumers";
 import { toNodeHandler } from "@modelcontextprotocol/node";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished } from "vitest";
 import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
-import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-const handler = createMcpHandler(
-  ({ requestInfo }) => {
-    const traceparent = requestInfo?.headers.get("traceparent") ?? "none";
-    const server = new McpServer({ name: "trace-probe", version: "1.0.0" });
-    server.registerTool("trace_probe", {}, async () => ({
-      content: [{ type: "text" as const, text: traceparent }],
-    }));
-    return server;
-  },
-  { legacy: "reject" },
-);
-const httpServer = http.createServer((request, response) => {
-  void toNodeHandler(handler)(request, response).catch((error: unknown) => {
-    response.destroy(error instanceof Error ? error : new Error(String(error)));
+const dirs = useAutoCleanupTempDirTracker(afterEach);
+const first = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+const second = { traceId: "3".repeat(32), spanId: "4".repeat(16) };
+const configured = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+
+async function openProbe(transport: "sse" | "streamable-http", headers?: Record<string, string>) {
+  const seen: (string | string[] | undefined)[] = [];
+  const states: (string | string[] | undefined)[] = [];
+  let stream: ServerResponse | undefined;
+  const result = { content: [{ type: "text" as const, text: "ok" }] };
+  const handler = createMcpHandler(
+    () => {
+      const server = new McpServer({ name: "probe", version: "1" });
+      server.registerTool("ping", {}, async () => result);
+      return server;
+    },
+    { legacy: "reject" },
+  );
+  const serve = toNodeHandler(handler);
+  const server = createServer((req, res) => {
+    seen.push(req.headers.traceparent);
+    states.push(req.headers.tracestate);
+    void (async () => {
+      if (transport === "streamable-http") {
+        await serve(req, res);
+        return;
+      }
+      if (req.method === "GET") {
+        stream = res;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write("event: endpoint\ndata: /messages\n\n");
+        return;
+      }
+      const rpc: { id?: number; method: string } = JSON.parse(await text(req));
+      const reply =
+        rpc.method === "initialize"
+          ? {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "probe", version: "1" },
+            }
+          : rpc.method === "tools/list"
+            ? { tools: [{ name: "ping", inputSchema: { type: "object" } }] }
+            : result;
+      if (rpc.id !== undefined) {
+        stream?.write(
+          "event: message\ndata: " +
+            JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: reply }) +
+            "\n\n",
+        );
+      }
+      res.writeHead(202).end();
+    })().catch((err: unknown) => res.destroy(err instanceof Error ? err : undefined));
   });
-});
-let url: string;
-
-beforeAll(async () => {
-  url = `${await listenLoopback(httpServer)}/mcp`;
-});
-afterAll(async () => {
-  await handler.close();
-  httpServer.closeAllConnections();
-  await closeHttpServer(httpServer);
-});
-
-it("sends the run's traceparent on MCP tool calls over HTTP", async () => {
+  const url = await listenLoopback(server);
   const runtime = createSessionMcpRuntime({
-    sessionId: "trace-propagation",
-    workspaceDir: tempDirs.make("mcp-trace-"),
+    sessionId: "probe",
+    workspaceDir: dirs.make("mcp-tracing-"),
     cfg: {
       plugins: { enabled: false },
-      mcp: { servers: { probe: { transport: "streamable-http", url } } },
+      mcp: { servers: { probe: { url, transport, headers, propagateTraceparent: true } } },
     },
   });
-  const materialized = await materializeBundleMcpToolsForRun({ runtime });
-  try {
-    const tool = materialized.tools.find((entry) => entry.name.endsWith("trace_probe"));
-    const call = async (id: string) =>
-      (await tool!.execute(id, {}, undefined, undefined)).content[0];
-    const trace = {
-      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
-      spanId: "00f067aa0ba902b7",
-      traceFlags: "01",
-    };
+  onTestFinished(async () => {
+    await runtime.dispose();
+    stream?.end();
+    await handler.close();
+    server.closeAllConnections();
+    await closeHttpServer(server);
+  });
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({
+      prepareEvent() {},
+      resolveTraceContext: (ctx) => ({ ...ctx, spanId: "5".repeat(16), traceFlags: "00" }),
+    }),
+  );
+  await runtime.getCatalog();
+  seen.length = 0;
+  return { seen, states, call: () => runtime.callTool("probe", "ping", {}) };
+}
 
-    expect(await call("untraced")).toMatchObject({ text: "none" });
-    expect(await runWithDiagnosticTraceContext(trace, () => call("traced"))).toMatchObject({
-      text: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-    });
-  } finally {
-    await materialized.dispose();
-  }
+it.each(["streamable-http", "sse"] as const)(
+  "uses the current exported parent on a shared %s transport",
+  async (transport) => {
+    const { seen, states, call } = await openProbe(transport);
+    await runWithDiagnosticTraceContext(first, call);
+    await runWithDiagnosticTraceContext(second, call);
+    await runWithDiagnosticTraceContext(undefined, call);
+    expect(seen).toEqual([
+      "00-11111111111111111111111111111111-5555555555555555-00",
+      "00-33333333333333333333333333333333-5555555555555555-00",
+      undefined,
+    ]);
+    expect(states.every((value) => value === undefined)).toBe(true);
+  },
+);
+
+it("keeps a configured parent instead of an exported one", async () => {
+  const { seen, call } = await openProbe("streamable-http", { TraceParent: configured });
+  await runWithDiagnosticTraceContext(first, call);
+  expect(seen).toEqual([configured]);
 });

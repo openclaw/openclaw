@@ -155,6 +155,9 @@ const schemaCases: Array<[string, unknown, boolean]> = [
     true,
   ],
   ["mcp.apps.sandboxPort", 65536, false],
+  ["mcp.servers.probe.propagateTraceparent", true, true],
+  ["mcp.servers.probe.propagateTraceparent", "true", false],
+  ["nodeHost.mcp.servers.probe.propagateTraceparent", false, true],
   ...[
     "https://mcp-apps.example.com/path",
     "https://mcp-apps.example.com?query=1",

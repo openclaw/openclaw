@@ -9,10 +9,11 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { buildMcpHttpFetch, buildMcpOAuthHttpFetch } from "./mcp-http-fetch.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
+import * as pool from "./provider-transport-dispatcher-pool.js";
 
 const testGlobal = globalThis as Record<string, unknown>;
 const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
@@ -106,7 +107,7 @@ describe("MCP HTTP fetch helpers", () => {
   });
 
   afterEach(async () => {
-    await closeProviderTransportDispatcherPool();
+    await pool.closeProviderTransportDispatcherPool();
     vi.unstubAllEnvs();
     delete testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY];
   });
@@ -127,7 +128,7 @@ describe("MCP HTTP fetch helpers", () => {
     });
     const resourceUrl = await listenLoopback(server);
     onTestFinished(async () => {
-      await closeProviderTransportDispatcherPool();
+      await pool.closeProviderTransportDispatcherPool();
       await closeHttpServer(server);
     });
     let admitted = true;
@@ -153,7 +154,7 @@ describe("MCP HTTP fetch helpers", () => {
     await expect(createClient()(resourceUrl)).rejects.toThrow("MCP authority retired");
     expect(requests).toBe(6);
     expect(sockets.size).toBeLessThan(requests);
-    await closeProviderTransportDispatcherPool();
+    await pool.closeProviderTransportDispatcherPool();
     await Promise.all(closed);
   });
 
@@ -258,33 +259,94 @@ describe("MCP HTTP fetch helpers", () => {
     },
   );
 
-  it("sends the active traceparent only on POSTs to the MCP resource origin", async () => {
-    const trace = {
-      traceId: "4bf92f3577b34da6a3ce929d0e0e4736",
-      spanId: "00f067aa0ba902b7",
-      traceFlags: "01",
-    };
-    const fetch = buildMcpHttpFetch({ resourceUrl: "https://mcp.example.com/mcp" });
-    const callerTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+  describe("automatic traceparent", () => {
+    const resourceUrl = "https://mcp.example.test/mcp";
+    const trace = { traceId: "a".repeat(32), spanId: "b".repeat(16) };
+    const parent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+    const config = { resourceUrl, propagateTraceparent: true };
+    const observed = () => fetchCalls.map((init) => new Headers(init?.headers).get("traceparent"));
+    function enableExport() {
+      onTestFinished(
+        registerDiagnosticTracePropagationBridge({
+          prepareEvent() {},
+          resolveTraceContext: (active) => active,
+        }),
+      );
+    }
 
-    await fetch("https://mcp.example.com/mcp", { method: "POST" });
-    await runWithDiagnosticTraceContext(trace, async () => {
-      await fetch("https://mcp.example.com/mcp", { method: "POST" });
-      await fetch("https://mcp.example.com/mcp", {
-        method: "POST",
-        headers: { traceparent: callerTraceparent },
+    it("requires both server consent and an active exporter, never on the authorization fetch", async () => {
+      const resource = buildMcpHttpFetch(config);
+      const post = { method: "POST" };
+      await runWithDiagnosticTraceContext(trace, async () => {
+        await resource(resourceUrl, post);
+        enableExport();
+        await buildMcpHttpFetch({ resourceUrl })(resourceUrl, post);
+        await buildMcpOAuthHttpFetch(config)("https://mcp.example.test/token", post);
+        await resource("https://mcp.example.test:8443/mcp", post);
+        await resource(resourceUrl, { method: "GET" });
+        await resource(resourceUrl, { method: "DELETE" });
+        await resource(resourceUrl, post);
       });
-      await fetch("https://mcp.example.com/mcp", { method: "GET" });
-      await fetch("https://auth.example.com/token", { method: "POST" });
+      expect(observed()).toEqual([null, null, null, null, null, null, parent]);
     });
 
-    expect(fetchCalls.map((init) => new Headers(init?.headers).get("traceparent"))).toEqual([
-      null,
-      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-      callerTraceparent,
-      null,
-      null,
-    ]);
+    it("applies config, a per-hop provider, then the automatic fallback in that order", async () => {
+      enableExport();
+      const configured = "00-00112233445566778899aabbccddeeff-ffeeddccbbaa9988-00";
+      const provider = "00-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-ffffffffffffffff-01";
+      const guard = pool.fetchWithProviderHttpGuard;
+      const spy = vi.spyOn(pool, "fetchWithProviderHttpGuard").mockImplementation((opts) => {
+        const dispatch = opts.fetchImpl;
+        assert(dispatch);
+        return guard({
+          ...opts,
+          fetchImpl(input, init) {
+            const headers = new Headers(init?.headers);
+            if (!headers.has("traceparent")) {
+              headers.set("traceparent", provider);
+            }
+            return dispatch(input, { ...init, headers });
+          },
+        });
+      });
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
+      await runWithDiagnosticTraceContext(trace, async () => {
+        const fetch = buildMcpHttpFetch(config);
+        await fetch(resourceUrl, { method: "POST", headers: { TraceParent: configured } });
+        await fetch(resourceUrl, { method: "POST" });
+        spy.mockRestore();
+        await buildMcpHttpFetch(config)(resourceUrl, { method: "POST" });
+      });
+      expect(observed()).toEqual([configured, provider, parent]);
+    });
+
+    it.each([
+      [301, "/next", "GET", null],
+      [302, "/next", "GET", null],
+      [303, "/next", "GET", null],
+      [307, "/next", "POST", parent],
+      [308, "/next", "POST", parent],
+      [307, "https://other.example.test/mcp", "POST", null],
+      [308, "https://other.example.test/mcp", "POST", null],
+    ] as const)(
+      "rechecks the method and origin on %i to %s",
+      async (status, location, method, expected) => {
+        enableExport();
+        useFetch(async (_url, init) => {
+          fetchCalls.push(init);
+          return fetchCalls.length === 1
+            ? new Response(null, { status, headers: { location } })
+            : new Response(null);
+        });
+        await runWithDiagnosticTraceContext(trace, () =>
+          buildMcpHttpFetch(config)(resourceUrl, { method: "POST", body: "{}" }),
+        );
+        expect(fetchCalls.map((init) => init?.method)).toEqual(["POST", method]);
+        expect(observed()).toEqual([parent, expected]);
+      },
+    );
   });
 
   it("composes caller cancellation with the configured timeout", async () => {

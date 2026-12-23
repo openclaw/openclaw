@@ -50,6 +50,7 @@ Connects to a remote server with HTTP Server-Sent Events. This is the default fo
 | `auth: "oauth"`             | Use the sign-in from `openclaw mcp login`. A static `Authorization` header is then ignored. |
 | `sslVerify`                 | Set to `false` only for a private HTTPS server that you trust.                              |
 | `clientCert`, `clientKey`   | Certificate and key paths for mutual TLS.                                                   |
+| `propagateTraceparent`      | Send the exported trace parent on same-origin resource POSTs. Off by default.               |
 | `supportsParallelToolCalls` | The server can handle several tool calls at once.                                           |
 
 Do not write tokens directly in the config. Use `${MCP_TOKEN}` and set the

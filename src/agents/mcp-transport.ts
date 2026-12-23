@@ -133,6 +133,7 @@ export function resolveMcpTransport(
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
+    propagateTraceparent: resolved.propagateTraceparent,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
     observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
