@@ -503,7 +503,7 @@ export function createChatPageState(
         pending({
           visible: !state.narrow,
           isOpen: () => ownsPane() !== undefined,
-          open: (draft, requestedForeground) => {
+          open: (draft, requestedForeground, restore) => {
             const layout = ownsPane();
             if (!layout) {
               return;
@@ -519,7 +519,8 @@ export function createChatPageState(
             preparePaneSessionHandoff(context(), newPaneId, trimmed, {
               draft,
               focus: foreground,
-              attachments: [],
+              attachments: restore?.attachments ?? [],
+              ...(restore?.mentions?.length ? { mentions: restore.mentions } : {}),
             });
             if (foreground) {
               persistLayout(setActivePane(layout, newPaneId));
@@ -537,10 +538,12 @@ export function createChatPageState(
         });
         return true;
       }
+      const restore = options.splitRight.restore;
       preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
         draft: options.splitRight.draft,
         focus: true,
-        attachments: [],
+        attachments: restore?.attachments ?? [],
+        ...(restore?.mentions?.length ? { mentions: restore.mentions } : {}),
       });
       persistLayout(next);
       updateRoute(trimmed, true);
@@ -616,7 +619,18 @@ export function createChatPageState(
   const handleSplitDown = (paneId: string) => handleSplit(paneId, "down");
 
   function closeSplitPane(layout: ChatSplitLayout, paneId: string): void {
-    if (singleBoundPane()) {
+    const single = singleBoundPane();
+    if (single) {
+      const routeKey = paneData()?.sessionKey;
+      if (
+        single.id === paneId &&
+        paneCreating(single) &&
+        routeKey &&
+        !areUiSessionKeysEquivalent(routeKey, single.sessionKey)
+      ) {
+        retainedSessions.discardPane(paneId);
+        persistLayout(undefined);
+      }
       return;
     }
     const source = closeFocus.capture(paneId);

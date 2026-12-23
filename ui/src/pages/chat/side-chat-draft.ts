@@ -2,7 +2,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { CreationComposer } from "../new-session/creation-composer.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import {
+  cloneChatAttachmentsForIndependentOwner,
+  releaseChatAttachmentPayloads,
+} from "./attachment-payload-store.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -73,4 +76,8 @@ export function prepareSideChatTurn(
 
 export function releaseSideChatInput(input: SideChatInput): void {
   releaseChatAttachmentPayloads(input.attachments);
+}
+
+export function cloneSideChatInputAttachments(input: SideChatInput) {
+  return cloneChatAttachmentsForIndependentOwner(input.attachments);
 }

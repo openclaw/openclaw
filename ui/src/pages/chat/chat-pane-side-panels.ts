@@ -13,7 +13,7 @@ import type { CreationComposer } from "../new-session/creation-composer.ts";
 import { chatBranchConversationIdentity, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
-import type { PendingSplitPane } from "./chat-pane-shared.ts";
+import type { PendingSplitPane, SplitPaneRestore } from "./chat-pane-shared.ts";
 import { presentMobileSidebarLayout } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -48,7 +48,8 @@ type PendingSideChat = {
   key: string;
   drafting: boolean;
   restoreDraft?: () => void;
-  open: (draft: string) => void;
+  rejectedInput?: () => SplitPaneRestore | undefined;
+  open: (draft: string, restore?: SplitPaneRestore) => void;
   fail: () => void;
 };
 
@@ -619,6 +620,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         ...(turn?.attachments?.length ? { attachments: turn.attachments } : {}),
       });
       const rejected = created?.initialRun.status === "rejected" ? created.initialRun : undefined;
+      const restore = rejected ? pendingPane?.rejectedInput?.() : undefined;
       if (pendingPane) {
         if (!created) {
           const error = state.sessionsError ?? t("newSession.createFailed");
@@ -634,7 +636,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           return false;
         }
         if (areUiSessionKeysEquivalent(created.key, pendingPane.key)) {
-          pendingPane.open(rejected ? question : draft);
+          pendingPane.open(rejected ? question : draft, restore);
           if (rejected) {
             showToast({ severity: "error", message: rejected.error });
           }
@@ -649,7 +651,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         throw new Error(state.sessionsError ?? t("newSession.createFailed"));
       }
       const opened = this.onPaneSessionChange?.(this.paneId, created.key, {
-        splitRight: { draft: rejected ? question : draft },
+        splitRight: { draft: rejected ? question : draft, ...(restore ? { restore } : {}) },
       });
       if (rejected) {
         showToast({ severity: "error", message: rejected.error });
@@ -703,9 +705,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           return;
         }
         pendingSideChat.drafting = false;
+        pane?.close();
         handle.clear();
         composer?.dispose();
-        pane?.close();
       },
     };
     const drafting = () =>
@@ -807,9 +809,13 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
           }
         }
       : undefined;
-    pendingSideChat.open = (draftText: string) => {
+    pendingSideChat.rejectedInput = () =>
+      sent && tools
+        ? { attachments: tools.cloneSideChatInputAttachments(sent), mentions: sent.mentions }
+        : undefined;
+    pendingSideChat.open = (draftText: string, restore?: SplitPaneRestore) => {
       creation.admitted = true;
-      settled.open(draftText, composer !== undefined && pendingPaneHasFocus(key));
+      settled.open(draftText, composer !== undefined && pendingPaneHasFocus(key), restore);
       handle.clear();
       finish();
     };

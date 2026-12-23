@@ -80,6 +80,28 @@ suite.define(() => {
     });
   });
 
+  it("returns to the parent when the draft outlives the parent pane and is closed", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentUrl = page.url();
+      await openChatSidePanelType(page, "Side chat");
+      const pending = page.locator(pendingPane);
+      await pending.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      await visibleChats(page)
+        .first()
+        .getByRole("button", { name: "Close pane", exact: true })
+        .click();
+      await expect.poll(() => visibleChats(page).count()).toBe(0);
+      await pending.getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => pending.count()).toBe(0);
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await expect.poll(() => chatInputs(page).count()).toBe(1);
+      expect(page.url()).toBe(parentUrl);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
   it("drops an unsent side chat on reload instead of restoring an uncreated session", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page);

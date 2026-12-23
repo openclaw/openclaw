@@ -82,10 +82,9 @@ function PendingSessionCreateContent(
       stopCreate();
       image?.release?.();
       resetChatComposerState(composerId);
-      const remaining = context.chatSubmissions.readCreateFor(props.sessionKey)?.draft;
-      if (remaining) {
-        remaining.focus.current = undefined;
-        queueMicrotask(remaining.close);
+      if (draft) {
+        draft.focus.current = undefined;
+        queueMicrotask(draft.close);
       }
     };
   });
