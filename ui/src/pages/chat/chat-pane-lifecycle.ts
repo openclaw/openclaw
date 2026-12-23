@@ -13,6 +13,7 @@ import {
 } from "../../app/question-prompt.ts";
 import { readPresenceEntries } from "../../app/user-profile.ts";
 import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
+import { activeElement } from "../../components/focus-navigation.ts";
 import { hasModalSurface } from "../../components/overlay-registry.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
@@ -269,7 +270,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       if (
         context.focusComposer &&
         this.presented &&
-        !this.element.ownerDocument.activeElement?.closest(CHAT_PRINTABLE_KEY_TARGET_SELECTOR)
+        !activeElement(this.element)?.closest(CHAT_PRINTABLE_KEY_TARGET_SELECTOR)
       ) {
         this.focusComposerInput();
       }

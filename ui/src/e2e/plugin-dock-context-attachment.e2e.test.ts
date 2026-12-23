@@ -24,9 +24,11 @@ const pluginModule = (sessionKey: string, focusComposer?: boolean) => `export de
         sessionKey: ${JSON.stringify(sessionKey)}, agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
         ${focusComposer ? "focusComposer: true," : ""}
       });
-      const notes = document.createElement("input");
+      const editor = document.createElement("card-editor");
+      const notes = document.createElement("textarea");
       notes.placeholder = "Card notes";
-      container.append(open, notes);
+      editor.attachShadow({ mode: "open" }).append(notes);
+      container.append(open, editor);
     }});
   },
 };`;
