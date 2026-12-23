@@ -133,12 +133,12 @@ export function startLinkReaderRouting(
       },
     });
     if (target.reader.linkReader.detailMethod === "github.detail") {
-      reserveGitHubFallback(request.detail, target.href);
+      reserveGitHubFallback(request.detail, target.href, target.reader.label);
     }
     if (!window.dispatchEvent(request)) {
       event.preventDefault();
     } else {
-      takeGitHubFallback(request.detail)?.close();
+      takeGitHubFallback(request.detail)?.defaultView?.close();
     }
   };
   return { dispose: listen(document, "click", handleClick) };

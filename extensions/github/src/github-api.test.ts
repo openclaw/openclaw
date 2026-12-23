@@ -45,8 +45,11 @@ it("keeps the rate limit when an anonymous retry cannot find the item", async ()
     .fn()
     .mockRejectedValueOnce(limited)
     .mockRejectedValueOnce(new ControlUiGitHubError(404, "Not found"));
-  await expect(withOptionalGitHubAuth("fixture", read)).rejects.toBe(limited);
+  await expect(withOptionalGitHubAuth("fixture", read, "reader")).rejects.toBe(limited);
   expect(read).toHaveBeenLastCalledWith(undefined);
+  const missing = new ControlUiGitHubError(404, "Not found");
+  read.mockRejectedValueOnce(limited).mockRejectedValueOnce(missing);
+  await expect(withOptionalGitHubAuth("fixture", read)).rejects.toBe(missing);
 });
 
 it.each(["pending", "rejected"])(

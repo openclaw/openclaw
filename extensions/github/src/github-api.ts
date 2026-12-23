@@ -527,6 +527,7 @@ export async function readGitHubGraphQLResponse(
 export async function withOptionalGitHubAuth<T>(
   token: string | undefined,
   request: (token: string | undefined) => Promise<T>,
+  purpose?: "reader",
 ): Promise<T> {
   try {
     return await request(token);
@@ -540,7 +541,7 @@ export async function withOptionalGitHubAuth<T>(
           error instanceof ControlUiGitHubError &&
           error.statusCode === 429 &&
           anonymousError instanceof ControlUiGitHubError &&
-          (anonymousError.statusCode === 404 ||
+          ((purpose === "reader" && anonymousError.statusCode === 404) ||
             (anonymousError.statusCode === 429 &&
               (error.retryAfterMs ?? Infinity) < (anonymousError.retryAfterMs ?? Infinity)))
         ) {

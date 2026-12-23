@@ -440,6 +440,14 @@ suite.define(() => {
       expect(page.url()).toBe(original);
       await page.locator(".chat-mobile-host__header").first().waitFor({ state: "hidden" });
       expect(await page.locator(".lr-status[role=alert]").count()).toBe(0);
+      await destination.close();
+      await page.evaluate(() => {
+        window.open = () => null;
+      });
+      await named(page, "link", "pull request").click();
+      const recovery = page.getByRole("link", { name: "Open on GitHub", exact: true });
+      await recovery.waitFor();
+      expect(await recovery.getAttribute("href")).toBe(pullUrl);
     });
   });
 
