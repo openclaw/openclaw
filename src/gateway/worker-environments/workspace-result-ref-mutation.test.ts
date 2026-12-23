@@ -65,17 +65,9 @@ it("shares ref serialization and deferred retention between snapshots and result
     getConfig: () => ({}),
   });
   const worktree = await service.create({ repoRoot: root, name: "snapshot", baseRef: "HEAD" });
-  const removed = await service.remove({ id: worktree.id, reason: "test" });
-  // This fixture owns the only checkout in its isolated state directory.
-  await expect
-    .poll(
-      async () => {
-        const siblings = await fs.readdir(path.dirname(worktree.path));
-        return siblings.filter((name) => name.startsWith(".openclaw-removing-"));
-      },
-      { timeout: 65_000 },
-    )
-    .toEqual([]);
+  // This empty checkout can be removed synchronously by Git. Snapshot expiry must
+  // not race a background retirement worker or its host I/O pressure cooldown.
+  const removed = await service.remove({ id: worktree.id, reason: "test", requireLossless: true });
   const snapshotRef = expectDefined(removed.snapshotRef, "removed worktree snapshot");
   const snapshotHead = await requireGit(root, ["rev-parse", `${snapshotRef}^{commit}`]);
   const linked = path.join(root, "linked");
