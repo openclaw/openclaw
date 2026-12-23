@@ -71,11 +71,11 @@ export function createAgentDatabaseStartupObservation(
               signal,
             ).then(async () => {
               const resume = sessionKey ? recovery.deferred?.get(sessionKey) : undefined;
-              if (resume) {
+              if (sessionKey && resume) {
                 const replay = resume().then(
                   () => retireWhenComplete(key, recovery),
                   (error: unknown) => {
-                    if (resume.settled) {
+                    if (resume.settled && recovery.deferred?.get(sessionKey) === resume) {
                       markPendingChatRecovery(error);
                     }
                     throw error;
