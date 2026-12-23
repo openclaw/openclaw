@@ -1,0 +1,174 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { runCommandBuffered } from "../process/exec.js";
+import { importSandboxReviewBase } from "./github-pr-workspace-review-base.js";
+
+const temporary = useAutoCleanupTempDirTracker(afterEach);
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_SYSTEM: os.devNull,
+  GIT_AUTHOR_NAME: "Source fixture",
+  GIT_AUTHOR_EMAIL: "source@example.test",
+  GIT_COMMITTER_NAME: "Source fixture",
+  GIT_COMMITTER_EMAIL: "source@example.test",
+};
+
+async function fixture() {
+  const root = temporary.make("review-base-staging-");
+  const command = (argv: string[], input?: Buffer | string) =>
+    runCommandBuffered(argv, { cwd: root, env, input, timeoutMs: 10_000 });
+  const git = async (...args: string[]) => {
+    const result = await command(["git", ...args]);
+    expect(result.code, result.stderr.toString()).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  const write = async (name: string, contents: string) => {
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await fs.writeFile(path.join(root, name), contents);
+  };
+  const source = [
+    "source.txt",
+    "skills/source/SKILL.md",
+    ".agents/skills/source/SKILL.md",
+    "literal[1].txt",
+    "space file.txt",
+    ...(process.platform === "win32" ? [] : ["tab\tfile.txt", "line\nfile.txt", "colon:file.txt"]),
+  ];
+  const removed = "removed.txt";
+  const omitted = "omitted.txt";
+  await git("init", "--quiet");
+  for (const name of [...source, removed, omitted]) {
+    await write(name, "original source\n");
+  }
+  await git("add", "-A");
+  await git("commit", "--quiet", "-m", "Source fixture");
+  const reviewCommit = await git("rev-parse", "HEAD");
+  const packed = await command(["git", "pack-objects", "--stdout", "--revs"], `${reviewCommit}\n`);
+  expect(packed.code, packed.stderr.toString()).toBe(0);
+  const sandbox = {
+    containerWorkdir: root,
+    backend: {
+      runShellCommand: async (params: {
+        script: string;
+        args?: string[];
+        stdin?: Buffer | string;
+      }) => {
+        const result = await command(
+          ["sh", "-c", params.script, "review-base-fixture", ...(params.args ?? [])],
+          params.stdin,
+        );
+        if (result.code === null) {
+          throw new Error("Fixture shell did not exit");
+        }
+        return { ...result, code: result.code };
+      },
+    },
+  };
+  const install = (sourcePaths?: ReadonlySet<string>) =>
+    importSandboxReviewBase({ sandbox, reviewCommit, sourcePaths, pack: packed.stdout });
+  return { root, git, command, write, source, removed, omitted, reviewCommit, install };
+}
+
+it.each([false, true])(
+  "stages admitted source without injected skill overlays (sparse=%s)",
+  async (sparse) => {
+    const f = await fixture();
+    if (sparse) {
+      await f.git(
+        "sparse-checkout",
+        "set",
+        "--no-cone",
+        "/*",
+        "!/omitted.txt",
+        "!/skills/injected/",
+        "!/.agents/skills/injected/",
+      );
+    }
+    for (const name of f.source) {
+      await f.write(name, "updated source\n");
+    }
+    await fs.unlink(path.join(f.root, f.removed));
+    const added = "new source.txt";
+    await f.write(added, "new source\n");
+    const overlays = ["skills/injected/SKILL.md", ".agents/skills/injected/SKILL.md"];
+    for (const name of overlays) {
+      await f.write(name, "injected skill\n");
+      await fs.chmod(path.join(f.root, name), 0o444);
+    }
+    const sourcePaths = new Set([...f.source, f.removed, f.omitted, added]);
+    await f.git("update-ref", "refs/openclaw/review-base", f.reviewCommit);
+    const index = await f.git("write-tree");
+    await fs.writeFile(path.join(f.root, ".git/index.lock"), "synthetic busy index\n");
+    await expect(f.install(sourcePaths)).rejects.toThrow("index.lock");
+    expect(
+      (await f.command(["git", "rev-parse", "--verify", "--quiet", "refs/openclaw/review-base"]))
+        .code,
+    ).toBe(1);
+    await fs.unlink(path.join(f.root, ".git/index.lock"));
+    expect(await f.git("write-tree")).toBe(index);
+    await f.install(sourcePaths);
+    for (const name of f.source) {
+      expect(await f.git("show", `:${name}`)).toBe("updated source");
+    }
+    expect(await f.git("show", `:${added}`)).toBe("new source");
+    expect(await f.git("ls-files", "--", f.removed, ...overlays)).toBe("");
+    expect(await f.git("show", `:${f.omitted}`)).toBe("original source");
+    expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
+    for (const name of overlays) {
+      expect(await fs.readFile(path.join(f.root, name), "utf8")).toBe("injected skill\n");
+    }
+    if (sparse) {
+      expect(await f.git("config", "--bool", "core.sparseCheckout")).toBe("true");
+      await expect(fs.stat(path.join(f.root, f.omitted))).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    await f.write("source.txt", "staged only\n");
+    await f.git("add", "source.txt");
+    await f.write("source.txt", "unstaged only\n");
+    const partialIndex = await f.git("write-tree");
+    await f.install();
+    expect(await f.git("write-tree")).toBe(partialIndex);
+    expect(await f.git("show", ":source.txt")).toBe("staged only");
+    expect(await fs.readFile(path.join(f.root, "source.txt"), "utf8")).toBe("unstaged only\n");
+  },
+);
+
+it("does not turn an empty source selection into blanket staging", async () => {
+  const f = await fixture();
+  await f.write("source.txt", "unstaged source\n");
+  const index = await f.git("write-tree");
+  await f.install(new Set());
+  expect(await f.git("write-tree")).toBe(index);
+  expect(await f.git("rev-parse", "refs/openclaw/review-base")).toBe(f.reviewCommit);
+});
+
+it("retains bounded and redacted Git diagnostics", async () => {
+  const token = `ghp_${"x".repeat(36)}`;
+  const diagnostic = `\u001b[31mfatal: synthetic staging failure\u001b[0m\nhttps://example.test/private?token=${token}\nGH_TOKEN=${token}\n${"é".repeat(2048)}`;
+  const failure = await importSandboxReviewBase({
+    sandbox: {
+      containerWorkdir: "/unused-fixture",
+      backend: {
+        runShellCommand: async () => ({
+          code: 1,
+          stdout: Buffer.from("private command output"),
+          stderr: Buffer.from(diagnostic),
+        }),
+      },
+    },
+    reviewCommit: "a".repeat(40),
+    sourcePaths: new Set(),
+    pack: Buffer.alloc(0),
+  }).catch((error: unknown) => error);
+  if (!(failure instanceof Error)) {
+    throw new Error("Expected a review-base Git failure");
+  }
+  expect(failure.message).toContain("fatal: synthetic staging failure");
+  expect(failure.message).not.toMatch(/example\.test|private command output/u);
+  expect(failure.message).not.toContain("\u001b");
+  expect(failure.message).not.toContain(token);
+  expect(Buffer.byteLength(failure.message)).toBeLessThan(1300);
+});

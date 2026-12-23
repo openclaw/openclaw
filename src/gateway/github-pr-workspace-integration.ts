@@ -19,6 +19,7 @@ import { resolveGitMetadataPath, runGit } from "../agents/worktrees/git.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
+import { importSandboxReviewBase, SANDBOX_GIT } from "./github-pr-workspace-review-base.js";
 import {
   currentGitHubPublicationConfig,
   prepareGitHubPublicationRepositoryIdentity,
@@ -671,33 +672,21 @@ async function installReviewBase(
         "The selected review base exceeds the sandbox transfer limit; saved integration is retained.",
       );
     }
-    const imported = await sandbox.backend!.runShellCommand({
-      script: IMPORT_REVIEW_BASE,
-      allowFailure: true,
-      args: [sandbox.containerWorkdir, reviewCommit, stage ? "stage" : "preserve"],
-      stdin: await fs.readFile(pack),
+    const sourcePaths = stage
+      ? await withLocalWorkspaceProjection(owner, (state) => state.canonicalPaths())
+      : undefined;
+    await importSandboxReviewBase({
+      sandbox,
+      reviewCommit,
+      sourcePaths,
+      pack: await fs.readFile(pack),
       signal,
     });
-    if (imported.code !== 0) {
-      throw new Error(
-        "Source integration is saved, but sandbox review-base preparation failed. Resolve any pending sandbox Git merge or index lock, then retry before tests and Auto Review.",
-      );
-    }
     return { mode: "local" as const, base: reviewCommit };
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }
 }
-
-const SANDBOX_GIT = String.raw`set -eu
-export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0
-git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
-cd "$1"
-test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"
-if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
-  exit 1
-fi
-`;
 
 const READ_WORKSPACE_HEAD =
   SANDBOX_GIT +
@@ -710,28 +699,4 @@ const READ_REVIEW_BASE =
   SANDBOX_GIT +
   String.raw`
 git rev-parse --verify --quiet refs/openclaw/review-base || :
-`;
-
-const IMPORT_REVIEW_BASE =
-  SANDBOX_GIT +
-  String.raw`
-base="$2"
-git index-pack --stdin --fix-thin >/dev/null
-for parent in $(git cat-file -p "$base" | sed -n '/^$/q; s/^parent //p'); do
-  if ! git cat-file -e "$parent^{commit}" 2>/dev/null; then
-    shallow=$(git rev-parse --git-path shallow)
-    grep -Fxqs "$base" "$shallow" || printf '%s\n' "$base" >> "$shallow"
-    break
-  fi
-done
-# A retry treats an installed ref as finished staging, so drop it until staging succeeds;
-# without it the retry restages.
-if test "$3" != preserve; then
-  git update-ref -d refs/openclaw/review-base
-  filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
-  set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false
-  for key in $filters; do set -- "$@" -c "$key="; done
-  git "$@" add -A -- .
-fi
-git update-ref refs/openclaw/review-base "$base"
 `;

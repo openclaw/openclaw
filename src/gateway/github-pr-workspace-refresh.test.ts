@@ -780,11 +780,15 @@ describe("imported PR source refresh", () => {
     vi.spyOn(backend, "runShellCommand").mockImplementation(async (params) => {
       if (!failed && params.script.includes("index-pack")) {
         failed = true;
-        return { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+        return {
+          code: 1,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("fatal: synthetic read-only index\n"),
+        };
       }
       return await run(params);
     });
-    await expect(f.invoke()).rejects.toThrow("review-base preparation failed");
+    await expect(f.invoke()).rejects.toThrow("fatal: synthetic read-only index");
     expect(failed).toBe(true);
     expect(await f.guestGit("status", "--porcelain", "pr.txt")).toBe("AM pr.txt");
     await fs.writeFile(path.join(f.projection, "pr.txt"), "staged by the guest\n");
