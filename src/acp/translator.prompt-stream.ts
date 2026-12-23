@@ -967,8 +967,8 @@ export class AcpTranslatorPromptStream {
       signal,
       onMessage: recoverTools
         ? (message) => {
-            // Projection hides NO_REPLY. An ordinary tool after the receipt
-            // must not turn a silent partial wake into an end of turn.
+            // History can keep tool narration but omit NO_REPLY. The terminal
+            // disposition owns silence, even when recovery collected text.
             if (pending.yieldedChildren?.size) {
               explicitYield =
                 pendingYieldDecision(pending.yieldedChildren, message) ?? explicitYield;
@@ -1077,8 +1077,7 @@ export class AcpTranslatorPromptStream {
       pending.yieldedChildren.size > 0 &&
       !reply.unavailable &&
       (noReply || (!reply.outputText && !result?.terminalReply)) &&
-      (explicitYield ??
-        (sawCompletion && result?.terminalReply?.disposition === "silent" && !reply.outputText));
+      (explicitYield ?? (sawCompletion && result?.terminalReply?.disposition === "silent"));
     return { ...(noReply ? { outputText: "" } : reply), stillWaiting };
   }
 

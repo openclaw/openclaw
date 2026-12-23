@@ -208,13 +208,16 @@ it("waits for the remaining child when a continuation quietly reports already_pe
   expect(h.chunks()).toEqual(["both done"]);
 });
 
-function readTool(runId: string) {
+function readTool(runId: string, narration = "") {
   const metadata = { runId };
   return [
     {
       role: "assistant",
       __openclaw: metadata,
-      content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "note" } }],
+      content: [
+        ...(narration ? [{ type: "text", text: narration }] : []),
+        { type: "toolCall", id: "call", name: "read", arguments: { path: "note" } },
+      ],
     },
     {
       role: "toolResult",
@@ -226,16 +229,28 @@ function readTool(runId: string) {
   ];
 }
 
-it("keeps waiting after a silent partial wake uses another tool", async () => {
-  const h = await staggeredPrompt(readTool("early"));
-  expect(h.settlement).not.toHaveBeenCalled();
-  const late = completion("late", "a");
-  h.messages.push(late, answer("late", "both done"));
-  await h.event("session.message", { message: late });
-  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
-  expect(h.waits).toEqual(["early", "late"]);
-  expect(h.chunks()).toEqual(["both done"]);
-});
+it.each(["", "Reading a note"])(
+  "keeps waiting after a silent partial wake uses another tool (%s)",
+  async (narration) => {
+    const projected = projectChatDisplayMessages([
+      ...readTool("early", narration),
+      { ...answer("early", "NO_REPLY"), stopReason: "stop" },
+    ]);
+    if (narration) {
+      expect(projected[0]).toMatchObject({
+        content: expect.arrayContaining([{ type: "text", text: narration }]),
+      });
+    }
+    const h = await staggeredPrompt(projected);
+    expect(h.settlement).not.toHaveBeenCalled();
+    const late = completion("late", "a");
+    h.messages.push(late, answer("late", "both done"));
+    await h.event("session.message", { message: late });
+    await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.waits).toEqual(["early", "late"]);
+    expect(h.chunks()).toEqual(["both done"]);
+  },
+);
 
 it("waits through a silent partial wake when the next receipt arrives during agent.wait", async () => {
   const messages: unknown[] = [];
