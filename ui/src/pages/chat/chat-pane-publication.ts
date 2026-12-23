@@ -18,6 +18,7 @@ export function syncPublicationTasks(
     Parameters<typeof synchronizeChatPanePublication>[0],
     "holder" | "readRow" | "runActive" | "workspaceConflict"
   >,
+  parentRunEnded: boolean,
 ) {
   tasks.sync(
     readRows()
@@ -35,6 +36,11 @@ export function syncPublicationTasks(
       // The chat's pull request list shows published tasks. Holding their receipts here would
       // keep a retained slot and hide the next request from the same task.
       holder.binding?.acknowledgePublished();
+      // Personal requests send no session event, and a reused task keeps the same row.
+      // The agent asks for confirmation as its run ends, so read them then.
+      if (parentRunEnded) {
+        holder.binding?.refreshPersonal();
+      }
     },
   );
 }

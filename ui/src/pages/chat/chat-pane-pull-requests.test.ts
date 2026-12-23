@@ -397,7 +397,7 @@ it("presents each child publication in its originating chat and confirms the sel
 });
 
 it("drops published child tasks and names the unfinished ones by branch", async () => {
-  const { pane, request } = createPublicationPane();
+  const { pane, request, state } = createPublicationPane();
   let newRequest: typeof interrupted | null = null;
   const children = ["published", "failed"].map((status) => ({
     key: `agent:main:dashboard:${status}`,
@@ -445,9 +445,12 @@ it("drops published child tasks and names the unfinished ones by branch", async 
     ).toEqual([["failed", "feature/failed"]]);
   });
 
-  // A task can publish again; its earlier receipt must not hide the new confirmation.
+  // A later run reuses the task. No session event announces its personal request.
+  state.chatRunId = "run-publish-again";
+  pane.render();
   newRequest = interrupted;
-  pane.context.sessions.githubPublication.invalidate();
+  state.chatRunId = null;
+  pane.render();
   await vi.waitFor(() => {
     flush();
     expect(pane.chatProps?.githubPublicationTasks?.[0]?.onConfirm).toBeTypeOf("function");

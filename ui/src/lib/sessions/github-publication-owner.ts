@@ -42,6 +42,7 @@ export type GitHubPublicationPresentationBinding = {
   view: (worktreeWithoutPr?: boolean) => GitHubPublicationView | undefined;
   reset: () => void;
   acknowledgePublished: () => void;
+  refreshPersonal: () => void;
   detach: () => void;
   readonly result: SessionGitHubPublicationResult | null;
 };
@@ -238,6 +239,11 @@ export class GitHubPublicationOwner {
           this.resetPresentation();
           this.options = options;
           this.changed();
+        }
+      },
+      refreshPersonal: () => {
+        if (this.options?.personal?.state === "connected") {
+          this.invalidate();
         }
       },
       detach: () => {

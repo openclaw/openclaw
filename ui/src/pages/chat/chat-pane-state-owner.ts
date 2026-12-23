@@ -708,6 +708,7 @@ export abstract class ChatPaneStateOwner {
   protected readonly typingTimers = new Map<string, number>();
   readonly publication = githubPublication.projectGitHubPublication();
   readonly publicationTasks = githubPublication.projectGitHubPublicationTasks();
+  protected publicationRunActive = false;
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
