@@ -177,6 +177,15 @@ function write(opts: IdCliOpts, json: unknown, text: string) {
   process.stdout.write(opts.json ? `${JSON.stringify(json, null, 2)}\n` : `${text}\n`);
 }
 
+function describeSetupState({ status, link, protocol }: KeysStatus): string | undefined {
+  if (link?.linked !== false || status?.state !== "standby" || status.reason !== "checking") {
+    return undefined;
+  }
+  return protocol?.active
+    ? "Remote access setup isn't finished. Open the Control UI and sign in with the OpenClaw ID that started it."
+    : "Remote access isn't set up. To set it up, open the Control UI and choose Set up remote access.";
+}
+
 async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
   const raw = await callGatewayFromCli(
     "openclawId.status",
@@ -187,7 +196,7 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
   // SAFETY: openclawId.status answers the status shape KeysStatus reads a subset of.
   const status = raw as KeysStatus;
   const link = status.link?.linked ? await readPeopleLink(opts, signal) : undefined;
-  const lines = [describeKeysState(status.status)];
+  const lines = [describeSetupState(status) ?? describeKeysState(status.status)];
   if (status.link?.hostname) {
     lines.push(`Claw: ${sanitizeTerminalText(status.link.hostname)}`);
   }

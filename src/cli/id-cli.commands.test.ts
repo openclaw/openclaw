@@ -159,6 +159,20 @@ describe("registered id commands", () => {
     },
   );
 
+  it.each([
+    [null, "Remote access isn't set up."],
+    ["v2", "Remote access setup isn't finished."],
+  ])("says what is left to set up when the active protocol is %s", async (active, message) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      status: { state: "standby", reason: "checking" },
+      protocol: { active, offered: "v2" },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain(message);
+    expect(output).not.toContain("starting");
+  });
+
   it("prints why remote access can't be set up", async () => {
     vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
       protocol: { active: null, offered: "v2" },
