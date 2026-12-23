@@ -19,7 +19,6 @@ import { readLatestAssistantTextByIdentity } from "openclaw/plugin-sdk/session-t
 import { resolveDiscordMaxLinesPerMessage } from "../accounts.js";
 import { discordInboundEventDelivery } from "../inbound-event-delivery.js";
 import type { RequestClient } from "../internal/discord.js";
-import { getGateway } from "./gateway-registry.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { createDiscordDraftPreviewController } from "./message-handler.draft-preview.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
@@ -113,15 +112,10 @@ export function createDiscordMessageReplyRuntime(params: {
   const deliverChannelId = replyPlan.deliverTarget.startsWith("channel:")
     ? replyPlan.deliverTarget.slice("channel:".length)
     : messageChannelId;
-  const isAccountStopped = () => !getGateway(accountId);
   let typingFeedback: ReturnType<typeof createTypingCallbacks> | undefined;
   const getTypingFeedback = () =>
     (typingFeedback ??= createTypingCallbacks({
-      start: async () => {
-        if (!isAccountStopped()) {
-          await sendTyping({ rest: params.feedbackRest, channelId: deliverChannelId });
-        }
-      },
+      start: () => sendTyping({ rest: params.feedbackRest, channelId: deliverChannelId }),
       onStartError: (error) => {
         logTypingFailure({ log: logVerbose, channel: "discord", target: deliverChannelId, error });
       },
@@ -214,7 +208,6 @@ export function createDiscordMessageReplyRuntime(params: {
     deliveryRest: params.deliveryRest,
     deliverChannelId,
     replyReference: params.replyReference,
-    isPaused: isAccountStopped,
     log: logVerbose,
   });
   const resolvedBlockStreamingEnabled = resolveChannelStreamingBlockEnabled(discordConfig);

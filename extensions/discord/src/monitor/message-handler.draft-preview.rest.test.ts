@@ -30,7 +30,7 @@ function createContinuationHarness(options?: {
   }
   const visible = new Map<string, string>();
   let nextId = 0;
-  const failures = { edit: false, rateLimitOnce: false, paused: false, deletes: 0 };
+  const failures = { edit: false, rateLimitOnce: false, deletes: 0 };
   const rateLimited = createDeferred<void>();
   const admission: {
     beforeRequest?: (method: string) => Promise<void>;
@@ -89,7 +89,6 @@ function createContinuationHarness(options?: {
     deliveryRest: rest,
     deliverChannelId: "c1",
     replyReference: { peek: () => undefined },
-    isPaused: () => failures.paused,
     log: () => {},
   });
   let draft: RetainedDraft;
@@ -450,26 +449,6 @@ describe("Discord draft preview REST lifecycle", () => {
       expect(visible.size).toBe(0);
     },
   );
-
-  it("holds a rate-limited edit while paused and sends it afterwards", async () => {
-    const { stream, visible, failures, rateLimited } = createContinuationHarness({
-      queueRequests: true,
-    });
-    stream.update("before the stop");
-    await stream.flush();
-    failures.rateLimitOnce = true;
-    stream.update("written during the stop");
-    const flushing = stream.flush();
-    await rateLimited.promise;
-    failures.paused = true;
-    await vi.advanceTimersByTimeAsync(1_000);
-    await flushing;
-    expect([...visible.values()]).toEqual(["before the stop"]);
-
-    failures.paused = false;
-    await stream.flush();
-    expect([...visible.values()]).toEqual(["written during the stop"]);
-  });
 
   it("preserves split code fences when block previews edit one message", async () => {
     const text = `\`\`\`text\n${"const value = 1;\n".repeat(60)}\`\`\``;

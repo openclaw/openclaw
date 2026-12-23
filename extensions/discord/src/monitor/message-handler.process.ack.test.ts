@@ -9,7 +9,6 @@ import * as replyRuntime from "openclaw/plugin-sdk/reply-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { trackAddedDiscordReaction } from "../internal/reaction-tracking.js";
-import { unregisterGateway } from "./gateway-registry.js";
 import * as h from "./message-handler.process.test-harness.js";
 import {
   expectReactAckCallAt,
@@ -76,13 +75,11 @@ it.each([
   expect(deliver).toHaveBeenCalledTimes(1);
 });
 
-it("keeps one typing refresh loop until the account stops", async () => {
+it("keeps one typing refresh loop for default message-tool replies", async () => {
   vi.useFakeTimers();
   dispatch.mockImplementationOnce(async (params) => {
     await params?.replyOptions?.onReplyStart?.();
     await vi.advanceTimersByTimeAsync(3_500);
-    unregisterGateway("default");
-    await vi.advanceTimersByTimeAsync(3_000);
     return h.createNoQueuedDispatchResult();
   });
   await runBase({

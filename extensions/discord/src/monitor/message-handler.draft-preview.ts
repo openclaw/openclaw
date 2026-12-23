@@ -47,7 +47,6 @@ export function createDiscordDraftPreviewController(params: {
   deliveryRest: RequestClient;
   deliverChannelId: string;
   replyReference: DraftReplyReference;
-  isPaused?: () => boolean;
   log: (message: string) => void;
 }) {
   const runInChannelScope = AsyncLocalStorage.snapshot();
@@ -83,7 +82,6 @@ export function createDiscordDraftPreviewController(params: {
       minInitialChars: discordStreamMode === "progress" ? 0 : 30,
       suppressEmbeds: params.discordConfig?.suppressEmbeds ?? true,
       throttleMs: 1200,
-      isPaused: params.isPaused,
       log: params.log,
       warn: params.log,
     });
