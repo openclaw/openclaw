@@ -794,12 +794,7 @@ extension OpenClawChatView {
             self.scroll.isKeyboardTransitioning = false
             self.scroll.readingPosition.safeAreaChanged()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            self.isKeyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            self.isKeyboardVisible = false
-        }
+        .modifier(ChatKeyboardVisibility(isVisible: self.$isKeyboardVisible))
         #endif
     }
 
