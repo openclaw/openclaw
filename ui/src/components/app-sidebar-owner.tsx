@@ -360,9 +360,10 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.selectedAgentSessionRows(this.getSessionNavigationState()),
     ).sections;
     const disclosure = this.sessionProjection.children;
+    const { highlightedKey } = this.sidebarRouteSelection();
     for (const section of sections) {
       for (const row of section.rows) {
-        if (row.key !== disclosure.selectedRootKey || row.visuallyActive) {
+        if (row.key !== disclosure.selectedRootKey || row.key === highlightedKey) {
           continue;
         }
         if (

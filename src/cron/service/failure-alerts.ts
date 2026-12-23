@@ -311,6 +311,10 @@ export function resolveFailureAlert(
   const to =
     normalizeOptionalString(route?.to) ??
     (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
+  // The primary webhook already reports errors. Suppress only after resolving overrides.
+  if (mode === "webhook" && primaryRoute?.mode === "webhook" && to === primaryRoute.to) {
+    return null;
+  }
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
@@ -377,23 +381,41 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
-export function clearMovedFailureAlertAccount(
+export function prepareDeclaredFailureAlert(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
   next: CronStoredJob,
-): boolean {
-  const alert = next.failureAlert;
-  const unpinned = alert && { ...next, failureAlert: { ...alert, accountId: undefined } };
-  if (unpinned && hasFailureRepairOwner(next) && !hasJobFailureDestination(unpinned, "announce")) {
-    return false;
+) {
+  const { delivery, failureAlert: original } = next;
+  if (!original) {
+    return undefined;
   }
-  return clearRetargetedCronDeliveryAccount(
-    next.failureAlert,
-    {},
-    resolveFailureAlert(state, asAnnouncement(previous)),
-    resolveFailureAlert(state, asAnnouncement(next)),
-    true,
-  );
+  const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
+  if (before && before.channel === "last" && before.to && before.to === delivery?.to) {
+    return undefined;
+  }
+  const candidate = { ...next, failureAlert: { ...original } };
+  retargetFailureDelivery(state, previous, candidate, { delivery });
+  const { failureAlert } = candidate;
+  const prior = previous.delivery?.failureDestination;
+  const unpinned = !hasJobFailureDestination({ ...next, failureAlert }, "announce");
+  const mainEvent = next.sessionTarget === "main" && next.payload.kind !== "agentTurn";
+  if (!delivery || (mainEvent && delivery.mode !== "webhook")) {
+    return unpinned && hasFailureRepairOwner(next) ? undefined : { failureAlert };
+  }
+  const bare =
+    prior && !prior.channel && !prior.to && !prior.accountId && prior.threadId === undefined;
+  const carry = bare && unpinned && Object.hasOwn(prior, "threadId");
+  if (carry && !prior.mode && delivery.threadId != null) {
+    const after = resolveFailureAlert(state, asAnnouncement(candidate));
+    if (after && sameFailureAlertRecipient(delivery, after)) {
+      return { failureAlert: { ...failureAlert, threadId: delivery.threadId } };
+    }
+  }
+  const failureDestination = carry ? prior : candidate.delivery?.failureDestination;
+  return failureDestination
+    ? { failureAlert, delivery: { ...delivery, failureDestination } }
+    : { failureAlert };
 }
 
 export function retargetFailureDelivery(

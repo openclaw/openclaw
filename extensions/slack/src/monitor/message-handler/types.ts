@@ -31,7 +31,7 @@ export type PreparedSlackMessage = {
   ctxPayload: FinalizedMsgContext;
   readQueuedThreadStarter?: (
     signal: AbortSignal,
-  ) => Promise<{ body: string; label: string } | undefined>;
+  ) => Promise<{ body: string | null; label: string } | undefined>;
   turn: {
     record: InboundReplyRecordOptions;
   };

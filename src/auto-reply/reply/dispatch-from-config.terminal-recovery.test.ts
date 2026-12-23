@@ -248,7 +248,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     }
     expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith(
       expect.objectContaining({
-        text: expect.stringContaining("Check the conversation before trying again"),
+        text: "OpenClaw couldn’t finish this reply.",
       }),
     );
   });

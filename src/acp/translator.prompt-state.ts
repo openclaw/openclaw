@@ -49,6 +49,8 @@ export type AcpPendingApprovalRelay = {
   approvalId: string;
   prompt: AcpPendingPrompt;
   state: "active" | "completed";
+  resolving?: Promise<boolean>;
+  permissionRequest?: AbortController;
   pendingDecision?: GatewayExecApprovalDecision;
 };
 

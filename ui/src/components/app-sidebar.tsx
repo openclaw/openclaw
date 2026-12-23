@@ -27,6 +27,11 @@ import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
 import { navigationSectionForPage, pluginPageKeyForRoute } from "../plugins/navigation-sections.ts";
 import { appSidebarProperties, type AppSidebarProps } from "./app-sidebar-base.ts";
 import { AppSidebarOwner } from "./app-sidebar-owner.tsx";
+import {
+  NO_SIDEBAR_ROUTE_SELECTION,
+  type SidebarRouteRowFlags,
+} from "./app-sidebar-route-selection.ts";
+import { sameSidebarZone } from "./app-sidebar-session-navigation-logic.ts";
 import { createSessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
@@ -273,6 +278,27 @@ function AppSidebarContent(
     },
     { equals: false },
   );
+  // Route flags per row key, outside the row projection: a switch writes two keys, so only
+  // the rows leaving and entering the route update.
+  let appliedRoute = NO_SIDEBAR_ROUTE_SELECTION;
+  owner.routeFlags = createProjection<Record<string, SidebarRouteRowFlags>>((draft) => {
+    const selection = prepared().sidebarRouteSelection();
+    if (selection === appliedRoute) {
+      return;
+    }
+    for (const key of appliedRoute.rows.keys()) {
+      if (!selection.rows.has(key)) {
+        delete draft[key];
+      }
+    }
+    for (const [key, flags] of selection.rows) {
+      const current = draft[key];
+      if (current?.active !== flags.active || current?.highlighted !== flags.highlighted) {
+        draft[key] = flags;
+      }
+    }
+    appliedRoute = selection;
+  }, {});
   createSessionOwnerFilterQuery(owner.sessionOwnerFilter, prepared);
   const narrationEnabled = createMemo(() => {
     projection.revision();
@@ -302,6 +328,14 @@ function AppSidebarContent(
   );
   onSettled(() => context.gateway.subscribeEvents(owner.narrationLoader.handleEvent));
   const applicationConfig = projectApplicationConfig(context.config);
+  const presentationShell = () => [
+    props.connected,
+    props.router,
+    props.activeRouteId,
+    props.sessionKey,
+    props.navigationView,
+    props.sidebarAgentsMode,
+  ];
   const presentationRevision = createParkedProjection(
     () => {
       Object.values(props);
@@ -312,15 +346,17 @@ function AppSidebarContent(
       return projection.revision();
     },
     () => props.navigationVisible,
-    () => [
-      props.connected,
-      props.router,
-      props.activeRouteId,
-      props.sessionKey,
-      props.navigationView,
-      props.sidebarAgentsMode,
-    ],
+    () => presentationShell(),
   );
+  // One zone per publication for the rail, page menus and pinned section, parked with the
+  // presentation while navigation is hidden. Switching between listed rows rebuilds it once,
+  // finds it unchanged and republishes nothing.
+  const parkedZone = createParkedProjection(
+    () => prepared().reconciledSidebarZone(),
+    () => props.navigationVisible,
+    () => presentationShell(),
+  );
+  owner.sidebarZone = createMemo(parkedZone, { equals: sameSidebarZone });
   const observed = new WeakMap<object, object>();
   const preferences = createProjection(() => {
     presentationRevision();
@@ -360,6 +396,10 @@ function AppSidebarContent(
       get(current, key, receiver) {
         if (current === owner && key === "readSessionMutationAccess") {
           return readSessionMutationAccess;
+        }
+        // Route flags are a keyed projection: each row tracks its own key, not the revision.
+        if (current === owner && key === "routeFlags") {
+          return owner.routeFlags;
         }
         if (getObserver()) {
           if (current === owner && sidebarPreferenceKeys.has(key)) {

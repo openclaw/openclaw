@@ -5,6 +5,7 @@ import {
   sessionWorktreeAvailability,
 } from "../agents/worktrees/session-lifecycle.js";
 import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   isPreparedSessionSharingChange,
   type readPreparedSessionEntryChange,
@@ -79,6 +80,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const indexes = { byStore, byAgent, byParent, byKey };
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
+  const childLinkOrder = rowRelations.createSessionRowChildLinkOrder({
+    rows,
+    byParent,
+    referenced,
+  });
   const dirty = new Set<string>();
   const pendingLinks = new Set<string>();
   const pendingMetadata = new Set<string>();
@@ -110,6 +116,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   membership.onMembershipChange(() => {
     revisions.invalidate();
     revisions.invalidateDisclosure();
+    revisions.invalidateTaskPublication();
   });
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;
@@ -245,6 +252,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rowIdentities.indexSessionRow(row, indexes, true);
       restoredRuns.update(row.storedEntry);
       rows.delete(id);
+      childLinkOrder.update(row, undefined);
       revisions.publishFacts(row);
       revisions.publishSelection(row, true);
       archive.markRelated(row);
@@ -265,6 +273,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       transcriptUpdates.remove(rowId);
     }
     rows.set(rowId, row);
+    if (previous !== row) {
+      childLinkOrder.update(previous, row);
+    }
     const sharing = row.sharingEntry;
     if (
       sharing &&
@@ -498,6 +509,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
+      childLinkOrder,
     });
   function materialize(
     row: records.Row,
@@ -543,6 +555,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
       publishTranscriptFacts(row, databaseFacts);
+      archive.retainLive(row);
     }
     return true;
   }
@@ -674,6 +687,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
       map.clear(),
     );
+    childLinkOrder.clear();
     pendingMetadata.clear();
     rowFacts.clear();
     creators.dispose();
@@ -846,7 +860,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
-      retainArchiveRows: archive.retainRows,
+      retainMaterializedRows: archive.retainRows,
       describe,
       inOwnerContext,
       placementFacts,
@@ -913,6 +927,23 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return state && state.status === "ready" && state.target.canonicalKey === query.key
         ? state.target
         : undefined;
+    },
+    /** A store that was missing at load has no rows here, so absence counts only once it is loaded. */
+    isConfirmedAbsent(query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || lookup(query)) {
+        return false;
+      }
+      const { agentId } = query;
+      const { paths } = scope.select({ agentId });
+      // Another agent can have the same file loaded without this agent's
+      // scope being available. That cannot prove the chat was deleted.
+      if (paths.size === 0) {
+        return false;
+      }
+      const configured = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+      return [...scope.physicalPaths(configured, agentId), ...paths.keys()].every((storePath) =>
+        stores.has(storePath),
+      );
     },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
