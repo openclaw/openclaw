@@ -59,6 +59,7 @@ describe("catalog compare released diff", () => {
   it("separates an alias and a newly reported profile preference from unchanged requests", () => {
     const before = kimiRow("high");
     const after = kimiRow("high");
+    assert(after.profiles);
     after.profiles.openclaw.labels = { low: "on" };
     after.catalogProfileDefault = "low";
     const changes = diffRuns(run([before]), run([after]));
@@ -164,7 +165,12 @@ describe("catalog compare released report", () => {
       }
       function prepareRemoteModelCatalogStartupSnapshot() {}
       function ensurePluginRegistryLoaded() {}
-      function loadManifestModelCatalog() { return [{provider:"fixture",id:"team/model",params:{canonicalModelId:"backing"},compat:{defaultThinkingLevel:"low"}}]; }
+      function loadManifestModelCatalog() {
+        return [
+          {provider:"fixture",id:"team/model",params:{canonicalModelId:"backing"},compat:{defaultThinkingLevel:levels.length === 1 ? "low" : "high"}},
+          {provider:"fixture",id:"decision-only",inference:{chat:false}},
+        ];
+      }
       function hasProfileDefaultOrigin(compat) { return compat?.defaultThinkingLevel === "low" && levels.length === 1; }
       function resolveModelThinkingProfile() {}
       function resolveThinkingProfile() { return { levels: levels.map(id => ({ id })) }; }
@@ -219,7 +225,9 @@ describe("catalog compare released report", () => {
           "--releases",
           version,
           "--filter",
-          "fixture/team/model",
+          "fixture",
+          "--dump",
+          root,
           "--json",
         ],
         {
@@ -234,17 +242,23 @@ describe("catalog compare released report", () => {
         },
       );
       expect(result.status, result.stderr).toBe(0);
+      const dump = JSON.parse(
+        fs.readFileSync(path.join(root, `${version}-candidate.json`), "utf8"),
+      ) as ReleaseRun;
+      const typed = dump.rows.find((row) => row.model === "fixture/decision-only");
+      expect(typed).toMatchObject({ requests: {}, runtimeModel: { inference: { chat: false } } });
+      expect(typed).not.toHaveProperty("profiles");
       const { releases } = JSON.parse(result.stdout) as {
         releases: Parameters<typeof formatReport>[0];
       };
       const [report] = releases;
       assert(report);
       expect(report).toMatchObject({
-        rows: 1,
+        rows: 2,
         unavailable: [
           ...(hasSelector ? [] : ["inherited thinking selection"]),
           ...(hasSelector && !hasNormalizer ? ["host-only thinking preferences"] : []),
-          ...(hasSelector && !hasProfile ? ["prepared thinking default"] : []),
+          ...(hasSelector && hasProfile ? [] : ["prepared thinking default"]),
           ...(hasOrigin ? [] : ["catalog default origin"]),
         ],
       });
@@ -253,6 +267,11 @@ describe("catalog compare released report", () => {
         report.changes.find((change) => change.level === savedLevel && change.field === field);
       expect(changed("request.outcome")).toMatchObject({ model, before: `tested-${savedLevel}` });
       expect(changed("request.outcome")).not.toHaveProperty("after");
+      expect(report.changes.find((change) => change.field === "catalog.default")).toMatchObject({
+        model,
+        before: "high",
+        after: "low",
+      });
       const origin = report.changes.find((change) => change.field === "catalog.profileDefault");
       const selected = report.changes.find((change) => change.field === "openclaw.selectedDefault");
       if (hasProfile) {

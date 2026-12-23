@@ -433,6 +433,7 @@ type Entry = {
   provider: string;
   id: string;
   cost?: unknown;
+  inference?: { chat?: boolean };
   params?: Record<string, unknown>;
   compat?: { defaultThinkingLevel?: string };
 };
@@ -685,12 +686,19 @@ for (const entry of catalog) {
   };
   const row: RowObservation = {
     model: ref,
+    catalogDefault: entry.compat?.defaultThinkingLevel,
     catalogProfileDefault: reader.hasProfileDefaultOrigin?.(entry.compat)
       ? entry.compat?.defaultThinkingLevel
       : undefined,
-    profiles: { openclaw: profile("openclaw"), codex: profile("codex") },
     requests: {},
   };
+  rows.push(row);
+  if (entry.inference?.chat === false) {
+    row.source = "catalog-row";
+    row.runtimeModel = entry;
+    continue;
+  }
+  row.profiles = { openclaw: profile("openclaw"), codex: profile("codex") };
   try {
     const { source, model } = await runtimeModel(entry);
     row.source = source;
@@ -701,7 +709,6 @@ for (const entry of catalog) {
   } catch (error) {
     row.error = error instanceof Error ? error.message : String(error);
   }
-  rows.push(row);
 }
 
 const run: ReleaseRun = {
@@ -712,9 +719,9 @@ const run: ReleaseRun = {
     ...(reader.resolveThinkingSelectionForModel && !reader.normalizeThinkLevel
       ? ["host-only thinking preferences"]
       : []),
-    ...(reader.resolveThinkingSelectionForModel && !prepareProfile
-      ? ["prepared thinking default"]
-      : []),
+    ...(reader.resolveThinkingSelectionForModel && prepareProfile
+      ? []
+      : ["prepared thinking default"]),
     ...(reader.hasProfileDefaultOrigin ? [] : ["catalog default origin"]),
   ],
   rows,

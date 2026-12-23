@@ -8,10 +8,11 @@ export type CapturedCall = {
 export type RowObservation = {
   model: string;
   source?: string;
+  catalogDefault?: string;
   catalogProfileDefault?: string;
   runtimeModel?: unknown;
   error?: string;
-  profiles: Record<
+  profiles?: Record<
     "openclaw" | "codex",
     {
       offered: string[];
@@ -70,9 +71,10 @@ function flattenRun(run: ReleaseRun): Map<string, unknown> {
     put(row.model, NO_LEVEL, "row", "listed");
     put(row.model, NO_LEVEL, "error", row.error);
     put(row.model, NO_LEVEL, "model.source", row.source);
+    put(row.model, NO_LEVEL, "catalog.default", row.catalogDefault);
     put(row.model, NO_LEVEL, "catalog.profileDefault", row.catalogProfileDefault);
     put(row.model, NO_LEVEL, "model", row.runtimeModel);
-    for (const [runtime, profile] of Object.entries(row.profiles)) {
+    for (const [runtime, profile] of Object.entries(row.profiles ?? {})) {
       put(row.model, NO_LEVEL, `${runtime}.offered`, profile.offered);
       put(row.model, NO_LEVEL, `${runtime}.default`, profile.default);
       put(row.model, NO_LEVEL, `${runtime}.selectedDefault`, profile.selectedDefault);
