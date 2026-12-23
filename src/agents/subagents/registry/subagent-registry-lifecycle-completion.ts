@@ -7,6 +7,7 @@ import { prepareSubagentTerminalState } from "../../../sessions/subagent-termina
 import { createLazyImportLoader } from "../../../shared/lazy-promise.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { peekSwarmStructuredOutput } from "../../tools/structured-output-tool.js";
+import { readSubagentRunFinalAnswer } from "../announce/subagent-announce-output.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { clearPublishedSwarmCollectorOutput } from "../swarm/swarm-collector.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
@@ -23,6 +24,7 @@ import {
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
+import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
 import { completeTerminalEffects } from "./subagent-registry-terminal-effects.js";
 import type { SubagentCompletionRequest } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -112,6 +114,10 @@ export async function completeSubagentRunAttempt(
       capture: terminal.captureRequired
         ? await captureSubagentRunResult(context, selected, terminal.captureOutcome, assertCurrent)
         : undefined,
+      finalAnswer:
+        getHeldSubagentReply(selected) && completeParams.terminalReply?.disposition === "visible"
+          ? await readSubagentRunFinalAnswer(selected).catch(() => undefined)
+          : undefined,
       collectorSession,
     };
     assertCurrent();
