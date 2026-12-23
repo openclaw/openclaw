@@ -237,6 +237,8 @@ const SINGLE_QUEUE_PATCH_FIELDS: ReadonlySet<string> = new Set([
   "color",
   "boardFace",
   "boardPresentation",
+  "communication",
+  "snoozedUntil",
   "unread",
   "expectedMarkedUnreadAt",
   "thinkingLevel",

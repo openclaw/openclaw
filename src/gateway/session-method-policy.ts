@@ -77,7 +77,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
       mayCreate: true,
     },
   ],
-  ["chat.steerNow", { fields: ["sessionKey"], required: true }],
+  ["chat.steerNow", { queueTarget: "single", fields: ["sessionKey"], required: true }],
   ["mcp.app.onboard", { fields: ["sessionKey"], required: true, runStart: true }],
   ["mcp.app.launch", { fields: ["sessionKey"], required: true, runStart: true }],
   ["mcp.app.settings", { fields: ["sessionKey"], required: true, runStart: true }],
@@ -97,8 +97,8 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["session.discussion.open", { fields: ["sessionKey"], required: true }],
   ["sessions.processes.stop", { fields: ["key"], required: true }],
   ["sessions.abort", { queueTarget: "single", fields: ["key"], required: true }],
-  ["sessions.assignOwner", { fields: ["key"], required: true }],
-  ["sessions.setInvolvement", { fields: ["key"], readOnly: true }],
+  ["sessions.assignOwner", { queueTarget: "single", fields: ["key"], required: true }],
+  ["sessions.setInvolvement", { queueTarget: "single", fields: ["key"], readOnly: true }],
   ["sessions.companion.ask", { fields: ["sessionKey"], readOnly: true }],
   ["sessions.companion.reset", { fields: ["sessionKey"], required: true }],
   ["sessions.companion.state", { fields: ["sessionKey"], readOnly: true }],
@@ -358,10 +358,23 @@ export function sessionMethodDatabaseAdmission(method: string): "read" | "write"
     : "write";
 }
 
+const BROWSER_KEYED_SESSION_WRITE = {
+  queueTarget: "single",
+  fields: ["sessionKey"],
+} as const satisfies SessionTargetPolicy;
+
 export function sessionQueueTargetPolicy(
   method: string,
 ): Readonly<Pick<SessionTargetPolicy, "queueTarget" | "fields">> | undefined {
-  return SESSION_TARGET_POLICY_BY_METHOD.get(method);
+  switch (method) {
+    case "chat.pendingInputs.dismiss":
+    case "chat.pendingInputs.own":
+    case "session.suggestions.add":
+    case "session.suggestions.resolve":
+      return BROWSER_KEYED_SESSION_WRITE;
+    default:
+      return SESSION_TARGET_POLICY_BY_METHOD.get(method);
+  }
 }
 
 export function sessionMutationTargetFields(method: string): readonly SessionMutationTargetField[] {

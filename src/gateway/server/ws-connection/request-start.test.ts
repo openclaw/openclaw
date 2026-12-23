@@ -400,6 +400,39 @@ describe("Gateway request start fairness", () => {
     },
   );
 
+  const target = "agent:research:beta";
+  const row = { key: target, expectedSessionId: "beta-id" };
+  const chat = { sessionKey: target, agentId: "research" };
+  const steer = { ...chat, sessionId: "beta-id", runId: "pending" };
+  it.each([
+    ["sessions.setInvolvement", { ...row, hidden: true }],
+    ["sessions.assignOwner", { key: target, owner: { type: "agent", id: "main" } }],
+    ["sessions.patch", { ...row, snoozedUntil: null }],
+    ["sessions.patch", { ...row, communication: { receive: "ask" } }],
+    ["session.suggestions.add", { ...chat, text: "Try this" }],
+    ...["edit", "dismiss", "send", "queue"].map(
+      (resolution) => ["session.suggestions.resolve", { ...chat, id: "idea", resolution }] as const,
+    ),
+    ["chat.pendingInputs.own", { ...chat, inputIds: ["retired"] }],
+    ["chat.pendingInputs.dismiss", { ...chat, sessionId: "beta-id", inputIds: ["retired"] }],
+    ["chat.steerNow", steer],
+    ["chat.steerNow", { ...steer, retryQueued: true }],
+  ] as const)("orders %s before only overlapping Stop requests (%j)", (method, params) => {
+    const cfg = { agents: { entries: { main: {}, research: {} } } };
+    const receive = createBrowserStopOrder();
+    const write = receive(100, { method, params }, false, () => cfg);
+    const stop = (stopParams: Record<string, unknown>) =>
+      receive(100, { method: "sessions.abort", params: stopParams }, true, () => cfg);
+    expect(write?.policy.independentRead).toBe(false);
+    const disjoint = stop({ key: "agent:main:beta" });
+    expect(disjoint?.waiting?.() ?? false).toBe(false);
+    disjoint?.onStart?.();
+    const same = stop({ key: "beta", agentId: "research" });
+    expect(same?.waiting?.()).toBe(true);
+    write?.release?.();
+    expect(same?.waiting?.()).toBe(false);
+  });
+
   it("bounds browser ordering receipts before profile preparation reaches the start queue", () => {
     const receive = createBrowserStopOrder();
     const getConfig = () => ({});

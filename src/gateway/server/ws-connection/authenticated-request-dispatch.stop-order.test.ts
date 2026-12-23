@@ -197,6 +197,18 @@ it.each([
     ],
   },
   {
+    removal: "withdrawal before hiding another chat",
+    method: "chat.abort",
+    params: withdraw,
+    actions: [
+      [
+        "sessions.setInvolvement",
+        { key: beta, agentId: "research", expectedSessionId: "beta-id", hidden: true },
+      ],
+      ["sessions.abort", { key: beta, userInitiated: true }],
+    ],
+  },
+  {
     removal: "desktop withdrawal",
     method: "chat.abort",
     params: withdraw,
@@ -249,7 +261,7 @@ it.each([
     ],
   },
 ] as const)(
-  "starts browser panel reads and Stop while another chat's $removal is applying",
+  "starts browser actions and Stop while another chat's $removal is applying",
   async ({ method: removalMethod, params: removalParams, actions }) => {
     const dispatch = browser("viewer", {
       buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
@@ -377,7 +389,27 @@ it.each([
   ["an unscoped key", "sessions.patch", { key: "beta", label: "renamed" }],
   ["a file save", "sessions.files.set", { sessionKey: beta, path: "notes.md", content: "after" }],
   ["a companion run", "sessions.companion.ask", { sessionKey: beta, question: "Recap?" }],
-  ["a queued-input dismissal", "chat.pendingInputs.own", { sessionKey: beta, inputIds: ["old"] }],
+  [
+    "an overlapping queued-input dismissal",
+    "chat.pendingInputs.own",
+    { sessionKey: key, inputIds: ["old"] },
+  ],
+  [
+    "an aliased visibility change",
+    "sessions.setInvolvement",
+    { key: "main", agentId: "main", expectedSessionId: "current", hidden: false },
+  ],
+  [
+    "an ambiguous visibility change",
+    "sessions.setInvolvement",
+    { key: "beta", expectedSessionId: "current", hidden: true },
+  ],
+  ["a personal pin", "sessions.patch", { key: beta, pinned: true }],
+  [
+    "a mirrored reaction",
+    "session.reactions.set",
+    { sessionKey: beta, messageId: "message", emoji: "👍" },
+  ],
   ["a profile change", "users.prefs.set", { preferences: {} }],
   ["an approval decision", "approval.resolve", { id: "plugin:example", decision: "deny" }],
   ["a grant revocation", "exec.approval.grants.revoke", { grantId: "grant-example" }],
