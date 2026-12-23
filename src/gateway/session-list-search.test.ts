@@ -26,6 +26,7 @@ import {
   type SessionListModelFactsLookup,
 } from "./session-list-target.js";
 import * as modelFacts from "./session-row-model-facts.js";
+import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import {
   projectGatewaySessionActiveRun,
@@ -320,6 +321,57 @@ test("keeps model search vocabulary across display-only row updates", () => {
       expect(preparations).toHaveBeenCalledTimes(scans);
     });
   }
+});
+
+test("keeps model search vocabulary until a subagent run adds a model", () => {
+  const cfg = { agents: { defaults: { model: "fixture/auto-model" } } };
+  const run = (runId: string, model: string, startedAt = now - 1000) => ({
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    requesterSessionKey: "agent:main:parent",
+    requesterDisplayKey: "parent",
+    task: "Synthetic search",
+    cleanup: "keep" as const,
+    createdAt: now - 2000,
+    model,
+    execution: { status: "running" as const, startedAt },
+  });
+  const first = run("first", "fixture/first-model");
+  let subagentRuns = buildSubagentRunReadIndexFromRuns({
+    runs: new Map([[first.runId, first]]),
+    inMemoryRuns: [first],
+    now,
+  });
+  const change = (next: ReturnType<typeof run>) => {
+    const changes = new Map([[next.runId, next]]);
+    const previous = subagentRuns.revision;
+    subagentRuns = subagentRuns.patch(changes, changes, now);
+    expect(subagentRuns.revision).not.toBe(previous);
+  };
+  const metadata = buildSessionListRowMetadataContext({ now, subagentRuns });
+  const reader = createSessionRowModelFactsReader({
+    rows: new Map(),
+    rowsForKey: () => [],
+    dirty: new Set(),
+    onFactsChange: () => {},
+    readSourceEntry: () => undefined,
+    state: () => ({ cfg, modelCatalog: undefined, rowContext: { ...metadata, subagentRuns } }),
+  });
+  using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
+  expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+  expect(reader.modelSearchMayMatch("second-model")).toBe(false);
+  for (let index = 1; index <= 3; index++) {
+    change(run("first", "fixture/first-model", now - index));
+    change(run(`sibling-${index}`, "fixture/first-model"));
+    expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(false);
+    expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+    expect(reader.modelSearchMayMatch("second-model")).toBe(false);
+  }
+  expect(preparations).toHaveBeenCalledOnce();
+  change(run("second", "fixture/second-model"));
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(reader.modelSearchMayMatch("second-model")).toBe(true);
+  expect(preparations).toHaveBeenCalledTimes(2);
 });
 
 test("native models and prepared runtime labels outside the catalog retain their matches", () => {

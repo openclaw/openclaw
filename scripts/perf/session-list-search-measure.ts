@@ -40,6 +40,7 @@ const { values } = parseArgs({
     "goal-workload": { type: "boolean", default: false },
     "runtime-workload": { type: "boolean", default: false },
     "scan-workload": { type: "boolean", default: false },
+    "tool-workload": { type: "boolean", default: false },
     query: { type: "string", multiple: true },
   },
 });
@@ -406,6 +407,48 @@ try {
   };
   assert(shape.rows >= sessions && shape.parented > 100 && shape.archived > 100);
   assert(shape.worktrees > 100 && shape.retainedRuns > 100 && shape.groups > 0);
+  if (values["tool-workload"]) {
+    const { sessionToolListPages } = await import("../../src/shared/session-tool-list-page.js");
+    const samples: Record<string, number[]> = { unchanged: [], subagentUpdate: [] };
+    for (let index = -warmup; index < iterations; index++) {
+      for (const [name, cpuMs] of Object.entries(samples)) {
+        if (name === "subagentUpdate") {
+          const run = memory.subagentRuns.get(liveRuns[Math.abs(index) % liveRuns.length]!.runId)!;
+          memory.subagentRuns.set(run.runId, {
+            ...run,
+            execution: { status: "running", startedAt: anchor - 60_000 - index },
+          });
+          publications.publishSubagentRunChanges([run.childSessionKey], [run.runId]);
+        }
+        await nextTurn();
+        const opts: SessionsListParams = {
+          search: `unmatched ${name} phrase ${index}`,
+          limit: 5,
+          archived: false,
+          activeOnly: false,
+          excludeSubagents: false,
+          includeGlobal: true,
+          includeUnknown: true,
+        };
+        sessionToolListPages.add(opts);
+        const before = process.threadCpuUsage();
+        const page = await lists.listProjectedSessions({ projection, client: viewers[0], opts });
+        const used = process.threadCpuUsage(before);
+        assert.equal(page.sessions.length, 0);
+        if (index >= 0) {
+          cpuMs.push((used.user + used.system) / 1000);
+        }
+      }
+    }
+    const report = Object.fromEntries(
+      Object.entries(samples).map(([name, cpuMs]) => {
+        const sorted = cpuMs.toSorted((left, right) => left - right);
+        const at = (quantile: number) => sorted[Math.ceil(sorted.length * quantile) - 1];
+        return [name, { samples: sorted.length, cpuP50Ms: at(0.5), cpuP95Ms: at(0.95) }];
+      }),
+    );
+    console.log(JSON.stringify({ toolSearch: report, shape, hostLoad: loadavg() }));
+  }
   const results = [];
   const golden: Record<string, string> = {};
   const responseRequests = new Map<string, Parameters<typeof lists.listProjectedSessions>[0]>();
