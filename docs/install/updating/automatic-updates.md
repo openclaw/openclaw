@@ -38,6 +38,7 @@ To opt out, set this on the node machine:
 ```
 
 `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also turn node updates off.
+Opting out only stops future updates; to leave a newer version the node already installed, run `openclaw update` on that machine and restart the node.
 `update.auto.enabled` controls only the Gateway.
 
 To check a node's running version, run `openclaw nodes status --json` against its Gateway

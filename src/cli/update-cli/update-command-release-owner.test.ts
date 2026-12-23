@@ -7,7 +7,7 @@ import type * as LockProcessModule from "../../infra/gateway-lock-process.js";
 import type * as LockModule from "../../infra/gateway-lock.js";
 import type { PackageUpdateTransaction } from "../../infra/package-update-swap-contract.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import { createUpdateRun } from "../../infra/update-run-ledger.js";
+import { createUpdateRun, finishUpdateRun } from "../../infra/update-run-ledger.js";
 import { getUpdateRun } from "../../infra/update-run-reader.js";
 import type * as RecoveryAdmissionModule from "../../infra/update-run-recovery-admission.js";
 import { ABANDONED_UPDATE_RUN_MS } from "../../infra/update-run-timeouts.js";
@@ -734,5 +734,86 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
     await expect(checkUpdateInstallationSlot(facts.root)).resolves.toBeUndefined();
   } finally {
     process.argv = argv;
+  }
+});
+
+type NodeSelectionCase = {
+  name: string;
+  outcome?: Parameters<typeof finishUpdateRun>[1];
+  gateway?: boolean;
+  selectors?: string[];
+  version?: string;
+  schema?: number;
+  dryRun?: boolean;
+  locked?: boolean;
+  kept: boolean;
+  message?: RegExp;
+};
+
+it.each<NodeSelectionCase>([
+  { name: "an update", kept: false, message: /newer version 2026\.12\.21.*uses 2026\.12\.18/u },
+  { name: "an update through the release route", gateway: true, kept: false },
+  {
+    name: "an already current installation",
+    outcome: { status: "skipped", reason: "already-current" },
+    kept: false,
+  },
+  { name: "only a previous selector", selectors: ["current.previous"], kept: false },
+  { name: "a failed update", outcome: { status: "failed", reason: "test" }, kept: true },
+  { name: "a rolled back update", outcome: { status: "rolled-back", reason: "test" }, kept: true },
+  { name: "a skipped update", outcome: { status: "skipped", reason: "test" }, kept: true },
+  { name: "a dry run", dryRun: true, kept: true },
+  { name: "an older node version", version: "2026.12.17", kept: true },
+  {
+    name: "a different state schema",
+    schema: 2,
+    kept: true,
+    message: /openclaw update --tag 2026\.12\.21/u,
+  },
+  { name: "a held activation lock", locked: true, kept: true, message: /^Warning: .*EEXIST/u },
+])("settles the version a node runs after $name", async (entry) => {
+  const { outcome = { status: "succeeded" }, selectors = ["current.previous", "current"] } = entry;
+  facts.gateway = entry.gateway ?? false;
+  facts.node = !facts.gateway;
+  const directory = path.join(path.dirname(resolvePrefix()), "node-runtime");
+  const runtime = path.join(directory, "releases", "newer");
+  const selected =
+    process.platform === "win32"
+      ? path.join(runtime, "node_modules", "openclaw")
+      : path.join(runtime, "lib", "node_modules", "openclaw");
+  for (const [root, version, state] of [
+    [facts.root, "2026.12.18", 1],
+    [selected, entry.version ?? "2026.12.21", entry.schema ?? 1],
+  ] as const) {
+    await packageAt(root);
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version, openclaw: { schemaVersions: { state } } }),
+    );
+  }
+  for (const name of selectors) {
+    await fs.symlink(runtime, path.join(directory, name), "junction");
+  }
+  const lock = path.join(directory, "activation.lock");
+  if (entry.locked) {
+    await fs.writeFile(lock, `${process.pid}:node`);
+  }
+  const finish = async () => {
+    finishUpdateRun(createUpdateRun({ trigger: "cli" }).runId, outcome);
+  };
+  (facts.gateway ? release : legacy).mockImplementationOnce(finish);
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+
+  await updateCommand({ ...options(), dryRun: entry.dryRun });
+
+  const names = await fs.readdir(directory);
+  expect(names.filter((name) => name.startsWith("current")).toSorted()).toEqual(
+    entry.kept ? selectors.toSorted() : [],
+  );
+  expect(names.includes("activation.lock")).toBe(entry.locked ?? false);
+  if (entry.message) {
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(entry.message));
+  } else if (entry.kept) {
+    expect(error).not.toHaveBeenCalled();
   }
 });

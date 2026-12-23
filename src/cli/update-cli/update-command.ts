@@ -9,6 +9,7 @@ import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.
 import { reportUpdateStepCompletion } from "../../infra/update-runner-command.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { withSystemPackageOwnershipRun } from "../../infra/update-system-package-ownership.js";
+import { selectInstalledNodeVersion } from "../../node-host/installed-version-selection.js";
 import { resolveDebugProxySettings } from "../../proxy-capture/env.js";
 import { withDeferredDebugProxyCapture } from "../../proxy-capture/runtime-deferral.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -116,8 +117,10 @@ async function updateCommandWithRuntime(
       return await withUpdateDatabaseEngine(
         env,
         async (configReadable, malformedConfig) => {
+          const startedAtMs = inputOpts.dryRun ? Infinity : Date.now();
+          const settleNode = () => selectInstalledNodeVersion(env, root, startedAtMs);
           if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
-            return;
+            return await settleNode();
           }
           if (inputOpts.dryRun && resolveDebugProxySettings(env).enabled) {
             defaultRuntime.error("Warning: Debug HTTP capture is disabled during update dry runs.");
@@ -171,9 +174,9 @@ async function updateCommandWithRuntime(
                 malformedConfig,
               },
               executorOptions,
-            );
+            ).then(settleNode);
           }
-          return await execute();
+          return await execute().then(settleNode);
         },
         inputOpts,
       );
