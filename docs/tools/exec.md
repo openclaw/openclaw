@@ -312,10 +312,12 @@ A Gateway running as a macOS LaunchAgent can fail to reach LAN devices even when
 
 ### Python environments (`uv`)
 
-In a [uv-managed project](https://docs.astral.sh/uv/guides/projects/), a bare `python` uses the interpreter on the exec host's `PATH` and can fail with `ModuleNotFoundError`. Set `workdir` to the project directory and run `uv run python3 script.py`. Record the convention in the workspace `AGENTS.md`:
+Host exec strips inherited `PYTHONPLATLIBDIR` and rejects explicit overrides. Remove the override and point your job at the absolute path of a Python interpreter packaged for your library layout.
+
+In [uv projects](https://docs.astral.sh/uv/guides/projects/), set `workdir` to the project directory. To avoid `ModuleNotFoundError` from the host's Python, add this to `AGENTS.md`:
 
 ```md
-- Run Python scripts from this project with `uv run python3 script.py` so they use its dependencies.
+- Run Python scripts with `uv run python3 script.py`.
 ```
 
 ## Session overrides (`/exec`)
