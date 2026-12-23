@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   executeSqliteQuerySync,
@@ -8,10 +7,10 @@ import {
   prepareSqliteQueryTakeFirstSync,
 } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { dimensions, load, model, revision } from "./blink.js";
+import { dimensions, load, model } from "./blink.js";
 import type { EmbeddingRequest } from "./local.js";
 
-const dir = join(process.argv[2]!, revision);
+const dir = process.argv[2]!;
 let idle: NodeJS.Timeout | undefined;
 let encoder: ReturnType<typeof load> | undefined;
 let cache: ReturnType<typeof openCache> | undefined;
@@ -48,9 +47,8 @@ function openCache() {
   return { db, get, put };
 }
 
-async function handle(request: EmbeddingRequest) {
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const embed = await (encoder ??= load(dir));
+function handle(request: EmbeddingRequest) {
+  const embed = (encoder ??= load(dir));
   if ("text" in request) {
     return { model, vector: Array.from(embed(request.text)) };
   }
@@ -92,17 +90,11 @@ process.once("disconnect", () => {
 });
 process.on("message", (request: EmbeddingRequest) => {
   clearTimeout(idle);
-  void handle(request)
-    .then((result) => {
-      if (process.connected) {
-        process.send!(result);
-        idle = setTimeout(() => process.disconnect?.(), 2000);
-      }
-    })
-    .catch(() => {
-      process.exitCode = 1;
-      if (process.connected) {
-        process.disconnect?.();
-      }
-    });
+  try {
+    process.send!(handle(request));
+    idle = setTimeout(() => process.disconnect?.(), 2000);
+  } catch {
+    process.exitCode = 1;
+    process.disconnect?.();
+  }
 });

@@ -9,6 +9,7 @@ import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
+import { BoundedSerialQueue } from "../shared/bounded-serial-queue.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type Search = {
@@ -26,23 +27,29 @@ export type LocalEmbeddings = {
 };
 export type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
 
+type SearchInput = Omit<Search, "documents"> & {
+  documents: Search["documents"] | (() => Promise<Search["documents"]>);
+};
+type Prepare = () => EmbeddingRequest | Promise<EmbeddingRequest>;
+
 export function localEmbeddingsEnabled(config: OpenClawConfig | null = getRuntimeConfigSnapshot()) {
   return config?.agents?.defaults?.experimental?.localEmbeddings === true;
 }
 
 function createHost() {
   let worker: ChildProcess | undefined;
-  let queue = Promise.resolve();
+  const queue = new BoundedSerialQueue({ maxPendingCount: 4, maxPendingWeight: 4 });
+  let lifetime = new AbortController();
   let retryAt = 0;
-  let workerEpoch = 0;
   function stop() {
-    workerEpoch++;
+    lifetime.abort();
+    lifetime = new AbortController();
     worker?.kill();
     worker = undefined;
     retryAt = 0;
   }
-  function failed(epoch: number) {
-    if (epoch === workerEpoch) {
+  function failed(epoch: AbortSignal) {
+    if (!epoch.aborted) {
       stop();
       retryAt = performance.now() + 30_000;
     }
@@ -53,19 +60,22 @@ function createHost() {
       stop();
     }
   });
-  function send(request: EmbeddingRequest, epoch: number, signal?: AbortSignal) {
-    if (
-      epoch !== workerEpoch ||
-      signal?.aborted ||
-      !localEmbeddingsEnabled() ||
-      performance.now() < retryAt
-    ) {
+  async function send(request: EmbeddingRequest, epoch: AbortSignal, signal: AbortSignal) {
+    if (signal.aborted) {
       return null;
+    }
+    if ("documents" in request && !request.documents.length) {
+      return { hits: [] };
     }
     if (!worker?.connected) {
       const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
+      const { prepareModel } = await import("./blink.js");
+      const dir = await prepareModel(cache, epoch);
+      if (signal.aborted || !localEmbeddingsEnabled()) {
+        return null;
+      }
       const entry = resolveRuntimeProcessEntrypointUrl("localEmbeddings");
-      worker = fork(entry, [cache], {
+      worker = fork(entry, [dir], {
         execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
         stdio: "ignore",
         env: resolveRuntimeWorkerEnv(entry, { SYSTEMROOT: process.env.SYSTEMROOT }),
@@ -87,43 +97,78 @@ function createHost() {
       }
       function receive(reply: Vector | Ranking | null) {
         cleanup();
-        resolve(
-          epoch === workerEpoch && localEmbeddingsEnabled() && !signal?.aborted ? reply : null,
-        );
+        resolve(localEmbeddingsEnabled() && !signal.aborted ? reply : null);
       }
       child.once("error", fail).once("exit", fail).once("message", receive);
       child.send(request);
     });
   }
-  function run(request: EmbeddingRequest, signal?: AbortSignal) {
-    const epoch = workerEpoch;
-    const task = queue.then(() => send(request, epoch, signal)).catch(() => failed(epoch));
-    queue = task.then(() => undefined);
-    return task;
+  async function run(input: Prepare, caller?: AbortSignal) {
+    let prepare: Prepare | undefined = input;
+    const epoch = lifetime.signal;
+    const signal = caller ? AbortSignal.any([epoch, caller]) : epoch;
+    const task = queue.enqueue(
+      async () => {
+        if (
+          !prepare ||
+          signal.aborted ||
+          !localEmbeddingsEnabled() ||
+          performance.now() < retryAt
+        ) {
+          return null;
+        }
+        const request = await prepare();
+        return send(request, epoch, signal).catch(() => failed(epoch));
+      },
+      { sealOnOverflow: false },
+    );
+    if (!task.accepted) {
+      return null;
+    }
+    try {
+      return await racePromiseWithAbortSignal(task.completion, signal);
+    } catch {
+      return null;
+    } finally {
+      prepare = undefined;
+    }
   }
   return { run, stop };
 }
 
-function requestEmbeddings(input: EmbeddingRequest, signal?: AbortSignal) {
+function requestEmbeddings(prepare: Prepare, signal?: AbortSignal) {
   if (!localEmbeddingsEnabled() || signal?.aborted) {
     return null;
   }
   const host = resolveGlobalSingleton(Symbol.for("openclaw.localEmbeddings"), createHost, (value) =>
     value.stop(),
   );
-  return racePromiseWithAbortSignal(host.run(input, signal), signal).catch(() => null);
+  return host.run(prepare, signal);
 }
 
-export const localEmbeddings: LocalEmbeddings = {
-  async search({ query, documents, limit, minScore, signal }) {
-    if (!documents.length || !query.trim() || !Number.isInteger(limit) || limit < 1) {
+export const localEmbeddings = {
+  async search({ query, documents, limit, minScore, signal }: SearchInput) {
+    if (
+      (typeof documents !== "function" && !documents.length) ||
+      !query.trim() ||
+      !Number.isInteger(limit) ||
+      limit < 1
+    ) {
       return { hits: [] };
     }
-    const result = await requestEmbeddings({ query, documents, limit, minScore }, signal);
+    const result = await requestEmbeddings(
+      async () => ({
+        query,
+        documents: typeof documents === "function" ? await documents() : documents,
+        limit,
+        minScore,
+      }),
+      signal,
+    );
     return result && "hits" in result ? result : null;
   },
   async embed(text, options) {
-    const result = await requestEmbeddings({ text }, options?.signal);
+    const result = await requestEmbeddings(() => ({ text }), options?.signal);
     return result && "vector" in result ? result : null;
   },
-};
+} satisfies LocalEmbeddings;

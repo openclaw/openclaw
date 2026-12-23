@@ -20,6 +20,8 @@ import { capturePluginStateOperationModuleSource } from "./plugin-state-operatio
 import { PluginTrustRefusalError } from "./plugin-trust.js";
 import {
   capturePluginLifecycleAuthority,
+  capturePluginRegistryLifecycleEpoch,
+  capturePluginRegistryLifecycleSignal,
   getPluginRecordRegistry,
   getPluginRegistryResourceOwner,
   isPluginRecordActive,
@@ -385,10 +387,27 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           if (!embeddings) {
             return undefined;
           }
+          const scopedSignal = (signal?: AbortSignal) => {
+            const owner = currentRegistry();
+            const lifetime = capturePluginRegistryLifecycleSignal(
+              owner,
+              capturePluginRegistryLifecycleEpoch(owner),
+              { scopedRuntime: true },
+            );
+            if (!lifetime) {
+              throw new Error(`Plugin "${pluginId}" runtime is no longer active.`);
+            }
+            return signal ? AbortSignal.any([signal, lifetime]) : lifetime;
+          };
           return {
-            search: (input) => runWithCurrentPluginScope(() => embeddings.search(input)),
+            search: (input) =>
+              runWithCurrentPluginScope(() =>
+                embeddings.search({ ...input, signal: scopedSignal(input.signal) }),
+              ),
             embed: (text, options) =>
-              runWithCurrentPluginScope(() => embeddings.embed(text, options)),
+              runWithCurrentPluginScope(() =>
+                embeddings.embed(text, { signal: scopedSignal(options?.signal) }),
+              ),
           } satisfies NonNullable<PluginRuntime["embeddings"]>;
         }
         if (prop === "decisions") {

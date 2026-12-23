@@ -10,20 +10,22 @@ export async function findRelatedChats(
   limit: number,
   readOpenings: (missing: SelectionRow[]) => Promise<Map<SelectionRow, string>>,
 ) {
-  const candidates = rows.filter((row) => !row.entry.incognito && !isIncognitoSessionKey(row.key));
-  const openings = await readOpenings(candidates);
-  const eligible = candidates.filter((row) => openings.has(row));
-  if (!eligible.length) {
-    return [];
-  }
+  let eligible: SelectionRow[] = [];
   const request = getAsyncWorkSignal();
   const timeout = AbortSignal.timeout(20_000);
   const result = await localEmbeddings.search({
     query,
-    documents: eligible.map((row) => ({
-      title: deriveSessionTitle(row.entry)?.slice(0, 256),
-      text: openings.get(row)!,
-    })),
+    documents: async () => {
+      const candidates = rows.filter(
+        (row) => !row.entry.incognito && !isIncognitoSessionKey(row.key),
+      );
+      const openings = await readOpenings(candidates);
+      eligible = candidates.filter((row) => openings.has(row));
+      return eligible.map((row) => ({
+        title: deriveSessionTitle(row.entry)?.slice(0, 256),
+        text: openings.get(row)!,
+      }));
+    },
     limit: Math.min(limit, 5),
     minScore: 0.3244,
     signal: request ? AbortSignal.any([request, timeout]) : timeout,

@@ -685,9 +685,12 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       label: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
-    const rank = vi
-      .spyOn(localEmbeddings, "search")
-      .mockResolvedValue({ hits: [{ index: 0, score: 0.8 }] });
+    const rank = vi.spyOn(localEmbeddings, "search").mockImplementation(async ({ documents }) => {
+      expect(typeof documents === "function" ? await documents() : documents).toEqual([
+        { title: "Leaking faucet", text: "How do I fix a slow leak?" },
+      ]);
+      return { hits: [{ index: 0, score: 0.8 }] };
+    });
     const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
     const request = {
       query: "dripping tap",
@@ -703,14 +706,19 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     const result = await search(enabled, identifiedClient(owner), request);
     expect(result.ok, result.error?.message).toBe(true);
     expect(rank.mock.calls[0]?.[0]).toMatchObject({
-      documents: [{ title: "Leaking faucet", text: "How do I fix a slow leak?" }],
       limit: 5,
       minScore: 0.3244,
     });
     expect(result.payload?.sessions?.map((row) => row.key)).toEqual([key]);
-    rank.mockResolvedValueOnce(null);
+    const runtime = await import("../../config/sessions/session-transcript-worker-runtime.js");
+    vi.spyOn(runtime, "withSessionHistoryWorkerDatabase").mockRejectedValueOnce(
+      new Error("History unavailable"),
+    );
     expect((await search(enabled, identifiedClient(owner), request)).ok).toBe(false);
-    rank.mockImplementationOnce(async () => {
+    rank.mockImplementationOnce(async ({ documents }) => {
+      if (typeof documents === "function") {
+        await documents();
+      }
       const scope = resolveSqliteTranscriptScope({
         agentId: "main",
         sessionKey: key,

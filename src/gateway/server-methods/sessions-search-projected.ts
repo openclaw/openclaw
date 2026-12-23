@@ -333,7 +333,10 @@ async function readSearchTexts(
             signal,
           ),
         transcriptSearchLane,
-      ).catch(() => {
+      ).catch((error: unknown) => {
+        if (opening) {
+          throw error;
+        }
         signal?.throwIfAborted();
         return [];
       });

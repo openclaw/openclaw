@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, openSync, readSync } from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { ignoreMissingPath } from "../infra/errno.js";
@@ -25,7 +25,14 @@ async function verified(path: string, expected: string) {
   }
 }
 
-export async function ensureAsset(dir: string, name: string, digest: string, maxBytes: number) {
+export async function ensureAsset(
+  dir: string,
+  name: string,
+  digest: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const path = join(dir, name);
   if (await verified(path, digest)) {
     return path;
@@ -44,12 +51,13 @@ export async function ensureAsset(dir: string, name: string, digest: string, max
       const tmp = path + ".part";
       await rm(tmp, { force: true });
       for (let attempt = 0; ; attempt++) {
+        signal?.throwIfAborted();
         const controller = new AbortController();
         const stalled = setTimeout(() => controller.abort(), 90_000);
         try {
           const response = await fetch(
             `https://huggingface.co/${repository}/resolve/${revision}/${name}`,
-            { signal: controller.signal },
+            { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal },
           );
           if (!response.ok || !response.body) {
             throw new Error(`Model download failed (HTTP ${response.status})`);
@@ -74,6 +82,7 @@ export async function ensureAsset(dir: string, name: string, digest: string, max
           if (hash.digest("hex") !== digest) {
             throw new Error("Incorrect model digest");
           }
+          signal?.throwIfAborted();
           await rename(tmp, path);
           return path;
         } catch (error) {
@@ -89,23 +98,31 @@ export async function ensureAsset(dir: string, name: string, digest: string, max
   );
 }
 
-export async function load(dir: string) {
-  const [vocabulary, weights] = await Promise.all([
+export async function prepareModel(cache: string, signal: AbortSignal) {
+  const dir = join(cache, revision);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await Promise.all([
     ensureAsset(
       dir,
       "tokenizer.json",
       "ef35c27d219591f17dede1e0c14f4c5b9ccf5240faad4b1bb24bcbf51470b97d",
       12 * 1024 * 1024,
+      signal,
     ),
     ensureAsset(
       dir,
       "model.safetensors",
       "728507cfe6788644c6186c18d883c3804468cd14fa317d938a596c12b34df88d",
       64000088,
+      signal,
     ),
   ]);
-  const encode = loadTokenizer(vocabulary);
-  const fd = openSync(weights, "r");
+  return dir;
+}
+
+export function load(dir: string) {
+  const encode = loadTokenizer(join(dir, "tokenizer.json"));
+  const fd = openSync(join(dir, "model.safetensors"), "r");
   const row = new Int8Array(dimensions);
   return (text: string) => {
     const summed = new Float32Array(dimensions);
