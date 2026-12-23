@@ -357,7 +357,8 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     placements: params.placements,
     environments: params.environments,
     forceDestroyEnvironment: dispatchService.forceDestroyEnvironment,
-    createSessionEvidenceResolver: createWorkerPlacementSessionEvidenceResolver,
+    createSessionEvidenceResolver: (placements, signal) =>
+      createWorkerPlacementSessionEvidenceResolver(placements, signal, params.placements),
     reportChanges: publishPlacementChanges,
     warn: params.warn,
   });

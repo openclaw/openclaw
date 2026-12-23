@@ -23,6 +23,12 @@ import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/con
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { readSessionIdentityEvidenceInDatabase as readEvidence } from "../config/sessions/session-accessor.sqlite-entry-availability.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { recordCronRun } from "../cron/store/run-history.js";
+import {
+  claimCronRunReceiptForTest,
+  finishCronRunReceiptAsync,
+  makeCronReceiptJob,
+} from "../cron/store/run-receipt-store.test-support.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as registryListing from "../state/openclaw-agent-db-registry-listing.js";
@@ -231,6 +237,157 @@ describe("worker placement session evidence", () => {
         await expect(resolvePlacementEvidence(placement)).resolves.toBe("current");
       }),
   );
+
+  it("retires a cron run placement only when cron history names its session and its work is settled", () =>
+    withEvidenceState(async (stateDir) => {
+      setRuntimeConfigSnapshot({});
+      let now = 0;
+      const placements = createWorkerSessionPlacementStore({
+        database: openOpenClawStateDatabase(),
+        now: () => now,
+      });
+      const cronStorePath = path.join(stateDir, "cron", "jobs.json");
+      const claim = {
+        owner: { kind: "local" },
+        claimId: "live-claim",
+        runId: "live-run",
+      } as const;
+      const recordRun = (name: string, sessionKey?: string) =>
+        recordCronRun({
+          storeKey: cronStorePath,
+          jobId: `job-${name}`,
+          runId: `cron:job-${name}:100:${sessionKey ?? "script"}`,
+          agentId: "main",
+          startedAt: 100,
+          endedAt: 200,
+          status: "ok",
+          detail: { storeKey: cronStorePath },
+          ...(sessionKey ? { sessionKey } : {}),
+        });
+      const cronRun = async (
+        name: string,
+        history: "own" | "open" | "timeout" | "script" | "sibling" | "none",
+        createdAtMs = 150,
+      ) => {
+        const jobSessionKey = `agent:main:cron:job-${name}`;
+        const run = {
+          agentId: "main",
+          sessionId: `session-${name}`,
+          sessionKey: `${jobSessionKey}:run:${name === "foreign" ? "other" : `session-${name}`}`,
+        };
+        const receipt =
+          history === "none"
+            ? undefined
+            : claimCronRunReceiptForTest(cronStorePath, makeCronReceiptJob(`job-${name}`), 100);
+        if (receipt && history !== "open") {
+          if (history !== "timeout") {
+            await finishCronRunReceiptAsync({ handle: receipt, status: "ok", finishedAtMs: 200 });
+          }
+          await recordRun(
+            name,
+            history === "own" || history === "timeout"
+              ? run.sessionKey
+              : history === "sibling"
+                ? `${jobSessionKey}:run:session-another-run`
+                : undefined,
+          );
+        }
+        now = createdAtMs;
+        if (name === "claimed") {
+          await placements.claimTurn({ ...run, ...claim });
+        }
+        await placements.startDispatch(run);
+        if (name === "unsettled") {
+          openOpenClawStateDatabase()
+            .db.prepare(
+              "INSERT INTO worker_workspace_pending_results (session_id, environment_id, owner_epoch, placement_generation, claim_id, run_id, gateway_instance_id, created_at_ms) VALUES (?, 'environment', 1, 1, 'claim', 'run', 'gateway', 1)",
+            )
+            .run(run.sessionId);
+        }
+        await writeSession({ ...run, sessionKey: jobSessionKey });
+        if (name === "running") {
+          await writeSession(run);
+        }
+        return { ...run, receipt };
+      };
+      const runs = [
+        await cronRun("finished", "own", 200),
+        await cronRun("open", "open", 100),
+        await cronRun("timeout", "timeout"),
+        await cronRun("claimed", "own"),
+        await cronRun("unsettled", "own"),
+        await cronRun("running", "own"),
+        await cronRun("webhook", "none"),
+        await cronRun("script", "script"),
+        await cronRun("sibling", "sibling"),
+        await cronRun("before", "own", 99),
+        await cronRun("after", "own", 201),
+        await cronRun("foreign", "own"),
+      ];
+      const moved = { agentId: "main", sessionId: "moved", sessionKey: "agent:main:before-move" };
+      await writeSession({ ...moved, sessionKey: "agent:main:after-move" });
+      const names = runs.map((run) => run.sessionId.slice("session-".length));
+      const resolveAll = async (store?: typeof placements) => {
+        const resolve = await createResolver([...runs, moved], undefined, store);
+        const evidence = await Promise.all([...runs, moved].map(resolve));
+        return Object.fromEntries(
+          [...names, "moved"].map((name, index) => [name, evidence[index]]),
+        );
+      };
+      const all = (evidence: string) =>
+        Object.fromEntries([...names, "moved"].map((name) => [name, evidence]));
+
+      await expect(resolveAll()).resolves.toEqual(all("current"));
+      await expect(resolveAll(placements)).resolves.toEqual({
+        ...all("current"),
+        finished: "absent",
+        open: "unknown",
+        timeout: "unknown",
+        claimed: "unknown",
+        unsettled: "unknown",
+      });
+
+      const retirement = createPlacementSessionRetirement({
+        placements,
+        environments: { get: () => undefined },
+        forceDestroyEnvironment: vi.fn(),
+        createSessionEvidenceResolver: (subjects, signal) =>
+          createResolver(subjects, signal, placements),
+        reportChanges: (operation) => operation(),
+        warn: vi.fn(),
+      });
+      const retired = () =>
+        runs.flatMap((run, index) => (placements.get(run.sessionId) ? [] : [names[index]]));
+      await retirement.reconcile();
+      expect(retired()).toEqual(["finished"]);
+
+      for (const run of runs.slice(1, 3)) {
+        await finishCronRunReceiptAsync({ handle: run.receipt!, status: "ok", finishedAtMs: 200 });
+      }
+      await recordRun("open", runs[1]!.sessionKey);
+      await retirement.reconcile();
+      expect(retired()).toEqual(["finished", "open", "timeout"]);
+
+      await placements.releaseTurn({
+        ...claim,
+        sessionId: runs[3]!.sessionId,
+        placementGeneration: placements.get(runs[3]!.sessionId)!.turnClaim!.generation,
+      });
+      await retirement.reconcile();
+      expect(retired()).toEqual(["finished", "open", "timeout", "claimed"]);
+      expect(evidenceWarnSpy).not.toHaveBeenCalled();
+
+      openOpenClawStateDatabase().db.exec(
+        "ALTER TABLE task_runs RENAME COLUMN child_session_key TO unreadable_session_key",
+      );
+      await expect(resolveAll(placements)).resolves.toEqual({
+        ...all("unknown"),
+        running: "current",
+        foreign: "current",
+        moved: "current",
+      });
+      expect(evidenceWarnSpy).toHaveBeenCalledOnce();
+    }));
 
   it("preserves placement evidence when the registry is unreadable", () =>
     withEvidenceState(async (stateDir) => {

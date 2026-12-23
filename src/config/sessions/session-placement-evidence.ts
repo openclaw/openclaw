@@ -27,6 +27,7 @@ export type PlacementSessionIdentityProbe = {
   agentId: string;
   sessionId: string;
   sessionKey: string;
+  ignoredSessionKey?: string;
 };
 
 export async function readPlacementSessionIdentityEvidence(
@@ -234,9 +235,15 @@ export async function readPlacementSessionIdentityEvidence(
               assertCurrent();
               for (const [offset, evidenceResult] of evidence.entries()) {
                 const resultIndex = expectDefined(group.indexes[offset], "evidence subject");
+                const ignoredSessionKey = probes[resultIndex]?.ignoredSessionKey;
                 if (
                   results[resultIndex]?.status !== "current" &&
-                  evidenceResult.status !== "absent"
+                  evidenceResult.status !== "absent" &&
+                  !(
+                    evidenceResult.status === "current" &&
+                    ignoredSessionKey !== undefined &&
+                    evidenceResult.sessionKey === normalizeStoreSessionKey(ignoredSessionKey)
+                  )
                 ) {
                   results[resultIndex] = evidenceResult;
                 }
