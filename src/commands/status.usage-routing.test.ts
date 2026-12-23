@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import { registerStatusHealthSessionsCommands } from "../cli/program/register.status-health-sessions.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -132,11 +133,7 @@ Object.assign(mocks.runtime, createTestRuntime());
 
 const config: OpenClawConfig = {
   gateway: { mode: "local", bind: "loopback" },
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {}, work: {} },
-  },
+  agents: systemAgentRoster("main", { main: {}, work: {} }),
 };
 
 function usageSummary(displayName: string, usedPercent: number): UsageSummary {

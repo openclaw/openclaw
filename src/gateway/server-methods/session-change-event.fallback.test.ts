@@ -1,5 +1,6 @@
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { sessionStoreRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import {
   createSessionCapabilityHarness,
   sessionsResult,
@@ -229,11 +230,7 @@ it.each(["main", "global"])(
         ? { session: { mainKey: "inbox" }, agents: { entries: { ops: {} } } }
         : {
             session: { scope: "global", store: "/stores/shared.sqlite" },
-            agents: {
-              ownership: "explicit",
-              defaults: { sessionStore: { agentId: "ops" } },
-              entries: { ops: {}, research: {} },
-            },
+            agents: sessionStoreRoster("ops", { ops: {}, research: {} }),
           };
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const projection = createSessionRowProjectionFixture({ cfg, agentId: "ops", store: {} });

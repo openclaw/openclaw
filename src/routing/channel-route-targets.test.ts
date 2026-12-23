@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { collectChannelRouteTargets } from "./channel-route-targets.js";
 
@@ -15,11 +16,7 @@ describe("collectChannelRouteTargets", () => {
         discord: {},
         telegram: {},
       },
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, commander: {} },
-      },
+      agents: systemAgentRoster("main", { main: {}, commander: {} }),
       bindings: [
         {
           agentId: "commander",
@@ -75,11 +72,7 @@ describe("collectChannelRouteTargets", () => {
       channels: {
         imessage: {},
       },
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, "ios-agent": {} },
-      },
+      agents: systemAgentRoster("main", { main: {}, "ios-agent": {} }),
       bindings: [
         {
           agentId: "ios-agent",

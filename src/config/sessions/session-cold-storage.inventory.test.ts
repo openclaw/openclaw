@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { sessionStoreRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   emptySqliteCounts,
@@ -80,11 +81,7 @@ it.each(["sqlite", "file"] as const)(
     onTestFinished(observer.restore);
     const config = maintenanceConfig(fixture.scope.storePath);
     if (storage === "sqlite") {
-      config.agents = {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "main" } },
-        entries: { main: {}, other: {} },
-      };
+      config.agents = sessionStoreRoster("main", { main: {}, other: {} });
     }
     const result = await getSessionColdStorageStatus(config);
     expect(result).toEqual([

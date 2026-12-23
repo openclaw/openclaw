@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sessionStoreRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -127,11 +128,7 @@ describe("resolveRuntimePolicySessionKey", () => {
   it("uses the persisted fixed-store owner for a bare global policy key", () => {
     const explicitConfig: OpenClawConfig = {
       session: { scope: "global", store: "/tmp/shared-sessions.sqlite" },
-      agents: {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "research" } },
-        entries: { ops: {}, research: {} },
-      },
+      agents: sessionStoreRoster("research", { ops: {}, research: {} }),
     };
 
     expect(

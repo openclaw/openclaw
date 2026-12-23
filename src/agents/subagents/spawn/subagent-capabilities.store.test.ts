@@ -4,6 +4,7 @@ import { StatementSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionStoreRoster } from "../../../../test/helpers/explicit-agent-roster.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../../config/config.js";
@@ -513,11 +514,7 @@ describe("getSubagentDepthFromSessionStore", () => {
   it("reads a bare fixed-store key through its persisted owner", async () => {
     const store = await depthStore([["global", { spawnDepth: 2 }, "ops"]], true);
     const cfg = {
-      agents: {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "ops" } },
-        entries: { ops: {}, research: {} },
-      },
+      agents: sessionStoreRoster("ops", { ops: {}, research: {} }),
       session: { scope: "global", store },
     } satisfies OpenClawConfig;
 

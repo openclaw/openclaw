@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import {
   readConfigFileSnapshot,
@@ -77,11 +78,7 @@ beforeEach(() => {
     'hookAliases: ["custom"], normalizeModelId: ({ modelId }) => modelId === "legacy" ? "current" : undefined',
   );
   config = {
-    agents: {
-      ownership: "explicit",
-      defaults: { systemAgent: { agentId: "probe" } },
-      entries: { probe: {} },
-    },
+    agents: systemAgentRoster("probe", { probe: {} }),
     plugins: { allow: ["alias-fixture"], load: { paths: [pluginDir] } },
   };
   runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };

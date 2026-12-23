@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { sessionStoreRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { ToolAllowDenyPolicyConfig } from "../../config/types.tools.js";
@@ -300,11 +301,7 @@ describe("sandbox/tool-policy", () => {
 
   it("preserves physical legacy ownership and global-mode semantics for prepared rows", () => {
     const cfg = {
-      agents: {
-        ownership: "explicit",
-        defaults: { sessionStore: { agentId: "main" } },
-        entries: { main: {}, work: { sandbox: { mode: "non-main" } } },
-      },
+      agents: sessionStoreRoster("main", { main: {}, work: { sandbox: { mode: "non-main" } } }),
       session: { scope: "global", store: path.join(sessionDirs.make(), "sessions.json") },
     } satisfies OpenClawConfig;
     const params = { cfg, agentId: "work", sessionKey: "global", preparedSessionEntry: {} };

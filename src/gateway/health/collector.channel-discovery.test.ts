@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import * as ingressHealth from "../../channels/message/ingress-queue-health.js";
 import * as packageState from "../../channels/plugins/package-state-probes.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -27,11 +28,7 @@ import { collectGatewayHealthSnapshot as collectHealth } from "./collector.js";
 import { createTelegramIngressPressure } from "./delivery-queue.test-support.js";
 
 let state: OpenClawTestState | undefined;
-const agents: OpenClawConfig["agents"] = {
-  ownership: "explicit",
-  defaults: { systemAgent: { agentId: "main" } },
-  entries: { main: {} },
-};
+const agents: OpenClawConfig["agents"] = systemAgentRoster("main", { main: {} });
 
 beforeEach(async () => {
   state = await createOpenClawTestState({ label: "health-discovery" });

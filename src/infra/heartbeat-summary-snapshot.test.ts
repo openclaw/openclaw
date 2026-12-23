@@ -1,5 +1,6 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
+import { systemAgentRoster } from "../../test/helpers/explicit-agent-roster.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDefaultProactiveJob } from "../cron/default-proactive-job.js";
 import { saveProactiveJobsForTest } from "../cron/proactive-job.test-support.js";
@@ -15,11 +16,7 @@ import {
 } from "./heartbeat-summary-snapshot.js";
 
 const cfg: OpenClawConfig = {
-  agents: {
-    ownership: "explicit",
-    defaults: { systemAgent: { agentId: "main" } },
-    entries: { main: {} },
-  },
+  agents: systemAgentRoster("main", { main: {} }),
 };
 
 it("keeps diagnostics available and reports paused cron when partition selection is unresolved", async () => {

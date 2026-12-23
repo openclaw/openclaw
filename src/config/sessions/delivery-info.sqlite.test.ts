@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { systemAgentRoster } from "../../../test/helpers/explicit-agent-roster.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -123,11 +124,7 @@ it.each(["absent", "uninitialized", "corrupt"] as const)(
 it("keeps explicit delivery ownership through alias lookup and rejects conflicting keys", async () => {
   await withOpenClawTestState({ label: "delivery-explicit-owner" }, async (state) => {
     const cfg: OpenClawConfig = {
-      agents: {
-        ownership: "explicit",
-        defaults: { systemAgent: { agentId: "main" } },
-        entries: { main: {}, ops: {} },
-      },
+      agents: systemAgentRoster("main", { main: {}, ops: {} }),
       session: { scope: "global" },
     };
     setRuntimeConfigSnapshot(cfg);
