@@ -1,8 +1,10 @@
 import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
+  resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
@@ -31,6 +33,7 @@ import {
 import { createCronCompletionDeliveryFence } from "./delivery-attempt-fence.js";
 import {
   abortErrorMessage,
+  normalizeCronRunErrorText,
   cronAbortErrorClassification,
   isSetupTimeoutErrorText,
 } from "./execution-errors.js";
@@ -235,6 +238,21 @@ async function deliverPrimaryWebhook(
       }),
     );
   }
+}
+
+export function cronRunFailureOutcome(error: unknown): CronCoreRunOutcome {
+  return {
+    status: "error",
+    error: normalizeCronRunErrorText(error),
+    ...(isOperatorAuthorityUnavailable(error)
+      ? {
+          executionStarted: false,
+          errorClassification: { kind: "reason" as const, reason: "server_error" as const },
+        }
+      : {}),
+    interruptedByRestart:
+      resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
+  };
 }
 
 async function executeJobCoreWithTimeoutUnfinalized(
@@ -557,7 +575,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
     );
     try {
-      const first = await Promise.race([runPromise, timeout.promise, interrupted.promise]);
+      const first = await Promise.race([runPromise, timeout.promise, interrupted.promise]).catch(
+        (error: unknown) => {
+          if (!firedTrigger) {
+            throw error;
+          }
+          return cronRunFailureOutcome(error);
+        },
+      );
       const cancelled = first === "cancelled";
       const completed = typeof first !== "string" && "status" in first;
       const result = completed

@@ -1,6 +1,4 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { resolveAgentRunErrorLifecycleFields } from "../../agents/run-termination.js";
-import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
@@ -18,7 +16,6 @@ import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
 import type { CronQueuedRun } from "../store/run-queue.types.js";
 import { hasUnstartedCronAdmission } from "./admission-deferred.js";
-import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { assertExecutionPolicy } from "./jobs-validation.js";
 import { blockedByOpenClawIdReset } from "./openclaw-id-impact.js";
@@ -37,7 +34,11 @@ import {
 } from "./state.js";
 import { ensureLoaded } from "./store.js";
 import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-execution-timeout.js";
-import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
+import {
+  authorCronRunCompletion,
+  cronRunFailureOutcome,
+  executeJobCoreWithTimeout,
+} from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
 import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-session-route.js";
@@ -389,18 +390,7 @@ export async function launchCronRun(
         : {}),
     });
   } catch (error) {
-    result = authorCronRunCompletion(executionJob, {
-      status: "error",
-      error: normalizeCronRunErrorText(error),
-      ...(isOperatorAuthorityUnavailable(error)
-        ? {
-            executionStarted: false,
-            errorClassification: { kind: "reason" as const, reason: "server_error" as const },
-          }
-        : {}),
-      interruptedByRestart:
-        resolveAgentRunErrorLifecycleFields(error, undefined).stopReason === "restart",
-    });
+    result = authorCronRunCompletion(executionJob, cronRunFailureOutcome(error));
   }
   if (result.executionSettlement) {
     void result.executionSettlement.then(charge.release, charge.release);
