@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
 import {
   consumeDeviceBootstrapTokenWithSetupCompletion,
@@ -318,16 +319,14 @@ describe("worker environment node enrollment store", () => {
       const { verification } = connection;
       await expect(verifyDeviceBootstrapToken(verification)).resolves.toEqual({ ok: true });
       const resultFailure = new Error("Pairing result delivery was lost");
-      const inventoryCommitted = createDeferredCore();
-      const releaseInventory = createDeferredCore();
+      const inventoryGate = createEnteredGate();
       let inventoryResult: Promise<unknown> | undefined;
       delivery.afterResult = async (command) => {
         if (command === "bootstrap.consume" && mode === "lost pairing result") {
           throw resultFailure;
         }
         if (command === "workerEnvironments.recordError") {
-          inventoryCommitted.resolve();
-          await releaseInventory.promise;
+          await inventoryGate.hold();
         }
       };
       try {
@@ -337,7 +336,7 @@ describe("worker environment node enrollment store", () => {
             state: "provisioning",
             error: "Captured before pairing",
           });
-          await inventoryCommitted.promise;
+          await inventoryGate.entered;
         }
         const consumed = consume(connection, { completedAtMs: 10 });
         if (mode === "lost pairing result") {
@@ -345,7 +344,7 @@ describe("worker environment node enrollment store", () => {
         } else {
           await consumed;
         }
-        releaseInventory.resolve();
+        inventoryGate.release();
         await inventoryResult;
 
         expect(store.get(environmentId)).toMatchObject({
@@ -356,7 +355,7 @@ describe("worker environment node enrollment store", () => {
         expect(store.inventoryVersion()).toBeGreaterThan(inventoryVersion);
         expect(store.hasNodeEnrollmentOwner(deviceId)).toBe(true);
       } finally {
-        releaseInventory.resolve();
+        inventoryGate.release();
         await inventoryResult?.catch(() => {});
         delivery.afterResult = undefined;
       }

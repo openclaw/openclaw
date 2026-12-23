@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as transcriptRedact from "../../agents/transcript-sanitize.js";
 import {
   beginConversationDeliveryOperation,
@@ -191,8 +192,7 @@ describe("conversation turn capture", () => {
       const id = `admission-${outcome}`;
       const pending = await registerCapture(setup, id);
       pending.markReady();
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const prepared = createDeferredCore();
       const originalRedact = transcriptRedact.sanitizeTranscriptMessage;
       vi.spyOn(transcriptRedact, "sanitizeTranscriptMessage").mockImplementation((...args) => {
@@ -202,12 +202,9 @@ describe("conversation turn capture", () => {
       });
       const blocker = runOpenClawAgentWriteAdmission(
         toDatabaseOptions(resolveSqliteReadScope(setup.scope)),
-        async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        enteredGate.wait,
       );
-      await entered.promise;
+      await enteredGate.entered;
       let capture: Promise<boolean> | undefined;
       try {
         capture = captureReply(setup, id);
@@ -222,7 +219,7 @@ describe("conversation turn capture", () => {
         if (outcome === "replace" || outcome === "lifecycle") {
           replaceCaptureTarget(setup, outcome);
         }
-        release.resolve();
+        enteredGate.release();
         await blocker;
         await expect(capture).resolves.toBe(outcome === "complete");
         const record = await getConversationDeliveryOperation(setup.scope, id);
@@ -242,7 +239,7 @@ describe("conversation turn capture", () => {
         }
       } finally {
         pending.cancel();
-        release.resolve();
+        enteredGate.release();
         await blocker;
         await capture;
         vi.useRealTimers();

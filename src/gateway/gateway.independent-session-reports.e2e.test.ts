@@ -1,84 +1,102 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
+import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  captureSessionEventTarget,
+  createSessionEventEnqueuer,
+} from "../plugins/runtime/runtime-session-events.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
+import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
+  gatewayContext,
   observeProofSteeringAdmission,
+  proofSend,
   registerProofModelScript,
+  startProofTurn as start,
+  visibleAnswers,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
+import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
 
 enableProofSessionOrchestrator("research");
 
-async function start(sessionKey: string, message: string) {
-  const run = await gateway.client.request<{ runId: string }>("chat.send", {
-    sessionKey,
-    message,
-    idempotencyKey: randomUUID(),
-  });
-  const outcome = await waitForProofRun(run.runId);
-  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
-  await expectProofIdle();
-}
-
-it("keeps only contained creation available after steering", async ({ signal }) => {
-  const marker = "PROVENANCE_SOURCE_steered_creation";
-  const sessionKey = "agent:research:dashboard:steered-creation";
-  const guidance = `${marker}_guidance`;
-  using steering = await observeProofSteeringAdmission(guidance);
-  const outputs: unknown[] = [];
-  registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
-    if (!tools.length) {
-      return { text: "Session" };
-    }
-    if (!prompt.includes(guidance)) {
-      await gateway.client.request("chat.send", {
-        sessionKey,
-        message: guidance,
-        queueMode: "steer",
-        idempotencyKey: randomUUID(),
-      });
-      await steering.waitForAdmission(run, signal);
-      return { text: "Received" };
-    }
-    if (output !== undefined) {
-      outputs.push(result ?? output);
-    }
-    if (outputs.length === 0) {
-      return { tool: { name: "sessions_create", args: {} } };
-    }
-    if (outputs.length === 1) {
-      return { tool: { name: "sessions_create", args: { asUser: true } } };
-    }
-    return { text: "Done" };
-  });
-  const run = start(sessionKey, marker);
-  await run;
-  const [ordinary, required] = outputs;
-  assert(isRecord(ordinary) && typeof ordinary.sessionKey === "string", JSON.stringify(ordinary));
-  const child = loadSessionEntry({ agentId: "research", sessionKey: ordinary.sessionKey });
-  expect(child).toMatchObject({ createdVia: "spawn", parentSessionKey: sessionKey });
-  expect(JSON.stringify(required)).toContain(
-    "Ask for a child session using normal delegation rules",
+it("keeps the agent named by the worker-messages startup option", async () => {
+  await expect(
+    gateway.client.request("agents.delete", { agentId: "research", deleteFiles: true }),
+  ).rejects.toThrow(
+    'Agent "research" is required by --dangerously-allow-worker-messages-as-user and cannot be deleted. Restart the Gateway without that option, then retry.',
   );
-}, 60_000);
+  expect(readAgentDeletionJournal("research")).toBeUndefined();
+  await expect(gateway.client.request("agents.list", {})).resolves.toMatchObject({
+    agents: expect.arrayContaining([expect.objectContaining({ id: "research" })]),
+  });
+  expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+});
 
-it.each([
-  [true, "before"],
-  [false, "before"],
-  [true, "after"],
-  [false, "after"],
-] as const)(
-  "keeps the saved chat on Stop (asUser=%s, %s input acceptance)",
-  async (asUser, when) => {
-    const marker = `PROVENANCE_SOURCE_stop_${asUser}_${when}`;
-    const sessionKey = `agent:research:dashboard:stop-${asUser}-${when}`;
-    const agentId = asUser ? "main" : "research";
+it("starts a worker in a new worktree of the project it picks", async () => {
+  const marker = "PROVENANCE_SOURCE_project";
+  const sessionKey = "agent:research:dashboard:project";
+  const root = path.dirname(resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "main"));
+  const repo = await initializeRepository(root, "widget");
+  const project = await gateway.client.request<{ id: string }>("projects.register", {
+    path: repo,
+    name: "Widget",
+  });
+  let listed: Record<string, unknown> | undefined;
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ tools, result }) => {
+    if (!tools.length || created) {
+      return { text: "Done" };
+    }
+    if (listed) {
+      created = result;
+      return { text: "Done" };
+    }
+    if (result) {
+      listed = result;
+      assert(Array.isArray(result.projects));
+      return {
+        tool: {
+          name: "sessions_create",
+          args: { agentId: "main", label: "Widget task", projectId: result.projects[0].id },
+        },
+      };
+    }
+    return { tool: { name: "session_project", args: { action: "list" } } };
+  });
+  await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+  await start(sessionKey, marker);
+  expect(created).toMatchObject({ runStarted: false });
+  assert(typeof created?.sessionKey === "string");
+  const worker = loadSessionEntry({ agentId: "main", sessionKey: created.sessionKey });
+  expect(worker).toMatchObject({
+    createdVia: "operator",
+    createdActor: { type: "human", source: "profile" },
+    projectId: project.id,
+    worktree: { repoRoot: repo, branch: expect.stringMatching(/^openclaw\/widget-task-/) },
+  });
+  assert(worker?.spawnedCwd);
+  expect(worker.spawnedCwd).not.toBe(repo);
+  expect(await readFile(path.join(worker.spawnedCwd, "README.md"), "utf8")).toBe("widget\n");
+});
+
+it.each(["before", "after"])(
+  "keeps the saved chat on Stop (%s input acceptance)",
+  async (when) => {
+    const marker = `PROVENANCE_SOURCE_stop_${when}`;
+    const sessionKey = `agent:research:dashboard:stop-${when}`;
+    const agentId = "main";
     const brief = `${marker}_BRIEF`;
     const reply = `${marker}_REPLY`;
     const stop = Promise.withResolvers<void>();
@@ -90,7 +108,7 @@ it.each([
         await stop.promise;
         return { text: reply };
       }
-      return { tool: { name: "sessions_create", args: { asUser, agentId, message: brief } } };
+      return { tool: { name: "sessions_create", args: { agentId, message: brief } } };
     });
     await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
     const tools = await import("../agents/tools/in-process-gateway.js");
@@ -130,7 +148,7 @@ it.each([
     assert(isRecord(saved) && typeof saved.key === "string");
     expect(loadSessionEntry({ agentId, sessionKey: saved.key })).toMatchObject({
       sessionId: saved.sessionId,
-      createdVia: asUser ? "operator" : "spawn",
+      createdVia: "operator",
     });
     expect(saved.runStarted, JSON.stringify(saved.runError)).toBe(when === "after");
     if (when === "after") {
@@ -149,37 +167,212 @@ it.each([
   60_000,
 );
 
-it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async () => {
+it.each(["opening", "followup"])(
+  "keeps the %s worker image when permissions change after preparation",
+  async (kind) => {
+    const marker = `PROVENANCE_SOURCE_worker_media_${kind}`;
+    const coordinator = `agent:research:dashboard:worker-media-${kind}`;
+    const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "main");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, "worker.png");
+    await writeFile(file, createSolidPngBuffer(1, 1, { r: 0, g: 64, b: 128 }));
+    await gateway.client.request("sessions.create", {
+      key: coordinator,
+      agentId: "research",
+      permissionMode: "guarded",
+    });
+    let preparedMode: string | undefined;
+    let worker: string | undefined;
+    registerProofModelScript(marker, async ({ prompt, tools, result }) => {
+      if (!tools.length) {
+        return { text: "Chart" };
+      }
+      if (prompt.includes(`${marker}_DRAW`)) {
+        return { text: `MEDIA:${file}` };
+      }
+      if (!worker) {
+        if (typeof result?.sessionKey !== "string") {
+          return {
+            tool: {
+              name: "sessions_create",
+              args: {
+                agentId: "main",
+                ...(kind === "opening" ? { message: `${marker}_DRAW` } : {}),
+              },
+            },
+          };
+        }
+        worker = result.sessionKey;
+        if (kind === "opening") {
+          return { text: "Sent" };
+        }
+        await updateSessionEntry({ agentId: "main", sessionKey: worker }, () => ({
+          permissionMode: "full",
+        }));
+        return proofSend(worker, `${marker}_DRAW`, "followup");
+      }
+      return { text: "Sent" };
+    });
+    const media = await import("./server-methods/chat-reply-media.js");
+    const prepare = media.prepareWebchatReplyMediaForDisplay;
+    using preparation = vi.spyOn(media, "prepareWebchatReplyMediaForDisplay");
+    preparation.mockImplementation(async (params) => {
+      const result = await prepare(params);
+      const { agentId, sessionKey } = params.scope;
+      if (sessionKey && agentId === "main") {
+        preparedMode ??= params.scope.sessionEntry?.permissionMode;
+        await updateSessionEntry({ agentId, sessionKey }, () => ({ permissionMode: "guarded" }));
+      }
+      return result;
+    });
+    await start(coordinator, `${marker}_START`);
+    expect(preparedMode).toBe(kind === "opening" ? "read-only" : "guarded");
+    assert(worker);
+    expect(loadSessionEntry({ agentId: "main", sessionKey: worker })?.permissionMode).toBe(
+      "guarded",
+    );
+    const answers = await visibleAnswers(worker);
+    expect(answers.filter((text) => text.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
+  },
+);
+
+it("lets the trusted agent create and message workers as the owner however its turn starts", async ({
+  signal,
+}) => {
   const marker = "PROVENANCE_SOURCE_orchestrator";
   const orchestrator = "agent:research:dashboard:orchestrator";
   const restricted = "agent:deployment:dashboard:restricted";
   const issued = new Set<string>();
   const results = new Map<string, Record<string, unknown> | undefined>();
   const tools = new Map<string, string[]>();
+  const parameters = new Map<string, Record<string, unknown>>();
+  const prompts = new Map<string, string>();
+  let wakeStep = 0;
+  const guidance = `${marker}_GUIDANCE`;
   registerProofModelScript(
     marker,
-    ({ prompt, result, output, tools: available, sessionCreateParameters }) => {
+    async ({ prompt, modelInput, result, output, tools: available, toolParameters }) => {
       if (!available.length) {
         return { text: "Worker session" };
       }
       const step = prompt.split(`${marker}_`)[1]?.split(/\W/)[0] ?? "";
       tools.set(step, available);
+      prompts.set(step, modelInput);
       if (step === "CREATE" || step === "PEER") {
-        expect(sessionCreateParameters).toHaveProperty("properties.asUser");
-      } else if (step === "RESTRICTED") {
-        expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+        expect(toolParameters.sessions_create).not.toHaveProperty("properties.asUser");
+      }
+      if (step === "CREATE" || step === "RELAY") {
+        parameters.set(step, toolParameters);
       }
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
       }
-      if (step === "CHECK") {
+      if (step === "CORRECT") {
+        const message = `${marker}_CHANGE`;
+        using correction = await observeProofSteeringAdmission(message);
+        await gateway.client.request("chat.send", {
+          sessionKey: orchestrator,
+          message,
+          queueMode: "steer",
+          idempotencyKey: randomUUID(),
+        });
+        await correction.waitForAdmission(correct, signal);
+        return { text: "Received" };
+      }
+      if (step === "BUSY") {
+        await gateway.client.request("chat.send", {
+          sessionKey: orchestrator,
+          message: `${marker}_STEER`,
+          idempotencyKey: randomUUID(),
+        });
+        await steering.waitForAdmission(busy, signal);
+        return { text: "Started" };
+      }
+      if (step === "BRIEF") {
+        return { text: "NO_REPLY" };
+      }
+      if (
+        [
+          "CHECK",
+          "CORRECTED",
+          "UNRELATED",
+          "GUIDANCE",
+          "REVISION",
+          "OTHERWORKER",
+          "AMEND",
+          "WOKEN",
+          "NEXT",
+        ].includes(step)
+      ) {
         return { text: "Worker ready" };
+      }
+      if (step === "WAKE") {
+        if (wakeStep > 0) {
+          results.set(`WAKE${wakeStep}`, result ?? { error: output });
+        }
+        const action = ["REVISION", "OTHERWORKER", "AMEND", "SPAWN"][wakeStep++];
+        if (!action) {
+          return { text: "Done" };
+        }
+        if (action === "SPAWN") {
+          return {
+            tool: {
+              name: "sessions_create",
+              args: { agentId: "main", message: `${marker}_WOKEN` },
+            },
+          };
+        }
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: results.get(action === "OTHERWORKER" ? "EMPTY" : "CREATE")?.sessionKey,
+              mode: "followup",
+              message: `${marker}_${action}`,
+            },
+          },
+        };
       }
       if (issued.has(step)) {
         results.set(step, result ?? { error: output });
         return { text: "Done" };
       }
       issued.add(step);
+      if (step === "LOOP") {
+        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_REPORT`, "followup");
+      }
+      if (step === "REPORT") {
+        return proofSend(orchestrator, `${marker}_REPORTED`, "followup");
+      }
+      if (step === "REPORTED") {
+        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_NEXT`, "followup");
+      }
+      if (step === "CHANGE") {
+        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_CORRECTED`, "followup");
+      }
+      if (step === "EMPTY") {
+        return { tool: { name: "sessions_create", args: {} } };
+      }
+      if (step === "STEER") {
+        return {
+          tool: {
+            name: "sessions_send",
+            args: {
+              sessionKey: results.get("CREATE")?.sessionKey,
+              message: guidance,
+              timeoutSeconds: 0,
+            },
+          },
+        };
+      }
+      if (step === "ASSIGN" || step === "OTHER") {
+        const own = step === "ASSIGN";
+        return proofSend(
+          own ? results.get("EMPTY")?.sessionKey : manual.key,
+          `${marker}_${own ? "BRIEF" : "UNRELATED"}`,
+          "followup",
+        );
+      }
       if (step === "SEND" || step === "RELAY") {
         const sessionKey = step === "SEND" ? results.get("CREATE")?.sessionKey : orchestrator;
         const message = step === "SEND" ? `${marker}_CHECK` : `${marker}_PEER`;
@@ -191,14 +384,18 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
         tool: {
           name: "sessions_create",
           args: {
-            ...(step === "CREATE" ? {} : { asUser: true }),
-            agentId: step === "RESTRICTED" ? "research" : "main",
+            agentId: "main",
             message: `${marker}_OPEN`,
           },
         },
       };
     },
   );
+  await gateway.client.request("sessions.create", {
+    key: orchestrator,
+    agentId: "research",
+    permissionMode: "guarded",
+  });
   await gateway.client.request("sessions.create", { key: restricted, agentId: "deployment" });
   const manual = await gateway.client.request<{ key: string; runId: string }>("sessions.create", {
     agentId: "main",
@@ -230,19 +427,124 @@ it("lets only a direct owner turn create a top-level worker as the user and exch
     mode: direct?.permissionMode,
     tools: tools.get("MANUAL")?.toSorted(),
   });
+  await start(orchestrator, `${marker}_EMPTY`);
   await start(orchestrator, `${marker}_SEND`);
   expect(results.get("SEND")).toMatchObject({ status: "ok", sessionKey, reply: "Worker ready" });
-  await start(restricted, `${marker}_RESTRICTED`);
+  await withPluginRuntimeGatewayRequestScope(
+    {
+      pluginId: "provenance-sink",
+      resolveGatewayContext: gatewayContext.resolveGatewayContext,
+      isWebchatConnect: () => false,
+    },
+    async () => {
+      const enqueue = createSessionEventEnqueuer(enqueueSessionEventForHost);
+      const receipt = enqueue(`${marker}_WAKE`, {
+        agentId: "research",
+        sessionKey: orchestrator,
+        expectedTarget: await captureSessionEventTarget("research", orchestrator),
+        presentation: "internal",
+        idempotencyKey: "WAKE",
+      });
+      expect(await receipt.settled).toMatchObject({ status: "completed" });
+      await expectProofIdle();
+    },
+  );
+  for (const step of [1, 2, 3]) {
+    expect(results.get(`WAKE${step}`), `WAKE${step}`).toMatchObject({ status: "accepted" });
+  }
+  const woken = results.get("WAKE4");
+  expect(woken).toMatchObject({ runStarted: true });
+  assert(typeof woken?.sessionKey === "string");
+  expect(await waitForProofRun(woken.runId)).toMatchObject({ status: "ok" });
+  const wokenWorker = loadSessionEntry({ sessionKey: woken.sessionKey, agentId: "main" });
+  expect(wokenWorker).toMatchObject({ createdVia: "operator", createdActor: owner });
+  expect(wokenWorker?.parentSessionKey).toBeUndefined();
+  await start(orchestrator, `${marker}_LOOP`);
+  await vi.waitFor(() => expect(results.get("REPORTED")).toBeDefined(), { timeout: 20_000 });
+  expect(results.get("REPORTED")).toMatchObject({ status: "accepted", sessionKey });
+  await vi.waitFor(() => expect(prompts.has("NEXT")).toBe(true), { timeout: 20_000 });
+  await expectProofIdle();
   await start(restricted, `${marker}_RELAY`);
+  const coordinator = parameters.get("CREATE");
+  const peer = parameters.get("RELAY");
+  expect(coordinator).toHaveProperty("sessions_send.properties.mode");
+  expect(coordinator).toHaveProperty("sessions_yield.properties.message");
+  for (const field of [
+    "sessions_create.properties.message",
+    "sessions_send.properties.timeoutSeconds",
+    "sessions_send.properties.label",
+    "sessions_send.properties.agentId",
+    "sessions_yield.properties.waitFor",
+  ]) {
+    expect(coordinator).not.toHaveProperty(field);
+    expect(peer).toHaveProperty(field);
+  }
+  const correct = start(orchestrator, `${marker}_CORRECT`);
+  await correct;
+  expect(results.get("CHANGE")).toMatchObject({
+    sessionKey,
+    status: "accepted",
+    targetDisposition: "queued",
+  });
+  using steering = await observeProofSteeringAdmission(guidance);
+  const busy = start(sessionKey, `${marker}_BUSY`);
+  await busy;
+  expect(results.get("STEER")).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+  expect(tools.get("GUIDANCE")?.toSorted()).toEqual(tools.get("BUSY")?.toSorted());
+  await start(orchestrator, `${marker}_ASSIGN`);
+  expect(results.get("ASSIGN")).toMatchObject({
+    status: "accepted",
+    sessionKey: results.get("EMPTY")?.sessionKey,
+    delivery: { status: "skipped" },
+  });
+  await start(orchestrator, `${marker}_OTHER`);
+  expect(prompts.has("UNRELATED")).toBe(false);
+  expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
+  for (const step of [
+    "OPEN",
+    "CHECK",
+    "CORRECTED",
+    "BRIEF",
+    "GUIDANCE",
+    "REVISION",
+    "AMEND",
+    "NEXT",
+  ]) {
+    expect.soft(prompts.get(step), step).toContain(`${marker}_${step}`);
+    expect.soft(prompts.get(step), step).not.toContain("[Owner-delegated request]");
+    expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
+    expect.soft(prompts.get(step), step).not.toContain("[Inter-session message]");
+  }
+  expect(prompts.get("BRIEF")).toContain("tools are limited to what Guarded allows");
+  expect(prompts.get("BRIEF")).not.toContain(orchestrator);
+  expect(prompts.get("PEER")).toContain("[Inter-session message]");
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+  });
+  for (const step of ["OPEN", "CHECK", "CORRECTED", "GUIDANCE", "REVISION", "AMEND", "NEXT"]) {
+    const entry = history.messages.find(
+      (message) =>
+        isRecord(message) &&
+        message.role === "user" &&
+        JSON.stringify(message.content)?.includes(`${marker}_${step}`),
+    );
+    assert(isRecord(entry));
+    expect(entry.provenance, step).toEqual(
+      step === "OPEN"
+        ? { kind: "external_user" }
+        : { kind: "external_user", sourceTool: "sessions_send" },
+    );
+    expect(entry["__openclaw"]).toMatchObject({
+      senderIdentity: { type: "profile", id: owner?.id },
+    });
+    expect(entry.senderLabel).toBeUndefined();
+  }
   await recordAgentProvenance("research", { createdVia: "agent", creatorAgentId: "deployment" });
   await start(orchestrator, `${marker}_REPLACED`);
-  for (const step of ["RESTRICTED", "PEER", "REPLACED"]) {
-    const refusal = results.get(step);
-    expect(refusal, step).toMatchObject({
-      error: expect.stringContaining("Ask for a child session using normal delegation rules"),
-    });
-    expect(refusal).not.toHaveProperty("sessionKey");
-  }
+  expect(results.get("PEER")).toMatchObject({ runStarted: true });
+  const refusal = results.get("REPLACED");
+  expect(refusal).toMatchObject({ error: expect.stringContaining("trusted agent") });
+  expect(refusal).not.toHaveProperty("sessionKey");
 }, 60_000);
 
 it("shows independent session reports while keeping supervised coordination private", async () => {

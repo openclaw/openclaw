@@ -166,10 +166,7 @@ const ttyMock = createCliTtyMock([process.stdin]);
 beforeEach(() => {
   handoffBinding.assertPath(resolveManagedUpdateLeaseDatabasePath());
   vi.clearAllMocks();
-  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
-    limitBytes: 8 * 1024 ** 3,
-    availableBytes: 8 * 1024 ** 3,
-  });
+  vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(8 * 1024 ** 3);
   vi.spyOn(processAncestry, "inspectSelfAndAncestorPidsSync").mockReturnValue({
     pids: new Set([process.pid, process.ppid, 1]),
     complete: true,

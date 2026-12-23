@@ -24,7 +24,8 @@ import {
   listEffectivePairedDeviceRoles,
   requestDevicePairing,
 } from "../../../infra/device-pairing.js";
-import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
+import { CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES } from "../../../shared/device-bootstrap-profile.js";
+import { intersectOperatorScopes, roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import { isBrowserCopilotClient } from "../../../utils/message-channel.js";
 import { pruneSupersededSilentPairingsAfterApproval } from "../../device-pairing-prune.js";
 import {
@@ -35,6 +36,7 @@ import { normalizeNodeHostCompatibilityMetadata } from "../../node-legacy-protoc
 import { isScopelessNodePairingRequest } from "../../node-pairing-auto-approve.js";
 import { recordDeviceTokenPeer } from "../../openclaw-id/device-token-binding.js";
 import { approveOpenClawIdNodePairing } from "../../openclaw-id/node-pairing.js";
+import { browserChannelGuard } from "../../openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";
@@ -190,6 +192,41 @@ export async function authorizeGatewayConnectDevice(
       details: { code: ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED },
     });
     return undefined;
+  }
+  const principal = authResult.openclawId;
+  if (principal && principal.kind !== "node" && principal.authority && "v" in principal.authority) {
+    if (state.startupPending) {
+      await rejectGatewayStartupConnect(context);
+      return undefined;
+    }
+    if (
+      role !== "operator" ||
+      !(state.isControlUi || state.isNativeAppUi) ||
+      (principal.kind === "member" && !memberRoleScopes) ||
+      authMethod !== "trusted-proxy" ||
+      !device ||
+      !devicePublicKey ||
+      !browserChannelGuard(principal)?.()
+    ) {
+      failPairingHandshake({ message: "A current OpenClaw ID browser channel is required" });
+      return undefined;
+    }
+    scopes = applyConnectionScopeCap({
+      role,
+      scopes:
+        principal.kind === "member"
+          ? scopes
+          : intersectOperatorScopes(scopes, [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES]),
+      upgradeReq: context.handler.upgradeReq,
+    });
+    connectParams.scopes = scopes;
+    return {
+      ...state,
+      scopes,
+      handoffBootstrapProfile: null,
+      deviceToken: null,
+      bootstrapDeviceTokens: [],
+    };
   }
   let hasServerApprovedDeviceTokenBaseline = false;
   let pairedDeviceForTokens: Awaited<ReturnType<typeof getPairedDevice>> = null;

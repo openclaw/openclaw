@@ -23,9 +23,9 @@ import {
   sendMinimalGatewayConnectChallenge,
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
-import { SqliteSnapshotCapacityError } from "../../infra/sqlite-snapshot-capacity-error.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -419,10 +419,9 @@ describe("gatherDaemonStatus", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
-      limitBytes: 8 * 1024 ** 3,
-      availableBytes: 8 * 1024 ** 3,
-    });
+    const memory = vi
+      .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+      .mockReturnValue(8 * 1024 ** 3);
     onTestFinished(() => memory.mockRestore());
     readGatewayLastShutdownAsync.mockResolvedValue(undefined);
     readGatewayRecentCrashesAsync.mockResolvedValue([]);
@@ -1111,6 +1110,61 @@ describe("gatherDaemonStatus", () => {
     expect(output).toContain("reason=plugin source changed");
   });
 
+  it.each([1234, 9876])("checks startup maintenance against the service PID %i", async (pid) => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-maintenance-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    serviceReadCommand.mockResolvedValueOnce(serviceCommand(env));
+    serviceReadRuntime.mockResolvedValue({ status: "running", pid });
+    const preflight = await import("../../state/openclaw-database-preflight.js");
+    const held = new StateDatabaseOfflineMaintenanceError(file, "maintenance pending", 1234, true);
+    const failure = vi
+      .spyOn(preflight, "getOpenClawDatabaseReadinessFailure")
+      .mockReturnValue(held);
+    onTestFinished(() => failure.mockRestore());
+    preflightOpenClawDatabaseSchemas.mockResolvedValueOnce({
+      incompatible: [],
+      indeterminate: [{ kind: "state", path: file, reason: held.message }],
+    });
+    const result = gatherStatus({ deep: true, requireRpc: true });
+    if (pid === 1234) {
+      await expect(result).resolves.toBeDefined();
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(result).rejects.toThrow("maintenance pending");
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("refuses a newer schema committed only in the live WAL without copying shared state", async () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-live-wal-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
+    const writer = new DatabaseSync(file);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    try {
+      const foundVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
+        INSERT INTO schema_meta VALUES ('primary', '9999.1.1');
+        PRAGMA user_version = ${foundVersion};
+      `);
+      const main = await fs.stat(file);
+      expect((await fs.stat(`${file}-wal`)).size).toBeGreaterThan(0);
+      await useRealSchemaPreflight(env);
+      await expect(gatherStatus({ deep: true, probe: false })).rejects.toMatchObject({
+        incompatibleDatabases: [expect.objectContaining({ kind: "state", foundVersion })],
+      });
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(await fs.stat(file)).toMatchObject({ size: main.size, mtimeMs: main.mtimeMs });
+    } finally {
+      snapshot.mockRestore();
+      writer.close();
+    }
+  });
+
   it("prints the newer database refusal before loading deep status config", async () => {
     const stateDir = tempDirs.make("openclaw-status-newer-schema-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
@@ -1129,6 +1183,8 @@ describe("gatherDaemonStatus", () => {
     }
     const before = await fs.readFile(databasePath);
     await useRealSchemaPreflight(env);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    onTestFinished(() => snapshot.mockRestore());
     const { program, exit } = createStatusCommand();
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1142,6 +1198,7 @@ describe("gatherDaemonStatus", () => {
         .then(() => undefined),
     ).rejects.toThrow("status-exit");
     const output = error.mock.calls.flat().join("\n");
+    expect(snapshot).not.toHaveBeenCalled();
     expect(output).toContain("Gateway refused startup");
     expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
     expect(output).toContain(`this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}`);
@@ -1154,13 +1211,7 @@ describe("gatherDaemonStatus", () => {
     expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
-  it.each([
-    undefined,
-    new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
-    new Error("database disk image is malformed"),
-    Object.assign(new Error("disk I/O error"), { errcode: 778 }),
-    new AggregateError([new SqliteSnapshotCapacityError("disk full"), new Error("cleanup failed")]),
-  ])("reports state inspection recovery instead of a config read failure (%s)", async (failure) => {
+  it("reports corrupt state recovery instead of a config read failure", async () => {
     const stateDir = tempDirs.make("openclaw-status-unreadable-state-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
     const databasePath = resolveOpenClawStateSqlitePath(env);
@@ -1168,12 +1219,6 @@ describe("gatherDaemonStatus", () => {
     await fs.writeFile(databasePath, "not a sqlite database ".repeat(256));
     const before = await fs.readFile(databasePath);
     await useRealSchemaPreflight(env);
-    if (failure) {
-      const snapshot = vi
-        .spyOn(snapshots, "prepareSqliteReadOnlyLocation")
-        .mockRejectedValueOnce(failure);
-      onTestFinished(() => snapshot.mockRestore());
-    }
     const { program, writeJson, exit } = createStatusCommand();
     await expect(
       program
@@ -1181,17 +1226,8 @@ describe("gatherDaemonStatus", () => {
         .then(() => undefined),
     ).rejects.toThrow("status-exit");
     const output = JSON.stringify(writeJson.mock.calls);
-    expect(output).toContain(
-      failure
-        ? `shared state database inspection ${"errcode" in failure ? "did not complete" : "was interrupted"} at ${databasePath}`
-        : `shared state database is unreadable at ${databasePath}`,
-    );
-    expect(output).toContain(
-      failure ? "rerun the command" : "restore this file from a verified backup",
-    );
-    if (failure) {
-      expect(output).not.toContain("restore this file");
-    }
+    expect(output).toContain(`shared state database is unreadable at ${databasePath}`);
+    expect(output).toContain("restore this file from a verified backup");
     expect(output).not.toContain("CONFIG_READ_FAILED");
     expect(exit).toHaveBeenCalledWith(1);
     expect(createConfigIOCalls).not.toHaveBeenCalled();

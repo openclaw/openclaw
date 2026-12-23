@@ -9,7 +9,7 @@ import {
   parseApprovalRequestedEvent,
   resolveApprovalRequest,
 } from "../../../ui/src/app/exec-approval.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
@@ -213,7 +213,6 @@ describe("plugin.approval.request delivery routing (real gateway)", () => {
     await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
     envSnapshot.restore();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
   });
 

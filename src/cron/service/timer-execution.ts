@@ -339,6 +339,7 @@ export async function executeJobCore(
       const stateChanged = Object.hasOwn(evaluation, "state");
       triggerEval = {
         fired: evaluation.fire,
+        checks: evaluation.checks,
         stateChanged,
         ...(stateChanged ? { state: evaluation.state } : {}),
       };
@@ -506,6 +507,7 @@ async function executeMainSessionCronJob(
     deliveryAttemptFence: options?.deliveryAttemptFence ?? null,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
+    onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
@@ -615,15 +617,23 @@ async function executeDetachedCronJob(
     admissionSource: resolveCronRunAdmissionSource(job),
     message: job.payload.message,
     abortSignal,
+    onSessionAbort: options?.onSessionAbort,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
+    onPotentialSideEffects: options?.onPotentialSideEffects,
     onLaneWait: options?.onLaneWait,
     providerRunSlot: options?.providerRunSlot,
     executionIdentity: options?.executionIdentity,
   });
 
   if (abortSignal?.aborted) {
-    return interrupted();
+    return {
+      ...interrupted(),
+      usage: res.usage,
+      hadPotentialSideEffects: res.hadPotentialSideEffects,
+      sessionId: res.sessionId,
+      sessionKey: res.sessionKey,
+    };
   }
 
   return {
@@ -631,6 +641,7 @@ async function executeDetachedCronJob(
     error: res.error,
     errorClassification: res.errorClassification,
     executionStarted: res.executionStarted,
+    hadPotentialSideEffects: res.hadPotentialSideEffects,
     terminalAuthRecovery: res.terminalAuthRecovery,
     admissionDeferred: res.admissionDeferred,
     admissionDeferredReason: res.admissionDeferredReason,
@@ -641,6 +652,7 @@ async function executeDetachedCronJob(
     nextCheck: res.nextCheck,
     summary: res.summary,
     result: res.result,
+    checks: res.checks,
     delivered: res.delivered,
     deliveryAttempted: res.deliveryAttempted,
     delivery: res.delivery,

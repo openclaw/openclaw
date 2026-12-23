@@ -7,6 +7,9 @@ import type {
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { llamaCppProviderDiscovery } from "../provider-discovery.js";
 import {
+  DEFAULT_LLAMA_CPP_MODEL_REVISION,
+  DEFAULT_LLAMA_CPP_MODEL_URI,
+  LLAMA_CPP_HF_PREFIX,
   LLAMA_CPP_PROVIDER_ID,
   LLAMA_CPP_PROVIDER_LABEL,
   resolveLlamaCppPresetPath,
@@ -122,7 +125,15 @@ export function registerLlamaCppProvider(
       ) {
         return undefined;
       }
-      const recipe = findLlamaCppModelRecipe(source.trim());
+      // The default recipe pins its revision outside its public URI. Match the
+      // same pin for size only, leaving the selected artifact and cache path alone.
+      const selected = source.trim();
+      const path = selected.includes("#") ? selected.replace(LLAMA_CPP_HF_PREFIX, "hf:") : selected;
+      const recipe = findLlamaCppModelRecipe(
+        path === `${DEFAULT_LLAMA_CPP_MODEL_URI}#${DEFAULT_LLAMA_CPP_MODEL_REVISION}`
+          ? DEFAULT_LLAMA_CPP_MODEL_URI
+          : path,
+      );
       return recipe ? { ...model, parameterCount: recipe.parameterCount } : undefined;
     },
     prepareDynamicModel: async (ctx) => {

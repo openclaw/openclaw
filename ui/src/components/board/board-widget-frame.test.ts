@@ -473,13 +473,16 @@ describe("board widget frame", () => {
       notify({ type: "openclaw:widget-bridge-port-offer" }, [channel.port1]);
       await initialized.promise;
       frame.focus();
-      const cancelled = send("cancelled", "Compare these parts");
+      const literal = "Compare\\u200B these parts";
+      const prompt = "Compare\u200B these parts";
+      const cancelled = send("cancelled", literal);
       await awaitDialog(cancelled);
       const dialog = root.querySelector<HTMLElement>('[role="alertdialog"]');
       expect(dialog).not.toBeNull();
       expect(dialog!.textContent).toContain("Parts dashboard");
       expect(dialog!.textContent).toContain("Send this message to the agent?");
-      expect(dialog!.textContent).toContain("Compare these parts");
+      const preview = () => root.querySelector(".mcp-app-confirm__preview")?.textContent;
+      expect(preview()).toBe(JSON.stringify(literal));
       expect(received).toHaveLength(0);
       dialogButton("Cancel").click();
       await expect(cancelled).resolves.toMatchObject({ ok: false });
@@ -487,11 +490,13 @@ describe("board widget frame", () => {
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
       expect(document.activeElement).toBe(frame);
 
-      const accepted = send("accepted", "Order the selected parts");
+      const accepted = send("accepted", prompt);
       await awaitDialog(accepted);
+      expect(preview()).toBe('"Compare\\u200B these parts"');
+      expect(preview()).not.toBe(JSON.stringify(literal));
       dialogButton("Send").click();
       await expect(accepted).resolves.toMatchObject({ ok: true, result: { ok: true } });
-      expect(received).toEqual([{ text: "Order the selected parts", widgetPrompt: true }]);
+      expect(received).toEqual([{ text: prompt, widgetPrompt: true }]);
       expect(request).toHaveBeenCalledWith("board.prompt.authorize", { ticket: "ticket" });
       expect(nativeConfirm).not.toHaveBeenCalled();
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
@@ -503,7 +508,7 @@ describe("board widget frame", () => {
       lifecycle.activityChanged();
       staleSend.click();
       await expect(suspended).resolves.toMatchObject({ ok: false });
-      expect(received).toEqual([{ text: "Order the selected parts", widgetPrompt: true }]);
+      expect(received).toEqual([{ text: prompt, widgetPrompt: true }]);
       expect(root.querySelector('[role="alertdialog"]')).toBeNull();
     } finally {
       lifecycle.disconnect();

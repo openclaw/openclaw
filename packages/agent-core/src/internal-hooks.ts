@@ -106,6 +106,7 @@ type SteeringPreparation = (
   signal: AbortSignal,
   batchStartedAt: number,
 ) => Promise<((accepted: boolean) => void) | undefined>;
+export const separateRequestInputs = new WeakSet<AgentMessage>();
 const steeringPreparations = new WeakMap<AgentMessage, SteeringPreparation>();
 
 export function setInternalSteeringPreparation(

@@ -7,10 +7,16 @@ import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js"
 import { selectDevicePlacementCandidates } from "./device-placement-selector.js";
 import { bindDeviceWorkerAvailability, type DeviceWorkerAvailability } from "./device-provider.js";
 import { createNodeWorkerBundleTestNode } from "./node-worker-bundle.test-support.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 const WORKER_REQUIREMENT: DevicePlacementRequirement = {
   requiredNodeCommands: [],
   consumesWorkerSlot: true,
+};
+const OPENCLAW_REQUIREMENT: WorkerDevicePlacementRequirement = {
+  requiredNodeCommands: [],
+  consumesWorkerSlot: false,
+  sandboxExec: true,
 };
 const REMOTE_REQUIREMENT: DevicePlacementRequirement = {
   requiredNodeCommands: ["runtime.exec"],
@@ -64,7 +70,7 @@ async function selectNodes(
   environments: EnvironmentSummary[],
   options: {
     requirement?: DevicePlacementRequirement;
-    executionMode?: "worker-turn" | "remote-exec";
+    runtimeId?: string;
     availability?: (deviceId: string) => Promise<DeviceWorkerAvailability>;
     admittedSessions?: ReadonlyMap<string, number>;
     configureNode?: (node: NodeWorkerSupervisorNodeProof) => void;
@@ -93,10 +99,7 @@ async function selectNodes(
     nodeRegistry: { get: (deviceId) => proofs.get(deviceId) as never },
     environmentService,
     requirement: options.requirement ?? WORKER_REQUIREMENT,
-    runtimeId: "test-runtime",
-    executionMode:
-      options.executionMode ??
-      (options.requirement === REMOTE_REQUIREMENT ? "remote-exec" : "worker-turn"),
+    runtimeId: options.runtimeId ?? "test-runtime",
     config: CONFIG,
     getAdmittedSessionCounts: () => options.admittedSessions,
   });
@@ -106,17 +109,22 @@ describe("paired-device automatic placement selection", () => {
   const omitPolicy = (node: NodeWorkerSupervisorNodeProof) => {
     delete node.workerHost.capturedExecPolicy;
   };
-  it("reports the required node update before capacity", async () => {
+  it("reports the required node update before capacity for OpenClaw sessions", async () => {
     expectError(
-      await selectNodes([nodeEnvironment("outdated", 0)], { configureNode: omitPolicy }),
-      "run openclaw update, then reconnect",
+      await selectNodes([nodeEnvironment("outdated", 0)], {
+        runtimeId: "openclaw",
+        requirement: OPENCLAW_REQUIREMENT,
+        configureNode: (node) => {
+          delete node.workerHost.sandboxExec;
+        },
+      }),
+      "run openclaw update, then start the node again",
     );
   });
 
   it("keeps remote-exec independent of captured policy even when its harness consumes a slot", async () => {
     expectCandidates(
       await selectNodes([nodeEnvironment("remote", 2)], {
-        executionMode: "remote-exec",
         requirement: { ...REMOTE_REQUIREMENT, consumesWorkerSlot: true },
         configureNode: omitPolicy,
       }),
@@ -218,7 +226,7 @@ describe("paired-device automatic placement selection", () => {
     [
       0,
       { sessionHost: false, issues: [NODE_RUNNER_UPDATE_REQUIRED_ISSUE] },
-      "run openclaw update, then reconnect",
+      "run openclaw update, then start the node again",
     ],
   ])("explains unavailable hosts (%s, %j)", async (available, overrides, message) => {
     expectError(await selectNodes([nodeEnvironment("node", available, overrides)]), message);
@@ -231,7 +239,6 @@ describe("paired-device automatic placement selection", () => {
       environmentService: {},
       requirement: undefined,
       runtimeId: "cloud-only",
-      executionMode: "remote-exec",
       config: CONFIG,
     });
 

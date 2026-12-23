@@ -3,6 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextImmediate } from "node:timers/promises";
+import { WorkerTaskPoolCore } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -16,12 +17,12 @@ import * as directoryWatch from "../../infra/directory-watch-host.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import * as workerCpu from "../../infra/worker-cpu.js";
 import { getTrackedWorkerPoolSnapshot } from "../../infra/worker-cpu.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { resolveSkillDiscoveryLimits } from "../loading/skill-root-discovery.js";
 import type { WorkspaceSkillSourceRequest } from "../loading/workspace-skill-sources.types.js";
 import { syncWorkspaceSkills } from "../loading/workspace-skill-sync.runtime.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
+import type { SkillEntry } from "../types.js";
 import { completePassiveScan } from "./discovery.test-support.js";
 import * as remoteRefresh from "./refresh-remote.js";
 import { getSkillsResourceVersion, getSkillsSnapshotVersion } from "./refresh-state.js";
@@ -150,9 +151,9 @@ it("serves published skills while discovery is scanning another workspace", asyn
   await write("New workspace", other);
   const blocked = pauseAfter(() => Promise.resolve());
   // oxlint-disable-next-line typescript/unbound-method
-  const run = WorkerTaskPool.prototype.run;
-  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
+  const run = WorkerTaskPoolCore.prototype.run;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementationOnce(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
     ...args
   ) {
     await blocked.run();
@@ -176,12 +177,175 @@ it("serves published skills while discovery is scanning another workspace", asyn
   expect(await cold).toEqual(["New workspace"]);
 });
 
+function holdFirstScan() {
+  const blocked = pauseAfter(() => Promise.resolve());
+  // oxlint-disable-next-line typescript/unbound-method
+  const run = WorkerTaskPoolCore.prototype.run;
+  let progress = (_index: number) => {};
+  const runs = vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementationOnce(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    input,
+    options,
+  ) {
+    const { requests } = input as { requests: Array<{ key: string }> };
+    progress = (index) => options.onNotification?.(requests[index]?.key);
+    const response = await run.call(this, input, options);
+    progress(0);
+    await blocked.run();
+    return response;
+  });
+  const scannedWorkspaces = () =>
+    runs.mock.calls.map(([input]) =>
+      (
+        input as { requests: Array<{ selection: { request: WorkspaceSkillSourceRequest } }> }
+      ).requests.map(({ selection }) => selection.request.sourcePlan.workspaceDir),
+    );
+  return { blocked, progress: (index = 0) => progress(index), runs, scannedWorkspaces };
+}
+
+it("releases another workspace only when a scan stops progressing and drops its late result", async () => {
+  await write("Slow instructions");
+  const other = temporary.make("skills-stalled-discovery-");
+  await write("Before release", other);
+  const { blocked, progress, runs } = holdFirstScan();
+  const slow = descriptions(request(), false);
+  const released = descriptions(request(other), false);
+  const slowSettled = trackSettlement(slow);
+  const releasedSettled = trackSettlement(released);
+  try {
+    await blocked.entered;
+    for (let elapsed = 0; elapsed < 5_000; elapsed += 900) {
+      await vi.advanceTimersByTimeAsync(900);
+      progress();
+    }
+    expect(runs).toHaveBeenCalledOnce();
+    expect(releasedSettled).not.toHaveBeenCalled();
+    await write("After release", other);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await released).toEqual(["After release"]);
+    expect(slowSettled).not.toHaveBeenCalled();
+  } finally {
+    blocked.release();
+    await Promise.allSettled([slow, released]);
+  }
+  expect(await slow).toEqual(["Slow instructions"]);
+  expect(await descriptions(request(other), false)).toEqual(["After release"]);
+  expect(runs).toHaveBeenCalledTimes(2);
+});
+
+it("releases the first workspace when its batch stalls again on the next one", async () => {
+  await write("First instructions");
+  const other = temporary.make("skills-second-stall-");
+  await write("Second instructions", other);
+  const { blocked, progress } = holdFirstScan();
+  const first = descriptions(request(), false);
+  const second = descriptions(request(other), false);
+  const firstSettled = trackSettlement(first);
+  try {
+    await blocked.entered;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await second).toEqual(["Second instructions"]);
+    expect(firstSettled).not.toHaveBeenCalled();
+    progress(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.waitFor(() => expect(firstSettled).toHaveBeenCalledOnce());
+  } finally {
+    blocked.release();
+    await Promise.allSettled([first, second]);
+  }
+  expect(await first).toEqual(["First instructions"]);
+});
+
+it("keeps a stalled workspace out of the next batch and rescans it once it settles", async () => {
+  await write("Slow instructions");
+  const other = temporary.make("skills-stalled-refresh-");
+  await write("Before refresh", other);
+  const { blocked, scannedWorkspaces } = holdFirstScan();
+  const slow = descriptions(request(), false);
+  const released = descriptions(request(other), false);
+  let refresh: Promise<void> | undefined;
+  try {
+    await blocked.entered;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await released;
+    await Promise.all([write("After refresh"), write("After refresh", other)]);
+    refresh = refreshSkillsDiscovery();
+    await vi.waitFor(async () =>
+      expect(await descriptions(request(other), false)).toEqual(["After refresh"]),
+    );
+    expect(scannedWorkspaces()).toEqual([[workspace, other], [other], [other]]);
+  } finally {
+    blocked.release();
+    await Promise.allSettled([slow, released, refresh]);
+  }
+  expect(await slow).toEqual(["After refresh"]);
+  expect(scannedWorkspaces().slice(3)).toEqual([[workspace]]);
+});
+
+it("skips released workspaces when a stalled batch resumes", async () => {
+  await write("Slow instructions");
+  const other = temporary.make("skills-resumed-batch-");
+  await write("Other instructions", other);
+  const blocked = pauseAfter(() => Promise.resolve());
+  const resumed = vi.fn();
+  // oxlint-disable-next-line typescript/unbound-method
+  const run = WorkerTaskPoolCore.prototype.run;
+  vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementationOnce(async function (
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    input,
+    options,
+  ) {
+    const { requests } = input as { requests: Array<{ key: string }> };
+    options.onNotification?.(requests[0]?.key);
+    await blocked.run();
+    const response = await run.call(this, input, options);
+    const { results } = response as { results: Array<{ sources: { entries: SkillEntry[] } }> };
+    resumed(
+      results.flatMap(({ sources }) => sources.entries.map(({ skill }) => skill.description)),
+    );
+    return response;
+  });
+  const slow = descriptions(request(), false);
+  const released = descriptions(request(other), false);
+  try {
+    await blocked.entered;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await released).toEqual(["Other instructions"]);
+  } finally {
+    blocked.release();
+    await Promise.allSettled([slow, released]);
+  }
+  expect(await slow).toEqual(["Slow instructions"]);
+  expect(resumed.mock.calls).toEqual([[["Slow instructions"]]]);
+});
+
+it("holds new requests for a stalled workspace without spending a spare worker on them", async () => {
+  await write("Slow instructions");
+  const other = temporary.make("skills-stalled-peer-");
+  await write("Other instructions", other);
+  const { blocked, scannedWorkspaces } = holdFirstScan();
+  const slow = descriptions(request(), false);
+  let peer: Promise<string[]> | undefined;
+  try {
+    await blocked.entered;
+    await vi.advanceTimersByTimeAsync(1_000);
+    peer = descriptions({ ...request(), additionalBins: ["peer-bin"] }, false);
+    expect(await descriptions(request(other), false)).toEqual(["Other instructions"]);
+    expect(scannedWorkspaces()).toEqual([[workspace], [other]]);
+  } finally {
+    blocked.release();
+    await Promise.allSettled([slow, peer]);
+  }
+  expect(await peer).toEqual(["Slow instructions"]);
+  expect(scannedWorkspaces()).toEqual([[workspace], [other], [workspace]]);
+});
+
 it("does no discovery work during five unchanged minutes", async () => {
   const admission = observeWatchAdmission();
   await descriptions();
   await admission.ready;
   await completePassiveScan(50);
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   for (let minute = 0; minute < 5; minute++) {
     await vi.advanceTimersByTimeAsync(60_000);
     await Promise.all(tasks.mock.results.map((result) => result.value));
@@ -300,7 +464,9 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", temporary.make("skills-batch-bundled-"));
   const config = agentConfig({ main: { workspace }, second: { workspace: other } });
   await Promise.all([write("Original"), write("Other", other)]);
-  const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  // oxlint-disable-next-line typescript/unbound-method
+  const original = WorkerTaskPoolCore.prototype.run;
+  const tasks = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   const instructions = async (workspaceDir: string, agentId: string) => {
     const prepared = await plannedSource(workspaceDir, { config, agentId });
     return (await prepared.read()).entries.find((entry) => entry.skill.name === "guide")?.skill
@@ -309,9 +475,19 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   for (const description of ["Original", "Edited"]) {
     await write(description);
     tasks.mockClear();
-    await refreshSkillsDiscovery({ config, reason: "config-change" });
-    expect(tasks).toHaveBeenCalledTimes(1);
-    expect(await instructions(workspace, "main")).toBe(description);
+    const scanning = createDeferred();
+    tasks.mockImplementationOnce(function (
+      this: WorkerTaskPoolCore<unknown, unknown>,
+      ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
+    ) {
+      scanning.resolve();
+      return original.apply(this, args);
+    });
+    const refresh = refreshSkillsDiscovery({ config, reason: "config-change" });
+    await scanning.promise;
+    const first = instructions(workspace, "main");
+    await refresh;
+    expect(await first).toBe(description);
     expect(await instructions(other, "second")).toBe("Other");
     expect(tasks).toHaveBeenCalledTimes(1);
   }
@@ -353,10 +529,10 @@ it("republishes a read whose registration a config refresh retired mid-scan", as
   await write("Current instructions");
   const scanning = createDeferred();
   const release = createDeferred();
-  const run = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const run = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   run.mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
-    ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
   ) {
     scanning.resolve();
     await release.promise;
@@ -382,10 +558,10 @@ it("keeps watching disabled after config refresh supersedes a skill status read"
   setRuntimeConfigSnapshot(config);
   const scanning = createDeferred();
   const release = createDeferred();
-  const run = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const run = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   run.mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
-    ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
   ) {
     scanning.resolve();
     await release.promise;
@@ -423,10 +599,10 @@ it("still fails a read whose registration a shutdown retired mid-scan", async ()
   await write("Current instructions");
   const scanning = createDeferred();
   const release = createDeferred();
-  const run = vi.spyOn(WorkerTaskPool.prototype, "run");
+  const run = vi.spyOn(WorkerTaskPoolCore.prototype, "run");
   run.mockImplementationOnce(async function (
-    this: WorkerTaskPool<unknown, unknown>,
-    ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    this: WorkerTaskPoolCore<unknown, unknown>,
+    ...args: Parameters<WorkerTaskPoolCore<unknown, unknown>["run"]>
   ) {
     scanning.resolve();
     await release.promise;

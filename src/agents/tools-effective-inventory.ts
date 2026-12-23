@@ -13,7 +13,10 @@ import {
   loadBundledPluginPublicSurfaceModuleSync,
 } from "../plugin-sdk/facade-runtime.js";
 import { resolveEffectivePluginActivationState } from "../plugins/config-state.js";
-import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
+import {
+  getCompatibleProcessGatewayPluginMetadataSnapshot,
+  withPluginMetadataSnapshotScope,
+} from "../plugins/current-plugin-metadata-snapshot.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { resolvePluginControlPlaneFingerprint } from "../plugins/plugin-control-plane-context.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
@@ -238,7 +241,17 @@ async function withGatewayToolInventoryScope<T>(
     !metadata ||
     metadata.manifestRegistry !== context.manifestRegistry ||
     context.controlPlaneFingerprint !==
-      resolvePluginControlPlaneFingerprint({ config, env: context.env, workspaceDir })
+      resolvePluginControlPlaneFingerprint({
+        config,
+        env: context.env,
+        workspaceDir: context.workspaceDir,
+      }) ||
+    (workspaceDir !== context.workspaceDir &&
+      getCompatibleProcessGatewayPluginMetadataSnapshot({
+        config,
+        env: context.env,
+        allowWorkspaceScopedSnapshot: true,
+      }) !== metadata)
   ) {
     return run();
   }
@@ -359,6 +372,7 @@ export async function resolveEffectiveToolInventory(
       ...params,
       config: params.cfg,
       agentId,
+      workspaceDir,
       agentAccountId: params.accountId,
     }));
   const diagnostics = createToolAccessDiagnostics({ profiles: capabilityProfile.policy.profiles });

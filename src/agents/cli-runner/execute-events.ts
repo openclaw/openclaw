@@ -39,6 +39,7 @@ import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
+import { settleRecreatedNotice } from "../worktrees/recreated-notice.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
@@ -96,6 +97,7 @@ export function createCliEventHandlers(params: {
       return;
     }
     signaledPhases.add(phase);
+    settleRecreatedNotice(runParams.sessionKey, runParams);
     runParams.onExecutionPhase?.({
       phase,
       provider: runParams.provider,
@@ -615,6 +617,9 @@ export function createCliEventHandlers(params: {
     }
     if (modelProgress) {
       signalExecutionPhase("model_call_started");
+      if (text || delta) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking");
     }
     if (text || delta) {
@@ -630,6 +635,9 @@ export function createCliEventHandlers(params: {
   const emitCliThinkingProgress = ({ progressTokens, modelProgress }: CliThinkingProgress) => {
     if (!params.toolTracking.shouldSuppressAssistantOutput() && modelProgress) {
       signalExecutionPhase("model_call_started");
+      if (progressTokens > 0) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking_tokens");
     }
     observedCliActivity = true;

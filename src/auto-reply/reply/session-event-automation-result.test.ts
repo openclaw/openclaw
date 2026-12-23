@@ -7,16 +7,15 @@ import {
   createCronRegressionState,
   noopLogger,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   admitModelTurn,
   completionConfig,
 } from "../../agents/bash-tools.lifecycle.test-support.js";
+import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -70,6 +69,7 @@ import {
 } from "../../plugins/runtime.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -86,6 +86,7 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
+import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
 import * as eventContext from "./session-event-context.js";
 import {
   captureSessionEventTargetForHost,
@@ -116,10 +117,12 @@ function runScheduledEvent(
   signal: AbortSignal,
   job: CronStoredJob,
   text: string,
+  occurrence = TEST_SCHEDULED_TURN.occurrence,
 ) {
   return runGatewayCronSessionEvent(
     {
       ...TEST_SCHEDULED_TURN,
+      occurrence,
       job,
       text,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
@@ -305,7 +308,7 @@ it("keeps a stopped event input in preparation through committed staging", ({
       incarnation: sessionId,
     });
     const rows = () => listSessionPendingInputs({ ...scope, sessionId, storePath });
-    const committed = createDeferred();
+    const committed = createTestCheckpoint();
     const release = createDeferred();
     const stage = eventContext.stageSessionEventInput;
     using stageSpy = vi.spyOn(eventContext, "stageSessionEventInput");
@@ -324,10 +327,7 @@ it("keeps a stopped event input in preparation through committed staging", ({
     });
     let sourceSettlement: Promise<void> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(committed.promise, receipt.settled, "input never staged"),
-        signal,
-      );
+      await committed.waitBefore(receipt.settled, "input never staged", signal);
       const { queuedInputs } = captureSessionControllerStop({ targets: [target] });
       const input = expectDefined(queuedInputs[0], "preparing event source");
       sourceSettlement = input.settlement.promise;
@@ -347,6 +347,156 @@ it("keeps a stopped event input in preparation through committed staging", ({
     }
   }));
 
+it.for(["compaction", "two owners", "replacement"] as const)(
+  "admits a queued automation only after an owned rotation: %s",
+  async (change, { signal }) => {
+    await withOpenClawTestState(
+      { label: "queued-automation-rotation", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:queued-automation" };
+        const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+        const sessionId = "original";
+        await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now() });
+        const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
+        const storePath = expectDefined(target.storePath, "session store");
+        const admitted = await admitReplyTurn({
+          ...scope,
+          sessionId,
+          storePath,
+          kind: "visible",
+          resetTriggered: false,
+        });
+        if (admitted.status !== "owned") {
+          throw new Error("Foreground turn was not admitted");
+        }
+        const active = admitted.operation;
+        const compact = async (owner: typeof active, next: string) => {
+          const current = expectDefined(await readSessionEntryInWorker(scope), "current session");
+          const accepted = await runWithReplyOperationLifecycleAdmission(owner, () =>
+            acceptCompactionSuccessor({
+              config: cfg,
+              currentTarget: { ...scope, storePath, sessionId: owner.sessionId },
+              expectedEntry: {
+                sessionId: current.sessionId,
+                lifecycleRevision: current.lifecycleRevision,
+                activeWriterRunId: current.activeWriterRunId,
+              },
+              assertActive: () => owner.abortSignal.throwIfAborted(),
+              result: {
+                ok: true,
+                compacted: true,
+                result: {
+                  summary: "Earlier conversation",
+                  tokensBefore: 4097,
+                  tokensAfter: 3000,
+                  sessionTarget: { sessionId: next },
+                },
+              },
+            }),
+          );
+          const transition = expectDefined(accepted.admissionTransition, "compaction transition");
+          await acknowledgeReplySessionTransition(owner, transition);
+          owner.updateSessionId(accepted.sessionId);
+          return { accepted, transition };
+        };
+        const text = "Send the weekly digest";
+        const earlier = "Prepare the report";
+        model.mockReset().mockImplementation(async (params: RunEmbeddedAgentInternalParams) => {
+          await admitModelTurn(params);
+          if (change === "two owners" && params.sessionId === "successor") {
+            const { accepted, transition } = await compact(
+              expectDefined(params.replyOperation, "queued owner"),
+              "latest",
+            );
+            params.onCompactionAccounting?.({
+              kind: "durable",
+              count: 1,
+              previousSessionId: params.sessionId,
+              hostCompactionCommitted: true,
+              admissionTransitions: [transition],
+              target: {
+                ...scope,
+                storePath,
+                sessionId: accepted.sessionId,
+                lifecycleRevision: accepted.entry.lifecycleRevision,
+                activeWriterRunId: accepted.entry.activeWriterRunId,
+              },
+            });
+          }
+          return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+        });
+        const pending: ReturnType<typeof runCronSessionTurn>[] = [];
+        const queue = async (message: string) => {
+          const queued = createTestCheckpoint();
+          const scheduled = createScheduledGatewayRunner()(() =>
+            runCronSessionTurn({
+              ...TEST_SCHEDULED_TURN,
+              ...scope,
+              cfg,
+              text: message,
+              abortSignal: signal,
+              deliveryAttemptFence: null,
+              job: makeCronJob({
+                id: message === text ? "digest" : "prepare",
+                agentId: scope.agentId,
+                sessionTarget: `session:${scope.sessionKey}`,
+                payload: { kind: "agentTurn", message },
+                delivery: { mode: "none" },
+              }),
+              onLaneWait: (info) => {
+                if (info?.waiting) {
+                  queued.resolve();
+                }
+              },
+            }),
+          );
+          pending.push(scheduled);
+          await queued.waitBefore(scheduled, "automation never queued", signal);
+        };
+        try {
+          if (change === "two owners") {
+            await queue(earlier);
+          }
+          await queue(text);
+          expect(model).not.toHaveBeenCalled();
+          if (change === "replacement") {
+            await replaceSessionEntry(scope, { sessionId: "successor", updatedAt: Date.now() });
+          } else {
+            await compact(active, "successor");
+          }
+          expect((await readSessionEntryInWorker(scope))?.sessionId).toBe("successor");
+          active.complete();
+          const results = await withinTest(Promise.all(pending), signal);
+          if (change === "replacement") {
+            expect(results[0]?.executionStarted).toBe(false);
+            expect(model).not.toHaveBeenCalled();
+            return;
+          }
+          for (const result of results) {
+            expect(result).toMatchObject({ status: "ok", executionStarted: true });
+          }
+          const calls = model.mock.calls.map(([params]) => [params.sessionId, params.prompt]);
+          expect(calls).toEqual(
+            change === "two owners"
+              ? [
+                  ["successor", expect.stringContaining(earlier)],
+                  ["latest", expect.stringContaining(text)],
+                ]
+              : [["successor", expect.stringContaining(text)]],
+          );
+        } finally {
+          if (!active.result) {
+            active.complete();
+          }
+          await Promise.allSettled([...pending, active.ownerSettlement]);
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
+
 it.for(["resume", "cancel", "membership removal"] as const)(
   "lets a conversational turn pass a parked automation before %s",
   async (action, { signal }) => {
@@ -355,7 +505,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
       async (state) => {
         const scope = { agentId: "main", sessionKey: "agent:main:provider-wait" };
         const stopWaiting = new AbortController();
-        const parked = createDeferred();
+        const parked = createTestCheckpoint();
         const release = createDeferred();
         let allowed = false;
         const prompts: string[] = [];
@@ -440,10 +590,7 @@ it.for(["resume", "cancel", "membership removal"] as const)(
               },
             }),
           );
-          await withinTest(
-            awaitGateBeforeSettlement(parked.promise, scheduled, "automation never parked"),
-            signal,
-          );
+          await parked.waitBefore(scheduled, "automation never parked", signal);
           expect(peekDeliverableSystemEventEntries(scope.sessionKey)).toEqual([]);
           const other = enqueueSessionEventForHost("Unrelated conversation turn", {
             ...scope,
@@ -1016,35 +1163,46 @@ it.for([
   },
 );
 
-it("reports a removed session worktree instead of its missing path", async ({ signal }) => {
-  await withOpenClawTestState(
-    { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
-    async (state) => {
-      const { scope } = await prepareAutomationSession(state, "removed-worktree", {
-        spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
-        worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
-      });
-      model.mockReset();
-      const startedAt = Date.now();
-      const text = "Check the checkout.";
-      const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
-      try {
-        const outcome = await runScheduledEvent(state, signal, job, text);
-        expect(outcome).toMatchObject({
-          status: "error",
-          error: expect.stringContaining(
-            "Bound automation worktree is missing, retired, or mismatched.",
-          ),
-          executionStarted: false,
+it.for([
+  ["restore", "worktree was removed and could not be restored."],
+  ["requester", "requester access ended"],
+] as const)(
+  "reports a removed session worktree's %s failure",
+  async ([refusal, error], { signal }) => {
+    await withOpenClawTestState(
+      { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const { scope } = await prepareAutomationSession(state, "removed-worktree", {
+          spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+          worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
         });
-        expect(model).not.toHaveBeenCalled();
-      } finally {
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-      }
-    },
-  );
-});
+        model.mockReset();
+        const startedAt = Date.now();
+        const text = "Check the checkout.";
+        const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
+        try {
+          const outcome = await runScheduledEvent(state, signal, job, text, {
+            ...TEST_SCHEDULED_TURN.occurrence,
+            admitRequester: async () => {
+              if (refusal === "requester") {
+                throw new Error(error);
+              }
+            },
+          });
+          expect(outcome).toMatchObject({
+            status: "error",
+            error: expect.stringContaining(error),
+            executionStarted: false,
+          });
+          expect(model).not.toHaveBeenCalled();
+        } finally {
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
 
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {

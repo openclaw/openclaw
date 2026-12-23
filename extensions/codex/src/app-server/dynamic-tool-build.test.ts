@@ -44,6 +44,7 @@ import {
   type JsonObject,
 } from "./protocol.js";
 import { resolveCodexDynamicToolDirectNames } from "./run-attempt-tools.js";
+import { createSandboxShellProjection } from "./shell-dynamic-tools.js";
 import { createCodexTestModel } from "./test-support.js";
 
 const {
@@ -349,6 +350,8 @@ afterEach(async () => {
   await cleanupDynamicToolBuildFixture(tempDir, hostCapabilityClosers);
 });
 
+const PROCESS_FOLLOW_UP =
+  "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use process kill when it is no longer needed. This is not a saved, restartable automation.";
 const sandboxEnvironment = { environmentId: "sandbox-1", cwd: "/workspace" };
 
 it.each([
@@ -683,17 +686,23 @@ it.each(["unreadable entry", "non-object schema"])(
 );
 
 it.each([
-  ["podman", "none", "restricted"],
-  ["Podman", "bridge", "enabled"],
-])("maps %s network %s into Codex external sandbox policy", (backendId, network, networkAccess) => {
-  expect(
-    resolveCodexExternalSandboxPolicyForOpenClawSandbox({
-      enabled: true,
-      backendId,
-      docker: { network },
-    } as never),
-  ).toEqual({ type: "externalSandbox", networkAccess });
-});
+  ["docker", "none", undefined, "restricted"],
+  ["podman", "none", undefined, "restricted"],
+  ["Podman", "bridge", undefined, "enabled"],
+  ["ssh", undefined, "remote-exec", "enabled"],
+])(
+  "preserves external enforcement for %s network %s",
+  (backendId, network, placementExecutionMode, networkAccess) => {
+    expect(
+      resolveCodexExternalSandboxPolicyForOpenClawSandbox({
+        enabled: true,
+        backendId,
+        docker: { network },
+        placementExecutionMode,
+      } as never),
+    ).toEqual({ type: "externalSandbox", networkAccess });
+  },
+);
 
 it("shares discovery across attempt catalogs but refreshes the next attempt", async () => {
   mockTools(["exec"]);
@@ -727,6 +736,22 @@ it("propagates cancellation during node discovery without publishing tools", asy
   await expect(buildTools({ runAbortController })).rejects.toBe(reason);
 });
 
+it("names the sandbox process tool only in running results", async () => {
+  const execTool = createRuntimeDynamicTool("exec");
+  const sandboxExec = createSandboxShellProjection(execTool, "exec");
+  const running = {
+    content: textContent(`Command still running. ${PROCESS_FOLLOW_UP}`, "text"),
+    details: { status: "running", followUp: PROCESS_FOLLOW_UP },
+  };
+  vi.mocked(execTool.execute).mockResolvedValueOnce(running);
+  expect(JSON.stringify((await sandboxExec.execute("call-1", {})).content)).toContain(
+    "use sandbox_process kill",
+  );
+  const completed = { ...running, details: { status: "completed" } };
+  vi.mocked(execTool.execute).mockResolvedValueOnce(completed);
+  expect((await sandboxExec.execute("call-2", {})).content).toEqual(running.content);
+});
+
 it("exposes pinned node shell tools for node-targeted Codex app-server runs", async () => {
   const execTool = {
     ...createRuntimeDynamicTool("exec"),
@@ -750,10 +775,10 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   };
   vi.mocked(execTool.execute).mockResolvedValueOnce({
     content: textContent(
-      "Command still running (session exec-1, pid 123). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.",
+      `Command still running (session exec-1, pid 123). ${PROCESS_FOLLOW_UP}`,
       "text",
     ),
-    details: { status: "running" },
+    details: { status: "running", followUp: PROCESS_FOLLOW_UP },
   });
 
   setCodexTestToolFactory(params, () => [execTool, createRuntimeDynamicTool("message")]);
@@ -810,7 +835,7 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   );
   expect(result?.content).toEqual(
     textContent(
-      "Command still running (session exec-1, pid 123). Remote-node background follow-up is unavailable. Wait for the command to complete.",
+      "Command still running (session exec-1, pid 123). Process follow-up is unavailable here. The command is still running; do not start it again. Run later commands to completion instead.",
       "text",
     ),
   );
@@ -1009,6 +1034,21 @@ it("preserves turn taint across exposed Codex writes and edits after a network t
   );
   await expect(fs.readFile(path.join(workspaceDir, "memory/network.md"), "utf8")).resolves.toBe(
     "network note\n",
+  );
+});
+
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
   );
 });
 

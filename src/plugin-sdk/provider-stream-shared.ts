@@ -1,12 +1,19 @@
 import {
+  normalizeOpenAIReasoningEffort,
+  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortForModel,
+  resolveOpenAIReasoningEffortMapping,
   type OpenAIResponsesOptions,
 } from "@openclaw/ai/internal/openai";
 import {
   createEmptyTransportUsage,
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  asOptionalObjectRecord,
+  asOptionalRecord,
+} from "@openclaw/normalization-core/record-coerce";
+import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
   createPromotedPlainTextToolCallEvents,
@@ -44,6 +51,7 @@ export {
   isGoogleGemini3ThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 export {
+  applyAnthropicFastModePricing,
   applyAnthropicRefusal,
   applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
@@ -234,6 +242,14 @@ export function defaultToolStreamExtraParams(
   };
 }
 
+export function resolveAnthropicFastMode(
+  extraParams: Record<string, unknown> | undefined,
+): boolean | undefined {
+  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
+  const fastMode = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
+}
+
 export function createPayloadPatchStreamWrapper(
   baseStreamFn: StreamFn | undefined,
   patchPayload: (params: {
@@ -396,6 +412,182 @@ export function createAnthropicThinkingPrefillPayloadWrapper(
   );
 }
 
+/** @internal Resolve the same template the Chat Completions payload policy will send. */
+export function resolveOpenAICompatibleBodyOverrides(
+  extraParams: ProviderWrapStreamFnContext["extraParams"],
+) {
+  const body = asOptionalObjectRecord(extraParams?.extra_body ?? extraParams?.extraBody);
+  // The payload policy applies extra_body last. A null template clears
+  // inherited fields, so a provider must not suppress effort on their behalf.
+  const template = asOptionalObjectRecord(
+    body?.chat_template_kwargs !== undefined
+      ? body.chat_template_kwargs
+      : (extraParams?.chat_template_kwargs ?? extraParams?.chatTemplateKwargs),
+  );
+  return { body, template };
+}
+
+/** @internal Preserve response options such as exclude when a provider overrides generation. */
+export function retainOpenAICompatibleReasoningOptions(
+  payload: Record<string, unknown>,
+  source: unknown = payload.reasoning,
+) {
+  const options = { ...asOptionalRecord(source) };
+  delete options.enabled;
+  delete options.effort;
+  delete options.max_tokens;
+  if (Object.keys(options).length) {
+    payload.reasoning = options;
+  } else {
+    delete payload.reasoning;
+  }
+}
+
+/** @internal Shared by bundled providers with a finite set of wire efforts. */
+export function resolveOpenAICompatibleEffortTiers<
+  T extends keyof NonNullable<Model["thinkingLevelMap"]>,
+>(
+  model: Pick<Model, "compat" | "thinkingLevelMap">,
+  level: ProviderWrapStreamFnContext["thinkingLevel"],
+  tiers: readonly T[],
+  selectedLevel = level,
+  extraParams?: ProviderWrapStreamFnContext["extraParams"],
+) {
+  const map = model.thinkingLevelMap;
+  const efforts = resolveOpenAIModelReasoningEfforts({ compat: model.compat });
+  // An operator's exact wire override can be outside the generated tiers.
+  // Honor account restrictions without adding that value to the native menu.
+  const { body, template: configuredTemplate } = resolveOpenAICompatibleBodyOverrides(extraParams);
+  const format =
+    model.compat && "thinkingFormat" in model.compat ? model.compat.thinkingFormat : undefined;
+  const template = format === "qwen-chat-template" ? configuredTemplate : undefined;
+  // A custom proxy can supply its own switch without declaring a format.
+  // Preserve that field without inventing one for ordinary native requests.
+  const topLevelSwitch =
+    format === "qwen" || (!format && typeof body?.enable_thinking === "boolean");
+  const reasoning =
+    format === "together" || format === "openrouter" || !format
+      ? asOptionalObjectRecord(body?.reasoning)
+      : undefined;
+  const switchValue = topLevelSwitch
+    ? body?.enable_thinking
+    : (template?.enable_thinking ?? reasoning?.enabled);
+  const configuredSwitch = typeof switchValue === "boolean" ? switchValue : undefined;
+  const reasoningSwitch =
+    format === "together" ||
+    (format === "openrouter" && efforts?.length === 0) ||
+    (reasoning && configuredSwitch !== undefined);
+  const admitted = (value: unknown) =>
+    typeof value === "string" && efforts?.includes(value) !== false ? value : undefined;
+  const configured = body?.reasoning_effort;
+  // An explicit null removes an inherited effort, even when a provider has
+  // to reapply the disabled switch. A missing field has no such meaning.
+  const clearsEffort = (value: unknown) => configured === null && value === null;
+  const override = admitted(configured);
+  const templateEffort = admitted(template?.reasoning_effort);
+  const aliases = resolveOpenAIReasoningEffortMap(model);
+  const readAlias = (key: typeof level) => {
+    if (!key || key === "adaptive" || map?.[key] === null) {
+      return undefined;
+    }
+    const raw = resolveOpenAIReasoningEffortMapping(key, aliases) ?? map?.[key];
+    return raw == null ? undefined : normalizeOpenAIReasoningEffort(raw);
+  };
+  // An account can clamp a scalar before the session starts. A selected off alias
+  // controls the binary switch even if the account cannot send a "none" scalar.
+  const selected = readAlias(selectedLevel);
+  const alias =
+    selectedLevel === level || selected === "off" || selected === "none"
+      ? selected
+      : readAlias(level);
+  const disabled =
+    alias === "none" ||
+    alias === "off" ||
+    (override === undefined && (configured === "none" || configured === "off"));
+  const mapped = tiers.find((tier) => tier === alias);
+  const allowed = tiers.filter(
+    (tier) => efforts?.includes(tier) !== false && (map?.[tier] !== null || mapped === tier),
+  );
+  return {
+    allowed,
+    mapped,
+    disabled,
+    override,
+    clearsEffort,
+    configuredThinking: body?.thinking,
+    configuredSwitch,
+    declared: efforts !== undefined,
+    // A proxy may advertise its own identifiers. A native tier still has
+    // to pass the model's exclusions unless the selected alias encodes it.
+    acceptsEdit: (value: unknown) => {
+      if (clearsEffort(value)) {
+        return true;
+      }
+      const choices = tiers.some((tier) => tier === value) ? allowed : efforts;
+      return choices?.some((tier) => tier === value) ?? false;
+    },
+    // Read only the active switch. A hook can edit it while leaving the
+    // provider's generated native field in place.
+    switchDisabled: (payload: Record<string, unknown>) => {
+      if (topLevelSwitch) {
+        return payload.enable_thinking === false;
+      }
+      if (format === "qwen-chat-template") {
+        return asOptionalObjectRecord(payload.chat_template_kwargs)?.enable_thinking === false;
+      }
+      if (reasoningSwitch) {
+        return asOptionalObjectRecord(payload.reasoning)?.enabled === false;
+      }
+      return asOptionalObjectRecord(payload.thinking)?.type === "disabled";
+    },
+    // Reapply the switch in the format the proxy reads. A template can accept
+    // the configured or encoded effort even if no native tier is available.
+    applySwitch: (payload: Record<string, unknown>, enabled: boolean) => {
+      if (topLevelSwitch) {
+        payload.enable_thinking = enabled;
+        return;
+      }
+      delete payload.enable_thinking;
+      if (format === "qwen-chat-template") {
+        // A null template explicitly clears inherited settings. Rebuilding
+        // it here would reverse the payload policy's final override.
+        if (payload.chat_template_kwargs === null) {
+          return;
+        }
+        const updated: Record<string, unknown> = {
+          ...asOptionalObjectRecord(payload.chat_template_kwargs),
+          enable_thinking: enabled,
+        };
+        const effort = templateEffort ?? admitted(updated.reasoning_effort);
+        if (enabled && effort) {
+          updated.reasoning_effort = effort;
+        } else {
+          delete updated.reasoning_effort;
+        }
+        payload.chat_template_kwargs = updated;
+      } else if (reasoningSwitch) {
+        // The switch and configured effort belong to this policy. The hook
+        // owns edits to response options such as exclude.
+        const updated: Record<string, unknown> = {
+          ...reasoning,
+          ...asOptionalObjectRecord(payload.reasoning),
+          enabled,
+        };
+        const effort = admitted(reasoning?.effort) ?? admitted(updated.effort);
+        if (enabled && effort) {
+          updated.effort = effort;
+        } else {
+          delete updated.effort;
+        }
+        if (!enabled) {
+          delete updated.max_tokens;
+        }
+        payload.reasoning = updated;
+      }
+    },
+  };
+}
+
 /** @deprecated OpenAI-compatible provider stream helper; do not use from third-party plugins. */
 export type OpenAICompatibleThinkingLevel = ProviderWrapStreamFnContext["thinkingLevel"];
 
@@ -483,14 +675,24 @@ export function normalizeOpenAICompatibleReasoningReplay(
   if (!Array.isArray(payload.messages)) {
     return;
   }
-  for (const message of payload.messages) {
+  // A payload hook may install the operator's message array by reference.
+  // Copy only the entries we edit so a later request can still replay them.
+  const messages: unknown[] = payload.messages;
+  let updated: unknown[] | undefined;
+  for (const [index, message] of messages.entries()) {
     if (!message || typeof message !== "object") {
       continue;
     }
     const record = message as Record<string, unknown>;
     if (!params.thinkingEnabled) {
-      if (!params.stripAssistantMessagesOnly || record.role === "assistant") {
-        delete record.reasoning_content;
+      if (
+        Object.hasOwn(record, "reasoning_content") &&
+        (!params.stripAssistantMessagesOnly || record.role === "assistant")
+      ) {
+        const copy = { ...record };
+        delete copy.reasoning_content;
+        updated ??= messages.slice();
+        updated[index] = copy;
       }
       continue;
     }
@@ -504,15 +706,21 @@ export function normalizeOpenAICompatibleReasoningReplay(
       !("reasoning_content" in record) ||
       (params.replaceNullReasoningContent && record.reasoning_content == null)
     ) {
-      record.reasoning_content = "";
+      updated ??= messages.slice();
+      updated[index] = { ...record, reasoning_content: "" };
     }
+  }
+  if (updated) {
+    payload.messages = updated;
   }
 }
 
 /** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
 export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
   baseStreamFn: StreamFn | undefined;
-  thinkingLevel: DeepSeekV4ThinkingLevel;
+  thinkingLevel:
+    | DeepSeekV4ThinkingLevel
+    | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
@@ -527,7 +735,11 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       return underlying(model, context, options);
     }
 
-    const thinkingLevel = options?.reasoning ?? params.thinkingLevel;
+    const thinkingLevel =
+      options?.reasoning ??
+      (typeof params.thinkingLevel === "function"
+        ? params.thinkingLevel(model)
+        : params.thinkingLevel);
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
         payload.thinking = { type: "disabled" };
@@ -659,6 +871,7 @@ export function createGoogleThinkingPayloadWrapper(
         payload,
         modelId: model.id,
         thinkingLevel,
+        thinkingLevelMap: model.thinkingLevelMap,
       });
     }
   });
@@ -688,5 +901,8 @@ export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream
 export { mapAssistantMessageStream };
 export { createToolStreamWrapper } from "../llm/providers/stream-wrappers/zai.js";
 
-export { applyCompletionsAnthropicCacheControl } from "@openclaw/ai/transports";
+export {
+  applyCompletionsAnthropicCacheControl,
+  inlineOpenAIResponsesAudio,
+} from "@openclaw/ai/transports";
 export { projectCopilotRequestFacts } from "@openclaw/ai/internal/shared";

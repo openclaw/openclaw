@@ -21,9 +21,14 @@ export {
   type SpawnResult,
 } from "../process/exec.js";
 export { withCommandProcessScope } from "../process/exec-spawn.js";
+export { trySpawnDetachedBrokerStdio, type StdioBrokerGeneration } from "../process/spawn-utils.js";
 export { prepareOomScoreAdjustedSpawn, spawnOomScoreAdjusted } from "../process/linux-oom-score.js";
 export type { OomScoreAdjustedSpawn, OomWrapOptions } from "../process/linux-oom-score.js";
-export { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+export {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
+  resolveRuntimeWorkerUrl,
+} from "../infra/runtime-worker-url.js";
 export { resolvePackageRuntimeProcessEntrypointUrl } from "../infra/runtime-process-package-url.js";
 export { createPluginRuntimeProcessEntrypoint } from "../infra/runtime-process-manifest.js";
 export {

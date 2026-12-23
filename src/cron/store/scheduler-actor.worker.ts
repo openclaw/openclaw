@@ -17,10 +17,8 @@ import {
   needsCronTimerMaintenance,
   recomputeJobNextRunAtMs,
   resolveJobErrorBackoffUntilMs,
-  resolveJobLastRunStatus,
   resolveNextRunAtMsOrDisable,
 } from "../service/jobs-scheduling.js";
-import { pendingOneShotFollowUpAtMs } from "../service/one-shot-schedule.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import {
   cronTimerWakeAtMs,
@@ -227,6 +225,7 @@ function armActor(
   snapshot: CronSchedulerSnapshot,
   jobs: CronJob[],
   nowMs: number,
+  refreshOnly: boolean,
 ): number | undefined {
   clearTimeout(actor.timer);
   actor.timer = undefined;
@@ -245,12 +244,20 @@ function armActor(
       continue;
     }
     enabled = true;
+    const retryAtMs = job.state.admissionDeferred?.retryAtMs;
     if (
+      job.state.queuedAtMs !== undefined &&
+      job.state.restartResume?.phase === "pending" &&
+      retryAtMs !== undefined &&
+      (refreshOnly || retryAtMs > nowMs)
+    ) {
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, Math.max(nowMs, retryAtMs));
+    } else if (
       !hasActiveCronRun(job, false) &&
       !waitsForStartupBatch(actor, job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      const dueAtMs = Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0);
+      const dueAtMs = Math.max(job.state.nextRunAtMs, retryAtMs ?? 0);
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
@@ -384,8 +391,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          (job.state.restartRetryConsumed ||
-            pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined)
+          (job.state.restartRetryConsumed || job.schedule.kind === "at")
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",
@@ -483,7 +489,7 @@ export function runCronSchedulerInWorker(
     input.nowMs ??
     (command.type === "cron.schedulerRefresh" ? command.input.options?.nowMs : undefined) ??
     Date.now();
-  const monotonicMs = input.monotonicMs ?? performance.now();
+  const { monotonicMs } = input;
   const wallDeltaMs = actor.lastWallMs === undefined ? 0 : nowMs - actor.lastWallMs;
   const elapsedMonotonicMs =
     actor.lastMonotonicMs === undefined ? 0 : monotonicMs - actor.lastMonotonicMs;
@@ -660,7 +666,14 @@ export function runCronSchedulerInWorker(
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
-  result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);
+  result.nextWakeAtMs = armActor(
+    input.storeKey,
+    actor,
+    snapshot,
+    currentJobs(),
+    nowMs,
+    command.type === "cron.schedulerRefresh",
+  );
   if (
     jobs.size === 0 &&
     !actor.startupBatch &&

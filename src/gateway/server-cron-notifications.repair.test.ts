@@ -97,14 +97,17 @@ it("hands the notice back when the owner turn failed before replying", async () 
   });
   const context = { cron: { getJob: () => ({ id: "job-1" }) } } as unknown as GatewayRequestContext;
   const repair = createGatewayCronFailureRepair({}, () => context);
+  const onAccepted = vi.fn();
   await expect(
     repair.runCronFailureRepair({
       jobId: "job-1",
       repairId: "repair-1",
+      onAccepted,
       timeoutMs: 30_000,
       agentId: "main",
       sessionKey: "agent:main:owner",
       message: "repair the failing cron",
     }),
   ).rejects.toThrow("Cron failure repair did not run: failed");
+  expect(onAccepted).toHaveBeenCalledOnce();
 });

@@ -39,12 +39,14 @@ import {
   prepareGitHubPublicationSource,
   type GitHubPublicationSourceCapability,
 } from "./github-publication-source.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 import {
+  isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   OpenClawIdPrincipalChangedError,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipal,
+  snapshotTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
   GatewayOperatorAccessDeniedError,
@@ -136,6 +138,17 @@ export function captureGitHubPublicationActionAuthority(requester: GitHubPublica
       if (!operatorWrite) {
         throw new OperatorRefusalError("role-denies", { action: "work on another person's PR" });
       }
+    },
+    requirePersonalOwner: () => {
+      requester.assertCurrent();
+      const { actor } = requester.snapshot;
+      if (actor.kind !== "operator") {
+        throw new OperatorRefusalError("channel-unverified", { action: "publish a PR as you" });
+      }
+      if (!operatorWrite) {
+        throw new OperatorRefusalError("role-denies", { action: "publish a PR as you" });
+      }
+      return actor.profileId;
     },
   };
 }
@@ -317,8 +330,11 @@ export async function admitGitHubPublicationRequester(
       const principal =
         authority?.openclawIdPrincipal?.kind === "member" ||
         authority?.openclawIdPrincipal?.kind === "owner"
-          ? openClawIdRecoveryPrincipalSchema.parse(authority.openclawIdPrincipal)
+          ? snapshotTunnelPrincipal(authority.openclawIdPrincipal)
           : undefined;
+      if (principal && !operatorRecoveryPrincipalSchema.safeParse(principal).success) {
+        throw new GitHubPublicationRequesterUnavailableError();
+      }
       snapshot = {
         version: 1,
         authenticationSource: principal?.kind === "member" ? "openclaw-id-member" : "non-member",
@@ -326,14 +342,7 @@ export async function admitGitHubPublicationRequester(
           ? { kind: "operator", profileId: authority.profileId }
           : { kind: "system" },
         scopes: [...(authority?.scopes ?? request.client.connect.scopes ?? [])],
-        ...(principal
-          ? {
-              openclawIdPrincipal: Object.freeze({
-                ...principal,
-                authority: Object.freeze(principal.authority),
-              }),
-            }
-          : {}),
+        ...(principal ? { openclawIdPrincipal: principal } : {}),
         grant: grant && Object.freeze(grant),
         ...(participation ? { participation } : {}),
       };
@@ -389,7 +398,8 @@ export async function admitGitHubPublicationRequester(
         decoded.origin?.sessionKey,
         decoded.participation?.ceiling.sessionKey,
       ]);
-      if (decoded.openclawIdPrincipal) {
+      const storedAuthority = decoded.openclawIdPrincipal?.authority;
+      if (decoded.openclawIdPrincipal && !(storedAuthority && "v" in storedAuthority)) {
         try {
           await prepareOpenClawIdTunnelPrincipal(decoded.openclawIdPrincipal);
         } catch (error) {
@@ -441,8 +451,19 @@ export async function admitGitHubPublicationRequester(
     }
     const transfer = "transfer" in basis;
     const principal = snapshot.openclawIdPrincipal;
-    if (!transfer && principal && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
-      throw new GitHubPublicationRequesterUnavailableError();
+    if (!transfer && principal) {
+      const admitted =
+        "stored" in basis
+          ? isOpenClawIdScheduledPrincipalCurrent(principal)
+          : isOpenClawIdTunnelPrincipalCurrent(principal);
+      if (admitted === null) {
+        throw new GitHubPublicationRecoveryPendingError(
+          "GitHub publication owner authority is unavailable; retry recovery after OpenClaw ID starts.",
+        );
+      }
+      if (!admitted) {
+        throw new GitHubPublicationRequesterUnavailableError();
+      }
     }
     const role = openclawIdSubjectRolePolicy(principal, () =>
       current

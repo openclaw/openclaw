@@ -2,6 +2,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
+import { retainedCreationIssues } from "./gc-result.js";
 import { classifyWorktreeRemovalError, WorktreeBranchMovedError } from "./removal-errors.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
 
@@ -25,7 +26,6 @@ export class WorktreeGcProgress {
     limitsSatisfied: null,
   };
   private readonly attemptedIds = new Set<string>();
-  private readonly retainedCreations = new WeakSet<ManagedWorktreeGcResult["issues"][number]>();
 
   start(id: string): boolean {
     if (this.attemptedIds.has(id)) {
@@ -50,7 +50,7 @@ export class WorktreeGcProgress {
     if (outcome === "failed" && issues.length === MAX_WORKTREE_GC_ISSUES) {
       let index = issues.findLastIndex((issue) => issue.outcome !== "failed");
       if (index < 0 && source !== "retained-creation") {
-        index = issues.findLastIndex((issue) => this.retainedCreations.has(issue));
+        index = issues.findLastIndex((issue) => retainedCreationIssues.has(issue));
       }
       if (index >= 0) {
         issues.splice(index, 1);
@@ -64,12 +64,14 @@ export class WorktreeGcProgress {
         reason: truncateUtf16Safe(reason, 500),
       };
       if (source === "retained-creation") {
-        this.retainedCreations.add(issue);
+        retainedCreationIssues.add(issue);
       }
       issues.push(issue);
     }
     if (outcome === "failed") {
       this.result.failedCount += 1;
+      const failures = (this.result.failuresByStage ??= {});
+      failures[stage] = (failures[stage] ?? 0) + 1;
     } else if (outcome === "deferred") {
       this.result.deferredCount += 1;
     }

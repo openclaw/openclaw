@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
   withSessionTranscriptWriteLock,
@@ -297,7 +294,7 @@ describe("selected transcript turn cold restoration", () => {
           .prepare("SELECT * FROM transcript_events ORDER BY session_id, seq")
           .all();
       const before = rawRows();
-      const requested = createDeferred();
+      const requested = createTestCheckpoint();
       const resume = createDeferred();
       interceptRestoration((params) => ({
         ...params,
@@ -318,12 +315,9 @@ describe("selected transcript turn cold restoration", () => {
             : withSessionTranscriptWriteLock(scope, callback),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            requested.promise,
-            pending,
-            "History access settled before cold restoration admission",
-          ),
+        await requested.waitBefore(
+          pending,
+          "History access settled before cold restoration admission",
           signal,
         );
         expect(assertion.prepareSessionSource).toHaveBeenCalled();

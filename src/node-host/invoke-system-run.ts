@@ -396,7 +396,7 @@ async function evaluateSystemRunPolicyPhase(
     analysisOk,
     segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
+    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
   });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
@@ -557,7 +557,17 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    return parsed.deny(autoReviewDeferredMessage ?? policy.errorMessage, policy.eventReason);
+    const message = autoReviewDeferredMessage ?? policy.errorMessage;
+    if (
+      policy.eventReason === "allowlist-miss" &&
+      segments.some((segment) => segment.resolution?.shellLaunch?.loginTransport)
+    ) {
+      return parsed.deny(
+        `${message}. Login startup can change directories. Verify absolute paths for the launcher and script or run directly with an explicit working directory.`,
+        policy.eventReason,
+      );
+    }
+    return parsed.deny(message, policy.eventReason);
   }
 
   if (policy.shellWrapperBlocked && !policy.approvedByAsk && !durableApprovalSatisfied) {
