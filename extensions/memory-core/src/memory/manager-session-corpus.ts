@@ -6,7 +6,10 @@ import {
   type SessionTranscriptCorpusEntry,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
-import { isMemorySessionIndexable } from "./manager-session-sync-state.js";
+import {
+  isMemorySessionIndexable,
+  selectRetainedChatWindows,
+} from "./manager-session-sync-state.js";
 
 export async function listMemorySessionCorpusEntries(params: {
   config: OpenClawConfig;
@@ -15,12 +18,16 @@ export async function listMemorySessionCorpusEntries(params: {
   onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
 }) {
   const { config, agentId, selectTargets, onExcluded } = params;
-  let entries = (
-    await listSessionTranscriptCorpusEntriesForAgent(agentId, { config, readOnly: true })
+  let entries = selectRetainedChatWindows(
+    await listSessionTranscriptCorpusEntriesForAgent(agentId, {
+      config,
+      includeRetainedSqlite: true,
+      readOnly: true,
+    }),
   ).filter((entry) => {
     const included = isMemorySessionIndexable(
       entry,
-      entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined,
+      entry.artifactKind === "active-session" ? undefined : entry.sessionKey,
     );
     if (!included) {
       onExcluded?.(entry);

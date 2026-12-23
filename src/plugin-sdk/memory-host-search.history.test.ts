@@ -276,7 +276,7 @@ it("keeps failed and disappeared partial history pending through the scribe bind
     }
   }));
 
-it("imports both independent configured histories under self visibility without changing originals", () =>
+it("imports configured histories and retained windows under self visibility without changing originals", () =>
   withChildAudience(true, async ({ root, child, write, storePath }) => {
     const otherKey = "agent:main:independent";
     const other = {
@@ -285,6 +285,7 @@ it("imports both independent configured histories under self visibility without 
       lifecycleRevision: randomUUID(),
       updatedAt: Date.now(),
     };
+    const earlier = { ...other, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
     const dockKey = "agent:main:dashboard:synthetic-import";
     const dock = {
       ...child,
@@ -314,11 +315,13 @@ it("imports both independent configured histories under self visibility without 
       tools: { sessions: { visibility: "self" } },
     };
     const sources = [
+      [otherKey, earlier, "Synthetic retained window keeps the amber notebook."],
       [AUDIENCE_ROOT_KEY, root, "Synthetic alpha root chooses the blue notebook."],
       [otherKey, other, "Synthetic beta root prefers the cedar cabinet."],
       [dockKey, dock, "Synthetic import-only instruction."],
     ] as const;
     for (const [sessionKey, entry, content] of sources) {
+      write(sessionKey, entry);
       await persistSessionTranscriptTurn(
         { agentId: "main", sessionKey, sessionId: entry.sessionId, storePath },
         {
@@ -343,8 +346,9 @@ it("imports both independent configured histories under self visibility without 
       const progress = await f.run();
       expect(progress).toMatchObject({ files: [], completed: [] });
       const claims = await f.claims();
-      expect(claims.total).toBe(2);
+      expect(claims.total).toBe(3);
       const text = claims.records.map((record: { title: string }) => record.title).join("\n");
+      expect(text).toContain("Synthetic retained window");
       expect(text).toContain("Synthetic alpha root");
       expect(text).toContain("Synthetic beta root");
       expect(text).not.toContain("Synthetic import-only instruction");
