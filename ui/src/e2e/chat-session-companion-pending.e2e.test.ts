@@ -1,10 +1,24 @@
 import { expect, it } from "vitest";
+import type { MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatInputs, visibleChats } from "./chat-side-fork.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { sessionsListResponse } from "./session-management.test-support.ts";
+
+function requestedKey(request: MockGatewayRequest): string {
+  const params = request.params;
+  if (
+    !params ||
+    typeof params !== "object" ||
+    !("key" in params) ||
+    typeof params.key !== "string"
+  ) {
+    throw new Error("sessions.create did not include a session key");
+  }
+  return params.key;
+}
 
 const suite = createControlUiE2eSuite({ name: "Side chat pending pane" });
 const pendingPane = "openclaw-pending-session-create";
@@ -19,7 +33,7 @@ suite.define(() => {
       await gateway.deferNext("sessions.create");
       await openChatSidePanelType(page, "Side chat");
       const create = await gateway.waitForRequest("sessions.create");
-      const key = String(create.params.key);
+      const key = requestedKey(create);
       expect(create.params).toMatchObject({
         fork: true,
         surface: "side-chat",
@@ -82,7 +96,7 @@ suite.define(() => {
       await parent.fill("/btw What changed?");
       await page.locator(".chat-send-btn--send:enabled").waitFor();
       await parent.press("Enter");
-      const key = String((await gateway.waitForRequest("sessions.create")).params.key);
+      const key = requestedKey(await gateway.waitForRequest("sessions.create"));
       const pending = page.locator(pendingPane);
       await pending.locator(".chat-working-indicator").click();
       const location = page.url();
@@ -119,18 +133,24 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, parentKey));
       await gateway.deferNext("sessions.create");
       await openChatSidePanelType(page, "Side chat");
-      const key = String((await gateway.waitForRequest("sessions.create")).params.key);
+      const key = requestedKey(await gateway.waitForRequest("sessions.create"));
       await page.locator(pendingPane).waitFor();
       await page.locator(`.sidebar-recent-session[data-session-key="${otherKey}"]`).click();
       await expect.poll(() => page.url()).toContain("side-pending-other");
-      const visibleInputs = chatInputs(page).filter({ visible: true });
-      const parent = visibleInputs.first();
+      const shown = page
+        .locator("openclaw-chat-pane")
+        .getByRole("textbox", { name: "Chat composer", exact: true })
+        .filter({ visible: true });
+      await expect.poll(() => shown.count()).toBe(1);
+      const parent = page.locator(`[id="${await shown.getAttribute("id")}"]`);
       await parent.click();
       await parent.fill("Still typing here");
 
       await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => page.locator(pendingPane).count()).toBe(0);
-      await expect.poll(() => visibleInputs.count()).toBe(2);
+      await expect
+        .poll(() => page.locator("openclaw-chat-pane.chat-pane-cache__pane--visible").count())
+        .toBe(2);
       expect(page.url()).toContain("side-pending-other");
       expect(page.url()).not.toContain(key.split(":").at(-1)!);
       expect(await parent.evaluate((el) => el === document.activeElement)).toBe(true);
