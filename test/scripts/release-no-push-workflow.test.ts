@@ -430,7 +430,10 @@ describe("release validation no-push transport", () => {
       const release = readWorkflow(RELEASE_CHECKS);
       const runner = String(job(release, "qa_lab_runtime_pair_lane_release_checks")["runs-on"]);
       const runsOn = (vars: Record<string, string>) =>
-        runInNewContext(runner.slice(3, -2), runnerSandbox({ vars }));
+        runInNewContext(
+          runner.slice(3, -2),
+          runnerSandbox({ vars, needs: { resolve_target: { outputs: {} } } }),
+        );
       expect(runsOn({ OPENCLAW_CI_RUNNER_BACKEND: backend })).toBe("blacksmith-2vcpu-ubuntu-2404");
       expect(
         runsOn({
@@ -458,13 +461,68 @@ describe("release validation no-push transport", () => {
     const release = readWorkflow(RELEASE_CHECKS);
     expect(
       job(release, "live_repo_e2e_release_checks").with?.gateway_repo_e2e_use_github_hosted_runners,
-    ).toBe(false);
+    ).toBe("${{ needs.resolve_target.outputs.beta2_hosted == 'true' }}");
     expect(
       job(release, "docker_e2e_release_checks").with?.gateway_repo_e2e_use_github_hosted_runners,
     ).toBeUndefined();
     expect(
       job(release, "live_repo_e2e_release_checks").with?.use_github_hosted_runners,
     ).toBeUndefined();
+  });
+
+  it("limits beta.2 hosted routing to self-contained FRV across replacement SHAs", () => {
+    const release = readWorkflow(RELEASE_CHECKS);
+    const scope = step(
+      job(release, "resolve_target"),
+      "Select hosted lanes for self-contained beta.2 qualification",
+    );
+    const direct = step(
+      job(readWorkflow(FULL_RELEASE), "npm_telegram"),
+      "Dispatch npm Telegram E2E",
+    );
+    const root = tempDirs.make("beta2-routing-");
+    mkdirSync(join(root, "source"));
+    const output = join(root, "output");
+    for (const [digit, version, profile, ref, hosted] of [
+      ["a", "2026.12.21-beta.2", "beta", "release/2026.12.21", true],
+      ["b", "2026.12.21-beta.2", "beta", "refs/heads/release/2026.12.21", true],
+      ["c", "2026.12.21-beta.3", "beta", "release/2026.12.21", false],
+      ["d", "2026.12.21-beta.2", "stable", "release/2026.12.21", false],
+      ["e", "2026.12.21-beta.2", "beta", "release/2026.12.22", false],
+    ] as const) {
+      const sha = digit.repeat(40);
+      const context = {
+        github: {
+          repository: "openclaw/openclaw",
+          event_name: "workflow_dispatch",
+          ref: `refs/heads/release-ci/${sha.slice(0, 12)}-1`,
+          sha,
+        },
+        inputs: {
+          expected_sha: sha,
+          target_context_ref: ref,
+          release_profile: profile,
+          dispatch_id: "full-release-validation-123-1-release-checks-independent",
+        },
+        steps: { ref: { outputs: { sha } } },
+        needs: { resolve_target: { outputs: { sha, target_version: version } } },
+        startsWith: (value: string, prefix: string) => value.startsWith(prefix),
+      };
+      expect(runInNewContext(direct.env!.BETA2_HOSTED.slice(3, -2), context)).toBe(hosted);
+      writeFileSync(output, "");
+      writeFileSync(join(root, "source/package.json"), JSON.stringify({ version }));
+      if (runInNewContext(scope.if!, context)) {
+        const result = runWorkflowShellScript(scope.run!, {
+          cwd: root,
+          linuxWorkflow: true,
+          env: { ...process.env, GITHUB_OUTPUT: output },
+        });
+        expect(result.status, result.stderr).toBe(0);
+      }
+      expect(readFileSync(output, "utf8")).toBe(hosted ? "hosted=true\n" : "");
+      context.inputs.dispatch_id = "manual";
+      expect(runInNewContext(scope.if!, context)).toBe(false);
+    }
   });
 
   it("uploads only public repo E2E timeout diagnostics after failure", () => {

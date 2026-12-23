@@ -150,6 +150,11 @@ on:
         type: string
   workflow_call:
     inputs:
+      beta2_hosted:
+        description: Use GitHub-hosted Telegram for self-contained 2026.12.21-beta.2 FRV only
+        type: boolean
+        required: false
+        default: false
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -1561,6 +1566,7 @@ jobs:
     if: needs.resolve_package.outputs.telegram_enabled == 'true'
     uses: ./.github/workflows/npm-telegram-beta-e2e.yml
     with:
+      beta2_hosted: ${{ inputs.beta2_hosted || false }}
       runner_group: ${{ inputs.runner_group }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions || false }}
       package_spec: ${{ inputs.package_spec }}

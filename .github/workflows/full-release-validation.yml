@@ -1721,6 +1721,9 @@ jobs:
               ;;
             npm-telegram)
               args=(-f package_spec="$PACKAGE_SPEC" -f harness_ref="$TARGET_SHA" -f provider_mode="$PROVIDER_MODE")
+              if [[ "${BETA2_HOSTED:-false}" == true ]]; then
+                args+=(-f beta2_hosted=true)
+              fi
               if [[ -n "${SCENARIO// }" ]]; then
                 args+=(-f scenario="$SCENARIO")
               fi
@@ -1958,6 +1961,7 @@ jobs:
         id: dispatch
         env:
           GH_TOKEN: ${{ github.token }}
+          BETA2_HOSTED: ${{ github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') && (inputs.target_context_ref == 'release/2026.12.21' || inputs.target_context_ref == 'refs/heads/release/2026.12.21') && inputs.release_profile == 'beta' && needs.resolve_target.outputs.sha == github.sha && needs.resolve_target.outputs.target_version == '2026.12.21-beta.2' }}
           CHILD_WORKFLOW_KIND: npm-telegram
           CHILD_WORKFLOW_REF: ${{ github.ref_name }}
           PARENT_WORKFLOW_SHA: ${{ github.sha }}

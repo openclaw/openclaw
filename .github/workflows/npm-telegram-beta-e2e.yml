@@ -5,6 +5,11 @@ run-name: ${{ inputs.dispatch_id != '' && format('NPM Telegram Beta E2E {0}', in
 on:
   workflow_dispatch:
     inputs:
+      beta2_hosted:
+        description: Use GitHub-hosted Telegram for self-contained 2026.12.21-beta.2 FRV only
+        type: boolean
+        required: false
+        default: false
       package_spec:
         description: Published OpenClaw package spec to test when no artifact is supplied
         required: true
@@ -129,6 +134,11 @@ on:
         type: string
   workflow_call:
     inputs:
+      beta2_hosted:
+        description: Use GitHub-hosted Telegram for self-contained 2026.12.21-beta.2 FRV only
+        type: boolean
+        required: false
+        default: false
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -275,7 +285,7 @@ env:
 jobs:
   run_package_telegram_e2e:
     name: Run package Telegram E2E
-    runs-on: ${{ (inputs.runner_group || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP) || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON((inputs.runner_group || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP) || '')), toJSON(vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-large' || 'blacksmith-8vcpu-ubuntu-2404'))) || (vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-large' || 'blacksmith-8vcpu-ubuntu-2404') }}
+    runs-on: ${{ (inputs.runner_group || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP) || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON((inputs.runner_group || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP) || '')), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || (inputs.beta2_hosted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') && inputs.harness_ref == github.sha && startsWith(github.event.inputs.dispatch_id, 'full-release-validation-'))) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-large' || 'blacksmith-8vcpu-ubuntu-2404'))) || ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || (inputs.beta2_hosted && github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') && inputs.harness_ref == github.sha && startsWith(github.event.inputs.dispatch_id, 'full-release-validation-'))) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-large' || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 60
     environment: qa-live-shared
     permissions:

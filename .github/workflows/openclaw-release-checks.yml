@@ -163,6 +163,7 @@ jobs:
       contents: read
     outputs:
       ref: ${{ steps.inputs.outputs.ref }}
+      beta2_hosted: ${{ steps.beta2_routing.outputs.hosted }}
       revision: ${{ steps.ref.outputs.sha }}
       provider: ${{ steps.inputs.outputs.provider }}
       mode: ${{ steps.inputs.outputs.mode }}
@@ -205,7 +206,7 @@ jobs:
     steps:
       - name: Report release runner routing
         if: vars.OPENCLAW_CI_RUNNER_BACKEND == 'github'
-        run: echo "::notice title=Release runner routing::OPENCLAW_CI_RUNNER_BACKEND=github moves hosted-proven release lanes to ubuntu-24.04; QA Lab runtime-pair stays on its dedicated runtime backend and queues during an outage."
+        run: echo "::notice title=Release runner routing::OPENCLAW_CI_RUNNER_BACKEND=github moves hosted-proven release lanes to ubuntu-24.04; QA Lab runtime-pair stays on its dedicated runtime backend except for self-contained 2026.12.21-beta.2 FRV."
       - name: Require trusted workflow ref for release checks
         env:
           RELEASE_REF: ${{ inputs.ref }}
@@ -734,6 +735,18 @@ jobs:
           sparse-checkout: package.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      - name: Select hosted lanes for self-contained beta.2 qualification
+        id: beta2_routing
+        if: >-
+          github.repository == 'openclaw/openclaw' && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release-ci/') &&
+          (inputs.target_context_ref == 'release/2026.12.21' || inputs.target_context_ref == 'refs/heads/release/2026.12.21') && inputs.release_profile == 'beta' &&
+          startsWith(inputs.dispatch_id, 'full-release-validation-') &&
+          inputs.expected_sha == github.sha && steps.ref.outputs.sha == github.sha
+        run: |
+          if jq -e '.version == "2026.12.21-beta.2"' source/package.json >/dev/null; then
+            echo 'hosted=true' >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Plan frozen source admission
         id: frozen_selection
@@ -1723,7 +1736,7 @@ jobs:
       allow_unreleased_changelog: ${{ needs.resolve_target.outputs.allow_unreleased_changelog == 'true' }}
       ref: ${{ needs.resolve_target.outputs.revision }}
       include_repo_e2e: true
-      gateway_repo_e2e_use_github_hosted_runners: false
+      gateway_repo_e2e_use_github_hosted_runners: ${{ needs.resolve_target.outputs.beta2_hosted == 'true' }}
       include_release_path_suites: false
       include_openwebui: false
       include_live_suites: true
@@ -1868,6 +1881,7 @@ jobs:
       pull-requests: read
     uses: ./.github/workflows/package-acceptance.yml
     with:
+      beta2_hosted: ${{ needs.resolve_target.outputs.beta2_hosted == 'true' }}
       runner_group: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions }}
       workflow_ref: ${{ github.sha }}
@@ -2266,7 +2280,7 @@ jobs:
     if: needs.resolve_target.outputs.qa_parity_scheduled == 'true'
     # Pinned: hosted ubuntu-24.04 failed the core lane in both runs after a backend flip
     # (36639549086, 36639978260). An outage queues this lane instead of failing it.
-    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(needs.resolve_target.outputs.beta2_hosted == 'true' && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || needs.resolve_target.outputs.beta2_hosted == 'true' && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
