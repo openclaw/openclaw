@@ -313,27 +313,50 @@ export async function loadSessionsUsageSnapshotCached(
   });
 }
 
-export async function loadCostUsageSummaryCached(params: {
+type CostUsageSummaryParams = {
   startMs: number;
   endMs: number;
   dayBucket?: UsageDailyBucket;
   config: OpenClawConfig;
   agentId?: string;
   agentScope?: "all";
-}): Promise<CostUsageSummary> {
+};
+
+function resolveCostUsageSummaryCacheTarget(params: CostUsageSummaryParams) {
   const allAgents = params.agentScope === "all";
   const agentId = allAgents
     ? undefined
     : normalizeAgentId(params.agentId ?? resolveSessionAgentId({ config: params.config }));
   const dayBucketKey = usageDayBucketCacheKey(params.dayBucket);
-  const cacheKey = `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`;
+  return {
+    allAgents,
+    agentId,
+    cacheKey: `${allAgents ? "all" : `agent:${agentId}`}:${params.startMs}-${params.endMs}:${dayBucketKey}`,
+    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
+  };
+}
+
+export function readCachedCostUsageSummary(
+  params: CostUsageSummaryParams,
+): CostUsageSummary | undefined {
+  const { cacheKey, revision } = resolveCostUsageSummaryCacheTarget(params);
+  const entry = costUsageCache.get(cacheKey);
+  return entry?.configRef === params.config && entry.revision === revision
+    ? entry.value
+    : undefined;
+}
+
+export async function loadCostUsageSummaryCached(
+  params: CostUsageSummaryParams,
+): Promise<CostUsageSummary> {
+  const { allAgents, agentId, cacheKey, revision } = resolveCostUsageSummaryCacheTarget(params);
   return await loadUsageResultCached({
     cache: costUsageCache,
     shareInFlight: false,
     revisionOnly: true,
     cacheKey,
     configRef: params.config,
-    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
+    revision,
     load: () =>
       allAgents
         ? loadAllAgentCostUsageSummary(params)
