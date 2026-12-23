@@ -220,7 +220,7 @@ function sessionConversationFacts(entry: SessionEntry | undefined) {
 }
 
 /**
- * The session's last system prompt checkpoint on this model and history. The model view keeps
+ * @internal The session's last system prompt checkpoint on this model and history. The model view keeps
  * only checkpoint navigation, so the entry is hydrated from the transcript.
  */
 export async function readSessionForkPin(

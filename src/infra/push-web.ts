@@ -308,6 +308,7 @@ export async function prepareWebPushNotificationSender(
   };
 }
 
+/** @internal Exercise subscription revalidation in push-web.test.ts. */
 export async function broadcastWebPush(
   payload: WebPushPayload,
   baseDir?: string,

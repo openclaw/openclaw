@@ -44,7 +44,7 @@ import { resolveCodexAppServerModelProvider } from "./thread-model-selection.js"
 import { fingerprintCodexThreadPolicy } from "./thread-policy.js";
 import { buildCodexThreadGenericInstructions, buildThreadStartParams } from "./thread-requests.js";
 import { buildRestrictedThreadConfigFingerprint } from "./thread-restricted-resume.js";
-export type CodexStartThreadContext = CodexThreadRequestContext & {
+type CodexStartThreadContext = CodexThreadRequestContext & {
   prebuiltPluginThreadConfig?: CodexPluginThreadConfig;
   preserveExistingBinding: boolean;
   rotatedContextEngineBinding: boolean;

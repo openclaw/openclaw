@@ -37,7 +37,7 @@ export function canSendVolatileQueueItem(
   );
 }
 
-export async function waitForPendingChatSettings(
+async function waitForPendingChatSettings(
   host: ChatHost,
   sessionKey: string,
   initialPending: Promise<boolean>,

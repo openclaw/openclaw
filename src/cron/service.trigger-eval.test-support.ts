@@ -245,6 +245,4 @@ export {
   logger,
   makeStorePath,
   type Evaluator,
-  type Harness,
-  type CronEventContext,
 };

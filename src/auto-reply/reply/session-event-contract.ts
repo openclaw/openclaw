@@ -27,6 +27,7 @@ import type {
   SourceDeliveryPlan,
 } from "../../infra/outbound/source-delivery-plan.types.js";
 import type { SystemEvent } from "../../infra/system-events.js";
+import type { ReplyRunLane } from "../../process/lanes.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -94,7 +95,7 @@ export type SessionEventTarget = {
 };
 
 export type SessionEventOptions = {
-  handoffLane?: import("../../process/lanes.js").ReplyRunLane;
+  handoffLane?: ReplyRunLane;
   agentId: string;
   sessionKey: string;
   source:
@@ -202,7 +203,7 @@ export type ScheduledSessionAutomation = {
 
 /** Producer callbacks stay bound to the queued occurrence, not a later dispatcher. */
 export type SessionEventExecution = {
-  handoffLane?: import("../../process/lanes.js").ReplyRunLane;
+  handoffLane?: ReplyRunLane;
   /** Admitted restart continuations can pin without an inline renderer. */
   pinnedWidgetAuthoring?: true;
   /** Admit the prepared input to the occurrence's durable custody before queueing. */

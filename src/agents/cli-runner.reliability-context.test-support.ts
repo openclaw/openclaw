@@ -122,10 +122,7 @@ export async function admitPreparedContext(
   return admission;
 }
 
-export async function usePluginLiveBackend(
-  context: PreparedCliRunContext,
-  execute: CliBackendExecute,
-) {
+async function usePluginLiveBackend(context: PreparedCliRunContext, execute: CliBackendExecute) {
   const backend: CliBackendConfig = {
     command: "/bin/sh",
     args: [],

@@ -56,7 +56,7 @@ import {
 import { isRestrictedThreadConfigCompatible } from "./thread-restricted-resume.js";
 import { resumeCodexAppServerThread } from "./thread-resume.js";
 import { hasCodexAppServerSiblingRouteWork } from "./turn-router.js";
-export { type CodexStartThreadContext, startFreshCodexThread } from "./thread-lifecycle-start.js";
+export { startFreshCodexThread } from "./thread-lifecycle-start.js";
 
 export type CodexResumeThreadContext = CodexThreadRequestContext & {
   binding: CodexAppServerThreadBinding;

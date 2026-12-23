@@ -42,6 +42,7 @@ export function onToolActivity(runId: string, listener: () => void): () => void 
   };
 }
 
+/** @internal Inspect activity and cleanup in tool-activity-heartbeat.test.ts. */
 export function getLastToolActivityMs(runId: string): number {
   return runLastActivityMs.get(runId) ?? 0;
 }

@@ -203,7 +203,7 @@ export type SessionForkRequest = {
   ownOutputLimit: boolean;
 };
 
-/** Invalidate saved instructions and wire replay together before the fork builds its tools. */
+/** @internal Invalidate saved instructions and wire replay together before the fork builds its tools. */
 export function selectSessionForkToolSupport(
   fork: SessionForkRequest,
   model: { compat?: unknown },

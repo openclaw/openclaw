@@ -15,11 +15,11 @@ import {
 
 const SCHEDULER_NOTICE_MAX_CHARS = 1_500;
 
-export type SchedulerNoticeContextMessage = UserMessage & { role: "user"; synthetic: true };
+type SchedulerNoticeContextMessage = UserMessage & { role: "user"; synthetic: true };
 
 export type TranscriptModelRow = "omit" | "replay" | SchedulerNoticeContextMessage;
 
-export function isSchedulerNoticeContextMessage(
+function isSchedulerNoticeContextMessage(
   message: unknown,
 ): message is SchedulerNoticeContextMessage {
   const entry = asOptionalRecord(message);
@@ -32,7 +32,7 @@ export type TranscriptModelOptions = {
 };
 
 /** Script `notify` output is a passive chat notice; it never becomes input to a requester's turn. */
-export const SCRIPT_NOTICE_IDEMPOTENCY_PREFIX = "cron-script-notice:";
+const SCRIPT_NOTICE_IDEMPOTENCY_PREFIX = "cron-script-notice:";
 
 function readVisibleSchedulerNotice(message: unknown) {
   const entry = asOptionalRecord(message);
@@ -201,7 +201,7 @@ export function classifyTranscriptForModel(
   return rows;
 }
 
-/** Streaming projection: omitted rows are dropped and a qualifying notice is replaced. */
+/** @internal Streaming projection: omitted rows are dropped and a qualifying notice is replaced. */
 export function createTranscriptModelProjector<T>(
   emit: (message: T | SchedulerNoticeContextMessage) => void,
   options?: TranscriptModelOptions,
@@ -213,6 +213,7 @@ export function createTranscriptModelProjector<T>(
   }, options);
 }
 
+/** @internal Batch projection for transcript-model-context.test.ts. */
 export function projectTranscriptForModel<T>(
   messages: readonly T[],
   currentTurn?: unknown,
