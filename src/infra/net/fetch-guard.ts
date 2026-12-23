@@ -583,6 +583,8 @@ async function fetchWithSsrFGuardInternal(
                 policyForUrl,
                 timeoutMs,
                 streamTimeoutMs,
+                undefined,
+                { trackOriginDispatchers: true },
               ),
           });
           dispatcher = dispatcherLease

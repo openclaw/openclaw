@@ -41,15 +41,11 @@ export function loadUndiciGlobalDispatcherDeps(): UndiciGlobalDispatcherDeps {
 export function createHttp1Agent(
   options?: UndiciAgentOptions,
   timeoutMs?: number,
+  lifecycle?: { trackOriginDispatchers?: boolean },
 ): import("undici").Agent {
   const { Agent } = loadUndiciRuntimeDeps();
   const agentOptions = buildHttp1AgentOptions(options, timeoutMs);
-  // Undici's Agent[kClose] clears kClients before its children settle, so a
-  // later Agent[kDestroy] misses a child holding an unfinished stream. Only the
-  // default origin factory is wrapped: a caller-supplied factory must keep
-  // Undici's method-receiver `this` binding and constructor validation, so we
-  // pass it through untouched and skip tracking for that path.
-  if (options?.factory !== undefined) {
+  if (lifecycle?.trackOriginDispatchers !== true || options?.factory !== undefined) {
     return withUndiciErrorDiagnostics(new Agent(agentOptions));
   }
   const ownedOriginDispatchers = new Set<import("undici").Dispatcher>();
@@ -64,31 +60,23 @@ export function createHttp1Agent(
     return child;
   };
   const agent = withUndiciErrorDiagnostics(new Agent({ ...agentOptions, factory }));
-  // A single cached teardown so concurrent/repeat destroy calls all await the
-  // same completion. The native destroy reaches children still in its map; only
-  // a child close() already dropped (still undestroyed) needs the explicit sweep.
+  const nativeDestroy = agent.destroy;
   let teardown: Promise<void> | undefined;
   const runTeardown = (error: Error | null): Promise<void> =>
     (teardown ??= (async () => {
-      await agent.destroy(error);
+      await nativeDestroy.call(agent, error);
       const stranded = [...ownedOriginDispatchers].filter(
         (child) => Reflect.get(child, "destroyed") !== true,
       );
       ownedOriginDispatchers.clear();
       await Promise.all(stranded.map((child) => child.destroy(error)));
     })());
-  return new Proxy(agent, {
-    get(target, property, receiver) {
-      if (property === "destroy") {
-        return (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
-          completeProxyLifecycle(
-            () => runTeardown(typeof first === "function" ? null : (first ?? null)),
-            typeof first === "function" ? first : second,
-          );
-      }
-      return Reflect.get(target, property, receiver);
-    },
-  });
+  agent.destroy = (first?: Error | null | LifecycleCallback, second?: LifecycleCallback) =>
+    completeProxyLifecycle(
+      () => runTeardown(typeof first === "function" ? null : (first ?? null)),
+      typeof first === "function" ? first : second,
+    );
+  return agent;
 }
 
 function isSocksProxy(uri: string | undefined): boolean {

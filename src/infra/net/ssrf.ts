@@ -624,6 +624,7 @@ export function createPinnedDispatcher(
   timeoutMs?: number,
   streamTimeoutMs?: number,
   envProxyOptions?: EnvHttpProxyAgentProxyOptions,
+  lifecycle?: { trackOriginDispatchers?: boolean },
 ): Dispatcher {
   const lookup = resolvePinnedDispatcherLookup(pinned, policy?.pinnedHostname, ssrfPolicy);
   const streamTimeouts = { bodyTimeout: streamTimeoutMs, headersTimeout: streamTimeoutMs };
@@ -632,6 +633,7 @@ export function createPinnedDispatcher(
     return createHttp1Agent(
       { ...streamTimeouts, connect: withPinnedLookup(lookup, policy?.connect) },
       timeoutMs,
+      lifecycle,
     );
   }
 

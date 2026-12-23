@@ -44,11 +44,9 @@ class MockClient extends EventEmitter {
 
 class MockAgent extends EventEmitter {
   destroyed = false;
-  // Mirrors Undici's kClients map that close() clears before children settle.
   clients = new Map<string, MockClient>();
   constructor(public readonly options?: Record<string, unknown>) {
     super();
-    // Undici validates the factory at construction time.
     if (options?.factory !== undefined && typeof options.factory !== "function") {
       throw new Error("factory must be a function.");
     }
@@ -65,7 +63,6 @@ class MockAgent extends EventEmitter {
   }
 
   close(): Promise<void> {
-    // Undici clears kClients before its children settle.
     this.clients.clear();
     return Promise.resolve();
   }
@@ -236,15 +233,12 @@ it.each([
   );
 });
 it("destroys factory-created origin dispatchers even after close drops them", async () => {
-  // Undici's Agent[kClose] clears kClients before the children settle, so a
-  // later Agent[kDestroy] would miss them. createHttp1Agent tracks each child so
-  // the bounded-shutdown destroy fallback can still tear an unfinished stream's
-  // socket down and let the process exit.
-  const agent = createHttp1Agent() as unknown as MockAgent;
+  const agent = createHttp1Agent(undefined, undefined, {
+    trackOriginDispatchers: true,
+  }) as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
   expect(child.destroyed).toBe(false);
 
-  // Simulate close() dropping the agent's child map before destroy runs.
   await agent.close();
   expect(child.destroyed).toBe(false);
 
@@ -255,9 +249,9 @@ it("destroys factory-created origin dispatchers even after close drops them", as
 });
 
 it("does not double-destroy a child the native agent still owns", async () => {
-  // destroy before close: the native Agent still holds the child in kClients and
-  // destroys it; the wrapper must not destroy it a second time.
-  const agent = createHttp1Agent() as unknown as MockAgent;
+  const agent = createHttp1Agent(undefined, undefined, {
+    trackOriginDispatchers: true,
+  }) as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
 
   await agent.destroy();
@@ -267,9 +261,9 @@ it("does not double-destroy a child the native agent still owns", async () => {
 });
 
 it("shares one teardown across repeat destroy calls", async () => {
-  // A second destroy issued while the first is still closing must await the same
-  // teardown, not resolve early on an empty native Agent whose map close cleared.
-  const agent = createHttp1Agent() as unknown as MockAgent;
+  const agent = createHttp1Agent(undefined, undefined, {
+    trackOriginDispatchers: true,
+  }) as unknown as MockAgent;
   const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
   await agent.close();
 
@@ -289,8 +283,6 @@ it("shares one teardown across repeat destroy calls", async () => {
   let secondDone = false;
   void first.then(() => (firstDone = true));
   void second.then(() => (secondDone = true));
-  // Let the native agent's own destroy settle and any empty-map pass resolve; a
-  // shared teardown keeps both pending until the child socket finishes closing.
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(firstDone).toBe(false);
   expect(secondDone).toBe(false);
@@ -303,9 +295,6 @@ it("shares one teardown across repeat destroy calls", async () => {
 });
 
 it("passes a caller-supplied origin factory through without wrapping it", () => {
-  // Undici invokes the factory as an Agent method and validates it at
-  // construction. A wrapper would drop that `this` binding and hide `null` from
-  // the constructor check, so custom factories must reach Undici untouched.
   const customFactory = vi.fn(() => new MockClient("x", {}));
   const agent = createHttp1Agent({ factory: customFactory }) as unknown as MockAgent;
   expect(agent.options?.factory).toBe(customFactory);
@@ -315,4 +304,12 @@ it("keeps Undici's invalid-factory constructor error for a null factory", () => 
   expect(() => createHttp1Agent({ factory: null as unknown as never })).toThrow(
     /factory must be a function/,
   );
+});
+
+it("does not track origin dispatchers by default", async () => {
+  const agent = createHttp1Agent() as unknown as MockAgent;
+  const child = agent.createOriginDispatcher({ connections: 1 }) as MockClient;
+  await agent.close();
+  await agent.destroy();
+  expect(child.destroyed).toBe(false);
 });
