@@ -1095,6 +1095,11 @@ export class AcpTranslatorPromptStream {
     }
     const fullText = reply.outputText?.trimEnd() ?? "";
     const sent = await this.resolveSentReplyText(pending, fullText);
+    // ACP chunks are append-only. A changed parent reply needs a warning
+    // before the child starts, even when the replacement is shorter.
+    if (result?.terminalReply?.disposition === "visible" && !fullText.startsWith(sent)) {
+      return { unavailable: "reply-rewritten" };
+    }
     if (
       fullText.length <= sent.length ||
       !fullText.startsWith(sent) ||

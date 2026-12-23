@@ -533,11 +533,11 @@ it("cancels a yielded prompt without following late session messages", async () 
   expect(request.mock.calls.map(([name]) => name)).not.toContain("agent.wait");
 });
 
-it.each(["visible", "unavailable", "empty", "silent", "evicted", "pending"])(
+it.each(["visible", "rewritten", "unavailable", "empty", "silent", "evicted", "pending"])(
   "holds a live child until the %s reconnect result is applied",
   async (outcome) => {
     const messages: unknown[] = [];
-    const visible = outcome === "visible" || outcome === "unavailable";
+    const visible = outcome === "visible" || outcome === "unavailable" || outcome === "rewritten";
     const hasTool = outcome === "empty" || outcome === "silent";
     let failParentRead = false;
     let completionsAtHandoff: number | undefined;
@@ -589,6 +589,8 @@ it.each(["visible", "unavailable", "empty", "silent", "evicted", "pending"])(
       agent.handleGatewayDisconnect("socket closed");
       if (outcome === "visible") {
         messages.push(answer(runId, "Waiting for the result."));
+      } else if (outcome === "rewritten") {
+        messages.push(answer(runId, "Ready"));
       }
       if (hasTool) {
         messages.push(...readTool(runId, "Only tool narration"));
@@ -624,11 +626,17 @@ it.each(["visible", "unavailable", "empty", "silent", "evicted", "pending"])(
       messages.push(answer("resume", "done"));
       successor.resolve({ status: "ok" });
       await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+      const warning =
+        outcome === "rewritten"
+          ? "reply-rewritten"
+          : outcome === "unavailable"
+            ? "history-request-failed"
+            : undefined;
       expect(messageChunks(sessionUpdate)).toEqual(
-        outcome === "unavailable"
+        warning
           ? [
               "Waiting",
-              "[OpenClaw interruption] Full reply recovery unavailable (history-request-failed). Check the session history.",
+              `[OpenClaw interruption] Full reply recovery unavailable (${warning}). Check the session history.`,
               "done",
             ]
           : visible
