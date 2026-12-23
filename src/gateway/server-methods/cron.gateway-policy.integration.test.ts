@@ -1493,7 +1493,7 @@ it.each([
               kind: "agentRuntime",
               agentId: "main",
               sessionKey: callerSessionKey,
-              ...(sameRecordedConversation ? { accountId: "work" } : {}),
+              ...(sameRecordedConversation ? { turnSourceAccountId: "work" } : {}),
               operationalRunInstance,
               delegatedAuthority: { kind: "local", ...authority },
               cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
