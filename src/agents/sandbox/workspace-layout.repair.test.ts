@@ -45,8 +45,7 @@ vi.mock("../exec-defaults.js", () => ({
 }));
 
 const state = useSandboxRegistryState("sandbox-workspace-repair-");
-const nativeDirectoryAccess =
-  process.platform === "linux" || (process.platform === "darwin" && process.getuid?.() === 0);
+const nativeDirectoryAccess = process.platform === "linux" || process.platform === "darwin";
 const sharedFile = (rootDir: string, filename: string) =>
   path.join(rootDir, ...(nativeDirectoryAccess ? ["shared-a4d26868"] : []), filename);
 const shared = (workspaceRoot: string) => ({

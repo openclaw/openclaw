@@ -251,7 +251,11 @@ export async function migrateSharedWorkspaceFiles(params: {
         }
         try {
           await source.mkdir(destinationRelative, {
-            accessFrom: { path: ".", exclusiveAccess: true },
+            accessFrom: {
+              path: ".",
+              exclusiveAccess: true,
+              ownership: process.platform === "darwin" ? "caller-observed" : "exact",
+            },
           });
           accessPrepared = true;
           return true;
@@ -344,7 +348,11 @@ export async function migrateSharedWorkspaceFiles(params: {
                 break;
               }
               await source.mkdir(path.join(destinationRelative, relative), {
-                accessFrom: { path: relative, exclusiveAccess: true },
+                accessFrom: {
+                  path: relative,
+                  exclusiveAccess: true,
+                  ownership: process.platform === "darwin" ? "caller-observed" : "exact",
+                },
               });
             } else if (entry.kind === "file") {
               await start();

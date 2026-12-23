@@ -10,7 +10,7 @@
     "./worker-api.js": "./worker-api.ts"
   },
   "dependencies": {
-    "@openclaw/fs-safe": "0.30.0",
+    "@openclaw/fs-safe": "0.31.0",
     "@solidjs/web": "2.0.5",
     "json5": "2.2.3",
     "kysely": "0.29.9",

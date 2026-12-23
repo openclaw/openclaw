@@ -18,8 +18,7 @@ import {
 } from "./shared-workspace-files.js";
 
 const state = useSandboxRegistryState("shared-workspace-files-");
-const nativeDirectoryAccess =
-  process.platform === "linux" || (process.platform === "darwin" && process.getuid?.() === 0);
+const nativeDirectoryAccess = process.platform === "linux" || process.platform === "darwin";
 
 afterEach(() => __setFsSafeTestHooksForTest(undefined));
 
