@@ -19,13 +19,17 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { waitForGatewayDiagnostic } from "../gateway-diagnostic-readiness.js";
 import { parseChannelSelector } from "./channel-selector.js";
-import type { MissingPluginStatusLine } from "./status.runtime.js";
 
 export type ChannelsStatusOptions = {
   channel?: string;
   json?: boolean;
   probe?: boolean;
   timeout?: string;
+};
+
+export type MissingPluginStatusLine = {
+  label: string;
+  repairHint: string;
 };
 
 function redactGatewayUrlSecretsInText(text: string): string {

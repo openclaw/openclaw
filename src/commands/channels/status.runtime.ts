@@ -36,10 +36,7 @@ import {
 } from "../../plugins/channel-plugin-ids.js";
 import { normalizePluginsConfig } from "../../plugins/config-state.js";
 import { resolvePluginControlPlaneWorkspace } from "../../plugins/control-plane-workspace.js";
-import {
-  type OfficialExternalPluginRepairHint,
-  resolveMissingOfficialExternalChannelPluginRepairHints,
-} from "../../plugins/official-external-plugin-repair-hints.js";
+import { resolveMissingOfficialExternalChannelPluginRepairHints } from "../../plugins/official-external-plugin-repair-hints.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { resolveTrustedChannelCatalogInput } from "../channel-setup/trusted-catalog.js";
 import { requireValidConfigFileSnapshot } from "../config-validation.js";
@@ -53,7 +50,7 @@ import {
   type ChatChannel,
   NO_CONFIGURED_CHAT_CHANNELS_LINE,
 } from "./shared.js";
-import type { ChannelsStatusOptions } from "./status.js";
+import type { ChannelsStatusOptions, MissingPluginStatusLine } from "./status.js";
 
 function formatEventLoopBits(value: unknown): string | null {
   if (!value || typeof value !== "object") {
@@ -84,11 +81,6 @@ function formatEventLoopBits(value: unknown): string | null {
     .filter((part): part is string => Boolean(part))
     .join(" ");
 }
-
-export type MissingPluginStatusLine = Pick<
-  OfficialExternalPluginRepairHint,
-  "label" | "repairHint"
->;
 
 function formatMissingOfficialExternalPluginLines(
   missingHints: readonly MissingPluginStatusLine[],
