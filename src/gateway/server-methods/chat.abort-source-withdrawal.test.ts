@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as withdrawal from "../../config/sessions/session-pending-input-withdrawal.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { isRpcSourceQueued } from "../../sessions/session-controller.rpc-sources.js";
@@ -52,6 +52,42 @@ function withdraw(
 }
 
 describe("chat.abort exact controller input withdrawal", () => {
+  it("signals an exact cancellation at queue commit, before terminal persistence", async () => {
+    const runId = "queued";
+    const { source, context } = queuedRun(runId);
+    const persistence = Promise.withResolvers<void>();
+    const terminal = createTestCheckpoint();
+    source.adapter.projectSessionTerminalPersistence = persistence.promise;
+    const applied = vi.fn(() => expect(source.input.abortSignal.aborted).toBe(true));
+    const respond = vi.fn();
+    const stopping = invokeChatAbortHandler({
+      handler: (options) =>
+        handleChatAbortRequestWithLifecycle(
+          { ...options, onSessionQueueClearApplied: applied },
+          {
+            markPhase: (phase) => {
+              if (phase === "terminalPersistence") {
+                terminal.resolve();
+              }
+            },
+          },
+        ),
+      context,
+      request: { sessionKey: "main", runId },
+      client: { connect: { scopes: ["operator.admin"] } },
+      respond,
+    });
+    try {
+      await terminal.waitBefore(stopping, "exact cancellation did not reach persistence");
+      expect(applied).toHaveBeenCalledOnce();
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      persistence.resolve();
+      await stopping;
+    }
+    expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+  });
+
   it("withdraws its own input when a duplicate admission is refused during withdrawal", async () => {
     const runId = "withdrawal-collision";
     const { source, context } = queuedRun(runId);

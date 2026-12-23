@@ -5,7 +5,7 @@ import { registerRpcSource } from "../../../sessions/session-controller.rpc-sour
 import * as expectedProfile from "../../expected-profile.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
 import { GatewayRequestEntryLifetime } from "../../server-request-entry.js";
-import { createRpcSourceForTest } from "../../test-helpers.rpc-source.js";
+import { claimRpcSourceForTest, createRpcSourceForTest } from "../../test-helpers.rpc-source.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -110,6 +110,75 @@ function bookRun(runId: string, sessionKey: string, gateway?: () => undefined) {
   }
   registerRpcSource(runId, ref);
 }
+
+it.each([
+  ["sessions.abort", { runId: "queued" }, "applied"],
+  ["sessions.abort", { key, runId: "queued" }, "applied"],
+  ["chat.abort", { sessionKey: key, runId: "queued" }, "applied"],
+  ["sessions.abort", { runId: "queued" }, "refused"],
+  ["sessions.abort", { runId: "queued" }, "active"],
+  ["sessions.abort", { runId: "queued" }, "preparing"],
+  ["chat.abort", { runId: "queued" }, "invalid"],
+] as const)("orders a later Stop behind %s %j (%s)", async (method, params, outcome) => {
+  const gateway = () => undefined;
+  const source = createRpcSourceForTest(
+    {},
+    {
+      runId: "queued",
+      sessionKey: key,
+      agentId: "main",
+      accepted: true,
+      phase: outcome === "active" || outcome === "preparing" ? "preparing" : "waiting",
+    },
+  );
+  if (outcome === "active") {
+    await claimRpcSourceForTest(source);
+  }
+  bindGatewayContextResolver(source.input, gateway);
+  registerRpcSource("queued", source);
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({
+      getRuntimeConfig: () => twoAgentConfig,
+      resolveGatewayContext: gateway,
+    }),
+  });
+  const apply = createEnteredGate();
+  const persist = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, respond, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    if (req.id === "cancel") {
+      await apply.hold();
+      if (outcome === "refused") {
+        respond(false, undefined, { code: "INVALID_REQUEST", message: "fixture refusal" });
+        return;
+      }
+      onSessionQueueClearApplied?.();
+      await persist.hold();
+    }
+  });
+  const cancel = dispatch("cancel", method, params);
+  await apply.waitForEntry(cancel, "exact request did not start");
+  const same = dispatch("same", "sessions.abort", { key });
+  const disjoint = dispatch("disjoint", "sessions.abort", { key: beta });
+  try {
+    await dispatch("marker", "health");
+    const holds = outcome === "applied" || outcome === "refused";
+    expect.soft(starts).toEqual(["cancel", ...(holds ? [] : ["same"]), "disjoint", "marker"]);
+    apply.release();
+    if (outcome === "refused") {
+      await cancel;
+    } else {
+      await persist.waitForEntry(cancel, "exact request did not reach persistence");
+    }
+    await dispatch("after", "health");
+    expect(starts).toContain("same");
+  } finally {
+    apply.release();
+    persist.release();
+    await Promise.all([cancel, same, disjoint]);
+  }
+});
 
 it.each([
   ["chat.abort", { sessionKey: beta, runId: "owned" }, true],

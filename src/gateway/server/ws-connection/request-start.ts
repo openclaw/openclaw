@@ -15,6 +15,7 @@ import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
+  isEnqueuedRpcSource,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { SESSION_PATCH_ADDRESS_KEYS } from "../../server-methods/session-unread-ack.js";
@@ -231,6 +232,7 @@ type BrowserReceipt = {
   config?: OpenClawConfig;
   keys?: string[];
   scopedStop?: boolean;
+  queuedExact?: boolean;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
   independentRead?: boolean;
 };
@@ -302,7 +304,7 @@ function browserQueueReceipt(
   const rawKey = singleSessionQueueTargetKey(method, params);
   const sessionAbort = method === "sessions.abort";
   const exactRun =
-    (sessionAbort || (method === "chat.abort" && params?.discardPendingInput !== true)) &&
+    (sessionAbort || (method === "chat.abort" && rawKey && params?.discardPendingInput !== true)) &&
     typeof params?.runId === "string" &&
     params.runId;
   if (!rawKey && !exactRun) {
@@ -325,12 +327,14 @@ function browserQueueReceipt(
     }
     const source = getRpcSourceForGateway(exactRun, resolveGatewayContext);
     const identity = source?.input.target && getRpcSourceIdentity(source);
+    const queuedExact = source !== undefined && isEnqueuedRpcSource(source);
     const runKey = identity && canonicalQueueKey(cfg, identity.sessionKey, identity.agentId);
     if (!runKey || (sessionAbort && rawKey && !requestedKey)) {
-      return { scopedStop: requestedKey !== undefined };
+      return { scopedStop: requestedKey !== undefined, queuedExact };
     }
     return {
       config: cfg,
+      queuedExact,
       keys:
         sessionAbort && requestedKey && requestedKey !== runKey ? [requestedKey, runKey] : [runKey],
     };
@@ -367,7 +371,12 @@ export function createBrowserStopOrder() {
       return null;
     }
     const stop = request.method === "sessions.abort" || request.method === "chat.abort";
+    const before = orderedFamily || (stop && !policy.interrupt) ? pendingStarts : mutations;
+    const receipt: BrowserReceipt = effect
+      ? { effect, independentRead: policy.independentRead }
+      : browserQueueReceipt(request.method, params, getConfig, resolveGatewayContext);
     const removesQueuedInput =
+      receipt.queuedExact ||
       (request.method === "sessions.abort" &&
         typeof params?.key === "string" &&
         params.runId === undefined &&
@@ -375,10 +384,6 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const before = orderedFamily || (stop && !policy.interrupt) ? pendingStarts : mutations;
-    const receipt: BrowserReceipt = effect
-      ? { effect, independentRead: policy.independentRead }
-      : browserQueueReceipt(request.method, params, getConfig, resolveGatewayContext);
     const canPassActivity = policy.interrupt && (receipt.keys !== undefined || receipt.scopedStop);
     const dependencies =
       effect === "read"
