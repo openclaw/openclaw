@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
@@ -64,35 +63,11 @@ it.skipIf(process.platform === "win32")(
       { timeout: 60_000, interval: 250 },
     );
     const child = instance.child;
-    const snapshots: string[] = [];
-    const stopStartedAt = Date.now();
-    const snapshot = () => {
-      const ps = spawnSync("ps", ["-eo", "pid,ppid,pgid,sid,stat,wchan:24,etimes,args"], {
-        encoding: "utf8",
-      }).stdout;
-      snapshots.push(
-        `+${Date.now() - stopStartedAt}ms\n${ps
-          .split("\n")
-          .filter((line) => /openclaw|sqlite|bun|relay|anchor/u.test(line))
-          .map((line) => line.slice(0, 230))
-          .join("\n")}`,
-      );
-    };
-    const timers = [50, 1500, 4000].map((delay) => setTimeout(snapshot, delay));
     await instance.stopGateway();
-    timers.forEach(clearTimeout);
-    snapshots.push(`stopped after ${Date.now() - stopStartedAt}ms`);
 
     expect(
       { exitCode: child?.exitCode, signalCode: child?.signalCode },
-      [
-        ...instance
-          .logs()
-          .split("\n")
-          .filter((line) => !/startup (?:phase|trace):/u.test(line))
-          .slice(-80),
-        ...snapshots,
-      ].join("\n"),
+      instance.logs().slice(-8_000),
     ).toEqual({ exitCode: 0, signalCode: null });
     expect(existsSync(`${log}.sigterm`)).toBe(true);
     const lines = (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean);

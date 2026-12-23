@@ -22,8 +22,11 @@ if (log) {
       process.argv[2] === "--openclaw-sqlite-readonly-child"
     ) {
       fs.writeFileSync(`${log}.plugin-maintenance-read`, "");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 240_000);
-      process.exit(1);
+      const turn = new Int32Array(new SharedArrayBuffer(4));
+      const deadline = Date.now() + 240_000;
+      while (!fs.existsSync(marker) && Date.now() < deadline) {
+        Atomics.wait(turn, 0, 0, 10);
+      }
     }
     const workerThreads = createRequire(import.meta.url)("node:worker_threads");
     const Worker = workerThreads.Worker;
