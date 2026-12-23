@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import {
+  holdUserInterruption,
+  ToolInterruptedByUser,
+} from "../../packages/agent-core/src/tool-interruption.js";
 import {
   shellCallResultKey,
   type ShellCallReceipt,
@@ -196,6 +199,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
+      const releaseUserInterruption = holdUserInterruption();
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
@@ -842,6 +846,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         signal.addEventListener("abort", onAbortSignal, { once: true });
         registeredAbortSignal = signal;
       }
+      releaseUserInterruption();
 
       try {
         if (required && subagentSession) {

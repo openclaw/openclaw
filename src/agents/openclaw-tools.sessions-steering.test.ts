@@ -54,6 +54,7 @@ import {
 } from "./sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { trySessionsSendActiveRunDelivery } from "./tools/sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -177,6 +178,48 @@ it.each(["current", "revoked"] as const)(
     expect(callGatewayMock.mock.calls.some(([req]) => req.method === "agent")).toBe(false);
   },
 );
+
+it("saves a correction sent as the owner under the busy worker's writer", async () => {
+  const workerKey = "agent:leasing-ops:dashboard:worker";
+  const { dir, scope, testConfig } = await steeringFixture(workerKey);
+  const sender = { ...scope, sessionKey: "agent:leasing-ops:main", sessionId: "sender-session" };
+  await activeRun(workerKey, { config: testConfig, requesterSessionKey: sender.sessionKey });
+  const message = "use the South warehouse";
+  const result = await withOwnedSessionTranscriptWrites(
+    {
+      sessionTarget: sender,
+      assertCommitAllowed: () => {},
+      withTranscriptWrite: async (write) => await write(),
+    },
+    () =>
+      withGatewayToolCallerIdentity(createSessionsSendTestCaller(sender.sessionKey), () =>
+        trySessionsSendActiveRunDelivery(
+          {
+            cfg: testConfig,
+            callGateway: callGatewayMock,
+            runId: "owner-correction",
+            mode: "steer",
+            sendParams: {
+              message,
+              agentId: scope.agentId,
+              inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+              sourceReplyDeliveryMode: "automatic",
+            },
+            sessionKey: workerKey,
+            sessionStoreTarget: { ...scope, canonicalKey: workerKey },
+          },
+          false,
+        ),
+      ),
+  );
+  expect(result).toEqual({
+    ok: true,
+    runId: "owner-correction",
+    targetDisposition: "steered",
+    steeredRunId: expect.any(String),
+  });
+  expect(userEntries(scope, dir)).toMatchObject([{ content: message }]);
+});
 
 it.each(["idle target", "missing", "different", "different account", "attach session"] as const)(
   "explicit sessions_send steering never refuses %s requester identity",

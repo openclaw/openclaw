@@ -106,6 +106,7 @@ type ChatHistoryPaneRequests = {
   subscriptionRetry?: AbortController;
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
+  compactOpeningMs?: number;
   historyRead?: AbortController;
   retireOlderPages?: () => void;
   syncRetries: Map<
@@ -544,6 +545,7 @@ export function resetChatHistoryProjection(
   delete requests.delayedAck;
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
+  delete requests.compactOpeningMs;
   delete requests.windowReset;
   delete requests.sendTarget;
   requests.acceptedHistory = undefined;

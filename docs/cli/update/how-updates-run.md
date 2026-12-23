@@ -103,8 +103,8 @@ not "finished". The agent's shell can end when the Gateway stops. Run the printe
 `openclaw update status` command for the result.
 
 - Updates from chat stop if the requester loses permission before they start.
-- Automatic updates need a managed service. For a foreground Gateway, stop it, run
-  `openclaw update`, and start it again.
+- A foreground Gateway can restart when [automatic updates](/install/updating/automatic-updates#auto-updater)
+  are enabled. An externally supervised Gateway only shows update hints.
 - `restart-unavailable` means `OPENCLAW_NO_RESPAWN` is set. Remove it, or update from a
   terminal.
 - On `extended-stable`, automatic checks run at startup and every 24 hours when

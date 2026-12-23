@@ -522,6 +522,9 @@ export type SessionControllerInput = {
     readonly resolved: boolean;
     settled: Promise<boolean>;
     settle(consumed: boolean): void;
+    /** Later inputs may go: this one is in the runtime's own input queue, or settled. */
+    submitted: Promise<void>;
+    submit(): void;
   };
   injectionAttempted?: true;
   injection?: {
@@ -649,6 +652,7 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
+  submitted(): void;
   accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
   finish(consumed: boolean): void;
 };
