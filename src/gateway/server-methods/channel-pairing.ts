@@ -35,9 +35,11 @@ import {
 } from "../../pairing/pairing-store.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
 import { changeCanonicalUserChannelIdentity } from "../../state/user-channel-identity-operations.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { formatForLog } from "../ws-log.js";
 import { captureLocalStateMutationGuard } from "./local-state-owner.js";
 import { respondError, respondUnavailable, respondUnavailableOnThrow } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers, RespondFn } from "./types.js";
 import { prepareUserProfileAdministration } from "./users-profile-access.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
@@ -178,7 +180,7 @@ function respondPairingFailure(respond: RespondFn, error: unknown): void {
 }
 
 function capturePairingCliGuard(expectedOwnerId: string, opts: GatewayRequestHandlerOptions) {
-  if (!opts.client?.connect.scopes?.includes("operator.admin")) {
+  if (!hasGatewayAdminScope(opts.client)) {
     opts.respond(
       false,
       undefined,
@@ -387,7 +389,8 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
   "channels.pairing.dismiss": defineValidatedGatewayHandler(
     "channels.pairing.dismiss",
     validateChannelsPairingDismissParams,
-    async ({ params, respond, context }) => {
+    async (request) => {
+      const { params, respond, context } = request;
       const account = await resolvePairingAccount({
         ...params,
         cfg: context.getRuntimeConfig(),
@@ -397,6 +400,26 @@ export const channelPairingHandlers: GatewayRequestHandlers = {
         return;
       }
       await respondUnavailableOnThrow(respond, async () => {
+        const { assertCurrent } = readGatewayRequestMutationAuthority(request);
+        assertCurrent();
+        if (account.pairing.onDismiss && hasGatewayAdminScope(request.client)) {
+          const pending = await listChannelPairingRequests(
+            account.plugin.id,
+            process.env,
+            account.accountId,
+            assertCurrent,
+          );
+          const entry = pending.find(
+            (item) => resolveChannelPairingRequestId(account.plugin.id, item) === params.requestId,
+          );
+          if (!entry) {
+            invalidPairingRequest(respond, "pending DM access request no longer exists");
+            return;
+          }
+          assertCurrent();
+          await account.pairing.onDismiss({ id: entry.id, meta: entry.meta, assertCurrent });
+          assertCurrent();
+        }
         const dismissed = await dismissChannelPairingRequest({
           channel: account.plugin.id,
           accountId: account.accountId,

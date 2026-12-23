@@ -122,7 +122,13 @@ async function send({
     if (permanent || !platformDispatchMarked) {
       throw new PlatformMessageNotDispatchedError(
         cause instanceof Error ? cause.message : String(cause),
-        { cause, ...(permanent ? { retryable: false } : {}) },
+        {
+          cause,
+          ...(permanent ? { retryable: false } : {}),
+          ...(cause instanceof PipelineError && cause.reviewOutcome === "pending"
+            ? { pendingReview: cause.approvalDigest }
+            : {}),
+        },
       );
     }
     throw cause;

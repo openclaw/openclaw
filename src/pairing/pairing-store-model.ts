@@ -20,6 +20,7 @@ export function resolveChannelPairingRequestId(
   return crypto
     .createHash("sha256")
     .update(`${channel}\0${accountId}\0${request.id}\0${request.createdAt}`)
+    .update(request.meta?.fingerprint ? `\0${request.meta.fingerprint}` : "")
     .digest("base64url")
     .slice(0, 32);
 }

@@ -460,6 +460,37 @@ describe("channels controller DM pairing", () => {
     ],
   };
 
+  it("does not bring back a handled Reef review from an older list or a different account", async () => {
+    const review = { id: "held", peer: "mira", direction: "outbound", reason: "Private details" };
+    const late = Promise.withResolvers<(typeof review)[]>();
+    let reads = 0;
+    const { channels, update, setScopes } = createHarness(async (method) => {
+      if (method === "reef.reviews.list") {
+        return ++reads === 2 ? late.promise : [review];
+      }
+      if (method === "reef.reviews.decide") {
+        return { decided: true };
+      }
+      return emptyPairing;
+    });
+    update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      },
+    });
+    await channels.refreshPairing();
+    expect(channels.state.reefReviews).toEqual([review]);
+    const refresh = channels.refreshPairing();
+    await channels.decideReefReview(review.id, false);
+    late.resolve([review]);
+    await refresh;
+    expect(channels.state.reefReviews).toEqual([]);
+    await channels.refreshPairing();
+    setScopes(["operator.pairing"]);
+    expect(channels.state.reefReviews).toBeUndefined();
+  });
+
   it("loads pending requests and refreshes after dismissal", async () => {
     let listCount = 0;
     const request = vi.fn(async (method: string) => {

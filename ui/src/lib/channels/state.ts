@@ -11,7 +11,15 @@ export type ChannelRead = {
 export type ChannelConfigEdit = { path: Array<string | number>; value: unknown };
 export type ChannelConfigBase = { path: Array<string | number>; value: unknown };
 
+export type ReefReview = {
+  id: string;
+  direction: "inbound" | "outbound";
+  peer: string;
+  reason: string;
+};
+
 export type ChannelsState = {
+  reefReviews?: ReefReview[];
   configEdits: SettingsDrafts<readonly ChannelConfigEdit[]>["edits"];
   configEditBases: SettingsDrafts<readonly ChannelConfigBase[]>["bases"];
   configEditsScope: number | null;

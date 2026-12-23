@@ -1,5 +1,5 @@
 import { dynamic, type JSX } from "@solidjs/web";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Loading, Match, Show, Switch } from "solid-js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
@@ -14,8 +14,11 @@ import {
 } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { resolveToolDisplay } from "../../../lib/chat/tool-display.ts";
+import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
+import { projectOwner } from "../../../lib/reactive/projection.ts";
 import {
   addressedSession,
   resolveSessionLaunchPresentation,
@@ -78,12 +81,59 @@ function ToolRowLink(props: {
   );
 }
 
+function ReviewStatus(props: { id: string }) {
+  const app = useOptionalApplication();
+  if (!app) {
+    return <>{t("chat.toolCards.waitingForReview")}</>;
+  }
+  const client = projectOwner(
+    app.gateway,
+    (gateway) =>
+      canCallGatewayMethod(gateway.snapshot, "reef.reviews.get", "operator.admin")
+        ? gateway.snapshot.client
+        : null,
+    Object.is,
+  );
+  const pending = projectOwner(
+    app.sidebarAttention,
+    (inbox) =>
+      inbox.entries.some(
+        (item) =>
+          item.type === "attention" && item.kind === "reefReview" && item.signature === props.id,
+      ),
+    Object.is,
+  );
+  const status = createMemo(async () => {
+    if (pending.read()) {
+      return "pending";
+    }
+    const result = await client
+      .read()
+      ?.request<{ status: string }>("reef.reviews.get", { id: props.id })
+      .catch(() => null);
+    return result?.status;
+  });
+  return (
+    <Loading fallback={t("common.loading")}>
+      {t(
+        status() === "approved"
+          ? "chat.toolCards.reviewApproved"
+          : status() === "denied"
+            ? "chat.toolCards.reviewDenied"
+            : status() === "none"
+              ? "chat.toolCards.reviewHeld"
+              : "chat.toolCards.waitingForReview",
+      )}
+    </Loading>
+  );
+}
+
 function ToolRowContent(props: {
   card: ToolCard;
   view: ToolCallView;
   outcome: ToolCardOutcome;
   running: boolean;
-  label: string;
+  label: JSX.Element;
   addressed?: { name?: string; names?: string[] };
   workspaceFilePath: string | null;
   onOpenWorkspaceFile?: ToolRenderOptions["onOpenWorkspaceFile"];
@@ -333,7 +383,11 @@ export function ToolCardRow(props: ToolCardProps) {
               view={view()}
               outcome={outcome()}
               running={running()}
-              label={rowLabel()}
+              label={
+                <Show when={operation()?.reviewId} keyed fallback={rowLabel()}>
+                  {(id) => <ReviewStatus id={id} />}
+                </Show>
+              }
               addressed={addressed()}
               workspaceFilePath={workspaceFilePath()}
               onOpenWorkspaceFile={props.options.onOpenWorkspaceFile}

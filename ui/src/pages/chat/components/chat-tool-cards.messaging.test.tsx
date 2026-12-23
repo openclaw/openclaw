@@ -5,6 +5,17 @@ import { jsonResult } from "../../../../../src/agents/tools/tool-results.js";
 import { projectToolResultDetails } from "../../../../../src/gateway/chat-display-projection.canvas.js";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../../test-helpers/application-context-fixtures.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
+import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createContext } from "../../plugins/plugins-page.test-support.ts";
+import { ChatToolCard } from "./chat-tool-cards.solid.tsx";
 import { mountCard } from "./chat-tool-cards.test-support.tsx";
 
 const query = (root: ParentNode | null | undefined, selector: string) =>
@@ -45,6 +56,49 @@ it.each([
   if ("isError" in state) {
     expect(textOf(container, ".chat-tool-msg-summary")?.toLowerCase()).toContain("failed");
   }
+});
+
+it("keeps a held send out of the sent state in live and saved chat", async () => {
+  const args = { action: "send", channel: "reef", target: "leo" };
+  const reviewId = "a".repeat(64);
+  const result = jsonResult({ status: "review_pending", delivered: false, reviewId });
+  const [saved] = extractToolCardsCached({
+    role: "assistant",
+    content: [
+      { type: "toolcall", id: "held", name: "message", arguments: args },
+      { type: "toolresult", id: "held", name: "message", content: result.content },
+    ],
+  });
+  const live = await mountTool("message", { args, completed: true, details: result.details });
+  expect(textOf(live, ".chat-tool-row__title")).toBe("Not sent · Waiting for review");
+  const { gateway } = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: createTestGatewayClient((method, params) =>
+        method === "reef.reviews.get" &&
+        params &&
+        typeof params === "object" &&
+        "id" in params &&
+        params.id === reviewId
+          ? { status: "denied" }
+          : undefined,
+      ),
+      phase: "connected",
+      hello: gatewayHelloForMethods(["reef.reviews.get"]),
+    }),
+  );
+  const { wrapper } = createSolidApplicationContextProvider(createContext(gateway));
+  const history = mountSolid(
+    () => (
+      <ChatToolCard
+        card={saved!}
+        options={{ messageKey: "held", expanded: false, onToggleExpanded: vi.fn() }}
+      />
+    ),
+    { wrapper },
+  );
+  await waitForSolid(() =>
+    expect(textOf(history.container, ".chat-tool-row__title")).toBe("Denied · Not sent"),
+  );
 });
 
 const webchatReaction = {

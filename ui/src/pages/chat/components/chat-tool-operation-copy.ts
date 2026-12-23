@@ -140,6 +140,9 @@ function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
   };
+  if (receipt.status === "review_pending" && receipt.delivered === false) {
+    return receipt;
+  }
   if (receipt.ok === false) {
     return { ok: false };
   }
@@ -272,7 +275,7 @@ export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
+): { label: string; hasTarget?: boolean; showOutcome?: true; reviewId?: string } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
@@ -435,6 +438,15 @@ export function catalogToolOperation(
   }
   if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
     phase = completedCrabboxPhase(card, operation);
+  }
+  if (name === "message" && phase === "done" && (operation === "send" || operation === "reply")) {
+    const receipt = readMessageReceipt(card);
+    if (receipt?.status === "review_pending") {
+      return {
+        label: t("chat.toolCards.waitingForReview"),
+        reviewId: normalizeOptionalString(receipt.reviewId),
+      };
+    }
   }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);

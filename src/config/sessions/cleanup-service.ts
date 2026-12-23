@@ -94,6 +94,19 @@ function isMainScopeStaleDirectSessionKey(params: {
     return false;
   }
   const { parts, dmScope } = direct;
+  const keyPeerId = parts.at(-1)!;
+  if (
+    !params.cfg.session?.dmScope &&
+    dmScope === "per-channel-peer" &&
+    resolveAgentRoute({
+      cfg: params.cfg,
+      channel: parts[0]!,
+      defaultAgentId: params.targetAgentId,
+      peer: { kind: "direct", id: keyPeerId },
+    }).sessionKey === params.key
+  ) {
+    return false;
+  }
 
   const bindings = listRouteBindings(params.cfg);
   const accountIds = new Set(
@@ -103,7 +116,6 @@ function isMainScopeStaleDirectSessionKey(params: {
   while (accountIds.has(wildcardAccount)) {
     wildcardAccount += "-next";
   }
-  const keyPeerId = parts.at(-1)!;
   return !bindings.some((binding) => {
     if (
       binding.session?.dmScope !== dmScope ||

@@ -40,7 +40,7 @@ export type ReefStateOperations = {
     output: ReviewApproval | undefined;
   };
   "review.decide": {
-    input: { digest: string; approved: boolean };
+    input: { digest: string; approved: boolean; pendingOnly?: boolean };
     output: ReviewRequest | undefined;
   };
   "review.lookup": { input: { digest: string }; output: ReefReviewDecision };
@@ -53,7 +53,7 @@ export function requestReefReview(
   tx: PluginStateOperationTransaction,
   store: number,
   maxEntries: number,
-  review: ReviewRequest,
+  review: ReefReviewRecord["review"],
   recipient?: ReefReviewRecord["recipient"],
 ): ReviewApproval | undefined {
   const key = review.approvalDigest;
@@ -76,9 +76,10 @@ function decideReefReview(
   store: number,
   digest: string,
   approved: boolean,
+  pendingOnly?: boolean,
 ): ReviewRequest | undefined {
   const current = parseReefReviewRecord(tx.lookup(store, digest));
-  if (!current) {
+  if (!current || (pendingOnly && current.approved !== undefined)) {
     return undefined;
   }
   tx.set(store, digest, { ...current, approved });
@@ -162,7 +163,13 @@ export function runReefStateOperation(
     case "review.request":
       return requestReefReview(tx, 0, command.input.maxEntries, command.input.review);
     case "review.decide":
-      return decideReefReview(tx, 0, command.input.digest, command.input.approved);
+      return decideReefReview(
+        tx,
+        0,
+        command.input.digest,
+        command.input.approved,
+        command.input.pendingOnly,
+      );
     case "review.lookup":
       return lookupReefReviewDecision(tx, 0, command.input.digest);
     case "review.list":

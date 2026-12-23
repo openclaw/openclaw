@@ -30,6 +30,115 @@ function registerReefFullRuntime(api: OpenClawPluginApi): void {
     },
     { scope: "operator.admin" },
   );
+  const admin = { scope: "operator.admin" } as const;
+  api.registerGatewayMethod(
+    "reef.invite.create",
+    async ({ params, signal }) => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const { createInvite } = await import("./src/invites.js");
+      return createInvite(getActiveReef().friends, params.peer, signal);
+    },
+    admin,
+  );
+  api.registerGatewayMethod(
+    "reef.invite.accept",
+    async ({ params, signal }) => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const { acceptInvite } = await import("./src/invites.js");
+      return acceptInvite(getActiveReef().friends, params.link, signal);
+    },
+    admin,
+  );
+  api.registerGatewayMethod(
+    "reef.friends.list",
+    async ({ context }) => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const { friends } = getActiveReef();
+      const cfg = context.getRuntimeConfig();
+      const peers = await friends.list();
+      return peers
+        .filter(
+          (friend) =>
+            friend.canChat ||
+            (friend.status === "pending" && friend.initiated_by === friends.transport.handle),
+        )
+        .map(({ peer, canChat }) => {
+          if (!canChat) {
+            return { peer };
+          }
+          const route = api.runtime.channel.routing.resolveAgentRoute({
+            cfg,
+            channel: "reef",
+            accountId: "default",
+            peer: { kind: "direct", id: peer },
+          });
+          return {
+            peer,
+            chat: {
+              key: route.sessionKey,
+              agentId: route.agentId,
+              shared: route.sessionKey === route.mainSessionKey,
+            },
+          };
+        });
+    },
+    admin,
+  );
+  api.registerGatewayMethod(
+    "reef.reviews.list",
+    async () => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const pending = await getActiveReef().reviews.list();
+      return pending.map(({ approvalDigest, direction, from, to, verdict }) => ({
+        id: approvalDigest,
+        direction,
+        peer: (direction === "inbound" ? from : to).split("#")[0],
+        reason: verdict.reason,
+      }));
+    },
+    admin,
+  );
+  api.registerGatewayMethod(
+    "reef.reviews.get",
+    async ({ params, signal }) => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const { id } = params;
+      if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id)) {
+        throw new Error("Invalid Reef review");
+      }
+      const { reviews, flow } = getActiveReef();
+      const receipt = await reviews.observeDecision(id);
+      if (typeof receipt.value === "object") {
+        return { status: receipt.value.approved ? "approved" : "denied" };
+      }
+      if (receipt.value === "pending" && params.preview === true) {
+        const text = await flow.reviewMessage(id);
+        signal?.throwIfAborted();
+        receipt.assertCurrent();
+        return { status: "pending", text };
+      }
+      return { status: receipt.value };
+    },
+    admin,
+  );
+  api.registerGatewayMethod(
+    "reef.reviews.decide",
+    async ({ params, signal }) => {
+      const { getActiveReef } = await import("./src/runtime.js");
+      const { id, approved } = params;
+      if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || typeof approved !== "boolean") {
+        throw new Error("Invalid Reef review");
+      }
+      const decision = await getActiveReef().reviews.decide(
+        id,
+        approved,
+        () => signal?.throwIfAborted(),
+        true,
+      );
+      return { decided: Boolean(decision) };
+    },
+    admin,
+  );
   api.registerCommand({
     name: "reef",
     description: "Manage Reef friends and owner review approvals",

@@ -589,7 +589,9 @@ export function ChannelsPage() {
         const dismissed = await channelCapability.dismissPairing(target);
         if (dismissed && operations.prompt === prompt) {
           updateOperations({ prompt: null });
-          setPairingNotice(t("channels.pairing.dismissedNotice"));
+          setPairingNotice(
+            target.channel === "reef" && canAdmin ? null : t("channels.pairing.dismissedNotice"),
+          );
         }
         return;
       }
@@ -605,7 +607,9 @@ export function ChannelsPage() {
       });
       if (result && operations.prompt === prompt) {
         updateOperations({ prompt: null });
-        setPairingNotice(formatPairingApprovalNotice(result, linked));
+        setPairingNotice(
+          target.channel === "reef" ? null : formatPairingApprovalNotice(result, linked),
+        );
       }
     } catch (error) {
       if (!active || operations.prompt?.request !== prompt.request) {
@@ -726,7 +730,15 @@ export function ChannelsPage() {
     let location = context.router.getState().location;
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
-        setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        if (
+          state.location.hash.startsWith("#channelsPage.") ||
+          new URLSearchParams(state.location.search).has("reefInvite")
+        ) {
+          setSelectedChannel(null);
+          setPairingFilter(null, null);
+        } else {
+          setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        }
         if (state.location.hash !== location.hash || state.location.search !== location.search) {
           pluginPresentation.details.sync();
         }

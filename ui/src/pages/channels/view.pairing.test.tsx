@@ -242,6 +242,35 @@ it("shows explicit notification and first-owner choices for an admin", () => {
   expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
 });
 
+it("keeps Reef approval separate from owner access and limits who can block", () => {
+  const props = createProps({
+    canAdmin: true,
+    pairingPrompt: {
+      kind: "approve",
+      request: {
+        ...request,
+        channel: "reef",
+        senderId: "mira",
+        metadata: { fingerprint: "ae31 4df2", reefApproval: "private-marker" },
+      },
+      notify: false,
+      bootstrapCommandOwner: false,
+      linkProfileId: null,
+    },
+  });
+  const container = renderInto(props, renderChannelPairingPrompt);
+  expect(container.textContent).toContain("Connect with @mira?");
+  expect(container.textContent).toContain("ae31 4df2");
+  expect(container.textContent).not.toContain("private-marker");
+  expect(container.textContent).not.toContain("command owner");
+  const local = createProps({
+    canAdmin: false,
+    pairingPrompt: { ...props.pairingPrompt!, kind: "dismiss" },
+  });
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("does not block the sender");
+});
+
 it("links a channel account detail back to the filtered request queue", () => {
   const review = vi.fn();
   const props = createProps({ onPairingReviewAccount: review });

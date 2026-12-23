@@ -91,10 +91,11 @@ export class PlatformMessageNotDispatchedError extends Error {
   readonly code = PLATFORM_MESSAGE_NOT_DISPATCHED_ERROR_CODE;
   readonly retryable: boolean;
   readonly retryWhenConnected?: true;
+  readonly pendingReview?: string;
 
   constructor(
     message: string,
-    options: { cause: unknown; retryable?: boolean | "when_connected" },
+    options: { cause: unknown; retryable?: boolean | "when_connected"; pendingReview?: string },
   ) {
     const retryable = options.retryable !== false;
     super(retryable ? message : message.trim() || "Platform rejected the message before dispatch", {
@@ -102,6 +103,9 @@ export class PlatformMessageNotDispatchedError extends Error {
     });
     this.name = "PlatformMessageNotDispatchedError";
     this.retryable = retryable;
+    if (options.pendingReview) {
+      this.pendingReview = options.pendingReview;
+    }
     if (options.retryable === "when_connected") {
       this.retryWhenConnected = true;
     }

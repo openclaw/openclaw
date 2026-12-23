@@ -4,6 +4,20 @@ import XCTest
 @testable import OpenClaw
 
 final class CatalogInstallDeepLinkTests: XCTestCase {
+    func testReefInviteOnlyOpensTheReviewInTheSelectedDashboard() throws {
+        let url = try XCTUnwrap(URL(
+            string: "openclaw://reef/invite?reefInvite=https%3A%2F%2Freef.test%2Finvite%23from%3Dleo%26to%3Dmira%26invite%3Dexample"))
+        let search = try XCTUnwrap(DeepLinkHandler.reefInviteSearch(url))
+        let destination = try XCTUnwrap(DashboardRouteMap.dashboardURL(
+            byAppendingSameAppPath: "/settings/channels", search: search,
+            to: try XCTUnwrap(URL(string: "https://my.example.test/control/"))))
+        XCTAssertEqual(destination.host, "my.example.test")
+        XCTAssertEqual(destination.path, "/control/settings/channels")
+        XCTAssertEqual(URLComponents(url: destination, resolvingAgainstBaseURL: false)?.queryItems?.first?.value,
+                       "https://reef.test/invite#from=leo&to=mira&invite=example")
+        XCTAssertNil(try DeepLinkHandler.reefInviteSearch(XCTUnwrap(URL(string: url.absoluteString + "&gatewayUrl=other"))))
+    }
+
     func testClawHubLinkOpensTheMatchingCatalogPage() throws {
         let link = try XCTUnwrap(CatalogInstallDeepLink(url: XCTUnwrap(URL(
             string: "openclaw://plugins/install?name=openclaw-hello-world"))))

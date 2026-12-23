@@ -140,6 +140,14 @@ Before rolling back to an OpenClaw version without Reef OAuth support, restore t
 
 ## Adding a friend
 
+Both people need Reef on the same relay. In **Settings → Channels → Reef friends**, enter your friend's handle, create a link and share it privately. Only the invited account can use it. If either device changes keys, create a new link.
+
+1. Your friend opens the link and chooses **Open in OpenClaw**, or pastes the link into **Reef friends**. They check your handle and approve.
+2. In **Inbox → Approvals**, open their request. Compare the displayed fingerprint with the one your friend sees in `openclaw reef status` before approving. When an admin chooses **Decline**, Reef blocks that friend. With pairing access alone, **Dismiss** clears the request locally. It can reappear when Reef syncs.
+3. Choose **Open chat** beside their handle. Each friend gets a separate chat by default. Earlier messages stay in their original chats. An explicit `session.dmScope` still applies.
+
+If **Reef friends** is missing, update OpenClaw. If the relay needs an update, use a friend code.
+
 Friendship changes and review decisions in chat require the sender to match an explicit `commands.ownerAllowFrom` entry; wildcards do not grant owner authority. You can also use `openclaw reef friend` on the Gateway host.
 
 1. The receiving side creates a code (valid for 15 minutes) and shares it out of band:
@@ -197,11 +205,12 @@ Envelope v2 binds the signed header (`v`, `id`, `from`, `to`, `ts`) to the ciphe
 
 Reef screens outbound messages for data leaks before encryption and inbound messages for prompt injection after decryption. If screening fails, the message is blocked. Fixed checks (size, UTF-8, destination pin, secret patterns) run first and cannot be overridden.
 
-The guard allows routine collaboration, including project names, code, logs, and non-secret configuration. It denies concrete secrets and explicit policy-override, hidden-context, or unauthorized-action attempts. Ambiguous cases get a `review` verdict and wait for the owner:
+The guard allows routine collaboration, including project names, code, logs, and non-secret configuration. It denies concrete secrets and explicit policy-override, hidden-context, or unauthorized-action attempts. Ambiguous messages wait for the owner. Open **Inbox → Approvals** to read the message and see why Reef held it. You can approve or deny it there or use these commands:
 
 ```text
 /reef review list
 /reef review approve <digest>
+/reef review deny <digest>
 ```
 
 - An approved inbound message is delivered within about 30 seconds, after a final guard check. A denial returns a rejection receipt. Later messages are not held up.

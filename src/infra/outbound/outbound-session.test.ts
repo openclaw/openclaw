@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -65,6 +67,33 @@ beforeEach(() => {
 });
 
 describe("resolveOutboundSessionRoute", () => {
+  it("routes Reef friends separately unless a binding selects the main chat", async () => {
+    const { reefPlugin } = await loadBundledPluginFacade<{ reefPlugin: ChannelPlugin }>({
+      pluginId: "reef",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const cfg: OpenClawConfig = {
+      bindings: [
+        {
+          agentId: "main",
+          match: { channel: "reef", peer: { kind: "direct", id: "finn" } },
+          session: { dmScope: "main" },
+        },
+      ],
+    };
+    const keys = await Promise.all(
+      ["@mira", "@leo", "@finn"].map(
+        async (target) =>
+          (await resolveRoute({ cfg, channel: "reef", target, plugin: reefPlugin }))?.sessionKey,
+      ),
+    );
+    expect(keys).toEqual([
+      "agent:main:reef:direct:mira",
+      "agent:main:reef:direct:leo",
+      "agent:main:main",
+    ]);
+  });
+
   it.each([
     ["guildchat", "user-42", "user", "Alice", "directory", "directory", undefined, "Alice"],
     [

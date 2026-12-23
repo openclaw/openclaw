@@ -272,7 +272,11 @@ describe("ReefMessageFlow inbound", () => {
 
     const pending = await stores.reviews.list();
     expect(pending).toHaveLength(1);
+    await expect(flow.reviewMessage(pending[0]!.approvalDigest)).resolves.toBe(
+      "needs an owner decision",
+    );
     await stores.reviews.decide(pending[0]!.approvalDigest, true);
+    await expect(flow.reviewMessage(pending[0]!.approvalDigest)).resolves.toBeUndefined();
     await flow.processEntries([{ ...entry, seq: 3 }]);
     expect(onIngress).toHaveBeenCalledOnce();
     expect(relay.acknowledge).toHaveBeenCalledOnce();
@@ -409,7 +413,9 @@ describe("ReefMessageFlow outbound", () => {
         }),
       ),
     );
+    await expect(flow.reviewMessage(request.approvalDigest)).resolves.toBe("needs review");
     await reviews.decide(request.approvalDigest, true);
+    await expect(flow.reviewMessage(request.approvalDigest)).resolves.toBeUndefined();
     await expect(flow.send("bob", "needs review", { replyTo: request.id })).rejects.toMatchObject({
       reviewOutcome: "pending",
     });

@@ -333,6 +333,7 @@ describe("Reef SQLite state", () => {
       id: review.id,
       direction: "outbound",
     });
+    await expect(reviews.decide(digest, false, undefined, true)).resolves.toBeUndefined();
     await expect(reviews.decide("c".repeat(64), true)).resolves.toBeUndefined();
     const pendingReview = { ...review, id: "pending", approvalDigest: "d".repeat(64) };
     await reviews.request(pendingReview);

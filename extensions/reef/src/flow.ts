@@ -1,7 +1,15 @@
 import { PluginStateOperationInvalidatedError } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { decryptAuditText } from "../protocol/audit.js";
 import { canonicalBytes, sha256Hex } from "../protocol/canonical.js";
 import { fromBase64url } from "../protocol/encoding.js";
-import { REEF_ENVELOPE_MAX_AGE_SECONDS, seal, type Envelope } from "../protocol/envelope.js";
+import {
+  bodyHash,
+  REEF_ENVELOPE_MAX_AGE_SECONDS,
+  seal,
+  validateMessageBody,
+  type Envelope,
+} from "../protocol/envelope.js";
 import { admitVerdict } from "../protocol/guard.js";
 import {
   composeInbound,
@@ -18,6 +26,7 @@ import {
   type GuardAdapter,
   type ReplayStore,
 } from "../protocol/index.js";
+import { reefAuditEntryKey } from "./audit-state-format.js";
 import type { ReefAuditAppendEvent } from "./audit-state-operation.js";
 import { getReefAuditOperationState, type ReefAuditStore } from "./audit-state.js";
 import type { ReefChannelConfig } from "./config-schema.js";
@@ -108,7 +117,14 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
 export class ReefMessageFlow {
   private readonly parkedEntries = new Map<
     string,
-    | { envelopeHash: string; policyVersion: string; expiresAt: number; assertCurrent: () => void }
+    | {
+        envelopeHash: string;
+        policyVersion: string;
+        expiresAt: number;
+        assertCurrent?: () => void;
+        digest: string;
+        text: string;
+      }
     | undefined
   >();
   private readonly pendingOutbound = new Set<string>();
@@ -126,9 +142,54 @@ export class ReefMessageFlow {
       delivered: ReefDeliveredStore;
       authoritySignal?: AbortSignal;
       onIngress: (message: ReefIngressMessage, assertCurrent: () => void) => Promise<void>;
-      onOwnerNotice: (text: string) => Promise<void>;
+      onOwnerNotice: (text: string, peer: string) => Promise<void>;
     },
   ) {}
+
+  async reviewMessage(digest: string): Promise<string | undefined> {
+    const { reviews, audit, authoritySignal } = this.options;
+    const record = await getReefReviewOperationState(reviews)?.store.lookup(digest);
+    if (!record || record.approved !== undefined || record.review.approvalDigest !== digest) {
+      return undefined;
+    }
+    const review = record.review;
+    if (review.direction === "inbound") {
+      for (const parked of this.parkedEntries.values()) {
+        if (parked?.digest === digest && Date.now() < parked.expiresAt) {
+          return parked.text;
+        }
+      }
+      return undefined;
+    }
+    const state = getReefAuditOperationState(audit);
+    if (!state) {
+      return undefined;
+    }
+    const entry = review.proposalEntry
+      ? (await state.entries.lookup(reefAuditEntryKey(review.proposalEntry)))?.entry
+      : (await audit.entries()).find(
+          ({ event }) =>
+            event.type === "proposal" &&
+            isRecord(event.payload) &&
+            event.payload.approvalDigest === digest,
+        );
+    authoritySignal?.throwIfAborted();
+    if (entry?.event.type !== "proposal") {
+      return undefined;
+    }
+    const { payload } = decryptAuditText(entry, state.auditKey).event;
+    if (
+      !isRecord(payload) ||
+      payload.approvalDigest !== digest ||
+      payload.id !== review.id ||
+      payload.from !== review.from ||
+      payload.to !== review.to
+    ) {
+      return undefined;
+    }
+    validateMessageBody(payload.body);
+    return bodyHash(payload.body) === review.bodyHash ? payload.body.text : undefined;
+  }
 
   async send(
     peerInput: string,
@@ -390,6 +451,7 @@ export class ReefMessageFlow {
           settlement.assertCurrent();
           await this.options.onOwnerNotice(
             `Reef message ${id} to @${peer} was delivered after the earlier delay notice; the peer's claw is reachable again.`,
+            peer,
           );
         }
         if ((await settlement.consume()) === "rejected") {
@@ -448,6 +510,7 @@ export class ReefMessageFlow {
     if (parked) {
       this.parkedEntries.set(entryId, undefined);
       if (
+        parked.assertCurrent &&
         parked.policyVersion === policyVersion &&
         Date.now() < parked.expiresAt &&
         parked.envelopeHash === sha256Hex(canonicalBytes(envelope))
@@ -477,7 +540,7 @@ export class ReefMessageFlow {
       this.options.authoritySignal?.throwIfAborted();
       observation.assertCurrent();
     };
-    let pendingReview: (() => void) | undefined;
+    let preview: { digest: string; text: string; assertCurrent?: () => void } | undefined;
     let result;
     try {
       result = await composeInbound({
@@ -491,11 +554,13 @@ export class ReefMessageFlow {
         audit: this.options.audit,
         policyVersion,
         reviewGate: {
-          lookup: async (digest) => {
+          lookup: async (digest, text) => {
             const receipt = await this.options.reviews.observeDecision(digest);
-            if (receipt.value === "pending") {
-              pendingReview = receipt.assertCurrent;
-            }
+            preview = {
+              digest,
+              text,
+              assertCurrent: receipt.value === "pending" ? receipt.assertCurrent : undefined,
+            };
             return receipt.value;
           },
           request: (request) => this.options.reviews.request(request),
@@ -507,12 +572,12 @@ export class ReefMessageFlow {
         return;
       }
       if (error instanceof PipelineError && isParkedInboundPipelineError(error)) {
-        if (pendingReview) {
+        if (preview && error.reviewOutcome === "pending") {
           this.parkedEntries.set(entryId, {
+            ...preview,
             envelopeHash: sha256Hex(canonicalBytes(envelope)),
             policyVersion,
             expiresAt: (envelope.ts + REEF_ENVELOPE_MAX_AGE_SECONDS + 1) * 1000,
-            assertCurrent: pendingReview,
           });
         }
         throw new ReefInboxEntryParkedError(error.message);
@@ -556,6 +621,7 @@ export class ReefMessageFlow {
       assertCurrent();
       await this.options.onOwnerNotice(
         `Reef message from @${relayPeer}'s agent: ${result.body.text}`,
+        relayPeer,
       );
     } else {
       await this.options.onIngress(

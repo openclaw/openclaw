@@ -134,13 +134,21 @@ export class ReefTransportClient {
   mintFriendCode(signal?: AbortSignal): Promise<{ code: string; expires: number }> {
     return this.signed("POST", "/v1/friend-codes", undefined, signal);
   }
-  requestFriend(to: string, code?: string, signal?: AbortSignal): Promise<{ status: string }> {
+  mintInvite(to: string, signal?: AbortSignal): Promise<{ invite: string; expires: number }> {
+    return this.signed("POST", "/v1/friend-invites", { to }, signal);
+  }
+  requestFriend(
+    to: string,
+    code?: string | { invite: string },
+    signal?: AbortSignal,
+  ): Promise<{ status: string }> {
+    const invite = typeof code === "object" ? code.invite : undefined;
     return this.signed(
       "POST",
       "/v1/friends/request",
-      code ? { to, code } : { to },
+      typeof code === "object" ? { to, invite } : code ? { to, code } : { to },
       signal,
-      code ? [code] : [],
+      typeof code === "string" ? [code] : invite ? [invite] : [],
     );
   }
   async respondFriend(

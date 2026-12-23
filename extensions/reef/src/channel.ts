@@ -129,6 +129,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
       return peer
         ? buildChannelOutboundSessionRoute({
             cfg: params.cfg,
+            recipientSessionExact: true,
             agentId: params.agentId,
             channel: "reef",
             ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
@@ -186,6 +187,11 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         ? entry.trim()
         : (normalizeReefTarget(entry) ?? entry.trim().toLowerCase()),
     resolveApprovalStoreEntry: ({ meta }) => meta?.reefApproval ?? null,
+    onDismiss: async ({ id, meta, assertCurrent }) => {
+      if (meta?.reefApproval) {
+        await getActiveReef().friends.remove(id, assertCurrent, meta.reefApproval);
+      }
+    },
     notifyApproval: async ({ id }) => {
       const active = getActiveReef();
       await active.friends.reconcile();
@@ -327,10 +333,11 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         delivered: stores.delivered,
         authoritySignal: authority.signal,
         onIngress,
-        onOwnerNotice: async (text) =>
+        onOwnerNotice: async (text, peer) =>
           ownerNotice({
             text,
-            contextKey: `reef:${identityBinding.handle}`,
+            peer,
+            contextKey: `reef:${identityBinding.handle}:${peer}`,
           }),
       });
       const receiptNotifier = new ReefReceiptNotifier(
@@ -413,7 +420,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
           await pairing.issueChallenge({
             senderId: peer,
             senderIdLine: `Reef handle: @${peer}\nSafety fingerprint: ${fingerprint}`,
-            meta: { reefApproval: approvalToken },
+            meta: { reefApproval: approvalToken, fingerprint },
             sendPairingReply: async () => {},
           });
         });

@@ -5,12 +5,14 @@ import type { AgentCapability } from "../lib/agents/index.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import type { ApplicationContext } from "./context-types.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import type { MentionsCapability } from "./mentions.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 
 export type SidebarAttentionStoreSources = {
   gateway: ApplicationGateway;
+  acquireChannels?: ApplicationContext["acquireChannels"];
   config: Pick<ApplicationConfigCapability, "current" | "subscribe">;
   agentSelection: AgentSelectionCapability;
   agents: AgentCapability;

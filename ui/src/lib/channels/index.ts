@@ -20,6 +20,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { isGatewayMethodAdvertised } from "../gateway-methods.ts";
 import { listen } from "../reactive/listener.ts";
 import { showToast } from "../toast.ts";
 import type {
@@ -27,6 +28,7 @@ import type {
   ChannelConfigEdit,
   ChannelGatewayClient,
   ChannelsState,
+  ReefReview,
 } from "./state.ts";
 import { createWhatsAppLogin } from "./whatsapp-login.ts";
 
@@ -42,6 +44,7 @@ type ChannelGatewaySnapshot = {
   client: ChannelGatewayClient | null;
   phase: ApplicationGatewayPhase;
   hello?: {
+    features?: { methods?: string[] };
     auth?: { role?: string; scopes?: readonly string[] } | null;
   } | null;
 };
@@ -190,7 +193,6 @@ export function createChannelCapability(gateway: {
     whatsappBusy: false,
   };
   let pairingGeneration = 0;
-
   function invalidatePairingRefresh(): void {
     state.pairingRefreshSeq += 1;
     state.pairingLoading = false;
@@ -214,11 +216,18 @@ export function createChannelCapability(gateway: {
     state.pairingRefreshSeq = refreshSeq;
     state.pairingLoading = true;
     try {
-      const snapshot = await client.request<ChannelsPairingListResult>("channels.pairing.list", {});
+      const [snapshot, reviews] = await Promise.all([
+        client.request<ChannelsPairingListResult>("channels.pairing.list", {}),
+        isGatewayMethodAdvertised(gateway.snapshot, "reef.reviews.list") &&
+        channelSnapshotAllowsScope(gateway.snapshot, "operator.admin")
+          ? client.request<ReefReview[]>("reef.reviews.list", {}).catch(() => state.reefReviews)
+          : undefined,
+      ]);
       if (!isCurrent()) {
         return;
       }
       state.pairingSnapshot = snapshot;
+      state.reefReviews = reviews;
       state.pairingLastSuccess = Date.now();
     } catch {
       if (isCurrent() && !options.background) {
@@ -448,6 +457,7 @@ export function createChannelCapability(gateway: {
       }
     }
     if (clientChanged || connectionChanged || pairingAuthChanged) {
+      state.reefReviews = undefined;
       pairingGeneration += 1;
       if (clientChanged || pairingAuthChanged) {
         state.pairingSnapshot = null;
@@ -542,6 +552,24 @@ export function createChannelCapability(gateway: {
     },
     refreshPairing: (options?: { background: boolean }): Promise<void> =>
       run(() => loadChannelPairing(options)),
+    decideReefReview: async (id: string, approved: boolean) => {
+      const client = state.client;
+      const generation = pairingGeneration;
+      if (!client || !state.connected) {
+        return false;
+      }
+      const { decided } = await client.request<{ decided: boolean }>("reef.reviews.decide", {
+        id,
+        approved,
+      });
+      if (disposed || generation !== pairingGeneration) {
+        return false;
+      }
+      invalidatePairingRefresh();
+      state.reefReviews = state.reefReviews?.filter((review) => review.id !== id);
+      publish();
+      return decided;
+    },
     approvePairing: (params: Extract<ChannelsPairingApproveParams, { requestId: string }>) =>
       run(() =>
         mutateChannelPairing(params.requestId, "approve", (client) =>

@@ -330,6 +330,7 @@ export function bootstrapApplication(
       void openUpdateFailureTriage(context, failure, admission),
   });
   const sidebarAttention = createSidebarAttentionStore({
+    acquireChannels,
     gateway,
     config,
     agentSelection,

@@ -54,6 +54,7 @@ type OutboundBinding = {
   approvalDigest: string;
 };
 type ReefPreparedOutbound = {
+  proposalEntry: string;
   binding: OutboundBinding;
   recipient: ReefPeerIdentity;
   afterApproval: boolean;
@@ -229,15 +230,17 @@ export function runReefOutboundOperation(
       }
       event("review_approval", { ...binding, approved: true });
     }
-    return finish({
+    const [proposalEntry] = appendReefAuditEvents(tx, scope.audit, events);
+    return {
       kind: "prepared" as const,
       prepared: {
+        proposalEntry: proposalEntry!.entryHash,
         binding,
         recipient: reefPeerIdentity(friend),
         afterApproval: review !== undefined,
         peerRevision: peerState.revision,
       },
-    });
+    };
   }
 
   const { prepared, verdict } = command.input;
@@ -292,7 +295,7 @@ export function runReefOutboundOperation(
         tx,
         5,
         command.input.reviewMaxEntries,
-        { ...binding, verdict },
+        { ...binding, verdict, proposalEntry: prepared.proposalEntry },
         {
           key: scope.peerKey,
           revision: prepared.peerRevision,

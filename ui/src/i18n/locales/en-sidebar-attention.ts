@@ -19,6 +19,9 @@ const enSidebarAttention = {
     },
   },
   attention: {
+    reefFriend: "Friend request from @{peer}",
+    reefInbound: "Review message from @{peer}",
+    reefOutbound: "Review message to @{peer}",
     dismissItem: "Dismiss {item}",
     dismissShown: "Dismiss shown",
     emptyTitle: "No requests or alerts yet.",

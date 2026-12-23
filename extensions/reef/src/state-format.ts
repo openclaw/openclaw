@@ -16,7 +16,7 @@ export const REEF_DURABLE_MIGRATION_MAX_ENTRIES = 1;
 export const REEF_REVIEWS_NAMESPACE = "reviews";
 export const REEF_REVIEWS_MAX_ENTRIES = 2_000;
 export type ReefReviewRecord = {
-  review: ReviewRequest;
+  review: ReviewRequest & { proposalEntry?: string };
   recipient?: { key: string; revision: number };
   approved?: boolean;
 };

@@ -1,3 +1,14 @@
+.reef-review-text {
+  display: block;
+  margin-bottom: var(--space-2);
+  padding: var(--space-3);
+  border-left: 2px solid var(--accent);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .channels-empty {
   display: grid;
   place-items: center;

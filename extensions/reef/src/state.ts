@@ -165,10 +165,11 @@ export class ReviewApprovalStore {
     digest: string,
     approved: boolean,
     assertOwnerCurrent?: () => void,
+    pendingOnly = false,
   ): Promise<ReviewRequest | undefined> {
     const operation = this.#operation(assertOwnerCurrent);
     const receipt = await operation.execute(
-      { type: "review.decide", input: { digest, approved } },
+      { type: "review.decide", input: { digest, approved, pendingOnly } },
       { writeStores: [0] },
     );
     return receipt.value;

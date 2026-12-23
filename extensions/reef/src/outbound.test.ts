@@ -146,6 +146,7 @@ describe("reefOutboundAdapter", () => {
     try {
       await expect(reefMessageAdapter.send.text(message)).rejects.toMatchObject({
         cause: { reviewOutcome: "pending" },
+        pendingReview: expect.stringMatching(/^[a-f0-9]{64}$/),
         retryable: false,
       });
     } finally {
