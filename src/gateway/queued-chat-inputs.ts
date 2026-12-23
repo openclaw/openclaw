@@ -1,4 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
@@ -66,6 +68,7 @@ export async function continueSessionQueuedInputs(
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
     const sender = readTranscriptSenderIdentity(message["__openclaw"]?.senderIdentity);
+    let awaitingAdmission = true;
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     try {
       // A paired browser's process-local tab/profile capability cannot survive restart.
@@ -101,6 +104,9 @@ export async function continueSessionQueuedInputs(
         await queuedChatInputAdmission.run(
           {
             target: { ...target, runId: row.run_id, message, requestHash: row.request_hash },
+            onAdmitted: () => {
+              awaitingAdmission = false;
+            },
             requestFingerprint: row.request_hash.startsWith("request:")
               ? row.request_hash.slice(8)
               : row.request_hash,
@@ -168,6 +174,12 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
+      if (
+        awaitingAdmission &&
+        (isGatewayRestartUnavailableError(error) || isAgentRunRestartAbortReason(error))
+      ) {
+        return;
+      }
       context.logGateway.warn(
         `Queued input ${row.run_id} was not sent after restart: ${String(error)}`,
       );

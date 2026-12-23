@@ -126,6 +126,8 @@ export async function handleChatSendWithStorage(
     lifecycleGeneration,
     messageInjectionTarget,
   } = admission;
+  const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
+  queuedInputAdmission?.onAdmitted?.();
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
@@ -299,7 +301,7 @@ export async function handleChatSendWithStorage(
     const { ctx, isInternalTextSlashCommandTurn } = preparedUserTurn;
     // Retained inputs need queue custody even after the resume run has finished.
     commitFreshInput =
-      !readQueuedChatInputAdmission(clientRunId) &&
+      !queuedInputAdmission &&
       ((commitInitialInput && !requiresRuntimeApprovedChatInput(client)) ||
         (admission.localInputAdmission &&
           request.p.queueMode !== "steer" &&

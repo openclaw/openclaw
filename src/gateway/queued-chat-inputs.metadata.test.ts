@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -10,7 +11,10 @@ import {
   loadSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
+import {
+  captureSessionQueuedInputsForRestart,
+  readSessionQueuedInputPage,
+} from "../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -25,6 +29,8 @@ import {
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import * as inProcess from "./server-in-process-dispatch.js";
+import * as attachments from "./server-methods/chat-send-attachments.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
@@ -153,6 +159,55 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   await fixture.finishDispatch();
   expect(dispatchedScopes).toEqual([["operator.read", "operator.write"], ["operator.admin"]]);
 });
+
+it.each(["restart", "raw restart", "ordinary", "after admission"] as const)(
+  "retains only pre-admission restart refusals: %s",
+  async (stage) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    const restart = { details: { reason: "gateway-restarting" } };
+    using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
+    using prepare = vi.spyOn(attachments, "prepareChatSendAttachments");
+    if (stage === "after admission") {
+      prepare.mockImplementationOnce(async ({ respond }) => {
+        respond(false, undefined, { ...restart, code: "UNAVAILABLE", message: "restart" });
+        return { ok: false as const };
+      });
+    } else {
+      dispatch.mockRejectedValueOnce(
+        stage === "ordinary"
+          ? new Error("restart")
+          : stage === "raw restart"
+            ? createAgentRunRestartAbortError()
+            : restart,
+      );
+    }
+    const replay = () => continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await replay();
+    const retry = stage === "restart" || stage === "raw restart";
+    expect(prepare).toHaveBeenCalledTimes(stage === "after admission" ? 1 : 0);
+    const queued = await readSessionQueuedInputPage(retained.target, {
+      queuedInputIds: retained.queuedInputIds,
+    });
+    expect(queued.rows.map((row) => row.input_id)).toEqual(retry ? retained.queuedInputIds : []);
+    if (!retry) {
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { state: "cancelled" },
+      ]);
+    }
+    dispatchInboundMessageMock.mockImplementation(async (input) => {
+      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      return {};
+    });
+    await replay();
+    await fixture.finishDispatch();
+    await replay();
+    await fixture.finishDispatch();
+    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(retry ? 1 : 0);
+  },
+);
 
 it.each(["missing source", "different run", "revoked device"] as const)(
   "cancels queued input with %s despite the sender's local administrator role",
