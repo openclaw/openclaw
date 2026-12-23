@@ -1,4 +1,6 @@
+import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
@@ -13,15 +15,23 @@ import { getReplyFromConfig } from "../../auto-reply/reply/get-reply.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import { bindReplySourceInput } from "../../auto-reply/reply/reply-source-binding.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { emitAgentEvent } from "../../infra/agent-events.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { updateRpcSourceSessionId } from "../../sessions/session-controller.rpc-sources.js";
 import { controlTalkAgentRun } from "../../talk/agent-run-control.js";
+import type { RealtimeVoiceBridgeCreateRequest } from "../../talk/provider-contexts.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { prepareTalkClientControlAuthority } from "./client-agent-consult.js";
 import { resolveTalkAgentConsultAuthority } from "./client-tool-authority.js";
+import { createIdleRelayProvider, makeRelayTransport } from "./relay/index.test-support.js";
+import {
+  registerTalkRealtimeRelayAgentRun,
+  stopTalkRealtimeRelaySession,
+} from "./relay/operations.js";
+import { createTalkRealtimeRelaySession } from "./relay/session-create.js";
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
 import { prepareTalkSessionTarget } from "./session-target.js";
 
@@ -46,9 +56,13 @@ function clientAuthority(client: ReturnType<typeof sharingPolicyClient>) {
   };
 }
 
-it.each([true, false])(
-  "steers a GA chat-owned Talk run captured before backend publication=%s",
-  async (beforePublication) => {
+it.each([
+  { beforePublication: true, spoken: false },
+  { beforePublication: false, spoken: false },
+  { beforePublication: false, spoken: true },
+])(
+  "steers a GA chat-owned Talk run (before publication=$beforePublication, spoken=$spoken)",
+  async ({ beforePublication, spoken }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const config = withFullRuntimeReplyConfig({
         agents: {
@@ -71,6 +85,40 @@ it.each([true, false])(
       client.connect.caps = ["tool-events", "task-suggestions"];
       const sessionTarget = await prepareTalkSessionTarget(config, "agent:main:main");
       const authority = clientAuthority(client);
+      let request: RealtimeVoiceBridgeCreateRequest | undefined;
+      const call = createDeferred<string>();
+      const accepted = createDeferred<unknown>();
+      const sendUserMessage = vi.fn();
+      const relay = spoken
+        ? createTalkRealtimeRelaySession({
+            context: {
+              getRuntimeConfig: () => config,
+              logGateway: { warn: vi.fn() },
+              broadcastToConnIds: (
+                _event: string,
+                payload: { type: string; callId: string; result: unknown },
+              ) => {
+                if (payload.type === "toolCall") call.resolve(payload.callId);
+                if (payload.type === "toolProgress") accepted.resolve(payload.result);
+              },
+            } as never,
+            cfg: config,
+            connId: "talk-authority-client",
+            sessionTarget,
+            consultAuthority: authority,
+            provider: createIdleRelayProvider((params) => {
+              request = params;
+              return makeRelayTransport({ sendUserMessage });
+            }),
+            providerConfig: {},
+            instructions: "brief",
+            tools: [],
+            controlSource: "transcript",
+            forceAgentConsultOnFinalTranscript: true,
+          })
+        : undefined;
+      request?.onTranscript?.("user", "Start the original task", true);
+      const callId = relay ? await call.promise : undefined;
       const runId = "talk-authority-run";
       const registration = registerChatAbortController({
         runId,
@@ -87,7 +135,23 @@ it.each([true, false])(
         kind: "chat-send",
       });
       assert(registration.registered, "Missing Gateway run registration");
-      const queueMessage = vi.fn(async () => undefined);
+      const queueMessage = vi.fn(async () => {
+        if (!spoken) return;
+        emitAgentEvent({
+          runId,
+          stream: "assistant",
+          data: {
+            itemId: "answer",
+            text: "Control-path answer: forty-two",
+            delta: "Control-path answer: forty-two",
+          },
+        });
+        emitAgentEvent({
+          runId,
+          stream: "item",
+          data: { kind: "tool", phase: "start", itemId: "next-tool" },
+        });
+      });
       const reply = { text: "Original GA task completed." };
       vi.mocked(runEmbeddedAgent).mockImplementationOnce(async (params) => {
         const {
@@ -165,6 +229,33 @@ it.each([true, false])(
                 },
               });
             try {
+              if (relay) {
+                await registerTalkRealtimeRelayAgentRun({
+                  relaySessionId: relay.relaySessionId,
+                  connId: "talk-authority-client",
+                  sessionKey: sessionTarget.canonicalKey,
+                  callId,
+                  runId,
+                });
+                request?.onTranscript?.("user", "Check the requested number", true);
+                expect(await accepted.promise).toMatchObject({
+                  ok: true,
+                  queued: true,
+                  mode: "steer",
+                });
+                expect(queueMessage).toHaveBeenCalledOnce();
+                await nextEventLoopTurn();
+                expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+                  expect.stringContaining("Control-path answer: forty-two"),
+                );
+                request?.onResponseDone?.({ status: "completed" });
+                await nextEventLoopTurn();
+                expect(sendUserMessage).toHaveBeenCalledTimes(2);
+                expect(sendUserMessage).toHaveBeenLastCalledWith(
+                  expect.stringContaining("Internal OpenClaw voice control result."),
+                );
+                return { payloads: [reply], meta: { durationMs: 1 } };
+              }
               await expect(steer("attempt")).resolves.toMatchObject({
                 queued: false,
                 reason: "tool_authority_mismatch",
@@ -210,7 +301,14 @@ it.each([true, false])(
           abortSignal: registration.controller.signal,
         },
         config,
-      ).finally(registration.cleanup);
+      ).finally(async () => {
+        registration.cleanup();
+        if (relay)
+          await stopTalkRealtimeRelaySession({
+            relaySessionId: relay.relaySessionId,
+            connId: "talk-authority-client",
+          });
+      });
       await vi.mocked(runEmbeddedAgent).mock.results[0]?.value;
       expect([result].flat()).toContainEqual(expect.objectContaining(reply));
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();

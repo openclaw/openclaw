@@ -9,7 +9,6 @@ import {
   detachActiveEmbeddedRun,
   attachActiveEmbeddedRun,
 } from "../../../agents/embedded-agent-runner/runs.js";
-import { createEmbeddedRunHandle } from "../../../agents/embedded-agent-runner/runs.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   readSessionTranscriptMessageEvents,
@@ -1690,61 +1689,6 @@ describe("talk realtime gateway relay", () => {
       }
     },
   );
-
-  it("delivers an accepted spoken control steer without its acknowledgment cutting off the answer", async () => {
-    vi.useFakeTimers();
-    const accepted = createDeferred<unknown>();
-    const sendUserMessage = vi.fn();
-    const queueMessage = vi.fn(async () => undefined);
-    const backend = createEmbeddedRunHandle({ runId: "run-1", guarded: true, queueMessage });
-    const fixture = await createRunRelay(
-      { sendUserMessage },
-      { backend, register: false, forceAgentConsult: true },
-    );
-    const request = fixture.captured.request;
-    request?.onTranscript?.("user", "Start the original task", true);
-    await vi.advanceTimersByTimeAsync(250);
-    const callId = String(fixture.eventsOf("toolCall")[0]?.callId);
-    expect(callId).toMatch(/^forced-consult:/);
-    await registerRun(fixture.session, callId, "run-1", "agent:main:main");
-    fixture.broadcastToConnIds.mockImplementation((_event: string, payload: unknown) => {
-      if (
-        payload &&
-        typeof payload === "object" &&
-        "type" in payload &&
-        payload.type === "toolProgress" &&
-        "result" in payload
-      )
-        accepted.resolve(payload.result);
-    });
-    request?.onTranscript?.("user", "Check the requested number", true);
-    expect(await accepted.promise).toMatchObject({ ok: true, queued: true, mode: "steer" });
-    expect(queueMessage).toHaveBeenCalledOnce();
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "assistant",
-      data: {
-        itemId: "answer",
-        text: "Control-path answer: forty-two",
-        delta: "Control-path answer: forty-two",
-      },
-    });
-    emitAgentEvent({
-      runId: "run-1",
-      stream: "item",
-      data: { kind: "tool", phase: "start", itemId: "next-tool" },
-    });
-    await nextEventLoopTurn();
-    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("Control-path answer: forty-two"),
-    );
-    request?.onResponseDone?.({ status: "completed" });
-    await nextEventLoopTurn();
-    expect(sendUserMessage).toHaveBeenCalledTimes(2);
-    expect(sendUserMessage).toHaveBeenLastCalledWith(
-      expect.stringContaining("Internal OpenClaw voice control result."),
-    );
-  });
 
   it.each([
     { label: "without native calls", nativeCallIds: [] },
