@@ -5389,7 +5389,6 @@
 ["src/tts/tts-summary.test.ts","../agents/simple-completion-runtime.js","bfbcebc1da1e2fdcbaad018162f65b9b9a44a52fd6391946de341a63de1d3f6f",1]
 ["src/tui/embedded-backend.test.ts","../agents/agent-command.js","658bad9b53a94fda6a29dd4e116ad4993bf6dde1a9d94e4d594ce16548ccdaa3",1]
 ["src/tui/embedded-backend.test.ts","../agents/context.js","988327d7dcc56fe954082932684b68d07b6d474a1d935884811a38cbb3a6e8b5",1]
-["src/tui/embedded-backend.test.ts","../agents/model-selection.js","68df29e0119a78ab4289c52e1fb046c86c4cf1654fa755d09302f9ee00e080a0",1]
 ["src/tui/embedded-backend.test.ts","../agents/prepared-model-catalog.js","71aa294d8af9c7d1a0f9a7932c1e200768ee7c8f31c07ec3b43317332764073f",1]
 ["src/tui/embedded-backend.test.ts","../agents/prepared-model-runtime.js","5c1a236ef2e86bb41fc86d83bae81e755880ed2990d553af103fe5920e84b322",1]
 ["src/tui/embedded-backend.test.ts","../agents/runtime-plugins.js","b72a15639062adfb2d1a89ac7bcf36b1e593b569e74d201f7b51b549649fc0b8",1]

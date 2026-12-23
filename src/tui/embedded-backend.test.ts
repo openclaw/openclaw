@@ -218,10 +218,8 @@ vi.mock("../agents/prepared-model-runtime.js", () => ({
   ) => refreshPreparedModelRuntimeSnapshotsMock(...args),
 }));
 
-vi.mock("../agents/model-selection.js", async () => ({
-  ...(await vi.importActual<typeof import("@openclaw/model-catalog-core/provider-id")>(
-    "@openclaw/model-catalog-core/provider-id",
-  )),
+vi.mock("../agents/model-selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/model-selection.js")>()),
   resolveThinkingDefault: (...args: Parameters<typeof resolveThinkingDefault>) =>
     resolveThinkingDefaultMock(...args),
 }));
