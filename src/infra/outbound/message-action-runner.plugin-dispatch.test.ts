@@ -36,7 +36,8 @@ const clawhub = vi.hoisted(() => ({
 }));
 vi.mock("../clawhub-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../clawhub-skills.js")>()),
-  fetchClawHubSkillListing: clawhub.skill,
+  fetchClawHubSkillDetail: clawhub.skill,
+  fetchClawHubSkillListing: vi.fn(async () => ({ official: true })),
 }));
 vi.mock("../../skills/discovery/status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../skills/discovery/status.js")>()),
@@ -157,8 +158,8 @@ describe("runMessageAction plugin dispatch", () => {
         categories: [],
       });
       clawhub.skill.mockResolvedValue({
-        displayName: "Calendar",
-        official: true,
+        skill: { slug: "calendar", displayName: "Calendar" },
+        owner: { handle: "maker" },
       });
       clawhub.local.mockResolvedValue({
         plugins: [

@@ -6,6 +6,7 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
 import type { PluginRuntimeApplication } from "../../plugins/lifecycle.js";
+import { loadOfficialCatalog, resolveOfficialEntryById } from "../../plugins/management-catalog.js";
 import {
   loadFreshManagedPluginMetadata,
   type listManagedPlugins,
@@ -113,36 +114,40 @@ const PluginsToolSchema = Type.Object(
   { additionalProperties: false },
 );
 
+function refuseInstall(target: string, pinned = false): never {
+  throw new ToolInputError(
+    `Only the user can install ${target}. ` +
+      (pinned
+        ? "Give them the exact pinned reference for the plugins install CLI. Do not substitute a latest-version card."
+        : `Offer the package with message(action="send", clawhub=${JSON.stringify({ plugin: target })}) for the user to review in the Control UI.`) +
+      " Never run the install yourself.",
+  );
+}
+
 function preparePluginArguments(args: unknown) {
   const params = asNonArrayRecord(args);
   if (params.action !== "install") {
     return args;
   }
+  const official = params.source === "official";
+  const name = readToolStringParam(params, official ? "pluginId" : "packageName", {
+    required: true,
+  });
   const version = readToolStringParam(params, "version");
-  const catalogId =
-    params.source === "official"
-      ? readToolStringParam(params, "pluginId", { required: true })
-      : undefined;
-  const target = catalogId
-    ? getOfficialExternalPluginCatalogEntry(catalogId)?.name
-    : `clawhub:${readToolStringParam(params, "packageName", { required: true })}${version ? `@${version}` : ""}`;
-  if (!target) {
-    throw new ToolInputError(
-      `Only the user can install official plugin ${catalogId}. Find that catalog ID on the Plugins page and review the source before installing. Do not guess a package name.`,
-    );
-  }
-  if (params.expectedPluginId !== undefined || params.expectedIntegrity !== undefined) {
+  const target = version && !official ? `clawhub:${name}@${version}` : name;
+  if (
+    params.expectedPluginId !== undefined ||
+    params.expectedIntegrity !== undefined ||
+    (official && version)
+  ) {
     throw new ToolInputError(
       `Installing ${target} requires fresh review by the user. A card or version alone cannot enforce the saved runtime identity and artifact integrity checks. Do not offer a replacement or run the install.`,
     );
   }
-  throw new ToolInputError(
-    `Only the user can install ${target}. ` +
-      (version
-        ? "Give them the exact pinned reference for the plugins install CLI. Do not substitute a latest-version card."
-        : "Offer the package with the message tool's clawhub field for the user to review in the Control UI.") +
-      " Never run the install yourself.",
-  );
+  if (official) {
+    return { action: "search", pluginId: name };
+  }
+  return refuseInstall(target, Boolean(version));
 }
 
 export function createPluginsTool(options?: {
@@ -209,6 +214,19 @@ export function createPluginsTool(options?: {
               : { pluginId: required("pluginId") };
           break;
         case "search":
+          if (params.pluginId && !params.query) {
+            const id = required("pluginId");
+            const catalog = await loadOfficialCatalog();
+            const entry =
+              resolveOfficialEntryById(catalog.entries, id) ??
+              getOfficialExternalPluginCatalogEntry(id);
+            if (!entry?.name) {
+              throw new ToolInputError(
+                `Only the user can install official plugin ${id}. Find that catalog ID on the Plugins page and review the source before installing. Do not guess a package name.`,
+              );
+            }
+            return refuseInstall(entry.name);
+          }
           method = "plugins.search";
           request = { query: required("query"), limit: 10 };
           break;

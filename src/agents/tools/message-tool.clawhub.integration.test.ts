@@ -209,16 +209,25 @@ it("offers official matches only, and community ones when nothing official match
   expect(official.recommendations).toMatchObject([{ name: "WhatsApp", official: true }]);
   expect(official.reply?.text).toBeUndefined();
   expect(registry.plugins).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ intent: "official" }),
+    expect.objectContaining({ intent: "official", skipAuth: true }),
   );
 
-  registry.plugins.mockImplementation(async ({ intent }: { intent: string }) => ({
-    items: intent === "official" ? [] : [community],
-  }));
+  registry.plugins.mockImplementation(
+    async ({ intent, skipAuth }: { intent: string; skipAuth?: boolean }) => ({
+      items:
+        intent === "official"
+          ? []
+          : skipAuth
+            ? [community]
+            : [{ ...community, displayName: "Private package" }],
+    }),
+  );
   const note =
     "There is no official plugin or skill for “whatsapp”, but there is a community plugin. Review a community package before you install it.";
   const plugins = await search({ query: "whatsapp" }, " \t\n", "/workspace");
-  expect(plugins.recommendations).toMatchObject([{ kind: "plugin", official: false }]);
+  expect(plugins.recommendations).toMatchObject([
+    { kind: "plugin", name: "WhatsApp", official: false },
+  ]);
   expect(plugins.reply?.text).toBe(note);
   expectNotice(plugins.result, note);
 
@@ -241,6 +250,12 @@ it("uses the publisher-qualified package listing for a named official skill and 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = new URL(requestUrl(input));
     requested.push(url);
+    if (url.pathname === "/api/v1/skills/x-search") {
+      return Response.json({
+        skill: { slug: "x-search", displayName: "X Search" },
+        owner: { handle: "jaaneek" },
+      });
+    }
     return Response.json({
       package: {
         family: "skill",
@@ -252,7 +267,7 @@ it("uses the publisher-qualified package listing for a named official skill and 
     });
   });
   const { reply, recommendations } = await search(
-    { skill: "@Jaaneek/x-search" },
+    { skill: "@Jaaneek/X-Search" },
     undefined,
     "/workspace",
   );
@@ -262,7 +277,10 @@ it("uses the publisher-qualified package listing for a named official skill and 
       u.searchParams.get("family"),
       u.searchParams.get("ownerHandle"),
     ]),
-  ).toEqual([["/api/v1/packages/x-search", "skill", "jaaneek"]]);
+  ).toEqual([
+    ["/api/v1/skills/x-search", null, "jaaneek"],
+    ["/api/v1/packages/x-search", "skill", "jaaneek"],
+  ]);
   expect(recommendations).toMatchObject([
     { kind: "skill", id: "@jaaneek/x-search", official: true },
   ]);
@@ -270,25 +288,63 @@ it("uses the publisher-qualified package listing for a named official skill and 
   expect(reply?.text).not.toContain("community");
 });
 
-it("shows the exactly named skill, official or community, without searching", async () => {
-  const lookup = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    Response.json({
+it("keeps a named skill when a plugin owns the same generic package route", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    if (url.pathname === "/api/v1/skills/notion") {
+      return Response.json({
+        skill: { slug: "notion", displayName: "Notion notes" },
+        owner: { handle: "maker" },
+      });
+    }
+    return Response.json({
       package: {
-        family: "skill",
-        name: "calendar",
-        displayName: "Calendar",
-        isOfficial: false,
-        ownerHandle: "someone",
+        family: "bundle-plugin",
+        name: "notion",
+        displayName: "Wrong plugin",
+        isOfficial: true,
       },
-    }),
+    });
+  });
+  registry.officialSkills.mockResolvedValue({ items: [skill("Notion", "different", true)] });
+  const { recommendations, reply } = await search(
+    { skill: "@maker/notion" },
+    undefined,
+    "/workspace",
   );
+  expect(recommendations).toMatchObject([
+    { kind: "skill", name: "Notion notes", id: "@maker/notion", official: false },
+  ]);
+  expect(reply?.text).toContain("community");
+});
+
+it("shows the exactly named skill, official or community, without searching", async () => {
+  const lookup = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({
+        skill: { slug: "calendar", displayName: "Calendar" },
+        owner: { handle: "someone" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        package: {
+          family: "skill",
+          name: "calendar",
+          displayName: "Calendar",
+          isOfficial: false,
+          ownerHandle: "someone",
+        },
+      }),
+    );
   const { result, reply, recommendations } = await search(
     { skill: "@someone/calendar" },
     undefined,
     "/workspace",
   );
   expect(registry.officialSkills).not.toHaveBeenCalled();
-  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(lookup).toHaveBeenCalledTimes(2);
   expect(registry.skills).not.toHaveBeenCalled();
   expect(registry.plugins).not.toHaveBeenCalled();
   expect(recommendations).toMatchObject([
@@ -396,7 +452,7 @@ it.each([
     });
     const { result, reply, recommendations } = await search({ plugin: ` ${packageName} ` });
     expect(reply?.text).toBeUndefined();
-    expect(registry.detail).toHaveBeenCalledWith({ packageName });
+    expect(registry.detail).toHaveBeenCalledWith({ packageName, skipAuth: true });
     expect(registry.plugins).not.toHaveBeenCalled();
     expect(registry.skills).not.toHaveBeenCalled();
     expect(recommendations).toMatchObject([

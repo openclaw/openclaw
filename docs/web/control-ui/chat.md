@@ -373,7 +373,7 @@ For files that cannot be previewed, use **Source** and **Download**.
 
 ## ClawHub recommendation cards
 
-Ask to find or install a plugin or skill and the agent shows up to three ClawHub cards using the `message` tool. It never installs for you; other channels get Control UI links instead. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
+For plugin or skill requests, the agent should offer up to three ClawHub cards or send Control UI links on other channels. The `plugins` tool cannot install plugins. Shell permissions are separate. With the `coding` profile, add `"message"` to `tools.alsoAllow`. See [Tool access configuration](/gateway/config-tools).
 
 Community matches appear only without an official one, or by name. Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
 

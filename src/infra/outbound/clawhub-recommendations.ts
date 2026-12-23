@@ -33,6 +33,7 @@ import {
 import {
   fetchClawHubSkillCatalog,
   fetchClawHubSkillListing,
+  fetchClawHubSkillDetail,
   searchClawHubSkills,
 } from "../clawhub-skills.js";
 
@@ -150,7 +151,7 @@ export async function resolveClawHubRecommendations(
   params: OfferContext & { request: unknown },
 ): Promise<ClawHubRecommendationResult> {
   const request = requestSchema.parse(params.request);
-  const access = params.delivery === "links" ? { skipAuth: true } : {};
+  const access = { skipAuth: true };
   const inventory = () =>
     params.delivery === "cards"
       ? listManagedPlugins({ config: params.config })
@@ -174,16 +175,36 @@ export async function resolveClawHubRecommendations(
         cards = pluginCards([found[0]], found[1]);
       }
     } else {
-      const { ownerHandle, slug } = parseRequestedClawHubSkillRef(request.skill);
-      const found = await fetchClawHubSkillListing({ ...access, slug, ownerHandle }).catch(missing);
-      if (!found || !ownerHandle) {
+      const requested = parseRequestedClawHubSkillRef(request.skill.toLowerCase());
+      const identity = { ...access, slug: requested.slug, ownerHandle: requested.ownerHandle };
+      const detail = await fetchClawHubSkillDetail(identity).catch(missing);
+      if (!detail) {
         return unavailable;
       }
-      if (found !== "missing") {
-        cards = await skillCards(
-          [{ ...found, installRef: `@${ownerHandle}/${slug}`, official: found.official === true }],
-          params,
-        );
+      if (detail !== "missing" && detail.skill) {
+        const { slug, displayName, summary, icon } = detail.skill;
+        const owner = detail.owner?.handle;
+        if (!owner || owner !== requested.ownerHandle || slug !== requested.slug) {
+          return unavailable;
+        }
+        const installRef = `@${owner}/${slug}`;
+        const listing = await fetchClawHubSkillListing(identity).catch(missing);
+        let official = listing && listing !== "missing" ? listing.official : undefined;
+        if (official == null) {
+          const matches = await fetchClawHubSkillCatalog({
+            ...access,
+            query: slug,
+            officialOnly: true,
+            limit: 100,
+          }).catch(() => undefined);
+          if (!matches) {
+            return unavailable;
+          }
+          official = matches.items.some(
+            (item) => item.installRef === installRef && item.official === true,
+          );
+        }
+        cards = await skillCards([{ installRef, displayName, summary, icon, official }], params);
       }
     }
     const [card] = cards;

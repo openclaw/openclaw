@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { prepareResolvedToolCall } from "../../../packages/agent-core/src/agent-loop-tool-execution.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import * as catalog from "../../plugins/management-catalog.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { createPluginsTool } from "./plugins-tool.js";
@@ -51,7 +52,7 @@ it.each([
     { source: "clawhub", packageName: "@tiny-fish/openclaw-plugin", version: "0.2.0" },
     "clawhub:@tiny-fish/openclaw-plugin@0.2.0",
   ],
-  [{ source: "official", pluginId: "diffs" }, "@openclaw/diffs"],
+  [{ source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" }, "@tiny-fish/openclaw-plugin"],
 ])(
   "hands legacy install requests to the user without calling the Gateway: %j",
   async (request, ref) => {
@@ -76,6 +77,34 @@ it.each([
     expect(callGateway).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ["diffs", "@openclaw/diffs"],
+  ["hosted-only", "@maker/hosted"],
+])("resolves saved official ID %s without an install", async (pluginId, name) => {
+  const read = vi
+    .spyOn(catalog, "loadOfficialCatalog")
+    .mockResolvedValue({ entries: [{ id: "hosted-only", name: "@maker/hosted" }] });
+  try {
+    const tool = createPluginsTool();
+    const args = { action: "install", source: "official", pluginId };
+    const prepared = prepareResolvedToolCall(tool, {
+      type: "toolCall",
+      id: "saved",
+      name: "plugins",
+      arguments: args,
+    });
+    expect(prepared.kind).toBe("prepared");
+    if (prepared.kind === "prepared") {
+      await expect(tool.execute("saved", prepared.args)).rejects.toThrow(
+        `Only the user can install ${name}`,
+      );
+    }
+    expect(callGateway).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+  }
+});
 
 it("requires new review rather than dropping the saved identity or integrity checks", async () => {
   await expect(
