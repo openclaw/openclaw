@@ -84,7 +84,7 @@ export function createAgentRunEventHandler(params: {
               : "Still working. Retrying…"
           : phase === "waiting_for_model"
             ? reason === "slot"
-              ? "Waiting for a free model slot"
+              ? "Message queued. It will send automatically when a slot opens."
               : "Waiting for the local model to respond"
             : undefined;
       const modelResumed = status

@@ -26,7 +26,7 @@ export const CLI_LIVE_SESSION_REFUSAL_TEXT = new Map<unknown, string>([
   ],
   [
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
-    "⚠️ This host is already running as many sessions as it allows, so it could not start another one. Try again after active conversations finish.",
+    "⚠️ All sessions were busy. This turn ended before the model received the message.",
   ],
 ]);
 

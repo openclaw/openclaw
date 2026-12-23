@@ -1,5 +1,6 @@
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { sha256Hex } from "../../infra/crypto-digest.js";
+import { getGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { readHostFreeMemoryBytes } from "../../infra/host-memory.js";
 import type {
   CliBackendLiveSessionCapability,
@@ -20,7 +21,9 @@ import { createCliFailoverError } from "./exit-error.js";
 import { cliBackendLog } from "./log.js";
 import type { PreparedCliRunContext } from "./types.js";
 
-const MAX_LIVE_SESSIONS = 16;
+const BASE_LIVE_SESSIONS = 16;
+const MAX_LIVE_SESSIONS = 64;
+const BYTES_PER_LIVE_SESSION = 2 * 1024 ** 3;
 const INTERNAL_SLOT_WAIT_MS = 10_000;
 const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
@@ -55,20 +58,46 @@ const waiters: Array<{
   ready: Deferred;
 }> = [];
 
-function hasFreeSlot(): boolean {
-  return liveSessions.size + starting.size + retiredSessionCleanup.size < MAX_LIVE_SESSIONS;
+function isForegroundStart(context: PreparedCliRunContext): boolean {
+  const run = context.params;
+  const userRequest =
+    run.trigger === "user" &&
+    (run.currentInboundEventKind === "user_request" ||
+      run.inputProvenance?.kind === "external_user");
+  return (
+    run.lane !== AGENT_LANE_SUBAGENT &&
+    !run.sessionEntry?.swarmCollector &&
+    run.inputProvenance?.sourceTool !== "sessions_send" &&
+    run.inputProvenance?.sourceTool !== "sessions_spawn" &&
+    resolveModelCallUrgency(
+      userRequest && run.spawnedBy ? { ...run, spawnedBy: undefined } : run,
+    ) === "foreground"
+  );
+}
+
+function hasFreeSlot(foreground: boolean): boolean {
+  const host = getGatewayResourceProfile();
+  const total = host
+    ? Math.min(
+        MAX_LIVE_SESSIONS,
+        host.cpus * 2,
+        Math.floor(host.memoryLimitBytes / BYTES_PER_LIVE_SESSION),
+      )
+    : BASE_LIVE_SESSIONS;
+  const limit = Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
+  return liveSessions.size + starting.size + retiredSessionCleanup.size < limit;
 }
 
 function admitWaitingStarts(): void {
   while (waiters.length > 0) {
-    if (!hasFreeSlot()) {
+    const index = waiters.findIndex((entry) => entry.foreground);
+    if (!hasFreeSlot(index !== -1)) {
       if (retiredSessionCleanup.size < waiters.length) {
         const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
         idle?.handle.close("idle");
       }
       return;
     }
-    const index = waiters.findIndex((entry) => entry.foreground);
     const [next] = waiters.splice(Math.max(0, index), 1);
     if (next && !next.signal.aborted) {
       starting.add(next.signal);
@@ -86,18 +115,12 @@ export async function prepareCliLiveSessionStart(
   if (liveSessions.has(buildCliLiveSessionKey(context)) || starting.has(signal)) {
     return;
   }
-  if (waiters.length === 0 && hasFreeSlot()) {
+  const foreground = isForegroundStart(context);
+  if (waiters.length === 0 && hasFreeSlot(foreground)) {
     starting.add(signal);
     return ensureCliLiveSessionMemory(context, signal);
   }
-  const run = context.params;
-  const instance = run.admittedRunContext.operationalRunInstance;
-  const foreground =
-    run.lane !== AGENT_LANE_SUBAGENT &&
-    !run.sessionEntry?.swarmCollector &&
-    run.inputProvenance?.sourceTool !== "sessions_send" &&
-    run.inputProvenance?.sourceTool !== "sessions_spawn" &&
-    resolveModelCallUrgency(run) === "foreground";
+  const instance = context.params.admittedRunContext.operationalRunInstance;
   const now = performance.now();
   const deadline = slotDeadlines.get(instance) ?? now + INTERNAL_SLOT_WAIT_MS;
   if (!foreground && deadline <= now) {
@@ -265,7 +288,7 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
 }
 
 function ensureCliLiveSessionCapacity(context: PreparedCliRunContext): void {
-  if (hasFreeSlot()) {
+  if (hasFreeSlot(isForegroundStart(context))) {
     return;
   }
   for (const { handle } of liveSessions.values()) {

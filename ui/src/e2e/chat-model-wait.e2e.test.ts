@@ -66,7 +66,9 @@ suite.define(() => {
       await summary.click();
       await expect.poll(() => working.textContent()).toContain("Waiting for a response");
       await status(2, "waiting_for_model", "slot");
-      await expect.poll(() => working.textContent()).toContain("Waiting for a free model slot");
+      await expect
+        .poll(() => working.textContent())
+        .toContain("Message queued. It will send automatically when a slot opens.");
       await writeFile(
         path.join(artifactDir, "after-slot-wait.png"),
         await takeControlUiViewportScreenshot(page, page.locator(".shell"), [working]),

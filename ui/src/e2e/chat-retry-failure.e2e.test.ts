@@ -1813,7 +1813,12 @@ suite.define(() => {
       expect(await status.textContent()).toContain(label);
       expect(await announcements.evaluate((read) => read())).toEqual([label]);
       for (const [seq, phase, reason, wait] of [
-        [18, "waiting_for_model", "slot", "Waiting for a free model slot"],
+        [
+          18,
+          "waiting_for_model",
+          "slot",
+          "Message queued. It will send automatically when a slot opens.",
+        ],
         [19, "waiting_for_model", "response", "Waiting for the local model to respond"],
         [20, "starting_model", undefined, "Waiting for a response"],
       ] as const) {

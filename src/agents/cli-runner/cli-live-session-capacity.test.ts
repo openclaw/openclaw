@@ -61,7 +61,7 @@ function registerBusyLiveSession(sessionId: string): unknown {
 }
 
 const LIVE_SESSION_LIMIT_COPY =
-  "⚠️ This host is already running as many sessions as it allows, so it could not start another one. Try again after active conversations finish.";
+  "⚠️ All sessions were busy. This turn ended before the model received the message.";
 const HOST_MEMORY_COPY =
   "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish.";
 

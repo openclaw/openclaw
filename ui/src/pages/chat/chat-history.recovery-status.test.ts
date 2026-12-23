@@ -80,7 +80,7 @@ it("keeps the current model wait when compact history omits its replay events", 
   await loadChatHistory(state);
 
   expect(chatStartupStatusLabel(activeChatRunStartupStatus(state.chatRunStartup), null)).toBe(
-    "Waiting for a free model slot",
+    "Message queued. It will send automatically when a slot opens.",
   );
 });
 

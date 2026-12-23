@@ -2,6 +2,7 @@ import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import * as resourceProfile from "../../infra/gateway-resource-profile.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../logging/diagnostic-run-activity.js";
 import type {
   CliBackendExecuteV2,
@@ -280,12 +281,52 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
-  function fillLiveSessions(owner: PreparedCliRunContext) {
-    return Array.from({ length: 16 }, (_, index) => {
+  function fillLiveSessions(owner: PreparedCliRunContext, length = 16) {
+    return Array.from({ length }, (_, index) => {
       owner.params.sessionId = `busy-${index}`;
       return registerOwnerSession(owner, owner.params.sessionId, false);
     });
   }
+
+  it.each([
+    { gib: 8, cpus: 4, total: 16 },
+    { gib: 16, cpus: 16, total: 16 },
+    { gib: 64, cpus: 16, total: 32 },
+    { gib: 512, cpus: 32, total: 64 },
+    { gib: 512, cpus: 12, total: 24 },
+    { gib: 512, cpus: 96, total: 64 },
+  ])(
+    "allows $total live sessions with $gib GiB and $cpus CPUs, reserving only extra capacity for users",
+    async ({ gib, cpus, total }) => {
+      vi.useFakeTimers();
+      vi.spyOn(resourceProfile, "getGatewayResourceProfile").mockReturnValue({
+        configured: "auto",
+        profile: "standard",
+        reason: "capacity",
+        memoryLimitBytes: gib * 1024 ** 3,
+        memoryLimitSource: "cgroup-v2",
+        cpus,
+      });
+      const { context: owner } = await createExecution();
+      const [first] = fillLiveSessions(owner, total > 16 ? total - 1 : total);
+      assert(first);
+      const starts: string[] = [];
+      const queue = async (trigger: "event" | "user") => {
+        const { context } = await createExecution({ runId: trigger });
+        context.params.sessionId = trigger;
+        context.params.trigger = trigger;
+        return runTurn(context, () => starts.push(trigger), { liveSession: true });
+      };
+      const internal = queue("event");
+      await vi.advanceTimersByTimeAsync(1);
+      const user = queue("user");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(starts).toEqual(total > 16 ? ["user"] : []);
+      first.handle.close("abort");
+      await Promise.all([user, internal]);
+      expect(starts).toEqual(["user", "event"]);
+    },
+  );
 
   it("gives idle CLI slots to uncancelled user turns first without counting the wait as silence", async () => {
     vi.useFakeTimers();
@@ -356,6 +397,9 @@ describe("plugin-owned CLI execution host boundary", () => {
       const { context: child } = await createExecution({ timeoutMs: 0 });
       child.params.sessionKey = `agent:main:child-${index}`;
       child.params.trigger = "user";
+      if (index % 4 !== 3) {
+        child.params.currentInboundEventKind = "user_request";
+      }
       switch (index % 4) {
         case 0:
           child.params.lane = "subagent";
@@ -396,6 +440,8 @@ describe("plugin-owned CLI execution host boundary", () => {
     );
     const { context: user } = await createExecution({ timeoutMs: 0 });
     user.params.trigger = "user";
+    user.params.spawnedBy = "agent:main:creator";
+    user.params.currentInboundEventKind = "user_request";
     const watchdog = createSessionControllerWatchdog({
       startedAtMs: Date.now(),
       isCurrent: () => true,
