@@ -55,7 +55,7 @@ import { readCompactionAccountingRecorder } from "./run/compaction-accounting-br
 import { resolveEmbeddedSessionContextLimits } from "./run/session-context-limits.js";
 import { readSessionSentTools } from "./session-prompt-state.js";
 import { collectRegisteredToolNames, toSessionToolAllowlist } from "./tool-name-allowlist.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
+import { prepareEmbeddedThinking } from "./utils.js";
 import { flushPendingToolResultsAfterIdle } from "./wait-for-idle-before-flush.js";
 
 export async function executePreparedCompactionSession(runtime: PreparedCompactionRuntime) {
@@ -205,7 +205,8 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
     );
 
     while (true) {
-      attemptedThinking.add(thinkLevel);
+      const thinking = prepareEmbeddedThinking(thinkLevel, effectiveModel);
+      attemptedThinking.add(thinking.providerThinkingLevel ?? "off");
       const systemPromptText = initialSystemPromptText;
       const sessionToolAllowlist = toSessionToolAllowlist(collectRegisteredToolNames(customTools));
       let session: AgentSession | undefined;
@@ -224,7 +225,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           cwd: effectiveCwd,
           modelRegistry,
           model: effectiveModel,
-          thinkingLevel: mapThinkingLevel(mapThinkingLevelForProvider(thinkLevel, effectiveModel)),
+          thinkingLevel: thinking.agentCoreThinkingLevel,
           tools: sessionToolAllowlist,
           customTools,
           sessionManager,

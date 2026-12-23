@@ -93,9 +93,6 @@ export async function prepareEmbeddedRunRuntime(
         effectiveModel,
         attemptedThinking,
         transportConfig,
-        thinking: admitted.thinking,
-        canRetryThinkingLevel: admitted.canRetryThinkingLevel,
-        thinkLevel: admitted.thinkLevel,
         preparedModelProfile: admitted.preparedModelProfile,
         modelContextWindow: admitted.modelContextWindow,
         contextTokenBudget: admitted.contextTokenBudget,
@@ -124,7 +121,7 @@ export async function prepareEmbeddedRunRuntime(
         // A refresh during a request can move to a route that also supports
         // the suggestion. Only the rejecting route should adopt it.
         if (level !== undefined && attempt.attemptedThinking === snapshot().attemptedThinking) {
-          initial.setThinkLevel(level);
+          transport.setThinkLevel(level);
         }
       },
       get authStorage() {
@@ -225,10 +222,7 @@ export async function prepareEmbeddedRunRuntime(
                     api: initialSnapshot.effectiveModel.api,
                     harnessId: initialSnapshot.agentHarness.id,
                     preparedModelProfile,
-                    thinkingDecision: {
-                      thinking: current.thinking,
-                      canRetryThinkingLevel: current.canRetryThinkingLevel,
-                    },
+                    thinkingDecision: initialSnapshot,
                   },
                   preparedModelRuntime: fresh,
                   runParams: {
@@ -265,6 +259,11 @@ export async function prepareEmbeddedRunRuntime(
             return;
           }
           const nextModel: ProviderRuntimeModel = next.effectiveModel;
+          // A transport-only refresh keeps the admitted model policy. Only
+          // a renewal on the same endpoint may keep its negotiated retry.
+          if (nextModel.baseUrl === current.effectiveModel.baseUrl) {
+            candidate.setThinkLevel(current.thinkLevel);
+          }
           transportModel = inheritModelProviderRequestRouteFacts(
             nextModel,
             attachModelProviderRequestTransport(

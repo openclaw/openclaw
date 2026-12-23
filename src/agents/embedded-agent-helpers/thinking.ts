@@ -1,5 +1,6 @@
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
 import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import {
   ALL_THINKING_LEVELS,
@@ -37,19 +38,25 @@ export function pickFallbackThinkingLevel(params: {
   const supported = normalizeStringEntries(
     quoted.length > 0
       ? quoted
-      : fragment.split(/,|\band\b/gi).map((entry) => entry.replace(/^[^a-zA-Z]+|[^a-zA-Z]+$/g, "")),
+      : fragment.split(/,|\band\b/gi).map((entry) => entry.trim().replace(/^[[(]|[\])]$/g, "")),
   );
   if (requiresReasoning) {
     // A mandatory endpoint gets one try at its lowest mutually supported level.
     // Never walk up the advertised list after that level has failed.
-    const advertised = new Set(supported.map((value) => normalizeThinkLevel(value) ?? value));
     const model = resolveOpenAIThinkingApi(params.model?.api) ? params.model : undefined;
+    // A provider's identifier can be a chat alias such as "on" without
+    // meaning "low". Only fold names recognized by the request encoder.
+    const advertised = new Set(
+      supported.map((value) =>
+        model ? normalizeOpenAIReasoningEffort(value) : (normalizeThinkLevel(value) ?? value),
+      ),
+    );
     const wireEffort = (level: ThinkLevel) => {
       if (!model) {
         return level;
       }
       const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
-      return thinkingEnabled ? (normalizeThinkLevel(effort) ?? effort ?? level) : undefined;
+      return thinkingEnabled ? normalizeOpenAIReasoningEffort(effort ?? level) : undefined;
     };
     // Two allowed levels can encode the same effort or reverse their order.
     // Compare what the endpoint saw, keeping the logical rank for opaque names.
@@ -62,7 +69,7 @@ export function pickFallbackThinkingLevel(params: {
       if (!effort || effort === "off" || (advertised.size && !advertised.has(effort))) {
         continue;
       }
-      const rank = THINKING_LEVEL_RANKS[normalizeThinkLevel(effort) ?? level];
+      const rank = THINKING_LEVEL_RANKS[ALL_THINKING_LEVELS.find((id) => id === effort) ?? level];
       if (!minimum || rank < minimum.rank) {
         minimum = { level, effort, rank };
       }

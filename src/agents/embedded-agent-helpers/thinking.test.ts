@@ -114,6 +114,29 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    ["on", "low", "low"],
+    ["tier1", "tier1, tier2", "minimal"],
+  ])(
+    "matches the provider identifier %s without parsing it as a chat command",
+    (minimal, values, expected) => {
+      const model = {
+        api: "openai-completions",
+        id: "test-model",
+        provider: "example",
+        reasoning: true,
+        thinkingLevelMap: { minimal },
+      } as const;
+      expect(
+        pickFallbackThinkingLevel({
+          message: `Reasoning is mandatory for this endpoint. Supported values are: ${values}.`,
+          model,
+          attempted: new Set(["off"]),
+        }),
+      ).toBe(expected);
+    },
+  );
+
   it("keeps punctuation within a quoted provider effort", () => {
     const model = {
       api: "openai-completions",
