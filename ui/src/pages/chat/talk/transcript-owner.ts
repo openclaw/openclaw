@@ -6,6 +6,7 @@ import { getOrCreateWeakOwnerMap } from "../../../../../src/shared/weak-owner-ma
 import {
   normalizeVoiceTranscriptText,
   VOICE_TRANSCRIPT_QUEUE_POLICY,
+  voiceTranscriptEventId,
 } from "../../../../../src/talk/voice-transcript.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { RealtimeTalkTranscript, RealtimeTalkTranscriptItem } from "./shared.ts";
@@ -31,6 +32,7 @@ export class ClientVoiceTranscriptQueue {
 
   constructor(
     readonly queue: BoundedSerialQueue,
+    private readonly voiceSessionId: string,
     private readonly write: (
       entryId: string,
       role: "user" | "assistant",
@@ -82,13 +84,20 @@ export class ClientVoiceTranscriptQueue {
       if (entry.final) {
         this.settle(reservation, normalizeVoiceTranscriptText(entry.text) || undefined);
       }
-      return { ...entry, order: reservation.order };
+      return {
+        ...entry,
+        order: reservation.order,
+        ...(entry.final && reservation.order !== undefined
+          ? { transcriptId: voiceTranscriptEventId(this.voiceSessionId, String(reservation.order)) }
+          : {}),
+      };
     }
     if (entry.final) {
       const text = normalizeVoiceTranscriptText(entry.text);
       if (text) {
         const entryId = String(++this.sequence);
         this.enqueue(() => this.write(entryId, entry.role, text), text.length);
+        return { ...entry, transcriptId: voiceTranscriptEventId(this.voiceSessionId, entryId) };
       }
     }
     return entry;
