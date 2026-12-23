@@ -38,6 +38,7 @@ import {
 } from "../agent-tools.ring-zero-context.js";
 import { withAudioUploadPrompt } from "../audio-upload-fallback.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
+import { resolveProviderRefusal } from "../embedded-agent-runner/run/provider-refusal.js";
 import type {
   NativeAwareEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
@@ -405,6 +406,7 @@ export async function runAgentHarnessAttempt(
         !selection.builtIn &&
         batch?.trackingBatch &&
         result.terminal.kind === "ok" &&
+        !resolveProviderRefusal(result.currentAttemptAssistant ?? result.lastAssistant) &&
         batch.checkReply(result.assistantTexts.at(-1) ?? "")
       ) {
         throw new Error(

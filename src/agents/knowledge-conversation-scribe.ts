@@ -1,8 +1,10 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { parseScribeStatus } from "../shared/scribe-status.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 
 export class ConversationScribeWork {
+  private readonly created = new Map<string, number>();
   private readonly listed = new Map<string, number | undefined>();
   private readonly covered = new Map<string, number>();
   private readonly pending = new Map<string, number | undefined>();
@@ -22,7 +24,7 @@ export class ConversationScribeWork {
   private planned = false;
   private remaining?: number;
   private snapshot?: {
-    sources: { sessionKey: string; updatedAt: number }[];
+    sources: { sessionKey: string; updatedAt: number; createdAt?: number }[];
     unavailable: number;
     start: number;
   };
@@ -111,11 +113,13 @@ export class ConversationScribeWork {
       }
       this.explicitPages = false;
       this.more = data.hasMore === true;
+      const ownJob = parseCronRunScopeSuffix(this.sessionKey).baseSessionKey;
       for (const value of data.sessions) {
         const row = asOptionalRecord(value);
         if (
           typeof row?.key === "string" &&
           row.key !== this.sessionKey &&
+          parseCronRunScopeSuffix(row.key).baseSessionKey !== ownJob &&
           this.eligible(row) &&
           ![row.displayName, row.label].some(
             (s) => typeof s === "string" && s.startsWith("Scribe · "),
@@ -126,6 +130,14 @@ export class ConversationScribeWork {
             this.snapshot = undefined;
             this.remaining = undefined;
             this.planned = false;
+          }
+          if (
+            this.batch &&
+            typeof row.createdAt === "number" &&
+            Number.isSafeInteger(row.createdAt) &&
+            row.createdAt >= 0
+          ) {
+            this.created.set(row.key, row.createdAt);
           }
           this.listed.set(row.key, activity);
         }
@@ -313,7 +325,12 @@ export class ConversationScribeWork {
           Number.isSafeInteger(updatedAt) &&
           updatedAt >= 0
         ) {
-          sources.push({ sessionKey, updatedAt });
+          const createdAt = this.created.get(sessionKey);
+          sources.push({
+            sessionKey,
+            updatedAt,
+            ...(createdAt !== undefined ? { createdAt } : {}),
+          });
         } else {
           unavailable++;
         }
@@ -370,10 +387,12 @@ export class ConversationScribeWork {
   checkReply(finalText: string) {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
     const state = parseScribeStatus(text)?.state;
-    return state === "failed" ? undefined : this.check(state === "needs-attention");
+    return state === "failed"
+      ? undefined
+      : this.check(state === "needs-attention", this.trackingBatch && !state);
   }
 
-  check(allowIncomplete = false): string | undefined {
+  check(allowIncomplete = false, missingReport = false): string | undefined {
     if (!this.batch && allowIncomplete && !this.incompleteHistory.size) {
       return undefined;
     }
@@ -429,6 +448,9 @@ export class ConversationScribeWork {
     if (!hint && this.incompleteHistory.size && !allowIncomplete) {
       hint =
         "Some planned histories are incomplete. Retry each affected offset once with conversationOnly: true, limit: 1, maxChars: 64000 if not already tried. Keep unresolved checkpoints unchanged and end with Scribe status: needs attention and counts of learned, skipped and incomplete conversations. Do not report incomplete sources as learned.";
+    }
+    if (!hint && missingReport) {
+      hint = `Report this completed batch with Scribe status: on and counts of conversations learned, skipped, incomplete and remaining (${this.remaining ?? 0}). Do not repeat writes.`;
     }
     if (!hint) {
       return undefined;

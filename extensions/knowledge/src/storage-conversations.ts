@@ -53,13 +53,39 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
   }
   const pages = [...parts]
     .toSorted(([a], [b]) => b - a)
-    .map(([n, note]) => ({ n, note, lines: note.body.split("\n") }));
+    .map(([n, note]) => {
+      const lines = note.body.split("\n");
+      const byKey = new Map<string, number[]>();
+      const legacy: number[] = [];
+      for (const [index, line] of lines.entries()) {
+        if (!line) {
+          continue;
+        }
+        const [key, stamp] = line.split("\t", 2);
+        if (!key || !stamp || !Number.isFinite(Date.parse(stamp))) {
+          legacy.push(index);
+          continue;
+        }
+        const positions = byKey.get(key) ?? [];
+        positions.push(index);
+        byKey.set(key, positions);
+      }
+      return { n, note, lines, byKey, legacy };
+    });
   return {
     last: pages[0],
     locate(key: string) {
       let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
       for (const page of pages) {
-        const cursor = checkpointCursor(page.lines, key);
+        const positions = page.byKey.get(key) ?? [];
+        if (!positions.length && !page.legacy.length) {
+          continue;
+        }
+        const cursor = checkpointCursor(
+          page.lines,
+          key,
+          page.legacy.length ? [...positions, ...page.legacy].toSorted((a, b) => a - b) : positions,
+        );
         if (cursor && (!match || cursor.through > match.cursor.through)) {
           match = { page, cursor };
         }
@@ -78,7 +104,11 @@ type ConversationCursor = {
 const checkpointStamp =
   /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)|\d{13})\b/giu;
 
-function checkpointCursor(lines: string[], key: string): ConversationCursor | undefined {
+function checkpointCursor(
+  lines: string[],
+  key: string,
+  positions: number[],
+): ConversationCursor | undefined {
   let cursor: ConversationCursor | undefined;
   let mentioned = false;
   const ambiguous = () =>
@@ -87,7 +117,8 @@ function checkpointCursor(lines: string[], key: string): ConversationCursor | un
         key +
         " is ambiguous. Preserve its last learned time and put that key and its ISO timestamp on one row before continuing.",
     );
-  for (const [index, line] of lines.entries()) {
+  for (const index of positions) {
+    const line = lines[index]!;
     if (!line.includes(key)) {
       continue;
     }
@@ -181,13 +212,12 @@ function publishedWindow(
 
 export class StorageConversations extends StorageIngestion {
   async planConversations(
-    input: ConversationPlanInput & { batchLimit?: number; unavailable?: number },
+    input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
   ) {
+    const scheduled = "batchLimit" in input;
     if (
-      !(input.batchLimit !== undefined
-        ? Check(ConversationInventory, input)
-        : Check(ConversationPlanInput, input)) ||
+      !(scheduled ? Check(ConversationInventory, input) : Check(ConversationPlanInput, input)) ||
       access.scope.visibility !== "private"
     ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
@@ -201,13 +231,9 @@ export class StorageConversations extends StorageIngestion {
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
-      const sources =
-        input.batchLimit !== undefined
-          ? input.sources.toSorted(
-              (a, b) => a.updatedAt - b.updatedAt || a.sessionKey.localeCompare(b.sessionKey),
-            )
-          : input.sources;
-      for (const { sessionKey, updatedAt } of sources) {
+      const priority = new Map<string, number>();
+      for (const source of input.sources) {
+        const { sessionKey, updatedAt } = source;
         if (
           sessionKey.startsWith("agent:") &&
           !sessionKey.startsWith("agent:" + access.agentId + ":")
@@ -228,6 +254,13 @@ export class StorageConversations extends StorageIngestion {
             ...(cursor.requestId ? { requestId: cursor.requestId } : {}),
           });
         } else {
+          if (scheduled) {
+            const createdAt =
+              "createdAt" in source && typeof source.createdAt === "number"
+                ? source.createdAt
+                : updatedAt;
+            priority.set(sessionKey, cursor?.listedAt ?? cursor?.through ?? createdAt);
+          }
           pending.push(sessionKey);
           if (cursor) {
             const { requestId, through } = cursor;
@@ -249,7 +282,10 @@ export class StorageConversations extends StorageIngestion {
           }
         }
       }
-      return { pending, covered, ...(previousCursors.length ? { previousCursors } : {}) };
+      const ordered = scheduled
+        ? pending.toSorted((a, b) => priority.get(a)! - priority.get(b)! || a.localeCompare(b))
+        : pending;
+      return { pending: ordered, covered, ...(previousCursors.length ? { previousCursors } : {}) };
     });
   }
   async finishConversation(

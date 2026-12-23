@@ -648,7 +648,13 @@ export function createSessionsListTool(opts?: {
         const retained = rows.flatMap((row, index) =>
           unavailableRows.has(row) || !visible[index]
             ? []
-            : [{ row, offset: sessions[index]!.offset }],
+            : [
+                {
+                  row,
+                  offset: sessions[index]!.offset,
+                  createdAt: sessions[index]!.entry.createdAt,
+                },
+              ],
         );
         const retainedRows = retained.map(({ row }) => row);
         let enrichmentOmitted = false;
@@ -681,6 +687,14 @@ export function createSessionsListTool(opts?: {
         if (
           opts?.compact?.({
             ...result,
+            sessions: retained.map(({ row, createdAt }) => ({
+              key: row.key,
+              label: row.label,
+              displayName: row.displayName,
+              archived: row.archived,
+              updatedAt: row.updatedAt,
+              createdAt,
+            })),
             listOffset: initialOffset,
             archived,
             fullInventory:

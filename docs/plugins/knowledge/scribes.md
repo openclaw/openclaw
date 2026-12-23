@@ -57,7 +57,7 @@ original title. If setup stopped before scheduling, choose **Turn on** next to
 - **Learn from chat history** saves decisions, preferences, commitments, and
   lessons. Defaults: this agent’s active chats from the last 30 days, daily at
   4 AM. See **Recent runs** for remaining chats. Later runs skip unchanged chats
-  and retry incomplete reads. Keep all conversation checkpoint notes active.
+  and retry incomplete reads.
 - **Learn from Granola** turns each meeting into a meeting page and saves its
   decisions and commitments. It needs the [Granola plugin](#the-granola-plugin).
   Ongoing runs check on weekdays at 10 AM, 2 PM, and 6 PM. Defaults are meetings
@@ -103,11 +103,11 @@ memories** to copy them too.
 
 Scribes remember what they have read, so later runs skip it. A mail thread
 or Notion page is read again only when it changes.
-Progress is stored with the agent's private store, not on pages, and is backed up
-and removed with it.
+Keep the original and numbered **Learn from conversations** checkpoint notes
+active. Archiving them can make chat history appear unread again.
 
-If you have an older `Knowledge scribe checkpoint · <scribe>` note page, the first
-run imports it. You can archive the page afterwards.
+Other scribes that import an older checkpoint note into private store progress
+no longer need that note after import.
 
 ### The Granola plugin
 
@@ -377,7 +377,7 @@ Per-run targets:
 
 | Scribe                  | Scheduled run                                         | One-time run          |
 | ----------------------- | ----------------------------------------------------- | --------------------- |
-| Learn from chat history | All time: 8 pending chats, oldest activity first      | Every pending chat    |
+| Learn from chat history | All time: 8 chats, oldest unreviewed first            | Every pending chat    |
 | Learn from Granola      | 4 meetings                                            | Every pending meeting |
 | Learn from Mail         | 10 threads, oldest change first; triages at most 80   | Every listed thread   |
 | Learn from Notion       | 8 pages, oldest edit first; fetches at most 40        | Every listed page     |

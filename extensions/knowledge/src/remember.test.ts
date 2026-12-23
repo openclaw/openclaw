@@ -216,6 +216,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(checkpoint).toContain("agent:main:quiet");
   const chats = Array.from({ length: 18 }, (_, i) => ({
     sessionKey: `agent:main:batch-${i}`,
+    createdAt: updatedAt + i,
     updatedAt: updatedAt + i,
   }));
   for (const [start, end] of [
@@ -223,6 +224,9 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     [8, 16],
     [16, 18],
   ] as const) {
+    if (start <= 9) {
+      chats[9]!.updatedAt += 100;
+    }
     const inventory = chats.slice(0, start === 0 ? 17 : 18).toReversed();
     f.owner.tool.toolBindings = {
       knowledge_conversation_inventory: () => ({ sources: inventory, batchLimit: 8 }),
