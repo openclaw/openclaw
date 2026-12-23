@@ -175,6 +175,34 @@ describe("configured plugin install release step", () => {
       pluginIds: ["kimi"],
     },
     {
+      source: "enabled self-hosted K3 alongside Moonshot during release backfill",
+      cfg: {
+        plugins: { entries: { kimi: { enabled: true } } },
+        models: {
+          providers: {
+            kimi: {
+              baseUrl: "https://models.example.test/v1",
+              api: "openai-completions",
+              models: [],
+            },
+          },
+        },
+        agents: { defaults: { model: "kimi/kimi-k3" } },
+      },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi", "moonshot"],
+    },
+    {
+      source: "hosted kimi-code alias during release backfill",
+      cfg: {
+        models: {
+          providers: { "kimi-code": { baseUrl: "https://api.kimi.com/coding/", models: [] } },
+        },
+      },
+      env: { KIMI_API_KEY: "test-shared-key" },
+      pluginIds: ["kimi"],
+    },
+    {
       source: "explicit Moonshot search alongside Kimi during release backfill",
       cfg: {
         plugins: { entries: { kimi: { enabled: true } } },

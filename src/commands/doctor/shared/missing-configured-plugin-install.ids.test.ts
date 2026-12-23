@@ -24,24 +24,31 @@ describe("Doctor plugin installation intent", () => {
   });
 
   it.each([
-    ["https://models.example.test/v1", true],
-    ["https://api.kimi.com/coding/v1", false],
-    ["https://api.kimi.com/coding/", false],
-  ] as const)("distinguishes the Kimi endpoint %s during discovery", (baseUrl, moonshot) => {
-    const cfg: OpenClawConfig = {
-      models: { providers: { kimi: { baseUrl, api: "openai-completions", models: [] } } },
-      agents: { defaults: { model: "kimi/kimi-k3" } },
-    };
-    const env = { KIMI_API_KEY: "test-shared-key" };
-    expect(collectConfiguredOfficialProviderPluginIds({ cfg, env })).toEqual(
-      moonshot ? ["kimi", "moonshot"] : ["kimi"],
-    );
-    for (const mode of ["selected", "backfill"] as const) {
-      expect(collectConfiguredWebSearchPluginIds(cfg, env, mode)).toEqual(
-        moonshot ? ["moonshot"] : [],
+    ["kimi", "https://models.example.test/v1", false, true],
+    ["kimi", "https://models.example.test/v1", true, true],
+    ["kimi-code", "https://models.example.test/v1", true, true],
+    ["kimi-code", "https://api.kimi.com/coding/", false, false],
+    ["kimi", "https://api.kimi.com/coding/v1", false, false],
+    ["kimi", "https://api.kimi.com/coding/", false, false],
+  ] as const)(
+    "distinguishes %s at %s with plugin entry %s",
+    (provider, baseUrl, enabled, moonshot) => {
+      const cfg: OpenClawConfig = {
+        plugins: enabled ? { entries: { kimi: { enabled: true } } } : undefined,
+        models: { providers: { [provider]: { baseUrl, api: "openai-completions", models: [] } } },
+        agents: { defaults: { model: `${provider}/kimi-k3` } },
+      };
+      const env = { KIMI_API_KEY: "test-shared-key" };
+      expect(collectConfiguredOfficialProviderPluginIds({ cfg, env })).toEqual(
+        moonshot ? ["kimi", "moonshot"] : ["kimi"],
       );
-    }
-  });
+      for (const mode of ["selected", "backfill"] as const) {
+        expect(collectConfiguredWebSearchPluginIds(cfg, env, mode)).toEqual(
+          moonshot ? ["moonshot"] : [],
+        );
+      }
+    },
+  );
 
   it.each<{
     name: string;
