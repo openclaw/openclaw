@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { isFailoverError } from "../../agents/failover/error.js";
+import { FailoverError, isFailoverError } from "../../agents/failover/error.js";
 import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import type { IsolatedCompletionResult } from "../../agents/isolated-completion.js";
 import { recordModelFallbackStop } from "../../agents/model-fallback-stop.js";
@@ -102,7 +102,7 @@ function resolveIsolatedTimeoutMs(value: number | undefined): number {
   return timeoutMs;
 }
 
-function isIsolatedRateLimit(error: unknown): boolean {
+function isIsolatedRateLimit(error: unknown): error is Error {
   if (error instanceof IsolatedCompletionError) {
     return error.retryableRateLimit;
   }
@@ -214,6 +214,20 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     const deadline = performance.now() + timeoutMs;
     const primary = runIsolatedCompletion(input);
     let liveRateLimit: IsolatedCompletionError | undefined;
+    const prepareFallbackError = (error: Error, provider: string, model: string): Error => {
+      if (!(error instanceof IsolatedCompletionError)) {
+        return error;
+      }
+      liveRateLimit ??= error;
+      return new FailoverError(error.message, {
+        reason: "rate_limit",
+        provider,
+        model,
+        status: error.cause?.status,
+        cause: error,
+      });
+    };
+    let primaryError: Error;
     try {
       return await primary;
     } catch (error) {
@@ -224,7 +238,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       if (hasModelFallbackStop(error)) {
         throw error;
       }
-      liveRateLimit = error instanceof IsolatedCompletionError ? error : undefined;
+      primaryError = prepareFallbackError(error, input.provider, input.model);
     }
     const { runWithModelFallback } = await import("../../agents/model-fallback-runner.js");
     const { result } = await runWithModelFallback({
@@ -239,7 +253,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
       abortSignal: signal,
       run: async (provider, model, options) => {
         if (options?.modelRoutingProvenance.stage === "initial") {
-          return primary;
+          throw primaryError;
         }
         try {
           signal?.throwIfAborted();
@@ -258,8 +272,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
           });
         } catch (error) {
           if (isIsolatedRateLimit(error)) {
-            liveRateLimit ??= error instanceof IsolatedCompletionError ? error : undefined;
-            throw error;
+            throw prepareFallbackError(error, provider, model);
           }
           throw new IsolatedFallbackStop(error);
         }

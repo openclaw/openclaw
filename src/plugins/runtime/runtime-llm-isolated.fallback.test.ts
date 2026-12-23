@@ -11,6 +11,12 @@ import {
 import { PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
 
+const classifyProviderFailure = vi.hoisted(() => vi.fn());
+vi.mock("../provider-failover.js", () => ({
+  classifyProviderFailoverSignalWithPlugin: classifyProviderFailure,
+}));
+
+const { getPluginRuntimeGenerationRegistry } = await import("./generation-state.js");
 const { createTestOperatorAuthority } =
   await import("../../agents/admitted-run-context.test-support.js");
 const { withGatewayToolCallerIdentity } =
@@ -36,6 +42,7 @@ function weeklyLimit() {
 beforeEach(() => {
   resetIsolatedCompletionTestState();
   mocks.runCliAgent.mockReset();
+  classifyProviderFailure.mockReset();
   harness.mockReset().mockImplementation(async () => isolatedReply("backup report"));
   mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("claude-cli");
   registerIsolatedHarness({ id: "openclaw", runIsolatedCompletionV2: harness });
@@ -254,6 +261,25 @@ it("keeps the primary's retry guidance after every model returns a live rate lim
   harness
     .mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"))
     .mockResolvedValueOnce(isolatedErrorReply("429 backup limit; Retry-After: 60 seconds"));
+  await expect(complete()).rejects.toMatchObject({
+    code: "LLM_COMPLETION_OUTPUT_REJECTED",
+    message: "429 primary limit; Retry-After: 30 seconds",
+  });
+  expect(harness).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the primary's retry guidance when only the backup's plugin recognizes its limit", async () => {
+  mocks.resolveCliRuntimeExecutionProvider.mockReset();
+  classifyProviderFailure.mockImplementation(({ context }) =>
+    context.errorType === "rate_limit_error" && getPluginRuntimeGenerationRegistry()
+      ? "rate_limit"
+      : undefined,
+  );
+  harness
+    .mockResolvedValueOnce(isolatedErrorReply("429 primary limit; Retry-After: 30 seconds"))
+    .mockResolvedValueOnce({
+      assistant: { ...isolatedAssistant([], "error"), errorType: "rate_limit_error" },
+    });
   await expect(complete()).rejects.toMatchObject({
     code: "LLM_COMPLETION_OUTPUT_REJECTED",
     message: "429 primary limit; Retry-After: 30 seconds",
