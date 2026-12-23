@@ -150,29 +150,33 @@ export function createDeviceEnrollment(inputs: {
           signal ?? AbortSignal.timeout(10000),
           operationId,
         );
-      const waitUntil = Date.now() + APPROVAL_WAIT_MS;
+      const approvalExpiresAtMs = Date.now() + APPROVAL_WAIT_MS;
+      const assertApproval = () => {
+        if (Date.now() >= approvalExpiresAtMs) {
+          throw new MembershipApprovalExpired();
+        }
+        assertCurrent();
+      };
       entry.completing = true;
       try {
-        assertCurrent();
+        assertApproval();
         let proof = await readProof();
         while (proof === null && current(entry)) {
-          if (Date.now() >= waitUntil) {
-            return { ok: false, refused: "approval_expired" };
-          }
           await sleep(PROOF_POLL_MS, undefined, signal ? { signal } : undefined);
-          assertCurrent();
+          assertApproval();
           proof = await readProof();
         }
         if (proof === null || !current(entry)) {
           return { ok: false, refused: "device_not_confirmed" };
         }
+        assertApproval();
         entry.result = await inputs.recovery.complete(entry.connection, operationId, proof, {
           request: entry.request,
           ...(entry.request.role === "member"
             ? { memberAccountId: entry.request.accountId, approvedBy: member?.peerKey ?? "owner" }
             : { approvedBy: actor.peerKey ?? "owner" }),
           assertCurrent() {
-            assertCurrent();
+            assertApproval();
             if (!current(entry)) {
               throw new Error("Device request expired");
             }

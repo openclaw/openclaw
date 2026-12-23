@@ -222,28 +222,47 @@ it("keeps an owner request open across a late restart and refuses its code once 
   );
 });
 
-it.each(["wait", "signature"])(
-  "asks for approval again when the %s expires before the device confirms",
-  async (limit) => {
+it.each(["while waiting", "during the last check", "before the write", "with its signature"])(
+  "asks for approval again when an approval expires %s",
+  async (when) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const f = fixture();
     const api = f.open();
     await api.serve(signal);
     const waiting = api.pending()!;
-    f.claim.mockResolvedValueOnce(null);
+    const expire = () => vi.setSystemTime(Date.now() + 2 * 60_000);
+    if (when === "during the last check") {
+      f.claim.mockImplementationOnce(async () => {
+        expire();
+        return { proof: true };
+      });
+    } else if (when !== "before the write") {
+      f.claim.mockResolvedValueOnce(null);
+    }
+    const written = vi.fn();
+    f.complete.mockImplementation(async (...args: unknown[]) => {
+      if (when === "before the write" && !written.mock.calls.length) {
+        written("attempt");
+        expire();
+      }
+      (args[3] as { assertCurrent: () => void }).assertCurrent();
+      written("commit");
+      return true;
+    });
     let checks = 0;
     const approval = api.approve(waiting.operationId, waiting.code, () => {
-      if (limit === "signature" && ++checks > 1) {
+      if (when === "with its signature" && ++checks > 1) {
         throw new MembershipApprovalExpired();
       }
     });
-    if (limit === "wait") {
-      vi.setSystemTime(Date.now() + 2 * 60_000);
+    if (when === "while waiting") {
+      expire();
     }
     expect(await approval).toEqual({ ok: false, refused: "approval_expired" });
-    expect(f.complete).not.toHaveBeenCalled();
+    expect(written).not.toHaveBeenCalledWith("commit");
     expect(api.pending()).toEqual(waiting);
     expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+    expect(written).toHaveBeenCalledWith("commit");
   },
 );
 

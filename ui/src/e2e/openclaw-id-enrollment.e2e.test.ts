@@ -184,7 +184,7 @@ suite.define(() => {
           });
         }
         expired.resolve();
-        await dialog.getByText("Your approval timed out", { exact: false }).waitFor();
+        await dialog.getByText("Your approval expired", { exact: false }).waitFor();
         await dialog.getByText(device.code).waitFor();
         if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
           await page.screenshot({

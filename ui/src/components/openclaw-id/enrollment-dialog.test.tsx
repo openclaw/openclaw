@@ -132,7 +132,7 @@ it("asks the owner to approve again when their approval expires before the reque
     Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
   );
   click("Approve device");
-  await shows("Your approval timed out");
+  await shows("Your approval expired");
   await shows(pending.code);
   expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
   expect(button("Approve device")?.disabled).toBe(true);
@@ -141,7 +141,24 @@ it("asks the owner to approve again when their approval expires before the reque
   request.mockResolvedValueOnce({ ok: true });
   click("Approve device");
   await shows("Device approved");
-  expect(document.body.textContent).not.toContain("Your approval timed out");
+  expect(document.body.textContent).not.toContain("Your approval expired");
+});
+
+it("does not ask to approve again when a different request replaced the expired one", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  const next = { ...device(), operationId: "next", code: "WXYZ-6789" };
+  request.mockRejectedValueOnce(
+    Object.assign(new Error("private-detail"), { details: { code: "approval_expired" } }),
+  );
+  request.mockResolvedValueOnce({ pending: next });
+  click("Approve device");
+  await shows(next.code);
+  expect(document.body.textContent).not.toContain("Your approval expired");
+  expect(button("Approve device")?.disabled).toBe(true);
 });
 
 it("does not offer approval for an expired request", async () => {

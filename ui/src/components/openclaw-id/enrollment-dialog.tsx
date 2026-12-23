@@ -46,7 +46,7 @@ export function EnrollmentReview(props: {
   let changed = false;
   const [view, setView] = createSignal<EnrollmentView>("common.loading");
   const [confirmed, setConfirmed] = createSignal(false);
-  const [approveAgain, setApproveAgain] = createSignal(false);
+  const [approveAgain, setApproveAgain] = createSignal<string | null>(null);
   const pending = () => {
     const state = view();
     return typeof state === "object" ? state : null;
@@ -81,7 +81,7 @@ export function EnrollmentReview(props: {
     }
     active = true;
     if (!background) {
-      setApproveAgain(false);
+      setApproveAgain(null);
     }
     if (!previous) {
       setConfirmed(false);
@@ -148,7 +148,7 @@ export function EnrollmentReview(props: {
       }
     } catch (error) {
       if (device && openClawIdErrorCode(error) === "approval_expired") {
-        setApproveAgain(true);
+        setApproveAgain(device.operationId);
         changed = true;
       } else if (!disposed && props.current()) {
         expiry.cancel();
@@ -201,7 +201,7 @@ export function EnrollmentReview(props: {
         >
           {(device) => (
             <>
-              <Show when={approveAgain()}>
+              <Show when={approveAgain() === device.operationId}>
                 <p role="status">{t("openclawId.enrollmentApproveAgain")}</p>
               </Show>
               <strong>

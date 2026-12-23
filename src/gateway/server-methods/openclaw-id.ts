@@ -588,7 +588,7 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     if (approval.refused === "approval_expired") {
       refuse(opts, {
         code: "approval_expired",
-        detail: "The new device didn’t confirm in time. Compare the codes and approve it again.",
+        detail: "Your approval expired. Compare the codes and approve the device again.",
       });
       return;
     }
