@@ -47,17 +47,18 @@ it.skipIf(process.platform === "win32")(
       env: {
         NODE_OPTIONS: `--import=${probe}`,
         OPENCLAW_TEST_LATE_IMPORT_LOG: log,
+        OPENCLAW_NIX_MODE: undefined,
         OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
       },
     });
     await instance.startGateway();
     expect(await instance.entrypoint()).toEqual([expect.stringMatching(/^dist\/index\.m?js$/u)]);
     await vi.waitFor(
-      async () => {
+      () => {
         const logs = instance?.logs();
         expect(logs).toMatch(/startup (?:phase|trace): post-ready\.startup-maintenance \d/u);
         expect(logs).toContain("Session registry maintenance completed");
-        expect(await readFile(`${log}.plugin-maintenance`, "utf8")).toBe("0");
+        expect(existsSync(`${log}.plugin-maintenance-read`)).toBe(true);
       },
       { timeout: 60_000, interval: 250 },
     );

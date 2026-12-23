@@ -16,7 +16,14 @@ if (log) {
   }
   if (isMainThread) {
     if (process.argv[2] === "update" && process.argv[3] === "plugins") {
-      process.once("exit", (code) => fs.writeFileSync(`${log}.plugin-maintenance`, String(code)));
+      process.env.OPENCLAW_TEST_HOLD_SQLITE_READ = "1";
+    } else if (
+      process.env.OPENCLAW_TEST_HOLD_SQLITE_READ &&
+      process.argv[2] === "--openclaw-sqlite-readonly-child"
+    ) {
+      fs.writeFileSync(`${log}.plugin-maintenance-read`, "");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 240_000);
+      process.exit(1);
     }
     const workerThreads = createRequire(import.meta.url)("node:worker_threads");
     const Worker = workerThreads.Worker;
