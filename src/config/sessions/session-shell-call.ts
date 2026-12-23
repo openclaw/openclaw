@@ -88,6 +88,18 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
+    moveToBackground: () =>
+      applySessionEntryOperation(
+        target,
+        { kind: "shell-call", runId, background: true, expected },
+        {
+          ...sessionEntryCommitGuardOptions(assertCurrent),
+          preserveActivity: true,
+          skipMaintenance: true,
+          requireWriteSuccess: true,
+          result: "none",
+        },
+      ),
     recordDeferredOutcome: async (
       outcome: DeferredShellOutcome,
       options?: { requireAdmittingWriter: true },

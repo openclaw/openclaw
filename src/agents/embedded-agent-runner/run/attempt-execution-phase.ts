@@ -172,14 +172,24 @@ export async function runEmbeddedAttemptExecutionPhase(
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
     background: {
-      available: () =>
-        !!attempt.onBackgroundTranscript &&
-        !attempt.sessionManager &&
-        !attempt.nativePlacementSandbox &&
-        isModelCallActive() &&
-        sessionRuntime.sessionManager.isPersisted() &&
-        !sessionRuntime.sessionManager.hasPendingToolResults?.() &&
-        !hasPendingSessionManagerWrite(sessionRuntime.sessionManager),
+      available: () => {
+        const manager = sessionRuntime.sessionManager;
+        const pending = manager.getPendingIds?.() ?? [];
+        return (
+          !!attempt.onBackgroundTranscript &&
+          !attempt.sessionManager &&
+          !attempt.nativePlacementSandbox &&
+          manager.isPersisted() &&
+          !hasPendingSessionManagerWrite(manager) &&
+          (pending.length
+            ? pending.every((id) => toolBase.admittedShellCalls.has(id))
+            : isModelCallActive())
+        );
+      },
+      prepare: () =>
+        sessionRuntime.sessionManager.hasPendingToolResults?.()
+          ? toolBase.moveShellCalls
+          : undefined,
       detach: () => {
         if (!sessionRuntime.detachBackgroundTranscript()) {
           return false;

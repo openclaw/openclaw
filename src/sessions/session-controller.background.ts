@@ -116,6 +116,10 @@ export function canMoveSessionOperationToBackground(operation?: ReplyOperation):
   );
 }
 
+export function prepareSessionBackgroundMove(operation: ReplyOperation) {
+  return foregroundAttempt(operation)?.attachment.handle.prepareBackgroundMove?.();
+}
+
 export function moveSessionOperationToBackground(
   operation: ReplyOperation,
   runId: string,

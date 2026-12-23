@@ -335,6 +335,11 @@ export function reduceSessionEntryPatch(
         };
       }
       if (!call) {
+        if (previous && operation.background) {
+          return {
+            pendingShellCalls: packPendingShellRuns([{ ...previous, background: true }, ...others]),
+          };
+        }
         return previous ? { pendingShellCalls: pending } : null;
       }
       if (!call.callId) {

@@ -1,5 +1,7 @@
 import { restartResumeSkipReason } from "../../../config/sessions/session-run-lifecycle-projection.js";
 import { admitSessionShellCall } from "../../../config/sessions/session-shell-call.js";
+import type { DeferredShellOutcome } from "../../../config/sessions/transcript-shell-receipt.js";
+import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import {
@@ -34,6 +36,7 @@ export function createShellCallAdmission(
     | "sourceReplyDeliveryMode"
     | "admittedRunContext"
   >,
+  onAdmitted?: (callId: string, move: () => Promise<void>) => void,
 ) {
   if (
     attempt.oneShotCliRun ||
@@ -162,8 +165,22 @@ export function createShellCallAdmission(
     });
     if (moved && replyOperation) {
       assertSessionControllerOperation(replyOperation);
-      return { ...receipt, recordBackgroundOutcome: receipt.recordDeferredOutcome };
+    } else if (replyOperation && onAdmitted) {
+      onAdmitted(callId, receipt.moveToBackground);
+      emitAgentEvent({
+        runId,
+        sessionKey: target.sessionKey,
+        stream: "run_status",
+        data: { phase: "running_tool" },
+      });
     }
-    return receipt;
+    return {
+      ...receipt,
+      recordBackgroundOutcome: async (outcome: DeferredShellOutcome) => {
+        if (getBackgroundSessionOperation(replyOperation)) {
+          await receipt.recordDeferredOutcome(outcome);
+        }
+      },
+    };
   };
 }
