@@ -15,6 +15,7 @@ import {
 } from "../../gateway/device-revocation.js";
 import { readInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import * as operatorCapture from "../../gateway/operator-run-authority.js";
+import { readQueuedChatInputAdmission } from "../../gateway/queued-chat-input-admission.js";
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
@@ -42,6 +43,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
+import * as userTurnTranscript from "../../sessions/user-turn-transcript.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createOpenClawTestState,
@@ -246,7 +248,7 @@ describe("sessions_send dispatch admission", () => {
     await state.cleanup();
   });
 
-  it.each(["active", "notify"] as const)(
+  it.each(["active", "notify", "completed while staging"] as const)(
     "uses the caller's bound Gateway for %s peer delivery outside a request",
     async (mode) => {
       const { context, owner, source } = operatorFixture("bound-send");
@@ -270,7 +272,7 @@ describe("sessions_send dispatch admission", () => {
       }
       const { handle, queueMessage } = createDurableSessionsSendTestRun("active-peer");
       const close =
-        mode === "active"
+        mode !== "notify"
           ? await setSessionsSendTestActiveRun(
               "target-session",
               handle,
@@ -279,6 +281,29 @@ describe("sessions_send dispatch admission", () => {
               config,
             )
           : undefined;
+      const createRecorder = userTurnTranscript.createUserTurnTranscriptRecorder;
+      const staging =
+        mode === "completed while staging"
+          ? vi
+              .spyOn(userTurnTranscript, "createUserTurnTranscriptRecorder")
+              .mockImplementation((options) => {
+                const recorder = createRecorder(options);
+                const stage = recorder.stageApproved!;
+                recorder.stageApproved = async (input) => {
+                  const admitted = await stage(input);
+                  await close?.();
+                  return admitted;
+                };
+                return recorder;
+              })
+          : undefined;
+      const callGateway = mockAgentGateway(async () => {
+        expect(readQueuedChatInputAdmission(runId)).toMatchObject({
+          target: { runId, sessionId: "target-session", sessionKey: targetSessionKey },
+          reclaimCancelledSourceTurn: true,
+        });
+        return { runId };
+      });
       try {
         const result = await withGatewayToolCallerIdentity(
           {
@@ -289,7 +314,7 @@ describe("sessions_send dispatch admission", () => {
             gatewayContextResolver: () => context,
           },
           () =>
-            createTool({ callGateway: mockGateway() }).execute("peer-delivery", {
+            createTool({ callGateway }).execute("peer-delivery", {
               sessionKey: targetSessionKey,
               message: "Review the updated report",
               timeoutSeconds: 0,
@@ -301,6 +326,15 @@ describe("sessions_send dispatch admission", () => {
           expect(drainSystemEvents(targetSessionKey)).toEqual([
             expect.stringContaining("Review the updated report"),
           ]);
+        } else if (mode === "completed while staging") {
+          expect(result.details, JSON.stringify(result.details)).toMatchObject({
+            status: "accepted",
+            targetDisposition: "queued",
+          });
+          expect(queueMessage).not.toHaveBeenCalled();
+          expect(requestParams(callGateway, "agent")).toMatchObject([
+            { sessionKey: targetSessionKey, idempotencyKey: runId },
+          ]);
         } else {
           expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "accepted",
@@ -309,6 +343,7 @@ describe("sessions_send dispatch admission", () => {
           expect(queueMessage).toHaveBeenCalledOnce();
         }
       } finally {
+        staging?.mockRestore();
         await close?.();
         grant.release();
         source.release();

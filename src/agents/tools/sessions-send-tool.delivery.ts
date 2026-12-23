@@ -378,18 +378,20 @@ export async function trySessionsSendActiveRunDelivery(
               "cancelled",
               accepted,
             ));
-          releaseCleanup = activeOperation.registerExecutionCleanup(settle);
-          retainSettlement = () =>
-            registerReplyOperationSuccessorBarrier({
-              operation: activeOperation,
-              sessionId: activeRunSessionId,
-              sessionKeys: [params.sessionStoreTarget.canonicalKey],
-              deferUntilClear: true,
-              start: async () => {
-                await settle();
-                releaseCleanup?.();
-              },
-            });
+          if (!activeOperation.result) {
+            releaseCleanup = activeOperation.registerExecutionCleanup(settle);
+            retainSettlement = () =>
+              registerReplyOperationSuccessorBarrier({
+                operation: activeOperation,
+                sessionId: activeRunSessionId,
+                sessionKeys: [params.sessionStoreTarget.canonicalKey],
+                deferUntilClear: true,
+                start: async () => {
+                  await settle();
+                  releaseCleanup?.();
+                },
+              });
+          }
         }
         return steerSessionControllerOperation({
           operation: activeOperation,
