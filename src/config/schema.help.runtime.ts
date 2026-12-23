@@ -512,6 +512,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Per-agent override for tool profile selection when one agent needs a different capability baseline. Use this sparingly so policy differences across agents stay intentional and reviewable.",
   "agents.entries.*.tools.alsoAllow":
     "Per-agent additive allowlist for tools on top of global and profile policy. Keep narrow to avoid accidental privilege expansion on specialized agents.",
+  "agents.entries.*.tools.toolSearch":
+    "Enable or disable Tool Search for this agent. Omit to inherit the global setting. Sending all allowed tool schemas directly can increase prompt size.",
   "agents.entries.*.tools.codeMode":
     "Per-agent Code Mode options. Explicit enabled overrides the shared model and global activation defaults; an agent-specific model codeMode override wins. Other options merge over tools.codeMode without changing activation.",
   "agents.entries.*.tools.swarm":

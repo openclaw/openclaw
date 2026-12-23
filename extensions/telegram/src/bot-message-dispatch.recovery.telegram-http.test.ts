@@ -436,6 +436,98 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(early).toMatchObject({ failedBeforeSend: 0, failedAfterSend: 1 });
   });
 
+  it.each([
+    { name: "sends an unchanged file once", final: "draft", expected: ["draft"] },
+    {
+      name: "adds no notice when the final is only the sent file",
+      final: "draft",
+      finalText: undefined,
+      expected: ["draft"],
+    },
+    { name: "sends a rewritten file again", final: "revised", expected: ["draft", "revised"] },
+    { name: "sends a rejected file again", final: "draft", reject: true, expected: ["draft"] },
+    {
+      name: "sends a file that a hook replaced in the early reply",
+      final: "draft",
+      swap: true,
+      expected: ["other", "draft"],
+    },
+  ])("$name when each reply has its own copy", async (testCase) => {
+    const { final, reject, swap, expected } = testCase;
+    const finalText = "finalText" in testCase ? testCase.finalText : "Final text.";
+    const { workspace, cfg, dispatch } = await transcriptCase("separate-media-copies");
+    const other = path.join(workspace, "other.txt");
+    await fs.writeFile(other, "other");
+    const reply = async (text: string | undefined, copy: string, content: string) => {
+      const file = path.join(workspace, copy);
+      await fs.writeFile(file, content);
+      return setReplyPayloadMetadata(
+        { text, mediaUrls: [file] },
+        { replyMediaSourceUrls: new Map([[file, ["report.txt"]]]) },
+      );
+    };
+    if (swap) {
+      installHook(({ kind, payload }) =>
+        kind === "block" ? { payload: { ...payload, mediaUrls: [other] } } : undefined,
+      );
+    }
+    let documents = 0;
+    http.respondToCall = (call) =>
+      reject && call.method === "sendDocument" && ++documents === 1
+        ? { error_code: 400, description: "Bad Request: DOCUMENT_INVALID" }
+        : undefined;
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply(await reply("Early text.", "report---1.txt", "draft"));
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply(await reply(finalText, "report---2.txt", final));
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(await uploadTexts()).toEqual(expected);
+    expect(http.texts().filter(Boolean)).toEqual(
+      [reject ? undefined : "Early text.", finalText].filter(Boolean),
+    );
+  });
+
+  it("keeps the buttons of a final that repeats the sent file without text", async () => {
+    const { workspace, cfg, dispatch } = await transcriptCase("separate-media-copy-with-buttons");
+    const reply = async (copy: string, payload: Parameters<typeof setReplyPayloadMetadata>[0]) => {
+      const file = path.join(workspace, copy);
+      await fs.writeFile(file, "draft");
+      return setReplyPayloadMetadata(
+        { ...payload, mediaUrls: [file] },
+        { replyMediaSourceUrls: new Map([[file, ["report.txt"]]]) },
+      );
+    };
+    await dispatch(async () => undefined, {
+      cfg,
+      telegramCfg: { richMessages: true },
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply(await reply("report---1.txt", { text: "Early text." }));
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply(
+          await reply("report---2.txt", {
+            presentation: {
+              blocks: [
+                {
+                  type: "buttons",
+                  buttons: [{ label: "Retry", url: "https://example.com/retry" }],
+                },
+              ],
+            },
+          }),
+        );
+        return { queuedFinal: true, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(
+      acceptedCalls.filter((call) => JSON.stringify(call.fields).includes("Retry")),
+    ).toHaveLength(1);
+  });
+
   it("deduplicates only accepted source aliases after a partial block and recovered final", async () => {
     const { context, workspace, manager, cfg, dispatch } =
       await transcriptCase("accepted-media-aliases");

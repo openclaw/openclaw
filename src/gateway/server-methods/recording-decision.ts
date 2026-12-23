@@ -10,7 +10,12 @@ import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
-import { recordingDestinationRevision, supportsRecordingInput } from "../../agents/model-input.js";
+import {
+  selectedAccountAudioInput,
+  hasAuthoredInputWithoutAudio,
+  recordingDestinationRevision,
+  supportsRecordingInput,
+} from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
   resolveEffectiveModelFallbacks,
@@ -199,14 +204,33 @@ export function recordingDecision(input: {
   ) {
     return unavailable;
   }
+  const profileId = evaluation?.selectedProfileId ?? profile;
+  const accountAudio =
+    entry && chosen
+      ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)
+      : undefined;
   const supported = entry
-    ? supportsRecordingInput(entry, evaluation?.selectedRoute)
+    ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
+        cfg,
+        accountAudio,
+        manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
+      })
     : choice.input?.includes("audio") === true;
   if (!supported) {
     const discovered = input.discovered;
     const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
+      accountAudio === false ||
+      entry?.inference?.audioInput === false ||
+      (entry &&
+        hasAuthoredInputWithoutAudio({
+          cfg,
+          provider: entry.provider,
+          modelId: entry.id,
+          route: evaluation?.selectedRoute ?? entry,
+        })) ||
       !refreshed ||
+      refreshed.inference?.audioInput === false ||
       !acceptsAudioBlocks(refreshed.api) ||
       !discovered?.acceptedDiscoveryOrigins?.some((origin) => origin.provider === provider)
     ) {
@@ -218,7 +242,7 @@ export function recordingDecision(input: {
     provider,
     model,
     runtime: choice.agentRuntime?.id ?? "openclaw",
-    profileId: evaluation?.selectedProfileId ?? profile,
+    profileId,
     api: evaluation?.selectedRoute?.api ?? entry?.api,
     baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
   });
