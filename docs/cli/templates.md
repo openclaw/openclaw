@@ -189,6 +189,11 @@ A package contains `package.json` and `CLAW.md` at its root, plus the files that
 }
 ```
 
+For a new Template, omit `agent.tools` unless the user explicitly asks to change
+which tools the agent can use. The agent inherits the receiving Gateway's tool
+settings. A request to run browser tests and save a report describes the job,
+not a request for an allowlist or denylist. Put the job in the instructions.
+
 `CLAW.md` starts with YAML. The text below it becomes the new agent's `SOUL.md`:
 
 ```md
@@ -304,13 +309,20 @@ agent:
 
 - If the `provider/model` is not available on the receiving Gateway, the agent uses
   the Gateway's default model.
-- Omit `agent.tools` to inherit the host's tool settings. Host policy always limits
-  what a Template can grant.
-- Set `agent.tools.toolSearch` to `true` or `false` to override [Tool Search](/tools/tool-search)
-  for the new agent. Older Gateways that don't recognize this field reject the Template.
 - A Template cannot set providers, credentials, delegate agents, `tools.exec`, or
   `tools.message`. Set those after adding, for example with
   `openclaw config set agents.entries.<id>.tools.exec ...`.
+
+#### Advanced: tool policy
+
+Only set `agent.tools` for an explicit policy request, such as “deny shell
+access.” Don't infer tool lists from the agent's role or its skills. An allowlist
+can exclude tools the receiving Gateway would otherwise provide. The Gateway's
+own restrictions still apply.
+
+To override [Tool Search](/tools/tool-search) for the new agent, set
+`agent.tools.toolSearch` to `true` or `false`. Older Gateways that don't
+recognize this field reject the Template.
 
 ### Welcome description and conversation starters
 

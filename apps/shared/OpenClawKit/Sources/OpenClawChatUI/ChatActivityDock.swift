@@ -110,7 +110,7 @@ struct ChatActivityDock: View {
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap,
             showsCompactStatus: !sharesRow)
-            .chatColumn(self.column)
+            .chatColumn(margin: self.column.composerMargin)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
             .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
             .modifier(ChatPlacementStrip(viewModel: self.viewModel))
@@ -171,7 +171,9 @@ struct ChatActivityDock: View {
                         ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.hitOutset
                         : ChatActivityPillMetrics.dockBottom)
         }
-        self.accessory?.chatColumn(self.column).modifier(ChatComposerPanelsYield())
+        self.accessory?
+            .chatColumn(margin: self.column.composerMargin)
+            .modifier(ChatComposerPanelsYield())
             .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { self.approvalShown = $0 }
             .padding(.bottom, self.approvalShown ? ChatStatusStripMetrics.composerGap : 0)
             .sheet(item: self.$sheet, onDismiss: self.openSelectedChild) { sheet in
