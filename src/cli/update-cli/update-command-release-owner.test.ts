@@ -35,12 +35,19 @@ import * as gatewayProbe from "../daemon-cli/restart-health-probe.js";
 import type * as SharedModule from "./shared.js";
 import type * as AdmissionModule from "./update-command-admission-report.js";
 import type * as AdmittedModule from "./update-command-admitted.js";
+import * as candidateModule from "./update-command-candidate-admission.js";
 import type * as ConfigModule from "./update-command-config.js";
 import type * as EngineModule from "./update-command-database-engine.js";
+import * as executionModule from "./update-command-execution.js";
 import type * as ImmutableModule from "./update-command-immutable.js";
 import type * as InitializationModule from "./update-command-initialization.js";
+import * as migratedModule from "./update-command-migrated.js";
+import * as nodeRuntimeModule from "./update-command-node-runtime.js";
+import * as postUpdateModule from "./update-command-post-update.js";
 import type * as RunModule from "./update-command-run.js";
 import { admitUpdateCommandRun } from "./update-command-run.js";
+import * as schemaModule from "./update-command-schema.js";
+import * as targetModule from "./update-command-target.js";
 import { recordUpdatePackageCompletion } from "./update-command-terminal.js";
 import { updateCommand } from "./update-command.js";
 
@@ -62,7 +69,7 @@ const release = vi.hoisted(() =>
   vi.fn<typeof ReleaseCliModule.runReleaseUpdateCli>(async () => undefined),
 );
 const legacy = vi.hoisted(() =>
-  vi.fn(async (_opts: unknown, _prepared: { nodeOnlyTrial?: Trial }) => {}),
+  vi.fn(async (..._args: Parameters<typeof AdmittedModule.runAdmittedUpdate>) => {}),
 );
 
 vi.mock("../../update/cli.js", async (original) => ({
@@ -171,6 +178,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await home.restore();
 });
 const options = () => ({ run: { runId: "routing-test", env: process.env } });
@@ -738,6 +746,64 @@ it("lets the Gateway identify its own argv even when its OS title has no root", 
   }
 });
 
+async function installThroughUpdateFlow(
+  args: Parameters<typeof AdmittedModule.runAdmittedUpdate>,
+  installedRoot: string | undefined,
+) {
+  const [opts, , recoveryState, , env, executeUpdate] = args;
+  vi.spyOn(targetModule, "resolveUpdateCommandTarget").mockResolvedValue({
+    root: facts.root,
+    mode: "pnpm",
+    updateInstallKind: "package",
+    configSnapshot: { valid: true, config: {} },
+    channel: "stable",
+    tag: "latest",
+  } as Awaited<ReturnType<typeof targetModule.resolveUpdateCommandTarget>>);
+  vi.spyOn(candidateModule, "withUpdateCandidateAdmission").mockImplementation(
+    async (_params, execute) => execute(),
+  );
+  vi.spyOn(schemaModule, "preflightUpdateCommandSchemas").mockResolvedValue(
+    {} as Awaited<ReturnType<typeof schemaModule.preflightUpdateCommandSchemas>>,
+  );
+  vi.spyOn(nodeRuntimeModule, "preparePackageUpdateRuntime").mockResolvedValue({
+    ok: true,
+    value: {},
+  } as Awaited<ReturnType<typeof nodeRuntimeModule.preparePackageUpdateRuntime>>);
+  const result: UpdateRunResult = {
+    status: "ok",
+    mode: "pnpm",
+    root: installedRoot,
+    steps: [],
+    durationMs: 0,
+  };
+  vi.spyOn(executionModule, "executeMutableUpdate").mockImplementation(async () => {
+    if (installedRoot) {
+      await fs.rename(facts.root, installedRoot);
+      await packageAt(facts.root);
+    }
+    return {
+      mutationStarted: true,
+      candidateOpenedState: false,
+      preManagedServiceStop: undefined,
+      ownedManagedUpdateContext: undefined,
+      recoveryEnv: undefined,
+      result,
+    };
+  });
+  vi.spyOn(migratedModule, "inspectActivatedUpdateState").mockResolvedValue(undefined);
+  const finishUpdate = vi.spyOn(postUpdateModule, "finishUpdate").mockResolvedValue(result);
+  const run = createUpdateRun({ trigger: "cli" }, { env });
+  await executeUpdate(
+    { ...opts, run: { runId: run.runId, env } },
+    { progress: {}, stop: () => {}, suspend: () => {}, resume: () => {} } as Parameters<
+      typeof executeUpdate
+    >[1],
+    {} as Parameters<typeof executeUpdate>[2],
+  );
+  expect(finishUpdate).toHaveBeenCalledOnce();
+  expect(recoveryState.triageTarget.failureResult).toMatchObject({ status: "ok" });
+}
+
 type NodeSelectionCase = {
   name: string;
   outcome?: Parameters<typeof finishUpdateRun>[1];
@@ -748,6 +814,8 @@ type NodeSelectionCase = {
   dryRun?: boolean;
   active?: "serving" | "pending";
   packageSchema?: number;
+  moved?: "new folder" | "unknown";
+  profile?: string;
   lock?: () => string;
   kept: boolean;
   message?: RegExp;
@@ -828,6 +896,46 @@ it.each<NodeSelectionCase>([
     message: /^Warning: .*Another node update holds/u,
   },
   {
+    name: "a package manager that moved the package",
+    moved: "new folder",
+    kept: false,
+    message: /uses 2026\.12\.18/u,
+  },
+  {
+    name: "an update that names no package folder",
+    moved: "unknown",
+    kept: true,
+    message: /^Warning: .*package was not found/u,
+  },
+  {
+    name: "an update that names no package folder without a node version",
+    moved: "unknown",
+    selectors: [],
+    kept: true,
+  },
+  {
+    name: "a different state schema in a profile",
+    profile: "work",
+    schema: 2,
+    kept: true,
+    message: /run openclaw --profile work update --tag 2026\.12\.21\./u,
+  },
+  {
+    name: "a prepared release in a profile",
+    profile: "work",
+    gateway: true,
+    active: "pending",
+    kept: true,
+    message: /run openclaw --profile work update --tag 2026\.12\.18 to/u,
+  },
+  {
+    name: "a live activation lock in a profile",
+    profile: "work",
+    lock: () => `${process.pid}:node`,
+    kept: true,
+    message: /run openclaw --profile work update again/u,
+  },
+  {
     name: "a lock left by a dead process",
     lock: () => `${spawnSync(process.execPath, ["-e", ""]).pid}:node`,
     kept: false,
@@ -871,7 +979,18 @@ it.each<NodeSelectionCase>([
     }
     finishUpdateRun(createUpdateRun({ trigger: "cli" }).runId, outcome);
   };
-  (facts.gateway ? release : legacy).mockImplementationOnce(finish);
+  if (facts.gateway) {
+    release.mockImplementationOnce(finish);
+  } else {
+    legacy.mockImplementationOnce(async (...args) => {
+      if (entry.moved) {
+        const root = entry.moved === "unknown" ? undefined : `${facts.root}-moved`;
+        await installThroughUpdateFlow(args, root);
+      }
+      await finish();
+    });
+  }
+  vi.stubEnv("OPENCLAW_PROFILE", entry.profile);
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 
   await updateCommand({ ...options(), dryRun: entry.dryRun });

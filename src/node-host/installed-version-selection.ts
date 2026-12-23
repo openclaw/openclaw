@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -14,7 +15,12 @@ import { readTrial, resolvePrefix } from "../update/store.js";
 type Manifest = { version: string; openclaw?: { schemaVersions?: { state?: number } } };
 const readManifest = (root: string) => tryReadJson<Manifest>(path.join(root, "package.json"));
 
-async function selectInstalled(env: NodeJS.ProcessEnv, root: string, since: number, owned = false) {
+async function selectInstalled(
+  env: NodeJS.ProcessEnv,
+  root: string | undefined,
+  since: number,
+  owned = false,
+) {
   const current = path.join(resolveStateDir(env), "node-runtime", "current");
   const previous = `${current}.previous`;
   const find = (link: string) => fs.realpath(link).catch(ignoreMissingPath);
@@ -32,13 +38,16 @@ async function selectInstalled(env: NodeJS.ProcessEnv, root: string, since: numb
   const active = pending ? path.join(prefix, trial.target) : servingGitReleaseSlot(prefix);
   const { globalRoot } = resolveNpmGlobalPrefixLayoutFromPrefix(release);
   const selected = await readManifest(path.join(globalRoot, "openclaw"));
-  const installed = (owned && (await readManifest(active))) || (await readManifest(root));
+  const installed = (owned && (await readManifest(active))) || (root && (await readManifest(root)));
+  if (selected && !installed) {
+    throw new Error("The updated OpenClaw package was not found.");
+  }
   if (!selected || !installed || (compare(selected.version, installed.version) ?? 0) <= 0) {
     return;
   }
-  let message = `The node on this machine keeps running ${selected.version}, because ${installed.version} uses a different state database version. To use one version for both, run openclaw update --tag ${selected.version}.`;
+  let message = `The node on this machine keeps running ${selected.version}, because ${installed.version} uses a different state database version. To use one version for both, run ${formatCliCommand(`openclaw update --tag ${selected.version}`, env)}.`;
   if (selected.openclaw?.schemaVersions?.state === installed.openclaw?.schemaVersions?.state) {
-    message = `The node on this machine keeps its own newer version ${selected.version} for now. After the Gateway has started with ${installed.version}, run openclaw update --tag ${installed.version} to use that version for the node too.`;
+    message = `The node on this machine keeps its own newer version ${selected.version} for now. After the Gateway has started with ${installed.version}, run ${formatCliCommand(`openclaw update --tag ${installed.version}`, env)} to use that version for the node too.`;
     if (!pending) {
       const lock = path.join(path.dirname(current), "activation.lock");
       const text = (await fs.readFile(lock, "utf8").catch(ignoreMissingPath)) ?? "0";
@@ -57,6 +66,6 @@ async function selectInstalled(env: NodeJS.ProcessEnv, root: string, since: numb
 export const selectInstalledNodeVersion = (...args: Parameters<typeof selectInstalled>) =>
   selectInstalled(...args).catch((error: unknown) =>
     defaultRuntime.error(
-      `Warning: the update finished, but the node on this machine may keep its own newer version. Stop the node and run openclaw update again. ${String(error)}`,
+      `Warning: the update finished, but the node on this machine may keep its own newer version. Stop the node and run ${formatCliCommand("openclaw update", args[0])} again. ${String(error)}`,
     ),
   );

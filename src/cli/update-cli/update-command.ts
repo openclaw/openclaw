@@ -118,7 +118,10 @@ async function updateCommandWithRuntime(
         env,
         async (configReadable, malformedConfig) => {
           const startedAtMs = inputOpts.dryRun ? Infinity : Date.now();
-          const settleNode = () => selectInstalledNodeVersion(env, root, startedAtMs);
+          const settleNode = () => {
+            const result = recoveryState.triageTarget.failureResult;
+            return selectInstalledNodeVersion(env, result ? result.root : root, startedAtMs);
+          };
           if (await tryRunReleaseUpdateCommand(inputOpts, prepared, env)) {
             return await selectInstalledNodeVersion(env, root, startedAtMs, true);
           }
