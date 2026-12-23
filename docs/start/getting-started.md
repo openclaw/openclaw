@@ -48,13 +48,6 @@ run `openclaw gateway install`, then `openclaw gateway start` to wait until it
 is ready. Run `openclaw` for the TUI or
 `openclaw dashboard` to reopen the web UI.
 
-<Tip>
-Have an API key in 1Password, an existing Ollama server, or an interrupted Linux
-setup? Follow [Small-host setup](/start/small-host-setup) for a supported path
-and checks that distinguish a running Gateway from working AI.
-To reuse selected non-secret settings, see [Configuration patches](/cli/config#config-patch).
-</Tip>
-
 ## Quick setup
 
 <Steps>
@@ -98,7 +91,8 @@ To reuse selected non-secret settings, see [Configuration patches](/cli/config#c
     for it to be ready:
 
     ```bash
-    openclaw gateway install && openclaw gateway start
+    openclaw gateway install
+    openclaw gateway start
     ```
 
     This installs a LaunchAgent on macOS, a systemd user unit on Linux and
@@ -122,12 +116,11 @@ To reuse selected non-secret settings, see [Configuration patches](/cli/config#c
     openclaw dashboard
     ```
 
-    This opens the Control UI in your browser. Loading it confirms the web UI is
-    reachable; send a message in the next step to check the AI connection.
+    This opens the Control UI in your browser. A loaded dashboard confirms the UI is reachable.
 
   </Step>
   <Step title="Send your first message">
-    Type a message in the Control UI chat and you should get an AI reply.
+    Send a short message in the Control UI chat. A reply from your agent confirms that chat is working.
 
     Want to chat from your phone instead? The fastest channel to set up is
     [Telegram](/channels/telegram) (just a bot token). See [Channels](/channels)
@@ -135,6 +128,15 @@ To reuse selected non-secret settings, see [Configuration patches](/cli/config#c
 
   </Step>
 </Steps>
+
+### Resume interrupted setup
+
+| Where you stopped                                     | What to do next                                                                                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| You skipped model setup                               | Run `openclaw onboard` and choose a connection.                                                                                         |
+| Your sign-in was saved, but model verification failed | Fix the reported error, then retry verification with the saved connection.                                                              |
+| The Gateway service is installed but still starting   | Run `openclaw gateway status --deep` to check readiness before opening the dashboard.                                                   |
+| The dashboard opened, but your message timed out      | Check the chat history before sending it again. If there’s no reply, run `openclaw models status` and check the provider error in chat. |
 
 <Accordion title="Advanced: mount a custom Control UI build">
   If you maintain a localized or customized dashboard build, point
