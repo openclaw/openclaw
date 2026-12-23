@@ -33,6 +33,45 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 }
 
 describe("plugin discovery identity and local join", () => {
+  it.each([
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: ["web-search", "web-fetch"],
+      publishedOnly: true,
+    },
+    { artifactContracts: undefined, filters: ["web-fetch"], publishedOnly: true },
+    {
+      artifactContracts: { webFetchProviders: ["reader"] },
+      filters: ["web-fetch"],
+      publishedOnly: undefined,
+    },
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: [],
+      publishedOnly: undefined,
+    },
+  ])(
+    "separates selected-release matches from installed declarations: %j",
+    ({ artifactContracts, filters, publishedOnly }) => {
+      const local = catalogState([
+        installed({
+          clawhubPackage: remote.packageName,
+          version: "1.0.0",
+        }),
+      ]);
+      const [row] = joinClawHubPluginCatalog({
+        remote: [{ ...remote, latestVersion: "2.0.0" }],
+        local,
+        capabilityFilter: filters.length
+          ? { slugs: filters, manifests: new Map([["memory-plus", { artifactContracts }]]) }
+          : undefined,
+      });
+      expect(row?.local.installed).toBe(true);
+      expect(row?.local.publishedOnlyCapabilityMatch).toBe(publishedOnly);
+      expect(Value.Check(PluginDiscoveryEntrySchema, row)).toBe(true);
+    },
+  );
+
   it("keeps third-party prompt text in local detail without requiring runtime inspection", () => {
     const recommendedPrompts = ["Plan my week. Prioritize commitments."];
     const plugin = installed({ id: "community-planner", origin: "global", recommendedPrompts });

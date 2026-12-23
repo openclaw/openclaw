@@ -322,6 +322,8 @@ export async function sendSessionControllerSteer(
     if (!input.mailbox.owner.active) {
       input.mailbox.wake();
     }
+    input.steerOutcome = undefined;
+    notifySessionControllerInputSteering(input);
   }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);
@@ -393,7 +395,11 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
-  if (input.steer?.requestedAtSequence !== undefined && input.phase === "waiting" && !input.claim) {
+  if (
+    input.steer?.requestedAtSequence !== undefined &&
+    (input.phase === "waiting" || input.phase === "injecting") &&
+    !input.claim
+  ) {
     return { status: "blocked", tools: [] };
   }
   const selected = resolvePendingSteerControl(input);

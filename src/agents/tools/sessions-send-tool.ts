@@ -52,7 +52,7 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
       : ownerMode
-        ? `Send as the owner to an existing independent worker by sessionKey or label. Use followup for a separate turn or steer for an active turn. Set timeoutSeconds above zero to wait for a reply. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        ? `Send as the owner to an existing independent worker by sessionKey. Use followup for a separate turn or steer for an active turn. ${SESSIONS_SEND_RESULT_GUIDANCE}`
         : describeSessionsSendTool({
             allowThreadTargets:
               (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,

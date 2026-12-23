@@ -5,12 +5,13 @@ import { prepareDevicePairingBinding } from "../infra/device-pairing-binding.js"
 import type { DevicePairingBinding } from "../infra/device-pairing-read.types.js";
 import * as pairingReads from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
-import { NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
+import { NODE_UPDATE_COMMAND, NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
 import {
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   type NodeWorkerHostDeclaration,
 } from "../infra/node-runner-inventory.js";
 import type { NodeWorkerBundleStatus } from "../shared/node-list-types.js";
+import { VERSION } from "../version.js";
 import { readKnownNodeCatalog } from "./node-catalog-read.js";
 import {
   getNodeWorkerSupervisorTransport,
@@ -148,6 +149,47 @@ it("never projects private worker controls from persisted or pending state", asy
   const node = (await fixture.read()).nodes[0];
   expect(node?.commands).toEqual(["system.run"]);
   expect(node?.pendingDeclaredCommands).toEqual(["screen.snapshot"]);
+});
+
+it.each([
+  ["older", "2026.1.1", [NODE_UPDATE_COMMAND], false, true],
+  ["older without the command", "2026.1.1", [], false, undefined],
+  ["current", VERSION, [NODE_UPDATE_COMMAND], false, undefined],
+  ["current but update-required", VERSION, [NODE_UPDATE_COMMAND], true, true],
+  ["newer but update-required", "2099.1.1", [NODE_UPDATE_COMMAND], true, undefined],
+])(
+  "decides whether to offer an update to a node that is %s",
+  async (_label, version, sessionCommandsCeiling, updateRequired, updateSupported) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+      { version, sessionCommandsCeiling },
+    ]);
+    if (updateRequired) {
+      const node = expectDefined(fixture.sessions[0], "live node");
+      updateNodeRunnerInventory({
+        registry: fixture.registry,
+        nodeId: node.nodeId,
+        connId: node.connId,
+        declaration: { protocolFeatures: ["node-worker-supervisor-v5"] },
+      });
+    }
+    const node = expectDefined((await fixture.read()).nodes[0], "catalog node");
+    expect(node.issues?.[0]?.code).toBe(updateRequired ? "update-required" : undefined);
+    expect(node.updateSupported).toBe(updateSupported);
+  },
+);
+
+it("stops offering an update while Gateway policy denies it", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+    { version: "2026.1.1", sessionCommandsCeiling: [NODE_UPDATE_COMMAND] },
+  ]);
+  const offered = async () => (await fixture.read()).nodes[0]?.updateSupported;
+  expect(await offered()).toBe(true);
+  fixture.registry.refreshRuntimePolicy({
+    gateway: { nodes: { commands: { deny: [NODE_UPDATE_COMMAND] } } },
+  });
+  expect(await offered()).toBeUndefined();
+  fixture.registry.refreshRuntimePolicy({});
+  expect(await offered()).toBe(true);
 });
 
 it("falls back to the live node name when pairing has no name", async () => {
