@@ -232,31 +232,34 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
-  it("keeps a turn-opening message optimistic while acknowledgment is delayed", () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    renderGroupedMessage(
-      createUserMessage("Slow", {
-        timestamp: 1_000,
-        __openclaw: { id: "slow", kind: "pending-send", state: "sending" },
-      }),
-      "user",
-    );
-    expectPresent(".chat-bubble");
-    expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
-    vi.advanceTimersByTime(5_000);
-    flush();
-    expectAbsent(
-      ".chat-send-status",
-      '.chat-bubble[aria-busy="true"]',
-      ".chat-pending-description",
-    );
-    expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
-      new Date(1_000).toISOString(),
-    );
-  });
+  it.each(["sending", "waiting-model"] as const)(
+    "keeps a turn-opening message optimistic while %s is delayed",
+    (state) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      renderGroupedMessage(
+        createUserMessage("Slow", {
+          timestamp: 1_000,
+          __openclaw: { id: "slow", kind: "pending-send", state },
+        }),
+        "user",
+      );
+      expectPresent(".chat-bubble");
+      expectAbsent('.chat-bubble[aria-busy="true"]', ".chat-pending-description");
+      vi.advanceTimersByTime(5_000);
+      flush();
+      expectAbsent(
+        ".chat-send-status",
+        '.chat-bubble[aria-busy="true"]',
+        ".chat-pending-description",
+      );
+      expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
+        new Date(1_000).toISOString(),
+      );
+    },
+  );
 
   it("keeps a promptly acknowledged send quiet after the delay expires", () => {
     vi.useFakeTimers();
@@ -312,13 +315,6 @@ describe("grouped chat rendering", () => {
       discard: false,
     },
     {
-      state: "waiting-model",
-      label: "Applying session settings",
-      actionLabel: undefined,
-      retry: false,
-      discard: false,
-    },
-    {
       state: "waiting-idle",
       label: "Waiting to send",
       actionLabel: undefined,
@@ -369,7 +365,6 @@ describe("grouped chat rendering", () => {
       expect(status?.title).toBe("Delivery diagnostic");
       const announcement = requireElement('.chat-send-status [role="status"]', HTMLSpanElement);
       expect(announcement.textContent).toBe(label);
-      expect(announcement.getAttribute("aria-live")).toBe(state === "waiting-model" ? "off" : null);
       expect(announcement.querySelector("button")).toBeNull();
       expect(status?.textContent).not.toContain("unconfirmed");
       expectAbsent(".chat-group-timestamp");
@@ -663,6 +658,29 @@ describe("grouped chat rendering", () => {
     expect(notice?.textContent).toContain("second line");
     expect(notice?.querySelector("script")).toBeNull();
     expect(notice?.querySelector("img[onerror]")).toBeNull();
+  });
+
+  it("keeps omitted history in a single collapsed disclosure on a local turn", async () => {
+    const host = createHost({ chatRunId: "run-bounded" });
+    applyNotice(
+      host,
+      1,
+      {
+        phase: "context_bounded",
+        message: "⚠️ Continuing with bounded recent context.",
+      },
+      "run-bounded",
+      "compaction",
+    );
+    await loadNoticeContent.preload();
+    renderNotices(host, "run-bounded", "bounded-render-test");
+    await waitForSolid(() => expect(elements("details")).toHaveLength(1));
+    const disclosure = element("details");
+    expect(disclosure?.hasAttribute("open")).toBe(false);
+    expect(disclosure?.querySelector("summary")?.textContent).toContain(
+      "Only recent messages were available",
+    );
+    expect(disclosure?.textContent).toContain("Your full history is saved");
   });
 
   it("renders Codex guardian decisions and warnings in the transcript", async () => {

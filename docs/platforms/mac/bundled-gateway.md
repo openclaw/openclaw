@@ -112,8 +112,8 @@ openclaw gateway restart
 
 Select a named profile with `OPENCLAW_PROFILE`. Enabling an existing service from
 the app keeps its saved runtime pin; if the pin is invalid, reinstall with
-`--runtime` or `--runtime-path`. Disabling the service removes the pin. The app
-leaves other processes on the port running, so resolve port conflicts yourself.
+`--runtime` or `--runtime-path`. Disabling the service removes the pin. The app leaves other processes on the port running, so
+resolve port conflicts yourself.
 
 When a plugin runs `openclaw` by name, it uses the build serving the Gateway, or
 your own CLI if the service selects it. If an older service cannot find the CLI,
@@ -194,12 +194,11 @@ Update OpenClaw.app to update its bundled Gateway. Do not use npm.
 
 ### What an app update does
 
-The app prepares the new runtime, migrates databases, restarts the Gateway, and
-checks its health before removing old builds. If the new Gateway cannot start,
-the previous build and its pre-migration databases are restored and the app
-reports the failure. If Doctor cleanup cannot be confirmed, the Gateway stays
-stopped; keep the reported diagnostics before retrying. A paused Gateway stays
-paused, and a Gateway already on a newer release is not downgraded.
+The app installs the new runtime, migrates databases, and restarts the Gateway. If the new
+Gateway cannot start, the app restores the previous build and databases and reports the
+failure. If Doctor cleanup cannot be confirmed, the Gateway stays stopped; keep the
+reported diagnostics before retrying. A paused Gateway stays paused, and a newer Gateway
+is not downgraded.
 
 ### Legacy and remote installations
 
@@ -220,12 +219,10 @@ separate permissions, preferences, and saved Gateways. See
 <a id="installations-that-stay-on-their-current-runtime" />
 <a id="resume-a-paused-legacy-installation" />
 
-For the default profile, the app moves an older app-managed Node service to its
-bundled runtime in two steps: it first updates Node to the app's version, then
-switches to Bun on the next launch or **Retry**. If a step fails, the Node
-service is kept or restored and the app shows the error with Retry. Old Node
-tools and the npm package stay available. A paused installation does both steps
-when you choose **Resume**.
+For the default profile, the app moves an older app-managed Node service to its bundled
+runtime. It first updates Node, then switches to Bun on the next launch or **Retry**. If a
+step fails, the Node service is kept and the app shows the error with Retry. A paused
+installation does both steps when you choose **Resume**.
 
 These stay on their current runtime:
 
@@ -281,24 +278,7 @@ swift run openclaw-mac discover --timeout 3000 --json
 accepts `--include-local`. Compare discovery with
 `openclaw gateway discover --json`.
 
-## Smoke check
-
-```bash
-OPENCLAW_SKIP_CHANNELS=1 \
-OPENCLAW_SKIP_CANVAS_HOST=1 \
-openclaw gateway --port 18999 --bind loopback
-```
-
-Then:
-
-```bash
-openclaw gateway call health --port 18999 --timeout 3000
-```
-
 ## Runtime and credential details
-
-Runtime builds live under `<state>/runtime/<runtimeBuildId>/`; `runtime/current`
-selects the terminal CLI. The app keeps the current and previous builds.
 
 ### Service permissions after an update
 
@@ -326,8 +306,8 @@ and the Gateway, such as `LOCAL_GATEWAY_TOKEN`. Set `gateway.auth.token` to
 
 ### Credential recovery
 
-Credential migrations keep existing private keys and explicit pins. A migration
-conflict stops startup and shows recovery guidance. See
+If a credential migration conflict stops startup, follow the guidance shown. Existing keys
+and pins are kept. See
 [local client credentials](/reference/database-schemas/versioning#local-client-credentials).
 
 ## Related

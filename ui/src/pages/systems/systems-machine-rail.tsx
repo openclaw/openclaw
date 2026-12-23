@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { For, Show, action, createMemo, createOptimistic, createSignal } from "solid-js";
 import { hostDesktopSetupCopy } from "../../components/desktop/host-desktop-setup.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -6,10 +5,9 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatTimeAgo } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
-import { indexSystemsAttachedSessions, type SystemsInventoryRow } from "./systems-data.ts";
-import { formatUptime, machineSessions, systemAbilities, workerHostId } from "./systems-fleet.ts";
-import { countLabel, shortIdentifier } from "./systems-format.ts";
-import { SessionLink } from "./systems-session-link.tsx";
+import type { SystemsInventoryRow } from "./systems-data.ts";
+import { formatUptime, systemAbilities } from "./systems-fleet.ts";
+import { shortIdentifier } from "./systems-format.ts";
 import { systemPlatform } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import { systemFacts } from "./systems-telemetry.ts";
@@ -75,94 +73,6 @@ export function ScreenCard(props: {
           </span>
           <p>{t("systems.screenReady")}</p>
         </div>
-      </Show>
-    </section>
-  );
-}
-
-const SESSION_PREVIEW_COUNT = 8;
-
-/** Long session lists start collapsed; every entry stays one click away. */
-export function ExpandableList<T>(props: {
-  items: readonly T[];
-  class: string;
-  children: (item: T) => JSX.Element;
-}) {
-  const [expanded, setExpanded] = createSignal(false);
-  const visible = () => (expanded() ? props.items : props.items.slice(0, SESSION_PREVIEW_COUNT));
-  return (
-    <>
-      <ul class={props.class}>
-        <For each={visible()}>{(item) => <li>{props.children(item)}</li>}</For>
-      </ul>
-      <Show when={props.items.length > SESSION_PREVIEW_COUNT}>
-        <button
-          type="button"
-          class="systems-list-more systems-focus"
-          aria-expanded={expanded() ? "true" : "false"}
-          onClick={() => setExpanded(!expanded())}
-        >
-          {expanded()
-            ? t("systems.showFewerSessions")
-            : t("systems.showAllSessions", { count: String(props.items.length) })}
-        </button>
-      </Show>
-    </>
-  );
-}
-
-type RelatedEntry =
-  | { kind: "session"; relation: SystemsInventoryRow["sessions"][number] }
-  | { kind: "attachment"; id: string };
-
-export function RelatedSessions(props: { controller: Systems; row: SystemsInventoryRow }) {
-  const entries = createMemo((): RelatedEntry[] => {
-    const rows = props.controller.state.rows;
-    const sessions = machineSessions(props.row, rows, { retained: true });
-    // A cached roster can miss recently attached sessions, so only a live one resolves names.
-    const liveRoster = !props.controller.context.sessions.state.resultCached;
-    const workers = [
-      props.row,
-      ...rows.filter((row) => workerHostId(row) === props.row.environment.id),
-    ];
-    const attachments = workers.flatMap((worker) => {
-      const ids = worker.environment.worker?.attachedSessionIds;
-      const matches = liveRoster ? indexSystemsAttachedSessions(ids, worker.sessions) : undefined;
-      // Ambiguous or unresolved attachments keep their recorded ID instead of disappearing.
-      return (ids ?? []).filter((id) => !matches?.get(id));
-    });
-    return [
-      ...sessions.map((relation): RelatedEntry => ({ kind: "session", relation })),
-      ...[...new Set(attachments)].map((id): RelatedEntry => ({ kind: "attachment", id })),
-    ];
-  });
-  return (
-    <section class="systems-panel" aria-label={t("systems.relatedHere")}>
-      <header>
-        <h2>{t("systems.relatedHere")}</h2>
-        <span class="systems-num">{countLabel("systems.sessionCount", entries().length)}</span>
-      </header>
-      <Show
-        when={entries().length}
-        fallback={<p class="systems-panel__empty">{t("systems.noRelatedSessions")}</p>}
-      >
-        <ExpandableList
-          items={entries()}
-          class="systems-session-list systems-session-list--compact"
-        >
-          {(entry) =>
-            entry.kind === "session" ? (
-              <SessionLink controller={props.controller} relation={entry.relation} />
-            ) : (
-              <span class="systems-session-link">
-                <span class="systems-session-link__title text-ellipsis systems-num">
-                  {entry.id}
-                </span>
-                <span class="muted">{t("systems.attachedSession")}</span>
-              </span>
-            )
-          }
-        </ExpandableList>
       </Show>
     </section>
   );

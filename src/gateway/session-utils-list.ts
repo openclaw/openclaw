@@ -689,6 +689,7 @@ export function prepareProjectedSessionList(params: {
   metadataPrepared?: boolean;
   searchIdentities?: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>>;
   personalPins?: ReadonlyMap<string, number> | null;
+  deviceFilter?: SessionListFilterParams["deviceFilter"];
   visibility?: WeakMap<object, boolean>;
   pageOnly?: boolean;
   modelSearchMayMatch?: (search: string) => boolean;
@@ -739,6 +740,7 @@ export function prepareProjectedSessionList(params: {
     ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
   const filters: SessionListFilterParams = {
     ...prepared,
+    deviceFilter: params.deviceFilter,
     entries:
       ignoreSharedPins && personalPinRank && personalPins?.size
         ? function* (archived) {
@@ -881,13 +883,21 @@ export async function listProjectedSessions(params: {
   const search = opts.search?.trim();
   const pageOnly =
     Boolean(search) && !params.acceptsSerializedJson && sessionToolListPages.has(opts);
-  const metadataOnly = !search && opts.hasBoard === undefined;
+  const archiveTitles =
+    Boolean(search) &&
+    projection.configRefresh &&
+    opts.archived === true &&
+    opts.searchTitlesOnly === true &&
+    opts.hasBoard === undefined &&
+    !opts.boardFace;
+  const metadataOnly = archiveTitles || (!search && opts.hasBoard === undefined);
   const selectionPreparation = {
     metadataOnly,
+    prepareArchivedFacts: archiveTitles,
     includeCatalog: true,
     scope:
       metadataOnly &&
-      opts.rowMode === "sidebar" &&
+      (opts.rowMode === "sidebar" || archiveTitles) &&
       (opts.agentId || opts.configuredAgentsOnly) &&
       !opts.includeOwnerSessionCounts &&
       !opts.activeOnly &&
@@ -895,7 +905,7 @@ export async function listProjectedSessions(params: {
         ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
         : undefined,
   };
-  return projection.withSelectionPreparation(async () => {
+  return projection.withSelectionPreparation(async (deviceFilter) => {
     const dirtyRowCount = projection.dirtyRowCount;
     const materializedBefore = projection.materializedCount;
     diagnostics?.mark("materialize");
@@ -936,6 +946,7 @@ export async function listProjectedSessions(params: {
           return match;
         };
         const list = prepareProjectedSessionList({
+          deviceFilter,
           projection,
           opts,
           key: exactKey,
@@ -963,7 +974,7 @@ export async function listProjectedSessions(params: {
             }),
           );
         const selection =
-          exactKey === undefined && !pageOnly
+          exactKey === undefined && !pageOnly && !deviceFilter
             ? presentation.select(
                 opts,
                 select,
@@ -971,7 +982,8 @@ export async function listProjectedSessions(params: {
                 opts.involvingProfileId && hasStableActivityFacets(filters)
                   ? filters.profileIndex?.activityFacetRevision
                   : undefined,
-                prepared.readPartitions !== undefined,
+                prepared.readPartitions !== undefined &&
+                  (!opts.search || (archiveTitles && projection.configRefresh)),
                 // A search whose matches depend only on rows and matched agent names reuses the
                 // cached per-partition selection. Narrowed reads (label, key, candidates) have no
                 // retained partitions and keep the lazy per-row walk.
@@ -1161,5 +1173,5 @@ export async function listProjectedSessions(params: {
         await yieldSessionListWork();
       }
     }
-  });
+  }, opts.environmentId);
 }

@@ -148,6 +148,16 @@ describe("exec authorization renderer", () => {
       ).resolves.toEqual({ ok: true, command: `${dir}/tr sh -c 'id' | ${dir}/tr a b` });
     },
   );
+  it.skipIf(process.platform === "win32")(
+    "keeps the shell entry point and a blank argument in enforced execution",
+    async () => {
+      const dir = makeExecApprovalsTempDir();
+      fs.symlinkSync(makeExecutable(dir, "busybox"), path.join(dir, "sh"));
+      await expect(
+        render("sh echo '' report", "enforced", ["allowlist"], makePathEnv(dir)),
+      ).resolves.toEqual({ ok: true, command: `${dir}/sh echo '' report` });
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("reviewed shell dispatch renderer", () => {
