@@ -34,6 +34,34 @@ export const MODEL_CALL_FIXTURE = { ...RUN_FIXTURE, callId: "call-1" } as const;
 const emit = (event: Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0]) =>
   emitTrustedDiagnosticEventWithPrivateData(event, {});
 
+export function auditHealthSample(accepted: number) {
+  return {
+    type: "audit.health" as const,
+    rows: {
+      accepted,
+      rejected_full: 2,
+      rejected_stopped: 0,
+      rejected_invalid: 1,
+      acknowledged: accepted - 2,
+      failed: 0,
+      unconfirmed: 1,
+      shutdown: 1,
+    },
+    retrySchedules: 3,
+    unknownOutcomes: 3,
+    maintenanceErrors: 1,
+    writers: 1,
+    pendingRequests: 1,
+    pendingRows: 2,
+    inFlightRows: 2,
+    retryingWriters: 0,
+    oldestPendingMs: 125,
+    bufferedRunStarts: 4,
+    pendingRunTerminals: 1,
+    oldestBufferedStartMs: 250,
+  };
+}
+
 export async function emitRealSdkSignals(generation = "1") {
   const traceContext = createDiagnosticTraceContext();
   const run = { ...RUN_FIXTURE, runId: `run-${generation}`, trace: traceContext };

@@ -14,37 +14,13 @@ import {
   installRealOtelSdkTestHarness,
   installTestMeter,
 } from "./service.real-sdk.test-support.js";
-import { startOtelService, stopStartedOtelServices } from "./service.test-helpers.js";
+import {
+  auditHealthSample,
+  startOtelService,
+  stopStartedOtelServices,
+} from "./service.test-helpers.js";
 
 installRealOtelSdkTestHarness();
-
-function sample(accepted: number) {
-  return {
-    type: "audit.health" as const,
-    rows: {
-      accepted,
-      rejected_full: 2,
-      rejected_stopped: 0,
-      rejected_invalid: 1,
-      acknowledged: accepted - 2,
-      failed: 0,
-      unconfirmed: 1,
-      shutdown: 1,
-    },
-    retrySchedules: 3,
-    unknownOutcomes: 3,
-    maintenanceErrors: 1,
-    writers: 1,
-    pendingRequests: 1,
-    pendingRows: 2,
-    inFlightRows: 2,
-    retryingWriters: 0,
-    oldestPendingMs: 125,
-    bufferedRunStarts: 4,
-    pendingRunTerminals: 1,
-    oldestBufferedStartMs: 250,
-  };
-}
 
 test("exports internal audit snapshots without recounting replay or same-meter service restart", async () => {
   expectTypeOf<Extract<DiagnosticEventPayload, { type: "audit.health" }>>().toBeNever();
@@ -72,8 +48,8 @@ test("exports internal audit snapshots without recounting replay or same-meter s
     });
 
   await start();
-  Reflect.apply(emitDiagnosticEvent, undefined, [sample(900)]);
-  Reflect.apply(emitTrustedDiagnosticEventWithPrivateData, undefined, [sample(900), {}]);
+  Reflect.apply(emitDiagnosticEvent, undefined, [auditHealthSample(900)]);
+  Reflect.apply(emitTrustedDiagnosticEventWithPrivateData, undefined, [auditHealthSample(900), {}]);
   await waitForDiagnosticEventsDrained();
   expect(await collectTestMetrics(first.reader, "openclaw.audit.")).toEqual([]);
 
@@ -102,8 +78,8 @@ test("exports internal audit snapshots without recounting replay or same-meter s
     ).toBe(4);
   };
 
-  emitInternalDiagnosticEventForTest(sample(6));
-  emitInternalDiagnosticEventForTest(sample(6));
+  emitInternalDiagnosticEventForTest(auditHealthSample(6));
+  emitInternalDiagnosticEventForTest(auditHealthSample(6));
   const inspected: string[] = [];
   hasPendingInternalDiagnosticEvent((event: DiagnosticEventPayload) => {
     inspected.push(event.type);
@@ -114,17 +90,17 @@ test("exports internal audit snapshots without recounting replay or same-meter s
   expect(received).not.toContain("audit.health");
   await stopStartedOtelServices();
   await start();
-  emitInternalDiagnosticEventForTest(sample(8));
+  emitInternalDiagnosticEventForTest(auditHealthSample(8));
   await verify(8);
   await stopStartedOtelServices();
   await start("alternate.");
-  emitInternalDiagnosticEventForTest(sample(8));
+  emitInternalDiagnosticEventForTest(auditHealthSample(8));
   await verify(8, "alternate.");
 
   await stopStartedOtelServices();
   const second = installTestMeter();
   await start();
-  emitInternalDiagnosticEventForTest(sample(9));
+  emitInternalDiagnosticEventForTest(auditHealthSample(9));
   await waitForDiagnosticEventsDrained();
   const metrics = await collectTestMetrics(second.reader, "openclaw.audit.writer.rows");
   expect(

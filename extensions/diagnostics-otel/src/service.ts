@@ -581,6 +581,7 @@ export function createDiagnosticsOtelService(
           : tracesActive
             ? {
                 exclude: [
+                  "audit.health",
                   "gateway.event_loop.sample",
                   "diagnostic.gc",
                   "gateway.ws.event",

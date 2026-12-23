@@ -9,14 +9,18 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { emitInternalDiagnosticEventForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, test } from "vitest";
+import {
+  emitInternalDiagnosticEventForTest,
+  onTrustedInternalDiagnosticEvent,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect, onTestFinished, test } from "vitest";
 import {
   collectTestMetrics,
   installTestMeter,
   installRealOtelSdkTestHarness,
 } from "./service.real-sdk.test-support.js";
 import {
+  auditHealthSample,
   startOtelService,
   startOtelServiceWithHostUsage,
   startOtlpReceiver,
@@ -233,6 +237,18 @@ test.each([
       metrics: metricsEnabled,
       configure: observeEvents((type) => delivered.push(type)),
     });
+    const auditSamples: number[] = [];
+    onTestFinished(
+      onTrustedInternalDiagnosticEvent(
+        (event) => {
+          if (event.type === "audit.health") {
+            auditSamples.push(event.rows.accepted);
+          }
+        },
+        { include: ["audit.health"] },
+      ),
+    );
+    emitInternalDiagnosticEventForTest(auditHealthSample(6));
     emit({ ...healthRpc, phase: "response", outcome: "ok", durationMs: 10 });
     emit({ type: "gateway.ws.event", event: "chat", count: 1, bytes: 128 });
     emit({ type: "gateway.ws.connections", operators: 1 });
@@ -259,7 +275,9 @@ test.each([
     });
     await waitForDiagnosticEventsDrained();
 
+    expect(auditSamples).toEqual([6]);
     for (const [type, count] of [
+      ["audit.health", metricsEnabled ? 1 : 0],
       ["diagnostic.phase.completed", traces ? 1 : 0],
       ["gateway.ws.event", metricsEnabled ? 1 : 0],
       ["gateway.ws.connections", metricsEnabled ? 1 : 0],

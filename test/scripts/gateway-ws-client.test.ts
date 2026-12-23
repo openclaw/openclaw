@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
 import { createGatewayWsClient } from "../../scripts/lib/gateway-ws-client.js";
+import { measureFirstChat } from "../../scripts/perf/team-shape-first-chat.js";
 
 async function makeClient(handler?: (ws: WebSocket) => void, openTimeoutMs = 8000) {
   const server = createServer();
@@ -94,63 +95,57 @@ describe("createGatewayWsClient", () => {
   });
 });
 
-it.each(["recovered", "refused again", "non-retryable", "missing delay", "deadline", "write"])(
-  "bounds retryable history reads without replaying writes: %s",
-  async (outcome) => {
-    const received: Array<{ id: string; method: string; params: unknown }> = [];
-    const refusal = {
-      code: "UNAVAILABLE",
-      message: "session run changed while reading history; reload the conversation",
-      retryable: outcome !== "non-retryable",
-      ...(outcome !== "missing delay" ? { retryAfterMs: outcome === "deadline" ? 5000 : 250 } : {}),
-    };
-    const client = await makeClient((ws) => {
-      ws.on("message", (raw) => {
-        const frame = JSON.parse(rawDataToString(raw));
-        received.push(frame);
-        const ok = received.length > 1 && outcome !== "refused again";
-        ws.send(
-          JSON.stringify({
-            type: "res",
-            id: frame.id,
-            ok,
-            ...(ok ? { payload: { messages: [] } } : { error: refusal }),
-          }),
-        );
-      });
-    });
-    await client.waitOpen();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      const firstResponse = once(client.ws, "message");
-      const method = outcome === "write" ? "chat.send" : "chat.history";
-      const pending = client.request(method, { sessionKey: "synthetic" }, 1000);
-      await firstResponse;
-      if (outcome === "recovered" || outcome === "refused again") {
-        await vi.advanceTimersByTimeAsync(249);
-        expect(received).toHaveLength(1);
-        await vi.advanceTimersByTimeAsync(1);
+it.each(["open", "poll"])("leaves the first-chat %s refusal to the measurement", async (phase) => {
+  const sessionKey = "agent:main:dashboard:synthetic";
+  const sessionId = "synthetic-session";
+  const runId = "synthetic-run";
+  const refusal = {
+    code: "UNAVAILABLE",
+    message: "history changed",
+    retryable: true,
+    retryAfterMs: 1,
+  };
+  const methods: string[] = [];
+  let input = "";
+  let refused = false;
+  const client = await makeClient((ws) => {
+    ws.on("message", (raw) => {
+      const { id, method, params } = JSON.parse(rawDataToString(raw));
+      methods.push(method);
+      if (method === "chat.history" && !refused && (phase === "open" || params.inputRunIds)) {
+        refused = true;
+        ws.send(JSON.stringify({ type: "res", id, ok: false, error: refusal }));
+        return;
       }
-      expect(await pending).toMatchObject(
-        outcome === "recovered"
-          ? { ok: true, payload: { messages: [] } }
-          : { ok: false, error: refusal },
-      );
-      expect(received).toHaveLength(outcome === "recovered" || outcome === "refused again" ? 2 : 1);
-      if (received.length === 2) {
-        expect(received[1]?.id).not.toBe(received[0]?.id);
-        expect(received[1]?.params).toEqual(received[0]?.params);
-        expect(log).toHaveBeenCalledTimes(1);
+      const sessionInfo = { key: sessionKey, hasActiveRun: false };
+      let payload;
+      if (method === "chat.send") {
+        input = params.message;
+        payload = { runId };
+      } else if (params.inputRunIds?.includes(runId)) {
+        payload = {
+          sessionId,
+          sessionInfo,
+          messages: [{ role: "assistant", content: input.replace("INPUT_", "DONE_") }],
+          inputReceipts: [{ runId, state: "consumed" }],
+          pendingInputs: { total: 0 },
+        };
       } else {
-        expect(log).not.toHaveBeenCalled();
+        payload = { sessionId, sessionInfo, messages: [] };
       }
-    } finally {
-      log.mockRestore();
-      vi.useRealTimers();
-    }
-  },
-);
+      ws.send(JSON.stringify({ type: "res", id, ok: true, payload }));
+    });
+  });
+  await client.waitOpen();
+  const measured = measureFirstChat(client, [sessionKey], performance.now());
+  if (phase === "open") {
+    await expect(measured).rejects.toThrow(`chat.history: ${JSON.stringify(refusal)}`);
+    expect(methods).toEqual(["chat.history"]);
+  } else {
+    await expect(measured).resolves.toMatchObject({ historyRetries: 1 });
+    expect(methods).toEqual(["chat.history", "chat.send", "chat.history", "chat.history"]);
+  }
+});
 
 it.each(["ready", "stalled retry", "deadline", "other refusal", "not opted in"])(
   "bounds opt-in startup admission retries over the wire: %s",

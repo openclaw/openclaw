@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  type SqliteWorkerCommand,
+} from "../infra/sqlite-worker-contract.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import type { DomainScope } from "../state/openclaw-state-worker-store.types.js";
 import type {
   AgentRunFinishedAuditEventInput,
   AgentRunStartedAuditEventInput,
@@ -111,28 +115,30 @@ export function createAuditEventWriter(options: {
   const reportContention = (message: string) => {
     options.onContention?.(formatAuditWriterError(message));
   };
-  const execute = async <Key extends keyof AuditWriterOperations>(command: {
-    type: Key;
-    input: AuditWriterOperations[Key]["input"];
-  }): Promise<AuditWriterOperations[Key]["output"] | undefined> => {
+  const execute = async (
+    command: SqliteWorkerCommand<AuditWriterOperations>,
+  ): Promise<AuditWriterResult[] | undefined> => {
     const context = captureOpenClawStateWorkerContext(database);
     const { runOpenClawStateWorkerOperation } =
       await import("../state/openclaw-state-worker-store.js");
     if (shutdownExpired) {
       return undefined;
     }
-    const result = await runOpenClawStateWorkerOperation<
-      AuditWriterOperations[Key]["output"] | undefined
-    >(context, (scope) => (shutdownExpired ? Promise.resolve(undefined) : scope.execute(command)), {
-      existingOnly: true,
-    });
+    const submit = (scope: DomainScope) => {
+      if (shutdownExpired) {
+        return Promise.resolve(undefined);
+      }
+      if (command.type === "audit.writer.process") {
+        activeBatch = command.input;
+        requestAuditHealthSample();
+      }
+      return scope.execute(command);
+    };
+    const result = await runOpenClawStateWorkerOperation(context, submit, { existingOnly: true });
     if (result !== undefined || shutdownExpired || command.type === "audit.writer.prune") {
       return result;
     }
-    return runOpenClawStateWorkerOperation<AuditWriterOperations[Key]["output"] | undefined>(
-      context,
-      (scope) => (shutdownExpired ? Promise.resolve(undefined) : scope.execute(command)),
-    );
+    return runOpenClawStateWorkerOperation(context, submit);
   };
   const resetRetry = () => {
     retryAttempt = 0;
@@ -286,9 +292,10 @@ export function createAuditEventWriter(options: {
       }
       const requests = queue.slice(0, unknownBatch?.size ?? MAX_AUDIT_BATCH_SIZE);
       if (requests.length > 0) {
-        activeBatch = requests;
-        requestAuditHealthSample();
         const results = await processRequests(requests);
+        if (shutdownExpired && activeBatch !== requests) {
+          return;
+        }
         retry = results.at(-1)?.status === "retry";
         const settled = results.length - (retry ? 1 : 0);
         for (let index = 0; index < settled; index += 1) {

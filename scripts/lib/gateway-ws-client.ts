@@ -110,31 +110,7 @@ export function createGatewayWsClient(params: {
     options?: { retryStartup?: boolean },
   ) => {
     if (!options?.retryStartup) {
-      const deadline = performance.now() + timeoutMs;
-      const response = await requestOnce(method, paramsObj, timeoutMs);
-      const error = response.error;
-      if (
-        method !== "chat.history" ||
-        response.ok ||
-        !isRecord(error) ||
-        error.retryable !== true ||
-        typeof error.retryAfterMs !== "number" ||
-        !Number.isFinite(error.retryAfterMs) ||
-        error.retryAfterMs < 0 ||
-        error.retryAfterMs >= deadline - performance.now()
-      ) {
-        return response;
-      }
-      const retryAfterMs = error.retryAfterMs;
-      console.warn(`HISTORY RETRY chat.history: retryAfterMs=${retryAfterMs}`);
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, retryAfterMs);
-      });
-      const remainingMs = deadline - performance.now();
-      if (remainingMs <= 0) {
-        return response;
-      }
-      return requestOnce(method, paramsObj, remainingMs);
+      return requestOnce(method, paramsObj, timeoutMs);
     }
     const deadline = performance.now() + Math.min(timeoutMs, 120_000);
     for (;;) {

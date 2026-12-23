@@ -23,18 +23,23 @@ import { createAuditEventRecorder } from "./audit-recorder.js";
 type AuditExecutor = (
   command: SqliteWorkerCommand<AuditWriterOperations>,
 ) => Promise<AuditWriterResult[] | undefined>;
-const { execute } = vi.hoisted(() => ({ execute: vi.fn<AuditExecutor>() }));
+type AuditOperation = (scope: { execute: AuditExecutor }) => ReturnType<AuditExecutor>;
+const { execute, admit } = vi.hoisted(() => {
+  const scope = { execute: vi.fn<AuditExecutor>() };
+  return { ...scope, admit: vi.fn((operation: AuditOperation) => operation(scope)) };
+});
 
 // mock-isolation: Exercise FIFO scheduling without opening the shared-state worker.
 vi.mock("../state/openclaw-state-worker-store.js", () => ({
   runOpenClawStateWorkerOperation: (
     _context: OpenClawStateWorkerContext,
-    operation: (scope: { execute: typeof execute }) => Promise<AuditWriterResult[] | undefined>,
-  ) => operation({ execute }),
+    operation: AuditOperation,
+  ) => admit(operation),
 }));
 
 beforeEach(() => {
   execute.mockReset();
+  admit.mockReset();
   vi.useFakeTimers({
     toFake: [
       "performance",
@@ -523,6 +528,50 @@ describe("audit writer async settlement", () => {
       await stopWriter(writer);
     }
   });
+
+  it.each([false, true])(
+    "accounts for shutdown while awaiting worker admission (prior unknown: %s)",
+    async (priorUnknown) => {
+      const health = observeAuditHealth();
+      const admission = createDeferred();
+      const requests = mockEventRequests(async () => {
+        throw new SqliteWorkerError("Unknown first write result", "outcome-unknown");
+      });
+      const writer = startWriter();
+      try {
+        await advanceDispatch();
+        await writer.ready;
+        const before = health.events.at(-1)!;
+        expect(writer.record(event("awaiting-admission"))).toBe(true);
+        if (priorUnknown) {
+          await advanceDispatch();
+        }
+        const queued = vi.fn(async (operation: AuditOperation) => {
+          await admission.promise;
+          return operation({ execute });
+        });
+        admit.mockImplementationOnce(queued);
+        await vi.advanceTimersByTimeAsync(25);
+        await vi.dynamicImportSettled();
+        expect(queued).toHaveBeenCalledOnce();
+        const stopping = writer.stop();
+        await vi.advanceTimersByTimeAsync(10_000);
+        admission.resolve();
+        await stopping;
+        await advanceDispatch();
+        expect(requests).toEqual(priorUnknown ? ["awaiting-admission"] : []);
+        const after = health.events.at(-1)!;
+        expect(after.rows.shutdown - before.rows.shutdown).toBe(priorUnknown ? 0 : 1);
+        expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(priorUnknown ? 1 : 0);
+        expect(after.rows.accepted - before.rows.accepted).toBe(1);
+        expect(after.pendingRows).toBe(0);
+        expect(after.inFlightRows).toBe(0);
+      } finally {
+        admission.resolve();
+        await stopWriter(writer);
+      }
+    },
+  );
 
   it("counts unknown maintenance attempts without assigning an activity-row disposition", async () => {
     const health = observeAuditHealth();

@@ -234,8 +234,10 @@ not a count of permanently lost logical records.
 Counters are cumulative and non-durable within one process. They reset when
 that process restarts. Repeated snapshots and same-meter OTEL service restarts
 do not recount them. A newly started exporter can receive the existing process
-total; it is not a count of activity only since that exporter started. An abrupt
-process exit can lose both audit evidence and unsampled health increments.
+total; it is not a count of activity only since that exporter started. On graceful
+Gateway shutdown, exporters can observe the settled queue before they stop. This
+does not guarantee a final Prometheus scrape or collector delivery. An abrupt
+exit can lose both audit evidence and unsampled health increments.
 
 ### Backlog and uncertainty
 
