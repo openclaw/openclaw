@@ -874,50 +874,61 @@ async function registerLegacy(
   }
 }
 
-it.each(["disjoint", "overlap", "pending", "absent"] as const)(
-  "only admits disjoint pruning on the original engine: %s",
-  async (scenario) => {
-    using owner = acquireSandboxGatewayOwner(state.root);
-    const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
-    await fs.mkdir(privateWorkspace);
-    await registerLegacy("agent:private:main", "docker", false, {
-      workspaceDir: privateWorkspace,
-    });
-    mounts[0]!.Source = scenario === "disjoint" ? privateWorkspace : root;
-    if (scenario === "pending") {
-      await recordRecovery();
+it.each([
+  "disjoint",
+  "overlap",
+  "pending",
+  "absent",
+  "unrecorded",
+  "cutover-listed",
+  "cutover-inspected",
+] as const)("only admits disjoint pruning on the original engine: %s", async (scenario) => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
+  await fs.mkdir(privateWorkspace);
+  await registerLegacy("agent:private:main", "docker", false, {
+    workspaceDir: privateWorkspace,
+    pinTarget: scenario !== "unrecorded",
+  });
+  mounts[0]!.Source =
+    scenario === "disjoint" || scenario === "unrecorded" ? privateWorkspace : root;
+  if (scenario === "pending") {
+    await recordRecovery();
+  }
+  if (scenario === "absent") {
+    legacyExists = false;
+  }
+  config.agents!.defaults!.sandbox!.backend = scenario === "unrecorded" ? "docker" : "podman";
+  runtimeSharedWorkspaceCutover = scenario === "cutover-inspected";
+  const execute = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman") {
+      throw new Error("unrelated engine unavailable");
     }
-    if (scenario === "absent") {
-      legacyExists = false;
+    if (scenario === "cutover-listed" && args[0] === "ps") {
+      return { stdout: `${runtimeId}\tlegacy-shared\t1\n`, stderr: "", code: 0 };
     }
-    config.agents!.defaults!.sandbox!.backend = "podman";
-    const execute = vi.mocked(execContainer).getMockImplementation()!;
-    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === "podman") {
-        throw new Error("unrelated engine unavailable");
-      }
-      return await execute(engine, args, options);
-    });
-    const [entry] = (await readRegistry()).entries;
-    const admit = createSharedSandboxWorkspacePruneAdmission({
-      config,
-      roots: [root],
-      assertCurrent: owner.assertCurrent,
-    });
-    const admission = admit({ kind: "container", entry: entry! });
-    if (scenario === "disjoint") {
-      await admission;
-    } else {
-      await expect(admission).rejects.toThrow("Select its original engine");
-    }
-    expect(legacyExists).toBe(scenario !== "absent");
-    expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
-    expect((await readRegistry()).entries).toContainEqual(entry);
-    expect(vi.mocked(execContainer).mock.calls.every(([engine]) => engine.id === "docker")).toBe(
-      true,
-    );
-  },
-);
+    return await execute(engine, args, options);
+  });
+  const [entry] = (await readRegistry()).entries;
+  const admit = createSharedSandboxWorkspacePruneAdmission({
+    config,
+    roots: [root],
+    assertCurrent: owner.assertCurrent,
+  });
+  const admission = admit({ kind: "container", entry: entry! });
+  if (scenario === "disjoint") {
+    await admission;
+  } else {
+    await expect(admission).rejects.toThrow("Select its original engine");
+  }
+  expect(legacyExists).toBe(scenario !== "absent");
+  expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  expect((await readRegistry()).entries).toContainEqual(entry);
+  expect(vi.mocked(execContainer).mock.calls.every(([engine]) => engine.id === "docker")).toBe(
+    true,
+  );
+});
 
 it("retires an unmarked read-only root regardless of its historical scope name", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

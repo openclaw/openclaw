@@ -436,7 +436,7 @@ export async function assertLegacySharedWorkspaceRetired(
       receipt?.engineTarget ??
       (runtime.kind === "container" ? runtime.entry.backendTarget : undefined);
     try {
-      if (!recordedTarget && !configuredBackends.has(backend)) {
+      if (!recordedTarget && (selectedRuntime || !configuredBackends.has(backend))) {
         if (selectedRuntime || relevant(runtime, receipt)) {
           throw new Error("The original container engine is not recorded.");
         }
@@ -537,6 +537,12 @@ export async function assertLegacySharedWorkspaceRetired(
       if (selectedRuntime) {
         selectedInspectionIds = listed.filter(({ cutover }) => !cutover).map(({ id }) => id);
         listed = listed.filter(({ name }) => name === selectedRuntime.entry.containerName);
+        if (listed.some(({ cutover }) => cutover)) {
+          throw recoveryError(
+            selectedRuntime,
+            new Error("The runtime has a newer workspace layout."),
+          );
+        }
       }
     } catch (cause) {
       params.signal?.throwIfAborted();
@@ -699,6 +705,9 @@ export async function assertLegacySharedWorkspaceRetired(
       const state = states.get(id);
       params.assertCurrent();
       if (!state?.exists || state.sharedWorkspaceCutover) {
+        if (selectedRuntime) {
+          throw recoveryError(selectedRuntime, new Error("The legacy runtime identity changed."));
+        }
         continue;
       }
       if (
