@@ -497,23 +497,22 @@
 }
 
 .chat-group-messages
-  > :is(.chat-bubble, .chat-message--reply):hover
+  > :is(.chat-bubble, .chat-message--reply):is(
+    :hover,
+    :focus-within,
+    .chat-bubble--actions-revealed
+  )
   + :is(.chat-message-actions-row, .chat-message-footer),
-.chat-message-actions-row:hover,
-.chat-message-footer:hover,
 .chat-group:not(.chat-group--peer).chat-group--meta-revealed
   :is(.chat-message-actions-row, .chat-message-footer),
 .chat-group-messages
-  > :is(.chat-bubble, .chat-message--reply):is(:focus-within, .chat-bubble--actions-revealed)
-  + :is(.chat-message-actions-row, .chat-message-footer),
-.chat-group-messages
   > .chat-message--reply:has(> .chat-bubble--actions-revealed)
   + :is(.chat-message-actions-row, .chat-message-footer),
-.chat-message-actions-row:is(
+:is(.chat-message-actions-row, .chat-message-footer):is(
+  :hover,
   :focus-within,
   :has([data-copy-state="error"], [aria-expanded="true"])
-),
-.chat-message-footer:is(:focus-within, :has([data-copy-state="error"], [aria-expanded="true"])) {
+) {
   --chat-message-action-opacity: 0.6;
   --chat-message-action-pointer-events: auto;
   --chat-footer-disclosure-opacity: 1;
@@ -522,23 +521,15 @@
 
 .chat-group:not(
     :has(> .chat-group-messages > :is(.chat-message-actions-row, .chat-message-footer))
-  ):hover,
-.chat-group:has(
-  > .chat-group-messages > .chat-bubble:last-child:hover,
-  > .chat-group-messages > .chat-message--reply:last-child > .chat-bubble:hover,
-  > .chat-group-messages > .chat-agent-run-body:hover
-),
+  ):is(:hover, :focus-within),
 .chat-group:not(.chat-group--peer).chat-group--meta-revealed,
-.chat-group:not(
-    :has(> .chat-group-messages > :is(.chat-message-actions-row, .chat-message-footer))
-  ):focus-within,
 .chat-group:has(
   > .chat-group-messages
-    > .chat-bubble:last-child:is(:focus-within, .chat-bubble--actions-revealed),
+    > .chat-bubble:last-child:is(:hover, :focus-within, .chat-bubble--actions-revealed),
   > .chat-group-messages
     > .chat-message--reply:last-child
-    > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed),
-  > .chat-group-messages > .chat-agent-run-body:focus-within
+    > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed),
+  > .chat-group-messages > .chat-agent-run-body:is(:hover, :focus-within)
 ) {
   --chat-final-disclosure-opacity: 1;
   --chat-final-disclosure-pointer-events: auto;
@@ -1613,7 +1604,6 @@ button.chat-reply-attribution__target:disabled {
   }
 }
 
-.chat-message-plugins,
 .chat-message-avatar-anchor {
   display: contents;
 }
