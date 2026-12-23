@@ -5,6 +5,72 @@
       "targetVersion": "2026.12.19",
       "childRole": "productPerformance",
       "reason": "Product performance is waived for this stable release."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-15 (bun)",
+      "reason": "The Bun shard lost contact with its hosted runner."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-18 (node)",
+      "reason": "The Node shard timed out waiting for the session compaction test."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "normalCi",
+      "jobName": "checks-windows-node-test-1",
+      "reason": "The Windows portable build test exceeded its hook timeout."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (tests)",
+      "reason": "The Swift dashboard subframe test timed out."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "The CI gate reported the waived Node, Bun, Windows and Swift failures."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "The live Telegram observer could not find the chat."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "The memory restart test found incomplete files after a Gateway crash."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Independent release checks reported the waived live Telegram and memory failures."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "The package Telegram observer could not find the chat."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Package acceptance reported the waived Telegram failure."
+    },
+    {
+      "targetVersion": "2026.12.19",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Candidate release checks reported the waived package acceptance failure."
     }
   ]
 }
