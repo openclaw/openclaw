@@ -17,6 +17,7 @@ struct ChatActivityDock: View {
     @Binding var dismissedProgressCards: Set<String>
     @Binding var sheet: ChatActivitySheet?
     #if os(iOS)
+    @Environment(\.openClawChatComposerPanels) private var panels
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
     @State private var failedGoal: ChatGoalPillTarget?
@@ -100,14 +101,15 @@ struct ChatActivityDock: View {
             hidden: hidden,
             filter: self.pullRequestPills,
             knownStates: self.knownPullRequestStates)
-        // The connection's status strip opens the dock, above the pills and the approval card: it grows the
-        // dock upward, so the pills and the card under it never move when it comes or goes. It keeps 8 pt
-        // from the pills' faces (whose row starts 6 pt above them), the card, or the composer.
+        let hasPills = !pills.isEmpty || self.viewModel.replyTarget != nil
+        let sharesRow = hasPills && self.panels?.panel != .effort
+        let status = self.viewModel.statusStrip.current
         ChatStatusStripView(
             viewModel: self.viewModel,
-            spaceBelow: !pills.isEmpty
+            spaceBelow: hasPills
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
-                : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
+                : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap,
+            showsCompactStatus: !sharesRow)
             .chatColumn(self.column)
             .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
             .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
@@ -130,14 +132,16 @@ struct ChatActivityDock: View {
             .alert(Text(verbatim: self.viewModel.goalChangeFailure), isPresented: Binding(
                 get: { self.failedGoal?.matchesGoal(in: self.viewModel) == true },
                 set: { if !$0 { self.failedGoal = nil } })) {}
+            .task(id: self.viewModel.messages.count) { self.openScreenshotReply() }
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }
-        if !pills.isEmpty {
+        if hasPills {
             ChatActivityPillRow(
                 viewModel: self.viewModel,
                 failedGoal: self.$failedGoal,
                 pills: pills,
+                status: sharesRow && status?.isWide == false ? status : nil,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
                 visibilityScope: scope,
@@ -198,6 +202,16 @@ struct ChatActivityDock: View {
     }
 
     #if os(iOS)
+    /// Screenshots start replying to a loaded message: `--openclaw-reply-to <transcript message ID>`.
+    private func openScreenshotReply() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard self.viewModel.replyTarget == nil, let flag = arguments.firstIndex(of: "--openclaw-reply-to"),
+              flag + 1 < arguments.count,
+              let message = self.viewModel.messages.first(where: { $0.transcriptMessageID == arguments[flag + 1] })
+        else { return }
+        self.viewModel.setReplyTarget(message, assistantName: nil)
+    }
+
     @ViewBuilder
     private func progressMenu(hide: @escaping () -> Void) -> some View {
         Button(action: hide) { Label("Hide", systemImage: "eye.slash") }

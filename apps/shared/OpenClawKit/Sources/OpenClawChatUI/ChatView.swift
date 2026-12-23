@@ -367,7 +367,6 @@ extension OpenClawChatView {
                     sheet: self.$activitySheet)
                 #if os(iOS)
                 ChatTypingRow(viewModel: self.viewModel).chatColumn(column)
-                ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
                 ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
                 #if os(iOS)
@@ -794,12 +793,7 @@ extension OpenClawChatView {
             self.scroll.isKeyboardTransitioning = false
             self.scroll.readingPosition.safeAreaChanged()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            self.isKeyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            self.isKeyboardVisible = false
-        }
+        .modifier(ChatKeyboardVisibility(isVisible: self.$isKeyboardVisible))
         #endif
     }
 

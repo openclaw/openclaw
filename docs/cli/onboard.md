@@ -66,6 +66,7 @@ afterward and can be retried. For dry runs, overwrites, and backups, use
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--gateway-port <port>`                                  | Gateway port.                                                                                                                                                                   |
 | `--gateway-bind <mode>`                                  | `loopback`, `tailnet`, `lan`, `auto`, or `custom`.                                                                                                                              |
+| `--gateway-bind-display <mode>`                          | `onboard` only: change the QuickStart bind display, not saved settings or the setup path. Used by Docker setup.                                                                 |
 | `--gateway-auth <mode>`                                  | `token` or `password`. Tailscale Funnel requires `password`.                                                                                                                    |
 | `--gateway-token <token>`                                | Token to store as plaintext. Not with `--gateway-token-ref-env`.                                                                                                                |
 | `--gateway-token-ref-env <name>`                         | Store the token as a reference to this environment variable, which must be set.                                                                                                 |
@@ -76,6 +77,8 @@ afterward and can be retried. For dry runs, overwrites, and backups, use
 | `--daemon-runtime <node\|bun\|standalone>`               | Service runtime (default `node`, recommended). Bun must be 1.4.4 or later with a WAL-reset-safe `node:sqlite`. `standalone` is for the [standalone build](/install/standalone). |
 | `--remote-url <url>`                                     | Remote Gateway WebSocket URL.                                                                                                                                                   |
 | `--remote-token <token>`, `--remote-password <password>` | Credential for the remote Gateway. Pass one, not both.                                                                                                                          |
+
+In interactive setup, if the service install or restart you requested with `--install-daemon` fails, setup leaves the recovery steps on screen and exits with code 1. Terminal chat stays closed even if an older Gateway still responds.
 
 ### Skip steps and control output
 
@@ -251,10 +254,10 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 | Flag                            | Effect                                                                                                                                                                                                 |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--custom-base-url <url>`       | Base URL of the endpoint.                                                                                                                                                                              |
-| `--custom-model-id <id>`        | Model to use. Without it, OpenAI-compatible setup reads the endpoint's `/models` list and uses the first model as the default. Required for `anthropic`, and when the endpoint cannot list its models. |
-| `--custom-provider-id <id>`     | Provider ID. Derived automatically by default.                                                                                                                                                         |
+| `--custom-model-id <id>`        | OpenAI-compatible endpoints default to the first eligible `/models` entry. Required for `anthropic` or when discovery finds none.                                                                      |
+| `--custom-provider-id <id>`     | Defaults to `custom-<host>[-<port>]` (here `custom-llm-example-com`). Explicit `My--Prov_1--` becomes `my--prov-1`. Onboarding can reuse a matching provider key or add a numeric suffix such as `-2`. |
 | `--custom-api-key <key>`        | API key. Falls back to `CUSTOM_API_KEY`.                                                                                                                                                               |
-| `--custom-no-auth`              | The endpoint needs no key. Works only with `openai` compatibility, and not with `--custom-api-key`.                                                                                                    |
+| `--custom-no-auth`              | No key. Requires `openai` and conflicts with `--custom-api-key`.                                                                                                                                       |
 | `--custom-compatibility <mode>` | `openai` (default), `openai-responses` (for endpoints with `/v1/responses` only), or `anthropic`.                                                                                                      |
 | `--custom-image-input`          | The model accepts images. Common vision models are detected automatically.                                                                                                                             |
 | `--custom-text-input`           | The model accepts text only.                                                                                                                                                                           |

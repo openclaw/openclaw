@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expandExplicitSkillReferences } from "../skills/discovery/chat-command-invocation.js";
 import { closeSkillsWatchers } from "../skills/runtime/refresh.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
@@ -42,14 +43,21 @@ afterEach(async () => {
   tempDirs.cleanup();
 });
 
-function writeCommands(homeDir: string, commands: Record<string, string>) {
+function writeCommands(
+  homeDir: string,
+  commands: Record<string, string>,
+  bundleFormat: "claude" | "cursor" = "claude",
+) {
   const pluginRoot = path.join(homeDir, ".openclaw", "extensions", "fixture");
-  writeArtifacts(pluginRoot, { ".claude-plugin/plugin.json": { name: "fixture" }, ...commands });
+  writeArtifacts(pluginRoot, {
+    [`.${bundleFormat}-plugin/plugin.json`]: { name: "fixture" },
+    ...commands,
+  });
   mocks.plugins = [
     {
       id: "fixture",
       format: "bundle",
-      bundleFormat: "claude",
+      bundleFormat,
       bundleCapabilities: ["commands"],
       origin: "global",
       rootDir: pluginRoot,
@@ -74,7 +82,7 @@ function loadCommands(skills?: string[]) {
   });
 }
 
-describe("Claude bundle command discovery", () => {
+describe("Bundle command discovery", () => {
   it("loads enabled Claude bundle markdown commands and honors invocation policy", async () => {
     const homeDir = tempDirs.make("openclaw-bundle-commands-home-");
     await withEnvAsync(
@@ -171,12 +179,29 @@ describe("Claude bundle command discovery", () => {
             description,
             modelVisible: false,
             promptTemplate,
+            bundleFormat: "claude",
             sourceFilePath: path.join(pluginRoot, "commands", file),
           })),
         );
       },
     );
   });
+
+  it.each(["claude", "cursor"] as const)(
+    "renders prices and user input using the discovered %s bundle format",
+    (bundleFormat) => {
+      const homeDir = tempDirs.make("openclaw-bundle-command-prices-");
+      writeCommands(homeDir, { "commands/charge.md": "Charge $1.00" }, bundleFormat);
+      const skillCommands = loadCommands();
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const text of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        expect(expandExplicitSkillReferences({ text, skillCommands }).body).toBe(expected);
+      }
+    },
+  );
 
   it("warns and skips oversized bundle commands without dropping siblings", async () => {
     const homeDir = tempDirs.make("openclaw-bundle-commands-oversized-");

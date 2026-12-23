@@ -4,6 +4,9 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://www.nace.ai/",
+  "privacyPolicyUrl": "https://www.nace.ai/policies/privacy-policy",
+  "termsOfServiceUrl": "https://www.nace.ai/policies/terms-of-service",
   "activation": {
     "onStartup": false
   },

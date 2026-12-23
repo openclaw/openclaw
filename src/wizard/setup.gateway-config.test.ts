@@ -29,7 +29,10 @@ vi.mock("../infra/tailscale.js", () => ({
 }));
 
 import { configureGatewayForSetup } from "./setup.gateway-config.js";
-import { resolveQuickstartGatewayDefaults } from "./setup.shared.js";
+import {
+  formatQuickstartGatewaySummary,
+  resolveQuickstartGatewayDefaults,
+} from "./setup.shared.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeOpenClawStateDatabaseAsync());
@@ -126,6 +129,47 @@ describe("configureGatewayForSetup", () => {
     expect(result.nextConfig.gateway?.nodes?.commands).toBeUndefined();
     expect(result.nextConfig.gateway?.controlUi).toBeUndefined();
   });
+
+  it.each([
+    { displayBind: "lan" as const, allowedOrigins: undefined, label: "LAN (0.0.0.0)" },
+    { displayBind: "lan" as const, allowedOrigins: [], label: "LAN (0.0.0.0)" },
+    {
+      displayBind: "lan" as const,
+      allowedOrigins: ["https://explicit.example.test"],
+      label: "LAN (0.0.0.0)",
+    },
+    {
+      displayBind: "loopback" as const,
+      storedBind: "lan" as const,
+      allowedOrigins: ["https://explicit.example.test"],
+      label: "Loopback (127.0.0.1)",
+    },
+    { displayBind: undefined, allowedOrigins: undefined, label: "Loopback (127.0.0.1)" },
+  ])(
+    "displays the launcher bind without changing settings: %j",
+    async ({ displayBind, storedBind, allowedOrigins, label }) => {
+      const bind = storedBind ?? ("loopback" as const);
+      const baseConfig = {
+        gateway: {
+          bind,
+          ...(allowedOrigins === undefined ? {} : { controlUi: { allowedOrigins } }),
+        },
+      };
+      const defaults = resolveQuickstartGatewayDefaults(baseConfig);
+      expect(formatQuickstartGatewaySummary(defaults, false, displayBind)).toContain(
+        `Gateway bind: ${label}`,
+      );
+      const result = await configure({
+        flow: "quickstart",
+        baseConfig,
+        nextConfig: baseConfig,
+        quickstartGateway: defaults,
+      });
+      expect(result.settings.bind).toBe(bind);
+      expect(result.nextConfig.gateway?.bind).toBe(bind);
+      expect(result.nextConfig.gateway?.controlUi?.allowedOrigins).toEqual(allowedOrigins);
+    },
+  );
 
   it("preserves an existing password-mode config without an auth prompt", async () => {
     const baseConfig = {

@@ -5,6 +5,7 @@ import type { ChannelSetupPlugin } from "./setup-wizard-types.js";
 import type {
   ChannelApprovalCapability,
   ChannelAuthAdapter,
+  ChannelBotSettingsAdapter,
   ChannelCommandAdapter,
   ChannelConfigAdapter,
   ChannelConversationBindingSupport,
@@ -98,6 +99,7 @@ export type ChannelPlugin<
   elevated?: ChannelElevatedAdapter;
   commands?: ChannelCommandAdapter;
   lifecycle?: ChannelLifecycleAdapter;
+  botSettings?: ChannelBotSettingsAdapter;
   secrets?: ChannelSecretsAdapter;
   allowlist?: ChannelAllowlistAdapter;
   doctor?: ChannelDoctorAdapter;

@@ -21,7 +21,7 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   participationCeiling?: ParticipationCeiling;
   requireWorkspaceOnly?: boolean;
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
   preparedModelRuntime?: Pick<PreparedModelRuntimeSnapshot, "configuredModelAliases">;
@@ -91,11 +91,12 @@ async function resolveConfiguredRenderParams(
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
     renderParams.promptMode !== "minimal" && renderParams.promptMode !== "none";
-  if (
-    renderParams.toolNames?.includes("session_project") ||
-    renderParams.capabilityToolNames?.includes("session_project")
-  ) {
-    renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.();
+  const offers = (name: string) =>
+    renderParams.toolNames?.includes(name) || renderParams.capabilityToolNames?.includes(name);
+  if (offers("session_project")) {
+    renderParams.sessionProjectGuidance = await prepareSessionProjectGuidance?.(
+      offers("sessions_create") === true,
+    );
   }
   return {
     ...renderParams,

@@ -139,6 +139,20 @@ it("does not recheck natural-next slots during a 1000-job timer tick", () => {
   expect(previousRuns).toHaveBeenCalledTimes(0);
 });
 
+it("starts an edited daily job while the previous schedule is backing off", () => {
+  const result = runTimer({
+    schedule: { kind: "cron", expr: "0 12 * * *", tz: "UTC", staggerMs: 0 },
+    state: {
+      lastRunAtMs: NOW - 60_000,
+      lastRunStatus: "error",
+      consecutiveErrors: 3,
+      scheduleActivatedAtMs: NOW - 30_000,
+      nextRunAtMs: NOW,
+    },
+  });
+  expect(result.state.runningAtMs).toBe(NOW);
+});
+
 it("reschedules a stale backoff slot", () => {
   const result = runTimer({
     state: {

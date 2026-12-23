@@ -18,8 +18,8 @@ Custom `session.mainKey` values are ignored.
 ## Home
 
 In the web app, the main session is the **Home** page, the first entry in the sidebar.
-Chats that branch off it appear under **Threads**, group chats under **Groups**, and
-coding or CLI sessions under **Coding**. **New Session** opens a separate chat.
+Chats that branch off it follow your [sidebar grouping](/web/control-ui/sessions-and-sidebar).
+**New Session** opens a separate chat.
 
 ### Talk to Home while working
 

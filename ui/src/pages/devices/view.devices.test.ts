@@ -370,6 +370,36 @@ describe("devices inventory rendering", () => {
     expect(findButton(section, "Clean up 1 stale")).toBeInstanceOf(HTMLButtonElement);
   });
 
+  it("keeps actions with each connected device when same-name rows reorder", () => {
+    const kitchen = {
+      deviceId: "kitchen",
+      displayName: "iPad",
+      connected: true,
+      lastSeenAtMs: 2_000,
+    };
+    const studio = { ...kitchen, deviceId: "studio" };
+    const edited: string[] = [];
+    const snapshot = (lastSeenAtMs: number) =>
+      createDevicesViewProps({
+        devicesList: { pending: [], paired: [kitchen, { ...studio, lastSeenAtMs }] },
+        onDeviceRename: (device) => edited.push(device.id),
+      });
+    const container = renderDevicesContainer(snapshot(1_000), false);
+    const inventory = getInventorySection(container);
+    const rows = () =>
+      Array.from(inventory.querySelectorAll<HTMLDetailsElement>("details[data-device-id]"));
+    expect(rows().map((row) => row.dataset.deviceId)).toEqual(["kitchen", "studio"]);
+    openDeviceDisclosures(inventory);
+    const studioEdit = action(expectDefined(rows()[1], "Studio iPad"), "editAlias");
+    renderDevicesInto(container, snapshot(3_000), false);
+    expect(rows().map((row) => row.dataset.deviceId)).toEqual(["studio", "kitchen"]);
+    expect(action(expectDefined(rows()[0], "Studio iPad"), "editAlias")).toBe(studioEdit);
+    for (const row of rows()) {
+      action(row, "editAlias").click();
+    }
+    expect(edited).toEqual(["studio", "kitchen"]);
+  });
+
   it("routes Remove through the existing inventory removal request", () => {
     const removed: InventoryRemovalRequest[] = [];
     const container = renderDevicesContainer({
@@ -869,8 +899,8 @@ it("shows command stop recovery only in the expanded row, with steps for the rep
     {
       name: "CLI device",
       clientId: "node-host",
-      instructions: /openclaw update.*openclaw node restart.*openclaw node run/u,
-      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#headless-node-updates",
+      instructions: /openclaw node stop, openclaw update, then openclaw node start.*npx/u,
+      docs: "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
     },
     {
       name: "Mac app device",

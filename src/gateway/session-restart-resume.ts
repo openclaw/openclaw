@@ -309,7 +309,6 @@ function getRestartRecovery(context: GatewayRequestContext) {
 
 class DeferredRestartInputs extends Map<string, () => Promise<void>> {
   readonly pending = new Set<Promise<void>>();
-  readonly waiting = new Map<string, Promise<void | { error: unknown }>>();
   incomplete = false;
   checkpoint?: () => Promise<void>;
 
@@ -965,6 +964,11 @@ async function resumeRestartStore(
               });
             }
             failed = true;
+            const shellNoticeSent =
+              pendingShell &&
+              pendingShellCalls &&
+              admissionStage === "session-event" &&
+              resolveInterruptedShellNoticeRoute(pendingShell, marker);
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
               entry,
@@ -976,6 +980,8 @@ async function resumeRestartStore(
               error,
               signal,
               log,
+              noteContext:
+                childResume || marker.memoryImport || shellNoticeSent ? undefined : context,
             });
             summary.record(agentId, sessionKey, "admission-failed", pendingShellCalls);
           }
@@ -1075,18 +1081,7 @@ async function resumeRestartStore(
               ownsInput: (row) => ownsInput(row, agentId),
               physicalAgentId: target.physicalAgentId,
               acquireAdmission: () => admissions.acquire(signal, isHuman),
-              onPending(pending, savedChat) {
-                deferred.track(pending.then(defer));
-                if (savedChat) {
-                  const ready = Promise.race([savedChat, pending]);
-                  deferred.waiting.set(session.sessionKey, ready);
-                  void ready.then(() => {
-                    if (deferred.waiting.get(session.sessionKey) === ready) {
-                      deferred.waiting.delete(session.sessionKey);
-                    }
-                  });
-                }
-              },
+              onPending: (pending) => deferred.track(pending.then(defer)),
             },
           ),
         );

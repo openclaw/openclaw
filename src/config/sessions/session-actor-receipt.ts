@@ -17,13 +17,12 @@ export type SessionActorEntryReference = Pick<
   "target" | "entry" | "writeToken"
 >;
 
-type HotStateArrayField = "dependencySessionIds" | "participants" | "members" | "pendingInputs";
+type HotStateArrayField = "dependencySessionIds" | "participants" | "members";
 
 const HOT_STATE_ARRAY_FIELDS: readonly HotStateArrayField[] = [
   "dependencySessionIds",
   "participants",
   "members",
-  "pendingInputs",
 ];
 
 type WireSessionActorHotState = Omit<SessionActorHotState, "target" | HotStateArrayField> & {
@@ -31,7 +30,6 @@ type WireSessionActorHotState = Omit<SessionActorHotState, "target" | HotStateAr
   dependencySessionIds?: SessionActorHotState["dependencySessionIds"];
   participants?: SessionActorHotState["participants"];
   members?: SessionActorHotState["members"];
-  pendingInputs?: SessionActorHotState["pendingInputs"];
 };
 
 type CommittedOutcome<Value> = Extract<SessionActorOutcome<Value>, { kind: "committed" }>;

@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { createComponent } from "solid-js";
+import { createComponent, createSignal, merge } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { mountCloudProfiles } from "./cloud-target.test-support.ts";
 import { requestPlaceCatalog } from "./cloud-target.ts";
@@ -11,6 +13,7 @@ import {
   resolveAutomaticDevicePlacementDisabledReason,
 } from "./device-placement.ts";
 
+type SessionItem = Parameters<typeof SessionMenuItem>[0]["item"];
 type CloudParams = Parameters<typeof mountCloudProfiles>[0];
 function cloud(params: Partial<CloudParams>) {
   const container = document.createElement("div");
@@ -81,6 +84,123 @@ describe("cloud target menu", () => {
     expect(Array.from(card!.querySelectorAll("code"), (command) => command.textContent)).toEqual([
       "openclaw config set nodeHost.workerRuns.enabled true",
       "openclaw node install --force",
+    ]);
+  });
+
+  function updateCard(options: Partial<SessionItem>) {
+    const { container } = mountSolid(() =>
+      createComponent(SessionMenuItem, {
+        item: merge(
+          {
+            value: "device:old",
+            label: "Device",
+            compact: true,
+            disabled: true,
+            checked: false,
+            onSelect: vi.fn(),
+            title: "Update required",
+            remediation: "update-device" as const,
+          },
+          options,
+        ),
+        submitting: false,
+      }),
+    );
+    const card = container.querySelector('[slot="content"]')!;
+    return { card, button: () => card.querySelector<HTMLButtonElement>("button") };
+  }
+
+  const commands = (card: Element) =>
+    Array.from(card.querySelectorAll("code"), (command) => command.textContent);
+
+  it("requests a device update and shows the refusal with a retry", async () => {
+    const refused = createDeferred();
+    const onUpdate = vi.fn(() => refused.promise);
+    const { card, button } = updateCard({ onUpdate });
+    expect(card.querySelector("code")).toBeNull();
+    button()?.click();
+    expect(onUpdate).toHaveBeenCalledOnce();
+    await waitForSolid(() => expect(card.textContent).toContain("Preparing the update"));
+    expect(button()).toBeNull();
+    refused.reject(new Error("This device is offline."));
+    await waitForSolid(() => expect(card.textContent).toContain("Update failed"));
+    expect(card.textContent).toContain("This device is offline.");
+    expect(button()?.textContent).toBe("Update");
+    expect(commands(card)).toEqual([
+      "openclaw node stop",
+      "openclaw update",
+      "openclaw node start",
+    ]);
+    expect(card.querySelector("a")?.getAttribute("href")).toBe(
+      "https://docs.openclaw.ai/install/updating/automatic-updates#update-a-node-by-hand",
+    );
+  });
+
+  it("drops a request error once a newer update reports its result", async () => {
+    const [updateStatus, setUpdateStatus] = createSignal<SessionItem["updateStatus"]>();
+    const { card, button } = updateCard({
+      onUpdate: () => Promise.reject(new Error("The request timed out.")),
+      get updateStatus() {
+        return updateStatus();
+      },
+    });
+    button()?.click();
+    await waitForSolid(() => expect(card.textContent).toContain("The request timed out."));
+    setUpdateStatus({ requestId: "request-1", phase: "done", targetVersion: "2026.12.17" });
+    await waitForSolid(() => expect(card.textContent).toContain("Updated to 2026.12.17"));
+    expect(card.textContent).not.toContain("The request timed out.");
+  });
+
+  it.each([
+    ["waiting", "Waiting for active work.", "Waiting for active work.", false],
+    ["restarting", undefined, "Restarting into 2026.12.17…", false],
+    ["failed", "state schema 9 is not supported", "Update failed: state schema 9", true],
+    ["done", "Already on the newest usable version.", "Already on the newest", true],
+  ] as const)("shows the %s step of a device update", (phase, reason, text, retry) => {
+    const { card, button } = updateCard({
+      onUpdate: vi.fn(),
+      updateStatus: { requestId: "request-1", phase, targetVersion: "2026.12.17", reason },
+    });
+    expect(card.textContent).toContain(text);
+    expect(button() !== null).toBe(retry);
+    expect(commands(card)).toEqual(
+      retry ? ["openclaw node stop", "openclaw update", "openclaw node start"] : [],
+    );
+  });
+
+  it("offers an update on an older device that stays selectable", () => {
+    const { card, button } = updateCard({
+      disabled: false,
+      title: undefined,
+      remediation: undefined,
+      onUpdate: vi.fn(),
+    });
+    expect(card.textContent).toContain("older OpenClaw version than the Gateway");
+    expect(button()?.textContent).toBe("Update");
+  });
+
+  it.each([
+    ["no free slots", undefined, "No session slots are available."],
+    ["hosting off", "enable-session-hosting", "Session hosting is disabled."],
+    ["update still required", "update-device", "This device needs an update."],
+  ] as const)("shows a finished update beside another blocker (%s)", (_, remediation, blocker) => {
+    const { card } = updateCard({
+      title: blocker,
+      remediation,
+      updateStatus: { requestId: "request-1", phase: "done", targetVersion: "2026.12.17" },
+    });
+    expect(card.textContent).toContain("Updated to 2026.12.17");
+    expect(card.textContent).toContain(blocker);
+    expect(card.textContent?.includes("openclaw update")).toBe(remediation === "update-device");
+  });
+
+  it("keeps the update commands for a device that cannot update itself", () => {
+    const { card, button } = updateCard({});
+    expect(button()).toBeNull();
+    expect(Array.from(card.querySelectorAll("code"), (command) => command.textContent)).toEqual([
+      "openclaw node stop",
+      "openclaw update",
+      "openclaw node start",
     ]);
   });
 

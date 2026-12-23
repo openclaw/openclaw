@@ -2,11 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { summarizeMigrationItems } from "../plugin-sdk/migration.js";
-import type {
-  MigrationApplyResult,
-  MigrationPlan,
-  MigrationProviderPlugin,
-} from "../plugins/types.js";
+import type { MigrationApplyResult, MigrationPlan } from "../plugins/types.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createThrowingTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -21,11 +17,14 @@ function withSummary<T extends Pick<MigrationPlan, "items">>(plan: T) {
   return { ...plan, summary: summarizeMigrationItems(plan.items) };
 }
 
-vi.mock("../plugins/migration-provider-runtime.js", () => ({
+vi.mock("../plugins/migration-provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/migration-provider-runtime.js")>()),
   withPluginMigrationProviders: async (
     _params: unknown,
-    run: (providers: MigrationProviderPlugin[]) => Promise<unknown>,
-  ) => await run([provider]),
+    run: Parameters<
+      typeof import("../plugins/migration-provider-runtime.js").withPluginMigrationProviders
+    >[1],
+  ) => await run([provider], [{ pluginId: "fixture-migration", origin: "global", provider }]),
 }));
 
 import { runNonInteractiveSetup } from "./onboard-non-interactive.js";
