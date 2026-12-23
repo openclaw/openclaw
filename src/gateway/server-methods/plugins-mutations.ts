@@ -135,19 +135,20 @@ function lifecycleHandler<T>(
       const target = invocation.sessionMutationAuthorization?.admittedTarget;
       let chat: typeof import("./plugins-install-chat.js") | undefined;
       let setup: { notices: string[]; chatHints?: string[] } | undefined;
-      if (
-        method === "plugins.install" &&
-        plugin?.enabled &&
-        newlyInstalled?.includes(plugin.id) &&
-        plugin.state === "enabled" &&
-        !restartRequired
-      ) {
+      const installed =
+        method === "plugins.install" && !restartRequired ? newlyInstalled : undefined;
+      if (installed?.length) {
         try {
           chat = await import("./plugins-install-chat.js");
-          setup = await chat.setUpInstalledPlugin(
+          setup = await chat.setUpInstalledPlugins(
             invocation,
-            plugin,
-            Boolean(captured.application?.selectedEntries?.[plugin.id]),
+            installed,
+            plugin?.enabled && plugin.state === "enabled" && installed.includes(plugin.id)
+              ? {
+                  id: plugin.id,
+                  loaded: Boolean(captured.application?.selectedEntries?.[plugin.id]),
+                }
+              : undefined,
           );
         } catch (error) {
           context.logGateway.warn(

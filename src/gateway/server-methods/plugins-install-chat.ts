@@ -1,60 +1,63 @@
+import { isInstalledPluginEnabled } from "../../plugins/installed-plugin-index.js";
 import { resolveManagedPluginMetadata } from "../../plugins/management-service.js";
 import { readPluginMcpAuthStatus } from "../../plugins/mcp-auth-status.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { continuePluginCardChat } from "./plugin-card-chat.js";
 import type { GatewayRequestHandlerOptions, SessionMutationAuthorization } from "./types.js";
 
-export async function setUpInstalledPlugin(
+export async function setUpInstalledPlugins(
   invocation: GatewayRequestHandlerOptions,
-  plugin: { id: string },
-  loaded: boolean,
+  pluginIds: readonly string[],
+  chatPlugin?: { id: string; loaded: boolean },
 ): Promise<{ notices: string[]; chatHints?: string[] }> {
   return await runOutsidePluginRuntimeGenerationScope(async () => {
     const target = invocation.sessionMutationAuthorization?.admittedTarget;
     const config = invocation.context.getRuntimeConfig();
     const metadata = resolveManagedPluginMetadata(config, process.env);
-    const contracts = metadata.byPluginId.get(plugin.id)?.contracts;
-    const hasSlots = [
-      contracts?.webSearchProviders,
-      contracts?.webFetchProviders,
-      contracts?.imageGenerationProviders,
-      contracts?.videoGenerationProviders,
-      contracts?.musicGenerationProviders,
-      contracts?.speechProviders,
-    ].some((ids) => ids?.length);
-    if (!hasSlots && !(loaded && target)) {
-      return { notices: [] };
-    }
-    const accounts = await readPluginMcpAuthStatus({
-      config,
-      pluginId: plugin.id,
-      metadata,
-    });
-    if (accounts?.some((account) => account.state !== "authorized")) {
-      return { notices: [] };
-    }
-    let hints: string[] = [];
-    let notices: string[] = [];
-    if (hasSlots) {
+    const hints: string[] = [];
+    const notices: string[] = [];
+    let continueChat = Boolean(target && chatPlugin);
+    for (const pluginId of pluginIds) {
+      const forChat = continueChat && pluginId === chatPlugin?.id;
+      const contracts = metadata.byPluginId.get(pluginId)?.contracts;
+      const hasSlots = [
+        contracts?.webSearchProviders,
+        contracts?.webFetchProviders,
+        contracts?.imageGenerationProviders,
+        contracts?.videoGenerationProviders,
+        contracts?.musicGenerationProviders,
+        contracts?.speechProviders,
+      ].some((ids) => ids?.length);
+      if (
+        !(hasSlots || forChat) ||
+        (pluginId !== chatPlugin?.id && !isInstalledPluginEnabled(metadata.index, pluginId, config))
+      ) {
+        continue;
+      }
+      const accounts = await readPluginMcpAuthStatus({ config, pluginId, metadata });
+      if (accounts?.some((account) => account.state !== "authorized")) {
+        continueChat &&= !forChat;
+        continue;
+      }
+      if (!hasSlots) {
+        continue;
+      }
       try {
         const { setupInstalledProviderSlots } = await import("./plugin-install-provider-setup.js");
-        ({ hints, notices } = await setupInstalledProviderSlots(
-          invocation,
-          target,
-          plugin.id,
-          metadata,
-        ));
+        const setup = await setupInstalledProviderSlots(invocation, target, pluginId, metadata);
+        hints.push(...setup.hints);
+        notices.push(...setup.notices);
       } catch {
-        hints = [
+        hints.push(
           "Could not confirm this plugin's provider setup. Tell the user to check Settings; do not claim a default changed.",
-        ];
-        notices = ["Could not confirm this plugin's provider setup. Check Settings."];
+        );
+        notices.push("Could not confirm this plugin's provider setup. Check Settings.");
       }
     }
-    if (!target) {
+    if (!continueChat) {
       return { notices };
     }
-    if (!loaded) {
+    if (!chatPlugin?.loaded) {
       if (!hints.length) {
         return { notices };
       }

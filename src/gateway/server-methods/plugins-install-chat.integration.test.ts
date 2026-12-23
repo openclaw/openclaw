@@ -356,23 +356,34 @@ describe("plugin install from a chat card", () => {
     expect(text).toContain("The plugin was not loaded when installation finished");
   });
 
-  it("sets provider defaults for an install outside chat and reports them in the receipt instead", async () => {
+  it("sets provider defaults for every plugin in an install outside chat and reports them in the receipt instead", async () => {
     await using f = await createFixture({ active: false });
     const change = "Web search now uses Example Search (example).";
+    const child = "workboard-search";
     installedMetadata.mockReturnValue(
       createPluginMetadataSnapshotFixture({
         plugins: [
-          { id: plugin.id, origin: "global", contracts: { webSearchProviders: ["example"] } },
+          { id: plugin.id, origin: "global" },
+          { id: child, origin: "global", contracts: { webSearchProviders: ["example"] } },
         ],
       }),
     );
+    const config = {
+      ...f.context.getRuntimeConfig(),
+      plugins: { entries: { [child]: { enabled: true } } },
+    };
+    f.context.getRuntimeConfig = () => config;
+    install.mockImplementation(async ({ applyRuntime }) => ({
+      plugin,
+      application: await applyRuntime!({ ...firstInstall, pluginIds: [plugin.id, child] }),
+    }));
     providerSetup.mockResolvedValue({ hints: [change], notices: [change] });
     expect(await requestInstall(f)).toMatchObject([
       true,
       { plugin, warnings: [change] },
       undefined,
     ]);
-    expect(providerSetup.mock.calls[0]?.slice(1, 3)).toEqual([undefined, plugin.id]);
+    expect(providerSetup.mock.calls.map((call) => call.slice(1, 3))).toEqual([[undefined, child]]);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     const receipt = await requestInstall(f, f.scope.sessionKey);
     await f.finishDispatch();

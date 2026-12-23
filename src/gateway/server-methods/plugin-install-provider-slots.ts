@@ -10,7 +10,11 @@ import { getActiveRuntimeWebToolsMetadataFromState } from "../../secrets/runtime
 import { isTtsProviderConfiguredAsync, resolveTtsConfig } from "../../tts/tts.js";
 import { isWebFetchProviderConfigured, listWebFetchProviders } from "../../web-fetch/runtime.js";
 
-export type ProviderSlotPlan = { guidance: string; apply?: (draft: OpenClawConfig) => void };
+export type ProviderSlotPlan = {
+  guidance: string;
+  notice?: string;
+  apply?: (draft: OpenClawConfig) => void;
+};
 
 const MEDIA_SLOTS = [
   ["image", "imageGenerationProviders"],

@@ -17,18 +17,24 @@ const metadata = createPluginMetadataSnapshotFixture({
 });
 
 it.each([
-  ["in a chat", { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" }],
-  ["outside chat", undefined],
+  ["in a chat", { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" }, {}],
+  ["outside chat", undefined, {}],
+  [
+    "outside chat on a Gateway with several agents",
+    undefined,
+    { agents: { ownership: "explicit" as const, entries: { main: {}, research: {} } } },
+  ],
 ])(
   "replaces the saved search provider once %s and refuses a stale selection",
-  async (_, target) => {
+  async (_, target, agents) => {
     await withOpenClawTestState({ label: "install-slots" }, async (state) => {
       await state.writeConfig({
         gateway: { mode: "local" },
         tools: { web: { search: { provider: "brave" } } },
+        ...agents,
       });
       const cfg = (await readConfigFileSnapshot()).runtimeConfig;
-      status.mockResolvedValue({
+      const ready = {
         config: cfg,
         status: {
           enabled: true,
@@ -46,7 +52,12 @@ it.each([
             },
           ],
         },
-      });
+      };
+      status.mockImplementation(async (_context: unknown, request: { agentId?: string }) =>
+        request.agentId
+          ? ready
+          : { error: { code: "INVALID_REQUEST", message: "Choose an agent" } },
+      );
       const install = () =>
         setupInstalledProviderSlots(
           {
@@ -68,7 +79,7 @@ it.each([
       });
       try {
         const change =
-          "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, set tools.web.search.provider to brave.";
+          "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, choose brave in Settings → Search or set tools.web.search.provider to brave.";
         expect(await install()).toEqual({ hints: [change], notices: [change] });
         expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
           "duckduckgo",

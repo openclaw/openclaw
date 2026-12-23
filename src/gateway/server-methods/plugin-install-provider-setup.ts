@@ -1,3 +1,5 @@
+import type { WebSearchStatusResult } from "../../../packages/gateway-protocol/src/index.js";
+import { listAgentIds } from "../../agents/agent-scope.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { mutateConfigFile } from "../../config/config.js";
 import {
@@ -27,6 +29,7 @@ export async function setupInstalledProviderSlots(
   const { context, client } = invocation;
   const config = context.getRuntimeConfig();
   const plans: ProviderSlotPlan[] = [];
+  const scope = resolveModelAuthAgentScope(config, target?.agentId);
   if (metadata.byPluginId.get(pluginId)?.contracts?.webSearchProviders?.length) {
     const model =
       target &&
@@ -34,22 +37,34 @@ export async function setupInstalledProviderSlots(
         { cfg: config, key: target.sessionKey, agentId: target.agentId },
         async ({ entry }) => resolveSessionModelRef(config, entry, target.agentId),
       ));
-    const prepared = await prepareWebSearchStatus(
-      context,
-      {
-        ...(target ? { agentId: target.agentId } : {}),
-        ...(model ? { modelProvider: model.provider, modelId: model.model } : {}),
-      },
-      client?.authenticatedUserProfile?.profileId,
-    );
-    const status = prepared.config === config ? prepared.status : undefined;
-    const plan = status && planInstalledWebSearch(status, pluginId);
+    const agentIds = scope.ok ? [scope.agentId] : target ? [] : listAgentIds(config);
+    let status: WebSearchStatusResult | undefined;
+    let plan: ReturnType<typeof planInstalledWebSearch>;
+    for (const agentId of agentIds) {
+      const prepared = await prepareWebSearchStatus(
+        context,
+        { agentId, ...(model ? { modelProvider: model.provider, modelId: model.model } : {}) },
+        client?.authenticatedUserProfile?.profileId,
+      );
+      const candidate = prepared.config === config ? prepared.status : undefined;
+      const candidatePlan = candidate && planInstalledWebSearch(candidate, pluginId, !scope.ok);
+      if (candidate && (!status || candidatePlan?.select)) {
+        status = candidate;
+        plan = candidatePlan;
+      }
+      if (plan?.select) {
+        break;
+      }
+    }
     const select = plan?.select;
     if (!status) {
       plans.push({
         guidance: "Web search status is unavailable. Do not claim its provider changed.",
+        notice:
+          "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
       });
     } else if (plan) {
+      const current = status.provider;
       plans.push({
         guidance: plan.guidance,
         ...(select
@@ -57,7 +72,7 @@ export async function setupInstalledProviderSlots(
               apply(draft: OpenClawConfig) {
                 const search = (((draft.tools ??= {}).web ??= {}).search ??= {});
                 assertProviderSlotUnchanged(
-                  (search.provider?.trim() || null) === status.provider && search.enabled !== false,
+                  (search.provider?.trim() || null) === current && search.enabled !== false,
                 );
                 search.provider = select;
               },
@@ -66,7 +81,6 @@ export async function setupInstalledProviderSlots(
       });
     }
   }
-  const scope = resolveModelAuthAgentScope(config, target?.agentId);
   plans.push(
     ...(await planInstalledProviderSlots({
       config,
@@ -76,7 +90,7 @@ export async function setupInstalledProviderSlots(
     })),
   );
   const hints = plans.map((plan) => plan.guidance);
-  const notices = plans.filter((plan) => plan.apply).map((plan) => plan.guidance);
+  const notices = plans.flatMap((plan) => plan.notice ?? (plan.apply ? plan.guidance : []));
   if (!notices.length) {
     return { hints, notices };
   }

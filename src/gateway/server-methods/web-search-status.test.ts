@@ -282,14 +282,18 @@ it.each([
   [
     "explicit",
     "example-free",
-    "instead of prior. To switch back, set tools.web.search.provider to prior.",
+    "instead of prior. To switch back, choose Other Search in Settings → Search or set tools.web.search.provider to prior.",
   ],
   [
     "automatic",
     "example-free",
-    "instead of the auto-detected Other Search. To switch back, remove",
+    "instead of the auto-detected Other Search. To switch back, choose Automatic in Settings → Search or remove",
   ],
-  ["native", "example-free", "native search. To switch back, remove"],
+  [
+    "native",
+    "example-free",
+    "native search. To switch back, choose Automatic in Settings → Search or remove",
+  ],
   ["disabled", undefined, "disabled"],
   ["denied", undefined, "policy"],
   ["missing-catalog", "example-free", "now uses Example Search (example-free)."],

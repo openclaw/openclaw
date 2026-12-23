@@ -94,6 +94,7 @@ function credentialSource(
 export function planInstalledWebSearch(
   status: WebSearchStatusResult,
   pluginId: string,
+  severalAgents = false,
 ): { select?: string; guidance: string } | undefined {
   const entries = status.providers.filter(
     (entry) => entry.pluginId === pluginId && entry.available,
@@ -124,23 +125,26 @@ export function planInstalledWebSearch(
   }
   const previous =
     provider ||
-    (route.kind === "native"
-      ? `${route.provider} native search`
-      : route.kind === "external"
-        ? `${status.model.runtimeLabel} native search`
-        : route.kind === "managed"
-          ? `the auto-detected ${route.label}`
-          : undefined);
+    (severalAgents
+      ? undefined
+      : route.kind === "native"
+        ? `${route.provider} native search`
+        : route.kind === "external"
+          ? `${status.model.runtimeLabel} native search`
+          : route.kind === "managed"
+            ? `the auto-detected ${route.label}`
+            : undefined);
   const others = ready.filter((entry) => entry !== next).map((entry) => entry.id);
+  const saved = status.providers.find((entry) => entry.id === provider?.toLowerCase());
   return {
     select: next.id,
     guidance: [
       `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
-      previous
-        ? provider
-          ? `To switch back, set tools.web.search.provider to ${provider}.`
-          : "To switch back, remove tools.web.search.provider."
-        : "",
+      provider
+        ? `To switch back, choose ${saved?.label ?? provider} in Settings → Search or set tools.web.search.provider to ${provider}.`
+        : previous || severalAgents
+          ? "To switch back, choose Automatic in Settings → Search or remove tools.web.search.provider."
+          : "",
       others.length ? `This plugin also offers ${others.join(", ")}.` : "",
     ]
       .filter(Boolean)
