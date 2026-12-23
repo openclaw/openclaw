@@ -302,11 +302,22 @@ export async function appendTrajectoryLog(
     }
     return status;
   };
+  const budget = Math.min(limit, TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) / 8;
+  const withMarker = (range: TrajectoryRuntimeWindowFacts["expired"]) => {
+    if (range) {
+      const bytes = range.bytes + `,"expired":[${range.from},${range.through}]`.length;
+      if (bytes <= budget) {
+        return { ...range, bytes };
+      }
+    }
+    return undefined;
+  };
   const publish = async (
     log: TrajectoryLog,
     retainedBytes: number,
     trimmed: boolean,
-    retained?: Awaited<ReturnType<typeof readRollingSuffix>> | TrajectoryLogPrefix,
+    retained?: Parameters<typeof publishTrajectoryLog>[3],
+    expired?: TrajectoryRuntimeWindowFacts["expired"],
   ) => {
     const invalidateBudget = () => {
       if (
@@ -317,20 +328,23 @@ export async function appendTrajectoryLog(
         invalidateBudgetScan(database);
       }
     };
-    await publishTrajectoryLog(
-      file,
-      log,
-      () => {
-        assertPolicy();
-        invalidateBudget();
-      },
-      retained,
-    );
+    const check = () => {
+      assertPolicy();
+      invalidateBudget();
+    };
+    if (expired) {
+      await appendLogBatch(file, log.records, check, expired);
+    } else {
+      await publishTrajectoryLog(file, log, check, retained);
+    }
     invalidateBudget();
   };
+  const previous = known?.expired;
+  let expired = withMarker(previous);
+  const canAppend = !previous || Boolean(expired);
   let prepared: LogRecord[] | undefined;
   let archive: Awaited<ReturnType<typeof readArchive>> | undefined;
-  if (known && !input.discardPrevious) {
+  if (known && !input.discardPrevious && canAppend) {
     const incoming = input.events.reduce(
       (sum, event) => sum + Buffer.byteLength(event.line) + 1,
       0,
@@ -338,9 +352,9 @@ export async function appendTrajectoryLog(
     const total = known.retainedBytes + incoming;
     if (total <= limit) {
       const additions = await encode(known.nextSeq);
-      await appendLogBatch(file, additions, assertCurrent);
+      await appendLogBatch(file, additions, assertCurrent, expired);
       recordBudgetGrowth(database, input.sessionId, incoming);
-      return { nextSeq: known.nextSeq + additions.length, retainedBytes: total };
+      return { nextSeq: known.nextSeq + additions.length, retainedBytes: total, expired };
     }
     const hold = guard && known.archiveHold;
     if (hold && hold.limit === limit) {
@@ -354,7 +368,7 @@ export async function appendTrajectoryLog(
         archive = await readArchive();
         if (archive.acknowledgedThrough === hold.acknowledgedThrough) {
           const additions = await encode(known.nextSeq);
-          await appendLogBatch(file, additions, assertPolicy);
+          await appendLogBatch(file, additions, assertPolicy, expired);
           for (const [runId, bytes] of grown) {
             hold.runBytes.set(runId, bytes);
           }
@@ -363,6 +377,7 @@ export async function appendTrajectoryLog(
             nextSeq: known.nextSeq + additions.length,
             retainedBytes: total,
             archiveHold: hold,
+            expired,
           };
         }
       }
@@ -373,23 +388,37 @@ export async function appendTrajectoryLog(
       known.retainedBytes <= TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES
     ) {
       const [retained, records] = await Promise.all([
-        readRollingSuffix(file, total - limit),
+        readRollingSuffix(file, total - limit, previous, budget),
         encode(known.nextSeq),
       ]);
-      if (retained) {
+      const next = withMarker(retained?.expired);
+      if (retained && (retained.replacement || next)) {
         const retainedBytes = total - retained.removed;
-        await publish({ sessionId: input.sessionId, records }, retainedBytes, true, retained);
+        await publish(
+          { sessionId: input.sessionId, records },
+          retainedBytes,
+          true,
+          retained.replacement,
+          next,
+        );
         recordBudgetGrowth(database, input.sessionId, retainedBytes - known.retainedBytes);
-        return { nextSeq: known.nextSeq + records.length, retainedBytes };
+        return { nextSeq: known.nextSeq + records.length, retainedBytes, expired: next };
       }
       prepared = records;
     }
   }
   const active = new Set(input.events.map((event) => event.runId ?? null));
   let prefix: TrajectoryLogPrefix | undefined;
+  const sizes: number[] = [];
   const existing = await readTrajectoryLog(file, (row, range, index) => {
-    if (guard && process.platform !== "win32" && !prefix && active.has(row.runId)) {
-      prefix = { records: index, bytes: range.start, revision: range.revision };
+    if (guard) {
+      if (known) {
+        sizes.push(range.end - range.start);
+      }
+      const gap = range.expired?.start;
+      if (!prefix && process.platform !== "win32" && (gap !== undefined || active.has(row.runId))) {
+        prefix = { records: index, bytes: gap ?? range.start, revision: range.revision };
+      }
     }
   });
   let log = existing;
@@ -417,9 +446,33 @@ export async function appendTrajectoryLog(
   const trimmed =
     log.records.length !== original.length || (input.discardPrevious === true && !guard);
   const retainedBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
-  if (archive && existing && known?.nextSeq === seq && !trimmed) {
-    await appendLogBatch(file, additions, assertPolicy);
+  const warm = archive && existing && known?.nextSeq === seq && canAppend;
+  if (warm && trimmed) {
+    const start = original.findIndex((row, index) => log.records[index] !== row);
+    const end = start + original.length - log.records.length;
+    const first = original[start]!;
+    const last = original[end - 1]!;
+    const bytes = sizes.slice(start, end).reduce((sum, size) => sum + size, previous?.bytes ?? 0);
+    expired =
+      end <= sizes.length &&
+      log.records[start] === original[end] &&
+      (!previous ||
+        (first.seq > previous.through && (original[start - 1]?.seq ?? -1) < previous.from))
+        ? withMarker({ from: previous?.from ?? first.seq, through: last.seq, bytes })
+        : undefined;
+  }
+  if (warm && !trimmed) {
+    await appendLogBatch(file, additions, assertPolicy, expired);
+  } else if (warm && expired) {
+    await publish(
+      { sessionId: input.sessionId, records: additions },
+      retainedBytes,
+      true,
+      undefined,
+      expired,
+    );
   } else {
+    expired = undefined;
     // Rolling only removes rows. The previous runs still form a complete prefix if the
     // last row before this turn kept its position. The active run can change in place.
     const retain =
@@ -447,6 +500,7 @@ export async function appendTrajectoryLog(
     nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
     retainedBytes,
     archiveHold,
+    expired,
   };
 }
 
@@ -740,6 +794,7 @@ async function maintainLogs(
     const protectedSessions = new Set([cleanup.sessionId]);
     const staleBudget = new Error("Trajectory window rolled during budget eviction");
     const expired = new Map<string, Map<string | null, number>>();
+    const compact = new Map<string, number>();
     const applyBatch = async () => {
       for (const [id, selected] of expired) {
         const file = trajectoryLogPath(database, id);
@@ -766,7 +821,7 @@ async function maintainLogs(
             }
           }
           refresh ||= matched.size !== selected.size;
-          if (!matched.size) {
+          if (!matched.size && selected.size) {
             return;
           }
           log.records = log.records.filter((row) => !matched.has(row.runId));
@@ -802,6 +857,31 @@ async function maintainLogs(
     let count = 0;
     let bytes = 0;
     let heldBack = false;
+    const reserve = async (size: number) => {
+      if (
+        count === DELETE_RUN_BATCH_SIZE ||
+        (count > 0 && bytes + size > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES)
+      ) {
+        await applyBatch();
+        batches++;
+        refresh ||= batches === MAX_BATCHES_PER_SWEEP;
+        if (refresh) {
+          return false;
+        }
+        await pause(BATCH_PAUSE_MS);
+        assertCurrent();
+        count = 0;
+        bytes = 0;
+      }
+      bytes += size;
+      count++;
+      return true;
+    };
+    for (const { sessionId, logRange } of runs) {
+      if (logRange?.expired && logRange.expired.oldest < now - RETENTION_MAX_AGE_MS) {
+        compact.set(sessionId, Math.max(compact.get(sessionId) ?? 0, logRange.end));
+      }
+    }
     for (const run of runs.toSorted((a, b) => {
       const order =
         a.newest - b.newest ||
@@ -828,27 +908,20 @@ async function maintainLogs(
         heldBack = true;
         continue;
       }
-      if (
-        count === DELETE_RUN_BATCH_SIZE ||
-        (count > 0 && bytes + run.logicalBytes > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES)
-      ) {
-        await applyBatch();
-        batches++;
-        refresh ||= batches === MAX_BATCHES_PER_SWEEP;
-        if (refresh) {
-          break;
-        }
-        await pause(BATCH_PAUSE_MS);
-        assertCurrent();
-        count = 0;
-        bytes = 0;
+      if (!(await reserve(run.logicalBytes))) {
+        break;
       }
+      compact.delete(run.sessionId);
       const group = expired.get(run.sessionId) ?? new Map<string | null, number>();
       group.set(run.runId, run.lastSeq);
       expired.set(run.sessionId, group);
       totalBytes -= run.logicalBytes;
-      bytes += run.logicalBytes;
-      count++;
+    }
+    for (const [id, size] of compact) {
+      if (refresh || !(await reserve(size))) {
+        break;
+      }
+      expired.set(id, new Map());
     }
     await applyBatch();
     // Writes during the sweep alone free nothing. Look again only when more can go: growth passed

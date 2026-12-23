@@ -33,7 +33,7 @@ import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { appendTrajectoryLog } from "./runtime-log-store.js";
+import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
 import {
@@ -645,6 +645,70 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
     expect(loadSqliteTrajectoryRuntimeEventRowsSync(target)).toEqual([
       { event: events[0], seq: 0 },
     ]);
+  });
+});
+
+it.each([false, true])("appends on roll and hides expired events (guard %s)", async (guard) => {
+  await withTrajectoryState("rolling", async ({ target }) => {
+    const { sessionId, storePath, agentId } = target;
+    const event = (seq: number, runId = "active", ts = "2026-07-03T00:00:00.000Z") => {
+      const row = createTrajectoryEvent({ sessionId, runId, seq, ts, type: "tool.result" });
+      return { ...row, line: JSON.stringify(row) };
+    };
+    const prior = guard ? Array.from({ length: 32 }, (_, i) => event(i, "prior")) : [];
+    const active = Array.from({ length: 32 }, (_, i) => event(10 + i));
+    if (!guard) {
+      active[0] = event(10, "former", "2026-06-01T00:00:00.000Z");
+    }
+    const maxRuntimeBytes = active.reduce((sum, row) => sum + Buffer.byteLength(row.line) + 1, 0);
+    const append = (
+      events: typeof active,
+      windowFacts?: Awaited<ReturnType<typeof appendTrajectoryLog>>,
+    ) =>
+      appendTrajectoryLog(
+        { agentId, path: storePath },
+        { sessionId, maxRuntimeBytes, events, windowFacts },
+        () => ({ trajectoryArchiveGuard: guard }),
+        () => {},
+      );
+    let facts = await append(active, guard ? await append(prior) : undefined);
+    const file = logs.trajectoryLogPath(storePath, sessionId);
+    const before = fs.statSync(file);
+    for (const seq of [42, 43]) {
+      const next = event(seq);
+      facts = await append([next], facts);
+      expect(fs.statSync(file).ino).toBe(before.ino);
+      active.shift();
+      active.push(next);
+    }
+    expect(fs.statSync(file).size - before.size).toBeLessThanOrEqual(maxRuntimeBytes / 8);
+    fs.appendFileSync(file, '{"seq":99}\t{}\x1e{"seq":100');
+    const expected = [...prior, ...active].map((row) => row.line);
+    expect((await logs.readTrajectoryLog(file))?.records.map(logs.readLogRecord)).toEqual(expected);
+    const sync = logs.readTrajectoryLogSync(storePath, sessionId);
+    expect(sync?.records.map(logs.readLogRecord)).toEqual(expected);
+    if (!guard) {
+      expect(fs.readFileSync(file, "utf8")).toContain("former");
+      await maintainTrajectoryLogs(
+        { agentId, path: storePath },
+        async () => {
+          throw new Error("Unexpected archive write");
+        },
+        () => {},
+        Date.parse("2026-07-04T00:00:00Z"),
+        {},
+        { sessionId: "other", invalidate: () => {} },
+      );
+      expect(fs.readFileSync(file, "utf8")).not.toContain("former");
+    } else if (process.platform !== "win32") {
+      using clone = vi.spyOn(fs.promises, "copyFile");
+      const next = event(44);
+      await append([next]);
+      expect(clone).toHaveBeenCalledOnce();
+      expected.splice(prior.length, 1);
+      expected.push(next.line);
+    }
+    expect((await logs.readTrajectoryLog(file))?.records.map(logs.readLogRecord)).toEqual(expected);
   });
 });
 
