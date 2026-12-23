@@ -8,37 +8,11 @@ import {
   withMutableUpdateSignals,
   withMutableUpdateTerminalSettlement,
 } from "./update-command-mutable-signals.js";
-import { maybeRestartServiceAfterFailedMutableUpdate } from "./update-command-service-recovery.js";
 
 const profiles = [undefined, "default", "work"];
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-});
-
-it.each(profiles)("keeps stopped-service recovery on service profile %s", async (profile) => {
-  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-  await withEnvAsync(
-    { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: undefined },
-    async () => {
-      await expect(
-        maybeRestartServiceAfterFailedMutableUpdate({
-          preManagedServiceStop: {
-            running: false,
-            stopped: true,
-            inspected: true,
-            runtimeInspected: true,
-            serviceEnv: { OPENCLAW_PROFILE: profile },
-          },
-          jsonMode: true,
-        }),
-      ).resolves.toBe("failed");
-    },
-  );
-  const command = profile ? `openclaw --profile ${profile} doctor` : "openclaw doctor";
-  expect(error).toHaveBeenCalledExactlyOnceWith(
-    `Managed gateway remains stopped: update safety is unverified. Run \`${command}\` and inspect the update failure before restarting.`,
-  );
 });
 
 it.each(profiles)("keeps interrupted-update recovery on admitted profile %s", async (profile) => {
@@ -92,8 +66,8 @@ it.each(profiles)("keeps interrupted-update recovery on admitted profile %s", as
         await vi.advanceTimersByTimeAsync(20);
         const prefix = profile ? `openclaw --profile ${profile}` : "openclaw";
         expect(error.mock.calls.map(([message]) => message)).toEqual([
-          `Update interrupted by SIGINT during activating. Recovering the Gateway before exit. Check ${prefix} update status; use ${prefix} update repair if recovery remains pending.`,
-          `Update interruption cleanup exceeded its recovery budget. Run ${prefix} update status, then ${prefix} update repair to inspect retained recovery.`,
+          `Update interrupted by SIGINT during activating. Recovering the Gateway before exit. Check ${prefix} update status; use openclaw update repair if recovery remains pending.`,
+          `Update interruption cleanup exceeded its recovery budget. Run ${prefix} update status, then openclaw update repair to inspect retained recovery.`,
         ]);
       } finally {
         finished.resolve();

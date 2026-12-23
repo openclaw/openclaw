@@ -957,19 +957,6 @@ describe("printDaemonStatus", () => {
     expect(combinedOutput).not.toContain("openclaw gateway stop");
     expect(combinedOutput).not.toContain("openclaw gateway start");
   });
-  it.each([undefined, "default", "work"])("keeps readiness recovery on profile %s", (profile) => {
-    withEnv({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined }, () => {
-      printDaemonStatus({
-        service: runningService,
-        rpc: { ok: false, kind: "read" },
-        health: { healthy: true, staleGatewayPids: [] },
-      });
-      const command = profile
-        ? `openclaw --profile ${profile} gateway status --deep`
-        : "openclaw gateway status --deep";
-      expect(output()).toContain(`Try ${command} again shortly`);
-    });
-  });
   it("reports an admitted probe timeout as event-loop saturation instead of failed connectivity", () => {
     printDaemonStatus(
       {

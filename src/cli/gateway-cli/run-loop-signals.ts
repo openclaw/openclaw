@@ -9,7 +9,6 @@ import {
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import { beginGatewayRestartSignalAdmission } from "../../process/gateway-work-admission.js";
-import { formatRecoveryCommand } from "../command-format.js";
 import type { createGatewayHostLifecycle } from "./host-lifecycle.js";
 import { createGatewaySignalObserver } from "./run-loop-exit.js";
 import type {
@@ -290,7 +289,7 @@ export function createGatewayRunSignals(params: {
             gatewayLog.warn("SIGUSR2 restart ignored (not authorized; commands.restart=false).");
             gatewayLog.warn(
               "An unauthorized SIGUSR2 restart signal was received and ignored. " +
-                `If a pending gateway restart needs to be applied, run \`${formatRecoveryCommand("openclaw gateway restart")}\` ` +
+                "If a pending gateway restart needs to be applied, run `openclaw gateway restart` " +
                 "or restart the gateway through your service manager.",
             );
             return;

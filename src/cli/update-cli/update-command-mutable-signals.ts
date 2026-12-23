@@ -279,7 +279,7 @@ export async function withMutableUpdateSignals<T>(
         error: new Error(`Update interrupted by ${signal} during ${admission.phase}.`),
       };
       defaultRuntime.error(
-        `${admission.interruption.error.message} Recovering the Gateway before exit. Check ${formatRecoveryCommand("openclaw update status", env)}; use ${formatRecoveryCommand("openclaw update repair", env)} if recovery remains pending.`,
+        `${admission.interruption.error.message} Recovering the Gateway before exit. Check ${formatRecoveryCommand("openclaw update status", env)}; use openclaw update repair if recovery remains pending.`,
       );
       const deadline =
         performance.now() +
@@ -291,7 +291,7 @@ export async function withMutableUpdateSignals<T>(
       ).then((result) => {
         if (result === ABSOLUTE_DEADLINE_EXPIRED) {
           defaultRuntime.error(
-            `Update interruption cleanup exceeded its recovery budget. Run ${formatRecoveryCommand("openclaw update status", env)}, then ${formatRecoveryCommand("openclaw update repair", env)} to inspect retained recovery.`,
+            `Update interruption cleanup exceeded its recovery budget. Run ${formatRecoveryCommand("openclaw update status", env)}, then openclaw update repair to inspect retained recovery.`,
           );
         }
       });

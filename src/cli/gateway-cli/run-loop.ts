@@ -17,7 +17,6 @@ import type { GatewayDrainReason } from "../../process/gateway-work-admission.js
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
-import { formatRecoveryCommand } from "../command-format.js";
 import { shouldPreserveGatewayProcessArgv } from "../gateway-run-argv.js";
 import { handOffGatewayStartupSignals, registerSignalExitOwner } from "../signal-exit-barrier.js";
 import { measureGatewayBootstrapStep } from "../startup-trace.js";
@@ -482,7 +481,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         return finishLoopAfterCleanup(0);
       }
       gatewayLog.error(
-        `Gateway launcher exited before readiness. Restart it with: ${formatRecoveryCommand("openclaw gateway")}`,
+        "Gateway launcher exited before readiness. Restart it with: openclaw gateway",
       );
       return finishLoopAfterCleanup(1);
     }

@@ -21,7 +21,7 @@ import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createNullWriter } from "../../shared/null-writer.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
+import { formatCliCommand } from "../command-format.js";
 import {
   renderRestartDiagnostics,
   waitForGatewayHealthyRestart,
@@ -399,7 +399,7 @@ export async function maybeRestartServiceAfterFailedMutableUpdate(params: {
       : undefined;
   if (!original && !packageRecovery) {
     defaultRuntime.error(
-      `Managed gateway remains stopped: update safety is unverified. Run \`${formatRecoveryCommand("openclaw doctor", serviceEnv)}\` and inspect the update failure before restarting.`,
+      "Managed gateway remains stopped: update safety is unverified. Run `openclaw doctor` and inspect the update failure before restarting.",
     );
     return "failed";
   }
