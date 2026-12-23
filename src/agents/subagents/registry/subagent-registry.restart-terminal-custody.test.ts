@@ -277,7 +277,7 @@ it("2: an in-process restart settles the earlier delegate and retires an old kil
   expect(durable.has("earlier-lifecycle-killing")).toBe(false);
   expect(fixture.gateway).not.toHaveBeenCalled();
   // In-process, both settled delegates report one outcome now; the old kill is not relaunched.
-  expect(messages).toEqual([
+  expect(messages.toSorted((a, b) => a.source.localeCompare(b.source))).toEqual([
     {
       sessionKey: parent,
       source: "outcome:earlier-lifecycle",
@@ -369,8 +369,9 @@ it("3: each accepted delegate keeps its own receipt without resuming a finished 
   await restartGateway();
   await resumeRoots();
 
-  // The parent has no active work to resume; each delegate still sends its own outcome.
-  expect(messages).toEqual([
+  // The parent has no active work to resume; each delegate still sends its own outcome,
+  // with no prescribed order between siblings. Sorting retains exact contents and cardinality.
+  expect(messages.toSorted((a, b) => a.source.localeCompare(b.source))).toEqual([
     {
       sessionKey: parent,
       source: "outcome:resume-reached",
@@ -466,12 +467,10 @@ it("3: activation settles an earlier process's delegate before the sweeper, so i
     },
   ]);
   expect(messages.filter(({ source }) => source === "restart")).toEqual([]);
-  // Every child is accounted for once.
-  expect(messages.map(({ source }) => source)).toEqual([
-    "outcome:swept-reached",
-    "outcome:swept-delegate",
-    "outcome:swept-plain",
-  ]);
+  // Every child is accounted for once, with no prescribed sibling delivery order.
+  expect(messages.map(({ source }) => source).toSorted()).toEqual(
+    ["outcome:swept-reached", "outcome:swept-delegate", "outcome:swept-plain"].toSorted(),
+  );
 });
 
 const target = "agent:main:target";
@@ -528,10 +527,16 @@ it.each(RETURN_MODES)(
         ? [{ sessionKey: parent, source: `wake:${runId}`, reason: "silent-wake-enrichment" }]
         : []),
     ];
-    expect(messages).toEqual([
-      ...returned(`${mode}-reached`, gracefulStopStatus),
-      ...returned(`${mode}-unreached`, restartInterruptedStatus),
-    ]);
+    // Siblings may interleave, but each child's return still precedes its own wake.
+    expect(messages).toHaveLength(wakes ? 4 : 2);
+    for (const [runId, status] of [
+      [`${mode}-reached`, gracefulStopStatus],
+      [`${mode}-unreached`, restartInterruptedStatus],
+    ] as const) {
+      expect(messages.filter(({ source }) => source.endsWith(`:${runId}`))).toEqual(
+        returned(runId, status),
+      );
+    }
     expect(fixture.announce).toHaveBeenCalledTimes(2);
   },
 );
