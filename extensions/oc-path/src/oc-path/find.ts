@@ -587,9 +587,10 @@ function blockSlugCounts(items: readonly AstItem[]): Map<string, number> {
 const mdOps: WalkOps<MdLevel> = {
   *enumerate(level, matches) {
     if (level.kind === "root") {
-      for (const block of level.ast.blocks) {
+      const blocks = level.ast.blocks;
+      for (const block of blocks) {
         const child = { kind: "block" as const, block };
-        if (findBySlug(level.ast.blocks, block.slug) !== block) {
+        if (findBySlug(blocks, block.slug) !== block) {
           continue;
         }
         if (!matches || matches(child)) {
@@ -599,12 +600,13 @@ const mdOps: WalkOps<MdLevel> = {
       return;
     }
     if (level.kind === "block") {
-      const counts = blockSlugCounts(level.block.items);
-      for (const [idx, item] of level.block.items.entries()) {
+      const items = level.block.items;
+      const counts = blockSlugCounts(items);
+      for (const [idx, item] of items.entries()) {
         const child = { kind: "item" as const, item };
         if (!matches || matches(child)) {
           const seg =
-            (counts.get(item.slug) ?? 0) > 1 || findBySlug(level.block.items, item.slug) !== item
+            (counts.get(item.slug) ?? 0) > 1 || findBySlug(items, item.slug) !== item
               ? `#${idx}`
               : quoteSeg(item.slug);
           yield { keySub: seg, child };

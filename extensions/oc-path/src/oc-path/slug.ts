@@ -10,16 +10,33 @@ function asciiSlug(slug: string): string {
     .replace(TRIM_HYPHENS, "");
 }
 
-export function findBySlug<T extends { slug: string }>(
+type SlugNode = { slug: string };
+const slugIndexes = new WeakMap<readonly SlugNode[], Map<string, SlugNode>>();
+
+function indexBySlug(nodes: readonly SlugNode[]): Map<string, SlugNode> {
+  const cached = slugIndexes.get(nodes);
+  if (cached) {
+    return cached;
+  }
+  const index = new Map<string, SlugNode>();
+  for (const toKey of [asciiSlug, (slug: string) => slug.normalize("NFC")]) {
+    for (const node of nodes) {
+      const key = toKey(node.slug);
+      if (!index.has(key)) {
+        index.set(key, node);
+      }
+    }
+  }
+  slugIndexes.set(nodes, index);
+  return index;
+}
+
+export function findBySlug<T extends SlugNode>(
   nodes: readonly T[],
   segment: string,
 ): T | undefined {
-  const target = segment.toLowerCase();
-  const normalizedTarget = target.normalize("NFC");
-  return (
-    nodes.find((node) => asciiSlug(node.slug) === target) ??
-    nodes.find((node) => node.slug.normalize("NFC") === normalizedTarget)
-  );
+  // SAFETY: the index for this array only holds its own nodes.
+  return indexBySlug(nodes).get(segment.toLowerCase().normalize("NFC")) as T | undefined;
 }
 
 export function slugify(text: string): string {
