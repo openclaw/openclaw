@@ -202,6 +202,50 @@ it("retires the durable draft when a write notification reveals Incognito metada
   expect(write).not.toHaveBeenCalled();
 });
 
+it("saves an edit made while a warm connection is resolving the same recovery scope", async () => {
+  draftRead().mockResolvedValue(missing);
+  const client = {
+    recoveryScope: "test-owner",
+    offlineRecoveryScope: "test-owner",
+    recoveryScopeReady: false,
+  };
+  const state = createState({ client, connected: false });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  state.connected = true;
+  state.chatMessage = "early edit";
+  persistence.schedule();
+  expect(write).not.toHaveBeenCalled();
+  client.recoveryScopeReady = true;
+  persistence.persistChangedState();
+  await settleStorage();
+  expect(load(state, state.sessionKey).snapshot?.draft).toBe("early edit");
+  expectWrite(ownerScope, { text: "early edit" });
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it("does not move an edit across a recovery scope change during initialization", async () => {
+  draftRead().mockResolvedValue(missing);
+  const client = {
+    recoveryScope: "test-owner",
+    offlineRecoveryScope: "test-owner",
+    recoveryScopeReady: false,
+  };
+  const state = createState({ client, connected: false });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  state.connected = true;
+  state.chatMessage = "private edit";
+  persistence.schedule();
+  client.recoveryScope = "different-owner";
+  client.recoveryScopeReady = true;
+  persistence.persistChangedState();
+  await persistence.restoring;
+  expect(state.chatMessage).toBe("");
+  expect(load(state, state.sessionKey).snapshot).toBeNull();
+  expect(write).not.toHaveBeenCalled();
+});
+
 it("retires private tab input when a pending snapshot predates the authenticated owner", async () => {
   const retire = retireDraft();
   const client = { recoveryScope: "", recoveryScopeReady: false };
