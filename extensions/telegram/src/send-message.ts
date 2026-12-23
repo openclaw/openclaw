@@ -16,7 +16,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { telegramCaptionDeliveryMetadata } from "./caption.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
-import { planTelegramMediaBatches } from "./outbound-media-batches.js";
+import { deliverTelegramMediaBatches } from "./outbound-media-batches.js";
 import {
   prepareTelegramOutboundMedia,
   resolveTelegramOutboundMediaSenders,
@@ -32,10 +32,7 @@ import {
   toAcceptedThreadScopedParams,
   withTelegramApiContext,
 } from "./send-context.js";
-import {
-  isTelegramPhotoLimitError,
-  isTelegramVoiceMessagesForbiddenError,
-} from "./send-error-predicates.js";
+import { isTelegramVoiceMessagesForbiddenError } from "./send-error-predicates.js";
 import { createTelegramTextSender, type TelegramDeliveryReporter } from "./send-message-text.js";
 import type { TelegramSendOpts, TelegramSendResult } from "./send-message-types.js";
 import {
@@ -330,25 +327,12 @@ export async function sendMessageTelegram(
       let mediaParts: [TelegramPreparedSendPart, ...TelegramPreparedSendPart[]];
       try {
         if (batch.length > 1) {
-          try {
-            const album = await sender.sendPhotoAlbum({
-              files: batch.map((item) => item.mediaPlan.file),
-              requestParams: mediaParams,
-              plainCaption: htmlCaption ? plainCaption : undefined,
-            });
-            mediaParts = album.parts;
-          } catch (error) {
-            if (!isTelegramPhotoLimitError(error)) {
-              throw error;
-            }
-            first.mediaPlan.followUpText = undefined;
-            batch.reduce((_previous, item) => item).mediaPlan.followUpText = followUpText;
-            let result = await sendMediaBatch([first]);
-            for (const item of batch.slice(1)) {
-              result = await sendMediaBatch([item]);
-            }
-            return result;
-          }
+          const album = await sender.sendPhotoAlbum({
+            files: batch.map((item) => item.mediaPlan.file),
+            requestParams: mediaParams,
+            plainCaption: htmlCaption ? plainCaption : undefined,
+          });
+          mediaParts = album.parts;
         } else {
           const delivery = await sender.sendMedia({
             sender: mediaSender,
@@ -374,7 +358,6 @@ export async function sendMessageTelegram(
           recordActivity();
           return textResult;
         }
-        opts.promptContextProjectionPlan?.cursor.invalidate();
         throw error;
       }
       const lastMedia = mediaParts.reduce((_previous, part) => part);
@@ -526,22 +509,32 @@ export async function sendMessageTelegram(
         throw new Error("Telegram video notes require exactly one media attachment.");
       }
       try {
-        for await (const batch of planTelegramMediaBatches({
+        const results: TelegramSendResult[] = [];
+        await deliverTelegramMediaBatches({
+          sender,
           mediaUrls,
           prepare: prepareMedia,
           canGroup: (item) => !replyMarkup && item.mediaSender.label === "photo",
-        })) {
-          const result = await sendMediaBatch(batch);
-          if (batch[0].index + batch.length === mediaUrls.length) {
-            if (mediaUrls.length === 1) {
-              return result;
-            }
-            const receipt = buildMediaReceipt();
-            const keyboardResult = deliveryResults.find(
-              (delivery) => delivery.meta?.telegramHasInlineKeyboard,
-            );
-            return { ...(keyboardResult ?? result), receipt };
-          }
+          send: async (batch) => {
+            results.push(await sendMediaBatch(batch));
+          },
+          beforeSplit: ([first, ...rest]) => {
+            const { followUpText } = first.mediaPlan;
+            first.mediaPlan.followUpText = undefined;
+            rest.reduce((_previous, item) => item, first).mediaPlan.followUpText = followUpText;
+          },
+          onRejected: (error) => {
+            throw error;
+          },
+        });
+        const result = results.at(-1);
+        if (result) {
+          const keyboardResult = deliveryResults.find(
+            (delivery) => delivery.meta?.telegramHasInlineKeyboard,
+          );
+          return mediaUrls.length === 1
+            ? result
+            : { ...(keyboardResult ?? result), receipt: buildMediaReceipt() };
         }
       } catch (error) {
         opts.promptContextProjectionPlan?.cursor.invalidate();
