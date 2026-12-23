@@ -9,7 +9,7 @@ import { registerLinkReaderEnglish } from "../i18n/locales/en-link-reader.ts";
 import { showToast } from "../lib/toast.ts";
 import { createDockLayout } from "./dock-layout.ts";
 import { linkReaderErrorMessage } from "./link-reader-error.ts";
-import { takeGitHubFallback } from "./link-reader-github.ts";
+import { gitHubFallbacks, type GitHubFallback } from "./link-reader-github.ts";
 import { LinkReaderImages } from "./link-reader-images.ts";
 import {
   createLinkReaderPanelLifecycle,
@@ -66,7 +66,7 @@ export function createLinkReaderPanel(
   let requestAbort: AbortController | null = null;
   let recoveryScope: string | undefined;
   let returnFocus: HTMLElement | null = null;
-  let fallback: { doc: Document | null; previousId: string | null } | undefined;
+  let fallback: (GitHubFallback & { previousId: string | null }) | undefined;
   let entryTrigger: HTMLElement | undefined;
   let scrollContent = false;
   let focusAddress = false;
@@ -441,7 +441,7 @@ export function createLinkReaderPanel(
       return;
     }
     if (target) {
-      const previousId = state.activeId;
+      const previousId = fallback ? fallback.previousId : state.activeId;
       const existing = state.tabs.find((tab) => {
         const current = tabTarget(tab);
         return current && targetKey(current) === targetKey(target);
@@ -454,17 +454,28 @@ export function createLinkReaderPanel(
       } else {
         createTab(target);
       }
-      const pending = detail ? takeGitHubFallback(detail) : undefined;
-      if (pending !== undefined) {
+      const pending = detail ? gitHubFallbacks.get(detail) : undefined;
+      if (pending && detail) {
+        gitHubFallbacks.delete(detail);
+        window.clearTimeout(pending.timeout);
         const selected = activeTab();
         if (
           selected?.target?.href !== target.href ||
           (selected.view.status === "ready" && !selected.reloadPending)
         ) {
-          pending?.defaultView?.close();
+          pending.doc?.defaultView?.close();
         } else {
+          const doc = pending.doc;
+          if (doc?.defaultView && !doc.defaultView.closed) {
+            doc.title = target.reader.label;
+            const link = doc.createElement("a");
+            link.href = target.href;
+            link.rel = "noreferrer";
+            link.textContent = target.href;
+            doc.body.append(link);
+          }
           fallback?.doc?.defaultView?.close();
-          fallback = { doc: pending, previousId };
+          fallback = { doc, previousId, restore: fallback?.restore ?? pending.restore };
           if (selected.view.status === "error") {
             setTabView(selected, { status: "idle" });
           }
@@ -496,7 +507,7 @@ export function createLinkReaderPanel(
     }
     scrollContent = false;
     focusAddress = false;
-    if (returnFocus?.isConnected) {
+    if (reason !== "external" && returnFocus?.isConnected) {
       returnFocus.focus({ preventScroll: true });
     }
     returnFocus = null;
@@ -696,18 +707,20 @@ export function createLinkReaderPanel(
           error.retryable ||
           (isRecord(error.details) && error.details.retryable === true);
         if (fallback && !section) {
-          const { doc, previousId } = fallback;
+          const { doc, previousId, restore } = fallback;
           fallback = undefined;
           if (previous && retryable) {
+            previous.message = linkReaderErrorMessage(error);
             previous.refreshing = false;
             publish();
           } else {
             closeTab(tab.id, "external", previousId);
+            restore?.();
           }
           const link = doc?.links.item(0);
           if (doc?.defaultView && !doc.defaultView.closed && link) {
             link.click();
-          } else if (!doc) {
+          } else {
             const action = document.createElement("a");
             action.href = target.href;
             action.target = "_blank";

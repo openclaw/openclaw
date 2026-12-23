@@ -103,6 +103,12 @@ function flushIdleScans() {
   }
 }
 
+async function loadPrefetch() {
+  flushIdleScans();
+  await vi.dynamicImportSettled();
+  flush();
+}
+
 async function scanIdle() {
   await vi.advanceTimersByTimeAsync(0);
   flushIdleScans();
@@ -115,7 +121,11 @@ function linkTo(url = href(1)) {
 }
 
 async function show(links = [href(1)], session = "first", active = true, connected = true) {
+  const first = !unmount;
   renderLinks(links, session, active, connected);
+  if (first) {
+    await loadPrefetch();
+  }
   await scanIdle();
   return [...container.querySelectorAll("a")];
 }
@@ -153,6 +163,7 @@ describe("GitHub preview warming", () => {
     "replaces unstarted discovery when the %s changes",
     async (changed) => {
       renderLinks();
+      await loadPrefetch();
       renderLinks();
       await vi.advanceTimersByTimeAsync(0);
       expect(VisibilityObserver.instances).toHaveLength(0);
@@ -176,6 +187,7 @@ describe("GitHub preview warming", () => {
   it("defers discovery with a timer when idle callbacks are unavailable", async () => {
     vi.stubGlobal("requestIdleCallback", undefined);
     renderLinks();
+    await loadPrefetch();
     await vi.advanceTimersByTimeAsync(0);
     expect(VisibilityObserver.instances).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(500);
@@ -319,6 +331,7 @@ describe("GitHub preview warming", () => {
       const pending = createDeferred();
       prefetch.mockImplementationOnce(() => pending.promise);
       renderLinks([href(1), href(2)]);
+      await loadPrefetch();
       expect(idleCallbacks.size).toBe(1);
       const links = [...container.querySelectorAll("a")];
       if (started) {

@@ -1,5 +1,5 @@
 import type { ControlUiLinkReaderDescriptor } from "../../../src/shared/control-ui-link-reader.js";
-import { reserveGitHubFallback, takeGitHubFallback } from "../components/link-reader-github.ts";
+import { gitHubFallbacks, type GitHubFallback } from "../components/link-reader-github.ts";
 import { resolveLinkReaderTarget, EMPTY_LINK_READERS } from "../components/link-reader-target.ts";
 import {
   LINK_READER_PANEL_TOGGLE_EVENT,
@@ -7,6 +7,7 @@ import {
 } from "../components/panel-toggle-contract.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
+import { reserveExternalWindowForDeferredNavigation } from "../lib/open-external-url.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 
@@ -133,12 +134,16 @@ export function startLinkReaderRouting(
       },
     });
     if (target.reader.linkReader.detailMethod === "github.detail") {
-      reserveGitHubFallback(request.detail, target.href, target.reader.label);
+      const fallback: GitHubFallback = {
+        doc: reserveExternalWindowForDeferredNavigation()?.document ?? null,
+      };
+      fallback.timeout = window.setTimeout(() => fallback.doc?.defaultView?.close(), 15000);
+      gitHubFallbacks.set(request.detail, fallback);
     }
     if (!window.dispatchEvent(request)) {
       event.preventDefault();
     } else {
-      takeGitHubFallback(request.detail)?.defaultView?.close();
+      gitHubFallbacks.get(request.detail)?.doc?.defaultView?.close();
     }
   };
   return { dispose: listen(document, "click", handleClick) };

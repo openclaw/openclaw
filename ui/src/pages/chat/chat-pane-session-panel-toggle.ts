@@ -1,5 +1,6 @@
 import { onCleanup } from "solid-js";
 import type { ControlUiLinkReaderDescriptor } from "../../../../src/shared/control-ui-link-reader.js";
+import { gitHubFallbacks } from "../../components/link-reader-github.ts";
 import { resolveLinkReaderTarget } from "../../components/link-reader-target.ts";
 import {
   BROWSER_PANEL_TOGGLE_EVENT,
@@ -188,6 +189,12 @@ export function createChatPaneSessionPanelToggles(options: SessionPanelToggleOpt
       slot === "link-reader" && detail?.trigger instanceof HTMLAnchorElement
         ? detail.trigger
         : undefined;
+    const reservation = source ? gitHubFallbacks.get(detail) : undefined;
+    if (reservation) {
+      const { state } = owner;
+      const before = state.sidebarLayout;
+      reservation.restore = () => state.updateSidebarLayout(before, { externalFallback: true });
+    }
     const existing = options.pending.requests.get(slot);
     if (
       slot === "link-reader" &&
