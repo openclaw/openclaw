@@ -1,5 +1,5 @@
 import type { CodexAppServerClient } from "./client.js";
-import { listCodexThreadModels, type CodexModelListObserver } from "./models.js";
+import { listCodexThreadModels } from "./models.js";
 import type { CodexServiceTier } from "./protocol.js";
 import {
   CodexAppServerScopedRequestRejectedError,
@@ -9,7 +9,6 @@ import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 
 export async function resolveCodexUltrafastServiceTier(params: {
   enabled: boolean;
-  observeModels?: CodexModelListObserver;
   serviceTier?: CodexServiceTier | null;
   model?: string;
   modelProvider?: string;
@@ -47,7 +46,6 @@ export async function resolveCodexUltrafastServiceTier(params: {
     });
     params.signal.throwIfAborted();
     params.assertCurrent();
-    params.observeModels?.(catalog.excludesAudio);
     const model = catalog.models.find((entry) => entry.model === params.model);
     return model?.serviceTiers?.includes("ultrafast") ? "ultrafast" : params.serviceTier;
   } catch (error) {

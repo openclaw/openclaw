@@ -203,7 +203,12 @@ export function recordingDecision(input: {
     (chosen &&
       selectedRuntimeRejectsRecording(chosen, runtimeId, evaluation?.selectedCredential)) ||
     (entry &&
-      nativeRuntimeRejectsAudio(sourceEntry, evaluation?.selectedRoute ?? entry, profileId)) ||
+      nativeRuntimeRejectsAudio(
+        sourceEntry,
+        evaluation?.selectedRoute ?? entry,
+        profileId,
+        chosen,
+      )) ||
     (choice.available === false &&
       !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||

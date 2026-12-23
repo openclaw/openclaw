@@ -84,9 +84,6 @@ export async function startOrResumeThread(
       ...input,
       assertCurrent: assert,
       authority,
-      observeModels: (excludesAudio) => {
-        (params.preparedAudioRestrictions ??= []).push(excludesAudio);
-      },
     };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
     let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
@@ -372,7 +369,6 @@ export async function startOrResumeThread(
           signal: params.signal,
           binding,
           requestedModel: params.params.modelId,
-          observeModels: params.observeModels,
         })
       ) {
         embeddedAgentLog.debug(

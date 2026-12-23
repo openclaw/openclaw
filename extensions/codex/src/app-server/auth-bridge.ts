@@ -19,6 +19,7 @@ import {
   resolveOpenAICodexAuthIdentity,
 } from "openclaw/plugin-sdk/provider-auth";
 import {
+  isFailedOAuthRefreshFence,
   resolveCodexChatgptUserId,
   resolveCodexChatgptWorkspace,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
@@ -689,6 +690,9 @@ async function resolveOAuthCredentialForCodexAppServer(
     throw codexWorkspaceChangedError("before");
   }
   const expectedAccountId = callbackAccountId ?? selectedAccountId;
+  if (currentCredential && isFailedOAuthRefreshFence(currentCredential)) {
+    throw unresolvedCodexOAuthError(profileId, [currentCredential]);
+  }
   const currentUserId = currentCredential
     ? resolveCodexChatgptUserId(currentCredential.access)
     : undefined;

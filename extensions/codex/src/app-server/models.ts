@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import type { resolveCodexAppServerAuthProfileIdForAgent } from "./auth-profile.js";
 import type { CodexAppServerAuthRequirement } from "./auth-types.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -65,19 +66,54 @@ export async function listCodexAppServerModels(
   );
 }
 
-export type CodexAudioRestriction = (client: CodexAppServerClient, model: string) => boolean;
-export type CodexModelListObserver = (excludesAudio: CodexAudioRestriction) => void;
+export type CodexModelListing = { listedAt: number; order: number };
+type AudioListing = CodexModelListing & { excludesAudio: boolean };
 
-const threadModelInputs = new WeakMap<
-  CodexAppServerClient,
-  { listedAt: number; excludesAudio: CodexAudioRestriction }
->();
+const listings = defineCodexBuildState("openclaw.codexModelListings", () => ({
+  order: 0,
+  threads: new WeakMap<
+    CodexAppServerClient,
+    { revision: number; inputs: Map<string, AudioListing> }
+  >(),
+}))();
 
-export function codexThreadModelExcludesAudio(
+export function startCodexModelListing(): CodexModelListing {
+  return { listedAt: performance.now(), order: ++listings.order };
+}
+
+export function newerCodexModelListing(candidate: CodexModelListing, previous: CodexModelListing) {
+  return candidate.listedAt === previous.listedAt
+    ? candidate.order > previous.order
+    : candidate.listedAt > previous.listedAt;
+}
+
+export function codexModelExcludesAudio(
   client: CodexAppServerClient,
   model: string,
+  ...catalogs: ((CodexModelListing & { models: readonly CodexAppServerModel[] }) | undefined)[]
 ): boolean {
-  return threadModelInputs.get(client)?.excludesAudio(client, model) ?? false;
+  const snapshot = listings.threads.get(client);
+  let input =
+    snapshot && snapshot.revision === client.getModelCatalogRevision() && !client.getCloseError()
+      ? snapshot.inputs.get(model)
+      : undefined;
+  for (const catalog of catalogs) {
+    if (!catalog || (input && !newerCodexModelListing(catalog, input))) {
+      continue;
+    }
+    const key = catalog.models.some((entry) => entry.model === model) ? "model" : "id";
+    const matches = catalog.models.filter((entry) => entry[key] === model);
+    if (matches.length) {
+      input = {
+        listedAt: catalog.listedAt,
+        order: catalog.order,
+        excludesAudio: matches.some((entry) => !entry.inputModalities.includes("audio")),
+      };
+    }
+  }
+  return Boolean(
+    input?.excludesAudio && performance.now() - input.listedAt < CODEX_MODEL_CACHE_TTL_MS,
+  );
 }
 
 export async function listCodexThreadModels(
@@ -85,34 +121,39 @@ export async function listCodexThreadModels(
   request: CodexAppServerScopedRequest,
 ) {
   const revision = client.getModelCatalogRevision?.();
-  const listedAt = performance.now();
-  const { models } = await listAllCodexAppServerModels({ includeHidden: true, request });
-  const inputs = models.map(({ id, model, inputModalities }) => ({ id, model, inputModalities }));
-  const excludesAudio: CodexAudioRestriction = (turnClient, model) =>
-    turnClient === client &&
-    revision !== undefined &&
-    !client.getCloseError() &&
-    client.getModelCatalogRevision() === revision &&
-    performance.now() - listedAt < CODEX_MODEL_CACHE_TTL_MS &&
-    codexCatalogExcludesAudio(inputs, model);
+  const listing = startCodexModelListing();
+  const result = await listAllCodexAppServerModels({ includeHidden: true, request });
   if (
-    revision !== undefined &&
-    client.getModelCatalogRevision() === revision &&
-    (threadModelInputs.get(client)?.listedAt ?? -Infinity) <= listedAt
+    revision === undefined ||
+    client.getModelCatalogRevision() !== revision ||
+    client.getCloseError()
   ) {
-    threadModelInputs.set(client, { listedAt, excludesAudio });
+    return result;
   }
-  return { models, excludesAudio };
-}
-
-export function codexCatalogExcludesAudio(
-  models: readonly Pick<CodexAppServerModel, "id" | "model" | "inputModalities">[],
-  selectedModel: string,
-) {
-  const key = models.some((entry) => entry.model === selectedModel) ? "model" : "id";
-  return models.some(
-    (entry) => entry[key] === selectedModel && !entry.inputModalities.includes("audio"),
-  );
+  const previous = listings.threads.get(client);
+  const inputs =
+    previous?.revision === revision ? previous.inputs : new Map<string, AudioListing>();
+  const now = performance.now();
+  for (const [key, entry] of inputs) {
+    if (now - entry.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
+      inputs.delete(key);
+    }
+  }
+  const names = new Set(result.models.map((row) => row.model));
+  for (const row of result.models) {
+    for (const key of names.has(row.id) ? [row.model] : [row.model, row.id]) {
+      const current = inputs.get(key);
+      if (
+        !current ||
+        newerCodexModelListing(listing, current) ||
+        (current.order === listing.order && !current.excludesAudio)
+      ) {
+        inputs.set(key, { ...listing, excludesAudio: !row.inputModalities.includes("audio") });
+      }
+    }
+  }
+  listings.threads.set(client, { revision, inputs });
+  return result;
 }
 
 export async function listAllCodexAppServerModels(

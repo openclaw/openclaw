@@ -2,7 +2,12 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexAppServerClient } from "./client.js";
-import { CODEX_MODEL_CACHE_TTL_MS, type CodexAppServerModel } from "./models.js";
+import {
+  CODEX_MODEL_CACHE_TTL_MS,
+  newerCodexModelListing,
+  type CodexModelListing,
+  type CodexAppServerModel,
+} from "./models.js";
 
 export class CodexAccessProgramUnavailableError extends Error {}
 
@@ -34,10 +39,9 @@ export function resolveCodexCyberAccessProgram(
         : undefined;
 }
 
-export type CodexAccessProgramCatalog = {
+export type CodexAccessProgramCatalog = CodexModelListing & {
   account: string;
   models: readonly CodexAppServerModel[];
-  listedAt: number;
   isCurrent: () => boolean;
 };
 
@@ -50,7 +54,8 @@ export function rememberCodexAccessProgramCatalog(
   client: CodexAppServerClient,
   catalog: CodexAccessProgramCatalog,
 ): void {
-  if (catalog.isCurrent()) {
+  const previous = readCodexAccessProgramCatalog(client);
+  if (catalog.isCurrent() && (!previous || newerCodexModelListing(catalog, previous))) {
     accessProgramCatalogs.set(client, catalog);
   }
 }

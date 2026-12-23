@@ -4,6 +4,7 @@ import {
   type ProviderModel,
   transportMedia,
 } from "@openclaw/ai/provider-types";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   createConfiguredProviderModelResolver,
   resolveMergedModelProviderConfig,
@@ -33,6 +34,7 @@ import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { nativeModelCatalogEntry } from "./native-owned-model.js";
 
 const nativeCatalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1");
+const nativeCatalogAccount = Symbol.for("openclaw.internal.native-catalog-account.v1");
 const endpointInput = Symbol.for("openclaw.internal.endpoint-input.v1");
 
 type ConfiguredModelRef = {
@@ -168,37 +170,15 @@ export function selectedRuntimeRejectsRecording(
   );
 }
 
-export function nativeRuntimeRejectsAudio(
-  variant: (ModelCatalogEntry & { [nativeCatalogProfile]?: string }) | undefined,
-  route: RecordingRoute,
-  profileId: string | undefined,
-): boolean {
-  return Boolean(
-    variant?.nativeRuntime &&
-    (variant[nativeCatalogProfile] === undefined || variant[nativeCatalogProfile] === profileId) &&
-    (variant.inference?.audioInput === false ||
-      (variant.input !== undefined && !variant.input.includes("audio"))) &&
-    modelTransportRoutesPhysicallyMatch(route, variant),
-  );
-}
+type RecordingAuth = {
+  authStore?: EmbeddedRunAttemptParams["authProfileStore"];
+  cfg?: OpenClawConfig;
+  agentDir?: string;
+};
 
-export function recordingDestinationRevision(
-  target: RecordingRoute & {
-    agentId: string;
-    provider: string;
-    model: string;
-    runtime: string;
-    profileId?: string;
-    auth?: {
-      authStore?: EmbeddedRunAttemptParams["authProfileStore"];
-      cfg?: OpenClawConfig;
-      agentDir?: string;
-    };
-  },
-) {
-  const { agentId, provider, model, runtime, profileId, api, baseUrl, auth } = target;
+function selectedRecordingIdentity(profileId: string | undefined, auth: RecordingAuth | undefined) {
   const profile = profileId && auth?.authStore?.profiles[profileId];
-  const identity = profile
+  return profile
     ? resolveRecordingAccountIdentity({
         profileId,
         profile,
@@ -206,11 +186,61 @@ export function recordingDestinationRevision(
         agentDir: auth?.agentDir,
       })
     : undefined;
+}
+
+export function nativeRuntimeRejectsAudio(
+  variant:
+    | (ModelCatalogEntry & {
+        [nativeCatalogProfile]?: string;
+        [nativeCatalogAccount]?: string | null;
+      })
+    | undefined,
+  route: RecordingRoute,
+  profileId: string | undefined,
+  auth?: RecordingAuth,
+): boolean {
+  if (
+    !variant?.nativeRuntime ||
+    !(
+      variant.inference?.audioInput === false ||
+      (variant.input !== undefined && !variant.input.includes("audio"))
+    ) ||
+    !modelTransportRoutesPhysicallyMatch(route, variant)
+  ) {
+    return false;
+  }
+  const account = variant[nativeCatalogAccount];
+  if (account === undefined) {
+    return (
+      variant[nativeCatalogProfile] === undefined || variant[nativeCatalogProfile] === profileId
+    );
+  }
+  const selected = selectedRecordingIdentity(profileId, auth);
+  return !account || !selected || sha256Hex(JSON.stringify(selected)) === account;
+}
+
+function recordingDestination(
+  target: RecordingRoute & {
+    agentId: string;
+    provider: string;
+    model: string;
+    runtime: string;
+    profileId?: string;
+    auth?: RecordingAuth;
+  },
+) {
+  const { agentId, provider, model, runtime, profileId, api, baseUrl, auth } = target;
+  const identity = selectedRecordingIdentity(profileId, auth);
   const destination = [agentId, provider, model, runtime, profileId, api, baseUrl];
   if (identity) {
     destination.push(...identity);
   }
-  return createHash("sha256").update(JSON.stringify(destination)).digest("base64url");
+  const revision = createHash("sha256").update(JSON.stringify(destination)).digest("base64url");
+  return { revision, identity };
+}
+
+export function recordingDestinationRevision(target: Parameters<typeof recordingDestination>[0]) {
+  return recordingDestination(target).revision;
 }
 
 export async function captureQueuedRecordingRevision(target: {
@@ -297,7 +327,7 @@ export async function captureQueuedRecordingRevision(target: {
   });
 }
 
-export async function recordingMatchesAttempt(
+export async function matchRecordingAttempt(
   recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
   attempt: Pick<
     EmbeddedRunAttemptParams,
@@ -309,23 +339,21 @@ export async function recordingMatchesAttempt(
 ) {
   const { provider, modelId, authProfileId, model } = attempt;
   const revision = recording.queuedRevision ? await recording.queuedRevision : recording.revision;
-  return (
-    revision ===
-    recordingDestinationRevision({
-      agentId,
-      provider,
-      model: modelId,
-      runtime,
-      profileId: authProfileId,
-      auth: {
-        authStore: attempt.authProfileStore,
-        cfg: attempt.config,
-        agentDir: attempt.agentDir,
-      },
-      api: model.api,
-      baseUrl: model.baseUrl,
-    })
-  );
+  const destination = recordingDestination({
+    agentId,
+    provider,
+    model: modelId,
+    runtime,
+    profileId: authProfileId,
+    auth: { authStore: attempt.authProfileStore, cfg: attempt.config, agentDir: attempt.agentDir },
+    api: model.api,
+    baseUrl: model.baseUrl,
+  });
+  return revision === destination.revision ? destination : undefined;
+}
+
+export async function recordingMatchesAttempt(...args: Parameters<typeof matchRecordingAttempt>) {
+  return Boolean(await matchRecordingAttempt(...args));
 }
 
 type AccountInput = {
@@ -452,6 +480,7 @@ export function resolveAttemptProviderInput(
   profileId?: string,
   privateOutcomes?: ModelCatalogSnapshot["providerOutcomes"],
   runtimeId: string = OPENCLAW_AGENT_RUNTIME_ID,
+  auth?: RecordingAuth,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
@@ -460,7 +489,7 @@ export function resolveAttemptProviderInput(
     const native = model[nativeModelCatalogEntry];
     if (
       native?.nativeRuntime === runtimeId &&
-      nativeRuntimeRejectsAudio(native, model, profileId)
+      nativeRuntimeRejectsAudio(native, model, profileId, auth)
     ) {
       return undefined;
     }
@@ -486,7 +515,7 @@ export function resolveAttemptProviderInput(
           routeVariants: admitted.routeVariants,
           runtimeId,
         });
-      if (nativeRuntimeRejectsAudio(selected?.entry, model, profileId)) {
+      if (nativeRuntimeRejectsAudio(selected?.entry, model, profileId, auth)) {
         return undefined;
       }
       const row =

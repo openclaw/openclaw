@@ -39,15 +39,19 @@ import { getCodexInferenceThread } from "./inference-routing.js";
 import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import {
-  codexCatalogExcludesAudio,
-  codexThreadModelExcludesAudio,
+  codexModelExcludesAudio,
   listAllCodexAppServerModels,
+  startCodexModelListing,
 } from "./models.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
 import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
-import { codexRecordingRefusal, verifyCodexRecordingAccount } from "./recording-account.js";
+import {
+  assertCodexRecordingLogin,
+  codexRecordingRefusal,
+  verifyCodexRecordingAccount,
+} from "./recording-account.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   emitCodexAppServerEvent,
@@ -264,6 +268,9 @@ export async function prepareCodexAttemptTurnRequest(
     const hasAudio =
       turnStartParams.input.some((part) => part.type === "audio") ||
       Boolean(retained?.["__openclaw"]?.chatSendRuntime?.recordingRevision);
+    if (hasAudio && params.recordingAccount) {
+      assertCodexRecordingLogin(turnClient, params.recordingAccount);
+    }
     const verifyRecording =
       hasAudio &&
       !ownsCodexAppServerProcess(turnAppServer.start) &&
@@ -312,10 +319,12 @@ export async function prepareCodexAttemptTurnRequest(
     const authenticated =
       account?.account?.type === "chatgpt" || account?.account?.type === "apiKey";
     const accountKey = authenticated ? JSON.stringify(account) : "";
-    let catalog =
-      authenticated && publishedCatalog?.account === accountKey && publishedCatalog.isCurrent()
-        ? publishedCatalog
-        : undefined;
+    const currentCatalog = () => {
+      const catalog = authenticated ? readCodexAccessProgramCatalog(turnClient) : undefined;
+      return catalog?.account === accountKey ? catalog : undefined;
+    };
+    let catalog = currentCatalog();
+    let turnCatalog: typeof catalog;
     if (selected) {
       if (!authenticated && selected !== "standard") {
         throw new CodexAccessProgramUnavailableError(
@@ -324,14 +333,15 @@ export async function prepareCodexAttemptTurnRequest(
       }
       if (!catalog && selected !== "standard") {
         const isCurrent = captureSharedCodexAppServerCatalogLifetime(turnClient);
-        const listedAt = performance.now();
+        const listing = startCodexModelListing();
         const listed = await listAllCodexAppServerModels({
           request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
             turnClient.request<T>(method, requestParams, { assertCurrent: assertTurnCurrent }),
           includeHidden: true,
         });
         assertTurnCurrent();
-        catalog = { account: accountKey, models: listed.models, listedAt, isCurrent };
+        catalog = { account: accountKey, models: listed.models, ...listing, isCurrent };
+        turnCatalog = catalog;
         rememberCodexAccessProgramCatalog(turnClient, catalog);
       }
       const advertised = (
@@ -361,18 +371,6 @@ export async function prepareCodexAttemptTurnRequest(
           );
         }
       }
-    }
-    if (
-      hasAudio &&
-      ((catalog && codexCatalogExcludesAudio(catalog.models, selectedModel)) ||
-        codexThreadModelExcludesAudio(turnClient, selectedModel) ||
-        selectedThread.preparedAudioRestrictions?.some((excludesAudio) =>
-          excludesAudio(turnClient, selectedModel),
-        ))
-    ) {
-      throw codexRecordingRefusal(
-        "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
-      );
     }
     if (cyberAccessProgram === undefined) {
       delete turnStartParams.cyberAccessProgram;
@@ -534,6 +532,25 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
+      const assertRecordingDestination = () => {
+        if (hasAudio && params.recordingAccount) {
+          assertCodexRecordingLogin(turnClient, params.recordingAccount);
+        }
+        if (
+          hasAudio &&
+          codexModelExcludesAudio(
+            turnClient,
+            selectedModel,
+            turnCatalog,
+            account === undefined ? readCodexAccessProgramCatalog(turnClient) : currentCatalog(),
+          )
+        ) {
+          throw codexRecordingRefusal(
+            "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
+          );
+        }
+      };
+      assertRecordingDestination();
       const startedTurn = assertCodexTurnStartResponse(
         await turnClient.request("turn/start", turnStartParams, {
           timeoutMs: params.timeoutMs,
@@ -542,6 +559,7 @@ export async function prepareCodexAttemptTurnRequest(
             runtime.nativeExecutionPolicy.admit(write, connection.withCurrent),
           assertCurrent: () => {
             assertTurnCurrent();
+            assertRecordingDestination();
             runtime.nativeExecutionPolicy.source?.();
             if (
               turnContext &&

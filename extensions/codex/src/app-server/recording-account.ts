@@ -1,4 +1,5 @@
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolveCodexChatgptLoginIdentity } from "./auth-bridge.js";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
 import { readCodexAppServerAuthHandoff } from "./client-runtime.js";
@@ -7,6 +8,22 @@ import type { CodexGetAccountResponse } from "./protocol.js";
 
 export function codexRecordingRefusal(message: string) {
   return new AgentHarnessPreflightError(message, { userMessage: message });
+}
+
+function recordingAccountChanged() {
+  return codexRecordingRefusal(
+    "The recording destination changed or could not be verified. Check your Codex account and send the recording again.",
+  );
+}
+
+export function assertCodexRecordingLogin(client: CodexAppServerClient, expected: string) {
+  const login = readCodexAppServerAuthHandoff(client);
+  if (
+    !login?.chatgptUserId ||
+    sha256Hex(JSON.stringify([login.chatgptUserId, login.chatgptAccountId])) !== expected
+  ) {
+    throw recordingAccountChanged();
+  }
 }
 
 export async function verifyCodexRecordingAccount(params: {
@@ -40,9 +57,7 @@ export async function verifyCodexRecordingAccount(params: {
       account.workspaceRouting?.chatgptAccountId !== expected.chatgptAccountId ||
       client.getModelCatalogRevision() !== revision
     ) {
-      throw codexRecordingRefusal(
-        "The recording destination changed or could not be verified. Check your Codex account and send the recording again.",
-      );
+      throw recordingAccountChanged();
     }
   };
   assertCurrent();

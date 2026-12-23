@@ -9,8 +9,6 @@ import {
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
   listCodexThreadModels,
   type CodexAppServerModel,
-  type CodexAudioRestriction,
-  type CodexModelListObserver,
 } from "./models.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -33,21 +31,16 @@ export function shouldRotateCodexAppServerBindingForRuntime(params: {
 type CodexMultiAgentVersion = NonNullable<CodexAppServerModel["multiAgentVersion"]>;
 type CodexMultiAgentVersions = ReadonlyMap<string, CodexMultiAgentVersion>;
 
-type CodexMultiAgentSnapshot = {
-  versions: CodexMultiAgentVersions;
-  excludesAudio: CodexAudioRestriction;
-};
-
 const multiAgentVersionSnapshots = new WeakMap<
   CodexAppServerClient,
-  Promise<CodexMultiAgentSnapshot>
+  Promise<CodexMultiAgentVersions>
 >();
 
-async function loadCodexMultiAgentSnapshot(
+async function loadCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
-): Promise<CodexMultiAgentSnapshot> {
-  const { models, excludesAudio } = await listCodexThreadModels(
+): Promise<CodexMultiAgentVersions> {
+  const { models } = await listCodexThreadModels(
     client,
     <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
       client.request<T>(method, requestParams, {
@@ -62,22 +55,20 @@ async function loadCodexMultiAgentSnapshot(
       versions.set(model.model.toLowerCase(), model.multiAgentVersion);
     }
   }
-  return { versions, excludesAudio };
+  return versions;
 }
 
 async function readCodexMultiAgentVersions(
   client: CodexAppServerClient,
   signal: AbortSignal | undefined,
-  observe?: CodexModelListObserver,
 ): Promise<CodexMultiAgentVersions> {
   let lookup = multiAgentVersionSnapshots.get(client);
   if (!lookup) {
-    lookup = loadCodexMultiAgentSnapshot(client, signal);
+    lookup = loadCodexMultiAgentVersions(client, signal);
     multiAgentVersionSnapshots.set(client, lookup);
   }
-  let snapshot: CodexMultiAgentSnapshot;
   try {
-    snapshot = await lookup;
+    return await lookup;
   } catch {
     if (multiAgentVersionSnapshots.get(client) === lookup) {
       multiAgentVersionSnapshots.delete(client);
@@ -85,8 +76,6 @@ async function readCodexMultiAgentVersions(
     signal?.throwIfAborted();
     return new Map();
   }
-  observe?.(snapshot.excludesAudio);
-  return snapshot.versions;
 }
 
 function resolveCodexMultiAgentVersion(versions: CodexMultiAgentVersions, modelRef: string) {
@@ -107,7 +96,7 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   signal: AbortSignal | undefined;
   binding: CodexAppServerThreadBinding;
   requestedModel: string;
-  observeModels?: CodexModelListObserver;
+  observeModels?: undefined;
 }): Promise<boolean> {
   const bindingModel = params.binding.model;
   if (
@@ -117,11 +106,7 @@ export async function shouldRotateCodexMultiAgentBinding(params: {
   ) {
     return false;
   }
-  const versions = await readCodexMultiAgentVersions(
-    params.client,
-    params.signal,
-    params.observeModels,
-  );
+  const versions = await readCodexMultiAgentVersions(params.client, params.signal);
   const bindingVersion = resolveCodexMultiAgentVersion(versions, bindingModel);
   const requestedVersion = resolveCodexMultiAgentVersion(versions, params.requestedModel);
   return Boolean(bindingVersion && requestedVersion && bindingVersion !== requestedVersion);

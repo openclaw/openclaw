@@ -1,5 +1,6 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
   resolveOpenAICodexAuthIdentity,
   type AuthProfileStore,
@@ -23,6 +24,8 @@ import {
   CODEX_MODEL_CACHE_TTL_MS,
   DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
   listAllCodexAppServerModels,
+  startCodexModelListing,
+  type CodexModelListing,
   type CodexAppServerModel,
 } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
@@ -106,6 +109,7 @@ function codexAppServerModelsToCatalogEntries(
   runtime: string,
   scope: CatalogScope,
   authProfileId: string | undefined,
+  accountKey: string | null | undefined,
 ): ModelCatalogEntry[] {
   return models.map((model, providerOrder) => {
     const input = model.inputModalities.filter(isModelInputType);
@@ -119,6 +123,7 @@ function codexAppServerModelsToCatalogEntries(
       ...(scope === "account" &&
         authProfileId && {
           [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
+          [Symbol.for("openclaw.internal.native-catalog-account.v1")]: accountKey,
         }),
       reasoning: model.supportedReasoningEfforts.length > 0,
       ...(input.length > 0 ? { input } : {}),
@@ -134,7 +139,7 @@ function codexAppServerModelsToCatalogEntries(
 }
 
 export function createCodexAppServerModelCatalog(runtime: string) {
-  type Discovery = {
+  type Discovery = CodexModelListing & {
     models: CodexAppServerModel[];
     scope: CatalogScope;
     chatgptAccountId?: string;
@@ -142,7 +147,6 @@ export function createCodexAppServerModelCatalog(runtime: string) {
     client: CodexAppServerClient;
     account: string;
     isCurrent: () => boolean;
-    listedAt: number;
     accountType?: "apiKey" | "chatgpt";
   };
   const catalogScopes = new WeakMap<
@@ -271,12 +275,12 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               return reusable;
             }
             const isCurrent = captureSharedCodexAppServerCatalogLifetime(client);
-            const listedAt = performance.now();
             const retained = catalogScopes.get(client);
             const scope =
               retained?.account === account && retained.isCurrent()
                 ? retained.scope
                 : await readCatalogScope(request, ownsLocalProcess ? start.args : undefined);
+            const listing = startCodexModelListing();
             const listed = await listAllCodexAppServerModels({
               request,
               limit: 100,
@@ -302,7 +306,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               client,
               account,
               isCurrent: () => sameAccount && isCurrent(),
-              listedAt,
+              ...listing,
               accountType,
             };
           } catch (error) {
@@ -357,6 +361,11 @@ export function createCodexAppServerModelCatalog(runtime: string) {
           runtime,
           result.scope,
           catalogProfile,
+          result.chatgptUserId && result.chatgptAccountId
+            ? sha256Hex(JSON.stringify([result.chatgptUserId, result.chatgptAccountId]))
+            : result.accountType === "apiKey"
+              ? undefined
+              : null,
         ),
         outcomes: [
           {
