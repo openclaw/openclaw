@@ -146,7 +146,7 @@ export function beginSessionControllerSourceInjection(
     input.custody.cancellationRetired ||
     input.abortSignal.aborted
   ) {
-    return { admit: async () => false, accepted() {}, finish() {} };
+    return { admit: async () => false, submitted() {}, accepted() {}, finish() {} };
   }
   const phase = input.phase;
   const olderReservations = input.mailbox.entries
@@ -154,7 +154,7 @@ export function beginSessionControllerSourceInjection(
       (entry) =>
         entry.sequence < input.sequence && entry.phase !== "consumed" && entry.claim === undefined,
     )
-    .map((entry) => entry.injectionOrder.settled);
+    .map((entry) => entry.injectionOrder.submitted);
   const predecessor =
     input.policy.mode === "interrupt" || olderReservations.length === 0
       ? Promise.resolve(true)
@@ -273,6 +273,11 @@ export function beginSessionControllerSourceInjection(
           return false;
         }
         throw error;
+      }
+    },
+    submitted() {
+      if (started && !finished && input.injection === pending) {
+        input.injectionOrder.submit();
       }
     },
     accepted(accepted, steerNow) {
