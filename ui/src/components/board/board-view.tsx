@@ -8,6 +8,7 @@ import {
   FINE_POINTER_QUERY,
   layout,
 } from "../../lib/board/grid.ts";
+import { pluginPageWidget } from "../../lib/board/plugin-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
@@ -181,6 +182,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
       empty: activeRects.length === 0,
       fullWidth,
       page,
+      pluginPage: page && Boolean(pluginPageWidget(activeWidgets)),
       loading,
       cells: [...entries.values()],
       state,
@@ -220,6 +222,7 @@ function BoardViewContent(props: BoardViewProps, host: BoardViewElement) {
           {
             "board-view--single-full-width": view().fullWidth,
             "board-view--page": view().page,
+            "board-view--plugin-page": view().pluginPage,
             "board-view--loading": view().loading,
           },
         ]}

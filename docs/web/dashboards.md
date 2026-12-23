@@ -10,7 +10,8 @@ Every thread in the Control UI can have a **dashboard**: a grid of live widgets
 that your agent builds for you. There is nothing to set up.
 
 Choose **Dashboard** in the side panel to open the current thread's board. The
-first pinned widget also opens it. The board survives `/new` and `/reset`.
+first pinned widget also opens it, unless a plugin pinned its own full-page
+board. The board survives `/new` and `/reset`.
 
 ## Find your dashboards
 

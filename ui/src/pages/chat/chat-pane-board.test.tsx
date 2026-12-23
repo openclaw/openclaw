@@ -15,6 +15,8 @@ import {
   type BoardCommandEvent,
   type BoardProvider,
 } from "../../lib/board/provider.ts";
+import type { BoardWidget } from "../../lib/board/types.ts";
+import { createBoardWidget } from "../../lib/board/widget.test-support.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
@@ -288,6 +290,32 @@ describe("chat pane board shell", () => {
       }
     },
   );
+
+  it("waits for someone else's widget before opening the dashboard beside a plugin's own board", async () => {
+    const pane = createTestPane(undefined, "agent:main:plugin-board");
+    pane.boardProvider = createMockBoardProvider("agent:main:plugin-board");
+    pane.routeFace = "chat";
+    pane.onFaceChange = vi.fn();
+    const publish = (widgets: BoardWidget[]) => {
+      const view = pane.resolveBoardView();
+      pane.syncRetainedBoardSession({
+        ...view,
+        snapshot: { ...view.snapshot, widgets },
+        hasBoard: widgets.length > 0,
+      });
+    };
+    const board = createBoardWidget({
+      contentKind: "plugin",
+      pluginKind: "example:board",
+      presentation: "full-bleed",
+      sizeW: 12,
+    });
+    publish([]);
+    publish([board]);
+    expect(slots(pane)).not.toContain("dashboard");
+    publish([board, createBoardWidget({ name: "chart", position: 1 })]);
+    expect(slots(pane)).toContain("dashboard");
+  });
 
   it("publishes conversation presentation per pane without overwriting shared session state", () => {
     const first = createTestPane();

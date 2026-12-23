@@ -9,6 +9,7 @@ import {
   hasOperatorSelfReadAccess,
   hasOperatorWriteAccess,
 } from "../../app/operator-access.ts";
+import { pluginPageWidget } from "../../lib/board/plugin-page.ts";
 import {
   acquireBoardProviderForSession,
   type BoardProvider,
@@ -499,6 +500,11 @@ function BoardDocumentContent(
               session={board().session}
               snapshot={board().snapshot}
               activeTabId={board().activeTabId}
+              pageWidgetName={
+                pluginPageWidget(
+                  board().snapshot.widgets.filter((widget) => widget.tabId === board().activeTabId),
+                )?.name ?? ""
+              }
               widgetFrameUrl={board().widgetFrameUrl}
               callbacks={board().callbacks}
               canMutate={!props.passive && board().provider.canMutate}

@@ -155,6 +155,28 @@ it("uses a prepared gallery session without describing it again", async () => {
   expect(request).toHaveBeenCalledOnce();
 });
 
+it.each([
+  ["a plugin's full-bleed board", { presentation: "full-bleed" }, [], 0],
+  ["the same plugin widget pinned without it", {}, [], 1],
+  ["a full-bleed board beside another widget", { presentation: "full-bleed" }, ["notes"], 2],
+  ["a full-bleed HTML widget", { contentKind: "html", presentation: "full-bleed" }, [], 1],
+] as const)("draws the widget bar as expected for %s", async (_, widget, others, bars) => {
+  const board = snapshot({
+    tabs: [{ tabId: "main", title: "Main", position: 0, chatDock: "right" }],
+    widgets: [
+      boardWidget({ contentKind: "plugin", pluginKind: "example:board", sizeW: 12, ...widget }),
+      ...others.map((name, index) => boardWidget({ name, position: index + 1 })),
+    ],
+  });
+  const client = documentClient(vi.fn(async () => board));
+  const element = mountDocument({
+    preparedSession,
+    gatewaySnapshot: connected(client, gatewayHelloForMethods(["board.get"])),
+  });
+  await settleCells(await waitForView(element));
+  expect(element.querySelectorAll(".board-widget__bar")).toHaveLength(bars);
+});
+
 it("retains the board and selected tab across transport loss but retires them for another client", async () => {
   const initial = snapshot();
   const refreshed = createDeferred<ReturnType<typeof snapshot>>();
