@@ -57,15 +57,18 @@ export function displayChatHistory(props: {
   );
 }
 
-/** Finds messages from other sessions that no text or tool activity follows in their silent run. */
-export function unansweredSessionInputs(history: readonly unknown[]): ReadonlySet<unknown> {
+/** Finds messages from other sessions that no visible activity follows in their silent run. */
+export function unansweredSessionInputs(
+  history: readonly unknown[],
+  isVisible: (activity: unknown) => boolean,
+): ReadonlySet<unknown> {
   const unanswered = new Map<unknown, unknown[]>();
   for (const message of history) {
     const meta = readTranscriptMeta(message);
     if (meta?.silentTurnInput === true) {
       const runId = readSessionSendInputRunId(message);
       unanswered.set(runId, [...(unanswered.get(runId) ?? []), message]);
-    } else if (meta?.silentTurnActivity === true) {
+    } else if (meta?.silentTurnActivity === true && isVisible(message)) {
       unanswered.delete(meta.runId);
     }
   }

@@ -8,7 +8,9 @@ import {
   joinedSessionMessageTurn,
   sessionMessageTurns,
 } from "../../test-helpers/session-message-turns.ts";
+import { buildChatItems } from "./chat-thread-build.ts";
 import { displayChatHistory, unansweredSessionInputs } from "./chat-thread-facts.ts";
+import { createProps } from "./chat-thread.test-support.ts";
 it.each(["silent", "delivered", "error"] as const)(
   "shows only activity outside a settled silent turn with a %s neighbor",
   (neighbor) => {
@@ -176,5 +178,29 @@ it.each([
   const { messages } = projectChatDisplayMessagesWithState(example.turns(1700000000000));
   const history = displayChatHistory({ messages });
   expect(idsOf(history)).toEqual(example.shown);
-  expect(idsOf(unansweredSessionInputs(history))).toEqual(example.unanswered);
+  expect(idsOf(unansweredSessionInputs(history, () => true))).toEqual(example.unanswered);
 });
+
+it.each([
+  { showToolCalls: true, wrote: false, unanswered: ["notice"] },
+  { showToolCalls: false, wrote: true, unanswered: ["notice"] },
+  { showToolCalls: false, wrote: false, unanswered: ["request", "notice"] },
+])(
+  "notes which session messages show no response (tools $showToolCalls, text $wrote)",
+  ({ showToolCalls, wrote, unanswered }) => {
+    const rows = sessionMessageTurns(1700000000000);
+    const work = rows.find((row) => asOptionalRecord(row["__openclaw"])?.id === "work");
+    if (!wrote && Array.isArray(work?.content)) {
+      work.content = work.content.filter((block) => asOptionalRecord(block)?.type !== "text");
+    }
+    const { messages } = projectChatDisplayMessagesWithState(rows);
+    const items = buildChatItems(createProps({ messages, showToolCalls }));
+    const noted = items.flatMap((item, index) => {
+      const previous = items[index - 1];
+      return item.kind === "notice" && item.belowMessage && previous?.kind === "group"
+        ? [asOptionalRecord(asOptionalRecord(previous.messages[0]?.message)?.["__openclaw"])?.id]
+        : [];
+    });
+    expect(noted).toEqual(unanswered);
+  },
+);

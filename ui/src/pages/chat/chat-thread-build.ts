@@ -225,7 +225,13 @@ export function buildChatItems(
       ? props.projectAutomations(history, tools, facts?.firsts)
       : undefined;
   const historyItems = buildMessageItems(history);
-  const unansweredInputs = unansweredSessionInputs(history);
+  const unansweredInputs = unansweredSessionInputs(
+    history,
+    (message) =>
+      !isHiddenChatCommentary(props, message, activeCommentaryRunId) &&
+      (showTool(message) ||
+        (asRecord(message)?.role === "assistant" && Boolean(extractTextCached(message)?.trim()))),
+  );
   const canvasTurns = collectCanvasTurns(historyItems, normalizedHistory, matchesSearch);
   const compaction = props.compactionStatus;
   const liveCompaction = compaction ? buildLiveCompactionActivity(compaction) : undefined;
