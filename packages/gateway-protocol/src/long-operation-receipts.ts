@@ -33,6 +33,8 @@ export function isLongOperationRequest(method: string, params: unknown): boolean
         ? timeout >= FIRST_REPLY_TIMEOUT_MS
         : method === "question.waitAnswer";
     }
+    case "sessions.search":
+      return asProtocolRecord(asProtocolRecord(params)?.scope)?.relatedChats === true;
     case "sessions.compact":
       return asProtocolRecord(params)?.maxLines === undefined;
     case "update.report":

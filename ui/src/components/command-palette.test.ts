@@ -576,6 +576,7 @@ describe("CommandPalette search", () => {
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     await searchPalette(palette, "leaking faucet");
+    await searchPalette(palette, "leaking faucet repair");
     expect(extra).toHaveBeenCalledTimes(3);
     await searchPalette(palette, "dripping tap");
     stale.resolve(createSessionResult("agent:main:old", "Old result"));

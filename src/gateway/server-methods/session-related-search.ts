@@ -11,8 +11,6 @@ export async function findRelatedChats(
   readOpenings: (missing: SelectionRow[]) => Promise<Map<SelectionRow, string>>,
 ) {
   let eligible: SelectionRow[] = [];
-  const request = getAsyncWorkSignal();
-  const timeout = AbortSignal.timeout(20_000);
   const result = await localEmbeddings.search({
     query,
     documents: async () => {
@@ -28,7 +26,7 @@ export async function findRelatedChats(
     },
     limit: Math.min(limit, 5),
     minScore: 0.3244,
-    signal: request ? AbortSignal.any([request, timeout]) : timeout,
+    signal: getAsyncWorkSignal(),
   });
   if (!result) {
     throw new Error("Related chat search is unavailable");

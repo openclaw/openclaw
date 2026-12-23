@@ -367,6 +367,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ["sessions.move", { key: "demo", target: { kind: "gateway" } }, undefined],
     ["sessions.reclaim", { key: "demo" }, null],
     ["sessions.compact", { key: "agent:main:main" }, undefined],
+    ["sessions.search", { query: "backlit faces", scope: { relatedChats: true } }, undefined],
     ["skills.install", { name: "example", installId: "local" }, undefined],
     ["plugins.install", { spec: "example" }, undefined],
     ["browser.request", { target: "host", method: "POST", path: "/dashboard" }, 150_000],

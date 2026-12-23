@@ -6,6 +6,7 @@ import { recordToolSkillUse } from "../../agents/tool-skill-use-scope.js";
 import { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { runWithLocalStateOwner } from "../../cli/local-state-owner.js";
 import { captureMemoryExactSessionReader } from "../../config/sessions/session-accessor.memory-exact-read.js";
+import { localEmbeddings } from "../../embeddings/local.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { onApprovalDecision } from "../../infra/approval-decision-events.js";
 import {
@@ -315,12 +316,7 @@ export const createPluginRuntime: PluginRuntimeFactory = (
   const runtime: PluginRuntime = {
     version: VERSION,
     capabilities: base.capabilities,
-    embeddings: {
-      search: async (input) =>
-        (await import("../../embeddings/local.js")).localEmbeddings.search(input),
-      embed: async (text, options) =>
-        (await import("../../embeddings/local.js")).localEmbeddings.embed(text, options),
-    },
+    embeddings: localEmbeddings,
     decisions: {
       evaluate: async (...args) =>
         (await import("../../decisions/runtime.js")).evaluateDecision(...args),

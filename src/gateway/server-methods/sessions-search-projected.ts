@@ -154,7 +154,16 @@ export async function searchProjectedSessionTranscripts(params: {
               Array.from(store.rows.values()),
             ),
             limit,
-            (rows) => readSearchTexts(selected.stores, rows, true),
+            async (rows) => {
+              if (
+                getSessionRowProjection(params.context) !== projection ||
+                projection.needsSelectionPreparation(selection) ||
+                selected.revision !== projection.disclosureRevision
+              ) {
+                return new Map();
+              }
+              return readSearchTexts(selected.stores, rows, true);
+            },
           )
         : undefined;
       const transcriptStores = relatedChats ? [] : selected.stores;

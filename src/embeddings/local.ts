@@ -1,4 +1,5 @@
 import { fork, type ChildProcess } from "node:child_process";
+import { hash } from "node:crypto";
 import path from "node:path";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import {
@@ -7,10 +8,12 @@ import {
 } from "../config/runtime-snapshot.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { LruCache } from "../infra/lru-cache.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
-import { BoundedSerialQueue } from "../shared/bounded-serial-queue.js";
+import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { createPermitPool } from "../shared/permit-pool.js";
 
 type Search = {
   query: string;
@@ -25,7 +28,8 @@ export type LocalEmbeddings = {
   search: (input: Search) => Promise<Ranking | null>;
   embed: (text: string, options?: { signal?: AbortSignal }) => Promise<Vector | null>;
 };
-export type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
+type Batch = { model: string; vectors: Float32Array[] };
+type EmbeddingRequest = Omit<Search, "signal"> | { text: string };
 
 type SearchInput = Omit<Search, "documents"> & {
   documents: Search["documents"] | (() => Promise<Search["documents"]>);
@@ -38,14 +42,24 @@ export function localEmbeddingsEnabled(config: OpenClawConfig | null = getRuntim
 
 function createHost() {
   let worker: ChildProcess | undefined;
-  const queue = new BoundedSerialQueue({ maxPendingCount: 4, maxPendingWeight: 4 });
+  let idle: NodeJS.Timeout | undefined;
+  const vectors = new LruCache<Float32Array>(10_000);
+  let unsubscribe: (() => void) | undefined;
+  const queue = createPermitPool(1);
   let lifetime = new AbortController();
   let retryAt = 0;
-  function stop() {
-    lifetime.abort();
-    lifetime = new AbortController();
+  function retire() {
+    clearTimeout(idle);
     worker?.kill();
     worker = undefined;
+  }
+  function stop() {
+    unsubscribe?.();
+    unsubscribe = undefined;
+    vectors.clear();
+    lifetime.abort();
+    lifetime = new AbortController();
+    retire();
     retryAt = 0;
   }
   function failed(epoch: AbortSignal) {
@@ -60,13 +74,7 @@ function createHost() {
       stop();
     }
   });
-  async function send(request: EmbeddingRequest, epoch: AbortSignal, signal: AbortSignal) {
-    if (signal.aborted) {
-      return null;
-    }
-    if ("documents" in request && !request.documents.length) {
-      return { hits: [] };
-    }
+  async function encode(texts: string[], epoch: AbortSignal, signal: AbortSignal) {
     if (!worker?.connected) {
       const cache = path.join(resolveStateDir(), "cache", "local-embeddings");
       const { prepareModel } = await import("./blink.js");
@@ -78,16 +86,19 @@ function createHost() {
       worker = fork(entry, [dir], {
         execArgv: resolveRuntimeWorkerArgv(entry).slice(0, -1),
         stdio: "ignore",
+        serialization: "advanced",
         env: resolveRuntimeWorkerEnv(entry, { SYSTEMROOT: process.env.SYSTEMROOT }),
       });
+      const started = worker;
       worker.once("exit", (code) => {
-        if (code !== 0) {
+        if (worker === started && code !== 0) {
           failed(epoch);
         }
       });
     }
+    clearTimeout(idle);
     const child = worker;
-    return new Promise<Vector | Ranking | null>((resolve, reject) => {
+    return new Promise<Batch | null>((resolve, reject) => {
       function cleanup() {
         child.off("exit", fail).off("error", fail).off("message", receive);
       }
@@ -95,42 +106,88 @@ function createHost() {
         cleanup();
         reject(new Error("Local embeddings unavailable"));
       }
-      function receive(reply: Vector | Ranking | null) {
+      function receive(reply: Batch) {
         cleanup();
+        if (worker === child) {
+          idle = setTimeout(retire, 2000);
+        }
         resolve(localEmbeddingsEnabled() && !signal.aborted ? reply : null);
       }
       child.once("error", fail).once("exit", fail).once("message", receive);
-      child.send(request);
+      child.send(texts);
     });
   }
-  async function run(input: Prepare, caller?: AbortSignal) {
-    let prepare: Prepare | undefined = input;
-    const epoch = lifetime.signal;
-    const signal = caller ? AbortSignal.any([epoch, caller]) : epoch;
-    const task = queue.enqueue(
-      async () => {
-        if (
-          !prepare ||
-          signal.aborted ||
-          !localEmbeddingsEnabled() ||
-          performance.now() < retryAt
-        ) {
-          return null;
-        }
-        const request = await prepare();
-        return send(request, epoch, signal).catch(() => failed(epoch));
-      },
-      { sealOnOverflow: false },
-    );
-    if (!task.accepted) {
+  async function send(request: EmbeddingRequest, epoch: AbortSignal, signal: AbortSignal) {
+    if (signal.aborted) {
       return null;
     }
+    if ("text" in request) {
+      const batch = await encode([request.text], epoch, signal);
+      return batch && { model: batch.model, vector: Array.from(batch.vectors[0]!) };
+    }
+    const { documents, query, limit, minScore = -1 } = request;
+    if (!documents.length) {
+      return { hits: [] };
+    }
+    const texts = [query];
+    const entries = documents.map(({ title, text }) => {
+      const input = title ? title + "\n" + text : text;
+      const key = hash("sha256", input);
+      const vector = vectors.get(key);
+      return vector ?? { key, offset: texts.push(input) - 1 };
+    });
+    const batch = await encode(texts, epoch, signal);
+    if (!batch || signal.aborted) {
+      return null;
+    }
+    const q = batch.vectors[0]!;
+    const hits: Ranking["hits"] = [];
+    if (q.some(Boolean)) {
+      for (const [index, entry] of entries.entries()) {
+        let vector: Float32Array;
+        if ("key" in entry) {
+          vector = batch.vectors[entry.offset]!.slice();
+          vectors.set(entry.key, vector);
+        } else {
+          vector = entry;
+        }
+        let score = 0;
+        for (let i = 0; i < q.length; i++) {
+          score += q[i]! * vector[i]!;
+        }
+        if (score >= minScore && (score !== 0 || vector.some(Boolean))) {
+          hits.push({ index, score });
+        }
+      }
+    }
+    return { hits: hits.toSorted((a, b) => b.score - a.score).slice(0, limit) };
+  }
+  async function run(prepare: Prepare, caller?: AbortSignal) {
+    if (queue.pendingCount >= 4 || performance.now() < retryAt) {
+      return null;
+    }
+    unsubscribe ??= onSessionIdentityMutation(({ kind }) => {
+      if (kind === "delete" || kind === "reset" || kind === "replace") {
+        stop();
+      }
+    });
+    const epoch = lifetime.signal;
+    const signal = caller ? AbortSignal.any([epoch, caller]) : epoch;
+    const release = await queue.acquire({ signal });
+    if (!release) {
+      return null;
+    }
+    async function execute() {
+      if (signal.aborted || !localEmbeddingsEnabled()) {
+        return null;
+      }
+      const request = await prepare();
+      return send(request, epoch, signal).catch(() => failed(epoch));
+    }
     try {
-      return await racePromiseWithAbortSignal(task.completion, signal);
+      return await racePromiseWithAbortSignal(execute().finally(release), signal);
     } catch {
       return null;
-    } finally {
-      prepare = undefined;
     }
   }
   return { run, stop };

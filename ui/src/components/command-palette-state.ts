@@ -167,10 +167,10 @@ export class CommandPaletteState {
   } | null = null;
   private sessionSearchId = 0;
   private readonly sessionSearchInFlight = new Map<
-    PaletteSessionListSource,
+    PaletteSessionListSource | "related",
     {
       client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
-      done: ReturnType<ApplicationContext["sessions"]["list"]>;
+      done: Promise<unknown>;
     }
   >();
   private catalogLoad?: CatalogLoad;
@@ -642,9 +642,9 @@ export class CommandPaletteState {
       this.open &&
       gateway.snapshot.client === client &&
       gateway.snapshot.phase === "connected";
-    const readSessionList = async (
-      source: PaletteSessionListSource,
-      options: Parameters<ApplicationContext["sessions"]["list"]>[0],
+    const readLatest = async <T>(
+      source: PaletteSessionListSource | "related",
+      read: () => Promise<T>,
     ) => {
       const previous = this.sessionSearchInFlight.get(source);
       if (previous?.client === client) {
@@ -653,7 +653,7 @@ export class CommandPaletteState {
       if (!isCurrent()) {
         return null;
       }
-      const current = { client, done: sessions.list(options) };
+      const current = { client, done: read() };
       this.sessionSearchInFlight.set(source, current);
       try {
         return await current.done;
@@ -675,7 +675,10 @@ export class CommandPaletteState {
       transcriptPending = false;
     });
     try {
-      const reads = listCommandPaletteSessions(readSessionList, search);
+      const reads = listCommandPaletteSessions(
+        (source, options) => readLatest(source, () => sessions.list(options)),
+        search,
+      );
       const result = await reads.live;
       if (!isCurrent() || !result) {
         return;
@@ -754,14 +757,15 @@ export class CommandPaletteState {
       ) {
         const archived = await reads.archived;
         if (isCurrent() && archived && !archived.sessions.length && !this.sessionItems.length) {
-          const related = await searchVisibleSessionTranscripts({
-            client,
-            query: search,
-            listOptions: SESSION_SEARCH_SCOPE,
-            relatedChats: true,
-            isCurrent,
-          });
-          if (isCurrent()) {
+          const related = await readLatest("related", () =>
+            searchVisibleSessionTranscripts({
+              client,
+              query: search,
+              listOptions: SESSION_SEARCH_SCOPE,
+              relatedChats: true,
+            }),
+          );
+          if (related && isCurrent()) {
             this.sessionItems = relatedChatItems(related.sessions);
           }
         }

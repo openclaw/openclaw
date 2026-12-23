@@ -28,8 +28,8 @@ Each entry in `result.hits` has an `index` into the supplied array and a cosine 
 `minScore` for your own data. The call waits for the supplied documents to be indexed.
 Keep keyword results if the capability is absent or returns `null`.
 
-Ranking stores document digests and vectors in a shared cache on the computer running OpenClaw.
-Entries do not expire. Deleting a document or disabling Local embeddings leaves them on disk.
+OpenClaw keeps document digests and vectors in memory only. Deleting or resetting a chat,
+turning off Local embeddings or restarting OpenClaw clears the cache.
 Only documents supplied in the current call can appear in the results.
 
 For a single vector use `api.runtime.embeddings?.embed(text, { signal })`.
