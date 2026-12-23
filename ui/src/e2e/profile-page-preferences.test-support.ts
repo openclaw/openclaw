@@ -129,7 +129,6 @@ export function defineProfilePreferenceTests({
           await expect(account).toBeFocused();
           await expect(githubRow).toContainText("Verified");
           await screenshot(page, "09-github-identity-linked.png");
-          // A public primary can also hold enterprise credit after explicit profile linking.
           const help = page.locator("#settings-profile-attribution .settings-section__help-button");
           await help.click();
           const helpPanel = page.locator(".settings-section__help-panel");
@@ -171,7 +170,6 @@ export function defineProfilePreferenceTests({
       });
       const attribution = page.locator("#settings-profile-attribution");
       const toggle = attribution.getByRole("switch", { name: "Git co-author credit" });
-      // Capture before the changed assertion so the same scenario records the original defect.
       await screenshot(page, "14-multi-host-consent-initial.png");
       await expect(toggle).toBeEnabled();
       await expect(toggle).toBeChecked();

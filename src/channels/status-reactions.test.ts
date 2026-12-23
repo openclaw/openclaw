@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import {
   resolveToolEmoji,
   createStatusReactionController,
@@ -58,10 +59,7 @@ describe("resolveToolEmoji", () => {
 describe("createStatusReactionController", () => {
   beforeEach(() => vi.useFakeTimers());
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it.each([
     ["setDone", DEFAULT_EMOJIS.done, DEFAULT_TIMING.doneHoldMs],

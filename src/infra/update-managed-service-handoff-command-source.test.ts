@@ -120,8 +120,6 @@ it("keeps an elapsed recovery budget across wall-clock steps", () => {
   elapsed = 60_000;
   expect(budget.remainingMs()).toBe(180_000);
 
-  // A wall-clock step must not shorten or stretch the remaining budget, while the
-  // epoch deadline handed to runServiceCommand keeps tracking the live wall clock.
   wallClock += 3_600_000;
   expect([budget.remainingMs(), budget.commandDeadlineAt() - wallClock]).toEqual([
     180_000, 180_000,

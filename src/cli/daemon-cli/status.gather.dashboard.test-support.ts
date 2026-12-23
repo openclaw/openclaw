@@ -1,10 +1,7 @@
-import { assert, expect, it, type Mock } from "vitest";
+import { expect, it, type Mock } from "vitest";
 import { setTestEnvValue } from "../../test-utils/env.js";
 import type { gatherDaemonStatus } from "./status.gather.js";
-import {
-  callGatewayStatusProbe,
-  inspectGatewayTlsCertificate,
-} from "./status.gather.probes.test-support.js";
+import { inspectGatewayTlsCertificate, probeInput } from "./status.gather.probes.test-support.js";
 
 export function registerStatusDashboardTargetTests(params: {
   gatherStatus: (
@@ -70,8 +67,7 @@ export function registerStatusDashboardTargetTests(params: {
       const probeUrl = host ? `${tls ? "wss" : "ws"}://${host}:${port}` : "ws://127.0.0.1:" + port;
       const status = await params.gatherStatus({ dashboardTarget: { port, probeUrl } });
 
-      const input = callGatewayStatusProbe.mock.calls[0]?.[0];
-      assert(input, "expected status probe");
+      const input = probeInput();
       expect(status.rpc?.url).toBe(probeUrl);
       expect(status.service.targetRole).toBe(role);
       expect(input.url).toBe(probeUrl);

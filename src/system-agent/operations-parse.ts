@@ -1,6 +1,7 @@
 import { listAgentRoles } from "../agents/agent-roles.js";
-import { parseConfigSetPath } from "../cli/config-cli-path.js";
+import { parseConfigSetPath, parseConfigSetValue } from "../cli/config-cli-path.js";
 import { DEFAULT_SECRET_PROVIDER_ALIAS } from "../config/types.secrets.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import { formatNonClawHubInstallWarning } from "../plugins/install-provenance.js";
 import { resolvePluginInstallSourcePlan } from "../plugins/install-source-plan.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
@@ -8,6 +9,7 @@ import { isValidSecretRef } from "../secrets/ref-contract.js";
 import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { isReservedSystemAgentId } from "./agent-id.js";
 import {
+  formatSystemAgentConfigReviewPath,
   isSystemAgentSensitiveConfigPathEmbedding,
   isSystemAgentSensitiveConfigValue,
   redactSystemAgentConfigPath,
@@ -25,15 +27,13 @@ export type { SystemAgentOperatorProposal } from "./operation-types.js";
 
 export type SystemAgentOperationResult = {
   applied: boolean;
-  /** Creation created or preserved BOOTSTRAP.md for the agent's first turn. */
   bootstrapPending?: boolean;
-  /** Agent created by this operation, when applicable. */
   agentId?: string;
   exitsInteractive?: boolean;
   message?: string;
   pluginCapabilityReview?: SystemAgentPluginCapabilityReview;
+  preparedTemplateOperation?: Extract<SystemAgentOperation, { kind: "template-install" }>;
   nextInput?: string;
-  /** Agent TUI exited via /openclaw: re-enter the shell even without a request. */
   returnToShell?: boolean;
 };
 
@@ -41,16 +41,11 @@ export type SystemAgentCommandDeps = {
   loadOverview?: typeof loadSystemAgentOverview;
   applyPluginRuntime?: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
   gatewayHostLifecycle?: import("../gateway/server-public.js").GatewayHostLifecycle;
-  /** Where setup side effects run; hosted lifecycle actions require the exact host capability. */
   setupSurface?: "cli" | "gateway";
 };
 
-// Grammar tokens. Workspace/path tokens accept quoted strings so paths with
-// spaces survive; model refs and ids stay single tokens.
 const ARG_WORD = String.raw`(?:"[^"]+"|'[^']+'|\S+)`;
 
-// Every command pattern is anchored to the whole input. Optional clauses use a
-// fixed order (workspace before model) so filler words never become values.
 const CONFIG_SET_PREFIX_RE = /^(?:config\s+set|set\s+config)\s+/i;
 const CONFIG_SET_REF_PREFIX_RE = /^(?:config\s+set-ref|set\s+secretref|set\s+secret\s+ref)\s+/i;
 const CONFIG_UNSET_PREFIX_RE = /^config\s+unset(?=\s|$)/i;
@@ -76,8 +71,6 @@ const CREATE_TEAM_RE = new RegExp(
   String.raw`^create\s+team(?:\s+coordinator\s+(?<coordinatorId>\S+))?(?:\s+prefix\s+(?<prefix>\S+))?(?:\s+workspace\s+(?<workspaceRoot>${ARG_WORD}))?$`,
   "i",
 );
-// "talk to agent for ~/Projects/work" is a documented selector; "for|in" are
-// only valid here, after the literal word "agent", never as generic fillers.
 const TALK_AGENT_RE = new RegExp(
   String.raw`^(?:talk\s+to|switch\s+to|open|enter)\s+(?:(?:my|the)\s+)?(?:(?<agent>[a-z0-9_-]+)\s+)?agent(?:\s+(?:for|in|workspace)\s+(?<workspace>${ARG_WORD}))?$`,
   "i",
@@ -144,7 +137,6 @@ const SIMPLE_COMMANDS: ReadonlyArray<readonly [readonly string[] | RegExp, Syste
 
 function normalizeExplicitSystemAgentId(agentId: string): string {
   const normalized = normalizeAgentIdStrict(agentId);
-  // Preserve an unrepresentable input so the execution owner rejects it instead of targeting main.
   return normalized.ok ? normalized.value : agentId;
 }
 
@@ -167,8 +159,6 @@ function parseConfigWriteCommand(
       continue;
     }
     try {
-      // Reuse the writer's grammar so quoted/escaped dynamic keys cannot fall
-      // through to model-visible text while remaining valid config commands.
       parseConfigSetPath(path);
       if (isSystemAgentSensitiveConfigPathEmbedding(path)) {
         return { kind: "none", message: INVALID_CONFIG_SET_MESSAGE };
@@ -193,8 +183,6 @@ function parseConfigWriteCommand(
       ...(args.provider ? { provider: args.provider } : {}),
     };
   }
-  // Keep malformed writes on the host side so their values never reach the
-  // model. This outcome is deliberately non-executable.
   return body.trim() ? { kind: "none", message: INVALID_CONFIG_SET_MESSAGE } : undefined;
 }
 
@@ -218,13 +206,10 @@ function parseConfigReadCommand(
         return { kind, path };
       }
     }
-  } catch {
-    // Malformed paths stay on the host instead of entering the assistant prompt.
-  }
+  } catch {}
   return { kind: "none", message: INVALID_CONFIG_SET_MESSAGE };
 }
 
-/** Stable name prefix; the secret-store writer allocates a fresh entry for every save. */
 export function secretStoreNameForConfigPath(path: string): string {
   const name = parseConfigSetPath(path)
     .join("_")
@@ -235,12 +220,6 @@ export function secretStoreNameForConfigPath(path: string): string {
   return (name || "OPENCLAW_SECRET").slice(0, 128);
 }
 
-/**
- * Parse one user command into OpenClaw's closed operation union. Anything
- * that does not match the anchored grammar exactly returns kind "none" so the
- * caller can route it to the system agent (or show guidance).
- */
-/** Exact config commands can use host validation and approval without model inference. */
 export function parseSystemAgentConfigCommand(input: string): SystemAgentOperation | null {
   const operation = parseSystemAgentOperation(input);
   return operation.kind === "config-set" ||
@@ -427,14 +406,10 @@ function trimShellishToken(value: string | undefined): string | undefined {
   return trimmed;
 }
 
-/**
- * Return whether an operation can change local state or process lifecycle.
- * Guided setup operations are intentionally absent: starting a wizard is not
- * itself a write; the wizard owns approval and persistence for its answers.
- */
 export function isPersistentSystemAgentOperation(operation: SystemAgentOperation): boolean {
   return (
     operation.kind === "set-default-model" ||
+    operation.kind === "channel-bot-setting" ||
     operation.kind === "config-set" ||
     operation.kind === "config-unset" ||
     operation.kind === "config-set-ref" ||
@@ -459,19 +434,26 @@ export function describeSystemAgentPersistentOperation(operation: SystemAgentOpe
       return operation.agentId
         ? `set agent ${operation.agentId}'s model to ${operation.model}`
         : `set agents.defaults.model.primary to ${operation.model}`;
+    case "channel-bot-setting":
+      return (
+        operation.reviewed?.description ??
+        `turn ${operation.enabled ? "on" : "off"} ${operation.setting} for the ${operation.channel} bot`
+      );
     case "config-unset":
-      return `remove config ${redactSystemAgentConfigPath(operation.path)}`;
+      return `remove config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
     case "config-set": {
       const path = redactSystemAgentConfigPath(operation.path);
-      const value = isSystemAgentSensitiveConfigValue(operation.path, operation.value)
-        ? "<redacted>"
-        : operation.value;
-      return `set config ${path} to ${value}`;
+      const value =
+        path !== operation.path ||
+        isSystemAgentSensitiveConfigValue(operation.path, operation.value)
+          ? "<redacted>"
+          : escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)));
+      return `set config ${formatSystemAgentConfigReviewPath(path)} to ${value}`;
     }
     case "config-set-ref":
       return operation.secret === undefined
-        ? `set config ${redactSystemAgentConfigPath(operation.path)} to ${operation.source} SecretRef <redacted>`
-        : `save the provided secret in the secret store and point config ${redactSystemAgentConfigPath(operation.path)} at it`;
+        ? `set config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))} to ${operation.source} SecretRef <redacted>`
+        : `save the provided secret in the secret store and point config ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))} at it`;
     case "setup":
       return `bootstrap OpenClaw setup for workspace ${shortenHomePath(resolveUserPath(operation.workspace ?? process.cwd()))}`;
     case "model-setup":
@@ -556,19 +538,31 @@ export function redactSensitiveCommandText(text: string): string {
     return "config set <invalid path> <redacted secret>";
   }
   if (operation.kind === "config-set") {
-    const displayPath = redactSystemAgentConfigPath(operation.path);
+    const redactedPath = redactSystemAgentConfigPath(operation.path);
+    const displayPath = formatSystemAgentConfigReviewPath(redactedPath);
     if (
-      displayPath !== operation.path ||
+      redactedPath !== operation.path ||
       isSystemAgentSensitiveConfigValue(operation.path, operation.value)
     ) {
       return `config set ${displayPath} <redacted secret>`;
     }
+    return `config set ${displayPath} ${escapeApprovalReviewJson(JSON.stringify(parseConfigSetValue(operation.value, false)))}`;
+  }
+  if (operation.kind === "config-get") {
+    return `config get ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
+  }
+  if (operation.kind === "config-schema") {
+    return operation.path && operation.path !== "."
+      ? `config schema ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`
+      : "config schema .";
   }
   if (operation.kind === "config-unset") {
-    return `config unset ${redactSystemAgentConfigPath(operation.path)}`;
+    return `config unset ${formatSystemAgentConfigReviewPath(redactSystemAgentConfigPath(operation.path))}`;
   }
   if (operation.kind === "config-set-ref") {
-    const displayPath = redactSystemAgentConfigPath(operation.path);
+    const displayPath = formatSystemAgentConfigReviewPath(
+      redactSystemAgentConfigPath(operation.path),
+    );
     return `config set-ref ${displayPath} <redacted reference>`;
   }
   return text;

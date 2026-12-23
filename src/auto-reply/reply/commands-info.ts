@@ -55,7 +55,7 @@ async function resolveSkillCommands(params: HandleCommandsParams, requireFullLis
 }
 
 export const handleHelpCommand: CommandHandler = defineAuthorizedTextCommand(
-  { label: "/help", match: (body) => (body === "/help" ? true : null), silentUnauthorized: true },
+  { label: "/help", match: (body) => (body === "/help" ? true : null) },
   (params) => commandReply(buildHelpMessage(params.cfg)),
 );
 
@@ -63,7 +63,6 @@ export const handleCommandsListCommand: CommandHandler = defineAuthorizedTextCom
   {
     label: "/commands",
     match: (body) => (body === "/commands" ? true : null),
-    silentUnauthorized: true,
   },
   async (params) => {
     const skillCommands = await resolveSkillCommands(params);
@@ -90,12 +89,9 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
   {
     label: "/skill",
     match: (body) => matchCommandPrefix(body, "/skill"),
-    silentUnauthorized: true,
   },
   async (params) => {
     const normalized = params.command.commandBodyNormalized;
-    // Bare or unknown /skill commands are deterministic help responses; handling
-    // them here avoids falling through into a full agent/model turn.
     const [, rawName] = normalized.match(/^\/skill(?:\s+([^\s]+))?/u) ?? [];
     const skillCommands = await resolveSkillCommands(params, true);
     if (
@@ -199,6 +195,7 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
           sessionKey: params.sessionKey,
           sessionEntry: targetSessionEntry,
           context: gateway,
+          agentRuntime,
         }),
         modelApi: runtimeModelContext.modelApi,
         runtimeModel: runtimeModelContext.runtimeModel,
@@ -226,8 +223,6 @@ export const handleToolsCommand: CommandHandler = async (params, allowTextComman
       return commandReply(buildToolsMessage(result, { verbose }));
     });
   } catch {
-    // Inventory resolves in-process after sender authorization; this path cannot receive
-    // gateway RPC scope errors, so failures here are local discovery failures.
     return commandReply("Couldn't load available tools right now. Try again in a moment.");
   }
 };
@@ -242,7 +237,6 @@ export const handleStatusCommand: CommandHandler = defineAuthorizedTextCommand(
         ? normalized
         : null;
     },
-    silentUnauthorized: true,
   },
   async (params, normalizedStatusCommand) => {
     if (normalizedStatusCommand === "/status plugins") {

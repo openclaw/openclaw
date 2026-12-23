@@ -12,11 +12,13 @@ import { restorePrepackArtifacts } from "./openclaw-postpack.mjs";
 import { preparePackageChangelog } from "./package-changelog.mjs";
 import { preparePackageDocsMap } from "./package-docs-map.mjs";
 import { preparePackageManifest } from "./package-manifest.mjs";
+import { preparePackagedPluginAssets } from "./package-plugin-assets.mts";
 import { preparePackagedWorkerBundle } from "./package-worker-bundle.mts";
 import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 const requiredPreparedPathGroups = [
   ["dist/index.js", "dist/index.mjs"],
   ["dist/control-ui/index.html"],
+  ["dist/control-ui/assets/gzip.list"],
 ];
 const requiredControlUiAssetPrefix = "dist/control-ui/assets/";
 const requiredControlUiCompressionSuffixes = [".br", ".gz"] as const;
@@ -52,8 +54,6 @@ function ocmExternalizesWorkspacePackage(packageName: string, env: NodeJS.Proces
     .split(delimiter)
     .map((entry) => entry.trim())
     .filter(Boolean);
-  // OCM uses these same manifests to pack and install dependencies beside the root archive.
-  // Require the exact package here so unrelated ambient paths cannot bypass the plain-pack guard.
   return workspaceDirs.some((workspaceDir) => {
     try {
       const manifest = JSON.parse(
@@ -258,11 +258,10 @@ function runPnpm(args: string[], env: NodeJS.ProcessEnv): void {
 export async function preparePrepackArtifacts(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   ensurePreparedArtifacts();
   run(process.execPath, ["--import", "tsx", "scripts/test-built-bundled-channel-entry-smoke.mts"]);
-  // The docs-map receipt serializes source-mutating pack lifecycles before the
-  // changelog is touched, so concurrent packs cannot restore each other's files.
   await preparePackageDocsMap(process.cwd());
   try {
-    await preparePackagedWorkerBundle(process.cwd());
+    await preparePackagedWorkerBundle(process.cwd(), "zstd");
+    await preparePackagedPluginAssets(process.cwd());
     await writePackageDistInventoryForPublish(process.cwd());
     await preparePackageManifest(process.cwd());
     await preparePackageChangelog(process.cwd(), {
@@ -289,8 +288,6 @@ function prepackPreparationRestoreError(error: unknown, restoreError: unknown): 
 async function main(): Promise<void> {
   ensureSupportedSourcePack();
   const buildEnv = resolvePrepackBuildEnvironment();
-  // Release preflight already built or restored clean outputs for its exact SHA.
-  // Preserve those artifacts while still running the complete packaging lifecycle.
   if (buildEnv[PREPARED_RELEASE_ENV]?.trim() !== "1") {
     runPnpm(["build:package"], buildEnv);
   }

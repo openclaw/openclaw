@@ -59,12 +59,10 @@ function resolveTerminalLaunch(params: {
     }
     return { ok: false, block: { kind: "owner-required", message: error.message } };
   }
-  // Unknown IDs would bypass per-agent isolation through the global defaults.
   if (requested && !listAgentIds(params.config).includes(agentId)) {
     return { ok: false, block: { kind: "unknown-agent", agentId } };
   }
   const sandbox = resolveSandboxConfigForAgent(params.config, agentId);
-  // "non-main" already permits host execution; "all" must not gain a host shell.
   if (sandbox.mode === "all") {
     return { ok: false, block: { kind: "sandboxed", agentId, mode: "all" } };
   }
@@ -75,12 +73,10 @@ function resolveTerminalLaunch(params: {
   const shell =
     configuredShell ||
     (windows ? env.ComSpec?.trim() || "cmd.exe" : env.SHELL?.trim() || "/bin/bash");
-  // Load the operator's login profile, including its PATH and prompt.
   const args = configuredShell || windows ? [] : ["-l"];
   return { ok: true, plan: { agentId, cwd, shell, args } };
 }
 
-/** Maintains fail-closed terminal admission across deferred config restarts. */
 export function createTerminalLaunchPolicy(initialConfig: OpenClawConfig): TerminalLaunchPolicy {
   let activeConfig = initialConfig;
   let hasPendingRestart = false;
@@ -104,8 +100,6 @@ export function createTerminalLaunchPolicy(initialConfig: OpenClawConfig): Termi
     restrictions: ReturnType<typeof createRestrictions>,
   ) => {
     if (!isTerminalConfigEnabled(config)) {
-      // Preserve new revocations, not an unchanged disabled baseline that a
-      // later hot commit can enable. Agent restrictions remain independent.
       restrictions.disabled ||= isTerminalConfigEnabled(committedTerminalConfig());
     }
     for (const agentId of listAgentIds(activeConfig)) {
@@ -137,8 +131,6 @@ export function createTerminalLaunchPolicy(initialConfig: OpenClawConfig): Termi
       if (!isEnabled()) {
         return { ok: false, block: { kind: "disabled" } };
       }
-      // Committed terminal settings apply while restart debt preserves the
-      // active agent/workspace ownership and any pending revocations.
       const active = resolveForConfig(activeConfig, agentId, committedTerminalConfig());
       if (!active.ok) {
         return active;
@@ -162,8 +154,6 @@ export function createTerminalLaunchPolicy(initialConfig: OpenClawConfig): Termi
     prepareConfig: (config, options) => {
       if (options.restartPending) {
         hasPendingRestart = true;
-        // Keep an older candidate fail-closed only until this transaction is
-        // accepted; do not mix its restrictions into the restart-owned bucket.
         preparedConfig = null;
         accumulateRestrictions(config, restartRestrictions);
         return;
@@ -173,8 +163,6 @@ export function createTerminalLaunchPolicy(initialConfig: OpenClawConfig): Termi
     },
     commitConfig: () => {
       if (preparedConfig) {
-        // The applied marker separates runtime truth from a later candidate
-        // that may fail before publication while this restart remains pending.
         if (hasPendingRestart) {
           appliedConfigWhileRestartPending = preparedConfig;
         } else {
@@ -184,9 +172,6 @@ export function createTerminalLaunchPolicy(initialConfig: OpenClawConfig): Termi
       settlePreparedConfig();
     },
     acceptConfig: (options) => {
-      // Baseline acceptance retires an un-published candidate, including config
-      // intentionally skipped by reload policy. Only committed publication stages
-      // runtime truth for promotion after a rejected restart.
       if (options.retireRejectedRestart) {
         hasPendingRestart = false;
         clearRestrictions(restartRestrictions);
@@ -211,16 +196,13 @@ export function buildTerminalEnv(
     }
   }
   env.TERM = env.TERM ?? "xterm-256color";
-  // The browser renderer supports RGB regardless of the Gateway host terminal.
   if (resolveEnvironmentValue(env, "COLORTERM", platform) === undefined) {
     env.COLORTERM = "truecolor";
   }
-  // Lets shells and prompts detect that they are inside an OpenClaw terminal.
   env.OPENCLAW_TERMINAL = "1";
   return env;
 }
 
-/** Converts a policy-approved plan into the exact local PTY spawn. */
 export function resolveTerminalSpawnPlan(plan: TerminalLaunchPlan): TerminalSpawnPlan {
   const cwd = existingDirOrHome(plan.cwdOverride ?? plan.cwd, process.env);
   const command = plan.initialCommand;
@@ -236,8 +218,6 @@ export function resolveTerminalSpawnPlan(plan: TerminalLaunchPlan): TerminalSpaw
   return { agentId: plan.agentId, shell, args, cwd };
 }
 
-// A workspace dir that has not been created yet would make the PTY spawn fail;
-// fall back to the home directory so the terminal still opens.
 function existingDirOrHome(dir: string, env: NodeJS.ProcessEnv): string {
   const trimmed = dir.trim();
   const home = env.HOME?.trim() || os.homedir();
@@ -248,8 +228,6 @@ function existingDirOrHome(dir: string, env: NodeJS.ProcessEnv): string {
     if (statSync(trimmed).isDirectory()) {
       return trimmed;
     }
-  } catch {
-    // Unreadable path: fall through to home rather than fail the spawn.
-  }
+  } catch {}
   return home;
 }

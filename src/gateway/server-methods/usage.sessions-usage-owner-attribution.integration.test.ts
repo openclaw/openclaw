@@ -2,9 +2,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { realisticTranscriptText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { resolveBuiltInModelProfile } from "../../agents/model-profiles/built-in.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
+import { handleContextCommand } from "../../auto-reply/reply/commands-context-command.js";
+import { commandFixture } from "../../auto-reply/reply/commands-handler-fixture.test-support.js";
+import { INBOUND_CONTEXT_MARKER } from "../../auto-reply/reply/inbound-context-marker.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { encodeSessionArchiveContent } from "../../config/sessions/archive-compression.js";
 import {
@@ -18,6 +25,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import * as transcriptEvents from "../../config/sessions/session-transcript-events.js";
 import {
   historyLane,
   sessionStoreLane,
@@ -25,9 +33,16 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createPersistCronSessionEntry } from "../../cron/isolated-agent/run-session-state.js";
 import { prepareCronSession } from "../../cron/isolated-agent/session.js";
+import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
+import {
+  createMainThreadStallMonitor,
+  runWithMainThreadTask,
+} from "../../infra/main-thread-stall.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
+import * as usagePricing from "../../infra/session-cost-usage-pricing-context.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
+import type { SessionUsageTimeSeries } from "../../shared/session-usage-timeseries-types.js";
 import { buildUsageOverview } from "../../shared/usage-overview.js";
 import type { SessionsUsageResult } from "../../shared/usage-types.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -40,6 +55,7 @@ import {
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createResidentSessionRowReader } from "../session-row-projection.test-support.js";
+import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { loadUsageSessionSummaries } from "./usage-session-loading.js";
 import * as usageSessionSelection from "./usage-session-selection.js";
 import {
@@ -134,6 +150,123 @@ async function withUsageState(run: (state: OpenClawTestState) => Promise<void>) 
     }
   });
 }
+
+it("serves chat history while another session's usage worker waits for prices", async ({
+  signal,
+}) => {
+  await withUsageState(async (state) => {
+    const date = Date.UTC(2026, 7, 7);
+    const usageScope = sessionScope(state, "main", "agent:main:unpriced");
+    const chatScope = sessionScope(state, "main", "agent:main:other-chat");
+    await upsertSessionEntryCore(usageScope, { sessionId: "unpriced", updatedAt: date });
+    await writeUsage({ ...usageScope, sessionId: "unpriced" }, state.workspaceDir, 20, date, 0);
+    await seedUsage(state, chatScope, "other-chat", 10, date);
+    const projection = await sessionRows.ready();
+    const chat = historyRpc(
+      bindSessionRowProjection(createDirectChatContext({ getRuntimeConfig }), () => projection),
+      chatScope.sessionKey,
+    );
+    const pricingStarted = createTestCheckpoint();
+    const finishPricing = createDeferred();
+    const pricing = vi
+      .spyOn(usagePricing, "createUsageCostResolver")
+      .mockImplementation(async () => {
+        pricingStarted.resolve();
+        await finishPricing.promise;
+        return () => undefined;
+      });
+    const reading = requestUsage({ key: usageScope.sessionKey }, "sessions.usage.timeseries");
+    try {
+      await pricingStarted.waitBefore(reading, "Usage never requested pricing", signal);
+      const payload = historyPayload(await withinTest(chat("chat.history"), signal));
+      expect(payload).toMatchObject({
+        sessionId: "other-chat",
+        messages: [expect.objectContaining({ role: "assistant" })],
+      });
+    } finally {
+      finishPricing.resolve();
+      pricing.mockRestore();
+      expect((await reading)[0]).toBe(true);
+    }
+  });
+});
+
+it("fills the log limit after omitting empty previews and preserves timestamp ties", async () => {
+  await withUsageState(async (state) => {
+    const scope = sessionScope(state, "main", "agent:main:usage-log-order");
+    const sessionId = "usage-log-order";
+    const timestamp = Date.UTC(2026, 7, 7);
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: timestamp });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: ["first", "second", "third", "   "].map((content, index) => {
+          const now = timestamp + Number(index === 3);
+          return { message: { role: "user", content, timestamp: now }, now };
+        }),
+      },
+    );
+    const [ok, payload] = await requestUsage(
+      { key: scope.sessionKey, limit: 2 },
+      "sessions.usage.logs",
+    );
+    expect(ok).toBe(true);
+    expect(payload).toMatchObject({ logs: [{ content: "second" }, { content: "third" }] });
+  });
+});
+
+it("reads usage details for a tool result larger than 32 MiB", async () => {
+  await withUsageState(async (state) => {
+    const sessionId = "large-usage-detail";
+    const scope = sessionScope(state, "main", `agent:main:${sessionId}`);
+    const timestamp = Date.UTC(2026, 7, 7);
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: timestamp });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [
+          { message: usageMessage(20, timestamp, 0.25), now: timestamp },
+          {
+            message: {
+              role: "toolResult",
+              toolName: "fixture",
+              content: "x".repeat(33 * 1024 * 1024),
+              timestamp: timestamp + 1,
+            },
+            now: timestamp + 1,
+          },
+          {
+            message: {
+              role: "toolResult",
+              toolName: "fixture",
+              content: `${"x".repeat(3000)} ${INBOUND_CONTEXT_MARKER}\n\nVisible result`,
+              timestamp: timestamp + 2,
+            },
+            now: timestamp + 2,
+          },
+        ],
+      },
+    );
+    const [timeline, logs] = await Promise.all([
+      requestUsage({ key: scope.sessionKey }, "sessions.usage.timeseries"),
+      requestUsage({ key: scope.sessionKey }, "sessions.usage.logs"),
+    ]);
+    expect(timeline[0], JSON.stringify(timeline[2])).toBe(true);
+    expect(timeline[1]).toMatchObject({ points: [{ totalTokens: 20, cumulativeCost: 0.25 }] });
+    expect(logs[0], JSON.stringify(logs[2])).toBe(true);
+    expect(logs[1]).toMatchObject({
+      logs: [
+        { tokens: 20, cost: 0.25 },
+        { content: `[Tool: fixture]\n[Tool Result]\n${"x".repeat(1970)}…` },
+        { content: "[Tool: fixture]\n[Tool Result]\nVisible result" },
+      ],
+    });
+  });
+});
 
 it("preserves global session addition order across agents before overview pagination", async () => {
   await withUsageState(async (state) => {
@@ -234,7 +367,6 @@ it("keeps same-key overview context reports with their selected agent", async ()
       ["main", "global"],
       ["opus", "global"],
     ]);
-    // Federation picks one public sentinel today; assembly must retain each physical owner supplied by selection.
     using _ = vi
       .spyOn(usageSessionSelection, "selectUsageSessions")
       .mockResolvedValueOnce(candidates);
@@ -302,6 +434,8 @@ it("keeps prior cron runs attributed through guarded replacement and the real us
         { actor: { type: "system" }, totals: { totalTokens: 60, totalCost: 0.03 } },
       ]);
     }
+    const hydrate = vi.spyOn(transcriptEvents, "loadSessionTranscriptEvents");
+    onTestFinished(() => hydrate.mockRestore());
     for (const method of ["sessions.usage.timeseries", "sessions.usage.logs"]) {
       const [ok, payload] = await withoutSql(() => requestUsage({ key: sessionKey }, method));
       expect(ok).toBe(true);
@@ -310,6 +444,51 @@ it("keeps prior cron runs attributed through guarded replacement and the real us
           ? { points: [expect.objectContaining({ totalTokens: 30 })] }
           : { logs: [expect.objectContaining({ role: "assistant", tokens: 30 })] },
       );
+    }
+    expect(hydrate).not.toHaveBeenCalled();
+  });
+});
+
+it("filters current-instance turns by displayed day before sampling the timeline", async () => {
+  await withUsageState(async (state) => {
+    const key = "agent:main:midnight-usage";
+    const scope = sessionScope(state, "main", key);
+    const sessionId = "midnight-usage";
+    const midnight = Date.parse("2026-05-13T18:15:00Z");
+    await upsertSessionEntryCore(scope, { sessionId, updatedAt: midnight });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: Array.from({ length: 201 }, (_, index) => {
+          const now = midnight + index - 5;
+          const tokens = index === 4 ? 7 : 1 + (index % 2);
+          return { message: usageMessage(tokens, now, tokens / 4), now };
+        }),
+      },
+    );
+    const calendar = {
+      startDate: "2026-05-12",
+      endDate: "2026-05-14",
+      mode: "specific",
+      timeZone: "Asia/Kathmandu",
+    };
+    for (const [selection, tokens, cost] of [
+      [{}, 307, 76.75],
+      [{ ...calendar, selectedDays: ["2026-05-13"] }, 13, 3.25],
+      [{ ...calendar, selectedDays: ["2026-05-12", "2026-05-14"] }, 294, 73.5],
+      [{ ...calendar, mode: "utc", selectedDays: ["2026-05-14"] }, 0, 0],
+    ] as const) {
+      const [ok, payload, error] = await requestUsage(
+        { key, ...selection },
+        "sessions.usage.timeseries",
+      );
+      expect(ok, JSON.stringify(error)).toBe(true);
+      const { points } = payload as SessionUsageTimeSeries;
+      expect(points.length).toBeLessThanOrEqual(200);
+      expect(points.at(-1)?.cumulativeTokens ?? 0).toBe(tokens);
+      expect(points.at(-1)?.cumulativeCost ?? 0).toBe(cost);
     }
   });
 });
@@ -368,9 +547,6 @@ it("uses committed metadata for selected usage and families with an empty curren
   });
 });
 
-// A rewind keeps its transcript identity, so there is no retired window to
-// re-attach: the single window keeps the usage it already accrued. Multi-id
-// families still cover real rollovers (/new, compaction branch, cron).
 it("keeps a rewound session's usage on its own window", async () => {
   await withUsageState(async (state) => {
     const key = "agent:main:usage-rewind";
@@ -457,7 +633,6 @@ it("hydrates context metadata only for emitted usage rows while aggregating ever
         "persisted usage fixture",
       ).updatedAt;
     }
-    // Refresh outside the observation window so transcript work cannot hide metadata overreads.
     await warmUsage(["main", "opus"]);
     const adaFixtures = fixtures.filter((fixture) => fixture.agentId === "main");
     const row = (index: number) => expectDefined(fixtures.at(index), `usage row ${index}`);
@@ -530,6 +705,248 @@ it("hydrates context metadata only for emitted usage rows while aggregating ever
           "large saved prompts outside the emitted usage page must not cross the worker boundary",
         )
         .toEqual([]);
+    }
+  });
+});
+
+it("keeps a recorded DeepSeek selection and inherited origins across usage and context replay", async () => {
+  await withUsageState(async (state) => {
+    const timestamp = Date.now() - 60_000;
+    const sessionId = "usage-deepseek-profile";
+    const scope = sessionScope(state, "main", `agent:main:${sessionId}`);
+    const provider = "deepseek";
+    const model = "deepseek-v4-pro";
+    const profileId = "openclaw/deepseek-v4-pro";
+    const report = buildSystemPromptReport({
+      source: "run",
+      generatedAt: timestamp,
+      sessionId,
+      sessionKey: scope.sessionKey,
+      provider,
+      model,
+      modelProfile: resolveBuiltInModelProfile(
+        { providerId: provider, canonicalModelId: model, runtime: "embedded", task: "chat" },
+        { agent: profileId, defaults: "openclaw/base" },
+      ),
+      bootstrapMaxChars: 12_000,
+      systemPrompt: "Private fixture instructions",
+      injectedWorkspaceFiles: [],
+      skillsPrompt: "",
+      tools: [],
+    });
+    expect(report.modelProfile).toMatchObject({
+      status: "resolved",
+      profileId,
+      selectionSource: "agent-explicit",
+      ancestry: [{ profileId: "openclaw/base" }, { profileId }],
+      origins: expect.arrayContaining([
+        {
+          field: "/behavior/chat/defaults/reasoning/level",
+          profileId,
+          kind: "profile",
+          inherited: false,
+        },
+        ...["toolSearch/searchDefaultLimit", "codeMode/timeoutMs"].map((key) => ({
+          field: `/openclaw.ai/embedded/chat/defaults/tools/${key}`,
+          profileId: "openclaw/base",
+          kind: "base",
+          inherited: true,
+        })),
+      ]),
+      truncated: false,
+    });
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: timestamp,
+      modelProvider: provider,
+      model,
+      systemPromptReport: report,
+    });
+    await persistSessionTranscriptTurn(
+      { ...scope, sessionId },
+      {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: [
+          {
+            message: { ...usageMessage(7, timestamp), api: "openai-completions", provider, model },
+            now: timestamp,
+          },
+        ],
+      },
+    );
+    const sessionEntry = expectDefined(loadSessionEntryReadOnly(scope), "saved run");
+    expect(sessionEntry.systemPromptReport).toEqual(report);
+    await warmTarget(scope, sessionId);
+    for (const projection of [{}, { projection: "overview" }]) {
+      const usage = await readUsage({
+        agentId: "main",
+        range: "all",
+        includeContextWeight: true,
+        ...projection,
+      });
+      expect(usage.sessions).toHaveLength(1);
+      const [row] = usage.sessions;
+      expect(row).toMatchObject({ sessionId, hasContextWeight: true });
+      expect(row?.contextWeight).toEqual(report);
+      expect(JSON.stringify(row?.contextWeight)).not.toMatch(
+        /packIdentity|Private fixture instructions/u,
+      );
+      expect(usage.totals.totalTokens).toBe(7);
+    }
+    for (const body of ["/context detail", "/context json"]) {
+      const result = await handleContextCommand(
+        commandFixture(body, { ...scope, sessionEntry, provider, model: undefined }),
+        true,
+      );
+      const text = expectDefined(result?.reply?.text, "saved context");
+      expect(text).not.toMatch(/packIdentity|Private fixture instructions/u);
+      if (body === "/context json") {
+        expect(JSON.parse(text).report.modelProfile).toEqual(report.modelProfile);
+      } else {
+        expect(text).toContain(`Model profile (admitted): ${profileId} · agent-explicit`);
+        expect(text).toContain(`reasoning/level ← ${profileId} (profile)`);
+        expect(text).toContain("codeMode/timeoutMs ← openclaw/base (base, inherited)");
+      }
+    }
+  });
+});
+
+it("bounds saved profile diagnostics in context hydration and usage replies", async () => {
+  await withUsageState(async (state) => {
+    type Report = NonNullable<SessionEntry["systemPromptReport"]>;
+    const timestamp = Date.now() - 60_000;
+    const normal = {
+      status: "resolved" as const,
+      profileId: "openclaw/openai-gpt-5",
+      selectionSource: "class",
+      ancestry: [{ profileId: "openclaw/base" }],
+      origins: [
+        {
+          field: "/behavior/chat/prompt/instructions",
+          profileId: "openclaw/gpt-5",
+          kind: "profile" as const,
+          inherited: true,
+        },
+      ],
+      diagnostics: [{ profileId: "openclaw/base", reason: "mismatch:canonicalModelId" }],
+      truncated: false,
+    };
+    const privateProfile = {
+      ...normal,
+      profileId: "openclaw/private-name",
+      selectionSource: "private-selection",
+      prompt: "private-prompt",
+      ancestry: Array.from({ length: 40 }, () => ({
+        profileId: "openclaw/private-name",
+        packIdentity: "/private-pack",
+      })),
+      origins: Array.from({ length: 40 }, () => ({
+        field: "/behavior/chat/prompt/sectionReplacements/private-name",
+        profileId: "openclaw/private-name",
+        kind: "profile" as const,
+        inherited: true,
+        packIdentity: "/private-pack",
+      })),
+      diagnostics: Array.from({ length: 40 }, () => ({
+        profileId: "openclaw/private-name",
+        reason: "private-reason".repeat(100),
+      })),
+    };
+    const fixtures: Array<{ name: string; report: Report; expected?: Report["modelProfile"] }> = [
+      {
+        name: "normal",
+        report: { ...contextReport(timestamp), modelProfile: normal },
+        expected: normal,
+      },
+      {
+        name: "private",
+        report: { ...contextReport(timestamp), modelProfile: privateProfile },
+        expected: {
+          status: "resolved",
+          profileId: "[redacted]",
+          selectionSource: "[redacted]",
+          ancestry: Array.from({ length: 32 }, () => ({ profileId: "[redacted]" })),
+          origins: Array.from({ length: 32 }, () => ({
+            field: "[redacted]",
+            profileId: "[redacted]",
+            kind: "profile" as const,
+            inherited: true,
+          })),
+          diagnostics: Array.from({ length: 32 }, () => ({
+            profileId: "[redacted]",
+            reason: "[redacted]",
+          })),
+          truncated: true,
+        },
+      },
+      {
+        name: "invalid",
+        report: {
+          ...contextReport(timestamp),
+          modelProfile: { ...privateProfile, ancestry: null } as unknown as Report["modelProfile"],
+        },
+      },
+      {
+        name: "estimate",
+        report: { ...contextReport(timestamp), source: "estimate", modelProfile: privateProfile },
+      },
+      {
+        name: "deferred",
+        report: {
+          ...contextReport(timestamp),
+          modelProfile: {
+            status: "native-deferred",
+            prompt: "private-prompt",
+          } as Report["modelProfile"],
+        },
+        expected: { status: "native-deferred" },
+      },
+      { name: "unattributed", report: contextReport(timestamp) },
+    ];
+    for (const fixture of fixtures) {
+      const sessionId = `usage-profile-${fixture.name}`;
+      await seedUsage(
+        state,
+        sessionScope(state, "main", `agent:main:${sessionId}`),
+        sessionId,
+        7,
+        timestamp,
+        { systemPromptReport: fixture.report },
+      );
+    }
+    await warmUsage(["main"]);
+    const selected = await usageSessionSelection.selectUsageSessions({
+      config: getRuntimeConfig(),
+      projection: await sessionRows.ready(),
+      agentId: "main",
+      specificKey: null,
+      groupingMode: "instance",
+      startMs: 0,
+      endMs: Date.now(),
+    });
+    await usageSessionSelection.loadUsageSessionContext(selected);
+    const check = (rows: Array<{ sessionId?: string; contextWeight?: Report | null }>) => {
+      expect(rows).toHaveLength(fixtures.length);
+      for (const fixture of fixtures) {
+        const report = rows.find(
+          (row) => row.sessionId === `usage-profile-${fixture.name}`,
+        )?.contextWeight;
+        expect(report).toEqual({ ...fixture.report, modelProfile: fixture.expected });
+        expect(JSON.stringify(report)).not.toMatch(/private-|\/private\/|packIdentity/u);
+      }
+    };
+    check(selected);
+    for (const projection of [{}, { projection: "overview" }]) {
+      const result = await readUsage({
+        agentId: "main",
+        range: "all",
+        includeContextWeight: true,
+        ...projection,
+      });
+      check(result.sessions);
+      expect(result.totals.totalTokens).toBe(fixtures.length * 7);
+      expect(result.sessions.every((row) => row.hasContextWeight)).toBe(true);
     }
   });
 });
@@ -660,17 +1077,15 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
       const config = getRuntimeConfig();
       const mainKey = "agent:main:chat";
       const opusKey = "agent:opus:chat";
-      const directKey = "agent:main:chat:run:retained";
       const archiveManager = SessionManager.inMemory(state.workspaceDir);
       const firstId = artifact ? archiveManager.getSessionId() : "family-first";
+      const directKey = `agent:main:subagent:${firstId}`;
       const secondId = "family-second";
       const currentId = currentArtifact ? archiveManager.getSessionId() : "family-current";
       const timestamp = Date.now();
       const mainScope = sessionScope(state, "main", mainKey);
       const opusScope = sessionScope(state, "opus", opusKey);
       const writeArtifact = async (tokens: number) => {
-        // Real archives expand about 10x, and #190690's own fixture expands ~10,000x;
-        // both exceed its stored-plus-1-MiB refusal.
         const padding =
           mode === "compressed bomb history"
             ? ["x".repeat(2 * 1024 * 1024)]
@@ -727,11 +1142,16 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
         await fs.utimes(artifactPath, older, older);
       }
       if (directOwner) {
-        // Exact-run continuation nodes retain an instance while their logical root rotates.
         await upsertSessionEntryCore(sessionScope(state, "main", directKey), {
           sessionId: firstId,
           label: "retained run",
           updatedAt: timestamp,
+          archivedAt: timestamp,
+        });
+        await upsertSessionEntryCore(sessionScope(state, "main", "agent:main:retained-alias"), {
+          sessionId: firstId,
+          label: "newer alias",
+          updatedAt: timestamp + 2,
         });
       }
       expect(current?.usageFamilySessionIds).toEqual([firstId, secondId, currentId]);
@@ -741,7 +1161,6 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
           .toSorted(),
       ).toEqual((artifact ? [secondId] : [firstId, secondId]).toSorted());
 
-      // Warm the real rollups so the handler assertion tests selection, not refresh timing.
       for (const agentId of ["main", "opus"]) {
         const discovered = await discoverAllSessions({ agentId });
         if (currentArtifact && agentId === "main") {
@@ -760,7 +1179,6 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
           groupBy: "family",
           limit: 50,
         });
-        // Explicit keys use the canonical stored target; only list discovery reads current JSONL.
         const mainTokens = currentArtifact && !specificKey ? 70 : directOwner ? 20 : 30;
         expect(result.sessions).toHaveLength(specificKey ? 1 : directOwner ? 3 : 2);
         expect(result.sessions.find(({ key }) => key === mainKey)).toMatchObject({
@@ -794,3 +1212,48 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
     });
   },
 );
+
+it("reads usage ownership from matching rows regardless of unrelated store size", async () => {
+  await withUsageState(async (state) => {
+    const timestamp = Date.now() - 60_000;
+    const key = "agent:main:usage-count";
+    const scope = sessionScope(state, "main", key);
+    await seedUsage(state, scope, "usage-count", 17, timestamp);
+    await warmUsage(["main"]);
+    const day = new Date(timestamp).toISOString().slice(0, 10);
+    const monitor = createMainThreadStallMonitor();
+    onTestFinished(() => monitor.stop());
+
+    const selectedRows = () =>
+      getSessionRowSelectionMetrics()
+        .selections.filter(({ task }) => task === "sessions.usage")
+        .reduce((count, { rows }) => count + rows, 0);
+    const read = async () => {
+      const before = selectedRows();
+      const result = await runWithMainThreadTask("gateway:rpc:sessions.usage", () =>
+        readUsage({
+          agentId: "main",
+          groupBy: "family",
+          startDate: day,
+          endDate: day,
+          mode: "utc",
+        }),
+      );
+      expect(result.sessions).toMatchObject([
+        { key, sessionId: "usage-count", usage: { totalTokens: 17 } },
+      ]);
+      return selectedRows() - before;
+    };
+
+    expect(await read()).toBe(1);
+    for (let index = 0; index < 512; index++) {
+      const sessionId = `unrelated-${index}`;
+      replaceSessionEntrySync(sessionScope(state, "main", `agent:main:${sessionId}`), {
+        sessionId,
+        updatedAt: 1,
+      });
+    }
+    await patchSessionEntryCore(scope, () => ({ label: "Refreshed usage" }));
+    expect(await read()).toBe(1);
+  });
+});

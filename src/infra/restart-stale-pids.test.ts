@@ -4,6 +4,7 @@ import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as pidAlive from "../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import * as sleep from "../utils/sleep.js";
 import { readGatewayLockProcessCmdline } from "./gateway-lock-process.js";
@@ -225,7 +226,6 @@ function recordedOwner(pid: number, state: "live" | "dead" = "live", expired = t
 beforeEach(() => {
   vi.spyOn(pidAlive, "getFileLockProcessStartTime").mockImplementation((pid) => pid);
   readProcessAncestry.mockReset().mockReturnValue(null);
-  // These liveness fixtures drive process.kill independently of a native process table.
   readProcessIdentity.mockReset().mockImplementation(() => {
     throw new ProcSafeError("helper-unavailable", "fixture uses signal probes");
   });
@@ -252,10 +252,7 @@ beforeEach(() => {
   vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe.skipIf(process.platform === "win32")("restart-stale-pids", () => {
   it.each(["none", "owner", "PID", "unknown PID"] as const)(
@@ -942,7 +939,6 @@ describe("stale Gateway process-group escalation", () => {
     });
     kill.mockReset().mockImplementation((pid, signal) => {
       if (pid === -leader && signal === "SIGTERM") {
-        // The child ignores TERM, and becomes reparented when the leader exits.
         starts.delete(leader);
       } else if (signal === "SIGKILL") {
         starts.delete(pid);

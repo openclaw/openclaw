@@ -195,7 +195,6 @@ function renameEntry(storePath: string, index: number, label: string) {
   return replaceEntryInDatabase(storePath, index, (entry) => ({ ...entry, label }));
 }
 
-// Observe the same SQL owner used by the worker, with its clock and connection in this isolate.
 async function replaceEntryInDatabase(
   storePath: string,
   index: number,
@@ -255,7 +254,6 @@ it.each(["participant", "owner"] as const)(
     const { database, storePath } = createStore(24);
     writeMetadata(storePath, kind, 0);
     const factReads = vi.spyOn(ageFacts, "recordSessionEntryMaintenanceAgeFact");
-    // One fact combines dashboard and pending rows; metadata writes must not repeat either probe.
     const queries = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["after", "dashboards", "pending", "unexpected"],
@@ -343,7 +341,6 @@ it("reports a maintenance deadline without an unused revision snapshot", () => {
       },
       {
         beforeMutation() {
-          // The transaction's freshness probe remains; the deadline needs no second snapshot.
           admittedReads = reads.counts.revision;
         },
       },
@@ -807,14 +804,12 @@ it.each([
       if (entryChanged) {
         expect(database.db.isTransaction).toBe(false);
       }
-      // A write can finish after preparation and before maintenance enters its writer.
       if (writer) {
         writer
           .prepare(
             "UPDATE session_nodes SET entry_json = json_set(entry_json, '$.label', 'newer') WHERE session_key = ?",
           )
           .run(key(0));
-        // The foreign writer certifies its valid postimage, like the ordinary entry owner.
         writer
           .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
           .run(key(0));

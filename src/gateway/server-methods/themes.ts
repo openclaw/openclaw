@@ -60,9 +60,6 @@ function requestOwner(options: ThemeRequest) {
     options.signal?.throwIfAborted();
     options.sessionMutationCommitGuard?.();
     options.sessionMutationAuthorization?.assertCurrent();
-    if (options.hasCurrentClientAuthority?.() === false || client?.invalidated) {
-      throw new Error("Theme request authority is no longer active.");
-    }
     if (
       (capturedProfile && readResidentUserProfileId(capturedProfile) !== profileId) ||
       (!runtimeIdentity &&
@@ -124,7 +121,6 @@ function selectionMode(
       `This theme does not provide ${effective} mode. Choose system or ${modes.join(" or ")}.`,
     );
   }
-  // Selecting a single-mode theme also selects its palette when the old mode cannot render it.
   return modes.includes("dark") ? "dark" : "light";
 }
 

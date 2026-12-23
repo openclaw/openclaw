@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createTestConfigSnapshot } from "../../commands/test-runtime-config-helpers.js";
 import * as daemonExec from "../../daemon/exec-file.js";
+import * as scheduledTaskProbe from "../../daemon/schtasks-state-probe.js";
 import { ServiceInspectionError } from "../../daemon/service-inspection-error.js";
 import * as gatewayService from "../../daemon/service.js";
 import {
@@ -13,6 +15,7 @@ import {
   mockSystemAccountHome,
 } from "../../daemon/service.test-helpers.js";
 import * as systemdExec from "../../daemon/systemd-exec.js";
+import * as systemdScope from "../../daemon/systemd-scope.js";
 import {
   readSystemdServiceExecStart,
   resolveSystemdUnitPath,
@@ -21,32 +24,26 @@ import { systemdManagerVersionProbe } from "../../daemon/systemd-user-bus.test-s
 import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { UPDATE_RUN_ID_ENV } from "../../infra/update-control-plane-sentinel.js";
+import * as updateInstallStatus from "../../infra/update-install-status.js";
 import { createRetainedUpdateRecovery } from "../../infra/update-retained-recovery.test-support.js";
 import * as updateRunLedger from "../../infra/update-run-ledger.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
-import {
-  loadUpdateRecovery,
-  UpdateRecoveryRequiredError,
-} from "../../infra/update-run-recovery.js";
+import { loadUpdateRecovery } from "../../infra/update-run-recovery.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import * as shared from "./shared.js";
 import { snapshotUpdateFixtureTree } from "./update-command-filesystem-snapshot.test-support.js";
+import { prepareUpdateRestart } from "./update-command-restart-context.js";
 import {
   admitUpdateCommandRun,
   prepareUpdateCommand,
   resolveUpdateCommandAdmissionEnv,
   resolveUpdateCommandAdmissionRoot,
 } from "./update-command-run.js";
-import {
-  getNodeRuntimeFixture,
-  stubNodeRuntime,
-} from "./update-command-runtime-recovery.test-support.js";
+import { getNodeRuntimeFixture } from "./update-command-runtime-recovery.test-support.js";
 import { maybeStopManagedServiceBeforeMutableUpdate } from "./update-command-service-maintenance.js";
 import { collectServiceInspectionFailureFacts } from "./update-command-service-plan.js";
 import * as servicePlan from "./update-command-service-plan.js";
@@ -60,8 +57,8 @@ function createCommandResult(
   return { code: 0, termination: "exit" as const, stdout: "", stderr: "", ...overrides };
 }
 
-afterEach(() => {
-  closeOpenClawStateDatabaseForTest();
+afterEach(async () => {
+  await closeStateDatabaseForTest();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -96,6 +93,7 @@ function admissionHome(prefix: string) {
 it.each([
   "owned",
   "owned-command",
+  "owned-command-channel",
   "owned-pending",
   "stale-install",
   "absent",
@@ -122,11 +120,12 @@ it.each([
     vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", `unix:path=${path.join(home, "bus")}`);
     vi.spyOn(daemonExec, "execFileUtf8").mockImplementation(systemdManagerVersionProbe);
     const serviceEnv = { ...process.env, ...serviceOverrides };
-    if (scenario === "owned-command") {
+    const runsCommand = scenario === "owned-command" || scenario === "owned-command-channel";
+    if (runsCommand) {
       await writePackageRoot(root, "1.0.0");
       for (const [state, channel] of [
         [callerState, "stable"],
-        [serviceState, "beta"],
+        [serviceState, scenario === "owned-command-channel" ? "stable" : "beta"],
       ] as const) {
         fs.mkdirSync(state, { mode: 0o700 });
         fs.writeFileSync(
@@ -134,10 +133,9 @@ it.each([
           JSON.stringify({ update: { channel }, database: { engine: "sqlite" } }),
         );
       }
-      // An earlier run gives the service profile its state database, so it is not fresh.
       const { runId: previousRunId } = createUpdateRun({ trigger: "cli" }, { env: serviceEnv });
       updateRunLedger.finishUpdateRun(previousRunId, { status: "succeeded" }, { env: serviceEnv });
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
       vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
     }
     let pending: ReturnType<typeof createRetainedUpdateRecovery> | undefined;
@@ -148,7 +146,7 @@ it.each([
         { runId, from, to: { ...from, version: "2.0.0" } },
         { env: serviceEnv },
       );
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
     }
     const sourcePath = resolveSystemdUnitPath(process.env);
     if (scenario === "unloaded-local") {
@@ -158,7 +156,15 @@ it.each([
         `[Service]\nExecStart=${serviceNode} ${root}/dist/entry.js gateway\n`,
       );
     }
-    const snapshot = () => snapshotUpdateFixtureTree(home);
+    const snapshot = () =>
+      snapshotUpdateFixtureTree(home).map((entry) =>
+        pending && process.platform !== "win32" && entry[0] === path.relative(home, serviceState)
+          ? entry.with(2, 0)
+          : entry,
+      );
+    if (pending) {
+      expect(fs.existsSync(path.join(serviceState, "tmp"))).toBe(false);
+    }
     const before = snapshot();
     const nativeFailure = new Error("inspection-secret-canary");
     const rootFailure = new Error("installation classification failed");
@@ -180,6 +186,9 @@ it.each([
           termination: "timeout",
           stderr: "inspection timed out",
         });
+      }
+      if (scenario === "unloaded-local" && args.includes("GetUnitFileState")) {
+        return createCommandResult({ stdout: JSON.stringify({ type: "s", data: ["disabled"] }) });
       }
       if (scenario === "absent" || scenario === "unloaded-local") {
         const unit = "openclaw-gateway-caller.service";
@@ -207,9 +216,9 @@ it.each([
     if (scenario === "native-rejection") {
       bus.mockRejectedValue(nativeFailure);
     }
-    // Keep the real command reader with independently verified native runtime facts.
+    const isLoaded = vi.fn(async () => true);
     const service = createMockGatewayService({
-      isLoaded: async () => true,
+      isLoaded,
       readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
     });
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
@@ -222,27 +231,88 @@ it.each([
       expect(run.env).toMatchObject(usesServiceState ? serviceOverrides : callerOverrides);
       expect(getUpdateRun(run.runId, { env: run.env })?.status).toBe("running");
     };
-    if (scenario === "owned-command") {
-      await expectAdmitted(true);
+    if (runsCommand) {
+      for (const [state, selectedRoot] of [
+        [callerState, foreignRoot],
+        [serviceState, root],
+      ] as const) {
+        const prefix = path.join(state, "git-install");
+        fs.mkdirSync(prefix);
+        fs.symlinkSync(selectedRoot, path.join(prefix, "openclaw"), "junction");
+      }
+      vi.stubEnv("OPENCLAW_UPDATE_PACKAGE_SPEC", undefined);
+      vi.spyOn(scheduledTaskProbe, "probeScheduledTaskUpdateAccess").mockReturnValue({
+        status: "missing",
+      });
+      vi.spyOn(updateInstallStatus, "resolveStartupInstallStatus").mockResolvedValue({
+        root,
+        status: { root, installKind: "package", packageManager: "npm" },
+        installReceipt: null,
+      });
+      const registry = vi.spyOn(updateCheck, "resolveNpmChannelTag").mockResolvedValue({
+        tag: "beta",
+        version: null,
+        error: "fixture target unavailable",
+      });
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      const callerBefore = snapshotUpdateFixtureTree(callerState);
+      const exitCode = process.exitCode;
+      try {
+        await updateCommand({
+          yes: true,
+          json: true,
+          restart: false,
+          timeout: "30",
+          ...(scenario === "owned-command-channel" ? { channel: "beta" } : {}),
+        });
+        expect(registry).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ channel: "beta" }),
+        );
+        expect(output).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ status: "failed", reason: "no-target" }),
+        );
+        const run = output.mock.calls[0]![0] as { runId: string };
+        expect(getUpdateRun(run.runId, { env: serviceEnv })).toMatchObject({
+          status: "failed",
+          reason: "no-target",
+        });
+        expect(process.exitCode).toBe(1);
+        expect(process.env).toMatchObject(callerOverrides);
+        await closeStateDatabaseForTest();
+        expect(snapshotUpdateFixtureTree(callerState)).toEqual(callerBefore);
+        expect(
+          JSON.parse(fs.readFileSync(serviceOverrides.OPENCLAW_CONFIG_PATH, "utf8")),
+        ).toMatchObject({
+          update: { channel: scenario === "owned-command-channel" ? "stable" : "beta" },
+        });
+        expect(fs.readdirSync(path.join(serviceState, "git-install", "releases"))).toEqual([]);
+      } finally {
+        process.exitCode = exitCode;
+      }
       expect(
         fs.existsSync(resolveOpenClawStateSqlitePath({ ...process.env, ...callerOverrides })),
       ).toBe(false);
-    } else if (scenario === "owned" || scenario === "stale-install" || scenario === "absent") {
+    } else if (
+      scenario === "owned" ||
+      scenario === "owned-pending" ||
+      scenario === "stale-install" ||
+      scenario === "absent"
+    ) {
       const usesServiceState = scenario !== "absent";
       await expectAdmitted(usesServiceState);
       expect(fs.existsSync(path.join(usesServiceState ? callerState : serviceState, "state"))).toBe(
         false,
       );
-    } else if (scenario === "owned-pending" || scenario === "root-probe-error") {
+      if (pending) {
+        expect(loadUpdateRecovery(pending.runId, { env: serviceEnv })).toEqual(pending);
+        expect(fs.existsSync(path.join(serviceState, "tmp"))).toBe(false);
+      }
+    } else if (scenario === "root-probe-error") {
       const admission = resolveUpdateCommandAdmissionEnv({ opts: {}, root }).then((env) =>
         admitUpdateCommandRun({ opts: {}, root, env }),
       );
-      if (pending) {
-        await expect(admission).rejects.toBeInstanceOf(UpdateRecoveryRequiredError);
-        expect(loadUpdateRecovery(pending.runId, { env: serviceEnv })).toEqual(pending);
-      } else {
-        await expect(admission).rejects.toBe(rootFailure);
-      }
+      await expect(admission).rejects.toBe(rootFailure);
+      await closeStateDatabaseForTest();
       expect(snapshot()).toEqual(before);
     } else {
       expect(await servicePlan.resolveManagedServicePackageUpdatePlan({ root })).toEqual({
@@ -299,6 +369,22 @@ it.each([
         ),
       ).toEqual(before);
     }
+    if (scenario === "unloaded-local") {
+      const unchanged = snapshot();
+      vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "openclaw-caller.service");
+      vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+      await expect(prepareUpdateCommand({ dryRun: true })).rejects.toThrow(
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
+      );
+      await expect(resolveUpdateCommandAdmissionEnv({ opts: {}, root })).rejects.toThrow(
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
+      );
+      isLoaded.mockRejectedValue(new Error("user manager unavailable"));
+      await expect(prepareUpdateCommand({ dryRun: true })).rejects.toThrow(
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
+      );
+      expect(snapshot()).toEqual(unchanged);
+    }
     for (const method of ["stage", "install", "uninstall", "start", "stop", "restart"] as const) {
       expect(service[method]).not.toHaveBeenCalled();
     }
@@ -310,6 +396,93 @@ it.each([
     expect(bus.mock.calls.every(([, args]) => !args.includes("LoadUnit"))).toBe(true);
   },
 );
+
+it("admits a saved legacy unit only on the matching profile's discovered user service", async () => {
+  const { home, callerOverrides } = admissionHome("update-legacy-unit-");
+  const root = path.join(home, "package");
+  const programArguments = [
+    getNodeRuntimeFixture().execPath,
+    path.join(root, "dist", "index.js"),
+    "gateway",
+  ];
+  await writePackageRoot(root, "1.0.0");
+  mockProcessPlatform("linux");
+  mockSystemAccountHome();
+  const legacy = "openclaw-caller.service";
+  const current = "openclaw-gateway-caller.service";
+  const environment = { ...callerOverrides, OPENCLAW_SYSTEMD_UNIT: legacy };
+  const command: gatewayService.GatewayServiceCommandConfig = { programArguments, environment };
+  vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(
+    createMockGatewayService({
+      readCommand: async () => command,
+      isLoaded: async () => true,
+      readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
+    }),
+  );
+  const read = gatewayService.readGatewayServiceState;
+  const admit = (unitName: string, callerUnit?: string) => {
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", callerUnit);
+    const unitPath = resolveSystemdUnitPath({ ...process.env, OPENCLAW_SYSTEMD_UNIT: unitName });
+    const user = { scope: "user" as const, unitName, unitPath };
+    vi.spyOn(systemdScope, "findSystemdGatewayScope").mockResolvedValue(user);
+    vi.spyOn(gatewayService, "readGatewayServiceState").mockImplementation((service, args) =>
+      read(service, {
+        ...args,
+        systemdInstallation: { kind: "user", user },
+      }),
+    );
+    return resolveUpdateCommandAdmissionEnv({ opts: {}, root });
+  };
+  await expect(admit(legacy)).resolves.toMatchObject(environment);
+  await expect(admit(legacy, legacy)).resolves.toMatchObject(environment);
+  const inspected = await maybeStopManagedServiceBeforeMutableUpdate({
+    root,
+    updateInstallKind: "package",
+    shouldRestart: true,
+    phase: "inspect",
+    jsonMode: true,
+  });
+  expect(inspected).toMatchObject({
+    inspected: true,
+    serviceUpdateVerdict: { kind: "owned" },
+    serviceEnv: { OPENCLAW_SYSTEMD_UNIT: legacy },
+  });
+  const restart = await prepareUpdateRestart(
+    {
+      root,
+      shouldRestart: true,
+      preManagedServiceStop: inspected,
+      result: { status: "ok", mode: "npm", root, steps: [], durationMs: 0 },
+      updateStepTimeoutMs: 5000,
+      assertCurrent: () => {},
+    },
+    createTestConfigSnapshot({}),
+  );
+  expect(restart).toMatchObject({
+    serviceMutationAllowed: true,
+    gatewayServiceEnv: { OPENCLAW_SYSTEMD_UNIT: legacy },
+  });
+  const output = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+  command.managedOverrides = { launcher: "command" };
+  await expect(updateCommand({ dryRun: true })).rejects.toMatchObject({ code: 1 });
+  expect(output).toHaveBeenCalledExactlyOnceWith(
+    "A systemd drop-in replaces this profile’s startup command. The service was left unchanged.\nNext: Check the ExecStart override before updating.",
+  );
+  delete command.managedOverrides;
+  await expect(admit(current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+  await expect(admit(current, current)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+  environment.OPENCLAW_SYSTEMD_UNIT = current;
+  await expect(admit(legacy, legacy)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT in the service file");
+  await expect(admit(current, legacy)).rejects.toThrow("Unset OPENCLAW_SYSTEMD_UNIT in your shell");
+  output.mockClear();
+  await expect(updateCommand({ dryRun: true })).rejects.toMatchObject({ code: 1 });
+  expect(output).toHaveBeenCalledExactlyOnceWith(
+    "The service name in your shell doesn't match the installed service.\nNext: Unset OPENCLAW_SYSTEMD_UNIT in your shell and try again.",
+  );
+  environment.OPENCLAW_SYSTEMD_UNIT = "openclaw-other.service";
+  await expect(admit(environment.OPENCLAW_SYSTEMD_UNIT)).rejects.toThrow("OPENCLAW_SYSTEMD_UNIT");
+});
 
 const unmask = "systemctl --user unmask openclaw-gateway.service";
 const maskedRefusal = {
@@ -325,8 +498,7 @@ it.each([
 ] as const)(
   "preserves service admission authority ($platform, $outcome)",
   async ({ platform, outcome }) => {
-    stubNodeRuntime();
-    // Platform simulation cannot host native reconciliation workers.
+    const serviceNode = getNodeRuntimeFixture().execPath;
     vi.spyOn(updateRunLedger, "reconcileAbandonedUpdateRunsAsync").mockResolvedValue([]);
     const { home, callerState, serviceState, serviceOverrides } = admissionHome(
       "update-service-admission-",
@@ -339,7 +511,7 @@ it.each([
       openOpenClawStateDatabase({
         env: { ...process.env, OPENCLAW_STATE_DIR: serviceState },
       });
-      closeOpenClawStateDatabaseForTest();
+      await closeStateDatabaseForTest();
     }
     mockProcessPlatform(platform);
     mockSystemAccountHome();
@@ -362,7 +534,7 @@ it.each([
               },
             },
       readCommand: async () => ({
-        programArguments: [process.execPath, path.join(serviceRoot, "dist", "index.js"), "gateway"],
+        programArguments: [serviceNode, path.join(serviceRoot, "dist", "index.js"), "gateway"],
         environment: {
           ...serviceOverrides,
           ...(outcome === "conflict"
@@ -378,9 +550,6 @@ it.each([
       await expect(prepareUpdateCommand({ dryRun: true })).rejects.toBeInstanceOf(
         servicePlan.GatewayServiceUpdateOwnershipError,
       );
-      const temporaryRoot = path.join(home, "reports");
-      await fs.promises.mkdir(temporaryRoot);
-      vi.spyOn(os, "tmpdir").mockReturnValue(temporaryRoot);
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
       const exit = await updateCommand({ dryRun: outcome !== "masked", json: true }).catch(
@@ -392,15 +561,11 @@ it.each([
         expect.objectContaining({
           status: "error",
           reason: "managed-service-preflight",
-          reportPath: expect.any(String),
         }),
       );
-      const { reportPath } = output.mock.calls[0]![0] as { reportPath: string };
-      expect(path.dirname(path.dirname(reportPath))).toBe(temporaryRoot);
       if (outcome === "masked") {
         expect(JSON.stringify(output.mock.calls)).toContain(unmask);
       }
-      expect(await fs.promises.readFile(reportPath, "utf8")).toContain("Bounded diagnostic JSON:");
       await expect(fs.promises.stat(callerState)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(fs.promises.stat(serviceState)).rejects.toMatchObject({ code: "ENOENT" });
       expect(native.stop).not.toHaveBeenCalled();

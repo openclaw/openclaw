@@ -42,6 +42,7 @@ export type WorkspaceManifestValueInputs = {
     root: string;
     baseCommit: string;
     buildCacheInputs: string[];
+    captureFingerprints?: boolean;
     previous?: { rawManifest: string; manifestRef: string; changedPaths: string[] };
   };
   "workspace.manifest.capture": {
@@ -99,7 +100,6 @@ export type WorkspaceStageInputSource<Raw = Uint8Array<ArrayBuffer>> =
       currentManifestRef: string;
       baseManifestRaw: Raw;
       currentManifestRaw: Raw;
-      /** Immutable blob facts supplied by the accepted checkpoint owner, never the worker. */
       existingObjects?: Array<[string, string]>;
     }
   | {
@@ -122,7 +122,9 @@ export type WorkspaceStageInput<Raw = Uint8Array<ArrayBuffer>> = WorkspaceStageI
 };
 
 export type WorkspaceManifestValueOutputs = {
-  "workspace.manifest.template": Omit<WorkspaceManifestSnapshot, "manifest">;
+  "workspace.manifest.template": Omit<WorkspaceManifestSnapshot, "manifest"> & {
+    projectionFingerprints?: Uint8Array | null;
+  };
   "workspace.manifest.capture": WorkspaceComputationHashResult<WorkspaceManifestCapture>;
   "workspace.manifest.snapshot": WorkspaceComputationHashResult<WorkspaceManifestSnapshot>;
   "workspace.manifest.document": WorkspaceComputationHashResult<
@@ -197,12 +199,8 @@ export type WorkspaceManifestComputationOperations = {
     output: WorkspaceManifestValueOutputs[Type];
   };
 } & WorkspaceReconciliationOperations & {
-    "workspace.reconcile.diff": {
-      input: { root: string; baseTree: string; currentTree: string };
-      output: Uint8Array<ArrayBuffer>;
-    };
     "workspace.manifest.local": {
-      input: { owner: string };
+      input: { owner: string; pairProbes?: boolean };
       output: LocalWorkspaceManifestValue;
     };
     "workspace.manifest.base-refresh": {
@@ -223,16 +221,6 @@ export type WorkspaceManifestComputationOperations = {
         manifestRef: string;
         buildCacheInputs: string[];
       }>;
-    };
-    "workspace.manifest.equal": {
-      input: {
-        baseRaw: Uint8Array<ArrayBuffer>;
-        baseRef: string;
-        currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
-        buildCacheInputs?: string[];
-      };
-      output: boolean;
     };
     "workspace.manifest.remote-capture": {
       input: {
@@ -257,14 +245,15 @@ export type WorkspaceManifestComputationOperations = {
         baseRaw: Uint8Array<ArrayBuffer>;
         baseRef: string;
         currentRaw: Uint8Array<ArrayBuffer>;
-        currentRef: string;
+        currentRef?: string;
+        enforceChangeLimit?: boolean;
       };
       output: {
         base: WorkerWorkspaceManifest;
         current: WorkerWorkspaceManifest;
+        currentRef: string;
         changed: boolean;
         entries: WorkerWorkspaceManifestEntry[];
-        paths: string[];
       };
     };
     "workspace.manifest.staged": {
@@ -284,7 +273,7 @@ export type WorkspaceManifestComputationOperations = {
     };
     "workspace.manifest.stage-input": {
       input: WorkspaceStageInput;
-      output: null;
+      output: string[] | null;
     };
   };
 

@@ -3,11 +3,12 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { withDaemonRuntimePinStore } from "../../daemon/runtime-pin-store.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
 import type {
+  GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceInstallArgs,
 } from "../../daemon/service-types.js";
@@ -16,6 +17,8 @@ import {
   withGatewayServiceUpdateAuthority,
 } from "../../daemon/service-update-authority.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { ExitError } from "../../runtime.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { createDaemonActionContext } from "./response.js";
@@ -33,6 +36,7 @@ const service = vi.hoisted(() => ({
   notLoadedText: "not loaded",
   install: vi.fn<(args: GatewayServiceInstallArgs) => Promise<void>>(),
   isLoaded: vi.fn(async () => true),
+  readRuntime: vi.fn<GatewayService["readRuntime"]>(),
   readCommand: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
   readDefinitionMutationCapability: vi.fn(async () => ({ kind: "writable" as const })),
 }));
@@ -172,21 +176,23 @@ beforeEach(async () => {
     vi.stubEnv(key, value);
   }
   await fs.mkdir(state);
-  // Keep migration pending, but create private files before emulating another platform.
   withDaemonRuntimePinStore(process.env, true, () => undefined);
+  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: undefined,
+  });
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   mockSystemAccountHome();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   resetRuntimeCapture();
   executor.current = true;
   service.install.mockReset().mockResolvedValue(undefined);
   service.readCommand.mockReset().mockResolvedValue(null);
+  service.readRuntime.mockReset();
   await fs.writeFile(
     path.join(state, "openclaw.json"),
-    JSON.stringify({ gateway: { mode: "local", auth: { mode: "none" } } }),
+    JSON.stringify({ gateway: { mode: "local", bind: "loopback", auth: { mode: "none" } } }),
   );
-  // Model an installed package, not an unowned dist-like path.
   await fs.writeFile(path.join(home, "package.json"), JSON.stringify({ name: "openclaw" }));
   entrypoint = path.join(home, "dist", "index.js");
   await fs.mkdir(path.dirname(entrypoint));
@@ -218,6 +224,33 @@ function supplyExecutorInput(rebind = false) {
   });
 }
 
+it("retries the forced refresh config read before replacing the loaded service", async () => {
+  const io = await import("../../config/io.js");
+  const state = process.env.OPENCLAW_STATE_DIR;
+  if (!state) {
+    throw new Error("missing test state directory");
+  }
+  const read = vi
+    .spyOn(io, "readConfigFileSnapshotForWrite")
+    .mockRejectedValueOnce(
+      new StateDatabaseOfflineMaintenanceError(
+        path.join(state, "gateway.sqlite"),
+        "startup maintenance",
+        42,
+        true,
+      ),
+    );
+  service.readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+
+  await parseInstall(["--force", "--port", "29453", "--json"]);
+
+  expect(read.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(read).toHaveBeenCalledBefore(service.readRuntime);
+  expect(service.readRuntime).toHaveBeenCalledBefore(service.install);
+  expect(service.install).toHaveBeenCalledOnce();
+  expect(JSON.parse(runtimeLogs.at(-1) ?? "null")).toMatchObject({ ok: true });
+});
+
 it.each([false, true])("retains a pre-write install refusal (rebind=%s)", async (rebind) => {
   supplyExecutorInput(rebind);
   const message =
@@ -232,6 +265,17 @@ it.each([false, true])("retains a pre-write install refusal (rebind=%s)", async 
   });
   expect(runtimeErrors).toEqual([]);
   expect(service.install).not.toHaveBeenCalled();
+});
+
+it("runs the delegated install when legacy history cannot be prepared", async () => {
+  supplyExecutorInput();
+  const history = await import("../../update/legacy-trial.js");
+  vi.spyOn(history, "prepareLegacyTrialRun").mockRejectedValueOnce(
+    new Error("history unavailable"),
+  );
+  const install = vi.fn(async () => {});
+  await runGatewayServiceUpdateCommand("run", "install", install);
+  expect(install).toHaveBeenCalledOnce();
 });
 
 it.each([
@@ -295,7 +339,6 @@ afterEach(() => {
   defaultRuntime.exit.mockImplementation(originalExit);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
 });
 
@@ -313,7 +356,7 @@ it.each(["blank-wrapper", "missing-replacement-runtime"] as const)(
         version: "20.0.0",
         ...sqliteCapabilities,
       });
-      vi.spyOn(runtimePaths, "resolvePreferredNodePath").mockResolvedValue(undefined);
+      vi.spyOn(runtimePaths, "resolveReplacementServiceNode").mockResolvedValue(undefined);
     }
     defaultRuntime.exit.mockClear();
     await expectExit(() =>

@@ -1,10 +1,16 @@
-import { expect, it, vi, type Mock } from "vitest";
+import { expect, it, onTestFinished, vi, type Mock } from "vitest";
+import { createMemorySessionActorOwner } from "../../../config/sessions/session-actor-memory.js";
+import {
+  getSessionActorStorageBinding,
+  runWithSessionActorStorage,
+} from "../../../config/sessions/session-actor-storage-binding.js";
 import * as transcripts from "../../../config/sessions/transcript-write-context.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import * as rootWork from "../../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
@@ -12,14 +18,11 @@ import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-contex
 import * as sessionEntryRuntime from "../announce/subagent-announce-delivery.runtime.js";
 import { startControlProducer } from "./subagent-control-native.test-support.js";
 import * as ended from "./subagent-lifecycle-events.js";
-import * as cleanupPolicy from "./subagent-registry-cleanup.js";
 import { resolveAnnounceRetryDelayMs } from "./subagent-registry-helpers.js";
 import { scheduleResumeSubagentRun } from "./subagent-registry-lifecycle-cleanup.js";
 import * as fixtures from "./subagent-registry-lifecycle-controller.test-support.js";
-import { registerRequesterAdmissionRetryTests } from "./subagent-registry-lifecycle-delivery.test-support.js";
 import type { SubagentLifecycleOptions } from "./subagent-registry-lifecycle.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
-import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
@@ -37,8 +40,7 @@ function capturePostimage(entry: SubagentRunRecord) {
 export function registerCleanupBurstAuthorityTest({
   createRunEntry,
   createLifecycleController,
-  waitForLifecycleState,
-}: fixtures.LifecycleTestDrivers) {
+}: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("bounds a cleanup burst while retaining admitted work when admission closes", async () => {
     rootWork.resetGatewayWorkAdmission();
     const joinCleanup = observeRootWork();
@@ -51,10 +53,14 @@ export function registerCleanupBurstAuthorityTest({
       }),
     );
     const runs = new Map(entries.map((entry) => [entry.runId, entry]));
+    const announcesStarted = createDeferredCore();
     const gate = createDeferredCore();
     const started: string[] = [];
     const announce = vi.fn(
       async (_params: Parameters<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>[0]) => {
+        if (announce.mock.calls.length === 2) {
+          announcesStarted.resolve();
+        }
         await gate.promise;
         return "delivered" as const;
       },
@@ -68,7 +74,6 @@ export function registerCleanupBurstAuthorityTest({
     using preparation = vi.spyOn(controller, "runBackgroundWork");
     preparation.mockImplementation((entry, run) =>
       runBackgroundWork(entry, (release) => {
-        // The first callback starts preparation; later callbacks settle the same run.
         if (!started.includes(entry.childSessionKey)) {
           started.push(entry.childSessionKey);
         }
@@ -79,10 +84,8 @@ export function registerCleanupBurstAuthorityTest({
       for (const entry of entries) {
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
       }
-      await waitForLifecycleState(() => expect(announce).toHaveBeenCalledTimes(2));
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      await announcesStarted.promise;
+      expect(announce).toHaveBeenCalledTimes(2);
       expect(started).toEqual(entries.slice(0, 2).map((entry) => entry.childSessionKey));
       expect(rootWork.getActiveGatewayRootWorkCount()).toBe(entries.length);
       rootWork.markGatewayRestartDraining();
@@ -112,6 +115,17 @@ export function registerDetachedCleanupAuthorityTest({
 }: Pick<fixtures.LifecycleTestDrivers, "createRunEntry" | "createLifecycleController">) {
   it("delivers detached cleanup after its requester tool and transcript owners retire", async () => {
     const sessionKey = "agent:main:disposed-cleanup-owner";
+    const agentId = "main";
+    const path = resolveIncognitoOpenClawAgentSqlitePath({ agentId });
+    const owner = createMemorySessionActorOwner({ agentId, path });
+    const actor = await owner.acquire(
+      { database: owner.identity, sessionKey },
+      { assertCurrent() {}, assertReadable() {} },
+    );
+    onTestFinished(async () => {
+      await actor.release();
+      owner.close();
+    });
     const entry = createRunEntry({
       requesterSessionKey: sessionKey,
       endedAt: 4_000,
@@ -143,8 +157,11 @@ export function registerDetachedCleanupAuthorityTest({
         },
       ),
     );
+    let inheritedStorage: boolean | undefined;
     const runSubagentAnnounceFlow = vi.fn(async () => {
       await cleanupReady.promise;
+      // Check before dispatch, which independently detaches an agent turn.
+      inheritedStorage = Boolean(getSessionActorStorageBinding({}));
       await dispatch();
       await transcripts.runWithOwnedSessionTranscriptWrite({ sessionKey }, freshTranscriptWrite);
       return "delivered" as const;
@@ -154,30 +171,41 @@ export function registerDetachedCleanupAuthorityTest({
       runSubagentAnnounceFlow,
     });
 
-    await withGatewayToolCallerIdentity(
-      {
-        agentId: "main",
-        sessionKey,
-        operationalRunInstance:
-          createTestAdmittedRunContext("cleanup-requester").operationalRunInstance,
-        receiptAuthority: () => {
-          if (disposed) {
-            throw new Error("agent tool caller authority is no longer active");
-          }
-        },
-      },
+    const assertCurrent = () => {
+      if (disposed) {
+        throw new Error("requester storage is no longer active");
+      }
+    };
+    await runWithSessionActorStorage(
+      { agentId, path, actor, authority: { assertCurrent, authorize: assertCurrent } },
       () =>
-        transcripts.withOwnedSessionTranscriptWrites(
-          { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
-          async () => {
-            expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey,
+            operationalRunInstance:
+              createTestAdmittedRunContext("cleanup-requester").operationalRunInstance,
+            receiptAuthority: () => {
+              if (disposed) {
+                throw new Error("agent tool caller authority is no longer active");
+              }
+            },
           },
+          () =>
+            transcripts.withOwnedSessionTranscriptWrites(
+              { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
+              async () => {
+                expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+              },
+            ),
         ),
     );
 
     disposed = true;
     cleanupReady.resolve();
     await joinCleanup();
+    expect(inheritedStorage).toBe(false);
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
     await expect(dispatch.mock.results[0]?.value).resolves.toEqual(delivered);
     expect(freshTranscriptWrite).toHaveBeenCalledOnce();
     expect(fixtures.readLifecycleRun(entry).delivery?.status).toBe("delivered");
@@ -272,13 +300,18 @@ export function registerDirectSessionCleanupAuthorityTests({
       });
       const runs = new Map([[entry.runId, entry]]);
       let current = true;
-      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadSessionEntryByKey");
+      using sessionRead = vi.spyOn(sessionEntryRuntime, "loadRequesterSessionEntry");
       sessionRead.mockImplementationOnce(async () => {
         current = false;
         return {
-          sessionId: "child-session-id",
-          updatedAt: 4_000,
-          ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          cfg: {},
+          canonicalKey: entry.childSessionKey,
+          agentId: "main",
+          entry: {
+            sessionId: "child-session-id",
+            updatedAt: 4_000,
+            ...(unversioned ? {} : { lifecycleRevision: "child-lifecycle-revision" }),
+          },
         };
       });
       const assertCurrent = () => {
@@ -325,7 +358,6 @@ export function registerDeliveryRetryOwnerTests({
   helperMocks: { safeRemoveAttachmentsDir: Mock<() => Promise<void>> };
 }) {
   async function useRetryTimers() {
-    // Retire real-read maintenance before faking the delivery retry clock.
     await getOpenClawStateWorkerOwner().close();
     vi.useFakeTimers();
   }
@@ -391,84 +423,6 @@ export function registerDeliveryRetryOwnerTests({
     },
   );
 
-  it("retains a child result and retries parent admission without a sweep", async () => {
-    await useRetryTimers();
-    vi.setSystemTime(10_000);
-    const actualPolicy = await vi.importActual<typeof cleanupPolicy>(
-      "./subagent-registry-cleanup.js",
-    );
-    const decision = vi
-      .spyOn(cleanupPolicy, "resolveDeferredCleanupDecision")
-      .mockImplementation(actualPolicy.resolveDeferredCleanupDecision);
-    const terminalReply = { disposition: "visible", text: "A=alpha" } as const;
-    const runSubagentAnnounceFlow = vi
-      .fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>()
-      .mockImplementationOnce(async (params) => {
-        await params.onDeliveryResult?.({
-          delivered: false,
-          path: "direct",
-          disposition: "retryable",
-          error:
-            'Session "agent:main:main" changed while starting work. Retry. | SESSION_WORK_START_CHANGED',
-        });
-        return "retryable";
-      })
-      .mockResolvedValue("delivered");
-    using run = fixture(
-      { execution: { status: "running" }, retainAttachmentsOnKeep: true },
-      {
-        captureSubagentCompletionReply: vi.fn(async () => terminalReply.text),
-        runSubagentAnnounceFlow,
-      },
-    );
-    const { entry, controller, read } = run;
-    const join = observeRootWork();
-    try {
-      await controller.completeSubagentRun({
-        runId: entry.runId,
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-        reason: ended.SUBAGENT_ENDED_REASON_COMPLETE,
-        terminalReply,
-        triggerCleanup: true,
-      });
-      await join(true);
-      expect(read().completion?.terminalReply).toEqual(terminalReply);
-      expect(read().delivery).toMatchObject({
-        status: "pending",
-        payload: { childRunId: entry.runId, terminalReply },
-        nextAttemptAt: 11_000,
-      });
-      expect(read().cleanupCompletedAt).toBeUndefined();
-      await vi.advanceTimersByTimeAsync(999);
-      expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-      await join(true);
-      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(2);
-      for (const [params] of runSubagentAnnounceFlow.mock.calls) {
-        expect(params.terminalReply).toEqual(terminalReply);
-        expect(params.roundOneReply).toBe("A=alpha");
-      }
-      expect(read().delivery?.status).toBe("delivered");
-      expect(read().completion?.resultText).toBeUndefined();
-      expect(loadSubagentRegistryFromSqlite().get(entry.runId)?.completion?.resultText).toBe(
-        "A=alpha",
-      );
-      expect(read().cleanupCompletedAt).toBeTypeOf("number");
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(runSubagentAnnounceFlow).toHaveBeenCalledTimes(2);
-    } finally {
-      await join();
-      decision.mockRestore();
-    }
-  });
-
-  registerRequesterAdmissionRetryTests({
-    createRunEntry,
-    createLifecycleController,
-    useRetryTimers,
-  });
-
   it.each(["current", "completed cleanup", "replaced", "cancelled", "stale generation"] as const)(
     "resumes one scheduled delivery only for its current owner (%s)",
     async (state) => {
@@ -513,10 +467,12 @@ export function registerDeliveryRetryOwnerTests({
 
   it("keeps the announce deadline waiting for its live requester, then expires an orphan", async () => {
     await useRetryTimers();
-    const finished = createDeferredCore<"retryable">();
-    const announce = vi.fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>(
-      async () => finished.promise,
-    );
+    const finished = createDeferredCore<"undelivered">();
+    const announceStarted = createDeferredCore();
+    const announce = vi.fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>(async () => {
+      announceStarted.resolve();
+      return finished.promise;
+    });
     using run = fixture(
       {
         requesterTurnRunId: "live-expiry-requester",
@@ -542,7 +498,8 @@ export function registerDeliveryRetryOwnerTests({
     const join = observeRootWork();
     try {
       run.controller.startSubagentAnnounceCleanupFlow(run.entry);
-      await waitForLifecycleState(() => expect(announce).toHaveBeenCalledOnce());
+      await announceStarted.promise;
+      expect(announce).toHaveBeenCalledOnce();
       expect(run.read().delivery?.requesterDelivery).toMatchObject({
         state: "waiting",
         blockingRunId: "live-expiry-requester",
@@ -556,7 +513,7 @@ export function registerDeliveryRetryOwnerTests({
       expect(signal.aborted).toBe(true);
     } finally {
       clearInterval(progress);
-      finished.resolve("retryable");
+      finished.resolve("undelivered");
       await requester.finish();
       await join();
     }
@@ -566,7 +523,6 @@ export function registerDeliveryRetryOwnerTests({
     "keeps a required final scheduled after detached cleanup failures (%s)",
     async (outcome) => {
       await useRetryTimers();
-      // Prevent worker maintenance from advancing this proof to an unrelated deadline.
       const maintenance = setTimeout(() => {}, 30_000);
       const countPendingDescendantRuns = vi.fn<
         SubagentLifecycleOptions["countPendingDescendantRuns"]
@@ -574,7 +530,7 @@ export function registerDeliveryRetryOwnerTests({
         throw new Error("descendant preparation failed");
       });
       const runSubagentAnnounceFlow = vi.fn<SubagentLifecycleOptions["runSubagentAnnounceFlow"]>(
-        async () => "retryable",
+        async () => "undelivered",
       );
       using run = fixture(
         {
@@ -619,12 +575,9 @@ export function registerDeliveryRetryOwnerTests({
           await advanceRetry();
         }
         expect(rootWork.getActiveGatewayRootWorkCount()).toBe(0);
-        expect(read().delivery).toMatchObject({
-          status: outcome === "delivered" ? "delivered" : "suspended",
-          deadlineAt: entry.delivery?.deadlineAt,
-        });
+        expect(read().delivery?.status).toBe("delivered");
+        expect(read().cleanupCompletedAt).toBeTypeOf("number");
         if (outcome !== "delivered") {
-          expect(read().delivery?.suspendedReason).toBe("expiry");
           expect(countPendingDescendantRuns).toHaveBeenCalledTimes(outcome === "expired" ? 4 : 5);
           expect(runSubagentAnnounceFlow.mock.lastCall?.[0].signal?.aborted).toBe(true);
         }

@@ -1,5 +1,5 @@
-// Telegram tests cover size-aware upload deadlines through the real send stack.
 import { InputFile } from "grammy";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTelegramBot } from "./bot.js";
 import { recordTelegramUploadBytes } from "./request-timeouts.js";
@@ -26,7 +26,6 @@ const cfg = {
   channels: {
     telegram: {
       botToken: "123456:upload-timeout-fixture",
-      // Upload deadlines do not depend on persisted conversation bindings.
       threadBindings: { enabled: false },
     },
   },
@@ -35,7 +34,6 @@ const cfg = {
 describe("Telegram media upload deadline", () => {
   const aborts: Array<{ method: string; afterMs: number; reason: string }> = [];
 
-  // Stands in for a Bot API server that is still relaying the file to Telegram.
   const pendingUploadFetch = (url: string, init?: RequestInit) =>
     new Promise<Response>((_resolve, reject) => {
       const startedAt = Date.now();
@@ -84,7 +82,6 @@ describe("Telegram media upload deadline", () => {
     }).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(40_000);
 
-    // 40 MiB at the assumed 2 MiB/s is 20s, plus the 15s response margin.
     expect(aborts).toEqual([
       {
         method: "sendDocument",
@@ -95,9 +92,6 @@ describe("Telegram media upload deadline", () => {
     await expect(outcome).resolves.toBeInstanceOf(Error);
   });
 
-  // grammY also races every call against its own client timer (500 s unless
-  // client.timeoutSeconds is set). The size tag stands in for a file too large
-  // to allocate here; prepareTelegramOutboundMedia records the same number.
   const taggedUpload = (fileName: string, uploadBytes: number) =>
     recordTelegramUploadBytes(new InputFile(Buffer.from("x"), fileName), uploadBytes);
 
@@ -107,7 +101,6 @@ describe("Telegram media upload deadline", () => {
     ).catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(530_000);
 
-    // 1 GiB at the assumed 2 MiB/s is 512s, plus the 15s response margin.
     expect(aborts).toEqual([
       {
         method: "sendDocument",
@@ -123,6 +116,7 @@ describe("Telegram media upload deadline", () => {
     { size: "1 GiB", uploadBytes: 1024 * MIB, afterMs: 527_000 },
   ])("keeps a $size polling bot upload open until its size guard", async (upload) => {
     const bot = await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: cfg.channels.telegram.botToken,
       config: cfg,
     });

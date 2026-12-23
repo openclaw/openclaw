@@ -97,7 +97,6 @@ it(
           const owner = await connectDevice("revoked-admin", ["operator.admin"]);
           const reached = createDeferredCore();
           const readDisks = systemDisks.readSystemDisks;
-          // Delay external I/O only; authenticated dispatch and final response guards stay real.
           vi.spyOn(systemDisks, "readSystemDisks").mockImplementationOnce(async () => {
             const disks = await readDisks();
             reached.resolve();

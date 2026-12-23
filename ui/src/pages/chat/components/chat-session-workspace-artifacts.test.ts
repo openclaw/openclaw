@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import * as toast from "../../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,
   selectSessionWorkspacePreview,
@@ -10,7 +11,6 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { createSidebarContentRecorder } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
   sessionWorkspaceFileLinkProps,
   type SessionWorkspaceHost,
 } from "./chat-session-workspace.ts";
@@ -114,7 +114,6 @@ describe("session workspace artifacts", () => {
   }
 
   async function createBinaryArtifact() {
-    // jsdom's Blob lacks arrayBuffer; binary download tests need the native byte contract.
     vi.stubGlobal("Blob", NodeBlob);
     const fixture = createArtifactHost("application/zip", "UEsAAQ==", {
       title: "archive.zip",
@@ -152,7 +151,8 @@ describe("session workspace artifacts", () => {
       managedHref,
     );
     expect(show).toHaveBeenCalledWith({
-      message: "Reconnect to open this attachment.",
+      message:
+        "OpenClaw isn’t connected to the Gateway. Open the attachment again once you’re connected.",
       severity: "error",
     });
     expect(fixture.request).not.toHaveBeenCalled();
@@ -200,7 +200,7 @@ describe("session workspace artifacts", () => {
         message:
           condition === "denied"
             ? "Access denied"
-            : "This attachment is unavailable in this session. Ask the sender to share it again.",
+            : "This attachment isn’t available in this session. If you can reply, ask for a new copy here.",
       });
       expect(
         fixture.request.mock.calls.filter(([method]) => method === "artifacts.download"),
@@ -322,7 +322,6 @@ describe("session workspace artifacts", () => {
         selectSessionWorkspacePreview(fixture.state, null);
       }
       const aborted = signal.aborted;
-      // A transport can finish despite cancellation; closed tabs must not return.
       transfer.resolve(
         contentKind === "file"
           ? new Response("file,bytes\n", { headers: { "Content-Type": mimeType } })

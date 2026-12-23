@@ -3,15 +3,13 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const fileDigest = (file) => sha256(fs.readFileSync(file));
 export const fileIdentity = (file) => {
   const stat = fs.lstatSync(file, { bigint: true });
   return `${stat.dev}:${stat.ino}`;
 };
 
-// Only the scheduler's setgid evidence tree shares reads with the host. The
-// private outer directory remains host-only; package/config modes are unrelated.
 export function installedRecoveryEvidenceMode(directory, isDirectory = false) {
   const parent = fs.lstatSync(directory);
   assert(parent.isDirectory(), "Evidence parent must be a physical directory");
@@ -24,7 +22,7 @@ export function openInstalledRecoveryEvidence(file) {
   const mode = installedRecoveryEvidenceMode(path.dirname(file));
   const fd = fs.openSync(file, "wx", mode);
   try {
-    fs.fchmodSync(fd, mode); // Creation umask must not remove the host's read access.
+    fs.fchmodSync(fd, mode);
     return fd;
   } catch (error) {
     fs.closeSync(fd);
@@ -45,8 +43,6 @@ export function writeInstalledRecoveryEvidence(file, value) {
 
 export function startInstalledRecoveryRun(artifacts, cut) {
   const summary = path.join(artifacts, "installed-recovery.json");
-  // Invalidate an earlier PASS before install or helper preparation can fail.
-  // Keep prior attempt files separate; only this current pointer is replaced.
   writeInstalledRecoveryEvidence(summary, { status: "running" });
   const directory = fs.mkdtempSync(path.join(artifacts, "installed-recovery-"));
   fs.chmodSync(directory, installedRecoveryEvidenceMode(artifacts, true));
@@ -58,8 +54,6 @@ export function startInstalledRecoveryRun(artifacts, cut) {
   return { directory, summary };
 }
 
-// These checkpoints observe direct renames, including in-tree hardlink aliases.
-// Keep every entry (even npm caches); never follow links outside the package.
 export function capturePackageTree(root, { maxEntries = 100_000, maxBytes = 4 * 1024 ** 3 } = {}) {
   const entries = [];
   const buffer = Buffer.alloc(1024 * 1024);
@@ -115,7 +109,6 @@ export function capturePackageTree(root, { maxEntries = 100_000, maxBytes = 4 * 
       const directory = fs.opendirSync(file);
       try {
         for (let entry; (entry = directory.readSync()) !== null;) {
-          // Reserve pending siblings too, before retaining or sorting their names.
           assert(discoveredEntries < maxEntries, "Package tree entry budget exceeded");
           discoveredEntries++;
           names.push(entry.name);
@@ -157,9 +150,6 @@ export function assertPackageTree(expected, actual, { tightenPermissions = false
         changed(relative, field === "content" && prior.kind === "link" ? "link target" : field);
       }
     }
-    // Current full-fingerprint publication clears exactly group/other write access.
-    // It keeps read/execute, so a non-root service can still run a root-owned install.
-    // A writable fixture must not silently accept failed, partial, or excess tightening.
     const mode = tightenPermissions && prior.kind !== "link" ? prior.mode & 0o7755 : prior.mode;
     if (mode !== observed.mode) {
       changed(

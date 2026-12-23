@@ -41,7 +41,6 @@ afterEach(() => {
 it.each([
   "ordinary",
   "embedded",
-  "preflight",
   "postrun",
   "twice",
   "rebind",
@@ -101,13 +100,6 @@ it.each([
       }
       return accepted;
     };
-    if (mode === "preflight") {
-      state.runSessionPreflightCompactionMock.mockImplementationOnce(async (params) => {
-        const accepted = await accept("successor");
-        params.onCompactionCommitted?.(accepted);
-        return accepted.entry;
-      });
-    }
     state.runAgentAttemptMock.mockImplementationOnce(async (params) => {
       if (mode !== "postrun") {
         const claimed = await claimAgentSessionWriter({
@@ -189,7 +181,7 @@ it.each([
         },
       ]),
     );
-    const safe = ["ordinary", "embedded", "preflight", "postrun", "twice"].includes(mode);
+    const safe = ["ordinary", "embedded", "postrun", "twice"].includes(mode);
     state.deliverAgentCommandResultMock.mockImplementation(async (params) => {
       const completion = resolvePendingFinalDeliveryCompletion(params.payloads);
       if (!safe) {

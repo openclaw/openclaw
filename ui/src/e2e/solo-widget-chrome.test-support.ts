@@ -56,7 +56,6 @@ function installDashboardMenuDiagnostics() {
     );
     const surface = menu.querySelector<HTMLElement>(".oc-menu");
     const trigger = menu.querySelector<HTMLElement>(".chat-dashboard-menu__trigger");
-    // Keep fixture diagnostics free of labels, content, URLs, and arbitrary action values.
     const action = row?.dataset.value;
     const phase = surface?.dataset.phase;
     events.push({
@@ -99,7 +98,6 @@ function installDashboardMenuDiagnostics() {
   const capture = (event: Event) => record(event, "capture");
   const bubble = (event: Event) => record(event, "bubble");
   const types = ["pointerdown", "pointerup", "pointercancel", "click"];
-  // Menu selection is not composed across the chat pane's shadow root.
   const lifecycleTypes = ["menu-select", "overlay-show", "overlay-hide"];
   for (const type of types) {
     document.addEventListener(type, capture, true);
@@ -123,7 +121,6 @@ function installDashboardMenuDiagnostics() {
   });
 }
 
-/** The suite owns screenshots and RPC diagnostics; retain menu events and the trace on failure. */
 export async function withWidgetChromeDiagnostics(
   page: Page,
   artifactDir: () => string,

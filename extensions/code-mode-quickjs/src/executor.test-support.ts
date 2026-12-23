@@ -77,7 +77,6 @@ export const quickJsTestModules = Promise.all([
   wasmExtensions: [{ name: "encoding", wasm: encoding }],
 }));
 
-/** Exercises real persisted VM bytes without exposing them through the executor contract. */
 export async function runQuickJsWire(input: CodeModeWorkerPayload<Snapshot>, timeoutMs: number) {
   const pool = new processRuntime.WorkerTaskPool<unknown, CodeModeWorkerThreadResult<Snapshot>>({
     workerUrl: processRuntime.resolveRuntimeWorkerUrl(quickJsWorkerTestEntrypoint),

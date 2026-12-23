@@ -4,6 +4,7 @@ import { kindFromMime } from "@openclaw/media-core/mime";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { extractCanvasShortcodes } from "../chat/canvas-render.js";
+import { isPendingInputVisibleToProfile } from "../config/sessions/session-pending-input-audience.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import { sameTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
@@ -32,6 +33,12 @@ import {
   verifyAssistantMediaTicket,
 } from "./assistant-media-policy.js";
 import {
+  deviceFolderAbsolutePath,
+  deviceFolderHomeReference,
+  deviceFolderRelativePath,
+  respondDeviceFolderAssistantMedia,
+} from "./control-ui-assistant-media-device-folder.js";
+import {
   normalizeAssistantMediaSource,
   openAssistantMedia,
   respondAssistantMediaReadFailure,
@@ -57,9 +64,12 @@ import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js"
 import {
   getRemoteControlUiIngressContext,
   assertRemoteControlUiIngressCurrent,
+  isOpenClawIdBrowserChannelRequest,
 } from "./ingress-attribution.js";
+import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import { MAX_PAYLOAD_BYTES } from "./payload-limits.js";
 import { projectPendingInputMessage } from "./server-methods/chat-pending-inputs.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 import { readSessionMessageByIdAsync } from "./session-transcript-readers.js";
 
 type MediaPolicy = NonNullable<Awaited<ReturnType<typeof resolveAssistantMediaPolicy>>>;
@@ -122,7 +132,10 @@ function messageMediaSources(message: unknown): string[] {
 }
 
 function mediaIdentity(source: string, policy: MediaPolicy) {
-  const normalized = normalizeAssistantMediaSource(source);
+  const normalized =
+    policy.deviceFolder && source.trim().startsWith("~")
+      ? source.trim()
+      : normalizeAssistantMediaSource(source);
   if (!normalized) {
     return undefined;
   }
@@ -131,10 +144,15 @@ function mediaIdentity(source: string, policy: MediaPolicy) {
     return `media://inbound/${encodeURIComponent(inbound.id)}`;
   }
   const resolved = resolveAssistantMediaSource(normalized, policy);
+  if (resolved && policy.deviceFolder) {
+    return (
+      deviceFolderAbsolutePath(resolved, policy.deviceFolder) ??
+      deviceFolderHomeReference(resolved, policy.deviceFolder)
+    );
+  }
   return resolved && path.isAbsolute(resolved) ? path.resolve(resolved) : undefined;
 }
 
-/** Bind narrow session readers to an existing visible message and its current media references. */
 async function prepareAssistantMessageMedia(
   source: string,
   policy: MediaPolicy,
@@ -169,9 +187,8 @@ async function prepareAssistantMessageMedia(
   };
   if (messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
     const inputId = messageId.slice(CHAT_PENDING_INPUT_MESSAGE_PREFIX.length);
-    // Attachment association needs visibility and media, not forwarded sender labels.
     const project = (input: Awaited<ReturnType<typeof readSessionPendingInput>>) =>
-      input
+      input && isPendingInputVisibleToProfile(input, policy.profileId)
         ? projectPendingInputMessage(input, MAX_PAYLOAD_BYTES, undefined, () => undefined)
         : undefined;
     assertAssociation(project(await readSessionPendingInput(scope, inputId)));
@@ -211,8 +228,6 @@ async function prepareAssistantMessageMedia(
   assertAssociation(selected.message);
   return async (publish) => {
     let published = false;
-    // Media enrichment can rewrite an existing message ID. The transcript owner
-    // checks its anchor and holds write ordering until response publication starts.
     await readSessionTranscriptAnchorsAsync(scope, selection, signal, (current) => {
       if (!sameTranscriptEntryAnchor(anchor, current.anchors[0])) {
         throw new FsSafeError("path-mismatch", "Message attachment changed");
@@ -233,6 +248,12 @@ export async function handleControlUiAssistantMediaRequest(
     basePath?: string;
     config?: OpenClawConfig;
     agentId?: string;
+    getGatewayRequestContext?: () =>
+      | Pick<
+          GatewayRequestContext,
+          "workerSessionPlacementService" | "workerEnvironmentService" | "nodeRegistry"
+        >
+      | undefined;
   },
 ): Promise<boolean> {
   const urlRaw = req.url;
@@ -250,7 +271,9 @@ export async function handleControlUiAssistantMediaRequest(
     return false;
   }
   applyControlUiSecurityHeaders(res, getRemoteControlUiIngressContext(req));
-  let source = normalizeAssistantMediaSource(url.searchParams.get("source") ?? "");
+  const requestedSource = (url.searchParams.get("source") ?? "").trim();
+  const homeRelative = requestedSource.startsWith("~");
+  let source = homeRelative ? requestedSource : normalizeAssistantMediaSource(requestedSource);
   if (!source) {
     respondControlUiNotFound(res);
     return true;
@@ -259,7 +282,6 @@ export async function handleControlUiAssistantMediaRequest(
   const messageId = sessionKey ? url.searchParams.get("messageId")?.trim() || undefined : undefined;
   const agentId = sessionKey ? url.searchParams.get("agentId")?.trim() || undefined : opts?.agentId;
   const relativeSource = !path.isAbsolute(source) && !/^[a-z][a-z0-9+.-]*:/iu.test(source);
-  // Relative tickets bind the resolved path; authenticate their reader before resolving the cwd.
   const ticketCandidate = verifyAssistantMediaTicket(
     url.searchParams.get("mediaTicket"),
     relativeSource ? undefined : source,
@@ -270,14 +292,16 @@ export async function handleControlUiAssistantMediaRequest(
     respondControlUiNotFound(res);
     return true;
   }
-  const needsAuthentication = Boolean(ingress) || isMetaRequest || !ticketCandidate;
+  const browserChannel = isOpenClawIdBrowserChannelRequest(req);
+  const connectionBound = Boolean(ingress) || browserChannel;
+  const needsAuthentication = connectionBound || isMetaRequest || !ticketCandidate;
   const requestAuth = needsAuthentication
     ? await authorizeControlUiReadRequestOrReply({
         ...opts,
         req,
         res,
         cfg: opts?.cfg ?? opts?.config,
-        allowQueryToken: !explicitAllow,
+        allowQueryToken: false,
         requiredOperatorMethod: messageId ? "chat.message.get" : "assistant.media.get",
       })
     : undefined;
@@ -285,9 +309,14 @@ export async function handleControlUiAssistantMediaRequest(
     return true;
   }
   if (
-    ingress &&
+    connectionBound &&
     ticketCandidate &&
-    ticketCandidate.reader.profileId !== requestAuth?.authenticatedUserProfile?.profileId
+    (ticketCandidate.reader.profileId !== requestAuth?.authenticatedUserProfile?.profileId ||
+      (browserChannel &&
+        !isSameOpenClawIdTunnelPrincipal(
+          ticketCandidate.reader.openclawIdPrincipal,
+          requestAuth?.openclawIdPrincipal,
+        )))
   ) {
     respondControlUiNotFound(res);
     return true;
@@ -312,18 +341,27 @@ export async function handleControlUiAssistantMediaRequest(
       return true;
     }
   }
-  const policyParams = { config: opts?.config ?? {}, sessionKey, agentId, messageId };
+  const policyParams = {
+    config: opts?.config ?? {},
+    auth: opts?.getResolvedAuth?.() ?? opts?.auth,
+    sessionKey,
+    agentId,
+    messageId,
+  };
   const policy = await resolveAssistantMediaPolicy({
     ...policyParams,
     requestAuth: requestAuth ?? undefined,
-    reader: isMetaRequest || ingress ? undefined : ticketCandidate?.reader,
+    reader: isMetaRequest || connectionBound ? undefined : ticketCandidate?.reader,
   });
   if (!policy) {
     respondControlUiNotFound(res);
     return true;
   }
   using mediaPolicy = { ...policy, [Symbol.dispose]: () => policy.release() };
-  const resolvedSource = resolveAssistantMediaSource(source, policy);
+  if (homeRelative && !policy.deviceFolder) {
+    source = normalizeAssistantMediaSource(source);
+  }
+  const resolvedSource = source ? resolveAssistantMediaSource(source, policy) : null;
   if (!resolvedSource) {
     respondControlUiNotFound(res);
     return true;
@@ -370,6 +408,23 @@ export async function handleControlUiAssistantMediaRequest(
       assertCurrentPolicy();
       publish();
     });
+  if (policy.deviceFolder && deviceFolderRelativePath(source, policy.deviceFolder)) {
+    await respondDeviceFolderAssistantMedia({
+      req,
+      res,
+      source,
+      policy,
+      folder: policy.deviceFolder,
+      agentId,
+      context: opts?.getGatewayRequestContext?.(),
+      isMetaRequest,
+      signal: requestAbort.signal,
+      assertCurrent: assertCurrentPolicy,
+      publishResponse,
+      sendJson: (status, body) => sendControlUiJson(res, status, body),
+    });
+    return true;
+  }
   if (isMetaRequest) {
     const { assertSourceCurrent, ...availability } = await resolveAssistantMediaAvailability(
       source,
@@ -414,7 +469,6 @@ export async function handleControlUiAssistantMediaRequest(
           )
         : path.basename(media.reference.path);
     const mediaKind = kindFromMime(contentType);
-    // Local assistant-media previews retain their original animation bytes.
     if (
       media.reference.kind === "inbound" &&
       mediaKind === "image" &&
@@ -478,7 +532,6 @@ export async function handleControlUiAssistantMediaRequest(
       }
     }
     const byteResponse = resolveByteResponse({
-      // Allowed paths are mutable; matching size and mtime cannot prove unchanged bytes.
       file: { size: opened.stat.size },
       method: req.method,
       request: req,
@@ -494,7 +547,6 @@ export async function handleControlUiAssistantMediaRequest(
     const stream = byteStream;
     await publishResponse(() => {
       media.assertSourceCurrent();
-      // Allowed roots authorize file reads, not active document content.
       if (mediaKind === "image") {
         applyHttpImageContentSecurityPolicy(res);
       }

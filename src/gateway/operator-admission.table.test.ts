@@ -1,19 +1,36 @@
-// Real transport -> accepted queue custody -> saved-source admission. No authority is manufactured.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { LiveAdmissionKind, Mode, Row } from "./operator-admission.contracts.test-support.js";
 import { createFixture, runCase } from "./operator-admission.fixture.test-support.js";
+import { admitGatewayPortalOpen, decideTurnGrant } from "./operator-admission.js";
 import type { AdmissionFixture } from "./operator-admission.table.test-support.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type {
   OperatorRunRecoverySnapshot,
   QueuedOperatorRecoverySource,
 } from "./operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
+  restoreScheduledAutomationOperator,
+  restoreWorkerProvisionOperator,
+} from "./operator-run-recovery.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 
 type HandshakeSnapshot = Exclude<OperatorRunRecoverySnapshot, { sourceIngress: "principal" }>;
 type AuthMethod = HandshakeSnapshot["authPolicy"]["authMethod"];
 type Ingress = HandshakeSnapshot["sourceIngress"];
-// resolveConnectAuthState uses the WS auth surface for every WS client, including internal clients.
 type WsKind = `${AuthMethod}:${Ingress}`;
 type Kind =
   | WsKind
@@ -25,7 +42,10 @@ type Kind =
   | "plugin-grant"
   | Exclude<OperatorRunRecoverySnapshot["sourceIngress"], Ingress>
   | LiveAdmissionKind
-  | Exclude<QueuedOperatorRecoverySource["kind"], "gateway" | "unavailable">;
+  | Exclude<
+      QueuedOperatorRecoverySource["kind"],
+      "gateway" | "unavailable" | "channel-owner" | "local-owner"
+    >;
 const rows: Record<Kind, Row> = {
   "token:control-ui": { credential: "token", ingress: "control-ui" },
   "token:internal": { credential: "token", ingress: "internal" },
@@ -88,8 +108,76 @@ const modeFor = (row: Row): Mode =>
       ? "password"
       : "token";
 
-// Auth-mode transitions require a real Gateway restart (config-reload-plan.ts).
-// Three shared mode owners plus two restart sentinels cover all rows with five boots.
+const WRITER_GRANT: TurnGrant = {
+  owner: false,
+  automations: "self",
+  skillAuthoring: true,
+  questionReplace: true,
+  commands: "none",
+};
+
+describe("portal operation admission", () => {
+  it.each([
+    { source: "admin", effective: "admin", unrestricted: true },
+    { source: "admin", effective: "write", unrestricted: false },
+    { source: "write", effective: "admin", unrestricted: false },
+    { source: "write", effective: "write", unrestricted: false },
+  ] as const)(
+    "retains $source authority within effective $effective scope",
+    ({ source, effective, unrestricted }) => {
+      const authority = {
+        grant: decideTurnGrant([`operator.${source}`]),
+        scopes: [`operator.${effective}`],
+      };
+      const host = () =>
+        admitGatewayPortalOpen(authority, { kind: "gateway-host", isToolAllowed: () => true });
+      if (unrestricted) {
+        expect(host()).toBe("owner");
+      } else {
+        expect(host).toThrow("owner");
+      }
+      expect(
+        admitGatewayPortalOpen(authority, {
+          kind: "attached-environment",
+          hasSessionToolCaller: true,
+        }),
+      ).toBe(unrestricted ? "owner" : "session");
+      expect(() =>
+        admitGatewayPortalOpen(authority, {
+          kind: "attached-environment",
+          hasSessionToolCaller: false,
+        }),
+      ).toThrow("environment ID");
+      expect(admitGatewayPortalOpen(authority, { kind: "configured-permanent" })).toBe(
+        "configured-permanent",
+      );
+    },
+  );
+});
+const OWNER_GRANT: TurnGrant = {
+  owner: true,
+  automations: "manage",
+  skillAuthoring: true,
+  questionReplace: true,
+  commands: "all",
+};
+const MATRIX: Partial<Record<Kind, ["OWNER" | "PERSON", TurnGrant]>> = {
+  "token:control-ui": ["OWNER", WRITER_GRANT],
+  "password:control-ui": ["OWNER", WRITER_GRANT],
+  "ocid-owner": ["OWNER", WRITER_GRANT],
+  "token:internal": ["OWNER", WRITER_GRANT],
+  "http-bearer": ["OWNER", OWNER_GRANT],
+  "tailscale:control-ui": ["PERSON", WRITER_GRANT],
+  "tailscale-device:control-ui": ["PERSON", WRITER_GRANT],
+  "trusted-proxy:control-ui": ["PERSON", WRITER_GRANT],
+  channel: ["PERSON", WRITER_GRANT],
+};
+const CHANNEL_SENDER_GRANT: Record<string, TurnGrant | undefined> = {
+  "owner-revoked-before-start": OWNER_GRANT,
+  "listed-linked-owner": OWNER_GRANT,
+  "mixed-owner-group": undefined,
+};
+
 describe.each(["token", "password", "trusted-proxy"] as const)("saved admission: %s", (mode) => {
   let fixture: AdmissionFixture;
   beforeAll(async () => {
@@ -114,6 +202,7 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
       ["plugin-grant", "plugin-resume-mismatch"],
       ["plugin-grant", "plugin-authorize-denied"],
       ["plugin-grant", "plugin-authorize-allowed"],
+      ["plugin-grant", "plugin-authorize-replaced"],
       ["plugin-grant", "plugin-owner-unavailable"],
     ] as const)("%s: %s", { timeout: 90_000 }, async ([kind, scenario], { signal }) => {
       await runCase(fixture, rows[kind], scenario, signal);
@@ -135,16 +224,29 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
       ["tailscale-device:internal", "widened-grant"],
       ["channel", "mixed-owner-group"],
       ["channel", "owner-revoked-before-start"],
+      ["channel", "listed-linked-owner"],
     ] as const)("%s: %s", { timeout: 90_000 }, async ([kind, scenario], { signal }) => {
-      await runCase(fixture, rows[kind], scenario, signal);
+      const c = await runCase(fixture, rows[kind], scenario, signal);
+      if (scenario in CHANNEL_SENDER_GRANT) {
+        expect(c.original?.operatorAuthority?.grant, `channel sender x ${scenario}`).toEqual(
+          CHANNEL_SENDER_GRANT[scenario],
+        );
+      }
     });
   }
   describe.each(Object.entries(rows).filter(([, row]) => modeFor(row) === mode))(
     "%s",
-    (_kind, row) => {
+    (kind, row) => {
       for (const scenario of ["before-start", "after-start", "stop"] as const) {
         it(scenario, { timeout: 90_000 }, async ({ signal }) => {
-          await runCase(fixture, row, scenario, signal);
+          const c = await runCase(fixture, row, scenario, signal);
+          const cell = MATRIX[kind as Kind];
+          if (scenario === "after-start" && cell) {
+            expect(
+              { fresh: c.original?.operatorAuthority?.grant, replay: c.replayGrants },
+              `${cell[0]} x ${kind}`,
+            ).toEqual({ fresh: cell[1], replay: [cell[1]] });
+          }
         });
       }
     },
@@ -159,7 +261,6 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
     );
   }
   if (mode === "trusted-proxy") {
-    // Last case: keep the transitioned listener until this pool closes, never hot-reset its mode.
     it(
       "refuses a disabled proxy method after replaying accepted input through a real token-mode restart",
       { timeout: 90_000 },
@@ -169,3 +270,39 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
     );
   }
 });
+
+it("keeps a local-owner's admitted scopes across equivalent saved starts", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const catalog = await prepareUserProfileCatalogForTest();
+    using _ = { [Symbol.dispose]: catalog.release };
+    let cfg: OpenClawConfig = { gateway: { auth: { mode: "none" } } };
+    const context = createContext([], () => cfg);
+    const client = createOperatorClient({ profileId: owner.id, scopes: ["operator.write"] });
+    client.internal = { isLocalClient: true };
+    client.authPolicy = captureGatewayAuthPolicy(cfg, { role: "operator", authMethod: "none" });
+    const initial = expectDefined(
+      await prepareGatewayOperatorRunAuthority({ client, context }),
+      "local admission",
+    );
+    const source = captureQueuedOperatorRecoverySource(initial.authority);
+    const grant = initial.authority.grant;
+    initial.release();
+    const params = { source, context, assertCurrent() {} };
+    const starts = [
+      () => restoreGatewayQueuedOperatorRecovery(params),
+      () => restoreScheduledAutomationOperator(params),
+      () => restoreScheduledAutomationOperator({ ...params, executionHost: "gateway" }),
+      () => restoreWorkerProvisionOperator({ ...params, committed: false }),
+    ];
+    for (const start of starts) {
+      const restored = await start();
+      expect(restored.authority.grant).toEqual(grant);
+      expect(restored.authority.grant.owner).toBe(false);
+      restored.release();
+    }
+    cfg = { gateway: { auth: { mode: "token", token: "synthetic-test-token" } } };
+    for (const start of starts) {
+      await expect(start()).rejects.toThrow("sign-in");
+    }
+  }));

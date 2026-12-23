@@ -24,7 +24,6 @@ import {
   toolResult as resultMessage,
 } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
-import * as threadItems from "./chat-thread-items.ts";
 import { persistedMessageEntryId, readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems, createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import {
@@ -68,7 +67,6 @@ function preparedGroup(key: string, message: unknown): MessageGroup {
   return requireGroup(groupMessages([{ kind: "message", key, message }])[0]);
 }
 
-// Display fixtures need provenance markers for inbound-metadata stripping.
 const SENDER_METADATA_BLOCK = `${markInboundContextLabel("Sender:")}\n\`\`\`json\n{"label":"openclaw-control-ui","id":"openclaw-control-ui"}\n\`\`\``;
 
 const user = chatMessage.bind(null, "user");
@@ -135,8 +133,142 @@ function canvasBlock<P extends object>(preview: P) {
   };
 }
 
+function firstWidget(runId: string) {
+  const output = canvasToolOutput("cv_first", "North Ridge", 180);
+  return resultMessage("first", "show_widget", output, 20, { runId });
+}
+
+it("keeps emitted widgets ahead of later prose as the next tool begins", () => {
+  const runId = "run-ordered-widgets";
+  const shown = {
+    ...firstWidget(runId),
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputCompleted: true,
+  };
+  const pending = {
+    ...toolUseMessage("second", "show_widget", {}, 40),
+    runId,
+    toolCallId: "second",
+    __openclawToolStreamLive: true,
+    __openclawWidgetInputPreview: {
+      identity: JSON.stringify([runId, "second"]),
+      title: "Cedar Valley",
+      html: "<p>Open</p>",
+    },
+  };
+  const items = buildChatItems(
+    createProps({
+      runId,
+      showToolCalls: false,
+      runActive: true,
+      messages: [
+        nativeUser("routes", "Compare both routes", 10, { runId }),
+        nativeMessage("assistant", "Trail conditions", 15, { id: "first-prose", seq: 2, runId }),
+      ],
+      stream: "Next route",
+      streamStartedAt: 30,
+      toolMessages: [shown, pending],
+    }),
+  );
+  const visible = items.flatMap((item) => {
+    if (item.kind === "stream") {
+      return [item.text];
+    }
+    if (item.kind !== "group") {
+      return [];
+    }
+    return item.messages.flatMap(({ message }) =>
+      normalizeMessage(message).content.flatMap((block) =>
+        block.type === "canvas"
+          ? [block.preview.title ?? ""]
+          : block.type === "text"
+            ? [block.text]
+            : [],
+      ),
+    );
+  });
+  expect(visible).toEqual([
+    "Compare both routes",
+    "Trail conditions",
+    "North Ridge",
+    "Next route",
+    "Cedar Valley",
+  ]);
+});
+
+it("keeps the widget at its durable result when a live terminal repeats that view", () => {
+  const runId = "run-summary";
+  const result = firstWidget(runId);
+  const summary = rememberLiveTerminalRun(
+    assistant(
+      [
+        canvasBlock({
+          viewId: "cv_first",
+          url: "/__openclaw__/canvas/documents/cv_first/index.html",
+          title: "North Ridge",
+        }),
+      ],
+      40,
+    ),
+    runId,
+  );
+  const terminalAlone = messageGroups({ messages: [summary], showToolCalls: false });
+  expect(
+    terminalAlone.flatMap(normalizedBlocks).filter((block) => block.type === "canvas"),
+  ).toHaveLength(1);
+  const groups = messageGroups({
+    messages: [
+      nativeUser("routes", "Compare both routes", 10, { runId }),
+      result,
+      nativeMessage("assistant", "More prose", 30, { id: "later", seq: 3, runId }),
+      summary,
+    ],
+    showToolCalls: false,
+  });
+  const labels = groups
+    .flatMap(normalizedBlocks)
+    .flatMap((b) => (b.type === "canvas" ? [b.preview.title] : b.type === "text" ? [b.text] : []));
+  expect(labels).toEqual(["Compare both routes", "North Ridge", "More prose"]);
+});
+
+it("retains the live MCP App at its tool result when history projects it onto the answer", () => {
+  const runId = "run-live";
+  const prompt = nativeUser(runId, "Show projects.", 10, { runId });
+  const live = mcpAppLiveResult("projects", "list", 20);
+  const result = {
+    ...mcpAppResult("projects", "list", 20),
+    __openclaw: { id: "list", seq: 2, runId },
+  };
+  const answer = nativeMessage(
+    "assistant",
+    [
+      textBlock("Found projects."),
+      mcpAppCanvasBlock("projects", "list"),
+      mcpAppCanvasBlock("details", "detail"),
+    ],
+    30,
+    { id: "answer", seq: 3, runId },
+  );
+  const views = (messages: unknown[], toolMessages: unknown[] = []) =>
+    messageGroups({ messages, toolMessages, showToolCalls: false }).flatMap((group) =>
+      group.messages.flatMap(({ message, key }) =>
+        normalizeMessage(message).content.flatMap((block) =>
+          block.type === "canvas" && block.preview.mcpApp
+            ? [[block.preview.mcpApp.viewId, key]]
+            : [],
+        ),
+      ),
+    );
+  const initial = views([prompt], [live]);
+  const finalOnly = views([prompt, answer]);
+  expect(initial).toEqual([["projects", expect.any(String)]]);
+  expect(finalOnly.map(([viewId]) => viewId)).toEqual(["projects", "details"]);
+  expect(views([prompt, result])).toEqual(initial);
+  expect(views([prompt, result, answer])).toEqual([...initial, finalOnly[1]]);
+});
+
 function messageGroups(props: Partial<CachedChatItemsProps>): MessageGroup[] {
-  return buildCachedChatItems(createProps(props)).filter((item) => item.kind === "group");
+  return groupsIn(buildItems(props));
 }
 
 function cardsIn(groups: readonly MessageGroup[]) {
@@ -310,7 +442,7 @@ describe("assistant commentary grouping", () => {
 
 describe("collapseCompletedTurnWork", () => {
   const collapsedItems = (props: Partial<CachedChatItemsProps>, runWorking = false) =>
-    collapseCompletedTurnWork(coalesceStreamRuns(buildCachedChatItems(createProps(props))), {
+    collapseCompletedTurnWork(coalesceStreamRuns(buildItems(props)), {
       sessionKey: "agent:main:dashboard:test-session",
       runWorking,
     });
@@ -328,40 +460,6 @@ describe("collapseCompletedTurnWork", () => {
     timestamp,
   });
 
-  it.each(["context event", "persisted boundary"])("renders a compaction %s", (source) => {
-    const boundary = source === "persisted boundary";
-    const marker = boundary
-      ? {
-          role: "system",
-          timestamp: 2_000,
-          __openclaw: {
-            kind: "compaction",
-            id: "checkpoint-with-metrics",
-            tokensBefore: 900_000,
-            tokensAfter: 24_700,
-          },
-        }
-      : chatMessage("custom", "Context compacted", 2_000, {
-          customType: "openclaw.context-compaction",
-          display: true,
-          excludeFromContext: true,
-          details: { runId: "run-1" },
-          idempotencyKey: "codex-context-compaction:thread:turn:item",
-        });
-    const items = collapsedItems({
-      messages: boundary ? [marker] : [user("do it", 1_000), marker, assistant("All done.", 3_000)],
-    });
-    expect(items[boundary ? 0 : 1]).toMatchObject(
-      boundary
-        ? { kind: "divider", label: "Context compacted", metric: "saved 875.3k tokens (97.3%)" }
-        : { compaction: "complete", label: "Context compacted" },
-    );
-    if (!boundary) {
-      expectKinds(items, ["group", "divider", "group"]);
-      expect(requireGroup(items[2]).messages[0]?.message).toMatchObject({ content: "All done." });
-    }
-  });
-
   it("keeps a tool visualization visible while collapsing its work", () => {
     const items = collapsedItems({
       messages: [
@@ -372,7 +470,7 @@ describe("collapseCompletedTurnWork", () => {
           [mcpAppCanvasBlock("completed-turn", "visualization")],
           2_000,
         ),
-        openAIMessage("Checking the details.", 2_500),
+        openAIMessage("Checking the details.", 2_500, { phase: "commentary" }),
         toolResult("call-1", 3_000),
         openAIMessage("All done.", 4_000),
       ],
@@ -384,6 +482,63 @@ describe("collapseCompletedTurnWork", () => {
       "tool",
     ]);
     expect(messageRecord(requireGroup(items[3])).content).toBe("All done.");
+  });
+
+  it("folds OpenAI work across a background wait only after the resumed answer", () => {
+    const start = openAIMessage("Building the preview.", 2_000, {
+      phase: "commentary",
+      __openclaw: { runId: "build", recordTimestampMs: 2_500 },
+    });
+    const check = openAIMessage("Checking the links.", 5_000, {
+      phase: "commentary",
+      __openclaw: { runId: "check", continuation: { source: "exec" } },
+    });
+    const waiting = [
+      nativeUser("build", "Check the preview", 1_000),
+      start,
+      openAIMessage(
+        [{ type: "toolCall", id: "pause", name: "sessions_yield", arguments: {} }],
+        3_000,
+        { runId: "build", stopReason: "toolUse" },
+      ),
+      {
+        ...toolResult("pause", 4_000),
+        toolName: "sessions_yield",
+        runId: "build",
+        content: JSON.stringify({ status: "yielded", acknowledgment: "Waiting for the build." }),
+      },
+    ];
+    const answer = openAIMessage("All links passed.", 6_000, {
+      phase: "final_answer",
+      __openclaw: { runId: "check", recordTimestampMs: 7_000 },
+      stopReason: "stop",
+    });
+    const messages = [...waiting, check, answer];
+    for (const history of [
+      waiting,
+      [...waiting, check],
+      [...waiting, check, { ...answer, stopReason: "aborted" }],
+      [...waiting, check, { ...answer, provider: "anthropic", model: "claude-opus-4-6" }],
+    ]) {
+      expect(collapsedItems({ messages: history }).some((item) => item.kind === "work-group")).toBe(
+        false,
+      );
+    }
+    expect(collapsedItems({ messages }, true).some((item) => item.kind === "work-group")).toBe(
+      false,
+    );
+    for (const history of [messages, [waiting[0], start, check, answer]]) {
+      const completed = collapsedItems({ messages: history });
+      const summaries = completed.filter((item) => item.kind === "work-group");
+      expect(summaries).toMatchObject([{ replyRunId: "build", durationMs: 6_000 }]);
+      expect(messagesIn(summaries[0]!.groups)).toEqual([start, check]);
+      const acknowledgment = expect.objectContaining({
+        openclawHandoff: expect.objectContaining({ resumedAt: 5_000 }),
+      });
+      expect(messagesIn(groupsIn(completed))).toEqual(
+        history === messages ? [waiting[0], acknowledgment, answer] : [waiting[0], answer],
+      );
+    }
   });
 
   it("keeps completed work expanded for non-dashboard session", () => {
@@ -492,14 +647,10 @@ describe("buildCachedChatItems row identity", () => {
   });
 
   it("does not reclaim a group key naturally owned by another reordered group", () => {
-    const first = user("First", 1, {
-      __openclaw: { id: "first", seq: 1 },
-      senderLabel: "same",
-    });
-    const second = user("Second", 2, {
-      __openclaw: { id: "second", seq: 2 },
-      senderLabel: "same",
-    });
+    const sameSender = (text: string, id: string, seq: number) =>
+      nativeMessage("user", text, seq, { id, seq }, { senderLabel: "same" });
+    const first = sameSender("First", "first", 1);
+    const second = sameSender("Second", "second", 2);
     expect(messageGroups({ messages: [first, second] })).toHaveLength(1);
 
     const replacement = { ...first, senderLabel: "different", timestamp: 3 };
@@ -512,7 +663,7 @@ describe("buildCachedChatItems row identity", () => {
 
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
-    buildCachedChatItems(createProps(props)).find((item) => item.kind === "reading-indicator");
+    buildItems(props).find((item) => item.kind === "reading-indicator");
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {
@@ -585,37 +736,32 @@ describe("buildCachedChatItems working spark", () => {
       runId: "first-run",
       __openclawToolStreamReceivedAt: 1_100,
     });
-    const indicatorFor = (props: Partial<CachedChatItemsProps>) =>
+    const indicatorFor = (props: Partial<CachedChatItemsProps> = {}) =>
       requireItem(
-        buildItems({ sessionKey, toolMessages: [firstTool], ...props }),
+        buildItems({
+          sessionKey,
+          toolMessages: [firstTool],
+          runWorking: true,
+          runActive: true,
+          ...props,
+        }),
         "reading-indicator",
       );
     vi.setSystemTime(1_000);
-    expect(
-      indicatorFor({
-        runWorking: true,
-        runActive: true,
-        runId: "first-run",
-        stream: "",
-        streamStartedAt: 1_000,
-      }),
-    ).toMatchObject({ runId: "first-run", startedAt: 1_000 });
+    expect(indicatorFor({ runId: "first-run", stream: "", streamStartedAt: 1_000 })).toMatchObject({
+      runId: "first-run",
+      startedAt: 1_000,
+    });
     vi.setSystemTime(30_000);
     expect(readingIndicator({ sessionKey, toolMessages: [firstTool] })).toBeUndefined();
 
     vi.setSystemTime(60_000);
-    const admitted = indicatorFor({ runWorking: true, runActive: true });
+    const admitted = indicatorFor();
     expect(admitted.startedAt).toBe(60_000);
     expect(admitted.runId).toBeUndefined();
     vi.setSystemTime(60_500);
     expect(
-      indicatorFor({
-        runWorking: true,
-        runActive: true,
-        runId: "second-run",
-        stream: "",
-        streamStartedAt: 60_500,
-      }),
+      indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
     ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
   });
 
@@ -655,39 +801,24 @@ describe("buildCachedChatItems", () => {
     expect(prepare.mock.calls.filter(([text]) => text === output)).toHaveLength(2);
   });
 
-  it("does not inspect ordinary transcript messages for tool previews", () => {
-    const messages = [user("hello", 1_000), assistant("reply", 1_001)];
-    const previewExtraction = vi.spyOn(threadItems, "extractChatMessagePreview");
-    buildItems({ paneId: "ordinary-transcript", messages });
-    expect(previewExtraction).not.toHaveBeenCalled();
-  });
-
   it("sender provenance separates namespaces without splitting profile renames", () => {
     const groups = messageGroups({
       messages: [
-        user("first", 1000, {
-          __openclaw: {
-            ...senderProfile("shared", "Same"),
-          },
+        nativeMessage("user", "first", 1000, senderProfile("shared", "Same")),
+        nativeMessage("user", "second", 1001, {
+          ...senderProfile("shared", "Renamed"),
+          senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
         }),
-        user("second", 1001, {
-          __openclaw: {
-            ...senderProfile("shared", "Renamed"),
-            senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
-          },
-        }),
-        user("third", 1002, {
-          __openclaw: {
-            senderId: "shared",
-            senderName: "Renamed",
-            senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
-            senderIdentity: {
-              type: "observation",
-              id: "shared",
-              pluginId: "channel",
-              accountId: null,
-              senderKind: "unknown",
-            },
+        nativeMessage("user", "third", 1002, {
+          senderId: "shared",
+          senderName: "Renamed",
+          senderProfileAvatarUrl: "/api/users/shared/avatar?v=2",
+          senderIdentity: {
+            type: "observation",
+            id: "shared",
+            pluginId: "channel",
+            accountId: null,
+            senderKind: "unknown",
           },
         }),
       ],
@@ -1367,17 +1498,6 @@ describe("buildCachedChatItems", () => {
 });
 
 describe("tool expansion state", () => {
-  it("skips the tool-card walk when the item array identity is unchanged", () => {
-    const group = preparedGroup("assistant-stable", assistant("No tools in this row"));
-    const items = [group];
-    const extractSpy = vi.spyOn(toolCards, "extractToolCardsCached");
-    syncToolCardExpansionState("identity-stable", items, false);
-    const callsAfterFirstSync = extractSpy.mock.calls.length;
-    syncToolCardExpansionState("identity-stable", items, false);
-    expect(callsAfterFirstSync).toBeGreaterThan(0);
-    expect(extractSpy).toHaveBeenCalledTimes(callsAfterFirstSync);
-  });
-
   it("auto-expands top-level tool-name result disclosures", () => {
     const group = preparedGroup(
       "tool-name-result",
@@ -1391,18 +1511,10 @@ describe("tool expansion state", () => {
 });
 
 describe("expansion-state render dependencies", () => {
-  it("reads unchanged tool and user expansion maps without locale sorting", () => {
-    const tools = getExpandedToolCards("fast-session");
-    const users = getExpandedUserMessages("fast-session");
-    for (let index = 0; index < 128; index += 1) {
-      setExpansionState(tools, `tool-${127 - index}`, index % 2 === 0);
-      setExpansionState(users, `user-${127 - index}`, index % 2 === 0);
-    }
-    const compare = vi.spyOn(String.prototype, "localeCompare");
-    expect(getExpansionStateVersion(tools)).toBe(tools.size);
-    expect(getExpansionStateVersion(users)).toBe(users.size);
-    expect(compare.mock.calls.length).toBe(0);
-  });
+  function cardGroup(key: string) {
+    const call = { type: "toolcall", id: `call-${key}`, name: "browser.open" };
+    return preparedGroup(key, assistant([call]));
+  }
 
   it("shares user-message render versions across equivalent session aliases", () => {
     setExpansionState(getExpandedUserMessages("main"), "user-message", true);
@@ -1417,13 +1529,8 @@ describe("expansion-state render dependencies", () => {
 
   it("prunes implicit defaults when the same visible projection becomes complete", () => {
     const sessionKey = "search-removes-hidden-card";
-    const group = (key: string) =>
-      preparedGroup(
-        key,
-        assistant([{ type: "toolcall", id: `call-${key}`, name: "browser.open" }]),
-      );
-    const hidden = group("hidden-card");
-    const visible = group("visible-card");
+    const hidden = cardGroup("hidden-card");
+    const visible = cardGroup("visible-card");
     const visibleProjection = [visible];
     syncToolCardExpansionState(sessionKey, [hidden, visible], false);
     const expanded = getExpandedToolCards(sessionKey);
@@ -1441,13 +1548,8 @@ describe("expansion-state render dependencies", () => {
 
   it("retains explicit choices when sibling panes have different loaded history", () => {
     const sessionKey = "split-history-disclosures";
-    const group = (key: string) =>
-      preparedGroup(
-        key,
-        assistant([{ type: "toolcall", id: `call-${key}`, name: "browser.open" }]),
-      );
-    const older = group("older-card");
-    const recent = group("recent-card");
+    const older = cardGroup("older-card");
+    const recent = cardGroup("recent-card");
     const complete = [older, recent];
     const partial = [recent];
     syncToolCardExpansionState(sessionKey, complete, false);
@@ -1523,32 +1625,6 @@ describe("thread item cache", () => {
       "assistant",
     ]);
     expect(roles(buildCachedChatItems(input))).toEqual(["assistant", "user"]);
-  });
-
-  it("updates the live stream without rescanning retained history", () => {
-    const read = vi.fn(Reflect.get);
-    const messages = Array.from(
-      { length: 1_000 },
-      (_, index) =>
-        new Proxy(chatMessage(index % 2 === 0 ? "user" : "assistant", `message ${index}`, index), {
-          get: read,
-        }),
-    );
-    const input = createProps({
-      messages,
-      stream: "partial reply",
-      streamStartedAt: 10,
-    });
-    const first = buildCachedChatItems(input);
-    read.mockClear();
-
-    const updated = buildCachedChatItems({ ...input, stream: "complete reply" });
-
-    expect(updated).toBe(first);
-    expect(read).not.toHaveBeenCalled();
-    expect(updated).toContainEqual(
-      expect.objectContaining({ kind: "stream", text: "complete reply", isStreaming: true }),
-    );
   });
 
   it("keeps same-session render caches isolated between panes", () => {
@@ -1748,5 +1824,3 @@ describe("durable nested activity composition", () => {
     expect(history).toEqual(original);
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

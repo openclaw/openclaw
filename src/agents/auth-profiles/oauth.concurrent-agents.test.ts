@@ -82,7 +82,6 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
       const original = expired();
       const historical =
         peerGeneration === "matching" ? original : { version: AUTH_STORE_VERSION, profiles: {} };
-      // Seed history before shared inheritance can suppress the local copy.
       saveAuthProfileStore(historical, agentDir);
       saveAuthProfileStore(original, fx.mainDir);
       expect(loadPersistedAuthProfileStore(agentDir)).toEqual(historical);
@@ -135,7 +134,6 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
     const readOnlyWorkers = createSqliteReadOnlyWorkerScope();
     const work = fx.work;
     const { promise: finishRefreshGate, resolve: finishRefresh } = createDeferredCore();
-    // Vitest can time out the observer before the accepted refresh finishes.
     fx.settle(async () => {
       finishRefresh();
       await work.drain();
@@ -150,7 +148,6 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
           const local = expired({ accountId: "acct-a" });
           const credential = local.profiles[profileId];
           if (credential?.type === "oauth") {
-            // Access and expiry can drift while the single-use refresh generation stays shared.
             credential.access = `local-drifted-access-${i}`;
             credential.expires = Date.now() - 1_000;
             if (i === 1) {
@@ -206,7 +203,6 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
             ),
           ),
       );
-      // A portable copy is not fenced, but its matching refresh generation still reads main.
       expect([copiedOwner, independentOwner, portableOwner]).toEqual([
         undefined,
         subAgents[2],
@@ -294,7 +290,6 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
     writePersistedAuthProfileStoreRaw(originalStore, latePeerAgentDir);
 
     const { promise: observerEntered, resolve: markObserverEntered } = createDeferredCore();
-    // The coordination fixture resets modules; observe its current native namespace.
     const externalCliSync = await import("./external-cli-sync.js");
     vi.spyOn(externalCliSync, "readExternalCliBootstrapCredential").mockImplementation(() => {
       markObserverEntered();
@@ -445,7 +440,6 @@ describe("resolveApiKeyForProfile cross-agent refresh coordination (#26322)", ()
       });
     }
 
-    // Drain retained workers before resetting native fixture state and repairing the peer.
     await closeOpenClawAgentDatabasesAsync(fx.root);
     closeOpenClawAgentDatabasesForTest(fx.root);
     await fs.rm(resolveAuthProfileDatabasePath(unreadableAgentDir), { force: true });

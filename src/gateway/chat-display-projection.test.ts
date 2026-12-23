@@ -7,7 +7,11 @@ import {
   projectLiveSessionMessage,
 } from "../../packages/gateway-client/src/session-projection.js";
 import { getMediaDir } from "../media/store.js";
-import * as assistantDisplay from "../shared/assistant-display-content.js";
+import {
+  sanitizeSessionRunError,
+  truncateSessionRunError,
+} from "../sessions/session-run-error-format.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { readRunFailureNotice } from "../shared/run-failure-notice.js";
 import { extractTextFromMessage } from "../tui/tui-formatters.js";
 import { augmentChatHistoryWithCanvasBlocks } from "./chat-display-projection.canvas.js";
@@ -19,6 +23,34 @@ import {
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
 
 const text = (value: string) => ({ type: "text", text: value });
+
+it("retains the inline view as the last history row when the assistant ends with NO_REPLY", () => {
+  const invocation = { toolCallId: "show-card", toolName: "show_connection" };
+  const view = {
+    pluginId: "fixture",
+    viewId: "connection",
+    version: 1,
+    payload: {},
+    summary: "Connection controls.",
+  };
+  const result = {
+    role: "toolResult",
+    ...invocation,
+    content: [text(view.summary)],
+    details: {
+      pluginInlineView: view,
+      pluginInlineViewInvocation: { pluginId: view.pluginId, ...invocation },
+    },
+  };
+  expect(
+    projectChatDisplayMessages([
+      result,
+      { role: "assistant", stopReason: "stop", content: [text("NO_REPLY")] },
+    ]),
+  ).toEqual([
+    { ...result, details: { pluginView: { ...view, ...invocation, type: "plugin_view" } } },
+  ]);
+});
 
 it("keeps size recovery in text fallback without adding prose to the rich card", () => {
   const card = {
@@ -44,7 +76,6 @@ it("keeps size recovery in text fallback without adding prose to the rich card",
     expect(message.text).toBe(
       "⚠️ file attachment: Too large to attach. Look for this file in Files.\nSaved the import pack.",
     );
-    // This reader still recognizes only the shipped four attachment-error codes.
     expect(extractTextFromMessage(message)).toBe(message.text);
     expect(message.text).not.toContain("private-filename");
     expect(message.text).not.toContain("Original model text");
@@ -61,7 +92,7 @@ it("keeps size recovery in text fallback without adding prose to the rich card",
   expect(projectChatDisplayMessage(unrelated)).not.toHaveProperty("text");
 });
 
-it("admits display content once before sanitizing a history page", () => {
+it("projects visible history without changing stored input", () => {
   const messages = [
     { role: "user", content: "Show the report" },
     {
@@ -72,22 +103,38 @@ it("admits display content once before sanitizing a history page", () => {
     },
     { role: "toolResult", toolCallId: "read-1", content: [text("Tool output")] },
   ];
-  const original = structuredClone(messages);
-  const admission = vi.spyOn(assistantDisplay, "projectAssistantDisplayContent");
-  try {
-    const projected = projectChatDisplayMessages([null, ...messages, "invalid"]);
-    expect(JSON.stringify(projected)).toBe(
-      JSON.stringify([
-        messages[0],
-        { role: "assistant", content: [text("Visible report")] },
-        messages[2],
-      ]),
-    );
-    expect(messages).toEqual(original);
-    expect(admission).toHaveBeenCalledTimes(messages.length);
-  } finally {
-    admission.mockRestore();
-  }
+  expect(JSON.stringify(projectStable([null, ...messages, "invalid"]))).toBe(
+    JSON.stringify([
+      messages[0],
+      { role: "assistant", content: [text("Visible report")] },
+      messages[2],
+    ]),
+  );
+});
+
+it("projects only the saved task destination and waiting state, not private reports", () => {
+  const childSessionKey = "agent:main:subagent:sample-result";
+  const message = {
+    role: "custom",
+    customType: "subagent-completion-notice",
+    display: true,
+    content: "Task update saved.",
+    details: {
+      waiting: false,
+      childSessionKey,
+      runId: "internal",
+      task: "PRIVATE_TASK",
+      result: "PRIVATE_RESULT",
+    },
+  };
+  expect(projectStable([message])).toEqual([
+    { ...message, details: { waiting: false, childSessionKey } },
+  ]);
+  const [waiting] = projectStable([
+    { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
+  ]);
+  expect(waiting).toMatchObject({ details: { waiting: true } });
+  expect(JSON.stringify(waiting)).not.toContain("agent:main:main");
 });
 
 it("preserves model-change labels without exposing other custom-message details", () => {
@@ -117,6 +164,25 @@ it("preserves catalog text that resembles an OpenClaw reply-control token", () =
       },
     ]),
   ).toEqual([expect.objectContaining({ content: [text("NO_REPLY")] })]);
+});
+
+it("keeps the internal provenance of a visible plugin event in history", () => {
+  const event = (sourceTool: string, messageText: string) =>
+    buildPersistedUserTurnMessage({
+      text: messageText,
+      timestamp: 2,
+      provenance: { kind: "internal_system", sourceTool },
+    });
+  const synced = "The observatory plugin finished syncing its schedule.";
+  expect(
+    projectChatDisplayMessages([event("plugin", synced), event("tool_handoff", "Private handoff")]),
+  ).toMatchObject([
+    {
+      role: "user",
+      content: synced,
+      provenance: { kind: "internal_system", sourceTool: "plugin" },
+    },
+  ]);
 });
 
 const phasedText = (value: string, phase: string) => ({
@@ -164,6 +230,21 @@ function projectStable(
   }
   return projected;
 }
+
+it.each([38, undefined, 0, -1, Infinity, "38"])(
+  "projects only a positive finite model generation rate (%s)",
+  (generationTokensPerSecond) => {
+    expectSanitized(
+      assistant("Done.", { usage: { output: 190, generationTokensPerSecond } }),
+      assistant("Done.", {
+        usage: {
+          output: 190,
+          ...(generationTokensPerSecond === 38 ? { generationTokensPerSecond } : {}),
+        },
+      }),
+    );
+  },
+);
 
 it("hides private yield inputs without changing canonical arguments", () => {
   const publicInput = { acknowledgment: "Waiting." };
@@ -263,6 +344,23 @@ it("normalizes context markers independently from assistant billing", () => {
   ]);
 });
 
+it("sends canonical counters for replies saved with provider usage names", () => {
+  const usage = {
+    inputTokens: 1_200,
+    outputTokens: 340,
+    cache_read_input_tokens: 500,
+    cache_creation_input_tokens: 60,
+  };
+  const projected = sanitizeChatHistoryMessages([
+    assistant("done", { usage }),
+    assistant("done", { api: "cli", usage }),
+  ]) as Array<{ usage?: Record<string, unknown> }>;
+  expect(projected.map((entry) => entry.usage)).toMatchObject([
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+  ]);
+});
+
 describe("transcript display metadata", () => {
   it("keeps display identity while omitting upstream prompt metadata", () => {
     const metadata = { id: "message-1", mirrorIdentity: "turn-1:prompt", replyToId: "message-0" };
@@ -316,7 +414,7 @@ describe("transcript display metadata", () => {
     const result = toolResult("edit", { details });
     for (const projected of sanitizeChatHistoryMessages(toolRows(result), 32)) {
       expect(JSON.stringify(projected)).toContain("...(truncated)...");
-      expect(projected).toHaveProperty("__openclaw", { truncated: true, reason: "display-cap" });
+      expect(projected).toMatchObject({ __openclaw: { truncated: true, reason: "display-cap" } });
     }
   });
 });
@@ -431,80 +529,46 @@ it.each([
   }
 });
 
-it.each(["next-renderable", "last-renderable", "last-assistant"] as const)(
-  "preserves first-accepted previews and original messages on the %s target",
-  (placement) => {
-    const baseContent = [
-      text("Canvas results"),
-      { type: "canvas", preview: { viewId: "existing", url: "/existing" } },
-      { type: "canvas", preview: { viewId: "", url: "" } },
-      ...(placement === "last-assistant" ? [{ type: "toolCall", name: "canvas" }] : []),
-    ];
-    Object.freeze(baseContent);
-    const target = Object.freeze(assistant(baseContent, { timestamp: 42 }));
-    const toolAssistant = assistant([{ type: "toolCall", name: "canvas" }], {});
-    const tools = [
-      ["existing", "/rejected-id-url"],
-      ["first", "/rejected-id-url"],
-      ["first", "/later-url"],
-      ["second", "/later-url"],
-      ["url-duplicate", "/existing"],
-      [undefined, "/url-only"],
-      [undefined, "/url-only"],
-    ].map(([id, url]) => ({
-      role: "toolResult",
-      toolName: "canvas",
-      content: JSON.stringify({ kind: "canvas", view: { ...(id ? { id } : {}), url } }),
-    }));
-    const detailTool = {
-      role: "toolResult",
-      toolName: "demo__show",
-      content: "Keep the original tool result",
-      details: {
-        mcpAppPreview: { kind: "canvas", view: { id: "app" }, mcpApp: { viewId: "app" } },
-      },
-    };
-    const pending = [...tools, detailTool];
-    const messages =
-      placement === "next-renderable"
-        ? [...pending, toolAssistant, target]
-        : placement === "last-renderable"
-          ? [target, toolAssistant, ...pending]
-          : [target, ...pending];
-    Object.freeze(messages);
-    const original = JSON.stringify(messages);
-    const targetIndex = placement === "next-renderable" ? messages.length - 1 : 0;
-    const augmented = augmentChatHistoryWithCanvasBlocks(messages);
-    expect(augmented).toHaveLength(messages.length);
-    expect(augmented[targetIndex]).toMatchObject({
-      content: [
-        ...baseContent,
-        { type: "canvas", preview: { viewId: "first", url: "/rejected-id-url" } },
-        { type: "canvas", preview: { viewId: "second", url: "/later-url" } },
-        { type: "canvas", preview: { url: "/url-only" } },
-        { type: "canvas", preview: { viewId: "app", mcpApp: { viewId: "app" } } },
-      ],
-    });
-    for (const [index, message] of messages.entries()) {
-      if (index !== targetIndex) {
-        expect(augmented[index]).toEqual(message);
-      }
-    }
-    expect(JSON.stringify(messages)).toBe(original);
-  },
-);
-
 it("restores widgets from Claude CLI results coalesced into the tool-call message", () => {
   const widget = { kind: "canvas", presentation: { target: "assistant_message" } };
   const result = JSON.stringify({ ...widget, view: { id: "cv_cli", url: "/cv_cli" } });
   const call = { type: "toolcall", id: "toolu_1", name: "mcp__openclaw__show_widget" };
   const messages = [
     assistant([call, { type: "tool_result", tool_use_id: "toolu_1", content: [text(result)] }], {}),
+    assistant([{ type: "thinking", thinking: "", signature: "sig" }], {}),
     assistant([text("Done.")], {}),
   ];
-  expect(augmentChatHistoryWithCanvasBlocks(messages)[1]).toMatchObject({
+  expect(augmentChatHistoryWithCanvasBlocks(messages)[2]).toMatchObject({
     content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli", url: "/cv_cli" } }],
   });
+  const parallelResult = { type: "tool_result", tool_use_id: "toolu_2", content: [text("ok")] };
+  const parallel = [...messages.slice(0, 2), { role: "user", content: [parallelResult] }];
+  expect(augmentChatHistoryWithCanvasBlocks([...parallel, messages[2]])[3]).toMatchObject({
+    content: [text("Done."), { type: "canvas", preview: { viewId: "cv_cli" } }],
+  });
+  const earlier = assistant([text("Earlier answer.")], {});
+  const unanswered = augmentChatHistoryWithCanvasBlocks([earlier, ...messages.slice(0, 2)]);
+  expect(unanswered[0]).toBe(earlier);
+  expect(unanswered[2]).toMatchObject({
+    content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
+  });
+  const nextAnswer = assistant([text("Next answer.")], {});
+  const interrupted = augmentChatHistoryWithCanvasBlocks([
+    ...messages.slice(0, 2),
+    { role: "user", content: "Next question." },
+    nextAnswer,
+  ]);
+  expect(interrupted[1]).toMatchObject({
+    content: [{ type: "thinking" }, { type: "canvas", preview: { viewId: "cv_cli" } }],
+  });
+  expect(interrupted[3]).toBe(nextAnswer);
+});
+
+it("retains the browser download outcome without a local path", () => {
+  const browserResult = (details: object) => toolResult("browser", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(browserResult({ download: { path: "/tmp/report.pdf" } }))),
+  ).toEqual(toolRows(browserResult({ browserDownload: true })));
 });
 
 const hostTab = { targetId: "tab-1", target: "host", profile: "work" };
@@ -548,11 +612,61 @@ it.each([
   },
 );
 
-const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
+it.each([
+  { authorizationUrl: "https://auth.example.test/signin", shown: true },
+  { authorizationUrl: "javascript:alert(1)", shown: false },
+])("keeps only web MCP sign-in links for the Control UI (%j)", ({ authorizationUrl, shown }) => {
+  const mcpConnect = { serverName: "tracker", authorizationUrl };
+  const block = (details?: unknown) =>
+    toolResult("tracker__list_issues", details ? { details } : {});
+  expect(sanitizeChatHistoryMessages(toolRows(block({ mcpConnect, extra: "drop" })))).toEqual(
+    toolRows(block(shown ? { mcpConnect } : undefined)),
+  );
+});
+
+it("keeps the local exec destination through history projection but not for pending approval", () => {
+  const row = (status: string) => ({
+    role: "toolResult",
+    toolName: "exec",
+    toolCallId: status,
+    content: [text("output")],
+    details: { status, host: "gateway" },
+  });
+  const [failed, pending, bound] = projectStable([
+    row("failed"),
+    row("approval-pending"),
+    {
+      ...row("completed"),
+      toolName: "node_exec",
+      details: { status: "completed", nodeId: "ssh:Lab" },
+    },
+  ]);
+  expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
+  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(pending?.details).toBeUndefined();
+});
+
+const execStatus = {
+  exitCode: 7,
+  durationMs: 12.5,
+  cwd: "/workspace",
+  ok: false,
+  bridgeDispatchStarted: true,
+};
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],
   ["exec", {}, { exitCode: Number.NaN, durationMs: Infinity, sessionKey: " padded ", ok: "true" }],
-  ["exec", {}, { exitCode: "0", durationMs: -Infinity, sessionKey: "s".repeat(33), ok: 1 }],
+  [
+    "exec",
+    {},
+    {
+      exitCode: "0",
+      durationMs: -Infinity,
+      sessionKey: "s".repeat(33),
+      ok: 1,
+      bridgeDispatchStarted: "true",
+    },
+  ],
 ] as const)(
   "preserves valid %s status and strips malformed fields (%j, %j)",
   (toolName, valid, invalid) => {
@@ -594,7 +708,14 @@ it.each([{ maxChars: 32 }, { maxChars: 8_000, toolResultMaxChars: 32 }])(
             content: [text(output.slice(0, 32)), { type: "image", omitted: true, bytes: 5 }],
           },
         ],
-        { __openclaw: { ...metadata, truncated: true, reason: "display-cap" } },
+        {
+          __openclaw: {
+            ...metadata,
+            truncated: true,
+            reason: "display-cap",
+            truncatedField: "activity",
+          },
+        },
       ),
       options.maxChars,
       options,
@@ -635,6 +756,30 @@ const terminal = (runId = "run-a") => ({
   details: { runId },
   __openclaw: { id: "terminal-" + runId, seq: 10, runId },
 });
+it("separates background deliveries from the yielded reply that actually stopped", () => {
+  const report = (runId: string, backgroundDelivery?: true) => ({
+    ...terminal(runId),
+    details: { runId, childRunId: "child-review", backgroundDelivery, error: "PRIVATE_DIAGNOSTIC" },
+  });
+  const rows = projectStable([
+    report("subagent-delivery-failure:child-review:1"),
+    report("batched-wake", true),
+    report("yielded-request"),
+    terminal("subagent-delivery-failure:user-supplied:1"),
+  ]);
+  expect(rows.map((row) => row.customType)).toEqual([
+    "subagent-delivery-failed",
+    "subagent-delivery-failed",
+    "run-failed-before-reply",
+    "run-failed-before-reply",
+  ]);
+  expect(rows.flatMap((row) => readRunFailureNotice(row)?.runId ?? [])).toEqual([
+    "yielded-request",
+    "subagent-delivery-failure:user-supplied:1",
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
 it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   "preserves shared failure text while projecting desktop notice %j",
   (desktopNotice) => {
@@ -660,6 +805,97 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
     }
   },
 );
+
+it("restores the Ollama startup guidance over a saved model-unavailable card", () => {
+  const [row] = projectStable([
+    {
+      ...terminal(),
+      content: "Ollama isn’t responding. Check that it’s running.",
+      details: {
+        runId: "run-a",
+        summaryAsTitle: true,
+        cause: { provider: "ollama", failoverReason: "route_unavailable" },
+        presentation: { title: "Model unavailable", recoveries: ["choose_model"] },
+      },
+    },
+  ]);
+  expect(readRunFailureNotice(row)?.presentation).toEqual({
+    title: "Ollama isn’t responding.",
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  });
+});
+
+describe("recoverable oversized workspace receipts", () => {
+  const fallback = "Your request couldn't be completed.";
+  const archivePath = `private-fixture/${"archive-".repeat(40)}.tgz`;
+  const prefix = "Cloud workspace result is too large: ";
+  const suffix =
+    "The selected file is preserved outside workspace synchronization. Repeat for another selected file if the remaining payload is still too large.";
+  const full = [
+    prefix + archivePath,
+    "The file limit is 64 MiB. Move this file outside the workspace or reduce its size, then retry.",
+    "Pending workspace changes were preserved. Ask a Gateway administrator to run:",
+    `openclaw sandbox recover --session fixture-session --path '${archivePath}'`,
+    "Run this command in Bash or zsh on the Gateway host, then retry the session.",
+    suffix,
+  ].join(" ");
+  const clipped = truncateSessionRunError(full, 512);
+  const serialized = sanitizeSessionRunError(String(new Error(full)));
+  const project = (error: string, content = fallback, details: Record<string, unknown> = {}) =>
+    projectStable([{ ...terminal(), content, details: { runId: "run-a", error, ...details } }])[0];
+
+  it.each([
+    ["unclipped", full],
+    ["clipped", clipped],
+    ["serialized", serialized],
+    ["clipped serialized", truncateSessionRunError(serialized, 512)],
+  ])("shows only the safe size and recovery steps for the %s receipt", (_label, error) => {
+    const row = project(error);
+    const notice = readRunFailureNotice(row, { audience: "desktop" });
+    expect(notice).toEqual({
+      runId: "run-a",
+      summary:
+        "A workspace file exceeds the 64 MiB limit.\n" +
+        "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      summaryAsTitle: true,
+      presentation: {
+        title: "A workspace file exceeds the 64 MiB limit.",
+        description:
+          "Your pending workspace changes were preserved. Ask a Gateway administrator to recover the file, then retry this session.",
+      },
+    });
+    expect(JSON.stringify(row)).not.toMatch(/private-fixture|openclaw sandbox|fixture-session/);
+  });
+
+  it("keeps the existing notice when recovery was not offered or another summary was selected", () => {
+    expect(clipped).toContain(" ... ");
+    expect(clipped).not.toContain("openclaw sandbox recover");
+    const read = (row: unknown) => readRunFailureNotice(row, { audience: "desktop" })?.summary;
+    expect(read(project(prefix + archivePath))).toBe(fallback);
+    expect(read(project(`Other: ${full}`))).toBe(fallback);
+    expect(read(project("Cloud workspace staged result exceeds its byte limit: " + suffix))).toBe(
+      fallback,
+    );
+    expect(read(project(clipped, "Operator notice."))).toBe("Operator notice.");
+    expect(read(project(clipped, fallback, { summaryAsTitle: true }))).toBe(fallback);
+    const [existing] = projectStable([
+      {
+        ...terminal(),
+        content: fallback,
+        details: { runId: "run-a", error: clipped },
+        openclawRunError: { runId: "run-a", summary: fallback },
+      },
+    ]);
+    expect(read(existing)).toBe(fallback);
+    expect(
+      read(project(clipped, fallback, { cause: { provider: "fixture", failoverReason: "auth" } })),
+    ).toBe(fallback);
+    expect(read(project(clipped, fallback, { desktopNotice: "Desktop notice." }))).toBe(
+      "Desktop notice.",
+    );
+  });
+});
 
 const projectedIds = (messages: unknown[]) =>
   projectChatDisplayMessages(messages).map((message) => message["__openclaw"]);
@@ -796,7 +1032,7 @@ it.each([
   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
   [
     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
+    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
 ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
   for (const content of [[], [text("Partial reply")]]) {

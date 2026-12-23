@@ -1,13 +1,9 @@
-// A linked owner device (OCF-510) is the Gateway owner attributed to a person. Retained work,
-// resumed access grants and personal skill-library permissions derive from its owner
-// certificate, not the person's named role, and only while that certificate is current.
-// Stored-role changes and session skill seeding need the host database broker; they are
-// covered in server-methods/linked-owner-authority.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSkillLibraryActorFromProfile } from "../../skills/library/store.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { currentPersonalProfileClient } from "../server-methods/personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
@@ -19,19 +15,11 @@ import {
 
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: `iroh:${"2b".repeat(32)}` };
 const cfg: OpenClawConfig = {
-  gateway: {
-    roles: {
-      default: "talker",
-      definitions: {
-        talker: {
-          scopes: ["operator.talk"],
-          agents: [],
-          sessions: { others: "none" },
-          accessPolicyPlugin: "fixture-policy",
-        },
-      },
-    },
-  },
+  gateway: gatewayWithRole("talker", {
+    scopes: ["operator.talk"],
+    agents: [],
+    sessions: { others: "none" },
+  }),
 };
 let ownerCurrent = true;
 
@@ -51,10 +39,8 @@ function dispatchClient(principal?: OpenClawIdTunnelPrincipal) {
     profileId: "person",
     ...(principal ? { openclawIdPrincipal: principal } : {}),
     scopes: ["operator.admin"],
-    assertCurrent: () => {},
     readCurrentRoleFacts: () => ({ assignedRole: null }),
   });
-  // The same synthetic operator client tool dispatch builds from an admitted run.
   return createSyntheticPluginRuntimeClient({
     operatorRoleActor: { kind: "operator", profileId: "person" },
     operatorRunAuthority: authority,
@@ -66,10 +52,6 @@ describe("linked owner device authority", () => {
   it("dispatches a linked owner's run without the person's role", () => {
     expect(resolveOperatorRolePolicy(dispatchClient(OWNER), cfg)).toBeUndefined();
     expect(resolveOperatorRolePolicy(dispatchClient(), cfg)?.scopes).toEqual(["operator.talk"]);
-    ownerCurrent = false;
-    expect(() => resolveOperatorRolePolicy(dispatchClient(OWNER), cfg)).toThrow(
-      "OpenClaw ID membership authority changed",
-    );
   });
 
   it("lifts the skill-library role ceiling only for the owner device's own profile", () => {

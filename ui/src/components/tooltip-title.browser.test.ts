@@ -21,7 +21,6 @@ const nextFrame = () =>
     requestAnimationFrame(() => resolve());
   });
 
-// Accessible names and opacity require real layout.
 const suite = describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function");
 suite("title tooltip accessible names", () => {
   let page: (typeof import("vitest/browser"))["page"];

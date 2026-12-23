@@ -134,8 +134,6 @@ export async function prepareDockerE2eEnvironment(params: {
       delete env[key];
     }
   }
-  // Each preparation owns its manifest and package paths. Later attempts cannot
-  // overwrite the bytes referenced by an earlier observation's receipt.
   await fs.mkdir(prepDir);
   const result = await runQaScenarioCommandLifecycle({
     command: process.execPath,
@@ -190,6 +188,19 @@ export async function prepareDockerE2eEnvironment(params: {
   if (manifest.candidate === null) {
     return publish(Object.freeze(env));
   }
+  if (params.scenarios.some((scenario) => !dockerLaneName(scenario))) {
+    const runtime = await runQaScenarioCommandLifecycle({
+      command: process.execPath,
+      args: ["scripts/prepare-vitest-runtime.mjs", "--require-current-head"],
+      cwd: params.repoRoot,
+      env: { ...env, OPENCLAW_BUILD_PRIVATE_QA: "1" },
+    });
+    if (runtime.exitCode !== 0) {
+      throw new Error(
+        `Failed to restore private QA runtime after Docker packaging: ${runtime.stderr.trim() || runtime.failureMessage || runtime.exitCode}`,
+      );
+    }
+  }
   const { package: packageCandidate, registry } = manifest.candidate;
   return publish(
     Object.freeze(
@@ -215,8 +226,6 @@ function laneMatches(
   resultLane: string | undefined,
   resolvedLaneNames: readonly string[],
 ) {
-  // The scheduler summary records aliases as their resolved lanes. Prefix matching is
-  // safe only when the selected name itself disappeared during that resolution.
   return (
     resultLane === selectedLane ||
     (!resolvedLaneNames.includes(selectedLane) &&
@@ -234,8 +243,6 @@ export function splitDockerE2eScenarioBatches(scenarios: readonly QaDockerScenar
     if (lanes.has(lane)) {
       lanes.clear();
     }
-    // The downstream scheduler executes a set of lane names. A repeated request
-    // therefore needs another command and its own immutable attempt directory.
     if (lanes.size === 0) {
       batches.push([]);
     }
@@ -284,8 +291,6 @@ export async function runDockerE2eBatch(params: {
         OPENCLAW_DOCKER_ALL_TIMINGS_FILE: path.join(dockerOutputDir, "lane-timings.json"),
       },
       ...(params.onCommandOutput ? { onOutput: params.onCommandOutput } : {}),
-      // The scheduler owns each resolved lane deadline. Parent signals and the
-      // enclosing QA workflow bound the aggregate run without alias-count guesses.
     });
   } catch (error) {
     commandResult = {
@@ -310,9 +315,7 @@ export async function runDockerE2eBatch(params: {
     | undefined;
   try {
     summary = JSON.parse(await fs.readFile(summaryPath, "utf8"));
-  } catch {
-    // The command-level failure below owns missing or incomplete scheduler output.
-  }
+  } catch {}
   const lanes = summary?.lanes ?? [];
   const failures = summary?.failures ?? [];
   const resolvedLaneNames = summary?.selectedLanes ?? [];

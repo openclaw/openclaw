@@ -8,15 +8,20 @@ import {
 } from "../plugins/runtime.js";
 import * as projects from "../projects/project-registry.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import * as ttsSettings from "../tts/tts-settings.js";
-import { configFor } from "./model-auth.fixtures.test-support.js";
+import { gateAgentToolExecution } from "./agent-tool-availability.js";
+import * as resolution from "./embedded-agent-runner/model.registry-resolution.js";
+import { configFor, modelDefinition } from "./model-auth.fixtures.test-support.js";
 import * as preparedModelCatalog from "./prepared-model-catalog.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
 import { sessionProjectGuidanceSource } from "./session-project-guidance.js";
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+import * as gateway from "./tools/in-process-gateway.js";
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
@@ -135,16 +140,21 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     };
     const config = { agents: { entries: { main: { workspace: workspace.repoRoot } } } };
     const catalog = vi.spyOn(projects, "listProjectRegistry").mockResolvedValue([workspace]);
-    const prompt = (projectId?: string, toolNames = ["session_project"]) =>
+    const prompt = (
+      projectId?: string,
+      toolNames = ["session_project"],
+      sessionKey = "agent:main:chat",
+    ) =>
       buildPrompt({
         config,
         agentId: "main",
-        runtimeInfo: { sessionKey: "agent:main:chat" },
+        runtimeInfo: { sessionKey },
         toolNames,
         prepareSessionProjectGuidance: sessionProjectGuidanceSource({
+          workspaceDir: workspace.repoRoot,
           config,
           agentId: "main",
-          sessionKey: "agent:main:chat",
+          sessionKey,
           entry: { sessionId: "chat", updatedAt: 1, projectId },
           senderIsOwner: true,
         }),
@@ -154,12 +164,23 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     catalog.mockResolvedValue([workspace, website]);
     const eligible = await prompt();
     expect(eligible).toContain(hint);
-    expect(eligible).toContain('{"id":"website","name":"Website"}');
-    expect(eligible).toContain("as your first tool call");
+    expectText(eligible, ['{"id":"website","name":"Website"}', "as your first tool call"]);
+    const home = await prompt(workspace.id, ["session_project"], "agent:main:main");
+    expect(home).toContain("separate project session");
+    expect(home.split("## Session project")[1]?.split("\n## ")[0]).not.toContain("sessions_spawn");
+    expect(home).toContain('{"id":"website","name":"Website"}');
+    expect(home).not.toContain("call session_project with action move");
     expect(await prompt(workspace.id)).toContain(hint);
     expect(await prompt("workspace:another-agent")).not.toContain(hint);
     expect(await prompt(website.id)).not.toContain(hint);
     expect(await prompt(undefined, [])).not.toContain(hint);
+    vi.spyOn(gateway, "getInProcessGatewayToolContext").mockReturnValue({
+      startupRequiredAgentId: "main",
+    } as ReturnType<typeof gateway.getInProcessGatewayToolContext>);
+    expect(await prompt(undefined, ["session_project", "sessions_create"])).toContain(
+      "call sessions_create with its projectId",
+    );
+    expect(await prompt()).toContain("call session_project with action move");
   });
 
   it.each([
@@ -179,7 +200,12 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         tools: { exec: { mode: "full" } },
       };
       const prompts = [
-        await buildPrompt({ config, agentId: id, toolNames: ["exec"] }),
+        await buildPrompt({
+          config,
+          agentId: id,
+          toolNames: ["exec"],
+          runtimeInfo: { channel: "webchat" },
+        }),
         buildAgentHarnessBasePrompt({ config, toolNames: ["exec"] }),
       ];
       for (const prompt of prompts) {
@@ -191,9 +217,11 @@ describe("buildConfiguredAgentSystemPrompt", () => {
             "Full Access or a tool allowlist does not resolve this collision",
           );
         }
-        expect(prompt).toContain("never instruct users to send free-form setup");
-        expect(prompt).toContain("Remote hosts: verify it is not this Gateway");
-        expect(prompt).toContain("do not block on local agent-ID migration");
+        expect(prompt).toContain("do not send users to it with free-form setup");
+        expect(prompt).toContain(
+          "verify the target is not this Gateway. Use exec or SSH under normal approvals",
+        );
+        expect(prompt).toContain("its setup state never blocks remote work");
       }
     },
   );
@@ -222,7 +250,6 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     );
     const previous = captureActivePluginRegistrySnapshot();
     onTestFinished(() => restoreActivePluginRegistrySnapshot(previous));
-    // Command routing consumes process-level channel metadata.
     setActivePluginRegistry(registry);
     const prompt = await buildPrompt({
       config,
@@ -239,72 +266,103 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     { toolNames: ["exec", "openclaw"] },
     { toolNames: ["exec", "gateway", "openclaw"] },
     { toolNames: ["gateway", "openclaw"] },
-  ])("scopes the in-place Git update exception with tools $toolNames", async ({ toolNames }) => {
-    const config: OpenClawConfig = { commands: { restart: false } };
-    const prompts = [
-      await buildPrompt({ config, toolNames }),
-      buildAgentHarnessBasePrompt({ config, toolNames }),
-    ];
-    for (const prompt of prompts) {
-      expect(prompt).not.toContain("maintenance tools, not exec or detached jobs");
-      expect(prompt).not.toContain("perform the work with `gateway`");
-      expect(prompt).not.toContain("restart, config, channels");
-      expect(prompt).not.toContain("For an update request, use the Control UI");
-      expect(prompt).not.toContain("For updates there, use `openclaw update --yes`");
-      expect(prompt).toContain("Use the built-in updater for standard installs.");
-      expect(prompt).toContain(
-        "For a directly served Git checkout, use its documented in-place update procedure only when the host authorizes it for this caller. An owner need not specify a revision for that procedure.",
-      );
-      expect(prompt).toContain(
-        "Otherwise use Git on source installs only for an explicitly requested exact revision with host maintenance authorization.",
-      );
-      expect(prompt).toContain(
-        "If you cannot establish the serving installation or an authorized procedure, report the blocker instead of guessing.",
-      );
-      expect(prompt).toContain(
-        "Shell access is not update authority. Change installation methods only on explicit operator request.",
-      );
-      expect(prompt).toContain("Keep a working restart path before stopping");
-      expect(prompt).toContain(
-        "if runtime admission refuses, report the blocker and never bypass via `exec`",
-      );
-      expect(
-        prompt.includes(
-          "`gateway`: use update.run only when the installation uses the built-in updater",
-        ),
-      ).toBe(toolNames.includes("gateway"));
-    }
-  });
+  ])(
+    "points updates at the serving install's procedure with tools $toolNames",
+    async ({ toolNames }) => {
+      const config: OpenClawConfig = { commands: { restart: false } };
+      const prompts = [
+        await buildPrompt({ config, toolNames, runtimeInfo: { channel: "webchat" } }),
+        buildAgentHarnessBasePrompt({ config, toolNames }),
+      ];
+      for (const prompt of prompts) {
+        expect(prompt).not.toContain("maintenance tools, not exec or detached jobs");
+        expect(prompt).not.toContain("perform the work with `gateway`");
+        expect(prompt).not.toContain("restart, config, channels");
+        expect(prompt).not.toContain("For an update request, use the Control UI");
+        expect(prompt).not.toContain("For updates there, use `openclaw update --yes`");
+        for (const rule of [
+          "Updates: when an owner asks",
+          "use the serving installation's own procedure",
+          'docs: install/updating, "From chat"',
+          "keep its install method",
+          "Keep a working restart path",
+          "If runtime admission refuses, report that and do not bypass it with `exec`",
+        ]) {
+          expect(prompt).toContain(rule);
+        }
+        expect(prompt).not.toContain("exact revision");
+        expect(prompt.includes("`gateway` runs `update.run` (built-in-updater installs)")).toBe(
+          toolNames.includes("gateway"),
+        );
+      }
+    },
+  );
 
   it.each([{ toolNames: [] }, { toolNames: ["gateway"] }])(
     "keeps bounded local config recovery available with tools $toolNames",
     async ({ toolNames }) => {
       for (const prompt of [
-        await buildPrompt({ toolNames }),
+        await buildPrompt({ toolNames, runtimeInfo: { channel: "webchat" } }),
         buildAgentHarnessBasePrompt({ toolNames }),
       ]) {
-        expect(prompt).toContain("blocks an explicit local repair");
-        expect(prompt).toContain("use existing file/exec permissions");
-        expect(prompt).toContain("save a rollback copy");
-        expect(prompt).toContain("validate, and read back");
-        expect(prompt).toContain(
-          "Never override approvals, readonly config, containment, or disabled tools",
-        );
-        expect(prompt).toContain("or edit access/approval/ownership policies");
+        const recovery = prompt.split("\n").find((line) => line.startsWith("Config recovery:"));
+        for (const rule of [
+          "blocks a requested local repair",
+          "the file and exec access you have",
+          "Prefer `openclaw config`",
+          "save a rollback copy",
+          "repair narrowly",
+          "validate",
+          "read back",
+        ]) {
+          expect(recovery).toContain(rule);
+        }
+        expect(recovery).toContain("still apply.");
+        for (const guard of [
+          "Approvals",
+          "read-only config",
+          "containment",
+          "disabled tools",
+          "access policies",
+        ]) {
+          expect(recovery?.split("read back.")[1]).toContain(guard);
+        }
         expect(prompt).not.toContain("Exact commands need no helper inference");
       }
     },
   );
 
-  it("teaches exact config recovery on regular and native harness surfaces", async () => {
+  it("recommends only the tools this turn can call", async () => {
+    const refuse = (name: string) => {
+      const listed = createStubTool(name);
+      return gateAgentToolExecution(listed, `${name} is refused on this turn.`);
+    };
+    const skillsPrompt =
+      "<available_skills>\n  <skill>\n    <name>demo</name>\n    <location>/skills/demo/SKILL.md</location>\n  </skill>\n</available_skills>";
+    const prompt = await buildPrompt({
+      tools: [
+        createStubTool("read"),
+        refuse("skills_read"),
+        refuse("screen"),
+        createStubTool("portal"),
+      ],
+      capabilityToolNames: ["read", "portal"],
+      skillsPrompt,
+    });
+    expectText(prompt, ["read exact `<location>` with `read` before acting."], ["skills_read"]);
+    expect(prompt).not.toMatch(/^- screen\b/m);
+    expect(prompt).not.toContain("Use `screen` to drive");
+    expect(prompt).toContain("portal");
+  });
+
+  it("routes config through openclaw without restating its exact commands", async () => {
     const toolNames = ["openclaw", "exec"];
     for (const prompt of [
       await buildPrompt({ toolNames }),
       buildAgentHarnessBasePrompt({ toolNames }),
     ]) {
-      expect(prompt).toContain("config set <path> <value>");
-      expect(prompt).toContain("Exact commands need no helper inference");
-      expect(prompt).toContain("normal approval/write checks apply");
+      expect(prompt).toContain("models/providers go through `openclaw`.");
+      expect(prompt).not.toContain("config set <path> <value>");
     }
   });
 
@@ -313,13 +371,17 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     async ({ toolNames }) => {
       const disabled = await buildPrompt({
         toolNames,
+        runtimeInfo: { channel: "webchat" },
         config: { commands: { restart: false } },
       });
-      expect(disabled).not.toContain("`/update`");
-      expect(disabled).not.toContain("`/restart`");
-      expect(disabled).toContain("Keep a working restart path before stopping");
+      expectText(disabled, [], ["`/update`", "`/restart`"]);
+      expect(disabled).toContain("Keep a working restart path");
       expect(disabled).toContain("Toggle /reasoning; /status shows when enabled.");
-      const enabled = await buildPrompt({ toolNames, config: {} });
+      const enabled = await buildPrompt({
+        toolNames,
+        runtimeInfo: { channel: "webchat" },
+        config: {},
+      });
       expect(enabled).toContain("`/update`");
     },
   );
@@ -338,15 +400,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         includeMemorySection: false,
       };
       const full = await buildPrompt(params);
-      expect(full).toContain("- Before: fixture/model");
-      expect(full).toContain("Fixture first voice guidance.");
+      expectText(full, ["- Before: fixture/model", "Fixture first voice guidance."]);
       hint.mockClear();
       owner.isCurrent.mockClear();
       const reduced = await buildPrompt({ ...params, promptMode });
       expect(hint).not.toHaveBeenCalled();
       expect(owner.isCurrent).not.toHaveBeenCalled();
-      expect(reduced).not.toContain("## Model Aliases");
-      expect(reduced).not.toContain("## Voice (TTS)");
+      expectText(reduced, [], ["## Model Aliases", "## Voice (TTS)"]);
       expect(await buildPrompt(params)).toBe(full);
 
       owner.isCurrent.mockReturnValue(false);
@@ -358,10 +418,8 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       expect(await buildPrompt({ ...params, promptMode })).toBe(reduced);
       expect(hint).not.toHaveBeenCalled();
       const refreshed = await buildPrompt(params);
-      expect(refreshed).toContain("- After: fixture/model");
-      expect(refreshed).not.toContain("- Before: fixture/model");
-      expect(refreshed).toContain("Fixture current voice guidance.");
-      expect(refreshed).not.toContain("Fixture first voice guidance.");
+      expectText(refreshed, ["- After: fixture/model"], ["- Before: fixture/model"]);
+      expectText(refreshed, ["Fixture current voice guidance."], ["Fixture first voice guidance."]);
       expect(owner.createStores).not.toHaveBeenCalled();
       expect(owner.loadFullModelCatalog).not.toHaveBeenCalled();
     },
@@ -487,12 +545,33 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     },
   );
 
+  it("prepares each alias with its own literal catalog model", async () => {
+    const ids = ["vision", "fixture/vision"];
+    const config = modelConfig(
+      { "fixture/vision": "Plain", "fixture/fixture/vision": "Literal" },
+      { model: "fixture/vision" },
+      {
+        plugins: { enabled: false },
+        ...configFor("fixture", "https://models.example.test/v1", {
+          api: "openai-responses",
+          models: ids.map((id) => modelDefinition(id)),
+        }),
+      },
+    );
+    const resolve = vi.spyOn(resolution, "resolveExplicitModelWithRegistry");
+    const owner = preparedOwner(config, ids);
+    expect(
+      resolve.mock.calls.map(([params]) => [params.modelId, params.preparedCatalogModel?.id]),
+    ).toEqual(expect.arrayContaining(ids.map((id) => [id, id])));
+    const prompt = await buildPrompt({ config, agentId: "main", preparedModelRuntime: owner });
+    expectText(prompt, ["- Plain: fixture/vision", "- Literal: fixture/fixture/vision"]);
+  });
+
   it("keeps admitted aliases when their borrowed snapshot retires without rediscovery", async () => {
     const config = modelConfig(
       {
         "fixture/current": "Current",
         "fixture/another": "Another",
-        "fixture/unsupported": "Unavailable",
       },
       { model: "fixture/current" },
     );
@@ -506,10 +585,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     let admitted = "";
     for (let index = 0; index < 3; index++) {
       const prompt = await buildPrompt({ ...params, preparedModelRuntime: owner });
-      expect(prompt).toContain("- Current: fixture/current");
-      expect(prompt).toContain("- Another: fixture/another");
-      expect(prompt).not.toContain("Unavailable");
-      expect(prompt).not.toContain("fixture/unsupported");
+      expectText(prompt, ["- Current: fixture/current", "- Another: fixture/another"]);
       admitted = prompt;
     }
     owner.isCurrent.mockReturnValue(false);
@@ -526,6 +602,22 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(owner.createStores).not.toHaveBeenCalled();
     expect(owner.loadFullModelCatalog).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps configured aliases when a later catalog no longer lists the model", async () => {
+    const config = modelConfig(
+      { "fixture/current": "Current", "fixture/discovered": "Discovered" },
+      { model: "fixture/current" },
+    );
+    const params = { config, agentId: "main" };
+    const listed = await buildPrompt({
+      ...params,
+      preparedModelRuntime: preparedOwner(config, ["current", "discovered"]),
+    });
+    expect(listed).toContain("- Discovered: fixture/discovered");
+    expect(
+      await buildPrompt({ ...params, preparedModelRuntime: preparedOwner(config, ["current"]) }),
+    ).toBe(listed);
   });
 
   it.each([
@@ -577,7 +669,5 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       toolNames: ["sessions_spawn", "subagents"],
     });
     expect(prompt.includes("## Delegation")).toBe(expected);
-    // The child brief has one owner: `## Delegation` when it renders, otherwise Tooling.
-    expect(prompt.includes("objective/output/write-scope/verification")).toBe(!expected);
   });
 });

@@ -37,7 +37,6 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
       normalizeOptionalString(payload.broadcast?.channel_id) ??
       normalizeOptionalString(payload.data?.channel_id);
     if (!channelId) {
-      // Without a channel id we cannot verify DM/group policies — drop to be safe.
       monitor.logVerboseMessage(
         "mattermost: drop reaction (no channel_id in broadcast, cannot enforce policy)",
       );
@@ -47,9 +46,6 @@ export function createMattermostReactionHandler(monitor: MattermostMonitorContex
     const eventPlan = await buildMattermostEventPlan(monitor, {
       channelId,
       senderId: userId,
-      // A reaction payload only names the reacted post. Thread placement depends on that
-      // post's root, so reuse the same identity the message path passes. An unresolved
-      // post keeps the parent channel session instead of inventing a lane.
       ...(reactedPost
         ? {
             postId: reactedPost.id,

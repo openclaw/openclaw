@@ -20,8 +20,6 @@ const saveCredentialsMock = vi.hoisted(() =>
     },
   ),
 );
-// Only authentication/storage I/O is replaced. Registration, scoped runtime slots,
-// channel call admission, cache reads, and instance retirement are production code.
 vi.mock("./zca-client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./zca-client.js")>()),
   createZalo: createZaloMock,
@@ -89,6 +87,27 @@ function session(name: string) {
     getGroupInfo: vi.fn(async () => ({ gridInfoMap: { "123": { name } } })),
   };
 }
+
+it("matches the printed group ID exactly and keeps bare ID searches", async () => {
+  const api = {
+    ...session("general"),
+    getAllGroups: async () => ({ gridVerMap: { "123": 1 } }),
+  };
+  createZaloMock.mockResolvedValue({ login: async () => api });
+  const plugin = register("directory");
+  const find = (query: string) =>
+    plugin.run(async () => {
+      const rows = await zalouserPlugin.directory!.listGroups!({
+        cfg: {},
+        runtime: createNonExitingRuntimeEnv(),
+        query,
+      });
+      return rows.map((row) => row.id);
+    });
+  expect(await find("group:123")).toEqual(["group:123"]);
+  expect(await find("123")).toEqual(["group:123"]);
+  expect(await find("group:12")).toEqual([]);
+});
 
 it("isolates managed and standalone sessions while retiring admitted work", async () => {
   const entered = createDeferred<void>();
@@ -184,8 +203,6 @@ it.each(["factory", "event"] as const)(
       );
       await first.close();
 
-      // A fresh managed replacement and a standalone caller must still be able
-      // to complete QR login while the old SDK work is suspended.
       const owner = phase === "factory" ? "qr-replacement" : "qr-standalone";
       if (phase === "factory") {
         current = register(owner);

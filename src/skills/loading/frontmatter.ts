@@ -19,7 +19,6 @@ import {
 import type {
   OpenClawSkillMetadata,
   ParsedSkillFrontmatter,
-  SkillEntry,
   SkillInstallSpec,
   SkillInvocationPolicy,
 } from "../types.js";
@@ -30,8 +29,6 @@ export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
   if (issue) {
     throw new Error(`invalid frontmatter: ${issue.code}: ${issue.message}`);
   }
-  // Cached metadata must not retain the discarded SKILL.md through parser slices.
-  // The normalized record contains only strings; copy its keys and values together.
   return structuredClone(parsed.frontmatter);
 }
 
@@ -161,8 +158,4 @@ export function resolveSkillInvocationPolicy(
       false,
     ),
   };
-}
-
-export function resolveSkillKey(entry: SkillEntry): string {
-  return entry.metadata?.skillKey ?? entry.skill.name;
 }

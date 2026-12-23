@@ -71,6 +71,25 @@ private final class DashboardWindowGestureSpy: NSWindow {
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardWindowSmokeTests {
+    @Test func `dashboard pane preserves the frame assigned by a docked inspector`() {
+        let webView = NSView()
+        let pane = DashboardWindowController.makeDashboardPane(webView: webView)
+        pane.setFrameSize(NSSize(width: 1000, height: 700))
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == pane.bounds)
+
+        // WebKit changes the inspected view's frame when it docks at the bottom.
+        let dockedFrame = NSRect(x: 0, y: 230, width: 1000, height: 470)
+        webView.frame = dockedFrame
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == dockedFrame)
+
+        pane.setFrameSize(NSSize(width: 950, height: 650))
+        pane.layoutSubtreeIfNeeded()
+        #expect(webView.frame == NSRect(x: 0, y: 230, width: 950, height: 420))
+    }
+
     @Test func `dashboard frame routes single click to drag and double click to zoom`() throws {
         let window = DashboardWindowGestureSpy(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
@@ -896,6 +915,12 @@ extension DashboardWindowSmokeTests {
             url: server.websocketURL(""),
             token: "device-token",
             password: nil))
+
+        let webView = try #require(manager._testController()?.webView)
+        let pane = try #require(webView.superview)
+        webView.removeFromSuperview()
+        #expect(pane.constraints.isEmpty, "WebKit restores the pane’s remaining constraints on fullscreen exit")
+
         await manager.handleEndpointState(.connecting(mode: .remote, detail: "Connecting…"))
         await manager.handleEndpointState(.unavailable(mode: .remote, reason: "tunnel down"))
 
@@ -905,6 +930,89 @@ extension DashboardWindowSmokeTests {
         #expect(!controller.isWindowOpen)
         #expect(replacement.auth.token == nil)
         #expect(replacement.documentHost.nativeGatewayAuthProvider == nil)
+    }
+
+    @Test func `an open dashboard explains a retired claw instead of waiting for it`() async throws {
+        let server = try await DashboardHTTPFixture.start()
+        defer { server.stop() }
+        let controller = self.makeShownController(server: server)
+        defer { controller.closeDashboard() }
+        let manager = DashboardManager._testMake()
+        manager._testSetController(controller)
+        defer { manager.close() }
+        let issue = MacOpenClawIDConnectionIssue.upgraded(
+            claw: "studio.example.test", member: false, ranTools: true, requestEnded: false)
+        var current: MacOpenClawIDConnectionIssue?
+        manager.primaryClawIssue = { current }
+
+        await manager.handleEndpointState(.connecting(mode: .remote, detail: "Connecting…"))
+        current = issue
+        await manager.handleEndpointState(.unavailable(mode: .remote, reason: "retired"))
+
+        let page = try #require(manager._testController())
+        var text = ""
+        for _ in 0..<200 where !text.contains(issue.title) {
+            try await Task.sleep(for: .milliseconds(20))
+            text = await (try? page.webView.evaluateJavaScript("document.body.innerText") as? String) ?? ""
+        }
+        #expect(text.contains(issue.title))
+        #expect(text.contains(issue.label(.reconnect)))
+        #expect(!text.contains("Waiting for a fresh"))
+
+        // WebKit losing the page brings the same explanation back.
+        page.webViewWebContentProcessDidTerminate(page.webView)
+        #expect(page.failureIssue == issue)
+        text = ""
+        for _ in 0..<200 where !text.contains(issue.title) {
+            try await Task.sleep(for: .milliseconds(20))
+            text = await (try? page.webView.evaluateJavaScript("document.body.innerText") as? String) ?? ""
+        }
+        #expect(text.contains(issue.label(.reconnect)))
+
+        // Selecting another Gateway that is also unavailable retires the claw's explanation.
+        current = nil
+        await manager.handleEndpointState(.unavailable(mode: .remote, reason: "another Gateway"))
+        for _ in 0..<200 where !text.contains("Reconnecting") {
+            try await Task.sleep(for: .milliseconds(20))
+            text = await (try? page.webView.evaluateJavaScript("document.body.innerText") as? String) ?? ""
+        }
+        #expect(text.contains("Reconnecting"))
+        #expect(!text.contains(issue.title))
+    }
+
+    @Test func `a retired claw page follows its pending request without an endpoint change`() async throws {
+        let suite = "dashboard-claw-issue-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let server = try await DashboardHTTPFixture.start()
+        defer { server.stop() }
+        let controller = self.makeShownController(server: server)
+        defer { controller.closeDashboard() }
+        let manager = DashboardManager._testMake()
+        manager._testSetController(controller)
+        defer { manager.close() }
+        let state = MacOpenClawIDReconnectState(defaults: defaults)
+        manager.primaryClawIssue = { state.routeIssue }
+        manager.observeClawIssue()
+
+        // A live dashboard is left alone; only a page that explains the claw follows it.
+        state.routeIssue = .unlinked(claw: "studio.example.test")
+        for _ in 0..<20 { await Task.yield() }
+        #expect(manager._testController() === controller && controller.failureIssue == nil)
+
+        await manager.handleEndpointState(.unavailable(mode: .remote, reason: "retired"))
+        let page = try #require(manager._testController())
+        #expect(page.failureIssue == state.routeIssue)
+        for next in [
+            MacOpenClawIDConnectionIssue.waitingForOwner(claw: "studio.example.test"),
+            .accessUnconfirmed(claw: "studio.example.test"),
+        ] {
+            state.routeIssue = next
+            for _ in 0..<200 where page.failureIssue != next {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(page.failureIssue == next)
+        }
     }
 
     @Test func `same URL route revision recreates dashboard without prior token`() async throws {

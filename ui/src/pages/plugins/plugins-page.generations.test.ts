@@ -3,13 +3,13 @@
 import { setImmediate } from "node:timers/promises";
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import * as configSchemaAnalysis from "../../components/config-form.analyze.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import type { PluginMutationResult } from "../../lib/plugins/index.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -31,8 +31,6 @@ import {
 import { pages } from "./route.tsx";
 
 vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
-// The page lazy-loads its detail views. Import them once up front so the first test's
-// short render waits measure rendering, not cold module transforms on a loaded runner.
 beforeAll(() => Promise.all([import("./settings-view.tsx"), import("./catalog-detail.tsx")]));
 beforeEach(async () => {
   await i18n.setLocale("en");
@@ -322,7 +320,6 @@ it.each([
     await page.updateComplete;
     preload.resolve({ ...createResult(), generation: 0 });
     if (browsing) {
-      // The catalog still reports an available plugin. The fresh inventory hides it.
       await waitForSolid(() => expect(find(selector)).toBeNull());
     } else {
       await waitForSolid(() => expect(find(selector)?.textContent).toContain(plugin.name));
@@ -452,9 +449,7 @@ it.each(["settings", "failure"] as const)(
       expect(find('[aria-label="Uninstall Calendar Plus"]')).toBeNull();
       if (surface === "failure") {
         install.reject(
-          new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Final installation check failed",
+          gatewayRequestError("UNAVAILABLE", "Final installation check failed", {
             details: { persistence: { operation: "install", pluginId: plugin.id } },
           }),
         );

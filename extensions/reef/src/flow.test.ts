@@ -19,6 +19,7 @@ import {
   envelope,
   inbox,
   peerTrust,
+  reefKeys,
   resetFlowStoresForTests,
 } from "./flow.test-helpers.js";
 import { createConfiguredGuard } from "./guard.js";
@@ -208,10 +209,45 @@ describe("ReefMessageFlow inbound", () => {
     }
   });
 
+  it("answers an envelope that can never open with an undeliverable receipt and keeps delivering", async () => {
+    const {
+      peerKeys: alice,
+      keys: bob,
+      audit,
+      classifier,
+      onIngress,
+      relay,
+      flow,
+    } = await createFlow();
+    const unopenable = await envelope(alice, reefKeys(), "01JZ0000000000000000000120", "lost");
+    const later = await envelope(alice, bob, "01JZ0000000000000000000121", "still flowing");
+
+    await flow.processEntries([inbox(unopenable, 1)]);
+    await flow.processEntries([inbox(later, 2)]);
+
+    expect(classifier.classify).toHaveBeenCalledOnce();
+    expect(onIngress).toHaveBeenCalledOnce();
+    expect(onIngress.mock.calls[0]![0]).toMatchObject({ id: later.id, text: "still flowing" });
+    const [peer, id, receipt] = relay.acknowledge.mock.calls[0]!;
+    expect([peer, id]).toEqual(["alice", unopenable.id]);
+    expect(verifyReceipt(receipt, bob.signing.publicKey)).toBe(true);
+    expect(receipt).toMatchObject({
+      status: "rejected",
+      category: "undeliverable",
+      bodyHash: sha256Hex(canonicalBytes(unopenable)),
+    });
+    const events = (await audit.entries()).map((entry) => entry.event);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "inbox_undeliverable",
+        payload: expect.objectContaining({ id: unopenable.id, peer: "alice", code: "malformed" }),
+      }),
+    );
+  });
+
   it("parks a review-pending inbound message until the owner decides, without re-classifying", async () => {
     const id = "01JZ0000000000000000000106";
     const review: Verdict = { ...allow, decision: "review", category: "ambiguous" };
-    // A stochastic classifier would allow a second call; pending review owns redelivery.
     const {
       peerKeys: alice,
       keys: bob,
@@ -228,7 +264,6 @@ describe("ReefMessageFlow inbound", () => {
       name: "ReefInboxEntryParkedError",
     });
     expect(relay.acknowledge).not.toHaveBeenCalled();
-    // Redelivery before the decision parks again with zero guard calls.
     await expect(flow.processEntries([{ ...entry, seq: 2 }])).rejects.toMatchObject({
       name: "ReefInboxEntryParkedError",
     });
@@ -241,10 +276,7 @@ describe("ReefMessageFlow inbound", () => {
     await flow.processEntries([{ ...entry, seq: 3 }]);
     expect(onIngress).toHaveBeenCalledOnce();
     expect(relay.acknowledge).toHaveBeenCalledOnce();
-    // One post-approval classification, never a per-redelivery re-roll.
     expect(classifier.classify).toHaveBeenCalledTimes(2);
-    // One durable read observation for the whole park lifecycle — a 30s
-    // re-poll cadence must not fill the audit chain with retries.
     const readEvents = (await audit.entries()).filter((row) => row.event.type === "read");
     expect(readEvents).toHaveLength(1);
   });
@@ -332,7 +364,7 @@ describe("ReefMessageFlow outbound", () => {
     expect(opened.body).toEqual({ text: "hello", thread: "01JZ0000000000000000000199" });
   });
 
-  it("persists a proposal-bound owner review request and does not send or auto-approve", async () => {
+  it("resumes only the identical reviewed message once on a normal retry", async () => {
     const review: Verdict = {
       ...allow,
       decision: "review",
@@ -342,6 +374,7 @@ describe("ReefMessageFlow outbound", () => {
     const {
       relay,
       flow,
+      trusted,
       stores: { reviews },
     } = await createFlow({
       handle: "alice",
@@ -376,7 +409,23 @@ describe("ReefMessageFlow outbound", () => {
         }),
       ),
     );
-    await expect(reviews.request(request)).resolves.toBeUndefined();
+    await reviews.decide(request.approvalDigest, true);
+    await expect(flow.send("bob", "needs review", { replyTo: request.id })).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    await expect(flow.send("bob", "needs review")).resolves.toBe(request.id);
+    await expect(flow.send("bob", "needs review")).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    await trusted.set("bob", peerTrust(reefKeys()));
+    const replacement = (await reviews.list()).find(
+      (entry) => entry.bodyHash === request.bodyHash,
+    )!;
+    await reviews.decide(replacement.approvalDigest, true);
+    await expect(flow.send("bob", "needs review")).rejects.toMatchObject({
+      reviewOutcome: "pending",
+    });
+    expect(relay.sendEnvelope).toHaveBeenCalledOnce();
   });
 });
 

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import {
   createGatewayRestartDeadline,
   GatewayRestartDeadlineError,
@@ -60,14 +62,10 @@ describe("shared restart observation deadline", () => {
     "port-inspection",
     "startup-health",
     "gateway-health",
-    "legacy-owner",
+    "state-owner",
   ])("bounds a stalled %s read and stops its late continuation", async (phase) => {
-    const entered = createDeferred();
-    const released = createDeferred();
-    const stall = async () => {
-      entered.resolve();
-      await released.promise;
-    };
+    const enteredGate = createEnteredGate();
+    const stall = enteredGate.wait;
     const stalled =
       <T>(value: T) =>
       () =>
@@ -100,7 +98,7 @@ describe("shared restart observation deadline", () => {
           return gatewayHealthResponse()(options);
         });
         break;
-      case "legacy-owner":
+      case "state-owner":
         vi.mocked(service.readRuntime).mockResolvedValue({ status: "stopped", missingUnit: true });
         inspectPortUsage.mockResolvedValue(portUsage());
         readActiveGatewayLockIdentity.mockImplementation(stalled(undefined));
@@ -113,9 +111,9 @@ describe("shared restart observation deadline", () => {
         port: 18789,
         deadline,
         requireOwnedListener: true,
-        waitForMissingService: phase === "legacy-owner" ? false : undefined,
+        waitForMissingService: phase === "state-owner" ? false : undefined,
       }).catch((error: unknown) => error);
-      await entered.promise;
+      await enteredGate.entered;
       monotonicClock.nowMs = 1_000;
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await observed).toBeInstanceOf(GatewayRestartDeadlineError);
@@ -132,11 +130,11 @@ describe("shared restart observation deadline", () => {
         readGatewayOwnerLease.mock.calls.length,
       ];
       const atExpiry = readCounts();
-      released.resolve();
+      enteredGate.release();
       await vi.advanceTimersByTimeAsync(0);
       expect(readCounts()).toEqual(atExpiry);
     } finally {
-      released.resolve();
+      enteredGate.release();
       deadline.dispose();
     }
   });
@@ -310,10 +308,7 @@ describe("shared restart observation deadline", () => {
 });
 
 describe("work excluded from the deadline", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("does not spend the budget on excluded work, then keeps counting", async () => {
     let now = 0;
@@ -322,7 +317,6 @@ describe("work excluded from the deadline", () => {
     const deadline = createGatewayRestartDeadline({ timeoutMs: 1_000 });
     try {
       now = 400;
-      // Five seconds of separately bounded work would have expired a 1 s budget.
       const result = await deadline.exclude(async () => {
         now = 5_400;
         await vi.advanceTimersByTimeAsync(5_000);
@@ -334,7 +328,6 @@ describe("work excluded from the deadline", () => {
       now = 6_000;
       await vi.advanceTimersByTimeAsync(600);
       expect(deadline.signal.aborted).toBe(true);
-      // An expired budget stays expired.
       const late = vi.fn(async () => "late");
       await expect(deadline.exclude(late)).rejects.toBeInstanceOf(GatewayRestartDeadlineError);
       expect(late).not.toHaveBeenCalled();

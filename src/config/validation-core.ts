@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
+import { withAgentRosterFactsBatch } from "../agents/agent-roster.js";
 import {
   listAgentEntries,
   listAgentEntriesWithSource,
@@ -8,8 +9,17 @@ import {
   resolveConfiguredAgentId,
   resolveAmbientOwnerAgentId,
 } from "../agents/agent-scope.js";
-import { resolveSandboxDockerEnv, resolveSandboxScope } from "../agents/sandbox/config-contract.js";
+import {
+  resolveSandboxBackendId,
+  resolveSandboxDockerEnv,
+  resolveSandboxScope,
+} from "../agents/sandbox/config-contract.js";
+import { createToolPolicyMatcher } from "../agents/tool-policy-match.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "../commands/doctor/shared/legacy-config-migrations.runtime.entries.js";
+import {
+  isToolPolicyPath,
+  TOOL_POLICY_ROOTS,
+} from "../commands/doctor/shared/legacy-tool-policy-scopes.js";
 import { collectLegacyToolsBySenderIssues } from "../commands/doctor/shared/legacy-tools-by-sender.js";
 import { getContainerEnvFileEntryIssue } from "../infra/container-env-file.js";
 import { isPathInside } from "../infra/path-guards.js";
@@ -45,8 +55,6 @@ import {
 import { OpenClawSchema } from "./zod-schema.js";
 import { McpServerNameSchema, NodeHostMcpServerNameSchema } from "./zod-schema.root-support.js";
 
-// The schema accepts any string, but log redaction drops entries the safe-regex compiler
-// rejects; warn so operators do not rely on a mask that never applies.
 export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
   const patterns = config.logging?.redactPatterns;
   if (!Array.isArray(patterns)) {
@@ -54,7 +62,6 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
   }
   const warnings: ConfigValidationIssue[] = [];
   patterns.forEach((raw, index) => {
-    // Built-in sources resolve to their own matchers before regex compilation.
     if (raw === PEM_REDACT_PATTERN_SOURCE || LINEAR_MATCHER_SOURCES.has(raw)) {
       return;
     }
@@ -70,6 +77,58 @@ export function collectRedactPatternWarnings(config: OpenClawConfig): ConfigVali
       });
     }
   });
+  return warnings;
+}
+
+export function collectDeniedWritePatchWarnings(config: OpenClawConfig): ConfigValidationIssue[] {
+  const warnings: ConfigValidationIssue[] = [];
+  const visit = (value: unknown, segments: string[]): void => {
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => visit(entry, [...segments, String(index)]));
+      return;
+    }
+    if (!isRecord(value)) {
+      return;
+    }
+    const { allow, deny } = value;
+    if (
+      isToolPolicyPath(segments) &&
+      Array.isArray(allow) &&
+      allow.length > 0 &&
+      allow.every((entry): entry is string => typeof entry === "string") &&
+      Array.isArray(deny) &&
+      deny.length > 0 &&
+      deny.every((entry): entry is string => typeof entry === "string")
+    ) {
+      const explicitlyAllows = createToolPolicyMatcher({ allow }, false);
+      if (
+        explicitlyAllows("write") &&
+        !createToolPolicyMatcher({ deny })("write") &&
+        !explicitlyAllows("apply_patch") &&
+        !createToolPolicyMatcher({ allow, deny })("apply_patch")
+      ) {
+        warnings.push(
+          withConfigIssuePath(
+            {
+              path: segments.join("."),
+              errorCode: "tool-policy-denied-write-patch",
+              message:
+                "write matches both allow and deny. Deny wins, so this policy does not grant apply_patch through write. If patching is intended, explicitly allow apply_patch; other restrictions still apply.",
+            },
+            segments,
+          ),
+        );
+      }
+    }
+    for (const [key, entry] of Object.entries(value)) {
+      visit(entry, [...segments, key]);
+    }
+  };
+  for (const root of TOOL_POLICY_ROOTS) {
+    if (root !== "gateway") {
+      visit(config[root], [root]);
+    }
+  }
   return warnings;
 }
 
@@ -325,7 +384,10 @@ function collectSandboxContainerEnvIssues(
   for (const agent of effectiveAgents) {
     const agentSandbox = agent?.entry.sandbox;
     const scope = resolveSandboxScope({ scope: agentSandbox?.scope ?? defaultSandbox?.scope });
-    const backend = agentSandbox?.backend?.trim() || defaultSandbox?.backend?.trim() || "docker";
+    const backend = resolveSandboxBackendId({
+      agentBackend: agentSandbox?.backend,
+      globalBackend: defaultSandbox?.backend,
+    });
     if (backend !== "docker" && backend !== "podman") {
       continue;
     }
@@ -377,10 +439,6 @@ function collectSandboxContainerEnvIssues(
   return issues;
 }
 
-/**
- * Validates config as loaded (with the implicit `main` roster) without applying runtime defaults.
- * Use this when you need the raw validated config (e.g., for writing back to file).
- */
 export function validateConfigObjectRaw(
   raw: unknown,
   opts?: {
@@ -400,8 +458,6 @@ export function validateConfigObjectRaw(
   if (rosterIssues.length > 0) {
     return { ok: false, issues: rosterIssues };
   }
-  // Generic config transforms can rebuild records before schema validation, so
-  // validate authored MCP names from the parsed source when it is available.
   const normalizedMcpServerNameIssueKeys = new Set(
     collectMcpServerNameIssues(normalizedRaw).map((issue) =>
       JSON.stringify([issue.path, issue.message]),
@@ -449,7 +505,9 @@ export function validateConfigObjectRaw(
   if (sandboxContainerEnvIssues.length > 0) {
     return { ok: false, issues: sandboxContainerEnvIssues };
   }
-  const duplicates = findDuplicateAgentDirs(validatedConfig, opts);
+  const duplicates = withAgentRosterFactsBatch(validatedConfig, () =>
+    findDuplicateAgentDirs(validatedConfig, opts),
+  );
   if (duplicates.length > 0) {
     return {
       ok: false,

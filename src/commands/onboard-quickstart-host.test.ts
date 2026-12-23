@@ -1,5 +1,3 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -7,15 +5,22 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
 import { VERSION } from "../version.js";
 import { t } from "../wizard/i18n/index.js";
+import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
 import { runQuickstartForegroundGateway } from "./onboard-quickstart-host.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   readConfigSnapshot: vi.fn(),
+  welcomeRpc: vi.fn(),
   startGateway:
     vi.fn<typeof import("./onboard-gateway-process.js").startOnboardingGatewayProcess>(),
   waitForGateway: vi.fn<typeof import("./onboard-helpers.js").waitForGatewayReachable>(),
   runBrowserHandoff: vi.fn<typeof import("./onboard-browser-handoff.js").runBrowserHatchHandoff>(),
+}));
+
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
+  callGatewayCli: mocks.welcomeRpc,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -36,22 +41,6 @@ vi.mock("./onboard-browser-handoff.js", async (importOriginal) => ({
 }));
 
 const testTempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-async function setEntrypoint(kind: "npx" | "durable"): Promise<string> {
-  const root = testTempDirs.make("openclaw-onboard-entrypoint-");
-  const entrypoint =
-    kind === "npx"
-      ? path.join(root, ".npm", "_npx", "testhash", "node_modules", "openclaw", "openclaw.mjs")
-      : path.join(root, "node_modules", "openclaw", "openclaw.mjs");
-  await fs.mkdir(path.dirname(entrypoint), { recursive: true });
-  await fs.writeFile(entrypoint, "");
-  const originalArgv = [...process.argv];
-  process.argv = [process.execPath, await fs.realpath(entrypoint)];
-  onTestFinished(() => {
-    process.argv = originalArgv;
-  });
-  return process.argv[1]!;
-}
 
 function createHostHarness(
   config: OpenClawConfig = { gateway: { auth: { mode: "none" } } },
@@ -75,7 +64,7 @@ function createHostHarness(
     return readiness.promise;
   });
   mocks.runBrowserHandoff.mockResolvedValue(true);
-  return { config, gateway, readiness, probing, summary, runtime, close };
+  return { gateway, readiness, probing, summary, runtime, close };
 }
 
 async function captureSummary(params: {
@@ -84,7 +73,10 @@ async function captureSummary(params: {
   dashboardCommand: string;
   ready?: boolean;
 }) {
-  const entrypoint = await setEntrypoint(params.kind);
+  const entrypoint = await setEntrypoint(
+    testTempDirs.make("openclaw-onboard-entrypoint-"),
+    params.kind,
+  );
   if (params.kind === "npx") {
     expect(await isDisposableEntrypoint(entrypoint)).toBe(true);
   }
@@ -149,6 +141,81 @@ it.each([
   await host;
   expect(h.runtime.exit).not.toHaveBeenCalled();
   expect(h.close).toHaveBeenCalledOnce();
+});
+
+it("opens the welcome only after the foreground Gateway is ready", async () => {
+  const h = createHostHarness();
+  const sessionKey = "agent:ada:dashboard:already-saved";
+  mocks.welcomeRpc.mockResolvedValue({ sessionKey });
+  const releasing = createDeferred();
+  const released = createDeferred();
+  const onReady = vi.fn(() => {
+    releasing.resolve();
+    return released.promise;
+  });
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, firstRunChat: true, onReady });
+  onTestFinished(async () => {
+    released.resolve();
+    h.gateway.resolve();
+    await host;
+  });
+  await h.probing.promise;
+  expect(mocks.welcomeRpc).not.toHaveBeenCalled();
+  expect(onReady).not.toHaveBeenCalled();
+  h.readiness.resolve({ ok: true });
+  await Promise.race([releasing.promise, h.summary.promise]);
+  expect(onReady).toHaveBeenCalledOnce();
+  expect(mocks.welcomeRpc).not.toHaveBeenCalled();
+  released.resolve();
+  await h.summary.promise;
+  expect(mocks.welcomeRpc).toHaveBeenCalledTimes(1);
+  expect(mocks.runBrowserHandoff).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ sessionKey }),
+  );
+  expect(h.runtime.log).toHaveBeenCalledWith(
+    expect.stringContaining("path=%2Fchat%2Fada%2Fdashboard%2Falready-saved"),
+  );
+});
+
+it("admits setup when a pending foreground Gateway becomes reachable", async () => {
+  const h = createHostHarness();
+  const late = createDeferred<{ ok: boolean }>();
+  mocks.waitForGateway.mockImplementation(() => late.promise);
+  mocks.waitForGateway.mockImplementationOnce(() => h.readiness.promise);
+  const ready = createDeferred();
+  const onReady = vi.fn(async () => ready.resolve());
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, onReady });
+  onTestFinished(async () => {
+    h.gateway.resolve();
+    await host;
+  });
+  h.readiness.resolve({ ok: false });
+  await h.summary.promise;
+  expect(onReady).not.toHaveBeenCalled();
+  expect(mocks.waitForGateway).toHaveBeenCalledTimes(2);
+  late.resolve({ ok: true });
+  await ready.promise;
+  expect(mocks.runBrowserHandoff).not.toHaveBeenCalled();
+});
+
+it("writes a browser pairing handoff to stdout", async () => {
+  const h = createHostHarness();
+  const runtime = { ...h.runtime, writeStdout: vi.fn(), writeJson: vi.fn() };
+  const handoff = "http://127.0.0.1/#bootstrapToken=synthetic-browser-bootstrap";
+  mocks.runBrowserHandoff.mockImplementationOnce(async ({ prompter }) => {
+    await prompter.note(handoff, "Dashboard");
+    return true;
+  });
+  const host = runQuickstartForegroundGateway({ runtime });
+  onTestFinished(async () => {
+    h.gateway.resolve();
+    await host;
+  });
+  await h.probing.promise;
+  h.readiness.resolve({ ok: true });
+  await h.summary.promise;
+  expect(runtime.writeStdout).toHaveBeenCalledExactlyOnceWith(`Dashboard: ${handoff}`);
+  expect(runtime.log.mock.calls.flat().join("\n")).not.toContain(handoff);
 });
 
 it("preserves startup failure when process cleanup also fails", async () => {

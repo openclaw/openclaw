@@ -3,7 +3,6 @@ import { getSessionRowProjection } from "./session-row-projection-access.js";
 import { isGatewayAdmin, prepareProjectedSessionSharing } from "./session-sharing.js";
 import { resolveSessionStoreAgentId } from "./session-store-key.js";
 
-/** Keep shared group settings visible only where every member session is mutable. */
 export async function filterMutableSessionGroupRecords<T extends { name: string }>(params: {
   client: GatewayClient | null;
   context: Pick<GatewayRequestContext, "sessionRowProjectionOwner">;

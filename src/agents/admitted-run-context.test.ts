@@ -6,12 +6,11 @@ import {
   bindSynchronousSessionSource,
   withSessionSourceValidation,
 } from "../config/sessions/session-source-authority.js";
+import { decideTurnGrant } from "../gateway/operator-admission.js";
 import {
   rotateAgentRunRegistryLifecycleGeneration,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import * as gateway from "../plugins/runtime/gateway-context-binding.js";
 import * as run from "./admitted-run-context.js";
 import { wrapRunWithTestPreparedAdmission } from "./admitted-run-context.test-support.js";
@@ -103,7 +102,7 @@ it("allocates once and reuses the first runtime admission across fallback", asyn
     canonicalIdentity: null,
     profileId: "operator",
     scopes: ["operator.write"],
-    assertCurrent() {},
+    grant: decideTurnGrant(["operator.write"]),
   });
   const prepared = prepareRun({
     cfg: enabledConfig,
@@ -208,6 +207,40 @@ it.each(["replacement", "rotation", "abort", "claim-loss"] as const)(
   },
 );
 
+it.each(["during admission", "at final validation"])(
+  "preserves a source revocation %s",
+  async (stage) => {
+    const failure = new Error("Completed-turn transcript anchor changed");
+    const source = vi.fn<() => void>();
+    const revoke = () => {
+      source.mockImplementation(() => {
+        throw failure;
+      });
+    };
+    const duringAdmission = stage === "during admission";
+    const prepared = prepareRun({
+      assertSourceCurrent: source,
+      onAdmitted: duringAdmission ? revoke : undefined,
+    });
+    if (!duringAdmission) {
+      await prepared.admit("embedded");
+      revoke();
+    }
+    const admission = run.resolvePreparedRunAdmission({
+      runId: facts.runId,
+      runtimeKind: "embedded",
+      preparedRunAdmission: prepared,
+    });
+    await expect(admission).rejects.toBeInstanceOf(run.InactiveAdmittedRunError);
+    await expect(admission).rejects.toMatchObject({
+      message: duringAdmission
+        ? "prepared execution authority closed during admission"
+        : "This agent run is no longer active. Start a new turn to retry.",
+      cause: failure,
+    });
+  },
+);
+
 it("retains the first source failure after revocation without reviving authority", async () => {
   const failure = new Error("Completed-turn transcript anchor changed");
   const source = vi.fn<() => void>();
@@ -219,55 +252,25 @@ it("retains the first source failure after revocation without reviving authority
   source.mockImplementation(() => {
     throw failure;
   });
-  const revoked = (scope: string) =>
-    expect.objectContaining({
-      message: `${scope} authority is no longer active`,
-      cause: failure,
-    });
-  expect(assertActive).toThrow(revoked("admitted run"));
+  const revoked = expect.objectContaining({
+    message: "This agent run is no longer active. Start a new turn to retry.",
+    cause: failure,
+  });
+  expect(assertActive).toThrow(revoked);
+  expect(assertActive).toThrow(run.InactiveAdmittedRunError);
   source.mockReset();
   expect(run.getAdmittedRunDelegatedAuthority(admitted)).toBeUndefined();
   expect(assertActive).toThrow(expect.objectContaining({ cause: failure }));
-  expect(prepared.assertSourceCurrent).toThrow(revoked("source execution"));
+  expect(prepared.assertSourceCurrent).toThrow(revoked);
+  expect(prepared.assertSourceCurrent).toThrow(run.InactiveAdmittedRunError);
+  expect(prepared.assertCurrent).toThrow(run.InactiveAdmittedRunError);
+  expect(prepared.assertCurrent).toThrow(expect.objectContaining({ cause: failure }));
+  const enter = vi.fn(async () => "entered");
+  const retired = run.runWithPreparedRunSourceScope({ admittedRunContext: admitted }, enter);
+  await expect(retired).rejects.toBeInstanceOf(run.InactiveAdmittedRunError);
+  await expect(retired).rejects.toMatchObject({ cause: failure });
+  expect(enter).not.toHaveBeenCalled();
 });
-
-it.each([false, true])(
-  "publishes latched operator revocation without reviving its source (source signal=%s)",
-  (withSignal) => {
-    const source = new AbortController();
-    const unavailable = new GatewayOperatorAccessUnavailableError();
-    const revoked = new GatewayDispatchUnavailableError(
-      "ingress principal recovery (owner changed)",
-      true,
-    );
-    let failure: Error | undefined;
-    const authority = run.createAdmittedRunOperatorAuthority({
-      canonicalIdentity: null,
-      profileId: "queued-person",
-      scopes: ["operator.write"],
-      ...(withSignal ? { signal: source.signal } : {}),
-      assertCurrent() {
-        if (failure) {
-          throw failure;
-        }
-      },
-    });
-    expect(authority.assertCurrent).not.toThrow();
-    failure = unavailable;
-    expect(authority.assertCurrent).toThrow(unavailable);
-    expect(authority.signal?.aborted).not.toBe(true);
-    failure = undefined;
-    expect(authority.assertCurrent).not.toThrow();
-    failure = revoked;
-    expect(authority.assertCurrent).toThrow(revoked);
-    expect(authority.signal?.aborted).toBe(true);
-    expect(authority.signal?.reason).toBe(revoked);
-    expect(source.signal.aborted).toBe(false);
-    failure = undefined;
-    expect(authority.assertCurrent).toThrow(revoked);
-    expect(authority.signal?.reason).toBe(revoked);
-  },
-);
 
 it("closes generic authority while keeping a recovery-only lease active", async () => {
   const prepared = prepareRun({ runId: "run-private-lease" });
@@ -295,11 +298,7 @@ it.each([false, true])("fences native recovery (refusedRebind=%s)", async (refus
       canonicalIdentity: null,
       profileId: "native-operator",
       scopes: ["operator.write"],
-      assertCurrent: () => {
-        if (sourceHolds === 0) {
-          throw new Error("source claim lost");
-        }
-      },
+      grant: decideTurnGrant(["operator.write"]),
       retain: () => {
         sourceHolds++;
         return () => sourceHolds--;
@@ -330,6 +329,9 @@ it.each([false, true])("fences native recovery (refusedRebind=%s)", async (refus
   prepared.close();
   expect(sourceHolds).toBe(1);
   expect(() => run.readAdmittedRunOperatorAuthority(admitted)).toThrow("no longer active");
+  expect(() => run.readAdmittedRunOperatorAuthority(admitted)).toThrow(
+    run.InactiveAdmittedRunError,
+  );
   expect(() => run.readPreparedRunOperatorAuthority(prepared)).toThrow("no longer active");
   expect(prepared.assertSourceCurrent).not.toThrow();
   expect(assertRecoveryActive).not.toThrow();

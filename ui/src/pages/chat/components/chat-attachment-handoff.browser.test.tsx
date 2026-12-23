@@ -3,10 +3,12 @@ import { createSignal } from "solid-js";
 import { afterEach, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../../../styles/base.css";
+import "../../../styles/chat/composer.css";
 import { createChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
 import { ChatAttachmentInputs } from "./chat-attachment-inputs.tsx";
 import { makeMenu } from "./chat-composer-menu.test-support.ts";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
+import type { ChatComposerPlusMenuProps } from "./chat-composer-plus-menu.types.ts";
 import "./chat-camera-capture.tsx";
 
 afterEach(cleanup);
@@ -16,12 +18,18 @@ it.each(["entering", "resizing"] as const)(
   async (presentation) => {
     const handle = createChatAttachmentInputHandle();
     const [open, setOpen] = createSignal(false);
+    const [rootToggles, setRootToggles] = createSignal<ChatComposerPlusMenuProps["rootToggles"]>();
     const view = render(() => (
       <div class="agent-chat__input">
         <textarea value="Qa" aria-label="Draft" />
         <ChatAttachmentInputs inputHandle={handle} />
         <ChatComposerPlusMenu
-          menu={makeMenu({ open: open(), onOpenChange: setOpen, inputHandle: handle })}
+          menu={makeMenu({
+            open: open(),
+            onOpenChange: setOpen,
+            inputHandle: handle,
+            rootToggles: rootToggles(),
+          })}
         />
       </div>
     ));
@@ -44,13 +52,15 @@ it.each(["entering", "resizing"] as const)(
       .not.toBeNull();
     if (presentation === "resizing") {
       await expect.poll(() => surface.dataset.phase).toBe("open");
-      surface.style.transition = "height 10s";
-      const height = surface.offsetHeight;
-      surface.style.height = String(height + 32) + "px";
+      await expect.poll(() => surface.style.height).toMatch(/px$/);
+      surface.style.transitionDuration = "10s";
+      setRootToggles([
+        { value: "web", label: "Web search", checked: true, disabled: false, onChange() {} },
+      ]);
     }
-    expect(surface.getAnimations().some((animation) => animation.playState === "running")).toBe(
-      true,
-    );
+    await expect
+      .poll(() => surface.getAnimations().some((animation) => animation.playState === "running"))
+      .toBe(true);
     const file = view.container.querySelector<HTMLElement>('[role="menuitem"][data-value="file"]')!;
     let animatingAtPointerDown = false;
     file.addEventListener("pointerdown", () => {
@@ -70,3 +80,25 @@ it.each(["entering", "resizing"] as const)(
     expect((view.getByRole("textbox", { name: "Draft" }) as HTMLTextAreaElement).value).toBe("Qa");
   },
 );
+
+it("retains the measured attachment menu height after the hidden resize", async () => {
+  const [open, setOpen] = createSignal(false);
+  const view = render(() => (
+    <ChatComposerPlusMenu menu={makeMenu({ open: open(), onOpenChange: setOpen })} />
+  ));
+  const trigger = view.getByRole("button", { name: "Add attachment" });
+  const surface = view.container.querySelector<HTMLElement>("[popover]")!;
+  await userEvent.click(trigger);
+  await expect.poll(() => surface.dataset.phase).toBe("open");
+  await expect.poll(() => surface.style.height).toMatch(/px$/);
+  const measured = surface.style.height;
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => surface.dataset.phase).toBe("hidden");
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  expect(surface.style.height).toBe(measured);
+  await userEvent.click(trigger);
+  await expect.poll(() => surface.dataset.phase).toBe("open");
+  expect(surface.style.height).toBe(measured);
+});
