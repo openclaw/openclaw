@@ -234,12 +234,35 @@ describe("resolveRequesterToolPolicies", () => {
       tools: { deny: ["session_project"] },
       scope: "conversation",
     },
+    {
+      name: "a sender rule that names the same tools",
+      owner: false,
+      source: "sender" as const,
+      scope: "turn",
+    },
+    {
+      name: "role limits to a runtime that audits no denies",
+      owner: false,
+      audited: undefined,
+      scope: "turn",
+    },
+    {
+      name: "role limits to a runtime that audits only some of them",
+      owner: false,
+      audited: ["gateway", "automations"],
+      scope: "turn",
+    },
   ])("classifies a completion that returns $name", async (test) => {
-    const { owner, extra = [], tools, scope, native = false } = test;
+    const { owner, extra = [], tools, source, scope, native = false } = test;
+    const audited = "audited" in test ? test.audited : GATEWAY_OWNER_ONLY_CORE_TOOLS;
     const parent = "agent:main:main";
     const child = "agent:main:subagent:role-limits";
     const inheritedToolDeny = [...GATEWAY_OWNER_ONLY_CORE_TOOLS, "session_project", ...extra];
-    await writeChild(child, { spawnedBy: parent, inheritedToolDeny });
+    await writeChild(child, {
+      spawnedBy: parent,
+      inheritedToolDeny,
+      inheritedToolPolicySource: source,
+    });
     const completion = await withPreparedSessionCapabilityRead(() =>
       resolvePluginHarnessToolPolicies(
         {
@@ -251,7 +274,7 @@ describe("resolveRequesterToolPolicies", () => {
           senderIsOwner: owner,
           ...completionHandoffFacts(child, parent),
         },
-        GATEWAY_OWNER_ONLY_CORE_TOOLS,
+        audited,
       ),
     );
     expect(completion.toolPolicyScope).toBe(scope);
