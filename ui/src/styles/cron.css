@@ -885,20 +885,6 @@ details[open] > .cron-advanced__summary > svg {
   margin-top: var(--space-1);
 }
 
-.cron-account-save {
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-
-.cron-account-save .settings-row__desc {
-  flex: 1 1 240px;
-}
-
-.cron-account-save .btn {
-  max-width: 100%;
-  white-space: normal;
-}
-
 .cron-editor-actions--create > .btn {
   height: 36px;
   padding-inline: 16px;
