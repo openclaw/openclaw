@@ -46,5 +46,8 @@ struct ChatUserMessageDisclosurePolicyTests {
         let preview = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
         #expect(preview.hasSuffix("forecast"))
         #expect(preview.utf16.count <= 1400)
+        let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
+        #expect(ChatMarkdownPreprocessor.completingLink(in: prefix, from: preview) ==
+            "[Trail](https://example.org/ \"\(title)\")")
     }
 }

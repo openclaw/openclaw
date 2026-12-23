@@ -1195,11 +1195,8 @@ extension ChatMessageBubble {
                         .hidden()
                 }
                 .accessibilityRepresentation {
-                    if fits {
-                        self.messageMarkdown(text, textColor: textColor, includeMentions: true)
-                    } else {
-                        excerpt
-                    }
+                    let accessible = fits ? text : ChatMarkdownPreprocessor.completingLink(in: prefix, from: shown)
+                    self.messageMarkdown(accessible, textColor: textColor, includeMentions: fits)
                 }
         } else {
             rendered

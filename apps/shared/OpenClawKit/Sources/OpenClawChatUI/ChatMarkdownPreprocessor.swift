@@ -103,6 +103,25 @@ enum ChatMarkdownPreprocessor {
         }
     }
 
+    static func completingLink(in prefix: String, from candidate: String) -> String {
+        guard prefix.contains("["), candidate.contains("]("), candidate.hasPrefix(prefix) else { return prefix }
+        let boundary = candidate.index(candidate.startIndex, offsetBy: prefix.count)
+        let source = MarkdownSourceMap(candidate)
+        func endOfLink(_ node: any Markup) -> String.Index? {
+            if node is Markdown.Link, let range = node.range.flatMap({ source.range(for: $0) }),
+               range.contains(boundary), range.lowerBound < boundary
+            {
+                return range.upperBound
+            }
+            for child in node.children {
+                if let end = endOfLink(child) { return end }
+            }
+            return nil
+        }
+        guard let end = endOfLink(Document(parsing: candidate)) else { return prefix }
+        return String(candidate[..<end])
+    }
+
     private struct MarkdownImageCollector: MarkupWalker {
         private let markdown: String
         private lazy var sourceMap = MarkdownSourceMap(self.markdown)
