@@ -7,7 +7,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
+import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -43,17 +43,16 @@ import type { GatewayRequestContext, RespondFn } from "./types.js";
 const getActiveMemorySearchManagerCore = vi.hoisted(() => vi.fn());
 const resolveActiveMemoryBackendConfig = vi.hoisted(() => vi.fn());
 const isActiveMemoryProviderNative = vi.hoisted(() => vi.fn());
-const resolveDefaultAgentId = vi.hoisted(() => vi.fn(() => "main"));
 
 vi.mock("../../plugins/memory-runtime.js", () => ({
   getActiveMemorySearchManagerCore,
   isActiveMemoryProviderNative,
   resolveActiveMemoryBackendConfig,
 }));
-vi.mock("../../agents/agent-scope.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../agents/agent-scope.js")>()),
-  resolveDefaultAgentId,
-}));
+vi.mock("../../agents/agent-scope.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/agent-scope.js")>();
+  return { ...actual, resolveDefaultAgentId: vi.fn(actual.resolveDefaultAgentId) };
+});
 
 import { memorySearchHandlers } from "./memory-search.js";
 
@@ -157,7 +156,7 @@ describe("memory.search gateway method", () => {
     getActiveMemorySearchManagerCore.mockReset();
     resolveActiveMemoryBackendConfig.mockReset().mockReturnValue({ backend: "builtin" });
     isActiveMemoryProviderNative.mockReset().mockReturnValue(false);
-    resolveDefaultAgentId.mockClear();
+    vi.mocked(resolveDefaultAgentId).mockClear();
   });
 
   afterEach(async () => {
@@ -184,6 +183,11 @@ describe("memory.search gateway method", () => {
 
   it("keeps CLI result limits, session scope, and rebuild diagnostics when routed", async () => {
     const cfg = createConfig(testState.workspaceDir);
+    cfg.agents = {
+      ownership: "explicit",
+      defaults: { ...cfg.agents?.defaults, systemAgent: { agentId: "ops" } },
+      entries: { alpha: {}, ops: {} },
+    };
     const manager = createStubManager();
     const notice = { sequence: 0, warning: "" };
     manager.status.mockReturnValue({
@@ -240,13 +244,13 @@ describe("memory.search gateway method", () => {
         expect(manager.search).toHaveBeenLastCalledWith(" matching fact ", {
           maxResults,
           minScore: 0.3,
-          sessionKey: "agent:main:cli:direct:memory-search",
+          sessionKey: "agent:ops:cli:direct:memory-search",
         });
       }
     });
     expect(getActiveMemorySearchManagerCore).toHaveBeenCalledWith({
       cfg,
-      agentId: "main",
+      agentId: "ops",
       purpose: "cli",
       inspectSources: true,
     });
@@ -469,32 +473,32 @@ describe("memory.search gateway method", () => {
     expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
   });
 
-  it("returns typed selection-required when an explicit fleet omits agentId", async () => {
-    const cfg = createConfig(testState.workspaceDir);
-    cfg.agents = {
-      ...cfg.agents,
-      ownership: "explicit",
-      entries: { ops: {}, research: {} },
-    };
-    resolveDefaultAgentId.mockImplementationOnce(() => {
-      throw new AgentSelectionRequiredError(["ops", "research"], {
-        surface: "memory search",
-        hint: "Pass agentId to select a configured agent.",
-      });
-    });
+  it.each([undefined, "ops"])(
+    "requires agentId for ordinary search in an explicit fleet with system agent %j",
+    async (systemAgentId) => {
+      const cfg = createConfig(testState.workspaceDir);
+      cfg.agents = {
+        ownership: "explicit",
+        defaults: {
+          ...cfg.agents?.defaults,
+          ...(systemAgentId ? { systemAgent: { agentId: systemAgentId } } : {}),
+        },
+        entries: { ops: {}, research: {} },
+      };
 
-    const respond = await invokeMemorySearch({ query: "lantern" }, cfg);
+      const respond = await invokeMemorySearch({ query: "lantern" }, cfg);
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining("agent"),
-      }),
-    );
-    expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
-  });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("Pass agentId to select a configured agent."),
+        }),
+      );
+      expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects a non-string agentId without acquiring a manager", async () => {
     const cfg = createConfig(testState.workspaceDir);

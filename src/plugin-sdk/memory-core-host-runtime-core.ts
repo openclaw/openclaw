@@ -11,6 +11,7 @@ export {
 } from "../agents/tools/common.js";
 export type { AnyAgentTool } from "../agents/tools/common.js";
 export { resolveCronStyleNow } from "../agents/current-time.js";
+export { resolveAgentOperationAgentId } from "../agents/agent-scope-config.js";
 export { resolveConfiguredAgentId, resolveDefaultAgentId } from "../agents/agent-scope.js";
 export { listAgentIds, resolveSessionAgentIds } from "./agent-scope-runtime.js";
 export {
