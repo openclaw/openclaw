@@ -22,7 +22,7 @@ covers transcripts too.
 
 ## Agent search
 
-Each result has a `sessionKey`, `messageId`, `sessionId`, timestamp, role, and short
+Each ordinary search result has a `sessionKey`, `messageId`, `sessionId`, timestamp, role, and short
 excerpt. Pass the three IDs to `sessions_history` to reopen the conversation at that
 message, even if the session was reset since. Use `limit` to set how many messages
 surround it, and do not pass `offset`. If the message no longer exists, the history is
@@ -38,8 +38,9 @@ empty.
 
 - Query words are literal text. Punctuation is not query syntax.
 - Pass `sessionKey` to search one session.
-- For a missing detail, use `recoverCurrent: true` without `sessionKey`. This searches verified user messages within a window of up to 256 indexed messages in the active conversation and returns up to five snippets. Older messages without a recorded origin and assistant replies are excluded. Shared main and global sessions and unverified topics are ineligible. If the snippets are insufficient, ask for clarification instead of widening the search. Ordinary authorized searches and separate history reads still use their own scope.
-- A search without `sessionKey` can match the question you just asked. If all hits come from the current session, use more distinctive words, or find the session with `sessions_list`.
+- For a missing detail, use `recoverCurrent: true` without `sessionKey`. This searches verified user messages within a window of up to 256 indexed messages in the active conversation and returns up to five snippets. Recovery snippets have no `messageId` or `sessionId` for reading neighboring history. The current question, older messages without a recorded origin and assistant replies are excluded. Shared main and global sessions and unverified topics are ineligible. If the snippets are insufficient, ask for clarification instead of widening the search. Ordinary authorized searches and separate history reads still use their own scope.
+- An ordinary search without `sessionKey` can match the question you just asked. If all hits come from the current session, use more distinctive words, or find the session with `sessions_list`.
+- An existing Codex thread keeps its saved search arguments when you upgrade. Start a new thread to use `recoverCurrent` if the option is absent.
 - If the search times out, narrow it. A timeout does not mean that nothing matches.
 - `indexing: true`, or a completeness warning, means that results may be incomplete. Retry shortly.
 

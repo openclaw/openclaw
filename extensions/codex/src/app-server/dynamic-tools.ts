@@ -152,7 +152,7 @@ export function createCodexDynamicToolBridge(params: {
   tools: AnyAgentTool[];
   registeredTools?: readonly CodexToolDescriptor[];
   registeredSpecs?: readonly CodexDynamicToolSpec[];
-  resolveReviewedCatalog?: (tools: CodexDynamicToolSpec[]) => CodexDynamicToolSpec[];
+  resolveBoundCatalog?: (tools: CodexDynamicToolSpec[]) => CodexDynamicToolSpec[];
   requireExactRegisteredDefinitions?: boolean;
   signal: AbortSignal;
   assertCurrent?: () => void;
@@ -278,8 +278,8 @@ export function createCodexDynamicToolBridge(params: {
       functionToolsOnly: params.functionToolsOnly,
     });
   const specs =
-    !inheritedSpecs && params.resolveReviewedCatalog
-      ? params.resolveReviewedCatalog(registeredSpecs)
+    !inheritedSpecs && params.resolveBoundCatalog
+      ? params.resolveBoundCatalog(registeredSpecs)
       : registeredSpecs;
   if (specs !== registeredSpecs) {
     const search = toolMap.get("sessions_search");
@@ -290,7 +290,7 @@ export function createCodexDynamicToolBridge(params: {
       const previous = matchCodexToolDeclaration(search, accepted);
       if (!previous) {
         throw new Error(
-          "Cannot restore the reviewed Codex search tool. Restore the original tools before retrying the acknowledgment.",
+          "Cannot restore the saved Codex search tool. Restore the original tools before retrying.",
         );
       }
       toolMap.set(search.name, previous);

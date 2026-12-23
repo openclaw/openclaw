@@ -27,13 +27,11 @@ import {
   createFakeCodexAppServerClient,
   disabledMcpServerStatus,
 } from "./codex-app-server.test-fixtures.js";
+import * as dynamicToolBuild from "./dynamic-tool-build.js";
 import { createCodexDynamicToolBridge } from "./dynamic-tools.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { resolveCodexNativeSkillIsolation } from "./native-skill-isolation.js";
-import {
-  parseCodexNativeToolCatalog,
-  createReviewedSearchResolver,
-} from "./native-tool-catalog.js";
+import { parseCodexNativeToolCatalog, createBoundSearchResolver } from "./native-tool-catalog.js";
 import {
   flattenCodexDynamicToolFunctions,
   isJsonObject,
@@ -42,6 +40,8 @@ import {
   type JsonValue,
   type RpcRequest,
 } from "./protocol.js";
+import { prepareCodexAttemptConnection } from "./run-attempt-connection.js";
+import { prepareCodexAttemptRuntime } from "./run-attempt-runtime.js";
 import {
   createAgentLifecycleHarness,
   bindProductionHarnessHostCapabilitiesForTest,
@@ -50,6 +50,7 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import { prepareCodexAttemptTools } from "./run-attempt-tool-setup.js";
 import {
   createCodexTestBindingStore,
   readCodexAppServerBinding,
@@ -2971,9 +2972,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
         ...(mode === "restarted"
           ? {
               registeredTools: tools,
-              resolveReviewedCatalog: createReviewedSearchResolver(
-                codexDynamicToolsFingerprint(prior),
-              ),
+              resolveBoundCatalog: createBoundSearchResolver(codexDynamicToolsFingerprint(prior)),
             }
           : { registeredSpecs, requireExactRegisteredDefinitions: mode === "protected" }),
         loading,
@@ -3064,9 +3063,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
       if (mode === "restarted") {
         const currentReview = createCodexDynamicToolBridge({
           ...options,
-          resolveReviewedCatalog: createReviewedSearchResolver(
-            codexDynamicToolsFingerprint(current),
-          ),
+          resolveBoundCatalog: createBoundSearchResolver(codexDynamicToolsFingerprint(current)),
         });
         expect(currentReview.specs).toEqual(current);
         await expect(
@@ -3094,7 +3091,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
 
   it("accepts only the complete reviewed search catalog for a legacy fingerprint", () => {
     const { prior, current } = createSearchUpgrade("direct");
-    const resolve = createReviewedSearchResolver(codexLegacyDynamicToolsFingerprint(prior));
+    const resolve = createBoundSearchResolver(codexLegacyDynamicToolsFingerprint(prior));
     expect(resolve?.(current)).toEqual(prior);
     const changed = [...current, createNamedDynamicTool("message")];
     expect(resolve?.(changed)).toBe(changed);
@@ -3114,7 +3111,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
   });
 
   it.each(["catalog drift", "resume failure", "direct", "searchable"] as const)(
-    "preserves the reviewed thread on acknowledgment after %s",
+    "preserves the reviewed thread on acknowledgment and ordinary continuation after %s",
     async (change) => {
       const { sessionFile, workspaceDir } = createPaths();
       const params = createParams(sessionFile, workspaceDir);
@@ -3167,9 +3164,7 @@ describe("Codex app-server thread lifecycle bindings", () => {
           registeredTools: upgrade.tools,
           loading: change === "direct" ? "direct" : "searchable",
           signal: new AbortController().signal,
-          resolveReviewedCatalog: createReviewedSearchResolver(
-            reviewedBinding?.dynamicToolsFingerprint,
-          ),
+          resolveBoundCatalog: createBoundSearchResolver(reviewedBinding?.dynamicToolsFingerprint),
         });
         const updated = reviewed.specs;
         await expect(
@@ -3188,11 +3183,45 @@ describe("Codex app-server thread lifecycle bindings", () => {
         );
         await endTurn("thread-1");
         delete params.providerReviewAcknowledgment;
-        const next = await startOrResumeThread({ client, params, dynamicTools: upgrade.current });
-        expect(next.threadId).toBe("thread-2");
-        expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).not.toBe(
-          reviewedBinding?.dynamicToolsFingerprint,
-        );
+        const connection = await prepareCodexAttemptConnection({
+          params,
+          options: {
+            bindingStore: testCodexAppServerBindingStore,
+            clientFactory: async () => client,
+            nativeHookRelay: { enabled: false },
+          },
+        });
+        const build = vi
+          .spyOn(dynamicToolBuild, "buildDynamicTools")
+          .mockResolvedValue(upgrade.tools);
+        try {
+          const runtime = await prepareCodexAttemptRuntime(connection);
+          using _ = { [Symbol.dispose]: runtime.nativeExecutionPolicy.release };
+          connection.pluginConfig.codexDynamicToolsLoading =
+            change === "direct" ? "direct" : "searchable";
+          const tools = await prepareCodexAttemptTools(runtime);
+          try {
+            const next = await startOrResumeThread({
+              client,
+              params,
+              dynamicTools: tools.toolBridge.specs,
+            });
+            expect(next.threadId).toBe("thread-1");
+            expect(next.lifecycle.action).toBe("resumed");
+            expect(tools.toolBridge.specs).toEqual(upgrade.prior);
+            expect(tools.toolBridge.availableSpecs).toEqual(upgrade.prior);
+            expect((await readCodexAppServerBinding(sessionFile))?.dynamicToolsFingerprint).toBe(
+              reviewedBinding?.dynamicToolsFingerprint,
+            );
+          } finally {
+            await tools.disposeTools("completed");
+          }
+        } finally {
+          build.mockRestore();
+          connection.releaseBindingAuthority();
+          connection.cancellation.dispose();
+          connection.releaseModelExecution();
+        }
         return;
       }
 

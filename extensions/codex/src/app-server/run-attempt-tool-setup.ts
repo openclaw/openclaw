@@ -36,7 +36,7 @@ import { filterCodexDynamicTools } from "./filter-dynamic-tools.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
 import type { NativePendingChild } from "./native-subagent-monitor-types.js";
 import {
-  createReviewedSearchResolver,
+  createBoundSearchResolver,
   hasCodexNativeToolCatalog,
   loadCodexAttemptNativeToolCatalog,
 } from "./native-tool-catalog.js";
@@ -625,9 +625,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,
       registeredSpecs: nativeSpecs,
-      resolveReviewedCatalog: params.providerReviewAcknowledgment
-        ? createReviewedSearchResolver(mutable.startupBinding?.dynamicToolsFingerprint)
-        : undefined,
+      resolveBoundCatalog: createBoundSearchResolver(
+        mutable.startupBinding?.dynamicToolsFingerprint,
+      ),
       requireExactRegisteredDefinitions:
         nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
       signal: runAbortController.signal,

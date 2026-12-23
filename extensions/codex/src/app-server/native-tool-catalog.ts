@@ -15,7 +15,11 @@ import {
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
-import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
+import {
+  hashCodexAppServerBindingFingerprint,
+  type CodexBindingAuthority,
+  type CodexAppServerThreadBinding,
+} from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
 import {
   areCodexDynamicToolFingerprintsCompatible,
@@ -23,24 +27,31 @@ import {
   codexLegacyDynamicToolsFingerprint,
 } from "./thread-fingerprints.js";
 
-export function createReviewedSearchResolver(reviewedFingerprint: string | undefined) {
-  if (!reviewedFingerprint) {
+export function createBoundSearchResolver(savedFingerprint: string | undefined) {
+  if (!savedFingerprint) {
     return undefined;
   }
   return (tools: CodexDynamicToolSpec[]): CodexDynamicToolSpec[] => {
-    const previous = structuredClone(tools);
-    const search = flattenCodexDynamicToolFunctions(previous).find(
+    const search = flattenCodexDynamicToolFunctions(tools).find(
       (tool) => tool.name === "sessions_search",
     );
     const declaration = search && previousSearchDeclaration(search);
     if (!search || !declaration) {
       return tools;
     }
-    Object.assign(search, declaration);
+    const previous = tools.map((spec) => {
+      if (spec.type === "function") {
+        return spec === search ? declaration : spec;
+      }
+      return spec.tools.includes(search)
+        ? { ...spec, tools: spec.tools.map((tool) => (tool === search ? declaration : tool)) }
+        : spec;
+    });
+    const nextLegacy = codexLegacyDynamicToolsFingerprint(previous);
     return areCodexDynamicToolFingerprintsCompatible({
-      previous: reviewedFingerprint,
-      next: codexDynamicToolsFingerprint(previous),
-      nextLegacy: codexLegacyDynamicToolsFingerprint(previous),
+      previous: savedFingerprint,
+      next: hashCodexAppServerBindingFingerprint(nextLegacy),
+      nextLegacy,
     })
       ? previous
       : tools;
