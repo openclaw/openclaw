@@ -51,7 +51,7 @@ Shell command to run. Gateway-hosted commands containing a literal NUL (U+0000) 
 </ParamField>
 
 <ParamField path="workdir" type="string" default="cwd">
-Working directory. For local execution, relative paths resolve against the session's default cwd. `~` is not expanded.
+Working directory. For local execution, relative paths resolve against the session's default cwd. `~` is not expanded. If the default directory was deleted, set an absolute path to an existing directory.
 </ParamField>
 
 <ParamField path="env" type="object">
