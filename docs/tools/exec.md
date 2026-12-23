@@ -1,148 +1,225 @@
 ---
-summary: "Exec tool usage, stdin modes, and TTY support"
+summary: "Run shell commands with the exec tool: parameters, hosts, background work, and config"
 read_when:
   - Using or modifying the exec tool
   - Debugging stdin or TTY behavior
 title: "Exec tool"
 ---
 
-Run shell commands in the workspace. `exec` is a mutating shell surface: commands can create, edit, or delete files wherever the selected host or sandbox filesystem permits. Disabling OpenClaw filesystem tools such as `write`, `edit`, or `apply_patch` does not make `exec` read-only.
+The `exec` tool runs shell commands. Commands can create, edit, or delete files wherever the host or sandbox allows it.
+Disabling `write`, `edit`, or `apply_patch` does not make `exec` read-only. To control what may run, see
+[Exec approvals](/tools/exec-approvals).
 
-Gateway, sandbox, and worker-local execution support foreground and background execution via `process`. Remote `host=node` execution uses synchronous `system.run` and never creates a `process` session, even when `process` is enabled. If `process` is disallowed, local `exec` also runs synchronously and ignores `yieldMs`/`background`. Background sessions are scoped to their originating session. Child sessions can also manage ancestor processes within the same agent; unrelated session trees and other agents cannot access them.
-
-Completed calls return command output directly. Use `process` only when `exec` reports that a command is still running and provides a `sessionId`; an identifier printed by the command is ordinary output, not a process handle.
-
-Headless node-host commands terminated by an operating-system signal include the signal name in the result, even when no numeric exit code is available. Output printed before termination does not mean the command succeeded.
+- A finished command returns its output. `aggregated` contains exactly what the command wrote. Notes from OpenClaw are in
+  `warningText`, and errors are in `message`.
+- A command that still runs returns a `sessionId`. Use the `process` tool to follow it. See
+  [Background process](/gateway/background-process).
+- Commands on a node (`host=node`) always run in the foreground.
+- If the `process` tool is not allowed, commands run in the foreground and `yieldMs` and `background` are ignored.
+- After a Gateway restart, the agent continues from saved results. It does not run commands again.
 
 ## Host memory protection
 
-On Linux, Gateway-hosted exec commands have a default memory bound across the command's process tree, including foreground, PTY, and background execution. The bound is the smaller of one quarter of host memory (or the process's cgroup memory constraint) and half the memory remaining after the Gateway's own resident usage. There is no fixed ceiling, so the bound scales with available host capacity. No configuration is required.
+On Linux, commands on the Gateway host share one automatic memory limit that protects the Gateway. The limit depends on the
+machine's memory and what the Gateway uses. You do not need to configure anything.
 
-OpenClaw samples resident memory plus swapped private pages and kills the owned process tree when it exceeds the bound. Sampling starts after one second. Trees below half their bound are sampled every five seconds; usage at or above half the bound, or a newly discovered descendant, restores the one-second interval. A fast runaway from a previously quiet tree can therefore take about six seconds to be detected and killed, including sampling overhead. The tool reports `memory-limit`, the observed usage, and the applied limit in MiB; background `process` polling and logs retain the diagnostic. Reduce concurrency or input size, split the work, or move it to a separately resource-limited worker.
+If commands exceed the limit, OpenClaw stops a large one and the result says `memory-limit`. Run fewer commands at once or use smaller
+input, and check what already completed before you retry.
 
-This is a sampled safeguard, not a kernel-enforced ceiling: rapid allocations can overshoot it, shared resident pages may count more than once across processes, and concurrent commands do not share an aggregate budget. Virtual address reservations are not counted. Ordinary child execution retains a tree owner for reparented descendants. PTY monitoring follows the live command's descendants only; daemonized children that reparent outside that tree are not covered. Use `background: true` without PTY for supervised long-running work instead of shell daemonization. Sandbox backends retain their own limits. This watchdog does not apply to remote `host=node`, Codex-native shell commands, or non-Linux hosts.
+This does not apply to sandboxes (they have their own limits), `host=node`, Codex-native shell commands, or other operating systems.
+Terminal (`pty`) commands are tracked less completely; for long work with child processes, use `background: true` without `pty`.
+
+## Host I/O isolation
+
+On Linux, commands also share a disk I/O limit when the Gateway service has CPU, I/O, and memory delegation. If it does not, startup shows
+a warning with instructions. On file systems such as ZFS, only the I/O limit is skipped.
+
+Commands on a Linux host need `prlimit` from util-linux. They do not write core dumps. Docker sandboxes also default to no core dumps;
+change this with `docker.ulimits`.
 
 ## Parameters
 
 <ParamField path="command" type="string" required>
 Shell command to run.
-Gateway-hosted commands containing a literal NUL (U+0000) return an error before process launch; correct the command and retry.
-Empty arguments, newlines, and literal backslash-zero text remain valid and are not rewritten.
 </ParamField>
 
 <ParamField path="workdir" type="string" default="cwd">
-Working directory for the command. For local execution, relative paths resolve against the session's default cwd; `.` keeps that directory. Paths are literal, so `~` is not expanded.
+Working directory. Relative paths start at the session's default directory. `~` is not expanded. If the default directory was deleted, set an absolute path to an existing directory.
 </ParamField>
 
 <ParamField path="env" type="object">
-Key/value environment overrides merged on top of the inherited environment.
+Extra environment variables.
 </ParamField>
 
 <ParamField path="yieldMs" type="number" default="10000">
-Return a running process handle after this delay (ms). On the Gateway and in its sandbox, an ordinary yielded command remains owned by its request: the browser's Stop button and typed `/stop` cancel it. Normal model completion leaves it running.
+Return after this many milliseconds, at most 120000, and let the command continue. The Stop button and `/stop` cancel it. The end of the agent's turn does not.
+</ParamField>
+
+<ParamField path="awaitResults" type="boolean" default="false">
+Wait for the result instead of polling, for example for a test or build. A command that still runs after two minutes returns a process
+handle if it can continue in the background. Takes precedence over `yieldMs`. Cannot be combined with `background: true`.
+
+In [Code Mode](/tools/code-mode/tool-surface#required-results), set `awaitResults: true` on the outer cell.
 </ParamField>
 
 <ParamField path="background" type="boolean" default="false">
-Start a deliberately independent service immediately. Request Stop leaves it running; stop it separately with its process handle. Use `yieldMs` for ordinary work. The process timeout still applies after the tool returns.
+Start a service and return immediately. The Stop button does not end it. Stop it with `process` action `kill`. Session reset, new, delete, or
+archive also stops it.
+
+On these hosts, a service without `pty: true` also survives Gateway restarts (see
+[durable processes](/gateway/background-process#durable-processes)):
+
+- Linux with systemd 250 or later and a user session (`XDG_RUNTIME_DIR` or `DBUS_SESSION_BUS_ADDRESS`)
+- macOS in a logged-in desktop session
+
+Such a service accepts no input; use `pty: true` if it needs input. Its output is saved under `$OPENCLAW_STATE_DIR/processes/`. A managed
+GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and when the
+[secret-egress proxy](/gateway/secrets#secret-egress-proxy) is on, it is an ordinary background process.
+
+On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">
-Limit the command's total lifetime, in **seconds**, overriding the configured exec timeout for this call. Expiry terminates the process even after `background` or `yieldMs` returns a session ID. `yieldMs` controls how long the tool waits before backgrounding. The `process` tool's `timeout` controls how long a poll waits, also in milliseconds.
+Time limit in seconds. `0` turns it off for this call.
 
-Applies to gateway, sandbox, and node `system.run` execution. `timeoutSeconds: 0` disables the exec process timeout for that call. For a persistent service on the gateway or in a sandbox, use `background: true` with `timeoutSeconds: 0`, then stop it with `process` action `kill` when finished. Disabling this timeout does not make the process survive its host or worker shutting down.
+- **Normal commands** (Gateway or sandbox, with the `process` tool): a value below the configured timeout only ends the wait, and the command
+  keeps running until the configured timeout. A higher value gives the command more time.
+- **On a node, with `awaitResults: true`, or without the `process` tool**: the command is stopped. On a
+  [saved SSH machine](#saved-ssh-machines), only the wait ends; the command may still run.
+- **`background: true`**: the lifetime of the service. For a service that runs until you stop it, use `0`.
 
-Codex foreground `node_exec` inherits this budget, including per-agent defaults,
-instead of the ordinary dynamic-tool timeout. Node transport waits remain bounded
-even when the command timer is disabled; Stop and turn cancellation still apply.
-See [Codex timeouts](/plugins/codex-harness-reference/timeouts).
+For Codex, see [Codex timeouts](/plugins/codex-harness/timeouts).
 </ParamField>
 
 <ParamField path="pty" type="boolean" default="false">
-Run in a pseudo-terminal when available. Use for TTY-only CLIs, coding agents, and terminal UIs.
-Sandbox execution does not support PTYs. An explicit request runs without a PTY and returns a warning; use a noninteractive command in the sandbox.
+Run in a terminal, for programs that need one. On a Linux node, the command gets a terminal but no later input. In a sandbox, on an unsupported
+node, or on a cloud worker, it runs without a terminal and returns a warning.
 </ParamField>
 
 <ParamField path="host" type="'auto' | 'sandbox' | 'gateway' | 'node'" default="auto">
-Where to execute. With no `node` argument, omit `host` or use `auto` to inherit the configured exec host, including agent and session overrides. When that configured host is also `auto`, it resolves to `sandbox` when a sandbox runtime is active and `gateway` otherwise. A session that requires a sandbox stays sandboxed regardless of the configured host.
-
-The model-facing schema and code-mode signature list only hosts permitted by the session's host policy, and omit `sandbox` when no sandbox runtime is active. These choices are captured when the tool is created. Node connectivity is checked at execution time.
+Where to run. Omit it to use the configured host. `auto` means `sandbox` when a sandbox is active, otherwise `gateway`. A session that
+requires a sandbox stays sandboxed.
 </ParamField>
 
 <ParamField path="ask" type="'off' | 'on-miss' | 'always'">
-The baseline ask mode is derived from `tools.exec.mode` and host approvals. For channel-origin model calls, per-call `ask` is ignored when the effective host ask is `off`. Otherwise it can only harden to a stricter mode.
+Ask for approval. This can only make the configured policy stricter. For calls from channels, it is ignored when the effective host ask is `off`.
 </ParamField>
 
 <ParamField path="node" type="string">
-Node id/name. With `host` omitted, `node` implies `host=node` and follows the same host policy and approvals. An explicit host other than `node` (including `auto`) conflicts and is rejected before execution; omit `host` or set it to `node`.
+Device name or ID. For a [saved SSH machine](/nodes/node-exec#ssh-machines), use its full ID, such as `ssh:Lab`. Omit `host` or set it to `node`.
 </ParamField>
 
 <ParamField path="elevated" type="boolean" default="false">
-Request elevated mode: escape the sandbox onto the configured host path when the operator permits it. Elevated `full` skips approvals only when the effective security and ask policy already allow `full` and `off`.
+Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the session.
 </ParamField>
 
-Notes:
+## Behavior
 
-- `host` only accepts `auto`, `sandbox`, `gateway`, or `node`. It is not a hostname selector. Hostname-like values are rejected before the command runs.
-- Per-call `host=node` and `host=gateway` are allowed from `auto` only when no sandbox runtime is active. While a sandbox runtime is active, `auto` keeps exec in the sandbox and rejects both overrides. Set `tools.exec.host=node` (or `gateway`) explicitly to run there.
-- With no extra config, `host=auto` still "just works": no sandbox means it resolves to `gateway`. A live sandbox means it stays in the sandbox.
-- `elevated` escapes the sandbox onto the configured host path: `gateway` by default, or `node` when `tools.exec.host=node` (or the session default is `host=node`). It is only available when elevated access is enabled for the current session/provider.
-- `gateway`/`node` approvals are controlled by the host approvals file.
-- `node` requires a paired, connected node that supports `system.run` (companion app or headless node host). With no target set, exec selects the sole eligible node. If multiple eligible nodes are connected, set `exec.node`, `tools.exec.node`, or `/exec node=...` to select one. It never uses the active Canvas target. An explicit or bound target must itself be connected and executable. Completed results identify the selected node alongside command output.
-- Remote `host=node` calls ignore `background`/`yieldMs` and return output when `system.run` finishes. Explicit `background: true` or `yieldMs` requests produce a warning with the execution result, not while approval is pending. No process `sessionId` is returned. For background work on a paired device, use an [OpenClaw worker session](/nodes/session-hosting) with worker-local `exec` and `process`; see [Worker environments](/gateway/background-process#worker-environments).
-- `exec host=node` is the remote shell-execution path for nodes. The legacy `nodes.run` wrapper was removed in 2026.3.31.
-- On non-Windows hosts, exec uses `SHELL` when set. If `SHELL` is `fish`, it prefers `bash` (or `sh`) from `PATH` to avoid fish-incompatible bashisms, then falls back to `SHELL` if neither exists.
-- On Windows hosts, exec prefers PowerShell 7 (`pwsh`) discovery: Program Files, ProgramW6432, then PATH. It falls back to Windows PowerShell 5.1.
-- On non-Windows gateway hosts, bash and zsh exec commands use a startup snapshot. OpenClaw captures sourceable aliases/functions and a small safe environment set from shell startup files into `$OPENCLAW_STATE_DIR/cache/shell-snapshots/`, then sources that snapshot before each exec command. Secret-looking variables are excluded. The in-memory cache keeps up to 128 recently used snapshot keys; evicted keys can reuse fresh snapshots on disk without launching another validation shell. New captures are validated before atomic publication. Sandbox and node exec do not use this snapshot. Set `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` in the Gateway process environment to disable this snapshot path.
-- Host execution (`gateway`/`node`) rejects `env.PATH` and loader overrides (`LD_*`/`DYLD_*`) to prevent binary hijacking or injected code.
-- Exact `"cat"` or empty `GIT_PAGER` and `PAGER` overrides are normalized to empty values, including on node shell-wrapper execution. This disables Git paging without passing an executable pager name through `PATH`. Other programs may interpret an empty `PAGER` differently. Use their noninteractive flags when needed. Other pager commands, paths, whitespace variants, and `MANPAGER` overrides remain blocked.
-- OpenClaw sets `OPENCLAW_SHELL=exec` in the spawned command environment (including PTY and sandbox execution) so shell/profile rules can detect exec-tool context.
-- With the default-off [secret egress proxy](/gateway/secrets#secret-egress-proxy), Gateway-hosted exec receives shared-store `secret` entries only as process-local sentinels. The authenticated loopback proxy substitutes plaintext at outbound HTTPS request time. Each managed process has its own proxy grant, which survives the originating turn and is revoked on process exit, cancellation, timeout, or Gateway shutdown.
-- Shared-store `env` entries are intentionally plaintext and reach Gateway-hosted exec from the next agent run. They do not reach sandbox, remote `node`, ACP, or Codex-native shell execution. Under the Codex harness, use `gateway_exec` for this OpenClaw-managed environment path.
-- With a [managed GitHub identity](/gateway/config-tools#tools.github), Gateway-hosted exec validates the selected profile and binds its credential privately at each process launch. An unavailable profile blocks that local execution with reconnect guidance instead of falling back to native keyring credentials. Running shells retain their launch token. Later exec launches observe refreshes. Codex-native shell does not share this launch binding.
-- Sandboxed exec excludes that identity unless `agents.entries.<id>.tools.github.allowInSandbox: true`. This agent-only opt-in supports Docker and Podman, including role-required sandboxes: the profile is mounted read-only at `/openclaw/github`, and commands receive its managed token and Git author. Effective shared scope refuses injection with a warning; security audit warns for every opt-in. See [sandbox GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
-- Secret egress sets `NODE_USE_ENV_PROXY=1` so supported Node.js global `fetch` clients honor the process-scoped proxy. It does not use `NODE_OPTIONS`.
-- For channel-origin runs, OpenClaw also exposes a narrow sender/chat identity JSON payload in `OPENCLAW_CHANNEL_CONTEXT` when the channel provided those ids.
-- Capable nodes receive channel/subagent routing context separately from custom environment overrides and inject the fixed markers themselves. See [node execution context](/nodes/node-exec#channel-and-subagent-context) for capability negotiation and mixed-version behavior.
-- `exec` cannot run `openclaw channels login` or `/approve` shell commands: `openclaw channels login` is an interactive channel-auth flow, and `/approve` needs to go through the approval command handler, not a shell. Run channel login in a terminal on the gateway host, or use a channel-specific login agent tool when one exists (for example `whatsapp_login`).
-- Important: sandboxing is **off by default**. If sandboxing is off, implicit `host=auto` resolves to `gateway`. Explicit `host=sandbox` requests are still rejected instead of silently running on the gateway host. Enable sandboxing or use `host=gateway` with approvals.
-- Python script preflight checks for common shell-syntax mistakes only inspect files inside the effective `workdir` boundary. If a script path resolves outside `workdir`, the file check is skipped. JavaScript source is left to Node, which returns its normal diagnostics and exit code; statements before a runtime error may already have executed. Separate restrictions on ambiguous Python/Node interpreter commands still apply. Preflight skips entirely when `host=gateway` and the effective policy is `security=full` with `ask=off`.
-- For long-running work that starts now, start it once. When enabled, automatic completion wake can happen after the command exits. New output while the command is still running does not start another turn. Use `process` for logs, status, input, or intervention. Do not emulate scheduling with sleep loops, timeout loops, or repeated polling.
+### Host selection
 
-- When `tools.exec.notifyOnExit=false`, a running result explicitly says that automatic completion wake is disabled, in both its text and structured `followUp`. Later `process poll`, `log`, and `list` results preserve that guidance while the command is running, using the policy captured when it started. If the task needs the result, collect it with `process poll` and a timeout before ending the turn, unless another continuation is already arranged. A running process or active session goal does not arrange that continuation.
-- A background command continuation keeps the original requester's still-current authority, including permitted reviewer models. Another participant's permissions do not replace it, and revoked authority prevents further execution.
-- When an approved async command completes, its continuation uses the normal agent run timeout from `agents.defaults.timeoutSeconds`. The follow-up observer can finish waiting while the accepted agent run continues.
-- Subagent sessions do not receive automatic background-exec wakes. Collect the result with `process poll` before yielding without another completion source.
-- The process owner tracks agent-started background commands. Use the returned process session ID to inspect output, poll, or stop a command; its completion can wake the agent.
-- For work that should happen later or on a schedule, use cron instead of `exec` sleep/delay patterns.
+- Sandboxing is **off by default**, so commands run on the Gateway host. `host=sandbox` is rejected when no sandbox is active.
+- While a sandbox is active, `auto` keeps commands in it and rejects `host=node` and `host=gateway` per call. Set `tools.exec.host` or
+  `/exec host=...` to run there.
+- `host=node` uses the only connected device that can run commands. If there are several, set `tools.exec.node`, the agent's `exec.node`, or
+  `/exec node=...`. SSH machines are never selected automatically.
+- If the node or Gateway is not available, `host=node` fails. It never runs the command locally instead.
+- For background work on another device, use an [OpenClaw worker session](/nodes/session-hosting).
+- `exec denied: executable could not be resolved` means OpenClaw did not find the program. Check the spelling and the Gateway's `PATH`, or
+  use an absolute path.
+
+### Shell and environment
+
+- On macOS and Linux, exec uses `SHELL`. If that is not usable, or is `fish`, it uses `bash` or `sh`. On Windows, it prefers PowerShell 7
+  (`pwsh`), then Windows PowerShell 5.1.
+- On a macOS or Linux Gateway, bash and zsh commands get your shell's aliases, functions, and tool environments such as Conda, asdf, pyenv, and
+  rbenv. Variables that look like secrets are left out. Set `OPENCLAW_EXEC_SHELL_SNAPSHOT=0` in the Gateway environment to turn this off.
+- `env.PATH` and loader variables (`LD_*`, `DYLD_*`) are rejected on hosts.
+- Git paging is off. Custom `GIT_PAGER`, `PAGER`, and `MANPAGER` values are blocked.
+- Commands get `OPENCLAW_SHELL=exec`. Runs from a channel also get sender and chat ids in `OPENCLAW_CHANNEL_CONTEXT`, if the channel provides
+  them. For nodes, see [node execution context](/nodes/node-exec#channel-and-subagent-context).
+- `exec` cannot run `openclaw channels login` or `/approve`. Run channel login in a terminal on the Gateway host, or use a login tool such as
+  `whatsapp_login`.
+
+### Git in shared clones
+
+On a macOS or Linux Gateway and in its Docker and Podman sandboxes, OpenClaw adds a Git wrapper to the agent's `PATH`. It avoids slow downloads in
+partial clones and makes heavy commands in a shared clone take turns. It is not a security boundary. For a second checkout, use `git worktree add`.
+
+What you may notice:
+
+- **A commit seems to be missing.** `git cat-file -e/-t`, `git rev-parse --verify`, and `git merge-base --is-ancestor` check only local
+  objects. Run `git fetch origin <sha> --negotiation-tip=origin/main`, then check with `git rev-parse --verify <sha>^{commit}`.
+- **A history command stops because files are missing.** Put `--` before paths and use a narrower path. You can also set `--since`, or a
+  revision range for `blame`.
+- **A command waits.** Heavy commands in the same clone wait up to 30 seconds for each other.
+- **An option is refused.** In clones with linked worktrees that share `.git/shallow`, `git fetch` and `git pull` refuse `--depth`, `--deepen`,
+  `--shallow-since`, `--shallow-exclude`, `--unshallow`, and `--update-shallow`. Fetch without them. For older history, run
+  `openclaw doctor --fix`. Shared partial clones also refuse `--no-filter`.
+
+### Secrets and identity
+
+- Shared-store `env` entries are plain text. Commands on the Gateway host get them from the next agent run. Sandboxes, nodes, ACP, and
+  Codex-native shell commands do not. With Codex, use `gateway_exec`.
+- With the optional [secret egress proxy](/gateway/secrets#secret-egress-proxy), commands get placeholders instead of `secret` entries. The proxy
+  replaces them in outgoing HTTPS requests.
+- With a [managed GitHub identity](/gateway/config-tools#tools.github), commands on the Gateway host use that profile's credential. If the profile
+  is not available, the command fails and tells you to reconnect. Sandboxes do not get the identity unless you set
+  `agents.entries.<id>.tools.github.allowInSandbox: true` (Docker and Podman only; the security audit warns about it). See
+  [sandbox GitHub identity](/gateway/config-tools/github-identity#sandbox-opt-in).
+
+### Commands exec rejects
+
+In every mode, including `full`, `exec` rejects commands that it cannot check:
+
+- **Control characters:** carriage returns, vertical tabs, or form feeds outside quotes. Convert CRLF to LF, or use `printf '\r'`. Windows
+  accepts CRLF.
+- **Size:** more than 131,072 characters, or more than two shell wrappers such as `bash -c` inside each other. Use a script file.
+- **All commands**, if the command parser cannot load. Restart OpenClaw. If that does not help, reinstall or update it.
+
+### Long-running work and output
+
+- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
+  characters of output. If there is more, the message includes `Full output: <path>`.
+- Output files on the Gateway host are limited to 64 MiB and are deleted with the conversation. Sandboxes and nodes have no output file.
+- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
+  successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
+- Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
+  report the end of a command.
+- For reminders and recurring work, use [automations](/automation/cron-jobs), not sleep or polling loops.
 
 ## Config
 
-| Key                                  | Default                  | Notes                                                                                                                                                              |
-| ------------------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tools.exec.timeoutSeconds`          | `1800`                   | Default per-command exec timeout in seconds. Per-call `timeoutSeconds` overrides it; per-call `timeoutSeconds: 0` disables the exec process timeout.               |
-| `tools.exec.host`                    | `auto`                   | Resolves to `sandbox` when a sandbox runtime is active, `gateway` otherwise.                                                                                       |
-| `tools.exec.mode`                    | host-derived             | Saved execution mode. See [Modes](#modes) below.                                                                                                                   |
-| `tools.exec.reviewer.model`          | configured agent primary | Optional provider/model override for `mode=auto` review.                                                                                                           |
-| `tools.exec.reviewer.timeoutMs`      | `30000`                  | Per-stage timeout for reviewer model preparation and completion before human fallback.                                                                             |
-| `tools.exec.node`                    | unset                    | Selects which paired node runs `host=node` commands, by id, name, or IP. Only needed when more than one eligible node is connected; see [Parameters](#parameters). |
-| `tools.exec.notifyOnExit`            | `true`                   | When true, backgrounded host exec sessions continue through an ordinary turn in their originating session on exit.                                                 |
-| `tools.exec.approvalRunningNoticeMs` | `10000`                  | Emit a single "running" notice when an approval-gated exec runs longer than this (`0` disables).                                                                   |
-| `tools.exec.strictInlineEval`        | `false`                  | See [Inline eval](#inline-eval-strictinlineeval).                                                                                                                  |
-| `tools.exec.commandHighlighting`     | `false`                  | When true, approval prompts can highlight parser-derived command spans in the command text. Set globally or per agent; does not change approval policy.            |
-| `tools.exec.pathPrepend`             | unset                    | Directories to prepend to `PATH` for gateway, sandbox, and owned local native Codex commands.                                                                      |
-| `tools.exec.safeBins`                | unset                    | Stdin-only safe binaries that can run without explicit allowlist entries. See [Safe bins](/tools/exec-approvals-advanced#safe-bins-stdin-only).                    |
-| `tools.exec.safeBinTrustedDirs`      | `/bin`, `/usr/bin`       | Additional explicit directories trusted for `safeBins` path checks. `PATH` entries are never auto-trusted.                                                         |
-| `tools.exec.safeBinProfiles`         | unset                    | Optional custom argv policy per safe bin (`minPositional`, `maxPositional`, `allowedValueFlags`, `deniedFlags`).                                                   |
+| Key                                   | Type                                               | Default                  | Description                                                                                                                  |
+| ------------------------------------- | -------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it. See [Parameters](#parameters).                                      |
+| `tools.exec.host`                     | string                                             | `auto`                   | `auto`, `sandbox`, `gateway`, or `node`. `auto` resolves to `sandbox` when a sandbox runtime is active, otherwise `gateway`. |
+| `tools.exec.mode`                     | string                                             | host-derived             | Saved execution mode. See [Modes](#modes).                                                                                   |
+| `tools.exec.reviewer.model`           | string                                             | configured agent primary | Provider/model for `mode=auto` review.                                                                                       |
+| `tools.exec.reviewer.timeoutMs`       | number                                             | `30000`                  | Reviewer time limit. After that, a human is asked.                                                                           |
+| `tools.exec.reviewer.thinking`        | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | provider default         | Reviewer reasoning effort. Not inherited from the main agent.                                                                |
+| `tools.exec.reviewer.fastMode`        | boolean                                            | provider default         | Request Fast (priority) processing on supported OpenAI Responses and ChatGPT/OAuth routes. May cost more.                    |
+| `tools.exec.node`                     | string                                             | unset                    | Device for `host=node`, by name or ID. Use the full ID for an SSH machine. Needed when several devices qualify.              |
+| `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent a new turn when a background command ends.                                                                    |
+| `tools.exec.notifyOnExitEmptySuccess` | boolean                                            | `true`                   | Do this also for successful commands without output.                                                                         |
+| `tools.exec.approvalRunningNoticeMs`  | number                                             | `10000`                  | Emit one "running" notice when an approval-gated exec runs longer than this. `0` disables it.                                |
+| `tools.exec.strictInlineEval`         | boolean                                            | `false`                  | See [Inline eval](#inline-eval-strictinlineeval).                                                                            |
+| `tools.exec.commandHighlighting`      | boolean                                            | `false`                  | Highlight parts of the command in approval prompts.                                                                          |
+| `tools.exec.pathPrepend`              | string[]                                           | unset                    | Directories to put first on `PATH`. Not used on nodes.                                                                       |
+| `tools.exec.safeBins`                 | string[]                                           | unset                    | Stdin-only safe binaries that run without allowlist entries. See [Safe bins](/tools/exec-approvals#safe-bins-stdin-only).    |
+| `tools.exec.safeBinTrustedDirs`       | string[]                                           | `/bin`, `/usr/bin`       | Extra trusted directories for `safeBins` path checks. `PATH` entries are never auto-trusted.                                 |
+| `tools.exec.safeBinProfiles`          | object                                             | unset                    | Custom argv policy per safe bin (`minPositional`, `maxPositional`, `allowedValueFlags`, `deniedFlags`).                      |
+| `tools.exec.applyPatch.enabled`       | boolean                                            | `true`                   | Enable [`apply_patch`](/tools/apply-patch).                                                                                  |
+| `tools.exec.applyPatch.workspaceOnly` | boolean                                            | `false`                  | Restrict patches to the workspace for host execution.                                                                        |
+| `tools.exec.applyPatch.allowModels`   | string[]                                           | unset                    | Model ids allowed to use `apply_patch`, raw (`gpt-5.4`) or full (`openai/gpt-5.4`). Unset allows all models.                 |
 
-No-approval host exec is the default for gateway and node (`mode=full`) — this comes from the host-policy defaults, not from `host=auto`. If you want approvals/allowlist behavior, set `tools.exec.mode` and tighten the host approvals file. See [Exec approvals](/tools/exec-approvals#yolo-mode-no-approval). To force gateway or node routing regardless of sandbox state, set `tools.exec.host` or use `/exec host=...`.
-
-Example:
+Per-agent overrides live under `agents.entries.<id>.tools.exec`. By default, commands on the Gateway and nodes run without approval (`mode=full`). To change this, see [Modes](#modes). To turn exec off, use `tools.deny: ["exec"]`, globally or per agent.
 
 ```json5
 {
   tools: {
     exec: {
       pathPrepend: ["~/bin", "/opt/oss/bin"],
+      reviewer: { model: "openai/gpt-5.6-terra", thinking: "low", fastMode: true },
     },
   },
 }
@@ -150,87 +227,92 @@ Example:
 
 ### Modes
 
-`tools.exec.mode` is the saved execution mode. Runtime security and approval behavior are derived from it.
+`tools.exec.mode` sets what may run and when to ask.
 
-| Mode        | security    | ask       | Behavior                                                                                                                        |
-| ----------- | ----------- | --------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `deny`      | `deny`      | `off`     | Exec is denied.                                                                                                                 |
-| `allowlist` | `allowlist` | `off`     | Only allowlisted/safe-bin commands run; nothing else is asked.                                                                  |
-| `ask`       | `allowlist` | `on-miss` | Allowlist matches run directly; everything else asks a human.                                                                   |
-| `auto`      | `allowlist` | `on-miss` | Allowlist/safe-bin matches run directly; eligible misses receive an `allow`, `deny`, or `ask` verdict from the native reviewer. |
-| `full`      | `full`      | `off`     | No ordinary policy prompts; see [strict inline eval](#inline-eval-strictinlineeval).                                            |
+| Mode        | security    | ask       | Behavior                                                                                                        |
+| ----------- | ----------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| `deny`      | `deny`      | `off`     | Exec is denied.                                                                                                 |
+| `allowlist` | `allowlist` | `off`     | Only allowlisted or safe-bin commands run; nothing else is asked.                                               |
+| `ask`       | `allowlist` | `on-miss` | Allowlist matches run directly; everything else asks a human.                                                   |
+| `auto`      | `allowlist` | `on-miss` | Allowlist and safe-bin matches run directly; eligible misses get an `allow`, `deny`, or `ask` reviewer verdict. |
+| `full`      | `full`      | `off`     | No ordinary policy prompts; see [strict inline eval](#inline-eval-strictinlineeval).                            |
 
-Use `/exec ask=always` with a message to require human approval for that run. It does not persist to later messages. Use [session permission modes](/gateway/permission-modes) for session-wide policy.
+These modes do not apply to ACP harnesses started with `sessions_spawn`. To block those, use `tools.deny: ["exec"]` or `acp.enabled: false`; see
+[ACP sandbox compatibility](/tools/acp-agents/delivery#sandbox-compatibility).
 
-Auto-review approval is single-use. The reviewer returns `allow`, `deny`, or `ask`: `allow` runs a low- or medium-risk command once. `deny` returns a reason to the agent, which must choose a materially safer alternative or ask the user rather than work around the denial. `ask` requests human approval. Commands containing reviewer-directed text are denied back to the agent so it can rewrite the command. They do not directly escalate to human approval. Reviewer failures, timeouts, and invalid responses also ask a human. On the gateway, three consecutive reviewer denials for a session escalate the third command to human approval. A reviewer allowance or resolved human approval resets the count.
+To require approval for one run, send `/exec ask=always` with your message. For a whole session, use
+[session permission modes](/gateway/permission-modes).
 
-Set `tools.exec.reviewer.thinking` to `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` to choose the reviewer reasoning effort independently of the main agent. For example, `reviewer: { model: "openai/gpt-5.6-terra", thinking: "low" }` requests low-effort reviews. Supported levels are normalized for the selected model. Omit `thinking` to preserve the existing provider default; the reviewer does not inherit the main agent's thinking setting. The same setting is available under `agents.entries.<id>.tools.exec.reviewer`. It also applies to model-backed widget reviews, but does not configure Codex's native Guardian reviewer.
+In `auto` mode, a reviewer model decides on each command that the allowlist does not cover:
 
-Set `tools.exec.reviewer.fastMode` to `true` to request Fast processing on supported OpenAI Responses and ChatGPT/OAuth routes, or `false` for standard processing. For example, `reviewer: { model: "openai/gpt-5.6-terra", thinking: "low", fastMode: true }` requests both low reasoning effort and priority processing. Omit `fastMode` to preserve provider defaults. This setting is independent of the main agent's Fast mode and is also available per agent. Priority processing may cost more and remains subject to provider/model availability; other providers may ignore the setting.
+- `allow` runs a low- or medium-risk command once.
+- `deny` gives the agent a reason. It must choose something safer or ask you.
+- `ask` asks a human. This also happens when the reviewer fails or times out.
 
-Reviewers marked as reasoning models automatically receive a bounded thinking allowance on top of the 1,024-token verdict budget, based on `thinking` (medium when omitted). The request stays within the model's advertised output limit. Non-reasoning reviewers keep the 1,024-token budget. No separate completion-budget setting is needed; an exhausted budget still falls back to human approval.
+The reviewer sees the command and the names of environment variables, but not their values and not the conversation. Some commands always go to
+a human, such as `bash -lc ...`, `env` with assignments, and Codex app-server commands. See
+[Interpreter/runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
 
-Model preparation and completion each receive the configured `tools.exec.reviewer.timeoutMs` budget. A timeout returns to human approval immediately. Pending preparation and provider cleanup remain owned until they settle. Preparation that finishes after its timeout does not start a review.
-
-For embedded agent runs, the reviewer receives a bounded excerpt of the current conversation without secret masking: user requests, assistant text, tool calls, and tool results, labeled by origin. It uses this context to judge whether a command serves the user's request. The excerpt is untrusted evidence, not instructions. Conversation context is unavailable for direct node `system.run` calls and widgets.
-
-On the gateway, commands must still pass the existing mutable-file binding checks before review. Those checks continue to reject heredocs, unresolved executables, and missing script operands. The whole ordinary external dispatch chain—each original wrapper executable and the final command-segment executable—is bound at review time and re-checked before launch: protected executables use resolved real-path identity only, while writable executables also use a content hash. A changed executable resolution, including a new executable earlier on `PATH`, denies the approved run. The committed host approval policy is also revalidated at the final process-spawn boundary, including after asynchronous startup work and before a PTY fallback. Policy revocation blocks a pending launch; it does not stop a process that already started. Identity-only binding does not make an otherwise eligible human approval single-use.
-
-Reviewer-approved unpinned execution requires the complete dispatch chain to be identity-bound: the authorization plan must be complete, use direct transports, and have a recorded executable operand for every wrapper and final executable. Eligible globs and chains preserve their argument expansion while each wrapper and executable is pinned to its bound absolute invocation path. Executable symlinks retain their invocation semantics, including Python virtual environments, while their resolved target and mutable contents remain bound and revalidated. Commands rebuilt from an authorization plan use the prepared runtime environment without loading shell startup snapshots, so aliases, functions, and startup PATH changes cannot replace the approved dispatch. Ordinary full-mode commands retain shell startup customization. Node-host auto-review accepts a prepared pinned direct command, including the node's own built-in POSIX shell transport around one direct absolute executable with static arguments. Bare executable names, unquoted globs, and user-supplied wrappers still require human approval when the gateway cannot inspect the node's in-memory binding. Node executable-identity revalidation covers local policy evaluation through dispatch. Node-host launches also revalidate the committed approval policy after asynchronous preparation. It does not preserve every inner shell executable's identity across a remote human approval wait. See [Interpreter/runtime commands](/tools/exec-approvals-advanced#interpreter%2Fruntime-commands) for that boundary.
-
-Shell `-c` wrappers, `env` with assignments, `xcrun`, BusyBox/Toybox applets, shell `builtin`/`command`/`exec` dispatch, and any other incomplete dispatch chain skip the reviewer with `Exec auto-review skipped: dispatch chain cannot be bound`. In auto mode, these forms take the one-shot human approval path when existing binding checks succeed. Existing binding rejections still apply. Plain commands and transparent `env` without assignments remain eligible when their complete chains are bound. There are no persisted data model changes: binding stays in memory for the approval lifetime.
-
-POSIX login or interactive shell wrappers in the requested command never receive auto-review. When binding succeeds, as with `bash -lc 'printf ok'`, they require human approval because their implicit startup files are outside operand binding. Existing binding rejections still take precedence. Interactive forms rejected as code-loading options remain denied. This applies to wrappers in the requested command. The gateway's ordinary shell startup snapshot is unchanged.
-
-Explicit `ask=always` and commands above the review candidate limit go directly to human approval.
-
-Codex app-server command approvals that are not already decided by explicit runtime or native policy use the human approval route. OpenClaw does not run its configured exec reviewer for these requests because Codex does not expose an enforceable resolved executable that can bind the review decision to the command Codex runs.
+Revoking the host policy blocks a command that has not started. It does not stop a running one.
 
 ### Inline eval (`strictInlineEval`)
 
-`tools.exec.strictInlineEval` is a separate opt-in setting and defaults to `false`. When ordinary host approval evaluation runs, enabling it requires reviewer or explicit approval for recognized inline interpreter-eval forms, even when exec and host policies allow `full`/`off`. Examples include `python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`, `lua -e`, `osascript -e`, and similar forms across other supported interpreters and command carriers (`awk`, `find -exec`, `make`, `sed`, `xargs`, and more). In `mode=auto`, the normal exec approval path may let the native auto reviewer allow a low- or medium-risk one-off command. Direct node-host `system.run` calls still require an explicit approval because they cannot hand the command to a human approval route. A reviewer denial returns to the agent with a reason. `ask` goes to a human. `allow-always` can still persist benign interpreter/script invocations, but inline-eval forms do not become durable allow rules.
+Set `tools.exec.strictInlineEval: true` to require approval for code passed on the command line, even when policy allows `full`/`off`. The default is
+`false`.
 
-Configured `tools.exec.mode: "full"` alone does not skip this check. Gateway execution skips the host approval path in either of these cases:
+It covers `python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`, `lua -e`, `osascript -e`, and forms of `awk`, `find -exec`, `git`, `make`, `sed`, and
+`xargs`. For Git, it covers options that can run commands, such as `-c` shell aliases, `core.pager`, `core.sshCommand`, `core.editor`,
+`core.fsmonitor`, `core.hooksPath`, `--config-env` with these keys, `--upload-pack`, `--receive-pack`, and `--exec`.
 
-- A full-permission session keeps effective security `full` and ask `off`.
-- Elevated-full execution is permitted and both the exec policy and host approvals allow `full`/`off`.
+- In `mode=auto`, the reviewer may allow a low- or medium-risk command.
+- `allow-always` does not save these commands, and `askFallback: "full"` does not allow them.
 
-These paths skip the approval owner that detects strict inline evaluation. Tightening a full session's ask mode restores that evaluation, even when the session still bypasses host approval-file floors. See [Session permission modes](/gateway/permission-modes) and [Elevated mode](/tools/elevated).
-
-For ordinary configured full/off execution without prompts for these forms, leave `strictInlineEval` unset or set it to `false`. `askFallback: "full"` does not satisfy strict inline-eval approval when detection runs.
+<Warning>
+The check does not apply on the Gateway in a full-permission session, or in elevated-full mode when both policies are `full`/`off`. See
+[Session permission modes](/gateway/permission-modes) and [Elevated mode](/tools/elevated).
+</Warning>
 
 ### PATH handling
 
-Gateway-hosted commands use an `openclaw` launcher tied to the running Gateway's installation. Source checkouts pin any inherited TSX preload to that checkout on both Node and Bun, so the launcher also works from an agent workspace outside the checkout.
+- `host=gateway`: uses your login shell's `PATH`, with `tools.exec.pathPrepend` first.
+- `host=sandbox`: uses the container's `PATH`, with `tools.exec.pathPrepend` first.
+- `host=node`: `tools.exec.pathPrepend` does not apply, and the result shows a warning. Set `PATH` in the node's service, or install tools in standard
+  locations.
+- Local Codex commands also use `tools.exec.pathPrepend`. A per-agent list replaces the global one.
 
-Prepared child commands resolve the launcher's concrete path before they start.
-Switching an installation symlink during an update does not redirect a command
-that was already prepared. A fresh `openclaw` invocation follows the updated link.
+The `openclaw` command inside `exec` controls the running Gateway, so `openclaw status` and `openclaw gateway restart` work. Commands do not get the
+Gateway's port, token, or password as environment variables. To reach the Gateway with a different state directory or config, pass `--port` and `--token`.
 
-- `host=gateway`: merges your login-shell `PATH` into the exec environment. `env.PATH` overrides are rejected for host execution. The daemon itself still runs with a minimal `PATH`:
-  - macOS: `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`
-  - Linux: `/usr/local/bin`, `/usr/bin`, `/bin`
-  - To prevent user shell configuration (like `~/.zshenv` or `/etc/zshenv`) from overriding priority paths during startup, `tools.exec.pathPrepend` entries are securely prepended to the final `PATH` inside the shell command right before execution.
-- `host=sandbox`: runs `sh -lc` (login shell) inside the container, so `/etc/profile` may reset `PATH`. OpenClaw prepends `env.PATH` after profile sourcing via an internal env var (no shell interpolation). `tools.exec.pathPrepend` applies here too.
-- Native Codex on an owned local stdio process receives a nonempty configured prefix and Gateway CLI shim ahead of an explicitly configured native shell `PATH`, or the Gateway process `PATH` when no native value is set. Request-level native PATH overrides take precedence over native config files; an explicit empty PATH keeps only the prefix. Per-agent `tools.exec.pathPrepend` overrides the global list, including an empty list. OpenClaw applies this environment to new and resumed native threads without changing native login-shell policy. Codex reapplies the environment after loading a shell snapshot, but shell startup files can still replace `PATH` when snapshots are unavailable or bypassed, or when the command shell starts. Codex's existing `allow_login_shell = false` setting opts out of login-profile startup; it does not suppress every shell startup file. Host PATH entries are not forwarded to sandbox, remote-workspace, or socket-backed Codex execution.
-- `host=node`: only non-blocked env overrides you pass are sent to the node. `env.PATH` overrides are rejected for host execution and ignored by node hosts. If you need additional PATH entries on a node, configure the node host service environment (systemd/launchd) or install tools in standard locations. For Linux login-shell commands, the node re-applies its service PATH after profile startup, ahead of profile-provided entries.
+### Device binding
 
-Per-agent node binding (use the keyed agent ID in config):
+In **Settings → Devices → Device binding**, choose a default device or set one for an agent. **Any device** clears the default; **Use default** clears an agent's override. A device that is gone is marked **Unavailable**.
+
+From the CLI, replace `main` with the agent ID:
 
 ```bash
 openclaw config get agents.entries
 openclaw config set 'agents.entries.main.tools.exec.node' "node-id-or-name"
 ```
 
-Control UI: the **Devices** page includes a small "Exec node binding" panel for the same settings. A saved target can become unresolvable or stop advertising execution support. Its binding then stays selected and is marked **Unavailable**. You can clear it with **Any node** or **Use default**, even when no execution-capable nodes are available. Supported names, addresses, and ID prefixes resolve without rewriting the saved reference.
+### Saved SSH machines
+
+Everyone on the same Gateway shares the [saved SSH machines](/nodes/node-exec#ssh-machines). Anyone who can use an agent can ask it to run commands on that agent's allowed machines, as the SSH account saved for the machine. Access limits apply per agent, not per person.
+
+To restrict an agent, open **Settings → Agents**, choose the agent, then open **Tools → SSH machines**. **All saved machines** includes future additions. With **Selected only**, choose the allowed machines; leave them all off to allow none.
+
+Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. In the Control UI, admins can [add an SSH machine to a request](/nodes/node-exec#ssh-machines) with `/devices`. SSH runs foreground commands only, without `env` overrides or `pty`.
+
+Your exec approval settings apply. In `full` mode, ordinary SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each SSH command, even if it is on the allowlist.
+
+If a command times out, check the remote machine before retrying. The command may still be running.
+
+### macOS Local Network access
+
+A Gateway running as a macOS LaunchAgent can fail to reach LAN devices even when the same command works in Terminal. If commands fail with `EHOSTUNREACH`, check [Local Network permission for the Gateway runtime](/platforms/mac/permissions#local-network-access-for-the-gateway), or run the command on a node that has access with `host=node`.
 
 ### Python environments (`uv`)
 
-In a [uv-managed project](https://docs.astral.sh/uv/guides/projects/), a bare `python` or `python3` uses the interpreter selected by the exec host's `PATH`. If the project environment is not on that path, imports of dependencies installed there can fail with `ModuleNotFoundError`.
-
-Set `workdir` to the project directory and run `uv run python3 script.py` to use its environment. A bare interpreter also works when the project environment is already on `PATH`.
-
-For repeated agent work, record the project convention in the workspace's `AGENTS.md`, for example:
+In a [uv-managed project](https://docs.astral.sh/uv/guides/projects/), a bare `python` uses the interpreter on the exec host's `PATH` and can fail with `ModuleNotFoundError`. Set `workdir` to the project directory and run `uv run python3 script.py`. Record the convention in the workspace `AGENTS.md`:
 
 ```md
 - Run Python scripts from this project with `uv run python3 script.py` so they use its dependencies.
@@ -238,53 +320,33 @@ For repeated agent work, record the project convention in the workspace's `AGENT
 
 ## Session overrides (`/exec`)
 
-Send `/exec host=... node=...` on its own to set **per-session** placement defaults. `security` and `ask` apply to the **current message only**. Include them with the task you want to run. Send `/exec` with no arguments to show the resolved defaults.
-
-Example:
+Send `/exec host=... node=...` on its own to set where commands run in this session. `security` and `ask` apply to the **current message only**, so
+send them together with the task. Send `/exec` alone to see the current values.
 
 ```text
 /exec host=node node=worker-1
 /exec security=allowlist ask=always inspect the build output
 ```
 
-`/exec` is only honored for **authorized senders** through channel allowlists/pairing and access groups. Access-group enforcement is always on. It does not write config. Authorized external channel senders may persist placement defaults. Internal gateway/webchat clients need `operator.admin` to do so. Turn-scoped `security` and `ask` do not require that persistence permission.
+Only **authorized senders** can use `/exec` (channel allowlists, pairing, and access groups). Internal Gateway and webchat clients need
+`operator.admin` to save where commands run. `/exec` does not change the config.
 
-A standalone `/exec security=deny` acknowledges the run-only setting but starts no agent run and does not affect the next message. Use [session permission modes](/gateway/permission-modes) to keep a policy across messages.
-
-The `execSecurity` and `execAsk` fields in `sessions.patch` and `sessions.patchMany` were retired in 2026.8.1. They remain in the wire schema, but requests containing either field (including `null`) are rejected with `INVALID_REQUEST` and replacement guidance. Set `permissionMode` (`read-only`, `guarded`, `workspace`, or `full`) for session-wide policy, or use `/exec` with a message for a single run.
-
-When a session has a permission mode, per-turn `/exec` overrides can only tighten its security and approval policy. For example, `/exec security=deny` blocks exec for that turn even in a full-access session. An override requesting looser security or fewer approvals leaves the session mode's limits unchanged. Full-access sessions bypass host approval-file floors only while effective security remains `full`. Tightening `ask` alone still applies the requested approval level without restoring those floors.
-
-To hard-disable exec, deny it via tool policy (`tools.deny: ["exec"]` or per-agent). Outside the full-access session exception above, host approval-file floors still apply.
+For a session-wide policy, use a [permission mode](/gateway/permission-modes). With one set, `/exec` can only make the policy stricter. In the API, set
+`permissionMode` (`read-only`, `guarded`, `workspace`, or `full`). `sessions.patch` and `sessions.patchMany` reject `execSecurity` and `execAsk` with
+`INVALID_REQUEST`.
 
 ## Exec approvals (companion app / node host)
 
-Sandboxed agents can require per-request approval before `exec` runs on the gateway or node host. See [Exec approvals](/tools/exec-approvals) for the policy, allowlist, and UI flow.
-
-When a human approval can be delivered, ordinary Gateway and node exec calls wait within the current tool call and return the command result after approval. Flows that explicitly request asynchronous follow-up return immediately with `status: "approval-pending"` and an approval id. An `approval-pending` result means the command has not started, so foreground fallback warnings appear only if the approved command actually runs inline. Approved asynchronous runs emit command progress and completion system events (`Exec running` / `Exec finished`). Denied or timed-out approvals are terminal for the host command. See [System events and denials](/tools/exec-approvals#system-events-and-denials) for notification behavior.
-
-On channels with native approval cards/buttons, the agent should rely on that native UI first and only include a manual `/approve` command when the tool result explicitly says chat approvals are unavailable or manual approval is the only path.
+When a command needs approval, the call waits and returns the result after you approve. Some flows return `status: "approval-pending"` with an approval id
+instead; the command has not started yet. If you deny it or it times out, it does not run. See [Exec approvals](/tools/exec-approvals).
 
 ## Allowlist + safe bins
 
-Manual allowlist enforcement matches resolved binary path globs and bare command-name globs. Bare names match only commands invoked through PATH, so `rg` can match `/opt/homebrew/bin/rg` when the command is `rg`, but not `./rg` or `/tmp/rg`.
+In allowlist mode, every part of a pipeline or chain (`;`, `&&`, `||`) must be on the allowlist or be a safe bin. Redirections are not supported.
 
-When `security=allowlist`, shell commands are auto-allowed only if every pipeline segment is allowlisted or a safe bin. Chaining (`;`, `&&`, `||`) and redirections are rejected in allowlist mode unless every top-level segment satisfies the allowlist (including safe bins). Redirections remain unsupported. Durable `allow-always` trust does not bypass that rule: a chained command still requires every top-level segment to match.
-
-`autoAllowSkills` is a separate convenience path in exec approvals, not the same as manual path allowlist entries. For strict explicit trust, keep `autoAllowSkills` disabled.
-
-Use the two controls for different jobs:
-
-- `tools.exec.safeBins`: small, stdin-only stream filters.
-- `tools.exec.safeBinTrustedDirs`: explicit extra trusted directories for safe-bin executable paths.
-- `tools.exec.safeBinProfiles`: explicit argv policy for custom safe bins.
-- allowlist: explicit trust for executable paths.
-
-Do not treat `safeBins` as a generic allowlist, and do not add interpreter/runtime binaries (for example `python3`, `node`, `ruby`, `bash`). If you need those, use explicit allowlist entries and keep approval prompts enabled.
-
-`openclaw security audit` warns when interpreter/runtime `safeBins` entries are missing explicit profiles, and `openclaw doctor --fix` can scaffold missing custom `safeBinProfiles` entries. `openclaw security audit` and `openclaw doctor` also warn when you explicitly add broad-behavior bins such as `jq` back into `safeBins` (`jq` can read environment data and load jq code from modules or startup files, so prefer explicit allowlist entries or approval-gated runs instead). `jq` is denied as a safe bin even when it is explicitly listed. If you explicitly allowlist interpreters, enable `tools.exec.strictInlineEval` to require reviewer or explicit approval for recognized inline forms on the [ordinary approval path](#inline-eval-strictinlineeval).
-
-For full policy details and examples, see [Exec approvals](/tools/exec-approvals-advanced#safe-bins-stdin-only) and [Safe bins versus allowlist](/tools/exec-approvals-advanced#safe-bins-versus-allowlist).
+`safeBins` is only for small filters that read stdin. Do not add interpreters such as `python3`, `node`, or `bash`. See
+[Allowlist](/tools/exec-approvals#allowlist-per-agent), [Safe bins](/tools/exec-approvals#safe-bins-stdin-only), and
+[Safe bins versus allowlist](/tools/exec-approvals#safe-bins-versus-allowlist).
 
 ## Examples
 
@@ -294,16 +356,26 @@ Foreground:
 { "tool": "exec", "command": "ls -la" }
 ```
 
-Ordinary work that yields a handle, then poll:
+Wait for a test or build:
 
 ```json
-{"tool":"exec","command":"npm run build","yieldMs":1000}
+{ "tool": "exec", "command": "npm run build", "awaitResults": true, "timeoutSeconds": 120 }
+```
+
+Follow a command that is still running (`timeout` is at most 30000 ms):
+
+```json
+{"tool":"exec","command":"npm run build"}
 {"tool":"process","action":"poll","sessionId":"<id>","timeout":30000}
 ```
 
-Use `process poll` for on-demand status and bounded waits when no automatic completion wake is available. Avoid rapid status loops; pass a timeout while waiting for a result the current task needs. If automatic completion wake is enabled, the command can wake the session after it exits. New output while it is still running does not wake the session.
+Start background work:
 
-Send keys (tmux-style):
+```json
+{ "tool": "exec", "command": "npm run build", "background": true }
+```
+
+Send keys. Wait for the first output before you send arrow keys, Home, or End:
 
 ```json
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Enter"]}
@@ -311,7 +383,7 @@ Send keys (tmux-style):
 {"tool":"process","action":"send-keys","sessionId":"<id>","keys":["Up","Up","Enter"]}
 ```
 
-For text, use `literal`. For exact input bytes, use `hex`. A mixed request sends literal UTF-8 text, hex bytes, then named keys, in that order:
+Use `literal` for text and `hex` for exact bytes. They are sent in the order text, bytes, keys:
 
 ```json
 {
@@ -324,13 +396,13 @@ For text, use `literal`. For exact input bytes, use `hex`. A mixed request sends
 }
 ```
 
-Submit (send CR only):
+Submit the current line:
 
 ```json
 { "tool": "process", "action": "submit", "sessionId": "<id>" }
 ```
 
-Paste (bracketed by default):
+Paste text. Set `bracketed: true` or `false` to force bracketed paste on or off:
 
 ```json
 { "tool": "process", "action": "paste", "sessionId": "<id>", "text": "line1\nline2\n" }
@@ -338,7 +410,7 @@ Paste (bracketed by default):
 
 ## apply_patch
 
-`apply_patch` is a subtool of `exec` for structured multi-file edits. It is enabled by default and available to any model provider. `allowModels` can restrict it. Use config only when you want to disable it or restrict it to specific models:
+[`apply_patch`](/tools/apply-patch) edits several files in one step. It is on for every model by default. Configure it under `tools.exec.applyPatch`:
 
 ```json5
 {
@@ -350,14 +422,7 @@ Paste (bracketed by default):
 }
 ```
 
-Notes:
-
-- Tool policy still applies. `allow: ["write"]` implicitly allows `apply_patch`.
-- `deny: ["write"]` does not deny `apply_patch`. Deny `apply_patch` explicitly or use `deny: ["group:fs"]` when patch writes should also be blocked.
-- Config lives under `tools.exec.applyPatch`.
-- `tools.exec.applyPatch.enabled` defaults to `true`. Set it to `false` to disable the tool.
-- `tools.exec.applyPatch.workspaceOnly` defaults to `true` (workspace-contained). Set it to `false` only if you intentionally want `apply_patch` to write/delete outside the workspace directory.
-- `tools.exec.applyPatch.allowModels` is an optional allowlist of model ids (raw, like `gpt-5.4`, or full, like `openai/gpt-5.4`). When set, only matching models get the tool. When unset, all models get it.
+`allow: ["write"]` also allows `apply_patch`, but `deny: ["write"]` does not deny it. To deny it, use `deny: ["apply_patch"]` or `deny: ["group:fs"]`.
 
 ## Related
 

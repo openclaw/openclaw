@@ -12,6 +12,7 @@ import {
   COMPUTER_STALE_OBSERVATION,
   COMPUTER_USE_V2_ACTION_NAMES,
 } from "../../plugins/computer-use-contract.js";
+import { validateComputerActParams } from "../../plugins/computer-use-validators.generated.js";
 import { isStringOption } from "../../utils/string-readers.js";
 import { readFiniteNumberParam, readPositiveIntegerParam, readToolStringParam } from "./common.js";
 import type { ComputerObservationState, ComputerToolAction } from "./computer-tool-shared.js";
@@ -163,14 +164,11 @@ export function buildComputerActParams(params: {
   action: ComputerToolAction;
   input: Record<string, unknown>;
   executionId: string;
-  screenIndex: number;
-  displayFrameId?: string;
   refWidth: number;
 }): ComputerActParams {
   const { action, input } = params;
   const wire: Record<string, unknown> = { action, executionId: params.executionId };
   if (POINTER_OR_KEYBOARD_ACTIONS.has(action)) {
-    wire.screenIndex = params.screenIndex;
     wire.refWidth = params.refWidth;
   }
   const elementRef = readToolStringParam(input, "elementRef");
@@ -186,9 +184,6 @@ export function buildComputerActParams(params: {
       wire.x = coordinate[0];
       wire.y = coordinate[1];
     }
-  }
-  if (wire.x !== undefined && params.displayFrameId) {
-    wire.displayFrameId = params.displayFrameId;
   }
   const modifiers =
     MODIFIER_TEXT_ACTIONS.has(action) && typeof input.text === "string" ? input.text.trim() : "";
@@ -251,7 +246,6 @@ export function buildComputerActParams(params: {
       }
       if (action === "get_window_state") {
         copyOptionalBooleanParam(wire, input, "includeScreenshot");
-        // Released nodes capture by default but reject the newer wire field.
         if (wire.includeScreenshot === true) {
           delete wire.includeScreenshot;
         }
@@ -261,8 +255,30 @@ export function buildComputerActParams(params: {
       copyOptionalIntegerParam(wire, input, "maxElements", { min: 1, max: 2_000 });
       break;
     }
+    case "run_steps": {
+      const batch = {
+        ...wire,
+        windowRef: input.windowRef,
+        observationId: input.observationId,
+        steps: input.steps,
+      };
+      if (
+        !validateComputerActParams(batch) ||
+        input.deliveryMode !== undefined ||
+        input.elementRef !== undefined
+      ) {
+        throw new Error(
+          "run_steps needs windowRef, observationId and 1–64 text or click steps. Place element references inside each step. Omit deliveryMode.",
+        );
+      }
+      return batch;
+    }
     case "set_value": {
-      wire.value = readToolStringParam(input, "value", { required: true, allowEmpty: true });
+      wire.value = readToolStringParam(input, "value", {
+        required: true,
+        allowEmpty: true,
+        trim: false,
+      });
       copyDeliveryMode(wire, input);
       break;
     }
@@ -325,7 +341,11 @@ export function buildComputerActParams(params: {
       break;
     }
     case "browser_type": {
-      wire.text = readToolStringParam(input, "text", { required: true, allowEmpty: true });
+      wire.text = readToolStringParam(input, "text", {
+        required: true,
+        allowEmpty: true,
+        trim: false,
+      });
       copyOptionalStringParams(wire, input, "mode");
       copyOptionalBooleanParam(wire, input, "replace");
       break;

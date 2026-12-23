@@ -1,23 +1,11 @@
-/**
- * Store-key owner CPU/allocation benchmark; no Gateway or live state.
- * 10k synthetic keys across 40 agents, 3k batches of 65 client lookups.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-store-key-measure.ts
- * Add --source <saved-session-store-key.ts> for the baseline owner, or
- * --mode allocation for a separate sampled-allocation pass including collected objects.
- * --operation identity measures repeated sharing routing derivation on a frozen
- * 40-agent config; --operation routing includes readSessionRoutingFacts per check.
- * Run five alternating base/candidate pairs per mode. Accept identical output
- * digests with lower CPU/allocation; timing runs are untraced. This does not
- * measure whole-Gateway latency, GC, or model turns.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -94,9 +82,6 @@ const elapsedMs = performance.now() - started;
 const cpu = process.threadCpuUsage(cpuStart);
 const allocation = await inspector?.post("HeapProfiler.stopSampling");
 inspector?.disconnect();
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-}
 const digest = createHash("sha256");
 for (let index = 0; index < inputs.length; index++) {
   digest.update(resolve(index)).update("\n");
@@ -112,7 +97,7 @@ console.log(
     checksum,
     hostLoad,
     ...(allocation
-      ? { sampledBytes: allocated(allocation.profile.head) }
+      ? { sampledBytes: sumSampledHeapBytes(allocation.profile.head) }
       : {
           cpuMs: (cpu.user + cpu.system) / 1000,
           elapsedMs,

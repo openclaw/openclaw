@@ -1,6 +1,8 @@
 import { supportsCurrentWorkerLaunch } from "../../worker/worker-build-identity.js";
+import { usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
+import { isWorkerRetainedWindowOpen } from "./retained-work-window.js";
 
 export type WorkerPlacementCancellationTarget = Readonly<
   Pick<WorkerSessionPlacementRecord, "state" | "generation" | "environmentId" | "activeOwnerEpoch">
@@ -54,6 +56,7 @@ export function assertWorkerSandboxEnvironment(
 ): void {
   if (
     !isWorkerEnvironmentAttachedTo(environment, placement) ||
+    !isWorkerRetainedWindowOpen(environment) ||
     environment.environmentId !== placement.environmentId ||
     (sandbox.backendId === "node" && environment.nodeDeviceId !== sandbox.placementNodeId)
   ) {
@@ -65,12 +68,13 @@ export function isCurrentActiveWorkerEnvironment(
   placement: Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>,
   environment: WorkerEnvironmentRecord | undefined,
 ): boolean {
-  return (
+  return Boolean(
+    environment &&
     isExactAttachedEnvironment(environment, placement) &&
-    environment?.bootstrapReceipt?.bundleHash === placement.workerBundleHash &&
-    // A persisted bundle hash can still match a worker using an older launch shape.
-    // Recovery may reuse only the currently admitted execution-context dialect.
-    supportsCurrentWorkerLaunch(environment?.bootstrapReceipt)
+    isWorkerRetainedWindowOpen(environment) &&
+    environment.bootstrapReceipt?.bundleHash === placement.workerBundleHash &&
+    (!usesGatewayWorkerBundle(environment) ||
+      supportsCurrentWorkerLaunch(environment.bootstrapReceipt)),
   );
 }
 
@@ -85,8 +89,6 @@ export function isFailedWorkerPlacementEnvironmentGone(params: {
   if (params.placement.environmentId === null) {
     return true;
   }
-  // Provisioning persists deterministic allocation intent first; only the configured service
-  // can prove that the corresponding durable environment row was never created or is gone.
   if (!params.environmentService) {
     return false;
   }

@@ -16,7 +16,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { prepareSessionFileWorkspace } from "../session-file-workspace.js";
 import * as workspaceRoots from "../session-workspace-roots.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
@@ -27,19 +27,17 @@ import {
 import type { GatewayClient } from "./types.js";
 
 const hooks = vi.hoisted(() => ({
-  duringSettlement: undefined as (() => Promise<void>) | undefined,
+  duringReadPreparation: undefined as (() => Promise<void>) | undefined,
 }));
 
-// Real settlement; the hook changes session state or cache residency while it is in progress.
-vi.mock("../worker-environments/local-workspace-projection.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../worker-environments/local-workspace-projection.js")>();
+vi.mock("./session-file-read.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-file-read.js")>();
   return {
     ...actual,
-    checkpointLocalWorkspacePath: (async (params) => {
-      await hooks.duringSettlement?.();
-      return await actual.checkpointLocalWorkspacePath(params);
-    }) satisfies typeof actual.checkpointLocalWorkspacePath,
+    prepareSessionFileReadPath: (async (params) => {
+      await hooks.duringReadPreparation?.();
+      return await actual.prepareSessionFileReadPath(params);
+    }) satisfies typeof actual.prepareSessionFileReadPath,
   };
 });
 
@@ -50,7 +48,7 @@ const expectedHash = createHash("sha256").update(preview).digest("hex");
 const file = (root: string) => path.join(root, "preview.html");
 const readPreview = (root: string) => fs.readFileSync(file(root), "utf8");
 afterEach(() => {
-  hooks.duringSettlement = undefined;
+  hooks.duringReadPreparation = undefined;
 });
 
 function successful(response: Awaited<ReturnType<typeof dispatch>>) {
@@ -60,26 +58,20 @@ function successful(response: Awaited<ReturnType<typeof dispatch>>) {
   return response.mock.calls[0]?.[1];
 }
 
-async function dispatch(
+function dispatch(
   method: "sessions.files.list" | "sessions.files.get" | "sessions.files.download",
   filePath?: string,
   client: GatewayClient | null = null,
 ) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: method,
-      method,
-      params: { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
+  return dispatchAuthorizationRequest(
+    method,
+    { sessionKey: key, agentId: "main", ...(filePath ? { path: filePath } : {}) },
+    {
+      client,
+      context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
+      extraHandlers: sessionsFilesHandlers,
     },
-    client,
-    context: createDirectChatContext({ getRuntimeConfig: () => ({}) }),
-    respond,
-    isWebchatConnect: () => false,
-    extraHandlers: sessionsFilesHandlers,
-  });
-  return respond;
+  );
 }
 
 async function seedWorktreeSession(workspaceDir: string) {
@@ -128,7 +120,6 @@ function seedReplicaPressure(env: NodeJS.ProcessEnv) {
     const selected = await read([key]);
     expect(retained()?.entries[0]?.entry.sessionId).toBe("worktree-session");
     const first = await read(siblingKeys.slice(0, 64));
-    // A legitimate metadata publication can refresh the target between worker reads.
     await sessions.upsertSessionEntryCore(scope, {
       ...selected.entries[0]!.entry,
       label: "Updated while reading files",
@@ -136,7 +127,6 @@ function seedReplicaPressure(env: NodeJS.ProcessEnv) {
     const second = await read(siblingKeys.slice(64));
     const identity = second.databaseIdentity;
     assert(identity);
-    // Install the committed sibling rows together so eviction cannot depend on read timing.
     retainSessionActorEntryFacts(
       {
         kind: "file",
@@ -198,6 +188,19 @@ describe("sessions.files for managed-worktree sessions", () => {
       expect(opened.mock.calls[0]?.[1]).toMatchObject({
         source,
         file: { content: preview },
+      });
+      fs.writeFileSync(path.join(entry.spawnedCwd, "oversized.log"), "x".repeat(300 * 1024));
+      const oversized = await dispatch("sessions.files.get", "oversized.log");
+      expect(oversized.mock.calls[0]?.[0]).toBe(false);
+      expect(oversized.mock.calls[0]?.[2]).toMatchObject({
+        code: "INVALID_REQUEST",
+        details: {
+          type: "session_file_too_large",
+          maxPreviewBytes: 256 * 1024,
+          size: 300 * 1024,
+          root: state.workspaceDir,
+          source,
+        },
       });
       const replacement = path.join(state.workspaceDir, "replacement");
       fs.mkdirSync(replacement);
@@ -289,12 +292,12 @@ describe("sessions.files for managed-worktree sessions", () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const evict = seedReplicaPressure(state.env);
       await seedWorktreeSession(state.workspaceDir);
-      hooks.duringSettlement = async () => {
-        hooks.duringSettlement = undefined;
+      hooks.duringReadPreparation = async () => {
+        hooks.duringReadPreparation = undefined;
         await evict();
       };
       const response = await dispatch("sessions.files.get", "preview.html");
-      expect(hooks.duringSettlement).toBeUndefined();
+      expect(hooks.duringReadPreparation).toBeUndefined();
       expect(successful(response)).toMatchObject({ file: { content: preview } });
     });
   });
@@ -323,11 +326,11 @@ describe("sessions.files for managed-worktree sessions", () => {
     });
   });
 
-  it("refuses the read when the session moves to another worktree during settlement", async () => {
+  it("refuses the read when the session moves to another worktree during read preparation", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const entry = await seedWorktreeSession(state.workspaceDir);
-      hooks.duringSettlement = async () => {
-        hooks.duringSettlement = undefined;
+      hooks.duringReadPreparation = async () => {
+        hooks.duringReadPreparation = undefined;
         await sessions.upsertSessionEntryCore(scope, {
           ...entry,
           updatedAt: 2,
@@ -335,7 +338,7 @@ describe("sessions.files for managed-worktree sessions", () => {
         });
       };
       const response = await dispatch("sessions.files.get", "preview.html");
-      expect(hooks.duringSettlement).toBeUndefined();
+      expect(hooks.duringReadPreparation).toBeUndefined();
       expect(response).toHaveBeenCalledOnce();
       expect(response.mock.calls[0]?.[0]).toBe(false);
       expect(response.mock.calls[0]?.[2]).toMatchObject({

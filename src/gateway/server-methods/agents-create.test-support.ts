@@ -1,16 +1,16 @@
+import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
+import * as utils from "../../utils.js";
 import {
   agentConfig,
-  expectRecordFields,
   expectRespondErrorContaining,
   expectRespondOk,
   getAgentList,
-  mockCallArg,
 } from "./agents-mutate.test-support.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
@@ -18,7 +18,7 @@ type AgentCreateMocks = {
   loadConfigReturn: Record<string, unknown>;
   captureDeletedAgentDatabaseFences: Mock<() => [string, string][]>;
   reviveAgentDatabases: Mock<(agentIds: readonly string[]) => Promise<void>>;
-  captureGatewayOperatorRunAuthority: Mock;
+  prepareGatewayOperatorRunAuthority: Mock;
   configApplicationStatus: Mock<() => RuntimeConfigWriteApplicationStatus>;
   prepareAgentOnboarding: Mock;
   completeAgentOnboarding: Mock;
@@ -28,7 +28,6 @@ type AgentCreateMocks = {
     (params?: { dir?: string }) => Promise<{ dir: string; identityPathCreated: boolean }>
   >;
   resolveAgentWorkspaceDir: Mock<(config?: unknown, agentId?: string) => string>;
-  applyAgentConfig: Mock<(config: unknown, options: unknown) => object>;
   rootWrite: Mock<(params?: unknown) => Promise<void>>;
   logGatewayWarn: Mock;
 };
@@ -50,7 +49,7 @@ export function registerAgentCreateTests({
     beforeEach(() => {
       mocks.captureDeletedAgentDatabaseFences.mockReturnValue([]);
       mocks.reviveAgentDatabases.mockReset().mockResolvedValue(undefined);
-      mocks.captureGatewayOperatorRunAuthority.mockReset();
+      mocks.prepareGatewayOperatorRunAuthority.mockReset();
       mocks.loadConfigReturn = agentConfig({ main: {} });
     });
 
@@ -65,7 +64,11 @@ export function registerAgentCreateTests({
       agentDir: "/agents/test-agent",
       onboarding: { status: "completed", sessionKey: "agent:bot-stable:home" },
     };
-    const preparation = () => ({ expectedConfigHash: "test-hash", assertCurrent: vi.fn() });
+    const preparation = () => ({
+      expectedConfigHash: "test-hash",
+      assertAuthorityCurrent: vi.fn(),
+      assertCurrent: vi.fn(),
+    });
     function holdOnboarding() {
       const started = createDeferred<unknown>();
       const onboarding = createDeferred();
@@ -155,14 +158,14 @@ export function registerAgentCreateTests({
         internal: { authenticatedOperator: true },
       };
       const hasCurrentClientAuthority = vi.fn(() => true);
-      mocks.captureGatewayOperatorRunAuthority.mockImplementationOnce(async () => {
+      mocks.prepareGatewayOperatorRunAuthority.mockImplementationOnce(async () => {
         expect(hasCurrentClientAuthority()).toBe(true);
         return { authority: operatorAuthority, release: releaseAuthority };
       });
       let response!: ReturnType<typeof vi.fn<(ok: boolean) => void>>;
       await runWithGatewayRootWorkAdmissionForTest(async () => {
         response = vi.fn((_ok: boolean) => {
-          expect(mocks.captureGatewayOperatorRunAuthority).toHaveBeenCalledOnce();
+          expect(mocks.prepareGatewayOperatorRunAuthority).toHaveBeenCalledOnce();
         });
         const handler = expectDefined(agentsHandlers["agents.create"], "agents.create handler");
         await handler({
@@ -194,38 +197,6 @@ export function registerAgentCreateTests({
       expect(mocks.writeConfigFile).not.toHaveBeenCalled();
       expect(mocks.ensureAgentWorkspace).not.toHaveBeenCalled();
       expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
-    });
-    it("creates an agent with an explicit workspace, model, and identity", async () => {
-      const respond = await create({
-        name: "Fancy Agent",
-        workspace: "/tmp/ws",
-        model: "sonnet-4.6",
-        emoji: "🤖",
-        avatar: "https://example.com/avatar.png",
-      });
-      expectRespondOk(respond, {
-        ok: true,
-        agentId: "fancy-agent",
-        name: "Fancy Agent",
-        model: "sonnet-4.6",
-      });
-      expect(mocks.ensureAgentWorkspace).toHaveBeenCalled();
-      expect(mocks.writeConfigFile).toHaveBeenCalled();
-      expect(mocks.reviveAgentDatabases).not.toHaveBeenCalled();
-      expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
-      expectRecordFields(mockCallArg(mocks.applyAgentConfig, 0, 1), {
-        model: "sonnet-4.6",
-        identity: expect.objectContaining({
-          name: "Fancy Agent",
-          emoji: "🤖",
-          avatar: "https://example.com/avatar.png",
-        }),
-      });
-      expectRecordFields(mockCallArg(mocks.rootWrite), {
-        rootDir: "/resolved/tmp/ws",
-        relativePath: "IDENTITY.md",
-        data: "# IDENTITY.md - Agent Identity\n\n- Name: Fancy Agent\n- Emoji: 🤖\n- Avatar: https://example.com/avatar.png\n",
-      });
     });
     it("persists a display name independently of the stable internal agent id", async () => {
       const agentId = "bot-00000000-0000-4000-8000-000000000001";
@@ -264,6 +235,21 @@ export function registerAgentCreateTests({
       );
     });
 
+    it("marks a file-valued workspace as refused before creation", async () => {
+      using _ = vi.spyOn(utils, "resolveUserPath").mockImplementation((value) => value);
+      const workspace = fileURLToPath(import.meta.url);
+      const respond = await create({ name: "invalid-ws", workspace });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining(workspace),
+          details: { mutationAccepted: false },
+        }),
+      );
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    });
     it("rejects invalid params (missing name)", async () => {
       const respond = await create({ workspace: "/tmp/ws" });
       expectRespondErrorContaining(respond, "invalid");

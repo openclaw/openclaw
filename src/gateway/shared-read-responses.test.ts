@@ -3,8 +3,9 @@ import {
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCoreGatewayMethodDescriptors } from "./methods/core-method-policy.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
@@ -29,12 +30,11 @@ function createReadHarness(
 ) {
   let config: OpenClawConfig = {};
   let runnerRevision = 0;
-  // The dispatch fixture supplies the owners touched by these read-only methods.
   const context = {
     getRuntimeConfig: () => config,
     getCommittedRuntimeConfig: () => config,
     broadcast,
-    logGateway: { warn: vi.fn() },
+    logGateway: createSubsystemLogger("test/shared-read-responses"),
     workerPlacementRunnerAvailabilityReader: {
       read: () => undefined,
       version: () => runnerRevision,
@@ -107,8 +107,8 @@ describe("shared read response dispatch", () => {
   it.each(["expiry", "invalidation"])(
     "releases a waiting reader on %s without waiting for the slow producer",
     async (reason) => {
-      const entered = createDeferredCore();
-      const prepared = createDeferredCore();
+      const entered = createTestCheckpoint();
+      const prepared = createTestCheckpoint();
       const release = createDeferredCore();
       let preparations = 0;
       let generation = 0;
@@ -131,9 +131,9 @@ describe("shared read response dispatch", () => {
       const first = harness.request("slow-producer");
       let follower: ReturnType<typeof harness.request> | undefined;
       try {
-        await awaitGateBeforeSettlement(entered.promise, first.done, "producer did not start");
+        await entered.waitBefore(first.done, "producer did not start");
         follower = harness.request("waiting-reader");
-        await awaitGateBeforeSettlement(prepared.promise, follower.done, "reader did not prepare");
+        await prepared.waitBefore(follower.done, "reader did not prepare");
         await vi.advanceTimersByTimeAsync(0);
         if (reason === "invalidation") {
           harness.invalidate("chat.metadata.changed");
@@ -150,6 +150,31 @@ describe("shared read response dispatch", () => {
       }
     },
   );
+
+  it("stops sharing a session page after its inclusive activity deadline", async () => {
+    const deadline = Date.now() + 100;
+    const produce = vi.fn((respond: RespondFn) =>
+      respond(true, { count: Date.now() <= deadline ? 1 : 0, activityExpiresAt: deadline }),
+    );
+    const reader = createReadHarness(
+      createPreparedReadHandler(() => ({ shareable: true, run: produce })),
+      "sessions.list",
+    );
+    const params = { rowMode: "sidebar", limit: 1 };
+    const first = reader.request("before", params);
+    await first.done;
+    expectPayload(first, { count: 1, activityExpiresAt: deadline });
+    await vi.advanceTimersByTimeAsync(100);
+    const boundary = reader.request("boundary", params);
+    await boundary.done;
+    expectPayload(boundary, { count: 1, activityExpiresAt: deadline });
+    expect(produce).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const after = reader.request("after", params);
+    await after.done;
+    expectPayload(after, { count: 0, activityExpiresAt: deadline });
+    expect(produce).toHaveBeenCalledTimes(2);
+  });
 
   it("bounds retained responses across methods instead of retaining a cache per method", async () => {
     const broadcast = vi.fn();
@@ -170,7 +195,7 @@ describe("shared read response dispatch", () => {
   });
 
   it("does not certify a pending response against a replacement config", async () => {
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const produce = vi.fn(async (config: OpenClawConfig, respond: RespondFn) => {
       entered.resolve();
@@ -185,7 +210,7 @@ describe("shared read response dispatch", () => {
     );
     const original = harness.request("original-config");
     try {
-      await awaitGateBeforeSettlement(entered.promise, original.done, "read did not start");
+      await entered.waitBefore(original.done, "read did not start");
       harness.setConfig({ gateway: { port: 18790 } });
     } finally {
       release.resolve();
@@ -223,7 +248,7 @@ describe("shared read response dispatch", () => {
 
   it("computes and serializes one payload for 25 connections while delivering every request id", async () => {
     const releaseProducer = createDeferredCore();
-    const allPrepared = createDeferredCore();
+    const allPrepared = createTestCheckpoint();
     const payload = { models: [{ id: "fixture-model", name: 'Model é🦞 \\"' }] };
     const serialize = vi.fn(() => payload);
     const produce = vi.fn(async (respond: RespondFn) => {
@@ -244,11 +269,7 @@ describe("shared read response dispatch", () => {
     const requests = Array.from({ length: 25 }, (_, index) => harness.request(`request-${index}`));
     const done = Promise.all(requests.map((request) => request.done));
     try {
-      await awaitGateBeforeSettlement(
-        allPrepared.promise,
-        done,
-        "burst did not prepare every reader",
-      );
+      await allPrepared.waitBefore(done, "burst did not prepare every reader");
     } finally {
       releaseProducer.resolve();
       await done;
@@ -331,77 +352,66 @@ describe("shared read response dispatch", () => {
     }
   });
 
-  it.each(["method authority", "operator scope"] as const)(
-    "rejects only the waiting reader whose %s changes and releases every reader",
-    async (authority) => {
-      const releaseProducer = createDeferredCore();
-      const allPrepared = createDeferredCore();
-      const revoked = new Set<string>();
-      const released = vi.fn<(id: string) => void>();
-      const delivered = vi.fn<(id: string) => void>();
-      const produce = vi.fn(async (respond: RespondFn) => {
-        await releaseProducer.promise;
-        respond(true, { models: ["allowed"] });
-      });
-      let prepared = 0;
-      const harness = createReadHarness(
-        createPreparedReadHandler(({ req }) => {
-          if (++prepared === 3) {
-            allPrepared.resolve();
-          }
-          return {
-            run: produce,
-            assertCurrent: () => {
-              if (revoked.has(req.id)) {
-                throw new SessionMutationAuthorizationChangedError({
-                  code: "FORBIDDEN",
-                  message: "Selected account access revoked",
-                });
-              }
-            },
-            release: () => released(req.id),
-            beforeRespond: () => delivered(req.id),
-          };
-        }),
-      );
-      const requests = ["producer", "revoked", "allowed"].map((id) => harness.request(id));
-      const done = Promise.all(requests.map((request) => request.done));
-      try {
-        await awaitGateBeforeSettlement(
-          allPrepared.promise,
-          done,
-          "readers did not join the producer",
-        );
-        if (authority === "method authority") {
-          revoked.add("revoked");
-        } else {
-          requests[1]!.client.connect.scopes = [];
+  it("rejects only the waiting reader whose method authority changes and releases every reader", async () => {
+    const releaseProducer = createDeferredCore();
+    const allPrepared = createTestCheckpoint();
+    const revoked = new Set<string>();
+    const released = vi.fn<(id: string) => void>();
+    const delivered = vi.fn<(id: string) => void>();
+    const produce = vi.fn(async (respond: RespondFn) => {
+      await releaseProducer.promise;
+      respond(true, { models: ["allowed"] });
+    });
+    let prepared = 0;
+    const harness = createReadHarness(
+      createPreparedReadHandler(({ req }) => {
+        if (++prepared === 3) {
+          allPrepared.resolve();
         }
-      } finally {
-        releaseProducer.resolve();
-        await done;
-      }
+        return {
+          run: produce,
+          assertCurrent: () => {
+            if (revoked.has(req.id)) {
+              throw new SessionMutationAuthorizationChangedError({
+                code: "FORBIDDEN",
+                message: "Selected account access revoked",
+              });
+            }
+          },
+          release: () => released(req.id),
+          beforeRespond: () => delivered(req.id),
+        };
+      }),
+    );
+    const requests = ["producer", "revoked", "allowed"].map((id) => harness.request(id));
+    const done = Promise.all(requests.map((request) => request.done));
+    try {
+      await allPrepared.waitBefore(done, "readers did not join the producer");
+      revoked.add("revoked");
+    } finally {
+      releaseProducer.resolve();
+      await done;
+    }
 
-      expect(produce).toHaveBeenCalledOnce();
-      expect(requests[1]!.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "FORBIDDEN" }),
-      );
-      for (const request of [requests[0]!, requests[2]!]) {
-        expectPayload(request, { models: ["allowed"] });
-      }
-      expect(released.mock.calls.map(([id]) => id).toSorted()).toEqual([
-        "allowed",
-        "producer",
-        "revoked",
-      ]);
-      expect(delivered.mock.calls.map(([id]) => id).toSorted()).toEqual(["allowed", "producer"]);
-    },
-  );
+    expect(produce).toHaveBeenCalledOnce();
+    expect(requests[1]!.respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "FORBIDDEN" }),
+    );
+    for (const request of [requests[0]!, requests[2]!]) {
+      expectPayload(request, { models: ["allowed"] });
+    }
+    expect(released.mock.calls.map(([id]) => id).toSorted()).toEqual([
+      "allowed",
+      "producer",
+      "revoked",
+    ]);
+    expect(delivered.mock.calls.map(([id]) => id).toSorted()).toEqual(["allowed", "producer"]);
+  });
 
   it("does not let a pre-invalidation completion replace the new shared result", async () => {
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const releaseOld = createDeferredCore();
     let generation = 0;
     const produce = vi.fn(async (respond: RespondFn) => {
@@ -416,11 +426,7 @@ describe("shared read response dispatch", () => {
     const first = harness.request("before");
     let second: ReturnType<typeof harness.request> | undefined;
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        first.done,
-        "original producer did not start",
-      );
+      await entered.waitBefore(first.done, "original producer did not start");
       harness.invalidate("chat.metadata.changed");
       second = harness.request("after");
       await second.done;

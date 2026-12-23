@@ -4,7 +4,10 @@ import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { sqliteSessionIdWriteScope } from "../../infra/sqlite-database-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
-import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
+import type {
+  AgentDatabaseExecutionFileIdentity,
+  OpenClawAgentDatabaseExecution,
+} from "../../state/openclaw-agent-execution-contract.js";
 import { executeOpenClawAgentWorkerPublication } from "../../state/openclaw-agent-worker-store.js";
 import type { SessionEntryLifecycleUpsert } from "./session-accessor.lifecycle-types.js";
 import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
@@ -63,7 +66,6 @@ function runSessionLifecyclePlanningInWorker<Key extends keyof SessionLifecycleP
   );
 }
 
-/** Keep builders outside SQL while retaining the caller's physical FIFO and exact source. */
 export async function projectSessionEntryLifecycleMutationInWorker(
   params: SessionLifecyclePlanningOwner & {
     execution: OpenClawAgentDatabaseExecution;
@@ -104,7 +106,6 @@ export async function projectSessionEntryLifecycleMutationInWorker(
     })),
   });
   if (prepared.reuseEntry) {
-    // The worker accepted this exact frozen preimage's receipt; builders still own their copies.
     prepared.store[sessionKey!] = retained!.entry!;
   }
   const upsertedEntries = await buildProjectedLifecycleUpserts(
@@ -121,11 +122,22 @@ export async function projectSessionEntryLifecycleMutationInWorker(
       archiveRecovery: prepared.archiveRecovery,
     };
   }
-  return runSessionLifecyclePlanningInWorker(params, "finish", {
-    ...prepared,
+  for (const preparedUpsert of upsertedEntries) {
+    if (preparedUpsert.routeContext) {
+      preparedUpsert.routeContext = structuredClone(preparedUpsert.routeContext);
+    }
+    if (preparedUpsert.resetBoundary) {
+      preparedUpsert.resetBoundary = structuredClone(preparedUpsert.resetBoundary);
+    }
+  }
+  return {
+    ...(await runSessionLifecyclePlanningInWorker(params, "finish", {
+      store: prepared.store,
+      selected: prepared.selected,
+      archiveDirectory: params.input.archiveDirectory,
+    })),
     upsertedEntries,
-    archiveDirectory: params.input.archiveDirectory,
-  });
+  };
 }
 
 export function commitSessionLifecycleProjectionInWorker(params: {
@@ -138,7 +150,7 @@ export function commitSessionLifecycleProjectionInWorker(params: {
     candidate: SessionLifecycleProjectionCommitted,
     operation: RetainedWorkerTransactionAdmission,
   ) => void;
-  onLifecycleCommitted?: () => void;
+  onLifecycleCommitted?: (source?: AgentDatabaseExecutionFileIdentity) => void;
   afterCommitted?: (context: SessionEntryCommitContext) => Promise<void>;
 }) {
   return runSessionEntryWorkerOperation<
@@ -154,8 +166,8 @@ export function commitSessionLifecycleProjectionInWorker(params: {
     candidateKind: "session-lifecycle-projection",
     run: (worker, commit) =>
       commit(() => worker.execute({ type: "session.lifecycle.project", input: params.input })),
-    onAcknowledged(candidate) {
-      params.onLifecycleCommitted?.();
+    onAcknowledged(candidate, fileIdentity) {
+      params.onLifecycleCommitted?.(fileIdentity);
       for (const sessionId of candidate.projectionReconcileSessionIds) {
         startSessionTranscriptIndexReconcile({ ...params.database, preferredSessionId: sessionId });
       }
@@ -176,6 +188,9 @@ export function commitSessionLifecycleProjectionInWorker(params: {
           published.current,
           published.prepared,
         );
+      }
+      for (const sessionKey of candidate.result.publicShareRevokedKeys ?? []) {
+        emitSessionLifecycleEvent({ agentId: params.input.agentId, sessionKey, reason: "sharing" });
       }
       await params.afterCommitted?.(context);
       return candidate.result;

@@ -2,8 +2,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  GatewayErrorDetailCodes,
   missingScopeErrorShape,
-  type SessionsPatchManyResult,
   type SessionsPatchManyParams,
   type SessionsPatchParams,
   validateSessionsAssignOwnerParams,
@@ -23,7 +23,8 @@ import {
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { operatorSessionCap } from "../operator-role-policy.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
@@ -33,7 +34,10 @@ import {
 } from "../session-identity-projection.js";
 import { loadSessionLifecycleRuntime } from "../session-lifecycle-runtime-loader.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
+import { usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
+import { prepareSessionRowSharing, withReadySessionRows } from "../session-row-prepared-read.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import {
   authorizeIncognitoSessionTarget,
@@ -49,13 +53,37 @@ import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { SessionPatchTargetIdentity } from "./session-unread-ack.js";
+import { admitArchiveUndo } from "./sessions-patch-archive-undo.js";
 import { startSessionPatchDiagnostics } from "./sessions-patch-diagnostics.js";
 import { executeSessionPatchMutations } from "./sessions-patch-engine.js";
 import { createCommitGuard } from "./sessions-patch-errors.js";
+import { patchPersonalSessionPins } from "./sessions-patch-personal-pins.js";
+import { projectSessionPatchManyResult } from "./sessions-patch-response.js";
+import { getDeferredSelfSnoozeChat } from "./sessions-patch-self-snooze.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import { sharingExpectedEntry } from "./sessions-sharing-authority.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+function filterSidebarParent(
+  entry: { $sidebarParentKey?: string },
+  agentId: string,
+  { context, client }: Pick<GatewayRequestHandlerOptions, "context" | "client">,
+) {
+  const parentKey = entry.$sidebarParentKey;
+  if (parentKey) {
+    const projection = getSessionRowProjection(context);
+    const parent = projection?.sharingTargetState({ key: parentKey, agentId });
+    const readable =
+      projection &&
+      parent?.status === "ready" &&
+      parent.target.canonicalKey === parentKey &&
+      prepareSessionRowSharing(projection.getPolicyConfig(), client).canReadTarget(parent.target);
+    if (!readable) {
+      delete entry.$sidebarParentKey;
+    }
+  }
+}
 
 function createSessionPatchHandler(
   method: "sessions.patch" | "sessions.patchMany",
@@ -73,7 +101,7 @@ function createSessionPatchHandler(
     const requestAuthority = readGatewayRequestMutationAuthority(options);
     const diagnostics = startSessionPatchDiagnostics(method);
     let archivedSessionsCommitted = false;
-    let preparingOperator: ReturnType<typeof captureGatewayOperatorRunAuthority> | undefined;
+    let preparingOperator: ReturnType<typeof prepareGatewayOperatorRunAuthority> | undefined;
     try {
       let request:
         | { many: true; params: SessionsPatchManyParams }
@@ -90,6 +118,7 @@ function createSessionPatchHandler(
         request = { many: false, params };
       }
       const inputPatch = request.many ? request.params.patch : request.params;
+      diagnostics.describeRequest(request.many ? request.params.targets.length : 1, inputPatch);
       const scopes = client?.connect.scopes ?? [];
       if (
         (inputPatch.permissionMode === "full" ||
@@ -119,6 +148,18 @@ function createSessionPatchHandler(
         patch = singlePatch;
         targets = [singlePatch];
       }
+      const archive = admitArchiveUndo(options, patch, targets);
+      if (!archive.ok) {
+        respond(false, undefined, archive.error);
+        return;
+      }
+      if (archive.caller) {
+        delete patch.requestArchiveUndo;
+        delete patch.archiveUndoToken;
+      }
+      if (patch.pinned !== undefined && !usesLegacySessionPins(client)) {
+        return await patchPersonalSessionPins(options, targets, patch, request.many);
+      }
       const assertCurrent = () => {
         requestAuthority.assertCurrent();
         if (!request.many) {
@@ -130,7 +171,7 @@ function createSessionPatchHandler(
         patch.agentRuntime !== undefined ||
         patch.cyberAccessProgram !== undefined
       ) {
-        preparingOperator = captureGatewayOperatorRunAuthority({
+        preparingOperator = prepareGatewayOperatorRunAuthority({
           client,
           context,
           hasCurrentClientAuthority,
@@ -143,7 +184,12 @@ function createSessionPatchHandler(
         context,
         signal,
         diagnostics,
+        archiveUndo: archive.caller,
+        participationOnly: sessionMutationAuthorization?.participationCeiling !== undefined,
+        deferredSelfSnooze: request.many ? undefined : getDeferredSelfSnoozeChat(request.params),
         operatorAuthority: preparingOperator,
+        followSharingRegistration: sessionMutationAuthorization?.followRegistration,
+        readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
         onCreatedSessionCommitted: request.many
           ? undefined
           : sessionMutationAuthorization?.recordCreatedSession,
@@ -152,6 +198,9 @@ function createSessionPatchHandler(
           ...target,
           commitGuard: createCommitGuard(target.key.trim(), () => {
             assertCurrent();
+            if (archive.caller?.token) {
+              archive.caller.assertCurrent();
+            }
             if (request.many) {
               sessionMutationAuthorization?.assertTargetCurrent({
                 sessionKey: target.key.trim(),
@@ -167,54 +216,90 @@ function createSessionPatchHandler(
       }
       archivedSessionsCommitted = executed.archivedSessionsCommitted;
       if (request.many) {
+        if (archive.caller) {
+          assertCurrent();
+          archive.caller.assertCurrent();
+        }
         diagnostics?.scope("response");
-        const outcomes: SessionsPatchManyResult["outcomes"] = executed.outcomes.map(
-          (outcome, index) => {
-            const target = targets[index]!;
-            const identity = {
-              key: target.key,
-              ...(target.agentId ? { agentId: target.agentId } : {}),
-            };
-            return outcome.ok
-              ? { ok: true, ...identity }
-              : { ok: false, ...identity, error: outcome.error };
-          },
-        );
-        respond(true, { outcomes }, undefined);
+        respond(true, projectSessionPatchManyResult(targets, executed.outcomes), undefined);
         return;
       }
       const outcome = executed.outcomes[0]!;
       if (!outcome.ok) {
+        const conflict = outcome.archivedLabelConflict;
+        const projection = conflict && getSessionRowProjection(context);
+        if (conflict && projection) {
+          const { targetAgentId: agentId, storePath } = executed.preparedByIndex[0]!;
+          const queries = conflict.keys.map((key) => ({ key, agentId, storePath }));
+          const ready = await withReadySessionRows(
+            projection,
+            () => queries,
+            () => true,
+            { metadataOnly: true },
+          ).catch(() => false);
+          if (
+            ready &&
+            !signal?.aborted &&
+            !client?.invalidated &&
+            !client?.connectionSignal?.aborted &&
+            getSessionRowProjection(context) === projection
+          ) {
+            const sharing = prepareSessionRowSharing(projection.getPolicyConfig(), client);
+            if (
+              queries.some((query) => {
+                const current = projection.sharingTargetState(query);
+                return (
+                  current.status === "ready" &&
+                  current.target.canonicalKey === query.key &&
+                  !current.target.entry.incognito &&
+                  current.target.entry.archivedAt !== undefined &&
+                  current.target.entry.label === conflict.label &&
+                  sharing.canReadTarget(current.target)
+                );
+              })
+            ) {
+              respond(false, undefined, {
+                ...outcome.error,
+                details: { code: GatewayErrorDetailCodes.ARCHIVED_SESSION_LABEL_IN_USE },
+              });
+              return;
+            }
+          }
+        }
         respond(false, undefined, outcome.error);
         return;
       }
       const prepared = executed.preparedByIndex[0]!;
       diagnostics?.scope("response");
-      const catalog = await executed.catalogs.available(prepared.targetAgentId);
+      const { targetAgentId: agentId, canonicalKey: sessionKey } = prepared;
+      const catalog = await executed.catalogs.available(agentId);
       const [acpMeta] = await readAcpSessionMetaForEntries({
         cfg: executed.cfg,
-        entries: [
-          {
-            agentId: prepared.targetAgentId,
-            sessionKey: prepared.canonicalKey,
-            entry: outcome.entry,
-          },
-        ],
+        entries: [{ agentId, sessionKey, entry: outcome.entry }],
       });
       assertCurrent();
+      archive.caller?.assertCurrent();
+      const result = projectSessionPatchResult({
+        ...prepared,
+        operatorPolicy: executed.operatorPolicy,
+        cfg: executed.cfg,
+        preparedAcpMeta: acpMeta ?? null,
+        entry: {
+          ...outcome.entry,
+          fastMode: prepareSessionFastModePresentation(client)(outcome.entry.fastMode),
+        },
+        modelCatalog: catalog?.entries,
+        modelCatalogRouteVariants: catalog?.routeVariants,
+      });
+      filterSidebarParent(result.entry, agentId, { context, client });
+      if (!usesLegacySessionPins(client)) {
+        delete result.entry.pinnedAt;
+      }
       respond(
         true,
-        projectSessionPatchResult({
-          ...prepared,
-          cfg: executed.cfg,
-          preparedAcpMeta: acpMeta ?? null,
-          entry: {
-            ...outcome.entry,
-            fastMode: prepareSessionFastModePresentation(client)(outcome.entry.fastMode),
-          },
-          modelCatalog: catalog?.entries,
-          modelCatalogRouteVariants: catalog?.routeVariants,
-        }),
+        outcome.archiveUndoToken
+          ? { ...result, archiveUndoToken: outcome.archiveUndoToken }
+          : result,
         undefined,
       );
     } finally {
@@ -271,13 +356,16 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         allowMissing: true,
       });
       try {
-        const target = facts.readCurrent(context.getRuntimeConfig()).target;
+        const { target, membership } = facts.readCurrent(context.getRuntimeConfig());
         if (
           !target ||
           target.entry.sessionId !== params.expectedSessionId ||
           target.entry.incognito ||
           authorizeIncognitoSessionTarget({ client, sessionKey: params.key, target }) ||
-          createSessionListEntryFilter({ client, cfg })?.(target.storeKey, target.entry) === false
+          createSessionListEntryFilter({ client, cfg, membership })?.(
+            target.storeKey,
+            target.entry,
+          ) === false
         ) {
           respondError(
             respond,
@@ -295,7 +383,8 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
             change: { kind: "visibility", hidden: params.hidden },
             assertCurrent: () => {
               const currentCfg = context.getRuntimeConfig();
-              const current = facts.readCurrent(currentCfg).target;
+              const { target: current, membership: currentMembership } =
+                facts.readCurrent(currentCfg);
               const currentProfile = client.authenticatedUserProfile?.profileId;
               if (
                 client.invalidated ||
@@ -304,10 +393,11 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
                 !current ||
                 current.entry.sessionId !== params.expectedSessionId ||
                 current.entry.incognito ||
-                createSessionListEntryFilter({ client, cfg: currentCfg })?.(
-                  current.storeKey,
-                  current.entry,
-                ) === false
+                createSessionListEntryFilter({
+                  client,
+                  cfg: currentCfg,
+                  membership: currentMembership,
+                })?.(current.storeKey, current.entry) === false
               ) {
                 throw sessionMutationForbiddenError(
                   "Session access changed. Refresh the session list.",
@@ -390,10 +480,11 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
           currentCfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig(),
         ) =>
           authorizeIncognitoSessionTarget({ client, sessionKey: key, target: candidate }) ??
-          (createSessionListEntryFilter({ client, cfg: currentCfg })?.(
-            candidate.storeKey,
-            candidate.entry,
-          ) === false
+          (createSessionListEntryFilter({
+            client,
+            cfg: currentCfg,
+            membership: facts.readCurrent(currentCfg).membership,
+          })?.(candidate.storeKey, candidate.entry) === false
             ? errorShape(ErrorCodes.FORBIDDEN, "session is not visible to this connection")
             : null);
         const visibilityError = authorizeView(target);
@@ -409,7 +500,7 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
             ErrorCodes.INVALID_REQUEST,
             `unknown session owner "${params.owner.id}". ${
               params.owner.type === "human"
-                ? "Human owners require a Gateway profile ID, not a channel sender ID. Select a registered person or use Assign to me in the Control UI."
+                ? "Human owners require a Gateway profile ID, not a channel sender ID. Select a registered person or use Assign to me in the OpenClaw app."
                 : "Agent owners must name a configured agent."
             }`,
           );
@@ -469,6 +560,10 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
               {
                 owner,
                 assignedBy,
+                ...(target.entry.owner?.actor.type === owner.type &&
+                target.entry.owner.actor.id === owner.id
+                  ? { assignedAt: target.entry.owner.assignedAt }
+                  : {}),
                 expectedSessionId,
                 expectedEntry: {
                   ...sharingExpectedEntry(target),
@@ -595,15 +690,14 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsResetParams, "sessions.reset", respond)) {
       return;
     }
-    const p = params;
-    const key = requireSessionKey(p.key, respond);
+    const key = requireSessionKey(params.key, respond);
     if (!key) {
       return;
     }
 
-    const reason = p.reason === "new" ? "new" : "reset";
+    const reason = params.reason === "new" ? "new" : "reset";
     const { performGatewaySessionReset } = await loadSessionLifecycleRuntime();
-    const captured = await captureGatewayOperatorRunAuthority({
+    const captured = await prepareGatewayOperatorRunAuthority({
       client,
       context,
       hasCurrentClientAuthority,
@@ -615,8 +709,10 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
     try {
       const result = await performGatewaySessionReset({
         operatorAuthority: captured?.authority,
+        readSessionSharing: sessionMutationAuthorization?.readTargetSharing,
+        getCurrentSessionAccessCap: () => operatorSessionCap(client, context.getRuntimeConfig()),
         key,
-        ...(p.agentId ? { agentId: p.agentId } : {}),
+        ...(params.agentId ? { agentId: params.agentId } : {}),
         reason,
         commandSource: "gateway:sessions.reset",
         creation: resolveOperatorSessionCreation(client),
@@ -630,13 +726,16 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         armSessionDiffBaselineCapture: true,
         workerPlacementContext: context,
         assertAuthorizedInstance: sessionMutationAuthorization?.assertCurrent,
-        expectedSessionId: p.expectedSessionId,
+        expectedSessionId: params.expectedSessionId,
       });
       if (!result.ok) {
         respond(false, undefined, result.error);
         return;
       }
       const deleted = "incognitoDeleted" in result;
+      if (!deleted) {
+        filterSidebarParent(result.entry, result.agentId, { context, client });
+      }
       respond(
         true,
         {

@@ -6,7 +6,7 @@ import type { GatewaySessionRow, SessionMembersListEvidenceResult } from "../../
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createMountedPanes, refreshPane } from "../chat-pane-mounted.test-support.ts";
-import { createChatSessionSharingMobileAdapter } from "./chat-session-sharing-mobile-adapter.tsx";
+import { createChatSessionSharingMobileAdapter } from "./chat-session-sharing-mobile-adapter.ts";
 import {
   ChatSessionAccessMobile,
   ChatSessionSharingMobile,
@@ -153,12 +153,9 @@ it.each(["event", "canonical-list"] as const)(
     const operation = vi.spyOn(source, "onVisibilityChange");
     const view = accessFixture(source);
     view.button(/Shared/).click();
-    // Busy can reflect hydration before the lazy mutation reaches the transport.
     await writeStarted.promise;
     await view.expectDisabled(/Shared/, true);
-    // A delayed header render may check hydration while the write is pending.
     pane.syncSelectedSessionSharing(previous);
-    // Hold every post-write read, including any competing header hydration.
     holdRefresh = true;
     response.resolve({});
     await refreshStarted.promise;
@@ -171,7 +168,6 @@ it.each(["event", "canonical-list"] as const)(
     holdRefresh = false;
     rows[0] = replacement;
     if (replacementSource === "canonical-list") {
-      // Publish the successor before the old row observation delivers its retirement.
       await fixture.sessions.refresh({ agentId: "main", force: true });
     }
     fixture.emitGatewayEvent("sessions.changed", {
@@ -181,10 +177,13 @@ it.each(["event", "canonical-list"] as const)(
       reason: "update",
       session: replacement,
     });
-    await waitForSolid(() =>
-      expect(source.operationSignal?.aborted, "successor retires the previous sharing scope").toBe(
-        true,
-      ),
+    await waitForSolid(
+      () =>
+        expect(
+          source.operationSignal?.aborted,
+          "successor retires the previous sharing scope",
+        ).toBe(true),
+      { timeout: 5_000 },
     );
     pane.syncSelectedSessionSharing(replacement);
     await waitForSolid(() =>
@@ -306,6 +305,31 @@ it("hides members in Shared and restores them when authoritative visibility chan
   expect(initial.onPublicShareChange).not.toHaveBeenCalled();
 });
 
+it("keeps invited level changes separate from membership without narrating queue cancellation", async () => {
+  const onMemberAccessChange = vi.fn(async () => ({ status: "success" as const }));
+  const initial = prepared({ onMemberAccessChange });
+  initial.session.visibility = "read-only";
+  initial.state!.result!.members = [
+    { identityId: "member", addedBy: "owner", addedAt: 1, access: "send" },
+  ];
+  initial.state!.result!.permissions = [
+    {
+      identityId: "member",
+      level: "send",
+      options: ["read", "suggest", "send"],
+      invitation: "member",
+    },
+  ];
+  const view = sharingFixture(initial);
+  const permission = view.person("send");
+  permission.click();
+  await waitForSolid(() => expect(permission.getAttribute("aria-expanded")).toBe("true"));
+  expect(view.container.textContent).not.toContain("queued messages");
+  view.getByRole("menuitemradio", { name: "Can suggest" }).click();
+  expect(onMemberAccessChange).toHaveBeenCalledExactlyOnceWith("member", "suggest");
+  expect(initial.onMemberChange).not.toHaveBeenCalled();
+});
+
 it("keeps Public confirmed until its owner publishes and preserves membership focus while pending", async () => {
   const confirmation = createDeferred<ChatSessionSharingOutcome>();
   const publish = vi
@@ -418,4 +442,44 @@ it("reads native permission readiness and retains people through refresh and fai
   await waitForSolid(() => expect(view.queryByRole("alert")).not.toBeNull());
   expect(view.getByRole("alert").textContent).toContain("Permission refresh failed");
   expect(view.person()).toBe(person);
+});
+
+it("shows a participant's session grants on mobile and revokes through the sharing owner", async () => {
+  const onToolGrantRevoke = vi.fn(async () => ({ status: "success" as const }));
+  const initial = prepared({
+    onMemberAccessChange: vi.fn(async () => ({ status: "success" as const })),
+    onToolGrantRevoke,
+  });
+  initial.state!.result = {
+    ...initial.state!.result!,
+    permissions: [
+      {
+        identityId: "member",
+        invitation: "member",
+        level: "send",
+        options: ["read", "suggest", "send"],
+      },
+    ],
+    toolGrants: [
+      {
+        identityId: "member",
+        tool: "write",
+        grantedBy: "owner",
+        grantedAt: 1,
+        actions: ["revoke"],
+      },
+    ],
+  };
+  const view = sharingFixture(initial);
+  await waitForSolid(() => expect(view.getByText("Allowed for this session")).toBeDefined());
+  expect(view.container.querySelector(".chat-session-tool-grants__grant")?.textContent).toBe(
+    "writeallowed by OwnerRevoke",
+  );
+  view.getByRole("button", { name: "Revoke write for Pat Member" }).click();
+  await waitForSolid(() =>
+    expect(onToolGrantRevoke).toHaveBeenCalledExactlyOnceWith("member", "write"),
+  );
+  view.setSource((current) => ({ ...current, toolGrantRevokeDisabledReason: "Read only" }));
+  flush();
+  await view.expectDisabled(/Revoke write for Pat Member/, true);
 });

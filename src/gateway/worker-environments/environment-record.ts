@@ -2,13 +2,22 @@ import type { WorkerAdmissionHandshake } from "../../../packages/gateway-protoco
 import type {
   WorkerDesktopEndpoint,
   WorkerProfile,
+  WorkerResourceReceipt,
   WorkerSshEndpoint,
 } from "../../plugins/capability-provider.types.js";
+import type {
+  WorkerEnvironmentRetention,
+  WorkerRetentionPolicy,
+} from "../../plugins/worker-retention.types.js";
+import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import type { WorkerSessionPlacementDispatchIdentity } from "./placement-record.js";
 import type { WorkerEnvironmentLeasedState, WorkerEnvironmentUnleasedState } from "./state.js";
 
+/**
+ * The Gateway worker build that admitted this environment. Paired devices also store `bundle`,
+ * although nothing is installed on them, because earlier Gateways only open a chat on that kind.
+ */
 export type WorkerEnvironmentBootstrapReceipt = WorkerAdmissionHandshake & {
-  /** Provenance only; admission authority remains the exact stored build identity. */
   installKind?: "bundle" | "local";
 };
 export type WorkerEnvironmentTeardownTerminalState = "destroyed" | "failed";
@@ -42,6 +51,9 @@ type RecordBase = RecordIdentity & {
   profileSnapshot: WorkerProfile;
   preparation: WorkerEnvironmentPreparation | null;
   provisionOperationId: string;
+  provisionSource?: QueuedOperatorRecoverySource;
+  resourceReceipt: WorkerResourceReceipt | null;
+  retention: WorkerEnvironmentRetention | null;
   nodeSetupId: string | null;
   nodeDeviceId: string | null;
   sharedHost: boolean | null;
@@ -71,6 +83,8 @@ type LeasedRecord = {
 export type WorkerEnvironmentRecord = RecordBase & (UnleasedRecord | LeasedRecord);
 export type WorkerEnvironmentIntentInput = RecordIdentity & {
   preparation?: WorkerEnvironmentPreparationIntent;
+  retention?: WorkerRetentionPolicy;
   profileSnapshot: WorkerProfile;
   provisionOperationId: string;
+  provisionSource?: QueuedOperatorRecoverySource;
 };

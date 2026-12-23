@@ -80,7 +80,6 @@ type InstalledCuratedPlugin = {
 
 export function defaultCodexHome(): string {
   const configuredHome = process.env.CODEX_HOME;
-  // Codex preserves nonempty CODEX_HOME verbatim; --from remains trimmed below as CLI convenience.
   return resolveHomePath(
     configuredHome !== undefined && configuredHome.length > 0 ? configuredHome : "~/.codex",
   );
@@ -108,11 +107,6 @@ async function discoverInstalledCuratedPlugins(
           method: "plugin/installed",
           requestParams: { cwds: [] } satisfies v2.PluginInstalledParams,
         });
-        // Codex reports marketplace load failures by manifest file path, and both
-        // curated variants (marketplace.json and api_marketplace.json) sync under
-        // `<codexHome>/.tmp/plugins` while custom marketplaces load from user-owned
-        // roots. Failed manifests never appear in `marketplaces`, so containment in
-        // the curated sync root is the only reliable curated-failure signal.
         const curatedSyncRoot = path.join(codexHome, ".tmp", "plugins");
         const curatedMarketplaceErrors = response.marketplaceLoadErrors.filter((error) =>
           isPathInside(curatedSyncRoot, error.marketplacePath),
@@ -170,9 +164,6 @@ function discoverInstalledCuratedPluginSources(
     if (!isOpenAiCuratedMarketplaceName(marketplace.name)) {
       continue;
     }
-    // Remote catalog entries carry no local path; the API-key curated variant
-    // (`openai-api-curated`) is local like `openai-curated` and must not be
-    // routed through remote plugin ids it does not have.
     const remote = !marketplace.path;
     for (const summary of marketplace.plugins) {
       if (!summary.installed) {
@@ -343,6 +334,7 @@ async function readSourceCodexAccount(
       return "chatgpt";
     case "apiKey":
     case "amazonBedrock":
+    case "gcp":
       return "non_chatgpt";
     default:
       return "missing";
@@ -381,8 +373,6 @@ function sourcePluginAppFactWithInventory(
   }
   const fact: SourcePluginRuntimeAppFact = { ...app };
   if (info) {
-    // Metadata proves authorization, but only the committed runtime proves
-    // that this enabled app actually exposes a model-callable tool.
     fact.isAccessible = !installedApp.enabled || installedApp.callable;
   } else if (installedApp.enabled) {
     fact.isAccessible = false;

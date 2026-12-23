@@ -1,4 +1,3 @@
-// Accepted cron work must not borrow the initiating request's shorter-lived tool authority.
 import { expect, it, vi } from "vitest";
 import {
   createCronRegressionState,
@@ -8,7 +7,7 @@ import {
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGitHubIdentityStatusTool } from "../../agents/tools/github-identity-status-tool.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { cronHandlers } from "../../gateway/server-methods/cron.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
@@ -53,7 +52,7 @@ it.each(["manual", "manual-rpc", "timer"] as const)(
     });
     const source =
       route === "manual-rpc"
-        ? await captureGatewayOperatorRunAuthority({ client, context })
+        ? await prepareGatewayOperatorRunAuthority({ client, context })
         : undefined;
     if (source) {
       client.internal = { operatorRunAuthority: source.authority };
@@ -115,7 +114,6 @@ it.each(["manual", "manual-rpc", "timer"] as const)(
           );
         },
       );
-      // Keep the source through admission, then finish the initiating turn before its payload tool read.
       if (source) {
         await awaitGateBeforeSettlement(
           payloadEntered.promise,

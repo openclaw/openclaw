@@ -1,7 +1,4 @@
-import {
-  MAX_DATE_TIMESTAMP_MS,
-  MAX_TIMER_TIMEOUT_MS,
-} from "@openclaw/normalization-core/number-coercion";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VERSION } from "../version.js";
 
@@ -66,6 +63,11 @@ it.each([
 );
 beforeEach(() => {
   usesProxy.mockReturnValue(false);
+  guardedFetch.mockImplementation(async (params) => ({
+    response: await params.fetchImpl!(params.url, params.init),
+    finalUrl: params.url,
+    release: async () => {},
+  }));
 });
 
 afterEach(() => {
@@ -154,29 +156,48 @@ describe("provider operation deadlines", () => {
     ).toBe(MAX_TIMER_TIMEOUT_MS);
   });
 
-  it("keeps operation deadlines inside the Date timestamp range", () => {
-    vi.setSystemTime(new Date(MAX_DATE_TIMESTAMP_MS));
-
+  it("exhausts a short deadline as the monotonic clock advances", () => {
     const deadline = makeDeadline(1);
 
-    expect(deadline.deadlineAtMs).toBe(MAX_DATE_TIMESTAMP_MS);
+    vi.advanceTimersByTime(1);
+
     expect(() => resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 60_000 })).toThrow(
       "video generation timed out after 1ms",
     );
   });
 
-  it("resolves a lazy total timeout once when the deadline starts", () => {
+  it.each([false, true])("keeps admitted budgets monotonic (cloned=%s)", (cloned) => {
+    const created = makeDeadline(60_000);
+    const deadline = cloned ? structuredClone(created) : created;
+    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 120_000 })).toBe(60_000);
+    vi.setSystemTime(1_000 - 100_000);
+    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 120_000 })).toBe(60_000);
+    vi.setSystemTime(1_000 + 120_000);
+    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 120_000 })).toBe(60_000);
+
+    vi.advanceTimersByTime(30_000);
+    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 120_000 })).toBe(30_000);
+  });
+
+  it("honors public epoch edits without resolving a lazy total timeout again", () => {
     const resolveTimeoutMs = vi.fn(() => 5_000);
 
     const deadline = createProviderOperationDeadline({
       label: "generated media download",
       timeoutMs: resolveTimeoutMs,
     });
-    vi.setSystemTime(4_250);
+    vi.advanceTimersByTime(3_250);
 
+    deadline.deadlineAtMs = 7_000;
+    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 60_000 })).toBe(2_750);
     expect(resolveTimeoutMs).toHaveBeenCalledTimes(1);
-    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 60_000 })).toBe(1_750);
-    expect(resolveTimeoutMs).toHaveBeenCalledTimes(1);
+  });
+
+  it("normalizes fractional remaining budgets before passing them to Node timers", () => {
+    const deadline = makeDeadline(5_000);
+    vi.advanceTimersByTime(1.25);
+
+    expect(resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: 60_000 })).toBe(4_998);
   });
 
   it.each([
@@ -219,6 +240,41 @@ describe("provider operation deadlines", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["completion beyond the attempt cap", 10_000, 4, 4, undefined],
+    [
+      "deadline expiry beyond the attempt cap",
+      4_500,
+      Infinity,
+      5,
+      `${pollLabel} timed out after 4500ms`,
+    ],
+    ["attempt cap without a deadline", undefined, Infinity, 3, "task timed out"],
+  ] as const)(
+    "polls until %s",
+    async (_scenario, timeoutMs, completedAt, expectedAttempts, error) => {
+      let attempts = 0;
+      const fetchFn = vi.fn<typeof fetch>(async () =>
+        jsonResponse({ status: ++attempts >= completedAt ? "completed" : "generating" }),
+      );
+      const result = poll(fetchFn, timeoutMs);
+      const assertion = error
+        ? expect(result).rejects.toThrow(error)
+        : expect(result).resolves.toEqual({ status: "completed" });
+
+      await vi.runAllTimersAsync();
+      await assertion;
+      expect(fetchFn).toHaveBeenCalledTimes(expectedAttempts);
+    },
+  );
+
+  it("redacts the headers generated for the poll request", async () => {
+    queueGuardedResponse(new Response("bad tenant studio", { status: 400 }));
+    await expect(
+      poll(fetch, 5000, { headers: () => new Headers({ "X-Tenant": "studio" }) }),
+    ).rejects.toThrow("status failed (HTTP 400): bad tenant ***");
+  });
+
   it("retries guarded transient provider status failures while polling", async () => {
     const firstRelease = queueGuardedResponse(busyResponse());
     const secondRelease = queueGuardedResponse(jsonResponse({ status: "completed" }));
@@ -249,7 +305,7 @@ describe("provider operation deadlines", () => {
     async (stage) => {
       const sleep = vi.fn(async () => undefined);
       const fetchFn = vi.fn<typeof fetch>(async () => {
-        vi.setSystemTime(2_001);
+        vi.advanceTimersByTime(1_001);
         if (stage === "download") {
           throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
         }
@@ -288,7 +344,6 @@ describe("provider operation deadlines", () => {
 
     const response = await fetchProviderDownloadResponse({
       ...downloadOptions(fetchFn),
-      // Keep the shipped timeoutMs call shape working for external plugins.
       timeoutMs: 5_000,
       retry: { attempts: 2, baseDelayMs: 0, maxDelayMs: 0, sleep },
     });
@@ -296,6 +351,25 @@ describe("provider operation deadlines", () => {
     expect(await response.text()).toBe("video-bytes");
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(sleep).toHaveBeenCalledWith(0, undefined);
+  });
+
+  it("downloads response-named URLs under strict admission and releases after the body", async () => {
+    vi.useRealTimers();
+    const release = queueGuardedResponse(new Response("video-bytes"));
+
+    const response = await fetchProviderDownloadResponse({
+      ...downloadOptions(fetch),
+      deadline: makeDeadline(5_000, "video download"),
+    });
+
+    expect(getFirstGuardedFetchCall()).toMatchObject({
+      url: "https://cdn.example.com/video.mp4",
+      mode: "strict",
+      dispatcherPolicy: { mode: "env-proxy" },
+    });
+    expect(release).not.toHaveBeenCalled();
+    expect(await response.text()).toBe("video-bytes");
+    expect(release).toHaveBeenCalledOnce();
   });
 });
 
@@ -328,7 +402,7 @@ describe("resolveProviderHttpRequestConfig", () => {
       "x-default": "1",
       "user-agent": `openclaw/${VERSION}`,
       originator: "openclaw",
-      version: VERSION,
+      version: VERSION.split(/[-+]/u, 1)[0],
     });
   });
 
@@ -388,8 +462,57 @@ describe("fetchWithTimeoutGuarded", () => {
 
     const call = getFirstGuardedFetchCall();
     expect(call.auditContext).toBe(prefix);
-    expect(call.auditContext).not.toContain(String.fromCharCode(0xd83d));
   });
+
+  it.each(["transcription", "empty", "removed", "replaced", "configured", "mixed"])(
+    "limits configured headers on redirects and in debug capture (%s)",
+    async (mode) => {
+      const { fetchWithSsrFGuard } = await vi.importActual<
+        typeof import("../infra/net/fetch-guard.js")
+      >("../infra/net/fetch-guard.js");
+      guardedFetch.mockImplementationOnce(fetchWithSsrFGuard);
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.redirect("https://cdn.example/out", 303))
+        .mockResolvedValueOnce(new Response());
+      const providerHeaders: Record<string, string> = {};
+      if (mode === "configured") {
+        providerHeaders["User-Agent"] = "relay-client";
+      } else if (mode === "mixed") {
+        providerHeaders["Accept-Language"] = "en";
+      } else if (mode === "removed" || mode === "replaced") {
+        providerHeaders["Content-Type"] = "text/plain";
+      }
+      const config = resolveProviderHttpRequestConfig({
+        defaultBaseUrl: "https://provider.example",
+        providerHeaders,
+        request: mode === "configured" ? undefined : { headers: { "User-Agent": "relay-client" } },
+      });
+      if (mode === "replaced") {
+        config.headers.set("Content-Type", "application/json");
+      } else {
+        config.headers.delete("Content-Type");
+      }
+      const params = { ...config, url: config.baseUrl, fetchFn };
+      const result =
+        mode === "transcription"
+          ? await postTranscriptionRequest({ ...params, body: "audio" })
+          : await postJsonRequest({ ...params, body: {} });
+      await result.release();
+      const sent = new Headers(fetchFn.mock.calls[0]?.[1]?.headers);
+      const redirected = new Headers(fetchFn.mock.calls[1]?.[1]?.headers);
+      expect(sent.get("user-agent")).toBe("relay-client");
+      expect(redirected.get("user-agent")).toBe(mode === "configured" ? null : "relay-client");
+      if (mode === "mixed") {
+        expect(sent.get("accept-language")).toBe("en");
+        expect(redirected.has("accept-language")).toBe(false);
+      }
+      const sensitive = mode === "configured" || mode === "mixed";
+      expect(getFirstGuardedFetchCall().capture).toEqual(
+        sensitive ? { sensitiveRequestHeaderNames: Object.keys(providerHeaders) } : undefined,
+      );
+    },
+  );
 
   it("merges full SSRF policy into JSON request guards", async () => {
     await postJsonRequest({
@@ -445,7 +568,6 @@ describe("fetchWithTimeoutGuarded", () => {
   });
 
   it("does not auto-upgrade when caller passes explicit dispatcherPolicy", async () => {
-    // Auto-upgrade would discard the caller's explicit dispatcher overrides.
     usesProxy.mockReturnValue(true);
 
     const explicitPolicy = {

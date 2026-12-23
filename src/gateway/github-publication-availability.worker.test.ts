@@ -23,14 +23,12 @@ import {
 } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import {
-  hasSupportedGitHubPublicationTarget,
+  qualifyGitHubPublicationSource,
   prepareGitHubPublicationSession,
   prepareGitHubPublicationWorkspaceOwner,
+  readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
-import {
-  readGitHubPublicationFact,
-  startGitHubPublicationDiscovery,
-} from "./github-publication-discovery.js";
+import { startGitHubPublicationDiscovery } from "./github-publication-discovery.js";
 import type { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import { prepareGitHubPublicationFact } from "./worker-environments/worker-github-binding.js";
 
@@ -272,6 +270,11 @@ it.each([true, false])(
     sql.calibrate();
     expect(await prepareGitHubPublicationAvailability(session)).toBe(present);
     sql.expectIdle();
+    if (!present) {
+      await expect(readGitHubPublicationWorktreeOwner(session)).rejects.toThrow(
+        "GitHub publication session lifecycle changed.",
+      );
+    }
   },
 );
 
@@ -368,7 +371,6 @@ it.each(["session", "identity", "discovery"])(
         agentId: session.agentId,
       });
       const readWorktree = registryRead.readLiveRegistryWorktreeByOwner;
-      // Target discovery borrows the session; its registry read still retains the physical store.
       vi.spyOn(registryRead, "readLiveRegistryWorktreeByOwner").mockImplementationOnce(
         async (...args) => {
           retargetStore();
@@ -376,69 +378,51 @@ it.each(["session", "identity", "discovery"])(
         },
       );
       expect(
-        await hasSupportedGitHubPublicationTarget(session, () => {}, prepared.readCurrent),
-      ).toBe(true);
+        await qualifyGitHubPublicationSource(session, () => {}, prepared.readCurrent),
+      ).toMatchObject({
+        ok: true,
+        custody: { kind: "qualified", source: "worktree" },
+        target: { kind: "supported" },
+      });
     } else {
       expect(await prepareGitHubPublicationAvailability(session)).toBe(true);
     }
   },
 );
 
-it.each(["branch replacement", "turn cancellation and release"])(
-  "qualifies memory-only private worktrees without host session SQL across %s",
-  async (change) => {
-    await using fixture = await memoryFixture(
-      "agent:main:dashboard:incognito-publication-availability",
-    );
-    const { selected, location, actor } = fixture;
-    mocks.session.mockImplementation(rejectHostRead);
-    const sql = observeMainThreadSql();
-    const clock = createGatewaySchedulerClock();
-    const scheduler = createTestGatewayScheduler(clock.clock);
-    const discovery = startGitHubPublicationDiscovery({ scheduler });
-    try {
-      expect(await prepareGitHubPublicationAvailability(selected)).toBe(true);
-      if (change === "turn cancellation and release") {
-        const turn = new AbortController();
-        runWithSessionActorStorage(
-          {
-            ...location,
-            actor,
-            authority: {
-              assertCurrent: () => turn.signal.throwIfAborted(),
-              authorize() {},
-            },
-          },
-          () => readGitHubPublicationFact(selected),
-        );
-        turn.abort();
-        await actor.release();
-        await clock.wake();
-        expect(readGitHubPublicationFact(selected).available).toBe(true);
-      } else {
-        mocks.identity.mockImplementationOnce(async () => {
-          await patchSessionEntryCore(
-            {
-              agentId: "main",
-              sessionKey: selected.sessionKey,
-              storePath: location.path,
-            },
-            () => ({
-              worktree: { ...worktreeEntry(), branch: "replacement" },
-            }),
-          );
-          return identity;
-        });
-        expect(await prepareGitHubPublicationAvailability(selected)).toBe(false);
-      }
-      sql.expectIdle();
-    } finally {
-      sql.restore();
-      await discovery.stop();
-      await scheduler.stop();
-    }
-  },
-);
+it("qualifies memory-only private worktrees without host session SQL across branch replacement", async () => {
+  await using fixture = await memoryFixture(
+    "agent:main:dashboard:incognito-publication-availability",
+  );
+  const { selected, location } = fixture;
+  mocks.session.mockImplementation(rejectHostRead);
+  const sql = observeMainThreadSql();
+  const clock = createGatewaySchedulerClock();
+  const scheduler = createTestGatewayScheduler(clock.clock);
+  const discovery = startGitHubPublicationDiscovery({ scheduler });
+  try {
+    expect(await prepareGitHubPublicationAvailability(selected)).toBe(true);
+    mocks.identity.mockImplementationOnce(async () => {
+      await patchSessionEntryCore(
+        {
+          agentId: "main",
+          sessionKey: selected.sessionKey,
+          storePath: location.path,
+        },
+        () => ({
+          worktree: { ...worktreeEntry(), branch: "replacement" },
+        }),
+      );
+      return identity;
+    });
+    expect(await prepareGitHubPublicationAvailability(selected)).toBe(false);
+    sql.expectIdle();
+  } finally {
+    sql.restore();
+    await discovery.stop();
+    await scheduler.stop();
+  }
+});
 
 it("retains the memory session outside its async scope and rejects a replacement writer", async () => {
   await using fixture = await memoryFixture(

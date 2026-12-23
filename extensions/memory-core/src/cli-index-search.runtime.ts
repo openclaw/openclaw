@@ -5,23 +5,16 @@ import {
   formatErrorMessage,
   setVerbose,
   shortenHomeInString,
-  shortenHomePath,
   theme,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-cli";
-import {
-  resolveMemoryDreamingWorkspace,
-  resolveMemoryDeepDreamingConfig,
-} from "openclaw/plugin-sdk/memory-core-host-status";
-import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { resolveForeignMemorySlotOwner } from "./cli-memory-slot.js";
 import {
   emitMemoryCoreSidecarNotice,
-  formatAuditCounts,
   formatExtraPaths,
   formatMemoryIndexOutcome,
   resolveMemoryAgent,
-  resolveMemoryPluginConfig,
   scanMemoryManagerSources,
   syncMemoryWithProgress,
   withMemoryCommand,
@@ -30,23 +23,13 @@ import { renderMemorySearch } from "./cli-search-output.js";
 import type {
   MemoryCommandOptions,
   MemoryForgetCommandOptions,
-  MemoryPromoteCommandOptions,
-  MemoryPromoteExplainOptions,
   MemorySearchCommandOptions,
 } from "./cli.types.js";
-import { resolveMemoryPromotionFileMaxChars } from "./memory-budget.js";
 import { forgetMemoryEntries } from "./memory-forget.js";
 import { searchMemoryForCli } from "./memory-search-operation.js";
 import { formatMemoryVectorDegradedWriteReason } from "./memory/manager-vector-warning.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
-import {
-  applyShortTermPromotions,
-  auditShortTermPromotionArtifacts,
-  rankShortTermPromotionCandidates,
-  resolveShortTermRecallLockPath,
-  resolveShortTermRecallStorePath,
-} from "./short-term-promotion.js";
-const { accent, heading, info, muted, success, warn } = theme;
+const { heading, info, muted, warn } = theme;
 function formatSourceLabel(source: string, workspaceDir: string): string {
   if (source === "memory") {
     return shortenHomeInString(
@@ -61,12 +44,17 @@ function formatSourceLabel(source: string, workspaceDir: string): string {
 export async function runMemoryIndex(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   setVerbose(Boolean(opts.verbose));
   await withMemoryCommand({
     commandName: "memory index",
     options: { agent: opts.agent },
     allAgents: true,
+    signal,
     purpose: "cli",
     inspectSources: true,
     ...hostOptions,
@@ -85,16 +73,20 @@ export async function runMemoryIndex(
           const requestedProvider = status.requestedProvider ?? status.provider;
           const modelLabel = status.model ?? status.provider;
           const lines = [
-            `${heading("Memory Index")} ${muted(`(${agentId})`)}`,
-            `${label("Provider")} ${info(status.provider)} ${muted(
-              `(requested: ${requestedProvider})`,
+            `${heading("Memory Index")} ${muted(terminalText`(${agentId})`)}`,
+            `${label("Provider")} ${info(terminalText`${status.provider}`)} ${muted(
+              terminalText`(requested: ${requestedProvider})`,
             )}`,
-            `${label("Model")} ${info(modelLabel)}`,
-            sourceLabels.length ? `${label("Sources")} ${info(sourceLabels.join(", "))}` : null,
-            extraPaths.length ? `${label("Extra paths")} ${info(extraPaths.join(", "))}` : null,
+            `${label("Model")} ${info(terminalText`${modelLabel}`)}`,
+            sourceLabels.length
+              ? `${label("Sources")} ${info(terminalText`${sourceLabels.join(", ")}`)}`
+              : null,
+            extraPaths.length
+              ? `${label("Extra paths")} ${info(terminalText`${extraPaths.join(", ")}`)}`
+              : null,
           ].filter(Boolean) as string[];
           if (status.fallback) {
-            lines.push(`${label("Fallback")} ${warn(status.fallback.from)}`);
+            lines.push(`${label("Fallback")} ${warn(terminalText`${status.fallback.from}`)}`);
           }
           defaultRuntime.log(lines.join("\n"));
           defaultRuntime.log("");
@@ -103,9 +95,15 @@ export async function runMemoryIndex(
           defaultRuntime.log("Memory backend does not support manual reindex.");
           return;
         }
-        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
+        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true, signal });
+        signal?.throwIfAborted();
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
+        signal?.throwIfAborted();
+        if (postIndexStatus.lastSyncError) {
+          throw new Error(postIndexStatus.lastSyncError);
+        }
         const scan = await scanMemoryManagerSources(postIndexStatus);
+        signal?.throwIfAborted();
         const outcome = formatMemoryIndexOutcome(postIndexStatus, scan, agentId);
         let semanticVectorAvailable = postIndexStatus.vector?.semanticAvailable;
         const vectorStoreAvailable =
@@ -118,7 +116,9 @@ export async function runMemoryIndex(
           typeof manager.probeVectorAvailability === "function"
         ) {
           semanticVectorAvailable = await manager.probeVectorAvailability();
+          signal?.throwIfAborted();
           postIndexStatus = await readMemorySearchManagerStatus(manager);
+          signal?.throwIfAborted();
           semanticVectorAvailable =
             postIndexStatus.vector?.semanticAvailable ?? semanticVectorAvailable;
         }
@@ -129,17 +129,18 @@ export async function runMemoryIndex(
           postIndexStatus.vector?.available ??
           postIndexStatus.vector?.storeAvailable;
         const vectorLoadErr = postIndexStatus.vector?.loadError;
-        defaultRuntime.log(outcome);
+        defaultRuntime.log(terminalText`${outcome}`);
         if (vectorEnabled && vectorAvailable === false) {
-          // Indexing still persisted chunks/FTS state; keep the command successful but
-          // emit a stderr warning so operators and scripts can detect degraded recall.
           defaultRuntime.error(
-            `Memory index WARNING (${agentId}): chunks_vec not updated — ${formatMemoryVectorDegradedWriteReason(vectorLoadErr)}. Vector recall degraded.`,
+            terminalText`Memory index WARNING (${agentId}): chunks_vec not updated — ${formatMemoryVectorDegradedWriteReason(vectorLoadErr)}. Vector recall degraded.`,
           );
         }
       } catch (err) {
+        if (signal?.aborted) {
+          return;
+        }
         const message = formatErrorMessage(err);
-        defaultRuntime.error(`Memory index failed (${agentId}): ${message}`);
+        defaultRuntime.error(terminalText`Memory index failed (${agentId}): ${message}`);
         process.exitCode = 1;
       }
     },
@@ -155,7 +156,6 @@ export async function runMemorySearch(
     options: opts,
     requiresMemorySlot: true,
     purpose: "cli",
-    inspectSources: true,
     ...hostOptions,
     run: async ({ manager, cfg, agentId }) => {
       const result = await searchMemoryForCli({
@@ -189,11 +189,15 @@ export async function runMemoryForget(opts: MemoryForgetCommandOptions) {
       dryRun: Boolean(opts.dryRun),
     });
     if (opts.json) {
-      defaultRuntime.writeJson(report);
+      defaultRuntime.writeJson(
+        slotOwner
+          ? { ...report, provider: slotOwner, memoryCore: "consolidation-sidecar" }
+          : report,
+      );
       return;
     }
     const lines = [
-      `${heading(report.dryRun ? "Memory Deletion Preview" : "Memory Deletion")} ${muted(`(${agentId})`)}`,
+      `${heading(report.dryRun ? "Memory Deletion Preview" : "Memory Deletion")} ${muted(terminalText`(${agentId})`)}`,
       `${muted("Source sessions:")} ${report.sessionIds.length}`,
       `${muted("Source transcripts retained:")} ${report.sessionIds.length}`,
       `${muted("Deleted entries:")} ${report.entryKeys.length}`,
@@ -207,31 +211,35 @@ export async function runMemoryForget(opts: MemoryForgetCommandOptions) {
       `${muted("Origin rows:")} ${report.artifacts.originRows}`,
     ];
     if (report.sessionIds.length > 0) {
-      lines.push(`${muted("Session IDs:")} ${report.sessionIds.join(", ")}`);
+      lines.push(`${muted("Session IDs:")} ${terminalText`${report.sessionIds.join(", ")}`}`);
     }
     for (const session of report.sessionResolutions) {
-      lines.push(`${muted("Session resolution:")} ${session.sessionId} (${session.source})`);
+      lines.push(
+        `${muted("Session resolution:")} ${terminalText`${session.sessionId} (${session.source})`}`,
+      );
     }
     for (const match of report.participantMatches) {
       lines.push(
-        `${muted("Raw participant selector:")} ${match.actorId}: ${match.identities.map((identity) => JSON.stringify(identity)).join(", ") || "no live match"}. Matches select whole sessions across identity namespaces.`,
+        `${muted("Raw participant selector:")} ${terminalText`${match.actorId}: ${match.identities.map((identity) => JSON.stringify(identity)).join(", ") || "no live match"}. Matches select whole sessions across identity namespaces.`}`,
       );
     }
     if (report.mixedLineageEntryKeys.length > 0) {
       lines.push(
-        `${muted("Mixed-lineage entry keys:")} ${report.mixedLineageEntryKeys.join(", ")}`,
+        `${muted("Mixed-lineage entry keys:")} ${terminalText`${report.mixedLineageEntryKeys.join(", ")}`}`,
       );
     }
     if (report.untargetableEntryKeys.length > 0) {
-      lines.push(`${muted("Untargetable entry keys:")} ${report.untargetableEntryKeys.join(", ")}`);
+      lines.push(
+        `${muted("Untargetable entry keys:")} ${terminalText`${report.untargetableEntryKeys.join(", ")}`}`,
+      );
     }
     for (const curatedWrite of report.curatedWrites) {
       lines.push(
-        `${muted("Curated write retained:")} ${curatedWrite.relativePath} (${new Date(curatedWrite.observedAt).toISOString()})`,
+        `${muted("Curated write retained:")} ${terminalText`${curatedWrite.relativePath} (${new Date(curatedWrite.observedAt).toISOString()})`}`,
       );
     }
     for (const refusal of report.refusals) {
-      lines.push(warn(`Refused: ${refusal}`));
+      lines.push(warn(terminalText`Refused: ${refusal}`));
     }
     if (report.dryRun) {
       lines.push(muted("Dry run: no memory files, index rows, or plugin state were changed."));
@@ -240,263 +248,4 @@ export async function runMemoryForget(opts: MemoryForgetCommandOptions) {
   } catch (error) {
     throw new Error(`Memory forget failed: ${formatErrorMessage(error)}`, { cause: error });
   }
-}
-
-function matchesPromotionSelector(
-  candidate: {
-    key: string;
-    path: string;
-    snippet: string;
-  },
-  selector: string,
-): boolean {
-  const trimmed = selector.trim().toLowerCase();
-  if (!trimmed) {
-    return false;
-  }
-  return (
-    candidate.key.toLowerCase().includes(trimmed) ||
-    candidate.path.toLowerCase().includes(trimmed) ||
-    candidate.snippet.toLowerCase().includes(trimmed)
-  );
-}
-async function runMemoryPromotion(
-  opts: MemoryPromoteCommandOptions,
-  hostOptions: MemoryCoreRuntimeHost | undefined,
-  selector?: string,
-) {
-  const explain = selector !== undefined;
-  const command = explain ? "promote-explain" : "promote";
-  await withMemoryCommand({
-    commandName: `memory ${command}`,
-    options: opts,
-    purpose: "status",
-    ...hostOptions,
-    run: async ({ manager, cfg, agentId }) => {
-      const status = await readMemorySearchManagerStatus(manager);
-      const workspaceDir = status.workspaceDir?.trim();
-      const dreaming = resolveMemoryDeepDreamingConfig({
-        pluginConfig: resolveMemoryPluginConfig(cfg),
-        cfg,
-      });
-      if (!workspaceDir) {
-        throw new Error(`Memory ${command} requires a resolvable workspace directory.`);
-      }
-      let candidates: Awaited<ReturnType<typeof rankShortTermPromotionCandidates>>;
-      try {
-        const gatherAllForApply = !explain && Boolean(opts.apply);
-        const unrestricted = explain || gatherAllForApply;
-        candidates = await rankShortTermPromotionCandidates({
-          workspaceDir,
-          limit: unrestricted ? undefined : opts.limit,
-          minScore: unrestricted ? 0 : (opts.minScore ?? dreaming.minScore),
-          minRecallCount: unrestricted ? 0 : (opts.minRecallCount ?? dreaming.minRecallCount),
-          minUniqueQueries: unrestricted ? 0 : (opts.minUniqueQueries ?? dreaming.minUniqueQueries),
-          recencyHalfLifeDays: dreaming.recencyHalfLifeDays,
-          maxAgeDays: gatherAllForApply ? undefined : dreaming.maxAgeDays,
-          includePromoted: Boolean(opts.includePromoted),
-        });
-      } catch (err) {
-        throw new Error(
-          `${explain ? "Memory promote-explain" : "Memory promote ranking"} failed: ${formatErrorMessage(err)}`,
-          {
-            cause: err,
-          },
-        );
-      }
-      if (selector !== undefined) {
-        const candidate = candidates.find((entry) => matchesPromotionSelector(entry, selector));
-        if (!candidate) {
-          throw new Error(`No promotion candidate matched "${selector}".`);
-        }
-        const thresholds = {
-          minScore: dreaming.minScore,
-          minRecallCount: dreaming.minRecallCount,
-          minUniqueQueries: dreaming.minUniqueQueries,
-          maxAgeDays: dreaming.maxAgeDays ?? null,
-        };
-        if (opts.json) {
-          defaultRuntime.writeJson({
-            workspaceDir,
-            thresholds,
-            candidate,
-            passes: {
-              score: candidate.score >= thresholds.minScore,
-              // Engine gate is aggregate signalCount vs minRecallCount (config name unchanged).
-              recallCount: candidate.signalCount >= thresholds.minRecallCount,
-              uniqueQueries: candidate.uniqueQueries >= thresholds.minUniqueQueries,
-              maxAge:
-                thresholds.maxAgeDays === null ? true : candidate.ageDays <= thresholds.maxAgeDays,
-            },
-          });
-          return;
-        }
-        const lines = [
-          `${heading("Promotion Explain")} ${muted("(" + agentId + ")")}`,
-          accent(candidate.key),
-          muted(
-            `${shortenHomePath(candidate.path)}:${String(candidate.startLine)}-${String(candidate.endLine)}`,
-          ),
-          candidate.snippet,
-          muted(
-            `score=${candidate.score.toFixed(3)} signals=${candidate.signalCount} recalls=${candidate.recallCount} uniqueQueries=${candidate.uniqueQueries} ageDays=${candidate.ageDays.toFixed(1)}`,
-          ),
-          muted(
-            `components: frequency=${candidate.components.frequency.toFixed(2)} relevance=${candidate.components.relevance.toFixed(2)} diversity=${candidate.components.diversity.toFixed(2)} recency=${candidate.components.recency.toFixed(2)} consolidation=${candidate.components.consolidation.toFixed(2)} conceptual=${candidate.components.conceptual.toFixed(2)}`,
-          ),
-          muted(
-            `thresholds: minScore=${thresholds.minScore} minRecallCount=${thresholds.minRecallCount} minUniqueQueries=${thresholds.minUniqueQueries} maxAgeDays=${thresholds.maxAgeDays ?? "none"}`,
-          ),
-        ];
-        if (candidate.conceptTags.length > 0) {
-          lines.push(muted(`concepts=${candidate.conceptTags.join(", ")}`));
-        }
-        defaultRuntime.log(lines.join("\n"));
-        return;
-      }
-      let applyResult: Awaited<ReturnType<typeof applyShortTermPromotions>> | undefined;
-      if (opts.apply) {
-        try {
-          const workspaceAgentIds = resolveMemoryDreamingWorkspace(cfg, workspaceDir)?.agentIds ?? [
-            agentId,
-          ];
-          applyResult = await applyShortTermPromotions({
-            agentId,
-            workspaceAgentIds,
-            workspaceDir,
-            candidates,
-            limit: opts.limit,
-            minScore: opts.minScore ?? dreaming.minScore,
-            minRecallCount: opts.minRecallCount ?? dreaming.minRecallCount,
-            minUniqueQueries: opts.minUniqueQueries ?? dreaming.minUniqueQueries,
-            maxAgeDays: dreaming.maxAgeDays,
-            maxPromotedSnippetTokens: dreaming.maxPromotedSnippetTokens,
-            maxPriorEntryLossFraction: dreaming.maxPriorEntryLossFraction,
-            memoryFileMaxChars: resolveMemoryPromotionFileMaxChars({
-              cfg,
-              agentIds: workspaceAgentIds,
-            }),
-            timezone: dreaming.timezone,
-          });
-        } catch (err) {
-          throw new Error(`Memory promote apply failed: ${formatErrorMessage(err)}`, {
-            cause: err,
-          });
-        }
-      }
-      const outputLimit = resolveNonNegativeIntegerOption(opts.limit, candidates.length);
-      const rejectedCandidates = applyResult
-        ? applyResult.rejectedCandidates.slice(
-            0,
-            Math.max(0, outputLimit - applyResult.appliedCandidates.length),
-          )
-        : [];
-      const outputCandidateKeys = applyResult
-        ? new Set([
-            ...applyResult.appliedCandidates.map((candidate) => candidate.key),
-            ...rejectedCandidates.map((rejection) => rejection.candidate.key),
-          ])
-        : undefined;
-      const outputCandidates = outputCandidateKeys
-        ? candidates.filter((candidate) => outputCandidateKeys.has(candidate.key))
-        : candidates;
-      const storePath = resolveShortTermRecallStorePath(workspaceDir);
-      const lockPath = resolveShortTermRecallLockPath(workspaceDir);
-      const audit = await auditShortTermPromotionArtifacts({ workspaceDir });
-      if (opts.json) {
-        defaultRuntime.writeJson({
-          workspaceDir,
-          storePath,
-          lockPath,
-          audit,
-          candidates: outputCandidates,
-          apply: applyResult
-            ? {
-                applied: applyResult.applied,
-                appended: applyResult.appended,
-                reconciledExisting: applyResult.reconciledExisting,
-                memoryPath: applyResult.memoryPath,
-                appliedCandidates: applyResult.appliedCandidates,
-                rejectedCandidates,
-              }
-            : undefined,
-        });
-        return;
-      }
-      if (candidates.length === 0) {
-        defaultRuntime.log("No short-term recall candidates.");
-        defaultRuntime.log(`Recall store: ${shortenHomePath(storePath)}`);
-        if (audit.issues.length > 0) {
-          for (const issue of audit.issues) {
-            defaultRuntime.log(issue.message);
-          }
-        }
-        return;
-      }
-      const lines: string[] = [];
-      lines.push(`${heading("Short-Term Promotion Candidates")} ${muted(`(${agentId})`)}`);
-      lines.push(`${muted("Recall store:")} ${shortenHomePath(storePath)}`);
-      lines.push(muted(`Store health: ${formatAuditCounts(audit)}`));
-      for (const candidate of outputCandidates) {
-        lines.push(
-          `${success(candidate.score.toFixed(3))} ${accent(`${shortenHomePath(candidate.path)}:${candidate.startLine}-${candidate.endLine}`)}`,
-        );
-        lines.push(
-          muted(
-            `signals=${candidate.signalCount} recalls=${candidate.recallCount} avg=${candidate.avgScore.toFixed(3)} queries=${candidate.uniqueQueries} age=${candidate.ageDays.toFixed(1)}d consolidate=${candidate.components.consolidation.toFixed(2)} conceptual=${candidate.components.conceptual.toFixed(2)}`,
-          ),
-        );
-        if (candidate.conceptTags.length > 0) {
-          lines.push(muted(`concepts=${candidate.conceptTags.join(", ")}`));
-        }
-        if (candidate.snippet) {
-          lines.push(muted(candidate.snippet));
-        }
-        lines.push("");
-      }
-      if (audit.issues.length > 0) {
-        lines.push(warn("Audit issues:"));
-        for (const issue of audit.issues) {
-          lines.push((issue.severity === "error" ? warn : muted)(issue.message));
-        }
-        lines.push("");
-      }
-      if (applyResult) {
-        for (const rejection of rejectedCandidates) {
-          const candidate = rejection.candidate;
-          const source = `${shortenHomePath(candidate.path)}:${candidate.startLine}-${candidate.endLine}`;
-          lines.push(warn(`Skipped ${source}: ${rejection.reason}.`));
-        }
-        if (applyResult.applied > 0) {
-          lines.push(
-            success(
-              `Processed ${applyResult.applied} candidate(s) for ${shortenHomePath(applyResult.memoryPath)}.`,
-            ),
-          );
-          lines.push(
-            muted(
-              `appended=${applyResult.appended} reconciledExisting=${applyResult.reconciledExisting}`,
-            ),
-          );
-        } else if (rejectedCandidates.length === 0) {
-          lines.push(warn("No candidates met apply criteria."));
-        }
-      }
-      defaultRuntime.log(lines.join("\n").trim());
-    },
-  });
-}
-export async function runMemoryPromote(
-  opts: MemoryPromoteCommandOptions,
-  hostOptions?: MemoryCoreRuntimeHost,
-) {
-  await runMemoryPromotion(opts, hostOptions);
-}
-
-export async function runMemoryPromoteExplain(
-  selector: string,
-  opts: MemoryPromoteExplainOptions,
-  hostOptions?: MemoryCoreRuntimeHost,
-) {
-  await runMemoryPromotion(opts, hostOptions, selector);
 }

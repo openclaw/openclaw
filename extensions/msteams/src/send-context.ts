@@ -13,6 +13,7 @@ import {
   normalizeBotFrameworkServiceUrl,
 } from "./bot-framework-service-url.js";
 import {
+  PUBLIC_MSTEAMS_SERVICE_URL,
   resolveMSTeamsSdkCloudOptions,
   validateMSTeamsProactiveServiceUrlBoundary,
 } from "./cloud.js";
@@ -22,11 +23,11 @@ import { formatUnknownError } from "./errors.js";
 import { extractMSTeamsConversationMessageId, normalizeMSTeamsConversationId } from "./inbound.js";
 import { resolveMSTeamsReplyPolicy, resolveMSTeamsRouteConfig } from "./policy.js";
 import { getMSTeamsRuntime } from "./runtime.js";
+import { createMSTeamsPersonalConversation } from "./sdk-proactive.js";
 import { createMSTeamsTokenProvider, loadMSTeamsSdkWithAuth } from "./sdk.js";
+import type { MSTeamsSendHandoff } from "./send-handoff.js";
 import { resolveMSTeamsCredentials } from "./token-config.js";
 
-// Keep reply policy and the Connector thread suffix together so every proactive
-// activity kind uses the same resolved destination instead of re-deriving it.
 type MSTeamsProactiveReplyTarget =
   | { replyStyle: "thread"; threadActivityId: string }
   | { replyStyle: "top-level"; threadActivityId?: never };
@@ -37,6 +38,7 @@ export async function resolveMSTeamsSendContext(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   to: string;
+  assertDirectAdapterHandoff?: MSTeamsSendHandoff["assertDirectAdapterHandoff"];
 }) {
   const accountId = normalizeAccountId(
     params.accountId ?? resolveDefaultMSTeamsAccountId(params.cfg),
@@ -101,6 +103,8 @@ export async function resolveMSTeamsSendContext(params: {
     }
     return finalize("user", trimmed);
   })();
+  const sdkCloudOptions = resolveMSTeamsSdkCloudOptions(msteamsCfg);
+  const { app } = await loadMSTeamsSdkWithAuth(creds, sdkCloudOptions);
   const found = await (async (): Promise<{
     conversationId: string;
     ref: StoredConversationReference;
@@ -110,9 +114,50 @@ export async function resolveMSTeamsSendContext(params: {
       return ref ? { conversationId: recipient.id, ref } : null;
     }
     const preferred = await store.findPreferredDmByUserId(recipient.id);
-    return preferred
-      ? { conversationId: preferred.conversationId, ref: preferred.reference }
-      : null;
+    if (preferred) {
+      return { conversationId: preferred.conversationId, ref: preferred.reference };
+    }
+    const candidates = sdkCloudOptions.serviceUrl
+      ? [sdkCloudOptions.serviceUrl]
+      : [
+          ...(await store.list()).map((entry) => entry.reference.serviceUrl),
+          PUBLIC_MSTEAMS_SERVICE_URL,
+        ];
+    const serviceUrl = candidates.find((candidate) => {
+      try {
+        validateMSTeamsProactiveServiceUrlBoundary({
+          cloud: sdkCloudOptions.cloud,
+          conversationId: `user:${recipient.id}`,
+          storedServiceUrl: candidate,
+          configuredServiceUrl: sdkCloudOptions.serviceUrl,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (!serviceUrl) {
+      return null;
+    }
+    const tenantId = creds.tenantId;
+    const connectorUrl = normalizeBotFrameworkServiceUrl(serviceUrl);
+    const created = await createMSTeamsPersonalConversation(
+      app,
+      { serviceUrl: connectorUrl, userId: recipient.id, tenantId },
+      { assertDirectAdapterHandoff: params.assertDirectAdapterHandoff },
+    );
+    const aadObjectId = recipient.id.includes(":") ? undefined : recipient.id;
+    const ref: StoredConversationReference = {
+      user: { id: recipient.id, ...(aadObjectId ? { aadObjectId } : {}) },
+      agent: { id: `28:${creds.appId}` },
+      conversation: { id: created.id, conversationType: "personal", tenantId },
+      tenantId,
+      ...(aadObjectId ? { aadObjectId } : {}),
+      channelId: "msteams",
+      serviceUrl: connectorUrl,
+    };
+    await store.upsert(created.id, ref);
+    return { conversationId: created.id, ref };
   })();
 
   if (!found) {
@@ -145,10 +190,6 @@ export async function resolveMSTeamsSendContext(params: {
     ? { ...ref, serviceUrl: normalizeBotFrameworkServiceUrl(ref.serviceUrl) }
     : ref;
 
-  // Safety check: when the caller targeted a specific user (DM), verify the
-  // resolved conversation is actually a personal DM.  Without this guard a
-  // stale or mismatched conversation store could route a private DM reply
-  // into a shared channel or group chat -- see #54520.
   if (recipient.type === "user") {
     const resolvedType = normalizeLowercaseStringOrEmpty(
       safeRef.conversation?.conversationType ?? "",
@@ -161,8 +202,6 @@ export async function resolveMSTeamsSendContext(params: {
       );
     }
   }
-  const sdkCloudOptions = resolveMSTeamsSdkCloudOptions(msteamsCfg);
-  const { app } = await loadMSTeamsSdkWithAuth(creds, sdkCloudOptions);
   validateMSTeamsProactiveServiceUrlBoundary({
     cloud: sdkCloudOptions.cloud,
     conversationId,
@@ -179,9 +218,6 @@ export async function resolveMSTeamsSendContext(params: {
     storedConversationType === "personal" || storedConversationType === "channel"
       ? storedConversationType
       : "groupChat";
-  // An explicit messageid is a caller-owned destination. Ambient and stored
-  // roots still obey route policy, but explicit channel roots must not be
-  // flattened by a top-level default.
   const replyTarget: MSTeamsProactiveReplyTarget =
     recipient.threadId && conversationType === "channel"
       ? { replyStyle: "thread", threadActivityId: recipient.threadId }

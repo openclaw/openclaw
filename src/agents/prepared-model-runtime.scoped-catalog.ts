@@ -6,7 +6,11 @@ import { modelCatalogRowToEntry } from "./model-catalog-entry.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import { ensureOpenClawModelsJson, planOpenClawModelsJsonSource } from "./models-config.js";
+import { captureModelsJsonSource } from "./models-config-state.js";
+import {
+  ensureOpenClawModelsJsonWithInput,
+  planOpenClawModelsJsonSourceWithInput,
+} from "./models-config.core.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import type {
   PreparedModelRuntimeAgentFacts,
@@ -23,7 +27,6 @@ import type {
   PreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime.types.js";
 
-/** Builds a request-scoped read-only catalog; live discovery requires an explicit mode. */
 export async function prepareScopedReadOnlyModelCatalog(
   input: PreparedModelRuntimeInput,
   providerDiscoveryProviderIds: readonly string[],
@@ -55,6 +58,16 @@ export async function prepareScopedReadOnlyModelCatalog(
     pluginGeneration,
     catalogMode,
     catalogSource,
+    catalogMode === "static" && providerDiscoveryProviderIds.length > 0
+      ? {
+          providerIds: [
+            ...new Set([
+              ...agentFactsForInput.providerIds,
+              ...Object.keys(agentFactsForInput.credentials),
+            ]),
+          ],
+        }
+      : undefined,
   );
   return materializePreparedModelCatalog(
     modelCatalog,
@@ -67,7 +80,10 @@ export async function prepareScopedReadOnlyModelCatalog(
 
 export async function prepareAgentCatalogSource(
   agentFacts: Pick<PreparedModelRuntimeAgentFacts, "input" | "env" | "providerIds">,
-  pluginGeneration: PreparedModelRuntimePluginGeneration,
+  pluginGeneration: Pick<
+    PreparedModelRuntimePluginGeneration,
+    "pluginMetadataSnapshot" | "pluginRegistry" | "preparedStaticProviderCatalog"
+  >,
   catalogMode: PreparedModelRuntimeCatalogMode,
   persist = true,
   sourceOptions: {
@@ -116,7 +132,7 @@ export async function prepareAgentCatalogSource(
   };
   const prepareSource = async () => {
     if (!persist) {
-      const source = await planOpenClawModelsJsonSource(input.config, input.agentDir, {
+      const source = await planOpenClawModelsJsonSourceWithInput(input.config, input.agentDir, {
         ...options,
         ...(sourceOptions.authStore ? { authStore: sourceOptions.authStore } : {}),
       });
@@ -127,7 +143,7 @@ export async function prepareAgentCatalogSource(
       };
     }
     if (!input.readOnly) {
-      const { publishedSource } = await ensureOpenClawModelsJson(
+      const { publishedSource } = await ensureOpenClawModelsJsonWithInput(
         input.config,
         input.agentDir,
         options,
@@ -136,21 +152,19 @@ export async function prepareAgentCatalogSource(
         return { ...publishedSource, providerOutcomes: resultOutcomes() };
       }
     }
-    const { captureModelsJsonContents } = await import("./prepared-model-runtime.facts.js");
     return {
-      modelsJsonContents: captureModelsJsonContents(input.agentDir),
+      modelsJsonContents: (await captureModelsJsonSource(input.agentDir)).contents,
       pluginCatalogs: await loadPersistedPluginModelCatalogs(input.agentDir, undefined, env),
       providerOutcomes: resultOutcomes(),
     };
   };
   const { pluginMetadataSnapshot: metadataSnapshot, pluginRegistry } = pluginGeneration;
-  // Read-only inventories can request live discovery without preparing a runtime registry.
-  const { value, providerExpiries, servingLimits } = await captureProviderCatalogExpiries(
+  const { value, ...observations } = await captureProviderCatalogExpiries(
     () =>
       pluginRegistry
         ? withPluginRuntimeGenerationScope({ metadataSnapshot, pluginRegistry }, prepareSource)
         : prepareSource(),
-    { refresh: sourceOptions.refresh },
+    { refresh: sourceOptions.refresh, normalizeProvider },
   );
-  return { ...value, providerExpiries, servingLimits };
+  return { ...value, ...observations };
 }

@@ -1,4 +1,4 @@
-import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
+import { runWithLocalStateOwner, type OwnerRequest } from "../cli/local-state-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { MissingPublicSurfaceError } from "../plugin-sdk/facade-loader.js";
 import { getLoadedRuntimePluginRegistry } from "./active-runtime-registry.js";
@@ -27,11 +27,17 @@ type MigrationProviderArtifactModule = {
 type MigrationProviderArtifactPlugin = Pick<PluginManifestRecord, "id" | "contracts"> &
   ({ origin: "bundled"; dirName: string } | { origin: "global"; rootDir: string });
 
+type ResolvedMigrationProvider = {
+  pluginId: string;
+  origin?: PluginManifestRecord["origin"];
+  provider: MigrationProviderPlugin;
+};
+
 function resolveMigrationProviderPublicArtifacts(params: {
   plugins: readonly MigrationProviderArtifactPlugin[];
   providerId: string;
-}): Array<{ pluginId: string; provider: MigrationProviderPlugin }> {
-  const providers: Array<{ pluginId: string; provider: MigrationProviderPlugin }> = [];
+}): ResolvedMigrationProvider[] {
+  const providers: ResolvedMigrationProvider[] = [];
   for (const plugin of params.plugins) {
     const declared = plugin.contracts?.migrationProviders ?? [];
     if (declared.length === 0 || !declared.includes(params.providerId)) {
@@ -77,7 +83,7 @@ function resolveMigrationProviderPublicArtifacts(params: {
         `Multiple plugins declare migration provider "${provider.id}": ${existing.pluginId}, ${plugin.id}.`,
       );
     }
-    providers.push({ pluginId: plugin.id, provider });
+    providers.push({ pluginId: plugin.id, origin: plugin.origin, provider });
   }
   return providers;
 }
@@ -113,8 +119,6 @@ function resolveMigrationProviderPluginResolution(params: {
   );
 
   const normalizedConfig = normalizePluginsConfig(params.cfg?.plugins);
-  // Install migration can persist a deliberately pruned bundled-plugin index.
-  // Migration contracts still need manifest discovery to repair older indexes.
   for (const plugin of listBundledPluginMetadata({ includeChannelConfigs: false })) {
     const providerIds = plugin.manifest.contracts?.migrationProviders ?? [];
     if (
@@ -157,46 +161,56 @@ function mergeMigrationProviders(
   ...registries: Array<
     | {
         plugins?: PluginRegistry["plugins"];
-        migrationProviders: ReadonlyArray<{ pluginId: string; provider: MigrationProviderPlugin }>;
+        migrationProviders: ReadonlyArray<ResolvedMigrationProvider>;
       }
     | undefined
   >
-): MigrationProviderPlugin[] {
-  const merged = new Map<string, MigrationProviderPlugin>();
+): ResolvedMigrationProvider[] {
+  const merged = new Map<string, ResolvedMigrationProvider>();
   for (const registry of registries) {
-    for (const { pluginId, provider } of registry?.migrationProviders ?? []) {
+    for (const { pluginId, origin, provider } of registry?.migrationProviders ?? []) {
       if (!merged.has(provider.id)) {
         const record = registry?.plugins?.find((entry) => entry.id === pluginId);
         const instance = record && getPluginInstance(record);
-        merged.set(provider.id, instance?.wrap(provider) ?? provider);
+        merged.set(provider.id, {
+          pluginId,
+          origin: record?.origin ?? origin,
+          provider: instance?.wrap(provider) ?? provider,
+        });
       }
     }
   }
-  return [...merged.values()].toSorted((a, b) => a.id.localeCompare(b.id));
+  return [...merged.values()].toSorted((a, b) => a.provider.id.localeCompare(b.provider.id));
 }
 
-/** Keep provider callbacks and opaque plans inside the operation that owns their registration. */
 export async function withPluginMigrationProviders<T>(
   params: {
     cfg?: OpenClawConfig;
     providerId?: string;
-    /** Report final cleanup failure only after the consuming operation succeeded. */
     onCleanupError?: (error: unknown) => void | Promise<void>;
+    onForeignOwner?: (request: OwnerRequest) => Promise<T>;
   },
-  run: (providers: MigrationProviderPlugin[]) => Promise<T>,
+  run: (
+    providers: MigrationProviderPlugin[],
+    resolvedProviders: readonly ResolvedMigrationProvider[],
+  ) => Promise<T>,
 ): Promise<T> {
+  const onForeignOwner = params.onForeignOwner;
   return await runWithLocalStateOwner({
     method: "migrate",
     params: {},
     target: params.providerId ?? "migration providers",
-    onForeignOwner: "refuse",
+    onForeignOwner: onForeignOwner ? ({ requestOwner }) => onForeignOwner(requestOwner) : "refuse",
     runLocal: async (scope) => {
       const { assertCurrent } = scope;
       assertCurrent();
       const config = params.cfg ?? scope.config;
-      const consume = async (providers: MigrationProviderPlugin[]) => {
+      const consume = async (providers: ResolvedMigrationProvider[]) => {
         assertCurrent();
-        return await run(providers);
+        return await run(
+          providers.map(({ provider }) => provider),
+          providers,
+        );
       };
       const activeRegistry = getLoadedRuntimePluginRegistry();
       const activeProviders = activeRegistry?.migrationProviders ?? [];

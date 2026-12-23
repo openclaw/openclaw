@@ -14,8 +14,11 @@ export type GatewayStateOwnerVerification = {
   current: boolean;
   error?: string;
 };
+export type GatewayStateOwnerHeartbeatLoss = { type: "lost"; lockPath: string; error: string };
 
 type HeartbeatCommand = "stop" | [string, string] | { type: "verify"; id: number; paths: string[] };
+
+export const heartbeatStartup = { pending: 0, active: 1, cancelled: 2 } as const;
 
 export type GatewayStateOwnerHeartbeatData = {
   clock?: "epoch";
@@ -24,6 +27,7 @@ export type GatewayStateOwnerHeartbeatData = {
   failureMs: number;
   lastBeat: SharedArrayBuffer;
   events: MessagePort;
+  startup?: Int32Array<SharedArrayBuffer>;
 };
 
 function selectHeartbeatClock(data: GatewayStateOwnerHeartbeatData, seed: bigint) {
@@ -37,7 +41,6 @@ function selectHeartbeatClock(data: GatewayStateOwnerHeartbeatData, seed: bigint
   if (!Number.isFinite(createdAt) || createdAt > epoch || monotonic >= BigInt(createdAt)) {
     return undefined;
   }
-  // Shipped drivers omitted the clock. Classify its domain once without refreshing custody.
   const processStart = monotonic - BigInt(Math.ceil(process.uptime() * 1_000));
   if (!process.versions.bun && seed >= processStart && seed <= monotonic) {
     return "monotonic";
@@ -45,7 +48,6 @@ function selectHeartbeatClock(data: GatewayStateOwnerHeartbeatData, seed: bigint
   return seed >= BigInt(createdAt) && seed <= BigInt(epoch) ? "epoch" : undefined;
 }
 
-/** Both I/O adapters compare the held descriptor, real leaf, and acquisition bytes. */
 export function isGatewayStateOwnerLockSnapshotCurrent(
   held: fs.BigIntStats,
   current: fs.BigIntStats,
@@ -61,37 +63,34 @@ export function isGatewayStateOwnerLockSnapshotCurrent(
   );
 }
 
-/** The same physical check serves renewal and fresh worker-dispatch admission. */
 function verifyGatewayStateOwnerLock(fd: number, lockPath: string, raw: string): boolean {
   const held = fs.fstatSync(fd, { bigint: true });
-  const current = fs.lstatSync(lockPath, { bigint: true });
   const bytes = Buffer.alloc(Buffer.byteLength(raw) + 1);
-  const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
-  if (
-    !isGatewayStateOwnerLockSnapshotCurrent(
-      held,
-      current,
-      raw,
-      bytes.subarray(0, length).toString("utf8"),
-    )
-  ) {
+  const readOwner = () => {
+    const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    return bytes.toString("utf8", 0, length);
+  };
+  const observed = readOwner();
+  const current = fs.lstatSync(lockPath, { bigint: true });
+  if (!isGatewayStateOwnerLockSnapshotCurrent(held, current, raw, observed)) {
     return false;
   }
-  const after = fs.lstatSync(lockPath, { bigint: true });
-  return after.isFile() && held.dev === after.dev && held.ino === after.ino;
+  if (held.size !== current.size) {
+    return false;
+  }
+  return (
+    (held.mtimeNs === current.mtimeNs && held.ctimeNs === current.ctimeNs) || readOwner() === raw
+  );
 }
 
-/** Verify the held inode and exact acquisition bytes before touching it. */
 export function renewGatewayStateOwnerLock(fd: number, lockPath: string, raw: string, stamp: Date) {
   if (!verifyGatewayStateOwnerLock(fd, lockPath, raw)) {
     return false;
   }
-  // Suspension can only touch this held inode, never its successor.
   fs.futimesSync(fd, stamp, stamp);
   return true;
 }
 
-/** Native main-thread work cannot stall renewal; clock gaps require physical custody checks. */
 export function runGatewayStateOwnerHeartbeat(
   data: GatewayStateOwnerHeartbeatData,
   parent: MessagePort | null,
@@ -134,11 +133,26 @@ export function runGatewayStateOwnerHeartbeat(
       forget(lockPath);
     }
     data.events.close();
+    parent?.postMessage("closed", []);
     parent?.close();
   };
   let parentLost = false;
+  const lost = (lockPath: string) => {
+    data.events.postMessage(
+      {
+        type: "lost",
+        lockPath,
+        error: `${lockPath}: owner lock was removed or replaced`,
+      } satisfies GatewayStateOwnerHeartbeatLoss,
+      [],
+    );
+    if (lockPath === rootPath) {
+      stop();
+    } else {
+      forget(lockPath);
+    }
+  };
   const beat = () => {
-    // Keep renewing custody while cancellation settles; peers must not race its rollback.
     if (!parentLost && owner?.pid === process.pid && isGatewayMaintenanceParentStale(owner)) {
       parentLost = true;
       requestCliParentTermination(() => data.events.postMessage("parent-lost", []));
@@ -155,12 +169,10 @@ export function runGatewayStateOwnerHeartbeat(
         const renewalStartedAt = now();
         const stamp = new Date(clock === "epoch" ? Number(renewalStartedAt) : Date.now());
         if (!renewGatewayStateOwnerLock(fd, lockPath, raw, stamp)) {
+          lost(lockPath);
           if (lockPath === rootPath) {
-            data.events.postMessage(`${lockPath}: owner lock was removed or replaced`, []);
-            stop();
             return;
           }
-          forget(lockPath);
           continue;
         }
         if (renewedAt === undefined || renewalStartedAt < renewedAt) {
@@ -168,12 +180,10 @@ export function runGatewayStateOwnerHeartbeat(
         }
       } catch (error) {
         if (hasErrnoCode(error, "ENOENT")) {
+          lost(lockPath);
           if (lockPath === rootPath) {
-            data.events.postMessage(`${lockPath}: owner lock was removed or replaced`, []);
-            stop();
             return;
           }
-          forget(lockPath);
           continue;
         }
         failure ??= `${lockPath}: utimes renewal failed: ${coerceErrorMessage(error)}`;
@@ -181,11 +191,18 @@ export function runGatewayStateOwnerHeartbeat(
     }
     data.events.postMessage(failure, []);
     if (failure && remainingMs() <= 0) {
+      data.events.postMessage(
+        {
+          type: "lost",
+          lockPath: rootPath ?? "",
+          error: failure,
+        } satisfies GatewayStateOwnerHeartbeatLoss,
+        [],
+      );
       stop();
       return;
     }
     if (!failure && renewedAt !== undefined) {
-      // A slow syscall must not publish authority newer than the mtime supplied to it.
       Atomics.store(lastBeat, 0, renewedAt);
     }
     backoff = failure ? Math.min(backoff ? backoff * 2 : 1_000, data.intervalMs, remainingMs()) : 0;
@@ -226,7 +243,6 @@ export function runGatewayStateOwnerHeartbeat(
       }
       data.events.postMessage(result, []);
     } else {
-      // Raw bytes include fs-safe's acquisition token; new projection custody may reuse a path.
       if (data.locks[message[0]] !== message[1]) {
         forget(message[0]);
       }
@@ -234,6 +250,14 @@ export function runGatewayStateOwnerHeartbeat(
     }
   });
   parent?.on("close", stop);
+  if (
+    data.startup &&
+    Atomics.compareExchange(data.startup, 0, heartbeatStartup.pending, heartbeatStartup.active) !==
+      heartbeatStartup.pending
+  ) {
+    stop();
+    return;
+  }
   beat();
   parent?.postMessage(null, []);
 }

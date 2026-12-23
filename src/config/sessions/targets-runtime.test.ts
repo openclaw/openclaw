@@ -5,7 +5,10 @@ import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execu
 import * as worker from "../../infra/sqlite-worker-store.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as admission from "../../state/agent-database-admission.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
 import * as execution from "../../state/openclaw-agent-execution.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
@@ -13,7 +16,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
 import { replaceSessionEntry } from "./session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
-import { runSessionStartupMigration } from "./startup-migration.js";
+import { runSessionStartupMigration } from "./startup-migration-runtime.js";
 import {
   listKnownSessionStoreAgentIdsAsync as knownOwners,
   resolveAllAgentSessionStoreTargetsAsync as allTargets,
@@ -31,6 +34,40 @@ const write = (agentId: string, scope: Omit<Scope, "agentId" | "sessionKey">) =>
     { ...scope, agentId, sessionKey: `agent:${agentId}:main` },
     { sessionId: `${agentId}-session`, updatedAt: 1 },
   );
+
+it("does not discover a nested native database as another agent's session store", async () => {
+  await withOpenClawTestState({ label: "native-directory-discovery" }, async (state) => {
+    const agentDir = state.statePath("agents", "archive", "agent");
+    const cfg = config({ main: { agentDir } });
+    for (const agentId of ["main", "retired"]) {
+      await write(agentId, {
+        env: state.env,
+        storePath: state.statePath("agents", agentId, "sessions", "sessions.json"),
+      });
+    }
+    openOpenClawAgentDatabase({
+      agentId: "main",
+      env: state.env,
+      path: state.statePath("agents", "archive", "agent", "openclaw-agent.sqlite"),
+    });
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+    const targets = await allTargets(cfg, state);
+    expect(targets.map((target) => target.agentId).toSorted()).toEqual(["main", "retired"]);
+    const sessions = state.statePath("agents", "archive", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const legacy = state.statePath("agents", "archive", "sessions", "sessions.json");
+    fs.writeFileSync(legacy, "{}");
+    const log = { info() {}, warn: vi.fn() };
+    await runSessionStartupMigration({ cfg, env: state.env, log });
+    expect(log.warn).not.toHaveBeenCalled();
+    const history = JSON.stringify({ "agent:archive:main": { sessionId: "old", updatedAt: 1 } });
+    fs.writeFileSync(legacy, history);
+    await expect(runSessionStartupMigration({ cfg, env: state.env, log })).rejects.toThrow(
+      "Legacy session store requires migration",
+    );
+    expect(fs.readFileSync(legacy, "utf8")).toBe(history);
+  });
+});
 
 it("discovers committed owners and stores without executing host SQL", async () => {
   await withOpenClawTestState({ label: "target-discovery-worker" }, async (state) => {
@@ -157,6 +194,12 @@ it("prepares a healthy custom agent while a sibling database is still opening", 
       expect(handoffDatabase).toHaveBeenCalledOnce();
       expect(handoffDatabase).toHaveBeenCalledWith(expect.objectContaining({ agentId: "healthy" }));
       expect(admission.readAgentDatabaseAdmissionRefusal("slow", state)).toBe(refusal);
+      const warn = vi.fn();
+      await withinTest(
+        runSessionStartupMigration({ cfg, env: state.env, log: { info() {}, warn } }),
+        signal,
+      );
+      expect(warn).not.toHaveBeenCalled();
       expect(
         await migrateLegacyMainSessionKeys({ cfg, env: state.env, mode: "detect" }),
       ).toMatchObject({

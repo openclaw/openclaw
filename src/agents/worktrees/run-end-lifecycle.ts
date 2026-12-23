@@ -1,14 +1,24 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isNativeError } from "node:util/types";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
+import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import { GatewayRetainedWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
+import type { ForegroundSweep } from "./capacity-contract.js";
+import { createPreparedWorktreePathIndex } from "./gc-dependencies.js";
+import {
+  worktreeTemplateMutationKey,
+  type ManagedTemplateRequest,
+  type RecentWorktreeTemplate,
+} from "./template-registry.js";
 
 type RunEndOperation = {
   context: OpenClawStateWorkerContext;
@@ -17,6 +27,8 @@ type RunEndOperation = {
 };
 const current = new AsyncLocalStorage<RunEndOperation>();
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
+export const MAX_RECENT_TEMPLATES = 32;
+export const RECENT_TEMPLATE_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export type WorktreeRegistryField =
   | "identity"
@@ -39,7 +51,26 @@ type RegistryRevision = { version: number; pending: Set<object>; lastMutation?: 
 type MutationAuthority = { validating: boolean };
 const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 
+class RecentWorktreeTemplates extends Map<string, RecentWorktreeTemplate> {
+  // A failed fetch removes the recipes, but the next create must still honor the deadline.
+  readonly #discoveryByRepo = new LruCache<RecentWorktreeTemplate["discovery"]>(
+    MAX_RECENT_TEMPLATES,
+  );
+
+  discoveryFor(repoRoot: string): RecentWorktreeTemplate["discovery"] {
+    // A live recipe can outlast its cache entry if other repositories keep failing.
+    const discovery = this.#discoveryByRepo.peek(repoRoot) ??
+      [...this.values()].find((recipe) => recipe.request.template.repoRoot === repoRoot)
+        ?.discovery ?? { nextFetchAt: 0 };
+    this.#discoveryByRepo.set(repoRoot, discovery);
+    return discovery;
+  }
+}
+
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
+  const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
+  const recentTemplates = new RecentWorktreeTemplates();
+  let templateUseListener: ((repoRoot: string) => void) | undefined;
   let retired = false;
   let uncertain = false;
   const cleanupFailures = new Map<object, unknown>();
@@ -72,6 +103,60 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     return [...selected];
   };
   const owner = {
+    foregroundSweep,
+    recentTemplates() {
+      const expiresBefore = Date.now() - RECENT_TEMPLATE_MAX_AGE_MS;
+      for (const [key, recipe] of recentTemplates) {
+        if (recipe.usedAt <= expiresBefore) {
+          recentTemplates.delete(key);
+        }
+      }
+      return recentTemplates;
+    },
+    hasTemplateRefreshOwner() {
+      return templateUseListener !== undefined;
+    },
+    onTemplateUsed(listener: (repoRoot: string) => void) {
+      templateUseListener = listener;
+      return () => {
+        if (templateUseListener === listener) {
+          templateUseListener = undefined;
+        }
+      };
+    },
+    recordTemplateUse(request: ManagedTemplateRequest) {
+      owner.assertRegistryAdmission();
+      const recipes = owner.recentTemplates();
+      const key = worktreeTemplateMutationKey(request.template.cacheKey);
+      const previous = recipes.get(key);
+      const publish = () => {
+        const { repoRoot, sourceCommit } = request.template;
+        const discovery = recipes.discoveryFor(repoRoot);
+        recipes.delete(key);
+        recipes.set(key, {
+          request,
+          usedAt: Date.now(),
+          discovery,
+          targetCommit: request.targetCommit ?? previous?.targetCommit ?? sourceCommit,
+          preparedCommit: request.initialBuild ? undefined : sourceCommit,
+        });
+        if (recipes.size > MAX_RECENT_TEMPLATES) {
+          recipes.delete(recipes.keys().next().value!);
+        }
+        templateUseListener?.(repoRoot);
+      };
+      const onRelease = request.initialBuild && captureGatewayRootWorkReleaseObserver();
+      if (!onRelease) {
+        publish();
+        return;
+      }
+      onRelease((reason) => {
+        if (reason === "settled" && !retired && recipes.get(key) === previous) {
+          publish();
+        }
+      });
+    },
+    prepareSourcePaths: createPreparedWorktreePathIndex(),
     assertRegistryAdmission(settlement = false) {
       const operation = current.getStore();
       if (
@@ -111,9 +196,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             (revision.version !== version && !ownChange) ||
             [...revision.pending].some((pending) => pending !== ownMutation)
           ) {
-            throw new Error(
-              "Managed worktree registry authority changed; prepare the operation again",
-            );
+            throw new Error("Managed worktree registry changed; prepare the operation again");
           }
         }
       };
@@ -177,7 +260,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !acceptedParent) {
         return Promise.reject(new Error("Managed worktree run-end admission is closed"));
       }
-      // Accepted persistence owns this scope, independently of scheduler cancellation.
       return work.scope.track(run);
     },
   };
@@ -190,12 +272,19 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   return owner;
 }
 
-/** These generations describe owner mutations, never cached database rows. */
 export function captureWorktreeRegistryAuthority(
   context: OpenClawStateWorkerContext,
   changes: readonly WorktreeRegistryChange[],
 ): () => void {
   return lifetime(context).captureRegistry(changes);
+}
+
+export function prepareWorktreeSourcePaths(
+  context: OpenClawStateWorkerContext,
+  records: Parameters<ReturnType<typeof createPreparedWorktreePathIndex>>[0],
+) {
+  context.admission.assertCurrent();
+  return lifetime(context).prepareSourcePaths(records);
 }
 
 export function captureWorktreeRegistryMutation(
@@ -206,7 +295,6 @@ export function captureWorktreeRegistryMutation(
   return lifetime(context).registryMutation(changes, options.settlement);
 }
 
-/** Failed exact-token cleanup retains the existing owner until its retry is acknowledged. */
 export function setWorktreeRunEndCleanupFailure(
   context: OpenClawStateWorkerContext,
   key: object,
@@ -255,6 +343,31 @@ export function captureWorktreeRunEndContext(env: NodeJS.ProcessEnv): OpenClawSt
   };
 }
 
+export function onManagedTemplateUsed(
+  env: NodeJS.ProcessEnv,
+  listener: (repoRoot: string) => void,
+): () => void {
+  return lifetime(captureWorktreeRunEndContext(env)).onTemplateUsed(listener);
+}
+
+// Background refresh runs only inside a Gateway with worktree maintenance; without it a stale
+// template would never advance.
+export function hasManagedTemplateRefreshOwner(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).hasTemplateRefreshOwner();
+}
+
+export function recordManagedTemplateUse(env: NodeJS.ProcessEnv, request: ManagedTemplateRequest) {
+  lifetime(captureWorktreeRunEndContext(env)).recordTemplateUse(request);
+}
+
+export function worktreeForegroundSweep(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).foregroundSweep;
+}
+
+export function recentWorktreeTemplates(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).recentTemplates();
+}
+
 export function withWorktreeRunEnd<T>(
   env: NodeJS.ProcessEnv,
   run: () => Promise<T>,
@@ -282,6 +395,7 @@ export function withWorktreeRunEnd<T>(
 export function retainWorktreeRunEndFailure(error: unknown): void {
   const operation = current.getStore();
   if (operation && hasSqliteWorkerOutcomeUnknown(error) && isNativeError(error)) {
+    materializeErrorStack(error);
     operation.uncertain ??= error;
   }
 }

@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, test, vi } from "vitest";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
   clearAgentHarnesses,
   listRegisteredAgentHarnesses,
@@ -7,6 +8,7 @@ import {
 } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
 import * as thinking from "../auto-reply/thinking.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
@@ -22,6 +24,10 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../test-utils/plugin-registration.js";
 import { fixedStoreOwnershipConfig } from "./server-methods/sessions-fixed-store.test-support.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import {
@@ -66,6 +72,88 @@ function policyEntry(provider: string, resolve: PreparedThinkingPolicy["resolve"
 const projectionMustNotRun = async () => {
   throw new Error("projection must not execute");
 };
+
+it.each([
+  ["qwen", "qwen-token-plan", "glm-5", "openclaw/qwen-token-plan-qwen-3-8-max", "high", "xhigh"],
+  ["zai", "zai", "glm-5.2", "openclaw/zai-glm-5-3", "off", "max"],
+] as const)(
+  "projects the named reasoning default for %s without overriding explicit levels",
+  async (id, provider, model, modelProfile, automatic, named) => {
+    const plugin = await loadBundledProviderPlugin(id);
+    const { providers } = await registerProviderPlugin({ plugin, id, name: id });
+    const owner = requireRegisteredProvider(providers, provider);
+    const providerPolicySource = { providers: [{ provider: owner }] };
+    const row = catalogEntry(provider, model, { api: "openai-completions", reasoning: true });
+    const cfg = runtimeConfig(`${provider}/${model}`, "openclaw", { modelProfile });
+    const route = {
+      cfg,
+      agentId: "main",
+      provider,
+      model,
+      providerPolicySource,
+      modelCatalog: [row],
+    };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      config: cfg,
+      agentId: "main",
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+      selectedModel: row,
+      policy: owner,
+    });
+    expect(
+      thinking.resolveThinkingSelectionForModel({
+        provider,
+        model,
+        agentRuntime: "openclaw",
+        catalog: [row],
+        preparedModelProfile,
+        providerPolicySource,
+      }),
+    ).toMatchObject({ level: named, requestedProfileDefault: true });
+    const project = (config: OpenClawConfig, thinkingLevel?: string) =>
+      thinkingProjection({
+        ...route,
+        cfg: config,
+        sessionKey: "agent:main:route",
+        entry: session("route", { thinkingLevel }),
+      });
+    const config = (defaults: AgentDefaultsConfig) =>
+      runtimeConfig(`${provider}/${model}`, "openclaw", defaults);
+    expect(project(config({})).thinkingDefault).toBe(automatic);
+    expect(
+      project({ agents: { ...cfg.agents, entries: { main: { modelProfile: "auto" } } } })
+        .thinkingDefault,
+    ).toBe(automatic);
+    expect(
+      project({ agents: { ...cfg.agents, entries: { main: { thinkingDefault: "low" } } } })
+        .thinkingDefault,
+    ).toBe("low");
+    expect(project(config({ modelProfile, thinkingDefault: "high" })).thinkingDefault).toBe("high");
+    expect(project(cfg)).toMatchObject({ thinkingDefault: named, effectiveThinkingLevel: named });
+    expect(
+      thinkingProjection({
+        ...route,
+        model: model.toUpperCase(),
+        sessionKey: "agent:main:alias",
+        entry: session("alias", {}),
+      }).thinkingDefault,
+    ).toBe(named);
+    expect(project(cfg, "low")).toMatchObject({
+      thinkingDefault: named,
+      effectiveThinkingLevel: "low",
+    });
+    expect(
+      thinkingProfile({
+        ...route,
+        agentRuntime: "openclaw",
+        catalogResolver: thinking.createThinkingCatalogResolver([row]),
+      }).thinkingDefault,
+    ).toBe(named);
+  },
+);
 
 it("keeps runtime capacity reads separate from cached API capability donors", () => {
   const context = rowContext({ now: 1 });
@@ -163,6 +251,25 @@ it.each([undefined, "ultra"] as const)(
   },
 );
 
+it("reads the menu and default from one provider answer per projection", () => {
+  const resolve = vi
+    .fn<PreparedThinkingPolicy["resolve"]>()
+    .mockReturnValueOnce({ levels: [{ id: "low" }, { id: "high" }], defaultLevel: "low" })
+    .mockReturnValue({ levels: [{ id: "high" }], defaultLevel: "high" });
+  const params = {
+    ...mainThinking,
+    provider: "logical",
+    model: "Reasoner",
+    modelCatalog: [policyEntry("logical", resolve)],
+  };
+  const first = thinkingProfile(params);
+  expect(first.thinkingLevels.map(({ id }) => id)).toEqual(["low", "high", "ultra"]);
+  expect(first.thinkingDefault).toBe("low");
+  expect(resolve).toHaveBeenCalledOnce();
+  expect(thinkingProfile(params).thinkingDefault).toBe("high");
+  expect(resolve).toHaveBeenCalledTimes(2);
+});
+
 it("keeps logical defaults separate from donor levels", () => {
   const logicalPolicy: PreparedThinkingPolicy["resolve"] = () => ({
     levels: [{ id: "off" }, { id: "medium" }, { id: "high" }],
@@ -207,6 +314,112 @@ it("retains an authoritative absent policy across all default and clamp reads", 
   expect(levels).toEqual(["off", "minimal", "low", "medium", "high", "ultra"]);
   expect(profile.thinkingDefault).toBe("medium");
   expect(otherPolicy).not.toHaveBeenCalled();
+});
+
+it("marks fallback effort levels per route without touching the saved level", () => {
+  const catalog = [
+    catalogEntry("custom", "confirmed", {
+      reasoning: true,
+      compat: { thinkingLevels: ["medium", "high"] },
+    }),
+    catalogEntry("custom", "unknown", { reasoning: true }),
+    catalogEntry("custom", "declared", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["none", "low", "medium", "high"] },
+    }),
+    catalogEntry("custom", "opted-out", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportsReasoningEffort: false, supportedReasoningEfforts: ["low", "high"] },
+    }),
+    catalogEntry("custom", "opted-out-advanced", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["high", "xhigh", "max"],
+      },
+      thinkingLevelMap: { xhigh: "xhigh" },
+    }),
+    catalogEntry("custom", "chat-template-unlisted", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { thinkingFormat: "qwen-chat-template" },
+      thinkingLevelMap: { low: "low", high: "high" },
+    }),
+    catalogEntry("custom", "chat-template-opted-out", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportsReasoningEffort: false,
+        supportedReasoningEfforts: ["low", "high"],
+      },
+    }),
+    catalogEntry("custom", "chat-template", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: {
+        thinkingFormat: "qwen-chat-template",
+        supportedReasoningEfforts: ["low", "medium"],
+      },
+    }),
+    catalogEntry("custom", "aliased", {
+      api: "openai-completions",
+      reasoning: true,
+      compat: { supportedReasoningEfforts: ["on", "high"] },
+    }),
+  ];
+  const entry = session("route-switch", { thinkingLevel: "high" });
+  const project = (model: string) => {
+    const projection = thinkingProjection({
+      cfg: {},
+      agentId: "main",
+      sessionKey: "agent:main:route-switch",
+      provider: "custom",
+      model,
+      entry,
+      modelCatalog: catalog,
+    });
+    expect(projection.thinkingLevel).toBe("high");
+    return projection.thinkingLevels.map(({ id, fallback }) => (fallback ? `${id}?` : id));
+  };
+
+  expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
+  expect(project("unknown")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("confirmed")).toEqual(["medium", "high", "ultra"]);
+  expect(project("declared")).toEqual(["off", "minimal?", "low", "medium", "high", "ultra"]);
+  expect(project("opted-out")).toEqual(["off?", "minimal?", "low?", "medium?", "high?", "ultra"]);
+  expect(project("opted-out-advanced")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "xhigh?",
+    "max?",
+    "ultra",
+  ]);
+  expect(project("chat-template-unlisted")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "ultra",
+  ]);
+  expect(project("chat-template-opted-out")).toEqual([
+    "off?",
+    "minimal?",
+    "low?",
+    "medium?",
+    "high?",
+    "ultra",
+  ]);
+  expect(project("chat-template")).toEqual(["off?", "minimal?", "low", "medium", "high?", "ultra"]);
+  expect(project("aliased")).toEqual(["off?", "minimal?", "low?", "medium?", "high", "ultra"]);
+  expect(entry.thinkingLevel).toBe("high");
 });
 
 describe("resolveGatewaySessionThinkingProjectionInternal", () => {

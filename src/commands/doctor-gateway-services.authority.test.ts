@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as servicePlan from "../cli/update-cli/update-command-service-plan.js";
 import { replaceConfigFile, type OpenClawConfig } from "../config/config.js";
 import { isDefaultInstallIdentity } from "../config/paths.js";
@@ -20,6 +20,7 @@ import {
 } from "../daemon/systemd-unit.js";
 import { seedCompletedRuntimePinMigration } from "../daemon/test-helpers/service-audit-runtime-pin.js";
 import { createDoctorPrompterFixture as makePrompter } from "../flows/doctor-health-context.test-support.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as packageRootResolver from "../infra/openclaw-root.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { readSecretStoreValue } from "../secrets/store/secret-store.js";
@@ -56,7 +57,6 @@ const refusals = [
 type Scenario = (typeof refusals)[number][0] | "writable" | "repairable";
 type CustodyLoss = (typeof custodyCases)[number][0];
 
-// All tokens are synthetic. Assertions report equality booleans, never token bytes.
 const embeddedToken = "doctor-fixture-embedded-token";
 const existingToken = "doctor-fixture-config-token";
 const inspectionCanary = "doctor-fixture-private-inspection-detail";
@@ -69,6 +69,7 @@ const untouchedRepair = {
   unitDirectoryEntries: ["openclaw-gateway.service"],
   nativeActions: [],
 };
+const replacementActions = ["daemon-reload", "enable", "reset-failed", "restart"] as const;
 const custodyCases = [
   ["before-publication", []],
   ["backup-published", []],
@@ -76,11 +77,16 @@ const custodyCases = [
   ["definition-published", ["daemon-reload"]],
   ["daemon-reload", ["daemon-reload", "daemon-reload"]],
   ["enable", ["daemon-reload", "enable", "daemon-reload"]],
-  ["restart", ["daemon-reload", "enable", "restart", "daemon-reload", "stop"]],
+  ["reset-failed", ["daemon-reload", "enable", "reset-failed", "daemon-reload"]],
+  ["restart", [...replacementActions, "daemon-reload", "stop"]],
 ] as const;
 
 describe.skipIf(process.platform === "win32")("Doctor native repair authority ordering", () => {
   let state: OpenClawTestState | undefined;
+
+  beforeEach(() => {
+    vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(8 * 1024 ** 3);
+  });
 
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -98,6 +104,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       custodyLoss,
       runtimeRepair,
       systemNodeVersion,
+      nodePrefixSkew = false,
     }: {
       tokenPresent?: boolean;
       update?: boolean;
@@ -105,6 +112,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       custodyLoss?: CustodyLoss;
       runtimeRepair?: "secret" | "PATH" | "launcher";
       systemNodeVersion?: string;
+      nodePrefixSkew?: boolean;
     } = {},
   ) {
     state = await createOpenClawTestState({ prefix: "doctor-authority-" });
@@ -131,9 +139,20 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       plugins: { enabled: false },
     };
     const originalConfig = `${JSON.stringify(cfg, null, 2)}\n`;
-    const packageRoot = path.join(root, "node_modules/openclaw");
+    const packageRoot = path.join(
+      root,
+      nodePrefixSkew
+        ? ".nvm/versions/node/v26.12.1/lib/node_modules/openclaw"
+        : "node_modules/openclaw",
+    );
     const entrypoint = path.join(packageRoot, "dist/index.js");
-    const oldNode = "/nix/store/fixture-nodejs-24.20.0/bin/node";
+    const oldNode = nodePrefixSkew
+      ? path.join(root, ".nvm/versions/node/v24.15.0/bin/node")
+      : "/nix/store/fixture-nodejs-24.15.0/bin/node";
+    if (nodePrefixSkew) {
+      await fs.mkdir(path.dirname(oldNode), { recursive: true });
+      await fs.writeFile(oldNode, "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+    }
     const systemNode = "/usr/local/bin/node";
     if (runtimeRepair) {
       const cliNode = path.join(root, "current/bin/node");
@@ -161,7 +180,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       ...(runtimeRepair
         ? {}
         : { OPENCLAW_WRAPPER: wrapperPath, OPENCLAW_GATEWAY_TOKEN: embeddedToken }),
-      PATH: `${runtimeRepair ? `${path.dirname(oldNode)}:` : ""}/usr/local/bin:/usr/bin:/bin`,
+      PATH: `${runtimeRepair && !nodePrefixSkew ? `${path.dirname(oldNode)}:` : ""}/usr/local/bin:/usr/bin:/bin`,
     };
     const dropInPath = `${unitPath}.d/homeassistant.conf`;
     const dropIn =
@@ -193,7 +212,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       });
     }
 
-    // Model one synthetic OS account; the real install-identity guard still runs.
     mockDoctorServicePlatform("linux");
     if (runtimeRepair) {
       const access = fs.access.bind(fs);
@@ -302,7 +320,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
       return {
         stdout: JSON.stringify({
           nodeVersion:
-            file === systemNode ? systemNodeVersion : file === oldNode ? "24.20.0" : "26.12.1",
+            file === systemNode ? systemNodeVersion : file === oldNode ? "24.15.0" : "26.12.1",
           sqliteVersion: "3.51.3",
           sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
         }),
@@ -311,8 +329,11 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
     });
     edges.command.mockImplementation(async (argv, options) => {
       const [binary, ...args] = argv;
-      const action = args.find((arg) =>
-        ["daemon-reload", "enable", "restart", "stop"].includes(arg),
+      const action = ["daemon-reload", "enable", "reset-failed", "restart", "stop"].find((verb) =>
+        isDeepStrictEqual(
+          args,
+          verb === "daemon-reload" ? ["--user", verb] : ["--user", verb, path.basename(unitPath)],
+        ),
       );
       let stdout: string;
       let code = 0;
@@ -418,6 +439,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         USER: "doctor-fixture",
         LOGNAME: "doctor-fixture",
         SUDO_USER: undefined,
+        XDG_CONFIG_HOME: undefined,
         XDG_RUNTIME_DIR: runtimeDir,
         DBUS_SESSION_BUS_ADDRESS: busAddress,
         OPENCLAW_HOME: undefined,
@@ -450,7 +472,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
             })
           : undefined;
         if (scenario === "rejected") {
-          // Native filesystem failures return a capability; also exercise an adapter rejection.
           vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
             ...service,
             readDefinitionMutationCapability: async () => {
@@ -460,7 +481,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         }
         let result = cfg;
         if (custodyLoss) {
-          // Installation inspection has separate coverage; keep the real native writer here.
           vi.spyOn(servicePlan, "inspectManagedGatewayServiceBeforeUpdate").mockResolvedValue({
             kind: "owned",
             root: path.join(root, "old-prefix"),
@@ -567,20 +587,49 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
   }
 
   it.each([
-    { runtimeRepair: "secret", systemNodeVersion: undefined, selectedNode: "cli" },
-    { runtimeRepair: "secret", systemNodeVersion: "24.20.0", selectedNode: "cli" },
-    { runtimeRepair: "secret", systemNodeVersion: "26.12.1", selectedNode: "/usr/local/bin/node" },
-    { runtimeRepair: "PATH", systemNodeVersion: undefined, selectedNode: undefined },
-    { runtimeRepair: "launcher", systemNodeVersion: undefined, selectedNode: undefined },
+    {
+      runtimeRepair: "secret",
+      systemNodeVersion: undefined,
+      selectedNode: "cli",
+      nodePrefixSkew: true,
+    },
+    {
+      runtimeRepair: "secret",
+      systemNodeVersion: "24.15.0",
+      selectedNode: "cli",
+      nodePrefixSkew: false,
+    },
+    {
+      runtimeRepair: "secret",
+      systemNodeVersion: "26.12.1",
+      selectedNode: "/usr/local/bin/node",
+      nodePrefixSkew: false,
+    },
+    {
+      runtimeRepair: "PATH",
+      systemNodeVersion: undefined,
+      selectedNode: undefined,
+      nodePrefixSkew: false,
+    },
+    {
+      runtimeRepair: "launcher",
+      systemNodeVersion: undefined,
+      selectedNode: undefined,
+      nodePrefixSkew: false,
+    },
   ] as const)(
-    "repairs incompatible Node without taking over $runtimeRepair drop-in settings (system Node: $systemNodeVersion)",
-    async ({ runtimeRepair, systemNodeVersion, selectedNode }) => {
+    "repairs incompatible Node without taking over $runtimeRepair drop-in settings (system Node: $systemNodeVersion; prefix skew: $nodePrefixSkew)",
+    async ({ runtimeRepair, systemNodeVersion, selectedNode, nodePrefixSkew }) => {
       const { observations, diagnostics, errors } = await runRepair("writable", {
         tokenPresent: true,
         runtimeRepair,
         systemNodeVersion,
+        nodePrefixSkew,
       });
       expect(errors).toEqual([]);
+      if (nodePrefixSkew) {
+        expect(diagnostics).toContain("does not own this install");
+      }
       expect(observations.configBytesPreserved).toBe(true);
       expect(observations.dropInPreserved).toBe(true);
       if (runtimeRepair !== "secret") {
@@ -588,12 +637,13 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         expect(observations.nativeActions).toEqual([]);
         expect(diagnostics).toContain("operator-owned");
       } else {
+        expect(diagnostics).toContain("systemd 254+");
         expect(observations.unit).toContain(
           `ExecStart=${selectedNode === "cli" ? process.execPath : selectedNode} `,
         );
         expect(observations.backup).toBe(observations.originalUnit);
         expect(observations.unitBytesPreserved).toBe(false);
-        expect(observations.nativeActions).toEqual(["daemon-reload", "enable", "restart"]);
+        expect(observations.nativeActions).toEqual(replacementActions);
       }
     },
   );
@@ -620,7 +670,6 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
     "preserves config and service when %s repair is refused",
     async (scenario, kind, reason, guidance, tokenPresent) => {
       const { observations, diagnostics } = await runRepair(scenario, { tokenPresent });
-      // Rejected adapters fail after native inspection; both paths must preserve the repair.
       if (scenario !== "rejected") {
         expect(observations.capability).toMatchObject({ kind, reason });
       }
@@ -668,7 +717,7 @@ describe.skipIf(process.platform === "win32")("Doctor native repair authority or
         unitBytesPreserved: false,
         unitMode: 0o600,
         events: expect.arrayContaining(["config-published", "service-published"]),
-        nativeActions: ["daemon-reload", "enable", "restart"],
+        nativeActions: replacementActions,
       });
       expect(observations.events.indexOf("config-published")).toBeLessThan(
         observations.events.indexOf("service-published"),

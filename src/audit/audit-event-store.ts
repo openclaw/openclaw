@@ -1,4 +1,3 @@
-/** SQLite persistence and stable cursor queries for metadata-only audit events. */
 import { randomUUID } from "node:crypto";
 import { AUDIT_ACTIVITY_MESSAGE_KIND } from "../../packages/gateway-protocol/src/schema/audit-activity.js";
 import {
@@ -44,8 +43,6 @@ type AuditDatabase = Pick<OpenClawStateKyselyDatabase, "audit_events">;
 export const AUDIT_EVENT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 const AUDIT_EVENT_MAX_ROWS = 100_000;
 const AUDIT_EVENT_PRUNE_BATCH_ROWS = 1_024;
-// The single audit writer owns one DB handle. Maintenance and rollback drop
-// these facts; ordinary inserts need neither a row scan nor an empty expiry DELETE.
 const auditEventRetention = new WeakMap<
   EngineConnection,
   { rowCount: number; nextExpiryAt: number; nextSequence: number }
@@ -169,16 +166,29 @@ function pruneAfterInsert(
     retention.rowCount = Math.max(0, retention.rowCount - Number(expired.numAffectedRows ?? 0n));
     pruned = true;
   }
+  if (cached && retention.rowCount > AUDIT_EVENT_MAX_ROWS) {
+    retention.rowCount =
+      normalizeSqliteNumber(
+        executeSqliteQueryTakeFirstSync(
+          db,
+          kysely.selectFrom("audit_events").select((eb) => eb.fn.countAll<number>().as("count")),
+        )?.count ?? null,
+      ) ?? 0;
+    if (retention.rowCount <= AUDIT_EVENT_MAX_ROWS) {
+      // The count drifted. Rebuild the expiry and sequence facts on the next write too.
+      auditEventRetention.delete(db);
+      return;
+    }
+  }
   if (retention.rowCount > AUDIT_EVENT_MAX_ROWS) {
-    const overflowCutoff = kysely
+    const overflowIds = kysely
       .selectFrom("audit_events")
       .select("sequence")
-      .orderBy("sequence", "desc")
-      .offset(AUDIT_EVENT_MAX_ROWS - AUDIT_EVENT_PRUNE_BATCH_ROWS)
-      .limit(1);
+      .orderBy("sequence", "asc")
+      .limit(retention.rowCount - (AUDIT_EVENT_MAX_ROWS - AUDIT_EVENT_PRUNE_BATCH_ROWS));
     const overflow = executeSqliteQuerySync(
       db,
-      kysely.deleteFrom("audit_events").where("sequence", "<=", overflowCutoff),
+      kysely.deleteFrom("audit_events").where("sequence", "in", overflowIds),
     );
     const deleted = Number(overflow.numAffectedRows ?? 0n);
     if (deleted > 0) {
@@ -208,9 +218,15 @@ function pruneAfterInsert(
   auditEventRetention.set(db, { ...retention, nextSequence });
 }
 
-function getAuditAutocommitRetention(db: EngineConnection, now: number, at: number, count: 1 | 2) {
+function getAuditSingleStatementRetention(
+  db: EngineConnection,
+  now: number,
+  at: number,
+  count: 1 | 2,
+  inPlainBatch = false,
+) {
   const retention = auditEventRetention.get(db);
-  return !db.isTransaction &&
+  return (!db.isTransaction || inPlainBatch) &&
     !isPostgresSqlConnection(db) &&
     retention &&
     retention.rowCount + count <= AUDIT_EVENT_MAX_ROWS &&
@@ -229,11 +245,11 @@ function parseInsertedAuditSequence(value: string): number {
   return sequence;
 }
 
-/** Persist one projected event idempotently and prune fixed retention bounds. */
 export function recordAuditEventInDatabase(
   input: AuditEventInput,
   options: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase },
   eventId: string = randomUUID(),
+  inPlainBatch = false,
 ): AuditEventRecord | undefined {
   const executionToken =
     input.kind === "message" && input.direction === "outbound"
@@ -246,17 +262,28 @@ export function recordAuditEventInDatabase(
   try {
     const retention =
       input.kind !== "message"
-        ? getAuditAutocommitRetention(db, Date.now(), input.occurredAt, 1)
+        ? getAuditSingleStatementRetention(db, Date.now(), input.occurredAt, 1, inPlainBatch)
         : undefined;
     if (retention) {
       const values = bindAuditEvent(db, input, eventId);
-      // Validate the complete result before autocommit; even a duplicate
-      // source consumes an AUTOINCREMENT sequence.
       const record = rowToAuditEvent({ ...values, sequence: retention.nextSequence });
       const queries = getAuditEventQueries(db);
-      const inserted = runOpenClawStateWriteTransaction(() => queries.insert(values), options, {
-        singleStatement: true,
-      });
+      const inserted = inPlainBatch
+        ? queries.insert(values)
+        : runOpenClawStateWriteTransaction(() => queries.insert(values), options, {
+            singleStatement: true,
+          });
+      if (inPlainBatch) {
+        stageSqliteTransactionState(db, {
+          commit: () => {},
+          rollback: () => auditEventRetention.delete(db),
+          invalidate: () => auditEventRetention.delete(db),
+        });
+      }
+      if (inserted && Number(inserted.sequence) !== record.sequence) {
+        auditEventRetention.delete(db);
+        return { ...record, sequence: parseInsertedAuditSequence(inserted.sequence) };
+      }
       retention.nextSequence += 1;
       if (inserted) {
         retention.rowCount += 1;
@@ -268,20 +295,16 @@ export function recordAuditEventInDatabase(
       return inserted ? record : undefined;
     }
     return runOpenClawStateWriteTransaction(() => {
-      // Read losslessly so Node's rowid decoding cannot preempt the safe-integer guard.
       const values = bindAuditEvent(db, input, eventId);
       const queries = getAuditEventQueries(db);
       const insert = queries.insert(values);
       if (insert === undefined) {
-        // Terminal bindings commit with the event, so a replay settles both rows.
         auditEventRetention.delete(db);
         return undefined;
       }
       const insertedSequence = parseInsertedAuditSequence(insert.sequence);
       const now = Date.now();
       pruneAfterInsert(db, now, values.occurred_at, 1, insertedSequence + 1);
-      // Current events cannot be removed by retention: sequence allocation puts
-      // them after every existing row. An expired replay may be pruned immediately.
       const row =
         values.occurred_at < now - AUDIT_EVENT_RETENTION_MS
           ? queries.read(insertedSequence)
@@ -299,7 +322,6 @@ export function recordAuditEventInDatabase(
   }
 }
 
-/** Persist a completed run as one replay-safe insert and one retention pass. */
 export function recordAuditRunInDatabase(
   start: AgentRunStartedAuditEventInput,
   finish: AgentRunFinishedAuditEventInput,
@@ -311,13 +333,12 @@ export function recordAuditRunInDatabase(
     bindAuditEvent(db, start, eventIds[0]),
     bindAuditEvent(db, finish, eventIds[1]),
   ] as const;
-  // Validate both inputs before their atomic INSERT; allocated sequences are checked below.
   for (const value of values) {
     parseAgentRunRow({ ...value, sequence: 1 });
   }
   const queries = getAuditEventQueries(db);
   try {
-    const retention = getAuditAutocommitRetention(
+    const retention = getAuditSingleStatementRetention(
       db,
       Date.now(),
       Math.min(start.occurredAt, finish.occurredAt),
@@ -327,7 +348,6 @@ export function recordAuditRunInDatabase(
       const { rows } = runOpenClawStateWriteTransaction(() => queries.insertRun(values), options, {
         singleStatement: true,
       });
-      // SQLite consumes a sequence for every attempt, including replay conflicts.
       retention.nextSequence += 2;
       retention.rowCount += rows.length;
       retention.nextExpiryAt = Math.min(
@@ -345,7 +365,6 @@ export function recordAuditRunInDatabase(
         auditEventRetention.delete(db);
         return;
       }
-      // RETURNING order is not a contract; stable event IDs identify each half.
       const inserted = rows.map((row) => ({
         values: row.event_id === eventIds[0] ? values[0] : values[1],
         sequence: parseInsertedAuditSequence(row.sequence),
@@ -356,7 +375,6 @@ export function recordAuditRunInDatabase(
         now,
         Math.min(...inserted.map((row) => row.values.occurred_at)),
         inserted.length,
-        // Both VALUES attempts consume a sequence, including either replay conflict.
         Math.max(...inserted.map((row) => row.sequence + (row.values === values[0] ? 2 : 1))),
       );
     }, options);
@@ -366,7 +384,6 @@ export function recordAuditRunInDatabase(
   }
 }
 
-/** List newest-first records using the shared state worker and a stable sequence cursor. */
 export async function listAuditEvents(
   params: Omit<AuditEventListQuery, "now"> & {
     now?: number;
@@ -384,7 +401,6 @@ export async function listAuditEvents(
   return executeOpenClawStateWorker(context, { type: "audit.events.list", input });
 }
 
-/** Delete one bounded batch during Gateway startup and periodic audit maintenance. */
 export function pruneExpiredAuditEventsInDatabase(params: {
   now?: number;
   database: OpenClawStateDatabaseOptions & { database: OpenClawStateDatabase };

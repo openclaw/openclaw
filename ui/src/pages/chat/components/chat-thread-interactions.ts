@@ -1,13 +1,21 @@
 import type { MessageReactionSummary } from "../../../../../packages/gateway-protocol/src/index.js";
 import type { ChatPendingInputsPage } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
+import type { RunFailureNotice } from "../../../../../src/shared/run-failure-notice.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
+import type {
+  GatewaySessionRow,
+  ModelCatalogEntry,
+  SessionsListResult,
+} from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
-import type { BrowserTabSelection } from "../../../components/browser/browser-target.ts";
 import { copyMarkdownLabel, handleCopyButton } from "../../../components/copy-button-state.ts";
 import type { MarkdownFileLinkTarget } from "../../../components/markdown-file-links.ts";
+import {
+  selectedMathHtml,
+  selectedRenderedMathParts,
+} from "../../../components/markdown-math-element.ts";
 import type { SessionLinkTarget } from "../../../components/markdown-session-links.ts";
 import { releaseMarkdownTables } from "../../../components/markdown-tables.ts";
 import type { PersonActivityRouting } from "../../../components/person-activity-link.ts";
@@ -19,17 +27,25 @@ import type {
   ChatQueueItem,
   ChatSelectionSource,
   ChatStreamSegment,
+  MessageGroup,
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-// Pane-local search, context menus, selection actions, and presentation resets.
-import type { TurnRecapWatch } from "../chat-progress.ts";
+import type { ModelProviderSettingsAction } from "../../model-providers/settings-action.ts";
+import type { InlineCommandPresentation } from "../chat-inline-command-presentation.ts";
+import type { ChatToolMessageSource } from "../chat-run-presentation.ts";
 import type { SubagentRoster } from "../chat-spawned-subagent.ts";
+import type { ChatState } from "../chat-state-contract.ts";
+import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import type { CompactionStatus, RunOutputUsage } from "../tool-stream-contract.ts";
+import type {
+  ChatContextHandoff,
+  CompactionStatus,
+  RunOutputUsage,
+} from "../tool-stream-contract.ts";
 import type { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import type { ChatCommentPinsHandle } from "./chat-comment-pins.tsx";
 import { resolveChatContextCopy, usesNativeContextMenu } from "./chat-context-copy.ts";
@@ -53,19 +69,41 @@ import type { SidebarContent, SidebarFullMessageLoader } from "./chat-sidebar-co
 import { mountThreadMenu, type ThreadMenuAction } from "./chat-thread-menu.tsx";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
 import type { ChatWelcomeIdentityProps } from "./chat-welcome.tsx";
+import type { WidgetCommentEditorScope } from "./widget-comment-intent.ts";
 
 registerChatMessageMetadataEnglish();
 
 export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>[0] & {
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
-  turnRecapWatch: TurnRecapWatch | null;
+  observedWorkRun?: { sessionKey: string; runId: string };
+  readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];
   transcriptRenderContext: {
-    turnVideoMessages?: ReadonlyMap<
+    actions?: Pick<
+      ChatThreadProps,
+      | "onOpenSidebar"
+      | "onOpenWorkspaceFile"
+      | "onFindWorkspaceFile"
+      | "onPermissionRetry"
+      | "onOpenImage"
+      | "onAssistantAttachmentLoaded"
+      | "onOpenSessionLink"
+      | "onOpenSubagent"
+      | "onOpenSubagents"
+      | "onRetryQueuedMessage"
+      | "onDiscardQueuedMessage"
+      | "onSteerNow"
+      | "onRewindMessage"
+      | "onFocusComposer"
+      | "loadFullAssistantMessage"
+      | "personActivity"
+      | "displayFacts"
+    >;
+    threadMediaMessages?: ReadonlyMap<
       string,
-      readonly import("./chat-turn-video-gallery.ts").TurnVideoMessage[]
+      readonly import("./chat-thread-media-gallery.ts").ThreadMediaMessage[]
     >;
     onSetReply?: (target: MessageReplyTarget) => void;
     onOpenReply?: (replyToId: string) => void;
@@ -75,9 +113,9 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
 
 type ReplyMessageAccess = {
   revision: number;
+  revealedMessageKeys?: ReadonlySet<string>;
   navigationId: string | null;
   read: (messageId: string) => unknown;
-  /** How the Gateway answered a lookup without a message. */
   status?: (messageId: string) => ReplyMessageStatus | undefined;
   open: (messageId: string) => void;
 };
@@ -90,10 +128,19 @@ export type ChatThreadProps = Omit<
   | "presented"
   | "agentId"
   | "mediaPolicyKey"
-  | "getTurnVideoMessages"
+  | "getThreadMediaMessages"
   | "onOpenWorkspaceFile"
 > &
-  ChatWelcomeIdentityProps &
+  Pick<
+    ChatWelcomeIdentityProps,
+    | "currentAgentId"
+    | "agents"
+    | "assistantName"
+    | "assistantAvatar"
+    | "assistantAvatarUrl"
+    | "assistantAvatarSource"
+    | "sessionHost"
+  > &
   ChatSendStatusActions &
   SubagentRoster & {
     applicationContext?: ApplicationContext;
@@ -103,50 +150,74 @@ export type ChatThreadProps = Omit<
     branding?: ThemeBranding;
     compactionStatus?: CompactionStatus | null;
     paneId: string;
-    /** Routing for peer sender names in a shared session. */
     personActivity?: PersonActivityRouting;
     sessionKey: string;
     presented?: PresentationValue;
-    /** Mounted transcript visibility, independent of which split pane owns input. */
     transcriptVisible?: PresentationValue;
     gatewayClient?: GatewayBrowserClient | null;
     selectedSession: GatewaySessionRow | undefined;
+    modelCatalog?: ModelCatalogEntry[];
     transcriptMetadata?: ChatTranscriptMetadata;
     announceTranscript?: boolean;
     loading: boolean;
+    restoring?: boolean;
+    initialSubmission?: boolean;
     routeLoadingSkeleton?: boolean;
-    /** Older-history pagination: renders the auto-load sentinel plus the in-flow boundary row. */
     historyPagination?: ChatHistoryBoundaryProps;
     messages: unknown[];
     toolMessages: unknown[];
-    latestBrowserTabs?: ReadonlyMap<string, BrowserTabSelection>;
+    toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
+    contextHandoff?: ChatContextHandoff | null;
+    historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
     stream: string | null;
     streamStartedAt: number | null;
-    /** Browser-local active run identity, retained across transient disconnects. */
     runId?: string | null;
     runUsageById?: ReadonlyMap<string, RunOutputUsage>;
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
     showToolCalls: boolean;
+    inlineCommands?: InlineCommandPresentation;
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
+    runFinishing?: boolean;
     startupLabel?: string;
+    fallbackModel?: string;
+    fallbackWaiting?: boolean;
     retryAt?: number;
     onRetryRun?: (runId: string) => void;
+    retryTimer?: {
+      runId?: string;
+      prepare: (
+        runId: string,
+        resetAt: number,
+        retry: () => void,
+        automatic?: boolean,
+      ) => (() => void) | undefined;
+      cancel: () => void;
+    };
+    onChooseRunFailureModel?: (runId: string) => void;
+    providerFailureContinue?: (notice: RunFailureNotice) => (() => void) | undefined;
+    onStartNewSession?: (runId: string, harnessUpdateSummary?: string) => void;
+    runFailureModelsAction?: (
+      runId: string,
+      provider: string,
+    ) => ModelProviderSettingsAction | undefined;
+    onRefreshRunFailure?: (runId: string) => void;
     failureActionsRunId?: string;
+    failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;
     waitingApproval?: boolean;
     questionPrompts?: readonly QuestionPrompt[];
     sessions: SessionsListResult | null;
     senderAgentAvatars?: ReadonlyMap<string, string | null>;
-    /** Configured main-session key; an agent's main source labels as the agent. */
     mainKey?: string;
     userId?: string | null;
     userName?: string | null;
@@ -158,17 +229,17 @@ export type ChatThreadProps = Omit<
     loadFullAssistantMessage?: SidebarFullMessageLoader | null;
     mediaPolicyEpoch?: number;
     autoExpandToolCalls?: boolean;
-    /** Live captions update their retained row independently of the pane frame. */
     readRealtimeTalkConversation?: () => readonly RealtimeTalkConversationEntry[];
     typingActors?: readonly ChatTypingActorView[];
     typingOverflow?: ChatTypingOverflow;
     onOpenSidebar?: (content: SidebarContent) => void;
     onOpenWorkspaceFile?: (target: MarkdownFileLinkTarget) => void;
+    onOpenManagedArtifact?: (href: string) => boolean;
+    workspaceFileLinkScope?: string;
+    onWorkspaceFileLinks?: (links: HTMLElement[]) => void;
     onOpenSessionLink?: (target: SessionLinkTarget) => void;
-    onNavigate?: (routeId: "cron", options: { search: string }) => void;
-    onChatScroll?: (event: Event) => void;
+    onNavigate?: ApplicationContext["navigate"];
     onHistoryIntent?: (event: Event) => void;
-    onHistorySentinelRef?: (element: HTMLElement) => void | (() => void);
     onTranscriptAnnouncementRef?: (element: HTMLElement) => void | (() => void);
     onSetReply?: (target: MessageReplyTarget) => void;
     replyMessageAccess?: ReplyMessageAccess;
@@ -177,11 +248,17 @@ export type ChatThreadProps = Omit<
     onFocusComposer?: () => void;
     commentAttachments?: readonly ChatAttachment[];
     commentsDisabled?: boolean;
-    onAddToChat?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
+    onAddToChat?: (
+      selection: ChatSelectionSource,
+      anchorRect: DOMRect,
+      widget?: WidgetCommentEditorScope,
+    ) => void;
+    resolveHomeAgentSelection?: (
+      sourceNode?: Node | null,
+    ) => ((selection: ChatSelectionSource, anchorRect: DOMRect) => void) | undefined;
     onCompanionSelection?: (selection: ChatSelectionSource, anchorRect: DOMRect) => void;
-    /** Shows one of the session's subagents. */
+    onNewSessionSelection?: (selection: ChatSelectionSource) => void;
     onOpenSubagent?: (sessionKey: string) => void;
-    /** Shows the session's subagents; absent where the pane has no list of them to show. */
     onOpenSubagents?: (focus?: boolean) => void;
   };
 
@@ -195,7 +272,10 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "applicationContext"
+  | "resolveHomeAgentSelection"
   | "onCompanionSelection"
+  | "onNewSessionSelection"
 >;
 
 const transcriptStates = new Map<string, ChatThreadState>();
@@ -208,7 +288,6 @@ export function getTranscriptState(paneId: string): ChatThreadState {
   const state: ChatThreadState = {
     asyncQuestionDrafts: new Map(),
     asyncQuestionRevision: 0,
-    turnRecapWatch: null,
     search: new TranscriptSearchState(),
     transcriptRenderDependencies: [],
     transcriptRenderContext: {},
@@ -244,21 +323,19 @@ export function dismissThreadPortals(paneId?: string, owner?: ParentNode): void 
   if (owner) {
     dismissConfirmedActionPopovers(owner);
   }
-  // The selection popup is body-portaled; pane teardown/route changes must
-  // drop it so it cannot outlive the render that owns its callbacks.
   removeChatSelectionPopup(paneId);
 }
 
 export function resetTranscriptSession(paneId: string, owner?: ParentNode): void {
   dismissThreadPortals(paneId, owner);
-  // Retained panes keep their DOM, so their native table modals need explicit retirement.
   const state = transcriptStates.get(paneId);
   if (state?.threadElement) {
     releaseMarkdownTables(state.threadElement);
   }
   if (state) {
     state.asyncQuestionDrafts = new Map();
-    // Search input belongs to the outgoing transcript; pane preferences survive.
+    state.observedWorkRun = undefined;
+    state.readerExpandedWork = undefined;
     state.search.reset();
   }
 }
@@ -268,8 +345,6 @@ export function resetThreadPresentation(paneId?: string, owner?: ParentNode) {
   const retiring = paneId ? [transcriptStates.get(paneId)] : transcriptStates.values();
   for (const state of retiring) {
     if (state) {
-      // Retire captured card callbacks before removing the pane lookup. Already
-      // captured writes may finish, but late send completions cannot invent new edits.
       state.asyncQuestionGeneration = (state.asyncQuestionGeneration ?? 0) + 1;
       state.asyncQuestionDrafts = new Map();
     }
@@ -282,13 +357,8 @@ export function resetThreadPresentation(paneId?: string, owner?: ParentNode) {
   resetChatThreadState(paneId);
 }
 
-/** Toggles transcript search and retains the shortcut origin for focus restoration. */
-export function toggleTranscriptSearch(
-  paneId: string,
-  triggerEvent?: Event,
-  restoreFocus?: () => void,
-): void {
-  getTranscriptState(paneId).search.toggle(triggerEvent, restoreFocus);
+export function toggleTranscriptSearch(paneId: string, restoreFocus?: () => void): void {
+  getTranscriptState(paneId).search.toggle(restoreFocus);
 }
 
 let activeReplyContextMenu: {
@@ -323,7 +393,7 @@ function toggleTouchMessageMeta(event: PointerEvent, messageElements: Iterable<H
   ) {
     return;
   }
-  const group = target.closest(".chat-group--with-footer");
+  const group = target.closest(".chat-inter-session-message, .chat-group--with-footer");
   if (
     !(group instanceof HTMLElement) ||
     !transcript.contains(group) ||
@@ -335,11 +405,8 @@ function toggleTouchMessageMeta(event: PointerEvent, messageElements: Iterable<H
   if (selection && !selection.isCollapsed) {
     return;
   }
-  // Resolve the message before clearing disclosure so a tap on a sibling moves
-  // the actions, while tapping the same message still toggles them off.
   const bubble = group.classList.contains("chat-group--peer")
     ? (target.closest(".chat-bubble") ??
-      // Tapping beside an image must reveal its actions without opening the image.
       [...messageElements].find((candidate) => {
         if (!group.contains(candidate)) {
           return false;
@@ -376,13 +443,17 @@ export function handleTranscriptSelectionMouseDown(event: MouseEvent) {
   ) {
     return undefined;
   }
+  if (!event.shiftKey && target.matches(".chat-virtual-row, .chat-group, .chat-text :is(ul, ol)")) {
+    event.preventDefault();
+    thread.focus({ preventScroll: true });
+    thread.ownerDocument.getSelection()?.removeAllRanges();
+    return undefined;
+  }
   const bubble = target.closest(".chat-bubble");
   const view = thread.ownerDocument.defaultView;
   if (!bubble || !thread.contains(bubble) || !view) {
     return undefined;
   }
-  // Capture the pressed message before mouseup/dblclick can target a common
-  // ancestor, including when the drag is released outside this transcript.
   const listeners = new AbortController();
   const stop = () => listeners.abort();
   listen(
@@ -412,7 +483,6 @@ function boundMessageSelection(bubble: Element) {
   ) {
     return;
   }
-  // Intersect only this multi-click gesture; ordinary drags and Select All stay native.
   const backwards =
     selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;
   const bounded = range.cloneRange();
@@ -441,14 +511,22 @@ export function handleTranscriptPointerUp(
   if (event.button !== 0 || event.ctrlKey || typeof props.onCompanionSelection !== "function") {
     return;
   }
+  const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
+  const dockedHome = props.resolveHomeAgentSelection?.(sourceNode);
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
-    onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
+    onAddToHomeAgent: dockedHome,
+    applicationContext: props.applicationContext,
+    onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
+    onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
 }
 
-function selectionIntersectsElement(selection: Selection | null, element: Element): boolean {
+function selectionIntersectsElement(
+  selection: Selection | null,
+  element: Element,
+): selection is Selection {
   if (!selection || selection.isCollapsed) {
     return false;
   }
@@ -458,6 +536,62 @@ function selectionIntersectsElement(selection: Selection | null, element: Elemen
     }
   }
   return false;
+}
+
+function rewindTranscriptMessage(
+  props: Pick<ChatThreadProps, "onRewindMessage" | "onFocusComposer">,
+  entryId: string,
+): void {
+  void Promise.resolve(props.onRewindMessage?.(entryId)).then((rewound) => {
+    if (rewound) {
+      props.onFocusComposer?.();
+    }
+  });
+}
+
+export function transcriptRewindOptions(
+  group: MessageGroup,
+  props: Pick<ChatThreadProps, "onRewindMessage" | "onFocusComposer" | "runActive" | "runWorking">,
+) {
+  const entryId =
+    group.role.toLowerCase() === "user"
+      ? persistedMessageEntryId(group.messages.at(-1)?.message)
+      : null;
+  return {
+    onRewind:
+      entryId && props.onRewindMessage ? () => rewindTranscriptMessage(props, entryId) : undefined,
+    rewindDisabled: Boolean(props.runActive || props.runWorking),
+  };
+}
+
+export function handleTranscriptCopy(event: ClipboardEvent) {
+  if (
+    event.defaultPrevented ||
+    !event.clipboardData ||
+    event
+      .composedPath()
+      .some(
+        (target) =>
+          target instanceof HTMLElement &&
+          (target.isContentEditable || target.matches("input, textarea, select")),
+      )
+  ) {
+    return;
+  }
+  const selection = window.getSelection();
+  if (
+    !(event.currentTarget instanceof Element) ||
+    !selectionIntersectsElement(selection, event.currentTarget)
+  ) {
+    return;
+  }
+  const parts = selectedRenderedMathParts(selection);
+  if (parts) {
+    const text = parts.join("");
+    event.clipboardData.setData("text/plain", text);
+    event.clipboardData.setData("text/html", selectedMathHtml(selection.getRangeAt(0), text));
+    event.preventDefault();
+  }
 }
 
 export function handleTranscriptContextMenu(
@@ -487,17 +621,20 @@ export function handleTranscriptContextMenu(
     return;
   }
   const contentCopy = resolveChatContextCopy(target);
-  const selection = window.getSelection();
-  const selectedText = selectionIntersectsElement(selection, bubble ?? target)
-    ? selection?.toString()
-    : "";
-  // The menu and footer consume the same target, including attachment-only replies.
+  const readSelectedText = () => {
+    const selection = window.getSelection();
+    return selectionIntersectsElement(selection, bubble ?? target)
+      ? (selectedRenderedMathParts(selection)?.join("") ?? selection.toString())
+      : "";
+  };
+  const selectedText = readSelectedText();
   const replyTarget = bubble?.messageActions?.replyTarget;
   const entryId = bubble?.dataset.entryId?.trim() ?? "";
   const messageId = bubble?.dataset.messageId?.trim() ?? "";
-  const isUserMessage = group?.classList.contains("user") && Boolean(entryId);
-  // Grouped rows can contain several bubbles. Match the clicked bubble to its
-  // own action owner so copy never targets a sibling message.
+  const isUserMessage =
+    group?.classList.contains("user") &&
+    !group.classList.contains("chat-group--inter-session") &&
+    Boolean(entryId);
   const actionOwner = group && getMessageActionElements(group, messageId);
   const copyButton = actionOwner?.copy;
   const readAloudButton = actionOwner?.readAloud;
@@ -515,7 +652,7 @@ export function handleTranscriptContextMenu(
   event.stopPropagation();
   removeReplyContextMenu();
   const actions: ThreadMenuAction[] = [];
-  const appendCopyAction = (label: string, text: string) => {
+  const appendCopyAction = (label: string, text: string, resolveText?: () => string) => {
     if (!text) {
       return;
     }
@@ -523,16 +660,19 @@ export function handleTranscriptContextMenu(
       label,
       tooltip: label,
       onClick: (copyEvent, labelElement) => {
-        void handleCopyButton(copyEvent, text, label, { label: labelElement }).then((copied) => {
-          if (copied && activeReplyContextMenu?.element === menu) {
-            removeReplyContextMenu(props.paneId);
-          }
-        });
+        const copyText = resolveText?.() || text;
+        void handleCopyButton(copyEvent, copyText, label, { label: labelElement }).then(
+          (copied) => {
+            if (copied && activeReplyContextMenu?.element === menu) {
+              removeReplyContextMenu(props.paneId);
+            }
+          },
+        );
       },
     });
   };
   if (selectedText) {
-    appendCopyAction(t("chat.messages.copySelection"), selectedText);
+    appendCopyAction(t("chat.messages.copySelection"), selectedText, readSelectedText);
   }
   if (contentCopy) {
     appendCopyAction(contentCopy.label, contentCopy.text);
@@ -559,11 +699,7 @@ export function handleTranscriptContextMenu(
         // SAFETY: Menu actions bind directly to their native button.
         openChatRewindConfirmation(rewindEvent.currentTarget as HTMLButtonElement, () => {
           removeReplyContextMenu();
-          void Promise.resolve(props.onRewindMessage?.(entryId)).then((rewound) => {
-            if (rewound) {
-              props.onFocusComposer?.();
-            }
-          });
+          rewindTranscriptMessage(props, entryId);
         });
       },
     });
@@ -602,8 +738,6 @@ export function handleTranscriptContextMenu(
       },
     });
   }
-  // Expanded tables live in a native modal. Its context menu must stay inside
-  // that top layer, otherwise the browser makes the body portal inert.
   const mounted = mountThreadMenu(
     actions,
     target.closest("openclaw-modal-dialog, dialog") ?? document.body,
@@ -626,6 +760,20 @@ export function handleTranscriptContextMenu(
   }
   menu.style.left = `${Math.max(0, left)}px`;
   menu.style.top = `${Math.max(0, top)}px`;
+  const { signal } = owner.listeners;
+  listen(
+    document,
+    "keydown",
+    (nextEvent) => {
+      if (nextEvent.key === "Escape") {
+        nextEvent.preventDefault();
+        nextEvent.stopPropagation();
+        removeReplyContextMenu();
+        props.onFocusComposer?.();
+      }
+    },
+    { signal },
+  );
   mounted.firstButton?.focus();
   requestAnimationFrame(() => {
     if (!menu.isConnected || activeReplyContextMenu !== owner) {
@@ -636,18 +784,7 @@ export function handleTranscriptContextMenu(
         removeReplyContextMenu();
       }
     };
-    const handleKeydown = (nextEvent: KeyboardEvent) => {
-      if (nextEvent.key === "Escape") {
-        nextEvent.preventDefault();
-        nextEvent.stopPropagation();
-        removeReplyContextMenu();
-        props.onFocusComposer?.();
-      }
-    };
-    const { signal } = owner.listeners;
     listen(document, "click", handleOutsideEvent, { signal });
-    // Capture closes this owner even when the next menu stops event propagation.
     listen(document, "contextmenu", handleOutsideEvent, { capture: true, signal });
-    listen(document, "keydown", handleKeydown, { signal });
   });
 }

@@ -1,10 +1,5 @@
-/**
- * Core-owned durable channel-ingress drain.
- *
- * Owns claim recovery, per-lane serialization, adoption-time complete, retry /
- * dead-letter disposition, pre-adoption stall watchdog, and optional supersede.
- */
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import {
   GatewayDrainingError,
   retainGatewayRootWorkAdmissionContinuation,
@@ -17,13 +12,16 @@ import {
   INGRESS_CLAIM_LEASE_MS,
   isIngressClaimOwnedByOtherLiveProcess,
   isIngressCorruptClaimOwnedByOtherLiveProcess,
-  isLiveLocalIngressDrainOwner,
+  isLiveLocalIngressClaim,
   registerLiveIngressDrainInstance,
+  retainRetiredIngressClaim,
 } from "./ingress-claim-owner.js";
 import { createIngressWriter } from "./ingress-claim-writes.js";
 import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.js";
 import {
   activeClaimKey,
+  armIngressClaimRefresh,
+  clearIngressClaimRefresh,
   createIngressSettleOwner,
   IngressAdoptionLostError,
   isPreAdoptionState,
@@ -35,6 +33,11 @@ import {
   supersedeActiveStatesIfNeeded,
   type IngressSupersedeDecision,
 } from "./ingress-drain-supersede.js";
+import {
+  createIngressFailureReporter,
+  type IngressDeadLetterNotice,
+} from "./ingress-failure-report.js";
+import { IngressQueueCapDropError, resolveQueueCapDropFailure } from "./ingress-queue-cap-drop.js";
 import type {
   ChannelIngressQueue,
   ChannelIngressQueueClaim,
@@ -48,7 +51,6 @@ import {
 export { bindIngressLifecycleToReplyOptions } from "./ingress-drain-lifecycle.js";
 export { isIngressAdoptionLostError } from "./ingress-drain-state.js";
 
-/** Default claim→adoption stall before applying the shared retry disposition. */
 export const DEFAULT_INGRESS_ADOPTION_STALL_MS = 5 * 60 * 1000;
 export const DEFAULT_INGRESS_START_LIMIT = 32;
 
@@ -60,17 +62,13 @@ export type CreateChannelIngressDrainOptions<
   TCompletedMetadata = unknown,
 > = {
   queue: ChannelIngressQueue<TPayload, TMetadata, TCompletedMetadata>;
-  /**
-   * Dispatch a claimed event. Wire lifecycle into reply options (see
-   * bindIngressLifecycleToReplyOptions). Return deferred when ownership will
-   * transfer at reply-lane admission; otherwise complete or throw.
-   */
   dispatchClaimedEvent: (
     event: ChannelIngressQueueClaim<TPayload, TMetadata>,
     lifecycle: ChannelIngressDispatchLifecycle,
   ) => Promise<ChannelIngressDrainDispatchResult | void> | ChannelIngressDrainDispatchResult | void;
   resolveNonRetryableFailure?: (err: unknown) => IngressNonRetryableFailure | null;
-  /** A returned guard is checked synchronously before cancelling pre-adoption work. */
+  onDeadLetter?: IngressDeadLetterNotice<TPayload, TMetadata>;
+  omitMetadataKeysOnFailure?: readonly string[];
   shouldSupersedePending?: (
     newEvent:
       | ChannelIngressQueueRecord<TPayload, TMetadata>
@@ -83,13 +81,13 @@ export type CreateChannelIngressDrainOptions<
     storedLaneKey: string,
     derivedLaneKey: string,
   ) => boolean;
+  getReconciliationLaneReadFilter?: (laneKey: string) => {
+    laneKeyAliases?: readonly string[];
+    laneKeyPrefixes?: readonly string[];
+  };
   ownerId?: string;
   adoptionStallTimeoutMs?: number;
   claimLeaseMs?: number;
-  /**
-   * Whether a claimed event keeps occupying its ingress serialization lane after
-   * dispatch hands ownership to deferred work. Default "hold" (current behavior).
-   */
   deferredLaneOccupancy?: DeferredLaneOccupancy;
   retryPolicy?: IngressRetryPolicyConfig;
   now?: () => number;
@@ -97,8 +95,10 @@ export type CreateChannelIngressDrainOptions<
   onLog?: (message: string) => void;
   abortSignal?: AbortSignal;
   orderBy?: "received" | "id";
+  receiveOrder?: (payload: TPayload) => number;
   scanLimit?: number;
   startLimit?: number;
+  prioritizePending?: (record: ChannelIngressQueueRecord<TPayload, TMetadata>) => boolean;
 };
 
 export type ChannelIngressDrain = {
@@ -113,7 +113,6 @@ type OwnedChannelIngressDrain = ChannelIngressDrain & {
   dispose(this: void, options: { waitForSettlements: true }): Promise<void>;
 };
 
-/** Creates a channel-agnostic durable ingress drain over an existing queue. */
 export function createChannelIngressDrain<
   TPayload,
   TMetadata = unknown,
@@ -137,16 +136,9 @@ type ChannelIngressDrainOwnerOptions<TPayload, TMetadata, TCompletedMetadata> = 
     claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
     lifecycle: ChannelIngressDispatchLifecycle,
     admittedLaneKey?: string,
-  ) => ReturnType<
-    CreateChannelIngressDrainOptions<
-      TPayload,
-      TMetadata,
-      TCompletedMetadata
-    >["dispatchClaimedEvent"]
-  >;
+  ) => Promise<ChannelIngressDrainDispatchResult | void> | ChannelIngressDrainDispatchResult | void;
 };
 
-/** Core monitor custody; these claim handoff methods are not part of the Plugin SDK. */
 export function createChannelIngressDrainOwner<
   TPayload,
   TMetadata = unknown,
@@ -155,8 +147,7 @@ export function createChannelIngressDrainOwner<
   options: ChannelIngressDrainOwnerOptions<TPayload, TMetadata, TCompletedMetadata>,
   retainOwnerUntilDispose = false,
 ) {
-  const queue = options.queue;
-  // Unique per drain instance so same-process peers do not share claim ownership.
+  const { queue, prioritizePending } = options;
   const ownerId = options.ownerId ?? createIngressDrainOwnerId();
   registerLiveIngressDrainInstance(ownerId);
   const adoptionStallTimeoutMs =
@@ -174,20 +165,14 @@ export function createChannelIngressDrainOwner<
   let disposed = false;
 
   const log = (message: string) => options.onLog?.(message);
+  const reportFailure = createIngressFailureReporter(options.onDeadLetter, log, formatError);
 
   const clearStallTimer = (state: ActiveHandlerState<TPayload, TMetadata>) => {
     clearTimeout(state.stallTimer);
     state.stallTimer = undefined;
   };
 
-  const clearClaimRefresh = (state: ActiveHandlerState<TPayload, TMetadata>) => {
-    clearInterval(state.claimRefreshTimer);
-    state.claimRefreshTimer = undefined;
-  };
-
   const abortActiveClaims = () => {
-    // Joining monitors retain claim custody through accepted settlement writes.
-    // Standalone drains preserve abort-time recovery for uncooperative handlers.
     if (!retainOwnerUntilDispose || disposed) {
       deregisterLiveIngressDrainInstance(ownerId);
     }
@@ -196,7 +181,6 @@ export function createChannelIngressDrainOwner<
       : toErrorObject(options.abortSignal?.reason, "ingress-drain-aborted");
     for (const state of activeByClaim.values()) {
       if (state.phase === "dispatching" || state.phase === "deferred") {
-        // Retire stall detection without blocking a late terminal claim write.
         clearStallTimer(state);
         state.abortController.abort(reason);
       }
@@ -210,7 +194,7 @@ export function createChannelIngressDrainOwner<
 
   const removeActive = (state: ActiveHandlerState<TPayload, TMetadata>) => {
     clearStallTimer(state);
-    clearClaimRefresh(state);
+    clearIngressClaimRefresh(state);
     activeByClaim.delete(activeClaimKey(state.claim));
     options.onClaimSettled?.();
     if (laneOwnerByKey.get(state.laneKey) === state) {
@@ -220,44 +204,13 @@ export function createChannelIngressDrainOwner<
   };
 
   const markLeaseReclaimed = (state: ActiveHandlerState<TPayload, TMetadata>) => {
-    // Guillotine-style closed flag: late onAdopted throws IngressAdoptionLostError.
-    // Do not release/fail — another owner holds the claim token.
     if (state.phase === "settled" || state.guillotined || state.superseded) {
       return;
     }
     state.guillotined = true;
     clearStallTimer(state);
-    clearClaimRefresh(state);
+    clearIngressClaimRefresh(state);
     state.abortController.abort(new Error("ingress claim lease reclaimed"));
-  };
-
-  const armClaimRefresh = (state: ActiveHandlerState<TPayload, TMetadata>) => {
-    clearClaimRefresh(state);
-    // Keep lease alive until tombstone commits (includes complete-retry wedge).
-    const intervalMs = Math.max(1, Math.floor(claimLeaseMs / 3));
-    state.claimRefreshTimer = setInterval(() => {
-      if (state.phase === "settled" || state.guillotined || state.superseded) {
-        clearClaimRefresh(state);
-        return;
-      }
-      if (!queue.refreshClaim) {
-        return;
-      }
-      void queue
-        .refreshClaim(state.claim, { refreshedAt: now() })
-        .then((refreshed) => {
-          // false = claim-token fence rejected (lease reclaimed by another owner).
-          if (!refreshed) {
-            markLeaseReclaimed(state);
-          }
-        })
-        .catch((err: unknown) => {
-          log(
-            `ingress drain: claim refresh failed for event ${state.claim.id}; holding claim: ${formatError(err)}`,
-          );
-        });
-    }, intervalMs);
-    state.claimRefreshTimer.unref?.();
   };
 
   const isStopped = () => disposed || options.abortSignal?.aborted === true;
@@ -273,12 +226,11 @@ export function createChannelIngressDrainOwner<
   });
 
   const applyFailureDisposition = async (
-    claim: ChannelIngressQueueClaim<TPayload, TMetadata>,
+    state: ActiveHandlerState<TPayload, TMetadata>,
     err: unknown,
   ) => {
+    const { claim } = state;
     if (err instanceof GatewayDrainingError) {
-      // Root dispatch closes before durable transport admission during restart.
-      // Preserve the row for the successor without spending its failure budget.
       await releaseClaim(claim, { recordAttempt: false });
       return;
     }
@@ -286,10 +238,14 @@ export function createChannelIngressDrainOwner<
       err,
       event: claim,
       formatError,
-      resolveNonRetryableFailure: options.resolveNonRetryableFailure,
+      resolveNonRetryableFailure: (failure) =>
+        resolveQueueCapDropFailure(failure, options.resolveNonRetryableFailure),
       config: options.retryPolicy,
       now: now(),
     });
+    if (disposition.kind === "fail") {
+      state.phase = "failed";
+    }
     const committed =
       disposition.kind === "fail"
         ? await failClaim(claim, disposition.reason, disposition.message)
@@ -300,14 +256,7 @@ export function createChannelIngressDrainOwner<
       return;
     }
     if (disposition.kind === "fail") {
-      log(
-        `spooled update ${displayId} failed with non-retryable ${disposition.reason}: ${disposition.message}; dead-lettered`,
-      );
-      if (disposition.reason === "retry-limit-exceeded") {
-        log(
-          `spooled update ${displayId} on lane ${claim.laneKey ?? displayId} reached retry limit after ${disposition.attempt} attempts; dead-lettered`,
-        );
-      }
+      await reportFailure(claim, disposition);
       return;
     }
     log(`spooled update ${displayId} failed; keeping for retry: ${disposition.message}`);
@@ -316,7 +265,6 @@ export function createChannelIngressDrainOwner<
   const armStallWatchdog = (state: ActiveHandlerState<TPayload, TMetadata>) => {
     clearStallTimer(state);
     state.stallTimer = setTimeout(() => {
-      // Pre-adoption only (dispatching OR deferred). Timer is not cleared by deferral.
       if (state.phase !== "dispatching" && state.phase !== "deferred") {
         return;
       }
@@ -324,15 +272,12 @@ export function createChannelIngressDrainOwner<
       const displayId = state.eventId.replace(/^0+(?=\d)/, "") || state.eventId;
       const message = `Channel ingress claim→adoption stalled for event ${displayId} on lane ${state.laneKey} after ${ageMs}ms; applying retry policy (handler-timeout).`;
       const timeoutError = new Error(message);
-      // Closed guillotine flag — catch must not string-sniff errors.
       state.guillotined = true;
       clearStallTimer(state);
       log(message);
       state.abortController.abort(timeoutError);
-      // Route the timeout through the canonical retry owner. A release/fail write
-      // error must not falsely settle (would stop heartbeat and wedge recovery).
       void state
-        .settleOnce(() => applyFailureDisposition(state.claim, timeoutError))
+        .settleOnce(() => applyFailureDisposition(state, timeoutError))
         .catch((err: unknown) => {
           log(
             `ingress drain: failed to settle stalled event ${displayId}; holding claim: ${formatError(err)}`,
@@ -357,24 +302,37 @@ export function createChannelIngressDrainOwner<
       .catch(() => undefined);
   };
 
-  // A release between separate reads can hide a lane's head from both collections.
-  const readUnsettled = async () =>
-    queue.listUnsettled
-      ? await queue.listUnsettled({ orderBy })
+  const readUnsettled = async (laneKey?: string) => {
+    const reconciliationFilter =
+      laneKey === undefined ? undefined : options.getReconciliationLaneReadFilter?.(laneKey);
+    return queue.listUnsettled
+      ? await queue.listUnsettled({
+          orderBy,
+          ...(laneKey === undefined ? {} : { laneKey }),
+          ...reconciliationFilter,
+        })
       : {
           pending: await queue.listPending({ limit: "all", orderBy }),
           claims: await queue.listClaims(),
         };
+  };
 
   const createLifecycle = (
     state: ActiveHandlerState<TPayload, TMetadata>,
   ): ChannelIngressDispatchLifecycle => {
+    const onFailed = (error: unknown) =>
+      isPreAdoptionState(state)
+        ? state.settleOnce(() => applyFailureDisposition(state, error))
+        : undefined;
     return {
       abortSignal: state.abortController.signal,
-      readLaneBacklog: async () => {
-        const { pending, claims } = await readUnsettled();
+      readLaneBacklog: async (readOptions) => {
+        const { pending, claims } = await readUnsettled(state.laneKey);
         const waiting = [
-          ...pending.filter((row) => retry.delay(row, options.retryPolicy, now()) <= 0),
+          ...pending.filter(
+            (row) =>
+              readOptions?.includeRetryBackoff || retry.delay(row, options.retryPolicy, now()) <= 0,
+          ),
           ...claims.filter((claim) => {
             const active = activeByClaim.get(activeClaimKey(claim));
             return (
@@ -392,18 +350,18 @@ export function createChannelIngressDrainOwner<
           );
       },
       onAdopted: async () => {
-        // Lost adoption is loud: guillotine/supersede already tombstoned/failed the claim.
         if (state.guillotined) {
           throw new IngressAdoptionLostError("guillotined");
         }
         if (state.superseded) {
           throw new IngressAdoptionLostError("superseded");
         }
-        if (state.phase === "adopted" || state.phase === "settled") {
-          // Idempotent only after a genuine successful adoption path.
+        if (state.phase === "adopted") {
+          return state.settlement;
+        }
+        if (state.phase === "failed" || state.phase === "settled") {
           return;
         }
-        // Complete at adoption, not settle — frees the lane for later events.
         state.phase = "adopted";
         clearStallTimer(state);
         await state.settleOnce(() => completeClaimWithRetry(state.claim));
@@ -412,7 +370,6 @@ export function createChannelIngressDrainOwner<
         if (state.phase !== "dispatching") {
           return;
         }
-        // Deferred holds the claim; watchdog remains armed until adoption or abandon.
         state.phase = "deferred";
         if (deferredLaneOccupancy === "release") {
           if (laneOwnerByKey.get(state.laneKey) === state) {
@@ -422,7 +379,6 @@ export function createChannelIngressDrainOwner<
         }
       },
       onDeferredHeartbeat: () => {
-        // A cleared watchdog marks adoption finalization or retired ownership.
         if ((state.phase === "dispatching" || state.phase === "deferred") && state.stallTimer) {
           armStallWatchdog(state);
         }
@@ -432,25 +388,14 @@ export function createChannelIngressDrainOwner<
         if (!isPreAdoptionState(state)) {
           return;
         }
-        // Adoption finalization (settlement hold) owns the claim; do not let a
-        // stall watchdog race and dead-letter an about-to-complete event.
         clearStallTimer(state);
       },
-      onFailed: async (error) => {
-        if (!isPreAdoptionState(state)) {
-          return;
-        }
-        // Keep recovery armed until disposition commits; removeActive clears it after success.
-        await state.settleOnce(() => applyFailureDisposition(state.claim, error));
-      },
+      onFailed,
       onCancelled: async () => {
-        // Cancellation means ownership ended before delivery, so preserve every
-        // prior retry fact while reopening the canonical row for replacement.
         await releaseUnadopted(state, { recordAttempt: false });
       },
-      onAbandoned: async () => {
-        await releaseUnadopted(state, { lastError: "turn-abandoned" });
-      },
+      onAbandoned: () => releaseUnadopted(state, { lastError: "turn-abandoned" }),
+      onDropped: (reason) => onFailed(new IngressQueueCapDropError(reason)),
     };
   };
 
@@ -491,32 +436,25 @@ export function createChannelIngressDrainOwner<
       settleOnce: async () => {},
     } as ActiveHandlerState<TPayload, TMetadata>;
     state.settleOnce = createIngressSettleOwner(state, removeActive);
-    // Register ownership before dispatch starts. runOutsideAsyncWorkScope runs
-    // the task body synchronously up to its first await, so a handler that calls
-    // onDeferred() before awaiting would otherwise release a lane this state does
-    // not own yet, only for the post-dispatch registration to re-own it.
     activeByClaim.set(activeClaimKey(claim), state);
     laneOwnerByKey.set(laneKey, state);
     const lifecycle = createLifecycle(state);
     if (!ready) {
       armStallWatchdog(state);
     }
-    armClaimRefresh(state);
+    armIngressClaimRefresh(state, {
+      queue,
+      claimLeaseMs,
+      now,
+      onReclaimed: markLeaseReclaimed,
+      log,
+      formatError,
+    });
 
-    // drainOnce starts dispatches without awaiting them, so this task outlives
-    // the admission context it inherits (a detached pump root or the transport
-    // request that enqueued the event). Retain a live root until the task
-    // settles; when the inherited root is already released, dispatch outside it
-    // so the dead lease cannot make session admission refuse the turn as
-    // draining. A real restart drain still refuses both paths at admission.
-    // Dispatches and queued followups outlive the pump's async work scope.
-    // Leave that scope so its closure cannot reject their later tracked work.
     const releaseRootWork = retainGatewayRootWorkAdmissionContinuation();
     state.task = runOutsideAsyncWorkScope(async () => {
       try {
         if (ready) {
-          // A transport ACK can await I/O. Own and refresh the claim now, but
-          // start the dispatch watchdog only when that callback has settled.
           await ready;
           state.startedAt = now();
           armStallWatchdog(state);
@@ -527,8 +465,6 @@ export function createChannelIngressDrainOwner<
               options.dispatchClaimedEvent(claim, lifecycle, admittedLaneKey),
             ));
         if (result?.kind === "transferred") {
-          // The downstream owner atomically tombstoned this exact claim. Do not
-          // complete it again or turn a shutdown race into a replayable failure.
           clearStallTimer(state);
           retry.clear(claim.id);
           await state.settleOnce(async () => {});
@@ -541,9 +477,6 @@ export function createChannelIngressDrainOwner<
           });
           return;
         }
-        // dispose() leaves claims for recovery. Session abort mid-flight
-        // (skipped/void) also leaves the claim; a terminal completed/failed
-        // result still settles even if abort raced the return.
         if (disposed) {
           return;
         }
@@ -554,7 +487,7 @@ export function createChannelIngressDrainOwner<
         ) {
           return;
         }
-        if (state.phase === "settled" || state.phase === "adopted") {
+        if (state.phase === "settled" || state.phase === "adopted" || state.phase === "failed") {
           return;
         }
         if (state.guillotined || state.superseded) {
@@ -566,13 +499,9 @@ export function createChannelIngressDrainOwner<
         }
         if (result?.kind === "failed-retryable") {
           clearStallTimer(state);
-          await state.settleOnce(() => applyFailureDisposition(claim, result.error));
+          await state.settleOnce(() => applyFailureDisposition(state, result.error));
           return;
         }
-        // Default: dispatch returned without deferral — complete when channel
-        // did not call onAdopted (channels should prefer lifecycle.onAdopted).
-        // Mark adopted BEFORE tombstone retries so a write failure cannot release
-        // a claim whose dispatch side effects already ran (replay risk).
         if (state.phase === "dispatching") {
           await lifecycle.onAdopted();
         }
@@ -580,20 +509,17 @@ export function createChannelIngressDrainOwner<
         if (isStopped() || state.phase === "settled") {
           return;
         }
-        // Guillotine / supersede own settleOnce — do not fail/release again.
         if (state.guillotined || state.superseded) {
           return;
         }
-        // Adoption may have partially completed (tombstone retry wedge); keep claim.
-        // Includes handler-completed path that moved to adopted before complete().
-        if (state.phase === "adopted") {
+        if (state.phase === "adopted" || state.phase === "failed") {
           log(
-            `ingress drain: post-adoption error for event ${claim.id} while claim held: ${formatError(err)}`,
+            `ingress drain: terminal settlement error for event ${claim.id} while claim held: ${formatError(err)}`,
           );
           return;
         }
         clearStallTimer(state);
-        await state.settleOnce(() => applyFailureDisposition(claim, err));
+        await state.settleOnce(() => applyFailureDisposition(state, err));
       } finally {
         releaseRootWork?.();
       }
@@ -607,12 +533,12 @@ export function createChannelIngressDrainOwner<
     return await queue.recoverStaleClaims({
       staleMs: 0,
       now: now(),
+      omitMetadataKeysOnFailure: options.omitMetadataKeysOnFailure,
       shouldRecover: (claim) => {
         if (activeByClaim.has(activeClaimKey(claim))) {
           return false;
         }
-        // Same-PID multi-drain: only recover when the owner instance is not live.
-        if (isLiveLocalIngressDrainOwner(claim.claim.ownerId)) {
+        if (isLiveLocalIngressClaim(claim)) {
           return false;
         }
         return !isIngressClaimOwnedByOtherLiveProcess(claim, {
@@ -624,7 +550,7 @@ export function createChannelIngressDrainOwner<
         if (claim.laneKey && activeLanes.has(claim.laneKey)) {
           return false;
         }
-        if (isLiveLocalIngressDrainOwner(claim.claim.ownerId)) {
+        if (isLiveLocalIngressClaim(claim)) {
           return false;
         }
         return !isIngressCorruptClaimOwnedByOtherLiveProcess(claim, {
@@ -649,13 +575,20 @@ export function createChannelIngressDrainOwner<
       await recoverStaleClaims();
     }
 
-    const { pending, claims } = await readUnsettled();
+    const { pending: listed, claims } = await readUnsettled();
+    const receiveOrder = options.receiveOrder;
+    const pending =
+      receiveOrder && orderBy === "received" && listed.length > 1
+        ? listed.toSorted(
+            (a, b) =>
+              a.receivedAt - b.receivedAt || receiveOrder(a.payload) - receiveOrder(b.payload),
+          )
+        : listed;
     const activeLaneKeys = new Set(laneOwnerByKey.keys());
     const claimedLaneKeys = new Set(
       claims
         .filter((claim) => {
           const state = activeByClaim.get(activeClaimKey(claim));
-          // A failed deferral still owns the lane until its release/backoff commits.
           return !(
             state?.phase === "deferred" &&
             !state.occupiesLane &&
@@ -672,7 +605,6 @@ export function createChannelIngressDrainOwner<
     const retryDelayed = new Uint8Array(pending.length);
     const currentTime = now();
     let retryAt: number | undefined;
-    // The ordered snapshot owns selection for this pass. A delayed head blocks its lane.
     for (const [index, event] of pending.entries()) {
       const laneKey = laneKeyFor(event);
       if (retry.delay(event, options.retryPolicy, now()) > 0) {
@@ -687,15 +619,12 @@ export function createChannelIngressDrainOwner<
     }
     options.onRetryAt?.(retryAt);
 
-    // Keep claimed and retry-delayed lanes out of this pass.
     const blockedLaneKeys = new Set<string>([
       ...activeLaneKeys,
       ...claimedLaneKeys,
       ...retryDelayedLaneKeys,
     ]);
 
-    // Optional supersede scan: pending events may abort unadopted same-lane work.
-    // Free the lane so this pass can take the superseding event.
     for (const event of pending) {
       if (shouldStop()) {
         break;
@@ -706,8 +635,13 @@ export function createChannelIngressDrainOwner<
       }
     }
 
+    const candidates = prioritizePending
+      ? pending
+          .map((event, index) => [index, event, Number(prioritizePending(event))] as const)
+          .toSorted((left, right) => right[2] - left[2])
+      : pending.entries();
     let started = 0;
-    for (const [index, event] of pending.entries()) {
+    for (const [index, event] of candidates) {
       if (shouldStop() || started >= startLimit) {
         break;
       }
@@ -715,10 +649,6 @@ export function createChannelIngressDrainOwner<
       if (retryDelayed[index] === 1 || blockedLaneKeys.has(selectedLaneKey)) {
         continue;
       }
-      // The drain already selected this ordered lane head. The pending-only
-      // update arbitrates competing claimants without rereading the backlog.
-      // Scheduling lanes may be per-event; only reconciliation may replace
-      // an existing transport identity checked by the monitor before delivery.
       const claimLaneKey =
         event.laneKey === undefined
           ? options.deriveLaneKey?.(event)
@@ -730,7 +660,6 @@ export function createChannelIngressDrainOwner<
         laneKey: claimLaneKey,
       });
       if (!claimed) {
-        // A competing owner may still hold the head; its tail waits for the next pass.
         blockedLaneKeys.add(selectedLaneKey);
         continue;
       }
@@ -774,11 +703,10 @@ export function createChannelIngressDrainOwner<
           );
           if (settlements.length === 0) {
             const failure = states.find((state) => state.settlementFailure)?.settlementFailure;
+            dispose();
             if (failure) {
               throw failure.error;
             }
-            // Keep the final empty check and retirement in the same synchronous turn.
-            dispose();
             return;
           }
           await Promise.allSettled(settlements);
@@ -786,9 +714,18 @@ export function createChannelIngressDrainOwner<
       })();
     }
     disposed = true;
+    for (const state of activeByClaim.values()) {
+      if (
+        state.phase === "adopted" ||
+        state.phase === "failed" ||
+        state.superseded ||
+        hasSqliteWorkerOutcomeUnknown(state.settlementFailure?.error)
+      ) {
+        retainRetiredIngressClaim(state.claim);
+      }
+    }
     options.abortSignal?.removeEventListener("abort", abortActiveClaims);
     abortActiveClaims();
-    // Snapshot: removeActive mutates activeByClaim during this sweep.
     const activeStates = Array.from(activeByClaim.values());
     for (const state of activeStates) {
       removeActive(state);

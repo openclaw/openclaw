@@ -6,24 +6,15 @@ import {
   sectionOf,
   TABLE_OFFSETS,
   TOTALS_WIDTH,
-  UNAVAILABLE,
   type UsageCostQuarterBlock,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
 import { createEmptyCostUsageTotals } from "./session-cost-usage-totals.js";
 import type { CostUsageTotals } from "./session-cost-usage.types.js";
 
-/**
- * Column primitives for quarter folds. Each column is added by one loop over its
- * typed section (one loop per section type keeps element access monomorphic) into a
- * vector indexed by an owner id, so the work per quarter stays numeric and
- * allocation-free.
- */
-
 const QUARTER_COLUMNS = TABLE_OFFSETS[QUARTERS]!;
 export const quarterColumn = (index: number) => QUARTER_COLUMNS + index;
 
-/** Add one stored column into `target[owner * width + field]` for rows with an owner. */
 export function addColumn(
   target: Float64Array,
   width: number,
@@ -57,7 +48,6 @@ export function addColumn(
   }
 }
 
-/** One stored column as floats in `target[0..rows)`; all-zero columns fill zeros. */
 export function readColumn(
   block: UsageCostQuarterBlock,
   columnIndex: number,
@@ -97,7 +87,6 @@ const growFloat64 = (
 ): Float64Array<ArrayBuffer> =>
   current.length >= size ? current : new Float64Array(Math.max(size, current.length * 2));
 
-// Worker-wide row scratch; every fold call overwrites the rows it reads.
 export const scratch = {
   dayOfRow: new Int32Array(256),
   slotOfRow: new Int32Array(256),
@@ -125,11 +114,6 @@ function reserveScratch(rows: number) {
   growColumns(rows);
 }
 
-/**
- * Report day and packed slot of each quarter row; -1 outside the range. Callers check
- * `usageQuartersNeedTranscript` first, so in-range quarters never split a local day.
- * Returns the first and last in-range rows (-1 when none).
- */
 export function locateRows(
   block: UsageCostQuarterBlock,
   range: UsageQuarterRange,
@@ -142,7 +126,7 @@ export function locateRows(
   let last = -1;
   for (let row = 0; row < rows; row += 1) {
     const start = block.monthStartMs + quarters[row]! * QUARTER_MS;
-    const slot = start < range.startMs || start > range.endMs ? -1 : range.slot(start);
+    const slot = start < range.startMs || start > range.endMs ? -1 : range.slot(start, block, row);
     slotOfRow[row] = slot;
     dayOfRow[row] = slot < 0 ? -1 : slot >> 8;
     if (slot >= 0) {
@@ -158,7 +142,6 @@ export function locateRows(
 export type MissingEntries = ReadonlyArray<readonly [string, number]>;
 export const NO_MISSING: MissingEntries = [];
 
-/** Missing-cost attribution of one owner row; the cursor walks the owner-sorted table once. */
 export function readMissing(
   block: UsageCostQuarterBlock,
   table: number,
@@ -211,14 +194,11 @@ function addTotalsToObject(target: CostUsageTotals, source: Float64Array, offset
   target.cacheReadCost += source[offset + 8]!;
   target.cacheWriteCost += source[offset + 9]!;
   target.missingCostEntries += source[offset + 10]!;
-  if (source[offset + UNAVAILABLE]) {
-    target.usageReport = { state: "unavailable" };
-  }
+  target.cacheUnmeasuredInput += source[offset + 11]!;
 }
 
 const summaryScratch = { days: new Float64Array(64 * TOTALS_WIDTH) };
 
-/** Add in-range quarter totals by local day for `usage.cost`. */
 export function addUsageQuartersToDailyTotals(params: {
   block: UsageCostQuarterBlock;
   range: UsageQuarterRange;
@@ -234,12 +214,11 @@ export function addUsageQuartersToDailyTotals(params: {
   const dayCount = range.dates.length;
   summaryScratch.days = growFloat64(summaryScratch.days, dayCount * TOTALS_WIDTH);
   const { days } = summaryScratch;
-  // Rows ascend in time, so this block's report days arrive in order.
-  const order: number[] = [];
+  const order = new Set<number>();
   for (let row = first; row <= last; row += 1) {
     const day = dayOfRow[row]!;
-    if (day >= 0 && order.at(-1) !== day) {
-      order.push(day);
+    if (day >= 0 && !order.has(day)) {
+      order.add(day);
       days.fill(0, day * TOTALS_WIDTH, (day + 1) * TOTALS_WIDTH);
     }
   }

@@ -8,9 +8,7 @@ title: "Provider runtime hooks and catalogs"
 sidebarTitle: "Provider hooks and catalogs"
 ---
 
-The three provider layers, the full hook order table, a worked provider example,
-the bundled hook shapes, and how provider catalogs merge. Part of the [Plugin
-architecture internals](/plugins/architecture-internals) guide.
+Part of the [Plugin architecture internals](/plugins/architecture-internals) guide.
 
 ## Provider runtime hooks
 
@@ -24,44 +22,22 @@ Provider plugins have three layers:
   stream wrapping, thinking levels, replay policy, and usage endpoints. See
   [Hook order and usage](#hook-order-and-usage).
 
-OpenClaw still owns the generic agent loop, failover, transcript handling, and
-tool policy. These hooks are the extension surface for provider-specific
-behavior without needing a whole custom inference transport.
+OpenClaw owns the agent loop, failover, transcript handling, and tool policy. The hooks
+add provider-specific behavior without a custom inference transport.
 
-Hook lookup uses the prepared generation or a matching loaded registry first.
-On a miss, provider/model-scoped discovery reuses the loader's registry cache;
-explicit runtime-discovery invalidation clears that lookup rather than leaving
-another provider cache holding old hooks. Attempt-prepared provider handles
-retain their selected plugin, while each hook receives the current call context.
+| Manifest field               | Use it when                                                                                                       |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `setup.providers[].envVars`  | The provider has env-based credentials that auth, status, and model pickers should see without loading runtime    |
+| `providerAuthAliases`        | One provider id should reuse another's env vars, auth profiles, config-backed auth, and API-key onboarding choice |
+| `providerAuthChoices`        | Onboarding should know the choice id, group labels, and one-flag auth wiring without loading runtime              |
+| `channelConfigs.<id>.schema` | A channel has env-driven setup and auth                                                                           |
 
-Synthetic-auth lookup includes auth-only discovery entries from the declared
-provider or CLI backend owner. Static model-catalog rows do not replace those
-auth implementations. If the owner supplies no synthetic-auth hook, lookup
-returns no synthetic result without loading unrelated discovery entries. A
-lightweight entry fallback remains available for aliases with no declared owner.
-External-auth captures still prepare fresh outcomes before read-only worker work.
-
-Use manifest `setup.providers[].envVars` when the provider has env-based
-credentials that generic auth/status/model-picker paths should see without
-loading plugin runtime. Use manifest `providerAuthAliases`
-when one provider id should reuse another provider id's env vars, auth profiles,
-config-backed auth, and API-key onboarding choice. Use manifest
-`providerAuthChoices` when onboarding/auth-choice CLI surfaces should know the
-provider's choice id, group labels, and simple one-flag auth wiring without
-loading provider runtime. Keep provider runtime
-`envVars` for operator-facing hints such as onboarding labels or OAuth
-client-id/client-secret setup vars.
-
-Describe env-driven channel setup and auth through the owning
-`channelConfigs.<id>.schema` and setup descriptors.
+Keep the provider runtime `envVars` for operator-facing hints such as onboarding labels
+or OAuth client-id/client-secret setup vars.
 
 ### Hook order and usage
 
-For model/provider plugins, OpenClaw calls hooks in this rough order.
-The "When to use" column is the quick decision guide.
-Compatibility-only provider fields that OpenClaw no longer calls, such as
-`ProviderPlugin.capabilities` and `suppressBuiltInModel`, are intentionally not
-listed here.
+OpenClaw calls hooks in roughly this order.
 
 | Hook                              | What it does                                                                                                   | When to use                                                                                                                                   |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -92,11 +68,12 @@ listed here.
 | `refreshOAuth`                    | OAuth refresh override for custom refresh endpoints or refresh-failure policy                                  | Provider does not fit the shared OpenClaw refreshers                                                                                          |
 | `buildAuthDoctorHint`             | Repair hint appended when OAuth refresh fails                                                                  | Provider needs provider-owned auth repair guidance after refresh failure                                                                      |
 | `matchesContextOverflowError`     | Provider-owned context-window overflow matcher                                                                 | Provider has raw overflow errors generic heuristics would miss                                                                                |
-| `classifyFailoverReason`          | Provider-owned failover reason classification                                                                  | Provider can map raw API/transport errors to rate-limit/overload/etc                                                                          |
+| `classifyFailoverReason`          | Provider-owned failure classification and bounded retry schedules                                              | Provider can map raw errors to a reason and optional exact retry waits, without owning a retry loop                                           |
 | `isCacheTtlEligible`              | Prompt-cache policy for proxy/backhaul providers                                                               | Provider needs proxy-specific cache TTL gating                                                                                                |
+| `resolvePromptCacheLifetimeMs`    | Idle lifetime of an implicit prompt cache                                                                      | Provider caches prompts without reporting a write tier, and the lifetime is measured or documented                                            |
 | `buildMissingAuthMessage`         | Replacement for the generic missing-auth recovery message                                                      | Provider needs a provider-specific missing-auth recovery hint                                                                                 |
 | `augmentModelCatalog`             | Synthetic/final catalog rows appended after discovery (deprecated, see below)                                  | Provider needs synthetic forward-compat rows in `models list` and pickers                                                                     |
-| `resolveThinkingProfile`          | Model-specific `/think` level set, display labels, and default                                                 | Provider exposes a custom thinking ladder or binary label for selected models                                                                 |
+| `resolveThinkingProfile`          | Model-specific `/think` level set, display labels, and default                                                 | Ladder must restrict or relabel base levels; derive it from `compat` with `resolveEffortThinkingProfile`                                      |
 | `isBinaryThinking`                | On/off reasoning toggle compatibility hook                                                                     | Provider exposes only binary thinking on/off                                                                                                  |
 | `supportsXHighThinking`           | `xhigh` reasoning support compatibility hook                                                                   | Provider wants `xhigh` on only a subset of models                                                                                             |
 | `resolveDefaultThinkingLevel`     | Default `/think` level compatibility hook                                                                      | Provider owns default `/think` policy for a model family                                                                                      |
@@ -112,51 +89,39 @@ listed here.
 | `validateReplayTurns`             | Final replay-turn validation or reshaping before the embedded runner                                           | Provider transport needs stricter turn validation after generic sanitation                                                                    |
 | `onModelSelected`                 | Run provider-owned post-selection side effects                                                                 | Provider needs telemetry or provider-owned state when a model becomes active                                                                  |
 
-`reconcileLocalService` runs only for configured local services, including a
-healthy process reused from outside the current Gateway process. Keep it cheap,
-safe to repeat, and abort-aware. A rejection blocks the provider request and
-releases its lease without classifying the healthy process as a startup failure.
+The classifier can return a reason string or `{ reason, retryDelaysMs }`. OpenClaw
+applies the schedule within its own retry count and time budget. See
+[Provider runtime hooks](/plugins/sdk-provider-plugins/runtime-hooks).
 
-Normalization dispatch is hook-specific:
+`reconcileLocalService` runs only for configured local services. Keep it cheap, safe to
+repeat, and abort-aware. A rejection blocks the provider request.
 
-- Model references apply manifest-declared model-ID normalization once before
-  `normalizeModelId` dispatch. The matched provider hook can refine that prepared
-  model ID; an empty result keeps it unchanged. OpenClaw does not try other
-  providers' normalization hooks or reapply manifest rules afterward.
-  Reference parsing reads the selected runtime registry without activating
-  plugins. Executable normalization requires a prepared runtime owner; reads
-  without one use static manifest policies only.
-  A directly registered provider owns its ID; compatibility aliases match only
-  when no literal provider exists, preserving alias-only routes and explicit
-  API-owner eligibility.
-- `normalizeTransport` tries the matched provider first. Only if that does not
-  change `api` or `baseUrl` and the provider has no `models.providers.<id>` entry
-  does it try other transport hooks, stopping at the first change.
-- Config assembly calls `normalizeConfig` and `resolveConfigApiKey` through the
-  owning bundled provider's lightweight policy surface. It never loads provider
-  runtime, scans other providers' hooks, or falls through after the owning hook
-  returns no change.
+Normalization hooks have different rules:
 
-Google-family config cleanup is implemented by the Google plugin's own
-`normalizeConfig` hook, shared with its lightweight policy surface. It is not a
-separate core compatibility backstop.
+- `normalizeModelId` runs after the manifest's model-ID normalization and can refine
+  the result. An empty result keeps the id unchanged. Other providers' hooks are not
+  tried.
+- `normalizeResolvedModel` can run during discovery and again after the runner merges
+  the selected model's overrides. Only the second call receives `phase: "configured"`.
+  Respect explicit limits on that model, and return a copy when you change it.
+- `normalizeTransport` tries the matched provider first. If that changes nothing and
+  the provider has no `models.providers.<id>` entry, OpenClaw tries other transport
+  hooks and stops at the first change.
+- `normalizeConfig` and `resolveConfigApiKey` run through the owning bundled provider's
+  lightweight policy surface, without loading provider runtime.
 
-If the provider needs a fully custom wire protocol or custom request executor,
-that is a different class of extension. These hooks are for provider behavior
-that still runs on OpenClaw's normal inference loop.
+A fully custom wire protocol or request executor is a different class of extension.
 
-`resolveUsageAuth` decides whether OpenClaw should call `fetchUsageSnapshot` or
-fall back to generic credential resolution for usage/status surfaces. Return
-`{ token, accountId?, subscriptionType?, rateLimitTier? }` when the provider
-has a usage credential (the optional plan metadata flows into
-`fetchUsageSnapshot`), return
-`{ handled: true }` when provider-owned usage auth has handled the request and
-must suppress generic API-key/OAuth fallback, and return `null` or `undefined`
-when the provider did not handle usage auth.
+`resolveUsageAuth` controls how usage and status surfaces get credentials:
 
-Declare organization or billing credentials in manifest
-`providerUsageAuthEnvVars`. This lets generic discovery and secret-scrubbing
-surfaces recognize them without making them inference auth candidates.
+| Return                                                     | Effect                                                             |
+| ---------------------------------------------------------- | ------------------------------------------------------------------ |
+| `{ token, accountId?, subscriptionType?, rateLimitTier? }` | OpenClaw calls `fetchUsageSnapshot` with these values              |
+| `{ handled: true }`                                        | The provider handled usage auth; no generic API-key/OAuth fallback |
+| `null` or `undefined`                                      | OpenClaw falls back to generic credential resolution               |
+
+Declare organization or billing credentials in manifest `providerUsageAuthEnvVars`.
+They are then discovered and scrubbed as secrets, but never used for inference.
 
 ### Provider example
 
@@ -217,10 +182,8 @@ api.registerProvider({
 
 ### Built-in examples
 
-Bundled provider plugins combine the hooks above to fit each vendor's catalog,
-auth, thinking, replay, and usage needs. The authoritative hook set lives with
-each plugin under `extensions/`; this page illustrates the shapes rather than
-mirroring the list.
+Bundled provider plugins combine the hooks above. The authoritative hook set lives with
+each plugin under `extensions/`.
 
 <AccordionGroup>
   <Accordion title="Pass-through catalog providers">
@@ -264,9 +227,6 @@ Provider plugins can define model catalogs for inference with
 - `{ provider }` for one provider entry
 - `{ providers }` for multiple provider entries
 
-Use `catalog` when the plugin owns provider-specific model ids, base URL
-defaults, or auth-gated model metadata.
-
 `catalog.order` controls when a plugin's catalog merges relative to OpenClaw's
 built-in implicit providers:
 
@@ -275,25 +235,18 @@ built-in implicit providers:
 - `paired`: providers that synthesize multiple related provider entries
 - `late`: last pass, after other implicit providers
 
-Later providers win on key collision, so plugins can intentionally override a
-built-in provider entry with the same provider id.
+On a key collision, the later provider wins, so a plugin can override a built-in
+provider entry with the same id.
 
-Plugins can also publish read-only model rows through
-`api.registerModelCatalogProvider({ provider, kinds, staticCatalog, liveCatalog
-})`. This is the forward path for list/help/picker surfaces and supports
-`text`, `voice`, `image_generation`, `video_generation`, and `music_generation`
-rows. Provider plugins still own live endpoint calls, token exchange, and
-vendor response mapping; core owns the common row shape, source labels, and
-media tool help formatting. Media-generation provider registrations synthesize
-static catalog rows automatically from `defaultModel`, `models`, and
-`capabilities`.
+Plugins can also publish read-only model rows for lists, help, and pickers through
+`api.registerModelCatalogProvider({ provider, kinds, staticCatalog, liveCatalog })`.
+Supported kinds are `text`, `voice`, `image_generation`, `video_generation`, and
+`music_generation`. Media-generation providers get static rows automatically from
+`defaultModel`, `models`, and `capabilities`.
 
 Compatibility:
 
-- `discovery` was a legacy alias for `catalog`. OpenClaw removed the alias and
-  its deprecation warnings in 2026.4.26
-- rename `discovery` to `catalog`. A provider plugin that still registers
-  `discovery` publishes no catalog rows
-- `augmentModelCatalog` is deprecated; bundled providers should publish
-  supplemental rows through `registerModelCatalogProvider`. Its removal gate is
-  2026-10-01
+- The legacy `discovery` alias was removed in 2026.4.26. A provider plugin that still
+  registers `discovery` publishes no catalog rows; rename it to `catalog`.
+- `augmentModelCatalog` is deprecated, with a removal gate of 2026-10-01. Publish
+  supplemental rows through `registerModelCatalogProvider`.

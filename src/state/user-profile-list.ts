@@ -13,6 +13,11 @@ import {
 } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
+import {
+  applyCatalogEmailBinding,
+  getCatalogEmailBindings,
+  installCatalogEmailBindings,
+} from "./user-profile-catalog-email-bindings.js";
 import { readUserProfileCatalogSnapshot } from "./user-profile-catalog-read.js";
 import {
   captureUserProfileAuthorityRead,
@@ -26,11 +31,11 @@ import {
   profileCatalogPath,
   projectHasMultipleSessionSharingIdentities,
   readCatalogUserProfileAuthority,
+  readCatalogGitHubEmailIdentity,
   resolveUserProfileReferenceInCatalog,
 } from "./user-profile-identity.read.js";
 import type { UserProfileEmailBindingChange } from "./user-profile-mutation.js";
 import {
-  applyUserProfileEmailBinding,
   bindPreparedUserProfileIdentity,
   projectUserProfileDisplay,
   projectUserProfileGitHubFacts,
@@ -49,11 +54,9 @@ import type {
 
 export { projectUserProfileDisplay } from "./user-profiles-internal.js";
 
-/** Read the Gateway catalog installed by admission and committed profile writes. */
 export const hasMultipleSessionSharingIdentities = (options: OpenClawStateDatabaseOptions = {}) =>
   readProfileCatalog(options, projectHasMultipleSessionSharingIdentities) ?? false;
 
-/** Exact durable identity facts; never use display-reference prefix matching for authority. */
 export function readUserProfileIdentity(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -63,7 +66,13 @@ export function readUserProfileIdentity(
   );
 }
 
-/** Existing one-hop aliases are identity facts; this read never creates profile storage. */
+export function readUserProfileGitHubIdentity(profileId: string) {
+  return readProfileCatalog({}, (resident) => {
+    const profile = resident.get(profileId);
+    return profile?.merged_into ? undefined : (profile?.githubIdentity ?? undefined);
+  });
+}
+
 export const readUserProfileAliases = (
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -78,7 +87,6 @@ function requireResidentProfileCatalog(options: OpenClawStateDatabaseOptions) {
   return catalog.rows;
 }
 
-/** Gateway policy consumes the catalog installed by profile admission and committed writes. */
 export function readResidentUserProfileIdentity(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -92,7 +100,6 @@ export function hasMultipleResidentSessionSharingIdentities(
   return projectHasMultipleSessionSharingIdentities(requireResidentProfileCatalog(options));
 }
 
-/** Gateway readers already retain this catalog with their session projection. */
 export function readResidentUserProfileId(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -100,7 +107,6 @@ export function readResidentUserProfileId(
   return resolveCatalogProfile(requireResidentProfileCatalog(options), profileId)?.id;
 }
 
-/** Participant recording consumes the Gateway's prepared aliases without opening storage. */
 export function readResidentUserProfileAliases(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -115,7 +121,7 @@ export function captureResidentUserProfileAccess(
 ) {
   const pathname = profileCatalogPath(options);
   const catalog = profileCatalogs.get(pathname);
-  const bindings = catalog && profileBindings.get(catalog.rows);
+  const bindings = catalog && getCatalogEmailBindings(catalog.rows);
   if (!catalog?.valid || !bindings || !catalog.assertCurrent) {
     throw new Error("User profile catalog is not ready");
   }
@@ -140,6 +146,11 @@ export function captureResidentUserProfileAccess(
         profileId: profile.id,
         emails: [...(bindings.emailsByProfile.get(profile.id) ?? [])].toSorted(),
         ...projectUserProfileGitHubFacts(profile),
+        ...(profile.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(profile.hasOtherIdentity ? { hasOtherIdentity: true } : {}),
+        ...(profile.openclawIdAccountIds
+          ? { openclawIdAccountIds: profile.openclawIdAccountIds }
+          : {}),
         assignedRole: profile.role ?? null,
         githubLogin: profile.githubLogin ?? null,
       };
@@ -147,13 +158,16 @@ export function captureResidentUserProfileAccess(
   };
 }
 
-/** Committed canonical row identity is the revision of catalog-derived avatar facts. */
+export function readUserProfileSharingRevision(pathname: string): object | undefined {
+  const catalog = profileCatalogs.get(pathname);
+  return catalog?.valid ? profileSharingRevisions.get(catalog.rows) : undefined;
+}
+
 export function readResidentUserProfileRevision(profileId: string, pathname: string) {
   const catalog = profileCatalogs.get(pathname);
   return catalog?.valid ? resolveCatalogProfile(catalog.rows, profileId) : undefined;
 }
 
-/** Catalog hydration and committed receipts retain the exact owner binding with its raw row. */
 export function readResidentGatewayOwnerProfile(pathname: string) {
   const catalog = profileCatalogs.get(pathname);
   const owner = catalog?.valid ? catalog.rows.get(GATEWAY_OWNER_PROFILE_ID) : undefined;
@@ -163,10 +177,9 @@ export function readResidentGatewayOwnerProfile(pathname: string) {
   return toUserProfile({ ...owner, created_at: owner.gatewayOwnerCreatedAt });
 }
 
-/** Existing authenticated email bindings use the same write-through catalog as role checks. */
 export function readResidentUserProfileForEmail(email: string, pathname: string) {
   const catalog = profileCatalogs.get(pathname);
-  const binding = catalog?.valid && profileBindings.get(catalog.rows)?.byEmail.get(email);
+  const binding = catalog?.valid && getCatalogEmailBindings(catalog.rows)?.byEmail.get(email);
   if (!binding) {
     return undefined;
   }
@@ -179,31 +192,23 @@ export function readResidentUserProfileForEmail(email: string, pathname: string)
   return undefined;
 }
 
-/** Sharing pickers consume the session projection's committed display catalog. */
 export function listResidentUserProfileDisplayFacts(options: OpenClawStateDatabaseOptions = {}) {
   const catalog = profileCatalogs.get(profileCatalogPath(options));
-  const bindings = catalog && profileBindings.get(catalog.rows);
+  const bindings = catalog && getCatalogEmailBindings(catalog.rows);
   if (!catalog?.valid || !bindings) {
     throw new Error("User profile catalog is not ready");
   }
   return [...catalog.rows.values()].map((profile) => ({
     id: profile.id,
-    label:
-      profile.display_name?.trim() ||
-      profile.githubLogin ||
-      [...(bindings.emailsByProfile.get(profile.id) ?? [])].toSorted((left, right) =>
-        Buffer.compare(Buffer.from(left), Buffer.from(right)),
-      )[0] ||
-      profile.id,
+    label: projectUserProfileDisplay(profile).displayName || profile.id,
     hasAvatar: profile.has_avatar === 1,
     updatedAt: profile.updated_at,
   }));
 }
 
-/** Pass the prepared absolute database path for allocation-free checks of live owner state. */
 export function isUserProfileCatalogReady(pathname = profileCatalogPath({})): boolean {
   const catalog = profileCatalogs.get(pathname);
-  return Boolean(catalog?.valid && profileBindings.has(catalog.rows));
+  return Boolean(catalog?.valid && getCatalogEmailBindings(catalog.rows));
 }
 type ProfileCatalog = {
   rows: Map<string, ProfileDisplayRow>;
@@ -236,7 +241,23 @@ const profileMutationPublications = new Set<ProfileMutationPublication>();
 let stopCatalogEvents: (() => void) | undefined;
 let stopBindingEvents: (() => void) | undefined;
 let profileCatalogHandles = new WeakMap<EngineConnection, Map<string, ProfileDisplayRow>>();
-const profileBindings = new WeakMap<Map<string, ProfileDisplayRow>, UserProfileEmailBindingIndex>();
+const profileSharingRevisions = new WeakMap<Map<string, ProfileDisplayRow>, object>();
+
+function publishProfileSharingChange(
+  rows: Map<string, ProfileDisplayRow>,
+  previous: ProfileDisplayRow | undefined,
+  next: ProfileDisplayRow | undefined,
+) {
+  if (
+    previous?.id !== next?.id ||
+    previous?.merged_into !== next?.merged_into ||
+    (previous?.role ?? null) !== (next?.role ?? null) ||
+    (previous?.githubLogin ?? null) !== (next?.githubLogin ?? null) ||
+    !isDeepStrictEqual(previous?.openclawIdAccountIds, next?.openclawIdAccountIds)
+  ) {
+    profileSharingRevisions.set(rows, {});
+  }
+}
 
 function supersedeBindingPublications(
   identity: DatabasePathIdentity,
@@ -247,30 +268,11 @@ function supersedeBindingPublications(
     return;
   }
   for (const publication of profileMutationPublications) {
-    // Native commits supersede every waiter; worker receipts supersede only earlier admissions.
     if (publication === current) {
       break;
     }
     if (publication.identity.key === identity.key && publication.emailBindings.has(email)) {
       publication.supersededBindings.add(email);
-    }
-  }
-}
-
-function applyCatalogEmailBinding(
-  rows: Map<string, ProfileDisplayRow>,
-  email: string,
-  binding: UserProfileEmailBinding | null,
-): void {
-  const bindings = profileBindings.get(rows);
-  if (!bindings) {
-    return;
-  }
-  const previous = applyUserProfileEmailBinding(bindings, email, binding);
-  for (const id of new Set([previous, binding?.profileId])) {
-    const row = id && rows.get(id);
-    if (row) {
-      rows.set(row.id, { ...row });
     }
   }
 }
@@ -310,7 +312,7 @@ function retainProfileMutationPublicationCatalog(
     };
     publication.witnesses.set(catalog.rows, witness);
   }
-  const bindings = profileBindings.get(catalog.rows);
+  const bindings = getCatalogEmailBindings(catalog.rows);
   if (bindings && !witness.bindings) {
     witness.bindings = {
       index: bindings,
@@ -343,7 +345,6 @@ function stopUnusedProfileCatalogObservers(): void {
   }
 }
 
-/** Capture under the worker's write transaction; native commits replace these row objects. */
 export function retainUserProfileMutationPublication(
   identity: DatabasePathIdentity,
   before: Array<[string, ProfileDisplayRow | undefined]>,
@@ -388,6 +389,7 @@ export function retainUserProfileMutationPublication(
           (!witness.late || isDeepStrictEqual(row, previous)) &&
           !isDeepStrictEqual(row, observed)
         ) {
+          publishProfileSharingChange(catalog.rows, row, observed);
           if (observed) {
             catalog.rows.set(profileId, observed);
           } else {
@@ -398,9 +400,8 @@ export function retainUserProfileMutationPublication(
       }
       const bindingWitness = witness.bindings;
       for (const change of bindings) {
-        const index = profileBindings.get(catalog.rows);
+        const index = getCatalogEmailBindings(catalog.rows);
         const previous = bindingWitness?.values.get(change.email);
-        // A preceding receipt can install this exact before-binding after the witness was captured.
         const current = index?.byEmail.get(change.email);
         if (
           bindingWitness &&
@@ -425,7 +426,6 @@ export function retainUserProfileMutationPublication(
           if (!later || successor.identity.key !== identity.key || !next) {
             continue;
           }
-          // Only this publication's replacements can advance a later transaction's witness.
           for (const [id, previousRow] of rowsBefore) {
             const final = catalog.rows.get(id);
             if (
@@ -443,7 +443,6 @@ export function retainUserProfileMutationPublication(
     for (const change of bindings) {
       supersedeBindingPublications(identity, change.email, publication);
     }
-    // The mutation owner supplies this only for its established native outcome.
     settled?.();
     if (
       changed ||
@@ -536,7 +535,7 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
   while (
     !catalog?.valid ||
     catalog.identity.key !== context.admission.identity.key ||
-    !profileBindings.has(catalog.rows)
+    !getCatalogEmailBindings(catalog.rows)
   ) {
     const profileRevision = readUserProfileVersion();
     const bindingRevision = readUserProfileEmailBindingRevision();
@@ -560,7 +559,7 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
     if (
       catalog?.valid &&
       catalog.identity.key === context.admission.identity.key &&
-      profileBindings.has(catalog.rows)
+      getCatalogEmailBindings(catalog.rows)
     ) {
       profileCatalogs.set(pathname, catalog);
       break;
@@ -576,6 +575,7 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
         valid: true,
         leases: catalog?.leases ?? new Set(),
       };
+      profileSharingRevisions.set(catalog.rows, {});
       refreshObserver = true;
       for (const [locator, current] of profileCatalogs) {
         if (current === previous) {
@@ -584,15 +584,7 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
       }
       profileCatalogs.set(pathname, catalog);
     }
-    const bindings: UserProfileEmailBindingIndex = {
-      byEmail: new Map(),
-      byId: new Map(),
-      emailsByProfile: new Map(),
-    };
-    for (const binding of reply?.emailBindings ?? []) {
-      applyUserProfileEmailBinding(bindings, binding.email, binding);
-    }
-    profileBindings.set(catalog.rows, bindings);
+    installCatalogEmailBindings(catalog.rows, reply?.emailBindings ?? []);
     for (const publication of profileMutationPublications) {
       retainProfileMutationPublicationCatalog(publication, catalog, true);
     }
@@ -601,7 +593,7 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
   const retained = catalog;
   const identity = retained.identity.key;
   const rows = retained.rows;
-  const bindings = profileBindings.get(rows)!;
+  const bindings = getCatalogEmailBindings(rows)!;
   const lease = Symbol("profile catalog lease");
   retained.leases.add(lease);
   let active = true;
@@ -636,7 +628,6 @@ async function acquireUserProfileCatalog(options: OpenClawStateDatabaseOptions =
   };
 }
 
-/** Retain one off-thread preparation for a synchronous batch of current canonical identities. */
 export async function prepareUserProfileCatalog(options: OpenClawStateDatabaseOptions = {}) {
   const catalog = await acquireUserProfileCatalog(options);
   return {
@@ -654,11 +645,11 @@ export async function prepareUserProfileCatalog(options: OpenClawStateDatabaseOp
     readCurrentAuthority(this: void, profileId: string, includeProfile = false) {
       return readCatalogUserProfileAuthority(catalog, profileId, includeProfile);
     },
+    readCurrentGitHubEmailIdentity: readCatalogGitHubEmailIdentity.bind(undefined, catalog),
     release: catalog.release,
   };
 }
 
-/** Lists share committed profile facts rather than reserving the shared-state writer. */
 export async function readUserProfileSnapshot(
   githubAccountIds?: readonly number[],
   options: OpenClawStateDatabaseOptions = {},
@@ -674,7 +665,6 @@ export async function readUserProfileSnapshot(
   }
 }
 
-/** Prepare once off-thread; execution reads only committed facts retained by this owner. */
 export async function prepareUserProfileIdentity(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -688,14 +678,14 @@ export async function prepareUserProfileIdentity(
   );
 }
 
-/** Stage exact changed keys before commit so observers always see the whole committed catalog. */
 export function stageUserProfileCatalogChange(db: EngineConnection, profileIds: string[]): void {
   const catalog = profileCatalogHandles.get(db);
   if (catalog) {
-    const rows = selectProfileAccessEntries(db, profileIds);
+    const rows = new Map(selectProfileAccessEntries(db, profileIds));
     stageSqliteTransactionState(db, {
       commit: () => {
         for (const id of profileIds) {
+          publishProfileSharingChange(catalog, catalog.get(id), rows.get(id));
           catalog.delete(id);
         }
         for (const [id, row] of rows) {
@@ -711,7 +701,6 @@ export function publishUserProfilesChange(db: EngineConnection, ...profileIds: s
   deferSqlitePostCommitPublication(db, emitUserProfilesChanged);
 }
 
-/** Reads the prepared Gateway catalog without opening storage or loading avatar bytes. */
 export function getUserProfileDisplay(
   profileId: string,
   options: OpenClawStateDatabaseOptions = {},
@@ -736,10 +725,11 @@ export function getResidentUserProfileDisplay(
   return projectUserProfileDisplay(profile);
 }
 
-/** Activity references are display navigation, never authentication identifiers. */
 export function resolveUserProfileReference(
   reference: string,
-  options: OpenClawStateDatabaseOptions & { allowedProfileIds?: ReadonlySet<string> } = {},
+  options: OpenClawStateDatabaseOptions & {
+    allowedProfileIds?: Pick<ReadonlySet<string>, "has"> & { readonly size?: number };
+  } = {},
 ): Result<string | undefined, "ambiguous"> {
   const { allowedProfileIds } = options;
   if (allowedProfileIds?.size === 0) {

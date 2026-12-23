@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { CONTROL_UI_ROOT_PUBLIC_ASSETS } from "../../../src/gateway/control-ui-root-assets.js";
-import { routeIdFromPath } from "../app-route-paths.ts";
+import { pathForRoute, routeIdFromPath } from "../app-route-paths.ts";
 import { resolveControlUiPaths } from "../app/browser.ts";
 
 const allowedTags = [
@@ -18,12 +18,16 @@ const allowedTags = [
   "h2",
   "h3",
   "h4",
+  "h5",
+  "h6",
   "hr",
   "i",
   "input",
   "li",
   "ol",
   "openclaw-person-reference",
+  "openclaw-markdown-math",
+  "openclaw-template-artwork",
   "p",
   "pre",
   "s",
@@ -56,12 +60,16 @@ const allowedAttrs = [
   "src",
   "alt",
   "data-code",
+  "data-display",
   "data-code-encoding",
   "data-code-highlight",
   "data-file-kind",
   "data-file-line",
   "data-file-path",
+  "data-file-document-relative",
   "data-link-favicon-host",
+  "data-template-package",
+  "aria-haspopup",
   "data-session-key",
   "data-session-href",
   "data-table-interactions",
@@ -75,16 +83,41 @@ const sanitizeOptions = {
   ALLOWED_TAGS: allowedTags,
   ALLOWED_ATTR: allowedAttrs,
   ADD_DATA_URI_TAGS: ["img"],
+  CUSTOM_ELEMENT_HANDLING: {
+    tagNameCheck: /^openclaw-markdown-math$/u,
+    attributeNameCheck: /^(?:class|data-display)$/u,
+  },
 };
 const progressSanitizeOptions = {
   ...sanitizeOptions,
   ALLOWED_TAGS: [...allowedTags, "progress"],
   ALLOWED_ATTR: [...allowedAttrs, "value", "max"],
 };
+const fragmentSanitizeOptions = { ...sanitizeOptions, RETURN_DOM_FRAGMENT: true };
+const progressFragmentSanitizeOptions = { ...progressSanitizeOptions, RETURN_DOM_FRAGMENT: true };
 
 const sanitizers = new Map<typeof sanitizeOptions, ReturnType<typeof DOMPurify>>();
 
 const DOCS_ORIGIN = "https://docs.openclaw.ai";
+const DOCS_PLUGIN_SECTIONS = new Set([
+  "architecture-internals",
+  "codex-harness",
+  "codex-harness-reference",
+  "codex-harness-runtime",
+  "google-meet",
+  "hooks",
+  "knowledge",
+  "manifest",
+  "reference",
+  "sdk-agent-harness",
+  "sdk-channel-plugins",
+  "sdk-entrypoints",
+  "sdk-migration",
+  "sdk-overview",
+  "sdk-provider-plugins",
+  "sdk-runtime",
+  "voice-call",
+]);
 const DOCS_ROOT_SEGMENTS = new Set([
   "agent-runtime-architecture",
   "announcements",
@@ -285,8 +318,6 @@ const DOCS_SHORTLINK_PATHS = new Set([
   "/zai",
 ]);
 const APP_RESOURCE_ROOT_SEGMENTS = new Set([
-  "__openclaw",
-  "__openclaw__",
   "_next",
   "api",
   "assets",
@@ -299,38 +330,35 @@ const APP_RESOURCE_ROOT_SEGMENTS = new Set([
   "ws",
   ...CONTROL_UI_ROOT_PUBLIC_ASSETS,
 ]);
-const APP_RESOURCE_PATH_PREFIXES = [
-  ["plugins", "diffs"],
-  ["plugins", "diffs-language-pack"],
-];
 
 export function isControlUiRoutePath(pathname: string): boolean {
   if (routeIdFromPath(pathname) !== null) {
     return true;
   }
   const basePath = currentControlUiBasePath();
-  if (!basePath) {
-    return false;
-  }
-  if (pathname !== basePath && !pathname.startsWith(`${basePath}/`)) {
-    return false;
-  }
-  return routeIdFromPath(pathname, basePath) !== null;
+  return (
+    basePath !== "" &&
+    (pathname === basePath || pathname.startsWith(`${basePath}/`)) &&
+    routeIdFromPath(pathname, basePath) !== null
+  );
 }
 
-function currentControlUiBasePath(): string {
+export function currentControlUiBasePath(): string {
   if (typeof window === "undefined") {
     return "";
   }
   return resolveControlUiPaths(window.location.pathname)[0];
 }
 
+export function isMountedUpdatesHref(href: string): boolean {
+  return href.trim() === pathForRoute("updates", currentControlUiBasePath());
+}
+
 function pathSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean);
 }
 
-function stripCurrentControlUiBasePath(pathname: string): string[] {
-  const segments = pathSegments(pathname);
+function stripCurrentControlUiBasePath(segments: string[]): string[] {
   const baseSegments = pathSegments(currentControlUiBasePath());
   if (
     baseSegments.length === 0 ||
@@ -345,21 +373,12 @@ function isControlUiResourcePath(segments: string[]): boolean {
   if (segments.includes("__openclaw__") || segments.includes("__openclaw")) {
     return true;
   }
-  const segment = segments[0];
-  if (!segment || APP_RESOURCE_ROOT_SEGMENTS.has(segment)) {
-    return true;
-  }
-  return APP_RESOURCE_PATH_PREFIXES.some((prefix) =>
-    prefix.every((prefixSegment, index) => segments[index] === prefixSegment),
+  const [root, subpath] = segments;
+  return (
+    !root ||
+    APP_RESOURCE_ROOT_SEGMENTS.has(root) ||
+    (root === "plugins" && (subpath === "diffs" || subpath === "diffs-language-pack"))
   );
-}
-
-function isDocsRootPath(normalizedPath: string, segments: string[]): boolean {
-  if (DOCS_SHORTLINK_PATHS.has(normalizedPath)) {
-    return true;
-  }
-  const segment = segments[0];
-  return segment ? DOCS_ROOT_SEGMENTS.has(segment) : false;
 }
 
 export function normalizeDocsRootHref(href: string): string {
@@ -367,34 +386,41 @@ export function normalizeDocsRootHref(href: string): string {
   if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
     return href;
   }
-  try {
-    const url = new URL(trimmed, DOCS_ORIGIN);
-    if (url.origin !== DOCS_ORIGIN) {
-      return href;
-    }
-    const normalizedPath = url.pathname.replace(/\/+$/, "") || "/";
-    if (isControlUiRoutePath(normalizedPath)) {
-      return href;
-    }
-    const segments = pathSegments(normalizedPath);
-    const resourceSegments = stripCurrentControlUiBasePath(normalizedPath);
-    if (isControlUiResourcePath(resourceSegments)) {
-      return href;
-    }
-    return isDocsRootPath(normalizedPath, segments) ? url.href : href;
-  } catch {
+  const url = URL.parse(trimmed, DOCS_ORIGIN);
+  if (url?.origin !== DOCS_ORIGIN) {
     return href;
   }
+  const pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const segments = pathSegments(pathname);
+  const [root, subpath] = segments;
+  if (root === "plugins" && DOCS_PLUGIN_SECTIONS.has(subpath ?? "")) {
+    return isMountedUpdatesHref(trimmed) ? href : url.href;
+  }
+  if (!DOCS_SHORTLINK_PATHS.has(pathname) && !DOCS_ROOT_SEGMENTS.has(root ?? "")) {
+    return href;
+  }
+  return isControlUiRoutePath(pathname) ||
+    isControlUiResourcePath(stripCurrentControlUiBasePath(segments))
+    ? href
+    : url.href;
 }
 
-export function markdownSanitizer(decorate: (node: Element) => void, progressBars = false) {
-  const options = progressBars ? progressSanitizeOptions : sanitizeOptions;
+export function markdownSanitizer(
+  decorate: (node: Element) => void,
+  progressBars = false,
+  returnFragment = false,
+) {
+  const options = returnFragment
+    ? progressBars
+      ? progressFragmentSanitizeOptions
+      : fragmentSanitizeOptions
+    : progressBars
+      ? progressSanitizeOptions
+      : sanitizeOptions;
   const cached = sanitizers.get(options);
   if (cached) {
     return cached;
   }
-  // Persistent configs ignore per-call options; each allowlist owns its instance
-  // so progress markup cannot widen ordinary Markdown or other sanitizer users.
   const sanitizer = DOMPurify(window);
   sanitizer.setConfig(options);
 

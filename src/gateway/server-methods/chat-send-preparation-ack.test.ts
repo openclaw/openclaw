@@ -1,12 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   listSessionPendingInputs,
@@ -82,7 +79,7 @@ it("acknowledges staged chat input and joins its terminal disposition without ho
     await recorder.completeProcessingAsync?.(
       buildAgentRunTerminalOutcome({ status: "error", stopReason: "rpc" }),
     );
-    recorder.finishPendingInput?.("cancelled");
+    recorder.finishPendingInput?.("cancelled", "failed");
     expect(() => recorder.withPendingInput?.(() => {})).toThrow("ownership ended");
     await fixture.finishDispatch();
     const writes = sql.queries.filter((query) =>
@@ -118,7 +115,7 @@ it.for(["durable", "memory"] as const)(
       storage === "durable"
         ? refusePendingInputCommit({
             operation: "stage",
-            message: "Idle input must commit directly with its restart claim",
+            message: "Idle input must commit directly with its transcript",
             sessionId: fixture.scope.sessionId,
             runId,
           })
@@ -139,8 +136,6 @@ it.for(["durable", "memory"] as const)(
       expect(entryAtAck).toMatchObject({
         sessionId: fixture.scope.sessionId,
         lifecycleRunId: runId,
-        restartRecoveryDeliveryRunId: runId,
-        restartRecoveryDeliverySourceRunId: runId,
         ...(storage === "memory" ? { incognito: true } : {}),
       });
       expectUserTurn(fixture, transcriptAtAck);
@@ -159,7 +154,6 @@ it.each(["selected profile", "session access"] as const)(
   "rechecks %s before committing unhooked idle input",
   async (change) => {
     const fixture = await createFixture({ active: false });
-    const runId = fixture.params.idempotencyKey;
     const source = ensureProfileForEmail("idle-admission-source@example.test");
     const other = ensureProfileForEmail("idle-admission-owner@example.test");
     setClientProfile(fixture.client, source);
@@ -173,23 +167,17 @@ it.each(["selected profile", "session access"] as const)(
       modelCatalog: [],
     });
     bindSessionRowProjection(fixture.context, () => projection);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const persist = transcriptPersistence.persistUserTurnTranscript;
     const pausedCommit = vi
       .spyOn(transcriptPersistence, "persistUserTurnTranscript")
       .mockImplementation(async (params) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return persist(params);
       });
     const sending = fixture.send(undefined, { expectedProfileId: source.id });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        sending,
-        "Idle send settled before reaching its transcript owner",
-      );
+      await gate.waitForEntry(sending, "Idle send settled before reaching its transcript owner");
       expect(fixture.beforeApprove).not.toHaveBeenCalled();
       expect(await listSessionPendingInputs(fixture.scope)).toEqual({ items: [], total: 0 });
       expect(loadTranscriptEventsSync(fixture.scope)).toEqual(fixture.activeTranscript);
@@ -199,17 +187,16 @@ it.each(["selected profile", "session access"] as const)(
       } else if (change === "session access") {
         await patchSessionEntryCore(fixture.scope, () => ({ visibility: "draft" }));
       }
-      release.resolve();
+      gate.release();
       const respond = await sending;
       expect(respond).toHaveBeenCalledOnce();
       expect(respond.mock.calls[0]?.[0]).toBe(false);
       expect(respond.mock.calls[0]?.[2]).toBeDefined();
       expect(loadTranscriptEventsSync(fixture.scope)).toEqual(fixture.activeTranscript);
-      expect(loadSessionEntry(fixture.scope)?.restartRecoveryDeliveryRunId).not.toBe(runId);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       expect(await listSessionPendingInputs(fixture.scope)).toEqual({ items: [], total: 0 });
     } finally {
-      release.resolve();
+      gate.release();
       await sending;
       pausedCommit.mockRestore();
       await fixture.cleanup();
@@ -227,14 +214,12 @@ it.for(["failure", "cancel"] as const)(
     const profile = ensureProfileForEmail("preparation-ack@example.test");
     onTestFinished((await prepareUserProfileCatalog()).release);
     setClientProfile(fixture.client, profile, "Preparation fixture");
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const prepare = skillSelection.prepareSkillLibrarySession;
     using _ = vi
       .spyOn(skillSelection, "prepareSkillLibrarySession")
       .mockImplementation(async (...args) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         if (outcome === "failure") {
           throw new Error("Skill authoring preparation failed");
         }
@@ -247,9 +232,7 @@ it.for(["failure", "cancel"] as const)(
     const readClaim = observer.prepare(
       `SELECT current_session_id AS sessionId, status,
         json_extract(entry_json, '$.lastInteractionAt') AS lastInteractionAt,
-        json_extract(entry_json, '$.lifecycleRunId') AS lifecycleRunId,
-        json_extract(entry_json, '$.restartRecoveryDeliveryRunId') AS runId,
-        json_extract(entry_json, '$.restartRecoveryDeliverySourceRunId') AS sourceRunId
+        json_extract(entry_json, '$.lifecycleRunId') AS lifecycleRunId
        FROM session_nodes WHERE session_key = ?`,
     );
     const readUserTurn = observer.prepare(
@@ -262,7 +245,6 @@ it.for(["failure", "cancel"] as const)(
     );
     let acknowledged: { claim: unknown; userTurns: unknown[] } | undefined;
     const respond = vi.fn<RespondFn>(() => {
-      // Observe committed state at ACK emission, before any response-delivery await.
       acknowledged = {
         claim: readClaim.get(fixture.scope.sessionKey),
         userTurns: readUserTurn.all(fixture.scope.sessionId, `${runId}:user`),
@@ -271,17 +253,14 @@ it.for(["failure", "cancel"] as const)(
     const acceptedAfter = Date.now();
     const sending = fixture.send(respond);
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       expectStarted(fixture, respond);
       expect(acknowledged).toEqual({
         claim: {
           sessionId: fixture.scope.sessionId,
-          // #165733: admission clears the prior outcome; the run registry owns liveness.
           status: null,
           lastInteractionAt: expect.any(Number),
           lifecycleRunId: runId,
-          runId,
-          sourceRunId: runId,
         },
         userTurns: [
           {
@@ -315,7 +294,7 @@ it.for(["failure", "cancel"] as const)(
         });
       }
 
-      release.resolve();
+      gate.release();
       await sending;
       await fixture.finishDispatch();
       expect(respond).toHaveBeenCalledOnce();
@@ -335,7 +314,7 @@ it.for(["failure", "cancel"] as const)(
         );
       }
     } finally {
-      release.resolve();
+      gate.release();
       await sending;
     }
   },

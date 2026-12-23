@@ -25,10 +25,14 @@ final class MotionService: MotionServicing {
                     cont.resume(throwing: error)
                 } else {
                     let formatter = ISO8601DateFormatter()
-                    let entries = (activity ?? []).suffix(limit).map { entry in
+                    let recent = (activity ?? []).sorted { $0.startDate < $1.startDate }.suffix(limit)
+                    let endDates = Self.activityEndDates(
+                        startDates: recent.map(\.startDate),
+                        queryEnd: end)
+                    let entries = zip(recent, endDates).map { entry, entryEnd in
                         OpenClawMotionActivityEntry(
                             startISO: formatter.string(from: entry.startDate),
-                            endISO: formatter.string(from: end),
+                            endISO: formatter.string(from: entryEnd),
                             confidence: Self.confidenceString(entry.confidence),
                             isWalking: entry.walking,
                             isRunning: entry.running,
@@ -90,10 +94,19 @@ final class MotionService: MotionServicing {
         }
     }
 
+    /// CMMotionActivity has only a start date: each activity lasts until the next one starts.
+    /// Only the most recent activity runs to the end of the query range.
+    /// `startDates` must be in ascending order; the caller sorts the activities first.
+    static func activityEndDates(startDates: [Date], queryEnd: Date) -> [Date] {
+        startDates.indices.map { index in
+            let next = startDates.index(after: index)
+            return next < startDates.endIndex ? startDates[next] : max(queryEnd, startDates[index])
+        }
+    }
+
     private static func resolveRange(startISO: String?, endISO: String?) -> (Date, Date) {
-        let formatter = ISO8601DateFormatter()
-        let start = startISO.flatMap { formatter.date(from: $0) } ?? Calendar.current.startOfDay(for: Date())
-        let end = endISO.flatMap { formatter.date(from: $0) } ?? Date()
+        let start = startISO.flatMap(OpenClawISO8601.date(from:)) ?? Calendar.current.startOfDay(for: Date())
+        let end = endISO.flatMap(OpenClawISO8601.date(from:)) ?? Date()
         return (start, end)
     }
 

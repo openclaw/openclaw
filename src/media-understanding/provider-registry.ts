@@ -5,7 +5,7 @@ import {
   listImageCapableConfiguredProviders,
   resolveConfiguredMediaProviderCapabilities,
 } from "./config-provider-models.js";
-import type { MediaUnderstandingProvider } from "./types.js";
+import type { MediaUnderstandingProvider } from "./provider-types.js";
 
 function mergeProviderIntoRegistry(
   registry: Map<string, MediaUnderstandingProvider>,
@@ -25,14 +25,11 @@ function mergeProviderIntoRegistry(
         documentModels: provider.documentModels ?? existing.documentModels,
       }
     : provider;
-  // Own undefined hooks reset earlier owners; absent hooks inherit. Dispatch
-  // supplies model-backed fallbacks without hiding the provider's native hooks.
   registry.set(normalizedKey, merged);
 }
 
 export { normalizeMediaProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
 
-/** Builds the media-understanding provider registry from plugin capabilities and config providers. */
 export function buildMediaUnderstandingRegistry(
   overrides?: Record<string, MediaUnderstandingProvider>,
   cfg?: OpenClawConfig,
@@ -53,7 +50,6 @@ export function buildMediaUnderstandingRegistry(
         : provider,
     );
   }
-  // Auto-register media-understanding for config providers with image-capable models (#51392)
   for (const providerId of listImageCapableConfiguredProviders(cfg)) {
     const normalizedKey = normalizeMediaProviderId(providerId);
     if (!registry.has(normalizedKey)) {
@@ -71,7 +67,6 @@ export function buildMediaUnderstandingRegistry(
   return registry;
 }
 
-/** Looks up a media-understanding provider using the same id normalization as registry builds. */
 export function getMediaUnderstandingProvider(
   id: string,
   registry: Map<string, MediaUnderstandingProvider>,

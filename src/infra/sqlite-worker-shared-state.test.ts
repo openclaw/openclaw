@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -14,7 +15,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { NativeHookRelayBridgeRecord } from "../agents/harness/native-hook-relay-bridge-record.js";
 import { mutateSubagentRuns } from "../agents/subagents/registry/subagent-registry-persistence.js";
-import { registerRequiredQueuedSubagent } from "../agents/subagents/registry/subagent-registry-queued-registration.js";
 import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryToSqlite,
@@ -68,7 +68,7 @@ const readBindingApprovals = {
 } as const;
 
 const readProvenance = {
-  type: "claws.install-schema-versions",
+  type: "templates.install-schema-versions",
   input: { artifactPreservingReadOnly: true },
 } as const;
 const readApprovals = (captured: ReturnType<typeof context>) =>
@@ -125,11 +125,10 @@ describe("canonical shared-state worker admission", () => {
       mkdirSync(env.STORE_ROOT);
       const agentPath = path.join(env.STORE_ROOT, "openclaw-agent.sqlite");
       if (retained) {
-        const database = nodeSqlite.openNodeSqliteDatabase(agentPath);
+        using database = nodeSqlite.openNodeSqliteDatabase(agentPath);
         database.exec(
           "CREATE TABLE retained_history (value TEXT); INSERT INTO retained_history VALUES ('kept')",
         );
-        database.close();
       }
       const bytes = retained ? readFileSync(agentPath) : undefined;
       writeFileSync(
@@ -167,11 +166,9 @@ describe("canonical shared-state worker admission", () => {
     async (phase) => {
       const captured = context();
       mkdirSync(path.dirname(captured.admission.databasePath), { recursive: true });
-      const database = nodeSqlite.openNodeSqliteDatabase(captured.admission.databasePath);
-      try {
+      {
+        using database = nodeSqlite.openNodeSqliteDatabase(captured.admission.databasePath);
         database.exec("PRAGMA user_version = 999999");
-      } finally {
-        database.close();
       }
       const current = captureOpenClawStateWorkerContext(databaseOptions(captured));
       if (phase === "execute") {
@@ -291,7 +288,6 @@ describe("canonical shared-state worker admission", () => {
       const captured = captureOpenClawStateWorkerContext(databaseOptions(seeded));
       await inspectProvenance(captured);
       const before = statSync(databasePath, { bigint: true });
-      // macOS can change birth time without reallocating the inode.
       execFileSync("/usr/bin/SetFile", ["-d", "01/02/2000 03:04:05", databasePath]);
       const after = statSync(databasePath, { bigint: true });
       expect([after.dev, after.ino]).toEqual([before.dev, before.ino]);
@@ -408,13 +404,11 @@ describe("canonical shared-state worker admission", () => {
             captureOpenClawStateWorkerContext({ path: aliasPath, env: seeded.environment }),
           );
           if (healthyActor) {
-            // C opens the actor before A receives its secondary client.
             expect(await inspectProvenance(survivingAlias)).toEqual([]);
           }
         }
         const relocate = () => {
           const relocatedRoot = dirs.make("openclaw-worker-relocated-");
-          // Relocation keeps the real inode while ending the old path's admission.
           renameSync(path.dirname(originalPath), path.join(relocatedRoot, "state"));
           const relocated = relocatedMaintenance.run(() =>
             captureOpenClawStateWorkerContext({
@@ -437,7 +431,6 @@ describe("canonical shared-state worker admission", () => {
             expect(await scope.execute(readProvenance)).toEqual([]);
             if (ownership === "active callback") {
               const relocated = relocate();
-              // The old callback cannot await its own retirement through a new caller.
               await expect(write(relocated)).rejects.toMatchObject({
                 code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
               });
@@ -446,7 +439,6 @@ describe("canonical shared-state worker admission", () => {
             }
             if (ownership === "active secondary alias") {
               const relocated = relocate();
-              // B shares A's scope but must not wait for this callback to close its stale client.
               await write(relocated);
               return relocated;
             }
@@ -496,14 +488,12 @@ describe("canonical shared-state worker admission", () => {
           expect(original.admission.assertCurrent).toThrow(/read admission changed/);
         }
         if (!healthyActor) {
-          // Relocation ends the old actor; reopen explicitly after its callbacks settle.
           await closeOpenClawStateDatabaseAsync();
           const current = relocatedMaintenance.run(() =>
             captureOpenClawStateWorkerContext(databaseOptions(relocated)),
           );
           await write(current);
         }
-        // Checkpoint the actor's opening path before inspecting its hardlink through B.
         await closeOpenClawStateDatabaseAsync();
         const database = openOpenClawStateDatabase(databaseOptions(relocated));
         expect(
@@ -551,13 +541,10 @@ describe("canonical shared-state worker admission", () => {
 
   it("opens a fresh actor for the first new call after the previous worker exits", async () => {
     const captured = context();
-    const messages = vi.spyOn(Worker.prototype, "postMessage");
+    using messages = vi.spyOn(Worker.prototype, "postMessage");
     await readApprovals(captured);
     const worker = messages.mock.contexts[0];
-    messages.mockRestore();
-    if (!(worker instanceof Worker)) {
-      throw new Error("Expected the shared-state worker to receive its open request");
-    }
+    assert(worker instanceof Worker, "Expected the shared-state worker open request");
     await worker.terminate();
     await expect(readApprovals(captured)).resolves.toEqual([]);
     expect(await readApprovals(captured)).toEqual([]);
@@ -594,12 +581,6 @@ it("commits captured registry rows without host SQL", async () => {
     const queued = createRun("queued");
     const capturedTask = 'captured task with "quotes", \\slashes, and 🦞\n'.repeat(256);
     queued.task = capturedTask;
-    queued.queuedLaunch = {
-      request: { sessionKey: queued.childSessionKey, task: queued.task },
-      timeoutMs: 100,
-      schedulerGroupKey: "synthetic-group",
-      maxConcurrent: 1,
-    };
     const terminal = createRun("private-terminal");
     terminal.completionTarget = "parent";
     terminal.execution = { status: "terminal", endedAt: 200 };
@@ -656,7 +637,6 @@ it("commits captured registry rows without host SQL", async () => {
         await Promise.race([captured.promise.then(() => "captured"), write.then(() => "settled")]),
       ).toBe("captured");
       queued.task = "mutated after capture";
-      queued.queuedLaunch.request.task = "mutated descriptor";
       terminal.completion.resultText = "mutated result";
       terminalReply.text = "mutated reply";
       expect(runs.has(queued.runId)).toBe(false);
@@ -697,60 +677,5 @@ it("commits captured registry rows without host SQL", async () => {
       calibration.restore();
       await closeOpenClawStateDatabaseAsync();
     }
-  });
-});
-
-it("awaits the queued registration caller's two writes without host SQL", async () => {
-  await withEnvAsync({ OPENCLAW_STATE_DIR: dirs.make("openclaw-queued-caller-") }, async () => {
-    const entry = createRun("queued-caller");
-    entry.requesterStorePath = "synthetic-requester-store";
-    entry.controllerStorePath = "synthetic-controller-store";
-    const descriptor = {
-      request: { sessionKey: entry.childSessionKey },
-      timeoutMs: 100,
-      schedulerGroupKey: "synthetic-group",
-      maxConcurrent: 1,
-    };
-    const capturedContext = captureOpenClawStateWorkerContext();
-    const runs = new Map<string, SubagentRunRecord>();
-    saveSubagentRegistryToSqlite(new Map());
-    const activate = vi.fn();
-    const sql = observeMainThreadSql();
-    try {
-      await mutateSubagentRuns(
-        [entry.runId],
-        () => ({
-          value: undefined,
-          postimages: new Map([[entry.runId, entry]]),
-        }),
-        { runs, context: capturedContext },
-      );
-      const registration = registerRequiredQueuedSubagent({
-        context: capturedContext,
-        entry,
-        manager: {
-          runs,
-          getRunsForChildSession: () => runs.values(),
-          getRuntimeConfig: () => ({}),
-        },
-        queuedLaunch: descriptor,
-        activate,
-      });
-      expect(runs.get(entry.runId)?.queuedLaunch).toBeUndefined();
-      expect(activate).not.toHaveBeenCalled();
-      await registration;
-      sql.expectIdle();
-      expect(activate).toHaveBeenCalledOnce();
-      expect(runs.get(entry.runId)?.queuedLaunch).toEqual(descriptor);
-    } finally {
-      sql.restore();
-      await closeOpenClawStateDatabaseAsync();
-    }
-    expect(loadSubagentRegistryFromSqlite().get(entry.runId)).toMatchObject({
-      queuedLaunch: descriptor,
-      requesterStorePath: entry.requesterStorePath,
-      controllerStorePath: entry.controllerStorePath,
-    });
-    await closeOpenClawStateDatabaseAsync();
   });
 });

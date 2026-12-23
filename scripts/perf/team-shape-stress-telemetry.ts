@@ -1,4 +1,3 @@
-// Private benchmark preload: timing runs never request GC or enable an inspector sampler.
 import { createWriteStream } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import type { HeapProfiler } from "node:inspector";
@@ -96,7 +95,6 @@ async function captureRetainedHeap(inspector: Session, output: string, measuredE
   await inspector.post("HeapProfiler.collectGarbage");
   const afterCollection = checkpoint();
   const heapSnapshot = "stress-retained.heapsnapshot";
-  // This runs after timing and sampling stop. Streaming avoids a second JS heap copy.
   await pipeline(
     getHeapSnapshot(),
     createWriteStream(path.join(output, heapSnapshot), { flags: "wx", mode: 0o600 }),
@@ -120,7 +118,6 @@ async function captureRetainedHeap(inspector: Session, output: string, measuredE
   );
 }
 
-/** CPU is the main OS thread; memory is main-isolate heap plus process-wide RSS. */
 export async function startTeamStressTelemetry(options: Options) {
   if (!isMainThread) {
     throw new Error("Team stress telemetry must run in the Gateway main isolate");
@@ -216,6 +213,7 @@ export async function startTeamStressTelemetry(options: Options) {
         count: loop.count,
         p95Ms: loop.count ? loop.percentile(95) / 1e6 : null,
         p99Ms: loop.count ? loop.percentile(99) / 1e6 : null,
+        p999Ms: loop.count ? loop.percentile(99.9) / 1e6 : null,
         maxMs: loop.count ? loop.max / 1e6 : null,
         resolutionMs: 20,
       },
@@ -232,7 +230,6 @@ export async function startTeamStressTelemetry(options: Options) {
     windowStarted = now;
     previousCpu = cpu;
     if (inspector && !options.retention) {
-      // Materializing a sampling profile can force GC; only diagnostic passes enable this.
       const { profile } = await inspector.post("HeapProfiler.getSamplingProfile");
       const cumulative = allocationBytes(profile.head);
       result.sampledAllocatedBytes = cumulative - previousAllocatedBytes;
@@ -289,6 +286,7 @@ export async function startTeamStressTelemetry(options: Options) {
           count: allLoop.count,
           p95Ms: allLoop.count ? allLoop.percentile(95) / 1e6 : null,
           p99Ms: allLoop.count ? allLoop.percentile(99) / 1e6 : null,
+          p999Ms: allLoop.count ? allLoop.percentile(99.9) / 1e6 : null,
           maxMs: allLoop.count ? allLoop.max / 1e6 : null,
         },
         stalls: totalStalls,
@@ -311,7 +309,6 @@ export async function startTeamStressTelemetry(options: Options) {
         },
       };
       if (inspector && options.retention) {
-        // Seal timing before materializing the endpoint profile; no intermediate forced GCs.
         samplingStopped = true;
         summary.sampledSurvivorBytes = await saveSamplingProfile(inspector, options.output, true);
         summary.sampledSurvivorBytesPerSecond = summary.sampledSurvivorBytes / (durationMs / 1_000);
@@ -327,7 +324,6 @@ export async function startTeamStressTelemetry(options: Options) {
       stopObserving();
       if (inspector) {
         try {
-          // Release the materialized profile before the retained-heap capture's full GC.
           if (!samplingStopped) {
             await saveSamplingProfile(inspector, options.output, options.retention === true);
           }
@@ -343,7 +339,6 @@ export async function startTeamStressTelemetry(options: Options) {
   return () => (stopped ??= finish());
 }
 
-/** Installed only by the stress child preload; no public Gateway method is added. */
 export function installTeamStressTelemetryIpc() {
   if (!isMainThread || !process.send) {
     throw new Error("Team stress telemetry requires main-isolate private IPC");

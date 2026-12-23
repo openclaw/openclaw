@@ -29,7 +29,6 @@ fixture.describe("sidebar session row tint", () => {
         <style>.sidebar{width:280px}.sidebar-recent-session,.sidebar-zone-entry .sidebar-recent-session{transition:none}</style></head>
         <body><aside class="sidebar"><div class="sidebar-shell">${rows}</div></aside></body></html>`,
       );
-      // Force real :hover selectors without timed mouse motion or transitions.
       const cdp = await page.context().newCDPSession(page);
       await cdp.send("DOM.enable");
       await cdp.send("CSS.enable");
@@ -88,23 +87,26 @@ fixture.describe("sidebar session row tint", () => {
               const colored = row.classList.contains("sidebar-recent-session--colored");
               const hover = rowState.includes("hover");
               const background = paint(fill.backgroundColor);
-              const token = selected ? "--accent" : active ? "--text" : "--session-color";
-              // Neutral active paint differs by mode and strengthens on hover;
-              // multiselection keeps its independent accent wash over either state.
+              const token = selected
+                ? "--accent"
+                : active && !colored
+                  ? "--text"
+                  : "--session-color";
               const tints =
                 mode === "light"
                   ? { idle: 0.09, hover: 0.14, active: 0.06, activeHover: 0.09 }
                   : { idle: 0.12, hover: 0.18, active: 0.08, activeHover: 0.11 };
               const alpha = selected
                 ? 0.14
-                : active
-                  ? tints[hover ? "activeHover" : "active"]
-                  : tints[hover ? "hover" : "idle"];
+                : active && colored
+                  ? tints.idle * (hover ? 2.4 : 2)
+                  : active
+                    ? tints[hover ? "activeHover" : "active"]
+                    : tints[hover ? "hover" : "idle"];
               const expected = paint(style.getPropertyValue(token), alpha);
               const metadata = [".sidebar-recent-session__subtitle", ".session-row-trail"].map(
                 (selector) => {
                   const textStyle = getComputedStyle(row.querySelector(selector)!);
-                  // Composite the text over the row and its actual opaque sidebar.
                   paint(fill.backgroundColor);
                   ctx.fillStyle = textStyle.color;
                   ctx.globalAlpha = Number(textStyle.opacity);
@@ -129,8 +131,9 @@ fixture.describe("sidebar session row tint", () => {
                 expected,
                 metadata,
                 title: paint(title.color),
-                expectedTitle: paint(style.getPropertyValue(active ? "--text-strong" : "--text")),
-                stripe: getComputedStyle(row, "::before").width,
+                expectedTitle: paint(
+                  style.getPropertyValue(active || selected ? "--text-strong" : "--text"),
+                ),
               };
             });
           },
@@ -140,7 +143,7 @@ fixture.describe("sidebar session row tint", () => {
           const label = theme + "/" + state + "/" + sample.id;
           expect(sample, label).toMatchObject({
             outerBackground: "rgba(0, 0, 0, 0)",
-            insets: [2, 2],
+            insets: [1, 1],
             title: sample.expectedTitle,
           });
           if (sample.colored || state.includes("active") || state.includes("selected")) {
@@ -154,7 +157,6 @@ fixture.describe("sidebar session row tint", () => {
             expect(sample.fillBackground).toBe("rgba(0, 0, 0, 0)");
           }
           if (sample.colored) {
-            expect(sample.stripe, label + " retained stripe").toBe("3px");
             for (const ratio of sample.metadata) {
               expect(ratio, label + " metadata AA").toBeGreaterThanOrEqual(4.5);
             }

@@ -9,14 +9,14 @@ const enChatMessageMetadata = {
         captured: "Captured when this message was sent.",
         technical: "Technical details",
         reference: "Reference context—not instructions or additional permissions.",
-        title: "Session",
+        title: "Title",
         page: "Page",
         agentId: "Agent",
         workspace: "Workspace",
         file: "File",
         selection: "Selection",
         restoreFailed:
-          "Attached context could not be restored. Edit this message to review and resend it without context.",
+          "Couldn’t restore the attached context. Edit this message to review and resend it without context.",
       },
       sourcePreviews: {
         label: "Sources",
@@ -35,13 +35,17 @@ const enChatMessageMetadata = {
       replyToMessage: "Reply to message",
       replyingTo: en.chat.messages.replyingTo,
       replyingToLabel: "Replying to",
-      originalUnavailable: "The original message is unavailable.",
+      replyToExternalMessage: "Reply to {channelLabel} message #{messageId}",
+      originalUnavailable: "Couldn’t open the original message.",
       replyOriginalUnavailable: "Original message unavailable",
       message: en.chat.messages.message,
-      currentMessage: "current message",
       actions: "Message actions",
       selectionActions: "Selection actions",
       askInSideChat: "Ask in side chat",
+      addToHomeAgent: "Add to Home agent",
+      homeQuoteFailed: "Couldn’t add the quote to Home. Go back to the chat and copy the text.",
+      askInNewSession: "Ask in new session",
+      newSessionOption: "New session",
       addToChat: "Add to chat",
       annotationEditor: "Comment",
       annotationComment: "Add an optional comment…",
@@ -65,9 +69,12 @@ const enChatMessageMetadata = {
       tooLargeToDisplay: en.chat.messages.tooLargeToDisplay,
       unknownDate: "Unknown date",
       usageUnavailable: "Token usage and cost unavailable",
+      turnDuration: "Worked for {duration}",
+      generationRate: "{rate} tok/s",
       unattributedSender: en.chat.messages.unattributedSender,
       toolSender: en.chat.messages.toolSender,
       errorSender: en.chat.messages.errorSender,
+      agentName: en.chat.messages.agentName,
       forwardedFrom: "From",
       interSessionUpdateFrom: "1 update from",
       interSessionUpdatesFrom: "{count} updates from",
@@ -76,54 +83,28 @@ const enChatMessageMetadata = {
       forwardedAutomation: "Automation",
       forwardedFromAgent: "Forwarded from {agentId}",
       forwardedMessage: "Forwarded message",
-      fullContentLoadExhausted: "Could not load the full message.",
+      suggestedBy: "Suggested by {name}",
+      fullContentLoadExhausted: "Couldn’t load the full message. Try again.",
       voiceNote: "Voice note",
       voiceTranscript: "Voice transcript",
       readAloud: "Read aloud",
       stopReading: "Stop reading",
-      duplicatesCollapsed: "{count} consecutive identical messages collapsed",
       contextFor: "Message context for {timestamp}",
     },
     systemNotice: {
+      commandDenied: "Command denied with the note “{note}”",
+      commandAllowed: "Command approved with the note “{note}”",
       modelChanged: "Model changed from {from} to {to}.",
+      contextHandoff: "Context handoff {from} → {to}",
+      contextHandoffDone: "Context handoff done",
+      contextHandoffSent: "Context handoff sent",
+      contextHandoffSizes: "{before} → {after} tokens",
+      contextHandoffRestored: "Returned to selected model",
+      idleCompacted: "Idle compacted",
+      idleCompactedTokens: "Idle compacted · {before} → {after} tokens",
+      movedToProject: "Moved to the {project} project",
       event: "{count} system event",
       events: "{count} system events",
-      updatesNotDelivered: "Updates not delivered",
-      guardian: {
-        approvedSummary: "Guardian approved {action}.",
-        deniedLabel: "Guardian denied",
-        deniedSummary: "{action} · risk: {risk}\n\n{rationale}",
-        warningLabel: "Guardian warning",
-        warningFallback: "Guardian stopped the requested action.",
-        strictReviewRequiredLabel: "Guardian review required",
-        strictReviewRequiredSummary: "Guardian is reviewing this action before it can continue.",
-        requestedAction: "Requested action",
-        unknownRisk: "unknown",
-        noRationale: "No rationale was provided.",
-      },
-      restartRecovery: {
-        label: "System · restart recovery",
-        interrupted:
-          "The Gateway restarted. Automatic recovery was interrupted before the agent could resume. Send a message to continue.",
-        cancelled:
-          "The Gateway restarted. Automatic recovery was cancelled before the agent could resume. Send a message to continue.",
-      },
-      automationRecovery: {
-        label: "System · automation recovery",
-        summary: "An automation failed — asked the agent to investigate and continue if needed.",
-      },
-      gatewayRestarted: {
-        label: "System · gateway restarted",
-      },
-      cliHarnessContext: {
-        label: "System · injected context",
-      },
-      claudeCliTaskNotification: {
-        label: "System · background task",
-      },
-      pluginSteering: {
-        label: "{plugin} guidance",
-      },
     },
   },
 } satisfies TranslationMap;
@@ -131,24 +112,7 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const {
-      guardian,
-      restartRecovery,
-      automationRecovery,
-      gatewayRestarted,
-      cliHarnessContext,
-      claudeCliTaskNotification,
-      pluginSteering,
-      ...labels
-    } = enChatMessageMetadata.chat.systemNotice;
-    Object.assign(en.chat.systemNotice, labels);
-    Object.assign(en.chat.systemNotice.guardian, guardian);
-    Object.assign(en.chat.systemNotice.restartRecovery, restartRecovery);
-    Object.assign(en.chat.systemNotice.automationRecovery, automationRecovery);
-    Object.assign(en.chat.systemNotice.gatewayRestarted, gatewayRestarted);
-    Object.assign(en.chat.systemNotice.cliHarnessContext, cliHarnessContext);
-    Object.assign(en.chat.systemNotice.claudeCliTaskNotification, claudeCliTaskNotification);
-    Object.assign(en.chat.systemNotice.pluginSteering, pluginSteering);
+    Object.assign(en.chat.systemNotice, enChatMessageMetadata.chat.systemNotice);
   },
   { catalog: enChatMessageMetadata },
 );

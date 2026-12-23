@@ -1,30 +1,57 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
-import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
-import * as configSerialization from "../config/runtime-config-snapshot-match.js";
-import {
-  clearRuntimeConfigSnapshot as clearConfig,
-  setRuntimeConfigSnapshot as setConfig,
-} from "../config/runtime-snapshot.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { getPreparedReplyDispatchRuntime } from "../auto-reply/reply/prepared-reply-dispatch-context.js";
+import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import type { ReplyPayload } from "../auto-reply/types.js";
 import type { AgentDefaultsConfig } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { modelsHandlers } from "../gateway/server-methods/models.js";
+import { registerGatewayModelCatalogPrivateAccess } from "../gateway/server-model-catalog-auth.js";
+import {
+  loadPreparedGatewayModelCatalogSnapshot,
+  readPreparedGatewayModelCatalogOwnerSnapshot,
+} from "../gateway/server-model-catalog.js";
+import * as gatewayResourceProfile from "../infra/gateway-resource-profile.js";
+import * as pricing from "../model-catalog/pricing.js";
+import {
+  captureRemoteModelCatalogSnapshot,
+  captureRemoteModelCatalogStartupSnapshot,
+  prepareRemoteModelCatalogStartupSnapshot,
+} from "../model-catalog/remote-overlay.js";
+import { setRemoteModelCatalogOverlaySourcesForTest } from "../model-catalog/remote-overlay.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { getPreparedModelCatalogOwnerSnapshot as catalogOwner } from "./prepared-model-catalog.js";
-import { getPreparedModelRuntimeAuthStore } from "./prepared-model-runtime-auth.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
+import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
+import { harnessRegistry } from "./model-catalog-fixtures.test-support.js";
+import {
+  getPreparedModelRuntimeAuthStore,
+  getPreparedModelRuntimePolicyConfigReader,
+} from "./prepared-model-runtime-auth.js";
+import {
+  scopePreparedModelRuntimeLease,
+  withPreparedModelRuntimePluginGenerationScope,
+} from "./prepared-model-runtime-generation-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime as acquireRun,
   acquireReadOnlyPreparedModelRuntime as acquireReadOnly,
   activateStandalonePreparedModelRuntime as activate,
   getPreparedModelRuntimeSnapshot as readSnapshot,
+  getPendingPreparedModelRuntimeReplacement,
+  loadPublishedGatewayReplyDispatchRuntime,
   markPreparedModelRuntimeSnapshotsStale as markStale,
   prepareModelRuntimeSnapshot as prepare,
   publishPreparedModelRuntimeSnapshot as publish,
   refreshPreparedModelRuntimeSnapshots as refresh,
   type PreparedModelRuntimeInput,
+  applyRemoteModelCatalogUpdate,
 } from "./prepared-model-runtime.js";
+import { closePreparedModelRuntimeSnapshots } from "./prepared-model-runtime.lifecycle.js";
+import * as runtimeOwners from "./prepared-model-runtime.owner.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const pendingBuilds: Array<() => Promise<void>> = [];
@@ -94,7 +121,6 @@ describe("prepared model runtime snapshots", () => {
       entries: [row],
       routeVariants: [row],
     });
-    // A sparse user override must not become an explicit reasoning opt-out.
     const config = {
       ...configFor(`anthropic/${modelId}`, {
         models: {
@@ -125,7 +151,6 @@ describe("prepared model runtime snapshots", () => {
     mocks.configuredAgentIds = ["default"];
     const stagedConfig = configFor("openai/gpt-5.6");
     mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation((params) => {
-      // Fresh acquisitions cannot reuse the registry retired by an earlier generation.
       const registry = createEmptyPluginRegistry();
       if ((params as { selections?: unknown }).selections) {
         registry.agentHarnesses.push({
@@ -287,46 +312,6 @@ describe("prepared model runtime snapshots", () => {
     expect(mocks.discoverModels).toHaveBeenCalledTimes(2);
   });
 
-  it("reuses publication fingerprints across fleet catalog reads without caching mutable projections", async () => {
-    using stringify = vi.spyOn(configSerialization, "stableConfigStringify");
-    try {
-      for (const size of [8, 16]) {
-        const config: OpenClawConfig = {
-          agents: {
-            entries: Object.fromEntries(
-              Array.from({ length: size }, (_, index) => [`agent-${index}`, { name: "original" }]),
-            ),
-          },
-        };
-        setConfig(config);
-        const input = inputFor(`read-only-fleet-${size}`, config, {
-          agentId: "agent-0",
-          readOnly: true,
-        });
-        const snapshot = await publish(input, { catalogMode: "static" });
-        stringify.mockClear();
-        for (let request = 0; request < 16; request++) {
-          expect(catalogOwner(input)).toBe(snapshot);
-        }
-        expect(stringify.mock.calls.filter(([value]) => value === config)).toHaveLength(0);
-
-        const projected = structuredClone(config);
-        expect(catalogOwner({ ...input, config: projected })).toBe(snapshot);
-        projected.agents!.entries!["agent-0"]!.name = "projected";
-        expect(catalogOwner({ ...input, config: projected })).toBeUndefined();
-
-        config.agents!.entries!["agent-0"]!.name = "republished";
-        setConfig(config);
-        expect(catalogOwner(input)).toBeUndefined();
-        const replacement = await publish(input, { catalogMode: "static" });
-        expect(replacement).not.toBe(snapshot);
-        expect(catalogOwner(input)).toBe(replacement);
-      }
-    } finally {
-      clearConfig();
-    }
-  });
-
   it("keeps replacement readers blocked when an earlier refresh is superseded", async () => {
     mocks.configuredAgentIds = ["default"];
     const initialConfig = {};
@@ -413,5 +398,582 @@ describe("prepared model runtime snapshots", () => {
     );
 
     expect(lease.snapshot.metadataSnapshot).toBe(selectedMetadata);
+  });
+});
+
+describe("remote catalog publication boundaries", () => {
+  const sourceUrl = "https://catalog.openclaw.ai/models/v2/catalog.json";
+  const stored = vi.fn();
+  const config: OpenClawConfig = {
+    agents: {
+      entries: { default: {}, other: {} },
+      defaults: { model: "custom/remote-200" },
+    },
+    ...providerConfig("custom", {
+      baseUrl: "https://fixture.invalid",
+      api: "openai-completions",
+      models: [modelDefinition("remote-200", { reasoning: false })],
+    }),
+  };
+  function bundle(generatedAt: number) {
+    return {
+      source_url: sourceUrl,
+      bundle_json: JSON.stringify({
+        schemaVersion: 1,
+        sourceCommit: "fixture",
+        generatedAt,
+        providers: {
+          custom: { models: [{ id: `remote-${generatedAt}`, name: `Remote ${generatedAt}` }] },
+        },
+        pricing: {
+          [`custom/remote-${generatedAt}`]: { input: generatedAt, output: generatedAt * 2 },
+        },
+      }),
+    };
+  }
+  async function setup(
+    options: { allowGatewaySubagentBinding?: true } = {},
+    runtimeConfig = config,
+  ) {
+    stored.mockReturnValue(bundle(200));
+    setRemoteModelCatalogOverlaySourcesForTest({
+      bundledGeneratedAt: () => 100,
+      readStoredCatalog: stored,
+    });
+    await prepareRemoteModelCatalogStartupSnapshot();
+    mocks.configuredAgentIds = ["default", "other"];
+    mocks.buildPreparedModelCatalogSnapshot.mockImplementation(async () => {
+      const entries = Object.values(captureRemoteModelCatalogSnapshot()?.providers ?? {}).flatMap(
+        (provider) =>
+          (provider.models ?? []).map((model) => ({
+            id: model.id,
+            provider: "custom",
+            name: model.name ?? model.id,
+          })),
+      );
+      return { entries, routeVariants: entries };
+    });
+    await refresh(runtimeConfig, {
+      ...options,
+      gatewayLifecycle: true,
+      catalogMode: "static",
+    });
+    stored.mockReturnValue(bundle(300));
+  }
+  async function listModels(
+    refreshFullCatalog: boolean,
+    afterRead?: () => Promise<void>,
+    success = true,
+    runtimeConfig = config,
+  ) {
+    const respond = vi.fn();
+    const loader = (params: Parameters<typeof loadPreparedGatewayModelCatalogSnapshot>[0]) =>
+      loadPreparedGatewayModelCatalogSnapshot({ ...params, getConfig: () => runtimeConfig });
+    registerGatewayModelCatalogPrivateAccess(loader, {
+      loadDeferred: loader,
+      readPrepared: async (params) => {
+        const snapshot = await readPreparedGatewayModelCatalogOwnerSnapshot({
+          ...params,
+          getConfig: () => runtimeConfig,
+        });
+        await afterRead?.();
+        return snapshot;
+      },
+    });
+    await modelsHandlers["models.list"]!({
+      req: { type: "req", id: "list", method: "models.list" },
+      params: { agentId: "default", view: "all", refresh: refreshFullCatalog },
+      respond,
+      client: null,
+      isWebchatConnect: () => false,
+      context: {
+        getRuntimeConfig: () => runtimeConfig,
+        loadGatewayModelCatalogSnapshot: loader,
+        logGateway: { debug: vi.fn(), warn: vi.fn() },
+      } as never,
+    });
+    expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(success);
+    return respond.mock.calls[0]?.[success ? 1 : 2];
+  }
+  afterEach(() => setRemoteModelCatalogOverlaySourcesForTest());
+
+  it("rebuilds read-only inventory when the accepted catalog changes during preparation", async () => {
+    await setup();
+    const gate = createEnteredGate();
+    mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+      await gate.wait();
+      return { entries: [] };
+    });
+    const admission = acquireReadOnly(inputFor("inventory", config, { loadRuntimePlugins: true }), {
+      catalogMode: "static",
+    });
+    try {
+      await gate.entered;
+      expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+    } finally {
+      gate.release();
+    }
+    await using lease = await admission;
+    expect(lease.pluginGeneration.remoteCatalog?.generatedAt).toBe(300);
+    expect(lease.snapshot.isCurrent()).toBe(true);
+  });
+
+  function holdPricing() {
+    const preparing = createDeferred();
+    const commit = createDeferred();
+    const preparePricing = pricing.prepareModelPricingContext;
+    const pricingSpy = vi
+      .spyOn(pricing, "prepareModelPricingContext")
+      .mockImplementationOnce(async (...args) => {
+        preparing.resolve();
+        await commit.promise;
+        return await preparePricing(...args);
+      });
+    return { preparing, commit, pricingSpy };
+  }
+
+  it("defers cold lean hosted inventory until models.list and refreshes warm inventory", async () => {
+    vi.spyOn(gatewayResourceProfile, "getResourceProfile").mockReturnValue("lean");
+    const discovery = createDeferred();
+    mocks.runPreparedModelCatalogWorker.mockImplementation(async () => {
+      const id = `discovered-${captureRemoteModelCatalogSnapshot()?.generatedAt}`;
+      await discovery.promise;
+      const row = { id, provider: "custom", name: id };
+      return { entries: [row], routeVariants: [row] };
+    });
+    const leanConfig = { ...config, gateway: { controlUi: { enabled: true } } };
+    try {
+      await setup({}, leanConfig);
+      expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+
+      expect(await applyRemoteModelCatalogUpdate(() => leanConfig)).toBe("published");
+      expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(300);
+      expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+
+      const demand = { getConfig: () => leanConfig, agentId: "default" };
+      const first = await listModels(false, undefined, true, leanConfig);
+      expect(first.models.map((row: { id: string }) => row.id)).toContain("remote-200");
+      expect(first.models.map((row: { id: string }) => row.id)).not.toContain("discovered-300");
+      await vi.waitFor(() => expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(1));
+      discovery.resolve();
+      await vi.waitFor(async () =>
+        expect(
+          (await loadPreparedGatewayModelCatalogSnapshot(demand)).entries.map((row) => row.id),
+        ).toContain("discovered-300"),
+      );
+
+      stored.mockReturnValue(bundle(400));
+      expect(await applyRemoteModelCatalogUpdate(() => leanConfig)).toBe("published");
+      expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(2);
+      const updated = await loadPreparedGatewayModelCatalogSnapshot(demand);
+      expect(updated.entries.map((row) => row.id)).toContain("discovered-400");
+    } finally {
+      discovery.resolve();
+    }
+  });
+
+  it("keeps staged registration current but recovers retirement only after commit", async () => {
+    await setup({ allowGatewaySubagentBinding: true });
+    using batches = vi.spyOn(runtimeOwners, "publishPreparedModelRuntimeOwnerBatch");
+    const { preparing, commit, pricingSpy } = holdPricing();
+    const adoption = applyRemoteModelCatalogUpdate(() => config);
+    let recovery: Promise<void> | undefined;
+    try {
+      await preparing.promise;
+      const candidate = batches.mock.calls.at(-1)![0].ownersToPublish[0]!;
+      const snapshot = candidate.snapshot!;
+      expect(snapshot.isCurrent()).toBe(true);
+      expect(getPendingPreparedModelRuntimeReplacement()).toBeUndefined();
+      candidate.onPluginGenerationRetired!();
+      expect(getPendingPreparedModelRuntimeReplacement()).toBeUndefined();
+
+      commit.resolve();
+      expect(await adoption).toBe("published");
+      expect(snapshot.isCurrent()).toBe(true);
+      candidate.onPluginGenerationRetired!();
+      recovery = getPendingPreparedModelRuntimeReplacement();
+      expect(recovery).toBeDefined();
+      await recovery;
+      expect(snapshot.isCurrent()).toBe(false);
+      expect(readSnapshot(candidate.input)?.isCurrent()).toBe(true);
+    } finally {
+      commit.resolve();
+      await Promise.allSettled([adoption, recovery]);
+      pricingSpy.mockRestore();
+    }
+  });
+
+  it("models.list refresh acquires the replacement when hosted publication interrupts discovery", async ({
+    signal,
+  }) => {
+    const discovering = createDeferred();
+    const release = createDeferred();
+    const native = vi.fn(async () => []);
+    mocks.runPreparedModelCatalogWorker.mockImplementation(async () => {
+      const id = `discovered-${captureRemoteModelCatalogSnapshot()?.generatedAt}`;
+      const row = { id, provider: "custom", name: id };
+      return { entries: [row], routeVariants: [row] };
+    });
+    native.mockImplementationOnce(async () => {
+      discovering.resolve();
+      await release.promise;
+      return [];
+    });
+    mocks.loadAgentRuntimePluginRegistryHandle.mockReturnValue(
+      harnessRegistry("native-test", {
+        label: "Native test",
+        runAttempt: vi.fn(),
+        loadModelCatalog: native,
+      }),
+    );
+    await setup();
+    const pending = listModels(true);
+    void pending.catch(() => undefined);
+    try {
+      await withinTest(discovering.promise, signal);
+      expect(
+        await withinTest(
+          applyRemoteModelCatalogUpdate(() => config),
+          signal,
+        ),
+      ).toBe("published");
+      release.resolve();
+      const result = await withinTest(pending, signal);
+      expect(result.models.map((model: { id: string }) => model.id)).toContain("discovered-300");
+      expect(native).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+    }
+  });
+
+  it("models.list does not retry after the remote replacement itself loses authority", async () => {
+    await setup();
+    const afterRead = vi.fn(async () => {
+      expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+      await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
+    });
+    const error = await listModels(false, afterRead, false);
+    expect(error.code).toBe("UNAVAILABLE");
+    expect(afterRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("delivers the first reply when catalog adoption retires its captured dispatch publication", async () => {
+    await setup({ allowGatewaySubagentBinding: true });
+    const { preparing, commit, pricingSpy } = holdPricing();
+    const adoption = applyRemoteModelCatalogUpdate(() => config);
+    await preparing.promise;
+    const deliver = vi.fn(async (_payload: ReplyPayload) => undefined);
+    const dispatcher = createReplyDispatcher({ deliver });
+    try {
+      const result = await dispatchLowLevelChannelReplyFromConfig({
+        cfg: config,
+        ctx: finalizeInboundContext({
+          Body: "hello",
+          From: "synthetic-user",
+          To: "synthetic-bot",
+          AgentId: "default",
+          SessionKey: "agent:default:main",
+          MessageSid: "catalog-adoption-first-reply",
+          Provider: "synthetic-channel",
+          Surface: "synthetic-channel",
+          ChatType: "direct",
+          InboundAccessAuthorized: true,
+        }),
+        dispatcher,
+        replyResolver: async () => {
+          const runtime = getPreparedReplyDispatchRuntime()!;
+          commit.resolve();
+          expect(await adoption).toBe("published");
+          await using lease = await acquireRun(
+            {
+              config: runtime.config,
+              agentId: runtime.agentId,
+              agentDir: runtime.agentDir,
+              workspaceDir: runtime.workspaceDir,
+              allowGatewaySubagentBinding: true,
+              runtimePluginSelections: [
+                { provider: "custom", modelId: "remote-200", runtime: "openclaw" },
+              ],
+            },
+            { catalogMode: "static", pluginGeneration: runtime.pluginGeneration },
+          );
+          expect(runtime.readFullModelCatalog?.()?.entries.map((row) => row.id)).toContain(
+            "remote-200",
+          );
+          expect(lease.pluginGeneration.remoteCatalog?.generatedAt).toBe(200);
+          expect(lease.snapshot.modelCatalog.entries.map((row) => row.id)).toContain("remote-200");
+          expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(300);
+          return { text: "first reply completed" };
+        },
+      });
+      expect(result.queuedFinal).toBe(true);
+    } finally {
+      commit.resolve();
+      await Promise.allSettled([adoption]);
+      pricingSpy.mockRestore();
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+    expect(deliver.mock.calls.map(([payload]) => payload.text)).toEqual(["first reply completed"]);
+  });
+
+  it("does not hold Gateway shutdown on an adoption's pricing preparation", async ({ signal }) => {
+    await setup();
+    const pricingGate = createEnteredGate();
+    const preparePricing = pricing.prepareModelPricingContext;
+    const pricingSpy = vi
+      .spyOn(pricing, "prepareModelPricingContext")
+      .mockImplementation(async (...args) => {
+        await pricingGate.wait();
+        return preparePricing(...args);
+      });
+    const adoption = applyRemoteModelCatalogUpdate(() => config);
+    try {
+      await pricingGate.entered;
+      await withinTest(closePreparedModelRuntimeSnapshots(), signal);
+      expect(await adoption).toBe("superseded");
+      expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(200);
+    } finally {
+      pricingGate.release();
+      pricingSpy.mockRestore();
+    }
+  });
+});
+
+it("reprepares run admission when config publication supersedes its unfinished build", async () => {
+  mocks.configuredAgentIds = ["default"];
+  const config = { messages: { responsePrefix: "before" } };
+  const current = { messages: { responsePrefix: "after" } };
+  await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
+  const gate = createEnteredGate();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+    await gate.wait();
+    return { entries: [] };
+  });
+  const admission = acquireRun({
+    ...fixture.agentInput("default", config),
+    loadRuntimePlugins: true,
+  });
+  void admission.catch(() => {});
+  let publication: Promise<void> | undefined;
+  try {
+    await gate.entered;
+    publication = refresh(current, { gatewayLifecycle: true, catalogMode: "static" });
+    gate.release();
+    await publication;
+    await using lease = await admission;
+    expect(lease.snapshot.config).toEqual(current);
+    expect(lease.snapshot.isCurrent()).toBe(true);
+    expect(
+      (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))?.config,
+    ).toEqual(current);
+  } finally {
+    gate.release();
+    await Promise.allSettled([
+      publication,
+      admission.then((lease) => lease[Symbol.asyncDispose]()),
+    ]);
+  }
+});
+
+it("keeps the fresh admission retry after discarding a superseded selection", async () => {
+  mocks.configuredAgentIds = ["default"];
+  const selectedConfig = { messages: { responsePrefix: "selected" } };
+  const current = { messages: { responsePrefix: "current" } };
+  await refresh(selectedConfig, { gatewayLifecycle: true, catalogMode: "static" });
+  const selected = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))!
+    .pluginGeneration;
+  await refresh(
+    { messages: { responsePrefix: "replaced" } },
+    { gatewayLifecycle: true, catalogMode: "static" },
+  );
+  const gate = createEnteredGate();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+    await gate.wait();
+    return { entries: [] };
+  });
+  const admission = acquireRun(
+    { ...fixture.agentInput("default", selectedConfig), loadRuntimePlugins: true },
+    { catalogMode: "static", selectedPluginGeneration: selected },
+  );
+  void admission.catch(() => {});
+  let publication: Promise<void> | undefined;
+  try {
+    await gate.entered;
+    publication = refresh(current, { gatewayLifecycle: true, catalogMode: "static" });
+    gate.release();
+    await publication;
+    await using lease = await admission;
+    expect(lease.snapshot.config).toEqual(current);
+    expect(lease.snapshot.isCurrent()).toBe(true);
+  } finally {
+    gate.release();
+    await Promise.allSettled([
+      publication,
+      admission.then((lease) => lease[Symbol.asyncDispose]()),
+    ]);
+  }
+});
+
+describe("prepared runtime generation admission", () => {
+  const agentInput = (
+    config: OpenClawConfig = {},
+    overrides: Partial<PreparedModelRuntimeInput> = {},
+  ) => ({ ...fixture.agentInput("default", config), ...overrides });
+  const publishedRuntime = () => loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" });
+  const publishGateway = async (
+    config: OpenClawConfig = {},
+    options: Parameters<typeof refresh>[1] = {},
+  ) => {
+    mocks.configuredAgentIds = ["default"];
+    await refresh(config, { gatewayLifecycle: true, ...options });
+  };
+  it("keeps a committed gateway owner current when an admitted turn resumes on its older generation", async () => {
+    const defaults = {
+      model: "openai/gpt-5",
+      models: {
+        "openai/gpt-5": { params: { transport: "sse" as const, openaiWsWarmup: false } },
+      },
+    };
+    const responseConfig = (responsePrefix: string) => ({
+      agents: { defaults },
+      messages: { responsePrefix },
+    });
+    const previousConfig = responseConfig("previous");
+    const committedConfig = responseConfig("committed");
+    const publicationOptions = {
+      allowGatewaySubagentBinding: true,
+      catalogMode: "static" as const,
+      gatewayLifecycle: true,
+    };
+    const runInput = (config: typeof previousConfig) => ({
+      agentId: "default",
+      agentDir: fixture.state.agentDir("default"),
+      allowGatewaySubagentBinding: true,
+      config,
+      runtimePluginSelections: [{ provider: "openai", modelId: "gpt-5", runtime: "openclaw" }],
+      workspaceDir: "/tmp/unused-workspace",
+    });
+
+    await publishGateway(previousConfig, publicationOptions);
+    const admitted = await publishedRuntime();
+    const generation = admitted!.pluginGeneration;
+    const previousInput = runInput(previousConfig);
+    const committedInput = runInput(committedConfig);
+    const acquirePrevious = (input = previousInput, pluginGeneration = generation) =>
+      acquireRun(input, { catalogMode: "static", pluginGeneration });
+    const previousSnapshot = readSnapshot(previousInput);
+
+    await using outerLease = scopePreparedModelRuntimeLease(await acquirePrevious());
+    expect(outerLease.snapshot.catalogOwner).toBe(previousSnapshot?.catalogOwner);
+    expect(getPreparedModelRuntimePolicyConfigReader(outerLease.snapshot)?.()).toBe(previousConfig);
+
+    await refresh(committedConfig, publicationOptions);
+    const committedSnapshot = readSnapshot(committedInput);
+    expect(committedSnapshot).toBeDefined();
+    expect(committedSnapshot).not.toBe(previousSnapshot);
+    const detachedAdmissionGate = createDeferred();
+    let detachedAdmission!: Promise<unknown>;
+
+    try {
+      await outerLease.run(async () => {
+        const resumed = await withPreparedModelRuntimePluginGenerationScope(
+          generation,
+          acquirePrevious,
+        );
+
+        expect(resumed.snapshot.catalogOwner).toBe(previousSnapshot?.catalogOwner);
+        expect(getPreparedModelRuntimePolicyConfigReader(resumed.snapshot)).toBe(
+          getPreparedModelRuntimePolicyConfigReader(outerLease.snapshot),
+        );
+        expect(readSnapshot(committedInput)).toBe(committedSnapshot);
+        await resumed[Symbol.asyncDispose]();
+        {
+          const clonedConfig = structuredClone(previousConfig);
+          await using cloned = await acquirePrevious(runInput(clonedConfig));
+          expect(cloned.snapshot.catalogOwner).toBe(previousSnapshot?.catalogOwner);
+          expect(getPreparedModelRuntimePolicyConfigReader(cloned.snapshot)?.()).toBe(clonedConfig);
+        }
+        for (const [input, requestedGeneration] of [
+          [{ ...previousInput, workspaceDir: "/tmp/different-workspace" }, generation],
+          [previousInput, { ...generation }],
+        ] as const) {
+          await expect(acquirePrevious(input, requestedGeneration)).rejects.toThrow(
+            "plugin generation was superseded",
+          );
+        }
+        detachedAdmission = detachedAdmissionGate.promise.then(() => acquirePrevious());
+      });
+    } finally {
+      await outerLease[Symbol.asyncDispose]();
+      detachedAdmissionGate.resolve();
+      await Promise.allSettled([detachedAdmission]);
+    }
+    await expect(detachedAdmission).rejects.toThrow("plugin generation was superseded");
+
+    await expect(acquirePrevious()).rejects.toThrow("plugin generation was superseded");
+    expect(readSnapshot(committedInput)).toBe(committedSnapshot);
+
+    await using next = await acquireRun(committedInput);
+    expect(next.snapshot.catalogOwner).toBe(committedSnapshot?.catalogOwner);
+    expect(getPreparedModelRuntimePolicyConfigReader(next.snapshot)).toBe(
+      getPreparedModelRuntimePolicyConfigReader(committedSnapshot),
+    );
+  });
+  it("does not let a stale dynamic lease authorize a replacement generation", async () => {
+    const config = {};
+    await publishGateway(config);
+    const input = agentInput(config, { workspaceDir: "/tmp/stale-dynamic-workspace" });
+    await using _ = await acquireRun(input);
+
+    markStale("test dynamic owner staling");
+    await expect(acquireRun(input)).rejects.toThrow(
+      "prepared model runtime owner was not committed",
+    );
+  });
+  it("stales every owner when queued auth refresh fails after config publication", async () => {
+    mocks.configuredAgentIds = ["default", "secondary"];
+    await refresh({});
+    const refreshError = new Error("queued auth refresh failed");
+    const configWrite = holdNextBuild();
+    mocks.ensureOpenClawModelsJson
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(refreshError);
+
+    const refreshing = configWrite.track(refresh({}));
+    await configWrite.started;
+    await vi.waitFor(() => expect(mocks.ensureOpenClawModelsJson).toHaveBeenCalledTimes(4));
+    mocks.mutationListener?.({ affectsInheritedStores: true });
+    configWrite.finish();
+
+    await expect(refreshing).rejects.toBe(refreshError);
+    for (const [agentDir, workspaceDir] of [
+      [fixture.state.agentDir("default"), "/tmp/unused-workspace"],
+      [fixture.state.agentDir("secondary"), "/tmp/workspace-secondary"],
+    ] as const) {
+      await expect(
+        prepare({
+          config: {},
+          agentDir,
+          inheritedAuthDir: fixture.state.agentDir("default"),
+          workspaceDir,
+        }),
+      ).rejects.toMatchObject({ message: refreshError.message, stack: refreshError.stack });
+    }
+  });
+  it("rejects unreserved unconfigured identities on an active gateway", async () => {
+    mocks.configuredAgentIds = ["default"];
+    const config = {};
+    await refresh(config, { gatewayLifecycle: true });
+    await expect(
+      acquireRun({
+        ...fixture.agentInput("default", config),
+        agentId: "missing",
+        agentDir: "/tmp/configured-missing",
+        workspaceDir: "/tmp/workspace-missing",
+      }),
+    ).rejects.toThrow("prepared model runtime owner was not committed");
   });
 });

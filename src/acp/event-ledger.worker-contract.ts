@@ -21,4 +21,8 @@ export type AcpReplayWorkerOperations = {
     output: void;
   };
   "acpReplay.read": { input: AcpReplayReadInput; output: AcpEventLedgerReplay };
+  "acpReplay.binding": {
+    input: Parameters<AcpEventLedger["readSessionBinding"]>[0];
+    output: Awaited<ReturnType<AcpEventLedger["readSessionBinding"]>>;
+  };
 };

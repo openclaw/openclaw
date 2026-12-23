@@ -25,7 +25,6 @@ const NODE_SERVICE_ENV_KEYS = new Set([
   ...Object.keys(resolveNodeServiceIdentityEnvironment()),
   "OPENCLAW_GATEWAY_SERVICE_PID",
 ]);
-// The profile selects child CLI config and state too; it is not node daemon identity.
 NODE_SERVICE_ENV_KEYS.delete("OPENCLAW_PROFILE");
 const CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY = /^CARGO_TARGET_[A-Z0-9_]+_(?:LINKER|RUNNER)$/;
 const GIT_ALLOW_PROTOCOL_ENV_KEY = "GIT_ALLOW_PROTOCOL";
@@ -35,10 +34,6 @@ const GIT_DEFAULT_ALWAYS_ALLOWED_PROTOCOLS = new Set(["git", "http", "https", "s
 const scopedBlockedInheritedEnvKeys = new AsyncLocalStorage<ReadonlySet<string>>();
 const gatewayCredentialEnvKeysByOwner = new Map<string, ReadonlySet<string>>();
 
-/**
- * Publish, per owner, the env names the running Gateway reads its own credentials from (for
- * example the `NAME` in `hooks.token: "${NAME}"`). Host exec children never inherit them.
- */
 export function setGatewayCredentialEnvKeys(owner: string, keys: Iterable<string>): void {
   const normalized = new Set<string>();
   for (const key of keys) {
@@ -54,7 +49,7 @@ export function setGatewayCredentialEnvKeys(owner: string, keys: Iterable<string
   }
 }
 
-function isGatewayCredentialEnvVarName(key: string): boolean {
+export function isGatewayCredentialEnvVarName(key: string): boolean {
   const upper = key.toUpperCase();
   for (const keys of gatewayCredentialEnvKeysByOwner.values()) {
     if (keys.has(upper)) {
@@ -64,11 +59,6 @@ function isGatewayCredentialEnvVarName(key: string): boolean {
   return false;
 }
 
-/**
- * Re-apply the currently published Gateway credential names to an env prepared earlier. A
- * prepared env can outlive a reload (an exec waiting for approval), so launch drops every
- * active name still carrying the Gateway's own value; a value the request supplied stays.
- */
 export function omitGatewayCredentialEnv<T extends Record<string, string | undefined>>(env: T): T {
   if (gatewayCredentialEnvKeysByOwner.size === 0) {
     return env;
@@ -85,7 +75,6 @@ export function omitGatewayCredentialEnv<T extends Record<string, string | undef
   return result;
 }
 
-/** Run a bounded operation without forwarding selected inherited env vars to host exec. */
 export function withHostExecInheritedEnvOmitted<T>(keys: Iterable<string>, run: () => T): T {
   const normalized = new Set(scopedBlockedInheritedEnvKeys.getStore() ?? []);
   for (const key of keys) {
@@ -206,13 +195,9 @@ function sanitizeInheritedGitAllowProtocolValue(value: string): string {
 }
 
 function sanitizeHostInheritedEnvValue(key: string, value: string): string | undefined {
-  // Preserve inherited Git allowlists without widening malformed or unsafe entries by deletion.
-  // Protocols outside Git's safe default set are removed instead of being passed through.
   if (key.toUpperCase() === GIT_ALLOW_PROTOCOL_ENV_KEY) {
     return sanitizeInheritedGitAllowProtocolValue(value);
   }
-  // Preserve non-permissive Git boolean values. Permissive values must become explicit `0`
-  // because Git's unset default still permits protocols with policy `user`.
   if (key.toUpperCase() === GIT_PROTOCOL_FROM_USER_ENV_KEY) {
     return isPermissiveGitProtocolFromUserValue(value)
       ? GIT_PROTOCOL_FROM_USER_DISABLED_VALUE
@@ -248,14 +233,10 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: {
       continue;
     }
     const upper = normalized.toUpperCase();
-    // PATH is part of the security boundary (command resolution + safe-bin checks). Never allow
-    // request-scoped PATH overrides from agents/gateways.
     if (isScopedBlockedHostExecEnvVarName(upper) || (blockPathOverrides && upper === "PATH")) {
       rejectedBlocked.push(upper);
       continue;
     }
-    // Git treats exact cat/empty as no pager. Never forward cat: generic PAGER consumers
-    // can resolve it through PATH/cwd. Empty carries no executable override. Do not trim values.
     if (isNoPagerOverride(upper, value)) {
       acceptedOverrides[normalized] = "";
       continue;
@@ -283,7 +264,6 @@ export function sanitizeHostExecEnvWithDiagnostics(params?: {
 
   const merged: Record<string, string> = {};
   for (const [key, value] of listNormalizedEnvEntries(baseEnv)) {
-    // Child CLIs must not select the node service as their Gateway; requested overrides still apply.
     if (baseEnv.OPENCLAW_SERVICE_KIND === "node" && NODE_SERVICE_ENV_KEYS.has(key.toUpperCase())) {
       continue;
     }

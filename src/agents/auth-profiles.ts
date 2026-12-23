@@ -1,8 +1,3 @@
-/**
- * Public auth-profile barrel for agent/provider auth code.
- * Keep external callers on these exported contracts instead of deep
- * auth-profile implementation files.
- */
 export type { AuthCredentialReasonCode } from "./auth-profiles/credential-state.js";
 export type { AuthProfileEligibilityReasonCode } from "./auth-profiles/order.js";
 export { resolveAuthProfileDisplayLabel } from "./auth-profiles/display.js";
@@ -54,7 +49,10 @@ export {
   withEnvOnlyAuthProfileStore,
   withAuthProfileStoreAgentDir,
 } from "./auth-profiles/store.js";
-export { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
+export {
+  hasAnyAuthProfileStoreSourceAsync,
+  hasLocalAuthProfileStoreSourceAsync,
+} from "./auth-profiles/source-check.js";
 export {
   ensureAuthProfileStore,
   findPersistedAuthProfileCredentialAsync,

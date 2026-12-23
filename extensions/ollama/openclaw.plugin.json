@@ -1,6 +1,9 @@
 {
   "id": "ollama",
   "categories": ["models"],
+  "homepage": "https://ollama.com/",
+  "privacyPolicyUrl": "https://ollama.com/privacy",
+  "termsOfServiceUrl": "https://ollama.com/terms",
   "doctorContract": {
     "configRepair": true
   },
@@ -9,6 +12,10 @@
   },
   "enabledByDefault": true,
   "providers": ["ollama", "ollama-cloud"],
+  "providerNames": {
+    "ollama": "Ollama",
+    "ollama-cloud": "Ollama Cloud"
+  },
   "providerCatalogEntry": "./provider-discovery.ts",
   "providerRequest": {
     "providers": {
@@ -89,6 +96,7 @@
         "models": [
           {
             "id": "kimi-k2.6",
+            "name": "Kimi K2.6",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -100,6 +108,7 @@
           },
           {
             "id": "kimi-k2.7-code",
+            "name": "Kimi K2.7 Code",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -111,6 +120,7 @@
           },
           {
             "id": "kimi-k3",
+            "name": "Kimi K3",
             "reasoning": true,
             "input": ["text", "image"],
             "cost": {
@@ -128,10 +138,10 @@
           },
           {
             "id": "deepseek-v4-pro",
+            "name": "DeepSeek V4 Pro",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 1048576,
-            "maxTokens": 1048576,
             "compat": {
               "supportsTools": true,
               "supportsUsageInStreaming": true,
@@ -140,10 +150,10 @@
           },
           {
             "id": "deepseek-v4-pro:0813",
+            "name": "DeepSeek V4 Pro 0813",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 1048576,
-            "maxTokens": 1048576,
             "compat": {
               "supportsTools": true,
               "supportsUsageInStreaming": true
@@ -151,6 +161,7 @@
           },
           {
             "id": "gemma4",
+            "name": "Gemma 4",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -162,6 +173,7 @@
           },
           {
             "id": "gemma4:31b",
+            "name": "Gemma 4 31B",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -173,6 +185,7 @@
           },
           {
             "id": "glm-5.2",
+            "name": "GLM-5.2",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 1000000,
@@ -185,6 +198,7 @@
           },
           {
             "id": "gpt-oss:120b",
+            "name": "gpt-oss-120b",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
@@ -196,6 +210,7 @@
           },
           {
             "id": "gpt-oss:20b",
+            "name": "gpt-oss-20b",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
@@ -207,10 +222,13 @@
           },
           {
             "id": "minimax-m2.7",
+            "name": "MiniMax M2.7",
+            "status": "deprecated",
+            "statusReason": "Ollama retired this model on 2026-11-09.",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 196608,
-            "maxTokens": 204800,
+            "maxTokens": 131072,
             "compat": {
               "supportsTools": true,
               "supportsUsageInStreaming": true
@@ -218,10 +236,11 @@
           },
           {
             "id": "minimax-m3",
+            "name": "MiniMax M3",
             "reasoning": true,
             "input": ["text", "image"],
             "contextWindow": 524288,
-            "maxTokens": 524288,
+            "maxTokens": 131072,
             "compat": {
               "supportsTools": true,
               "supportsUsageInStreaming": true
@@ -229,6 +248,9 @@
           },
           {
             "id": "mistral-large-3:675b",
+            "name": "Mistral Large 3 675B",
+            "status": "deprecated",
+            "statusReason": "Ollama retired this model on 2026-11-09.",
             "reasoning": false,
             "input": ["text", "image"],
             "contextWindow": 262144,
@@ -240,6 +262,9 @@
           },
           {
             "id": "nemotron-3-nano:30b",
+            "name": "Nemotron 3 Nano 30B",
+            "status": "deprecated",
+            "statusReason": "Ollama retired this model on 2026-11-09.",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 262144,
@@ -251,6 +276,7 @@
           },
           {
             "id": "nemotron-3-super",
+            "name": "Nemotron 3 Super",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 262144,
@@ -262,6 +288,7 @@
           },
           {
             "id": "nemotron-3-ultra",
+            "name": "Nemotron 3 Ultra",
             "reasoning": true,
             "input": ["text"],
             "contextWindow": 262144,
@@ -277,7 +304,33 @@
     "discovery": {
       "ollama": "refreshable",
       "ollama-cloud": "refreshable"
-    }
+    },
+    "suppressions": [
+      {
+        "provider": "ollama-cloud",
+        "model": "minimax-m2.7",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "minimax-m2.7:cloud",
+        "reason": "Ollama retired MiniMax M2.7 on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "mistral-large-3:675b",
+        "reason": "Ollama retired Mistral Large 3 675B on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      },
+      {
+        "provider": "ollama-cloud",
+        "model": "nemotron-3-nano:30b",
+        "reason": "Ollama retired Nemotron 3 Nano 30B on 2026-11-09. Pick a current model with `openclaw models list --refresh --provider ollama-cloud`.",
+        "when": { "baseUrlHosts": ["ollama.com"] }
+      }
+    ]
   },
   "contracts": {
     "embeddingProviders": ["ollama"],

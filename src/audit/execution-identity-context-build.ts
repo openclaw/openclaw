@@ -1,5 +1,3 @@
-/** Worker-only canonical context construction and bounded value helpers. */
-
 import { validateExecutionIdentityContextV1 } from "../../packages/gateway-protocol/src/audit-run-validators.js";
 import type { ExecutionIdentityContextV1 } from "../../packages/gateway-protocol/src/schema/audit-run.js";
 import type { EngineConnection } from "../infra/sql-connection.js";

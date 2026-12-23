@@ -7,6 +7,7 @@ import {
 import { normalizeBoundedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -85,8 +86,6 @@ function formatRedactedOAuthRefreshError(error: unknown, secrets: string[]): str
 }
 
 const oauthRefreshCleanupAggregates = new WeakSet<AggregateError>();
-// Duplicated module graphs share provenance without mutating provider-owned errors.
-// Weak keys keep each receipt bound to the lifetime of its owner-created wrapper.
 const settledRefreshFailures = resolveGlobalSingleton(
   Symbol.for("openclaw.settledOAuthRefreshFailures"),
   () => new WeakMap<Error, Error>(),
@@ -132,12 +131,14 @@ function readOAuthRefreshInitiatingError(error: unknown): unknown {
 const OAUTH_REFRESH_FAILURE_ERROR_TYPE_MAX_CHARS = 100;
 const OAUTH_REFRESH_FAILURE_SUMMARY_MAX_CHARS = 500;
 
-/** The refresh owner records failed external work only after its durable cleanup settles. */
 export function markOAuthRefreshFailureSettled(error: Error, initiatingError: Error = error): void {
+  materializeErrorStack(error);
+  if (initiatingError !== error) {
+    materializeErrorStack(initiatingError);
+  }
   settledRefreshFailures.set(error, initiatingError);
 }
 
-/** Internal provenance survives transformed module graphs without trusting provider metadata. */
 export function isSettledOAuthRefreshFailure(error: unknown): error is Error {
   return error instanceof Error && settledRefreshFailures.has(error);
 }
@@ -177,10 +178,8 @@ function readProviderOAuthRefreshFailure(error: unknown): OAuthRefreshFailurePre
   };
 }
 
-/** Recovery needs positive protocol evidence, independent of presentation and cleanup receipts. */
 export const isTransientOAuthRefreshFailure = isRecoverableOAuthRefreshFailure;
 
-/** Error type that carries provider and classified OAuth refresh failure reason. */
 export class OAuthRefreshFailureError extends Error {
   readonly errorType?: string;
   readonly provider: string;
@@ -228,15 +227,15 @@ export class OAuthRefreshFailureError extends Error {
   }
 }
 
+export class OAuthRefreshOwnerError extends OAuthRefreshFailureError {}
+
 function createOAuthRefreshUserFacingCause(cause: unknown): unknown {
   if (cause instanceof Error && "code" in cause && cause.code === "refresh_contention") {
-    // The structured error retains diagnostics; public cause traversal must not expose lock paths.
     return new Error(cause.message);
   }
   return cause;
 }
 
-/** Refresh failure with a redacted public cause and private refreshed store. */
 export class OAuthManagerRefreshError extends OAuthRefreshFailureError {
   override readonly profileId: string;
   readonly code?: string;
@@ -315,7 +314,13 @@ function collectOAuthCredentialSecrets(
 ): string[] {
   const secrets = new Set<string>();
   for (const credential of credentials) {
-    for (const secret of [credential?.access, credential?.refresh, credential?.idToken]) {
+    for (const secret of [
+      credential?.access,
+      credential?.refresh,
+      credential?.idToken,
+      credential?.dpop?.jwk.d,
+      credential?.dpop ? JSON.stringify(credential.dpop.jwk) : undefined,
+    ]) {
       if (secret) {
         secrets.add(secret);
       }
@@ -347,12 +352,6 @@ function createRedactedOAuthRefreshCause(value: unknown, secrets: string[]): Err
 
 const OAUTH_REFRESH_FAILURE_PROVIDER_RE = /OAuth token refresh failed for ([^:]+):/i;
 const SAFE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
-// Matches the error surfaced via FailoverError when the `claude` subprocess
-// has an expired/invalid OAuth token.  The message always includes the
-// "claude-cli" provider prefix (injected by the failover layer) and the
-// literal 401 status plus Anthropic's "Invalid authentication credentials"
-// phrase, so the pattern is narrow enough to avoid false-positives from
-// unrelated provider 401 failures.
 const CLAUDE_CLI_AUTH_FAILURE_RE =
   /\bclaude-cli\b.+?\b(failed to authenticate|401\s+invalid authentication credentials)\b/is;
 
@@ -397,8 +396,6 @@ function isOAuthRefreshFailureMessage(message: string): boolean {
 
 function extractOAuthRefreshFailureProvider(message: string): string | null {
   if (isClaudeCliExpiredOAuthMessage(message)) {
-    // The message was produced by the claude-cli subprocess; the provider is
-    // statically known — no need to parse it from the error text.
     return "claude-cli";
   }
   const provider = message.match(OAUTH_REFRESH_FAILURE_PROVIDER_RE)?.[1]?.trim();
@@ -406,7 +403,6 @@ function extractOAuthRefreshFailureProvider(message: string): string | null {
 }
 
 function sanitizeOAuthRefreshFailureProvider(provider: string | null | undefined): string | null {
-  // Only return normalized provider ids that are safe to embed in shell guidance.
   const sanitized = provider ? sanitizeForLog(provider).replaceAll("`", "").trim() : "";
   const normalized = normalizeProviderId(sanitized);
   return normalized && SAFE_PROVIDER_ID_RE.test(normalized) ? normalized : null;
@@ -423,7 +419,6 @@ function quoteShellArg(value: string): string {
   return `'${escaped}'`;
 }
 
-/** Classify a raw OAuth refresh failure message into a stable reason code. */
 export function classifyOAuthRefreshFailureReason(
   message: string,
 ): OAuthRefreshFailureReason | null {
@@ -435,7 +430,6 @@ export function classifyOAuthRefreshFailureReason(
   );
 }
 
-// Specific provider codes take precedence over generic recovery guidance in the same message.
 const OAUTH_REFRESH_REASON_SIGNALS: ReadonlyArray<
   readonly [OAuthRefreshFailureReason, readonly string[]]
 > = [
@@ -448,7 +442,6 @@ const OAUTH_REFRESH_REASON_SIGNALS: ReadonlyArray<
   ["revoked", ["revoked"]],
 ];
 
-/** Classify provider/reason from a user-facing OAuth refresh failure message. */
 export function classifyOAuthRefreshFailure(message: string): OAuthRefreshFailure | null {
   if (!isOAuthRefreshFailureMessage(message)) {
     return null;
@@ -459,7 +452,6 @@ export function classifyOAuthRefreshFailure(message: string): OAuthRefreshFailur
   };
 }
 
-/** Classify provider/reason from the structured OAuth refresh failure error. */
 export function classifyOAuthRefreshFailureError(err: unknown): OAuthRefreshFailure | null {
   const seen = new Set<object>();
   let rawFallback: OAuthRefreshFailure | null = null;
@@ -504,7 +496,6 @@ export function classifyOAuthRefreshFailureError(err: unknown): OAuthRefreshFail
   return rawFallback;
 }
 
-/** Build the login command operators should run after OAuth refresh failure. */
 export function buildOAuthRefreshFailureLoginCommand(
   provider: string | null | undefined,
   options?: { profileId?: string | null; agentId?: string; surface?: "cli" | "chat" },
@@ -521,7 +512,6 @@ export function buildOAuthRefreshFailureLoginCommand(
   const profileOption = sanitizedProfileId
     ? ` --profile-id ${quoteShellArg(sanitizedProfileId)}`
     : "";
-  // Claude CLI refreshes its session before OpenClaw registers the Anthropic CLI method.
   const providerOption =
     sanitizedProvider === "claude-cli"
       ? " --provider anthropic --method cli"
@@ -536,7 +526,6 @@ export function buildOAuthRefreshFailureLoginCommand(
     : command;
 }
 
-/** Build operator guidance for an active profile cooldown or disable window. */
 export function buildAuthProfileUnusableHint(params: {
   kind: "cooldown" | "disabled";
   reason?: AuthProfileFailureReason;
@@ -549,10 +538,8 @@ export function buildAuthProfileUnusableHint(params: {
     params.reason === "session_expired"
   ) {
     if (params.provider === "google-gemini-cli") {
-      // The legacy runtime has no auth method of its own. Recovery creates a
-      // supported Google API-key profile and then selects it for that runtime.
       const command = formatCliCommand("openclaw models auth login --provider google");
-      return `Gemini CLI OAuth cannot be repaired by OpenClaw. Connect Google with an AI Studio API key using ${formatInlineCodeSpan(command)}, then select that Google profile for the Gemini CLI runtime.`;
+      return `Gemini CLI OAuth cannot be repaired by OpenClaw. Connect Google with a Gemini API key using ${formatInlineCodeSpan(command)}, then select that Google profile for the Gemini CLI runtime.`;
     }
     const command = buildOAuthRefreshFailureLoginCommand(params.provider, {
       profileId: params.profileId,

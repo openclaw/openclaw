@@ -45,7 +45,6 @@ function replaceMethod(prototype: object, name: string, value: unknown, onlyIfMi
 export function installDialogPolyfill(): () => void {
   const restore = [
     replaceMethod(HTMLDialogElement.prototype, "showModal", function (this: HTMLDialogElement) {
-      // jsdom lacks the native dialog's intrinsic focusability.
       this.tabIndex = -1;
       this.setAttribute("open", "");
     }),
@@ -58,7 +57,6 @@ export function installDialogPolyfill(): () => void {
 }
 
 async function waitForDialog<T>(read: () => T): Promise<T> {
-  // Lazy module loading is fixture setup, not part of the DOM readiness deadline.
   await vi.dynamicImportSettled();
   return vi.waitFor(read);
 }
@@ -87,8 +85,6 @@ export function createModalDialogTestFixture(
   async function cleanup() {
     let results: PromiseSettledResult<unknown>[];
     try {
-      // An assertion can fail before the lazy dialog exists. Catalog completion
-      // can repaint its host, so join those responses before cancelling the owner.
       await vi.dynamicImportSettled();
       await Promise.allSettled(requests);
       await vi.dynamicImportSettled();
@@ -124,11 +120,10 @@ export function createModalDialogTestFixture(
   };
 }
 
-// Separate from answering so tests can change owner state while a decision is pending.
 export function waitForConfirmDialogActions(): Promise<HTMLElement> {
   return waitForDialog(() =>
     expectDefined(
-      document.body.querySelector<HTMLElement>("openclaw-modal-dialog .exec-approval-actions"),
+      document.body.querySelector<HTMLElement>("openclaw-modal-dialog openclaw-modal-actions"),
       "open confirm dialog",
     ),
   );

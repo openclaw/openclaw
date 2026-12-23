@@ -12,7 +12,6 @@ import type { OpenClawConfig } from "./types.openclaw.js";
 
 export class AgentDeletionTargetsPendingError extends Error {}
 
-/** Gateway deletion captures its targets under the same lock as config writers. */
 export async function assertAgentDeletionTargetsUnchanged(
   sourceConfig: OpenClawConfig,
   targetConfig: OpenClawConfig,
@@ -23,8 +22,10 @@ export async function assertAgentDeletionTargetsUnchanged(
   if (sourceConfig.session?.store !== targetConfig.session?.store) {
     const { listPendingAgentDeletionJournalsAsync } =
       await import("../state/agent-deletion-journal.js");
-    const { entries, manualClawAgentIds } = await listPendingAgentDeletionJournalsAsync({ env });
-    for (const agentId of [...entries.map((entry) => entry.agentId), ...manualClawAgentIds]) {
+    const { entries, manualTemplateAgentIds } = await listPendingAgentDeletionJournalsAsync({
+      env,
+    });
+    for (const agentId of [...entries.map((entry) => entry.agentId), ...manualTemplateAgentIds]) {
       if (
         resolveSessionStorePathCore(sourceConfig.session?.store, { agentId, env }) !==
         resolveSessionStorePathCore(targetConfig.session?.store, { agentId, env })
@@ -85,8 +86,6 @@ export function pinSurvivorWorkspaceForRosterCollapse(
     return { config: targetConfig, insertedPaths: [] };
   }
 
-  // Resolve against the old multi-agent topology before sole-agent inheritance
-  // can move the survivor from its per-agent workspace to the shared root.
   entries[entryKey] = {
     ...entry,
     workspace: resolveAgentWorkspaceDir(sourceConfig, survivorId, env),

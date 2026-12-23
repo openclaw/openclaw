@@ -1,25 +1,36 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseEngineInput } from "../infra/database-engine/types.js";
-import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-attribution.js";
-import { capturePostgresBackup, fingerprintPostgresBackup } from "../snapshot/database-backup.js";
+import { hasUpdateDoctorMigrationCapture } from "../infra/update-doctor-migration-context.js";
+import {
+  capturePostgresBackup,
+  fingerprintPostgresBackup,
+  prunePostgresSchemaCaptures,
+} from "../snapshot/database-backup.js";
+import { doctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 
-/** Retain the exact predecessor under the same custody as the version runner. */
 export async function backupDoctorPostgresMigration(
   sourcePath: string,
   input: NonNullable<DatabaseEngineInput>,
   maintenance: { assertAdmission(): void },
 ): Promise<{ changes: string[]; generation?: string }> {
-  const directory = `${sourcePath}.pre-startup-migration-${randomUUID()}.postgres.bak`;
+  maintenance.assertAdmission();
+  const prefix = `${sourcePath}.pre-startup-migration-`;
+  const captureId = randomUUID();
+  const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
+  maintenance.assertAdmission();
+  const pruned = await prunePostgresSchemaCaptures(sourcePath, config, prefix);
   maintenance.assertAdmission();
   const before = hasUpdateDoctorMigrationCapture()
     ? undefined
     : await fingerprintPostgresBackup(sourcePath, config);
-  maintenance.assertAdmission();
   await capturePostgresBackup({
     sourcePath,
     directory,
     profile: "exact",
+    ...(input.serverRecoveryCaptures
+      ? { carrier: "postgres-schema" as const, prune: { directoryPrefix: prefix, captureId } }
+      : {}),
     config,
     assertCurrent: () => maintenance.assertAdmission(),
   });
@@ -29,5 +40,14 @@ export async function backupDoctorPostgresMigration(
   if (before !== undefined && before !== generation) {
     throw new Error(`PostgreSQL changed during its pre-migration backup: ${sourcePath}`);
   }
-  return { changes: [`Saved pre-migration PostgreSQL backup: ${directory}`], generation };
+  return {
+    changes: [
+      ...pruned.map(
+        (schema) =>
+          `Dropped PostgreSQL capture schema ${schema}; its pre-migration backup was removed.`,
+      ),
+      `Saved pre-migration PostgreSQL backup: ${directory}`,
+    ],
+    generation,
+  };
 }

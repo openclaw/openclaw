@@ -1,4 +1,3 @@
-// Node selection defaults and Gateway inventory requests.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallGatewayOptions } from "../../gateway/call.js";
 
@@ -9,6 +8,7 @@ vi.mock("./gateway.js", () => ({
   callGatewayTool: (...args: unknown[]) => gatewayMocks.callGatewayTool(...args),
 }));
 
+import { loadNodeExecAvailability } from "../node-exec-availability.js";
 import type { NodeListNode } from "./nodes-utils.js";
 import { listNodes, resolveNodeIdFromList, selectDefaultNodeFromList } from "./nodes-utils.js";
 
@@ -96,7 +96,6 @@ describe("resolveNodeIdFromList defaults", () => {
   });
 
   it("uses stable nodeId ordering when disconnected nodes have no lastSeenAtMs", () => {
-    // Deterministic tie-breaking keeps repeated wake attempts on one target.
     const nodes: NodeListNode[] = [
       node({
         nodeId: "z-node",
@@ -119,6 +118,36 @@ describe("resolveNodeIdFromList defaults", () => {
 });
 
 describe("listNodes", () => {
+  it("offers node execution for a permitted SSH-only device without making it a default target", async () => {
+    const lab = node({
+      nodeId: "ssh:Lab",
+      displayName: "Lab",
+      connected: false,
+      commands: ["system.run"],
+    });
+    gatewayMocks.callGatewayTool.mockResolvedValueOnce({ nodes: [lab] });
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "dev", port: 22 } } } },
+      agents: { entries: { main: {}, research: { tools: { exec: { allowMachines: [] } } } } },
+    };
+    const availability = await loadNodeExecAvailability();
+    const main = { config, agentId: "main" };
+    const research = { config, agentId: "research" };
+    expect(availability.isAvailable(undefined, main)).toBe(true);
+    expect(availability.isAvailable("Lab", main)).toBe(true);
+    expect(availability.isAvailable("ssh:Lab", research)).toBe(false);
+    expect(availability.isAvailable(undefined, research)).toBe(false);
+  });
+
+  it("requires an ID when a connected device and SSH machine share a name", () => {
+    const paired = node({ nodeId: "paired", displayName: "Lab", connected: true });
+    const ssh = node({ nodeId: "ssh:Lab", displayName: "Lab", connected: false });
+    const nodes = [paired, ssh];
+    expect(() => resolveNodeIdFromList(nodes, "Lab")).toThrow(/ambiguous node.*paired.*ssh:Lab/);
+    expect(resolveNodeIdFromList(nodes, "ssh:Lab")).toBe("ssh:Lab");
+    expect(resolveNodeIdFromList([paired, { ...ssh, nodeId: "retired" }], "Lab")).toBe("paired");
+  });
+
   it("strips node context support when the active Gateway does not advertise it", async () => {
     gatewayMocks.callGatewayTool.mockImplementation(
       async (_method, _opts, _params, extra: Pick<CallGatewayOptions, "onHelloOk">) => {

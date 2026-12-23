@@ -18,7 +18,11 @@ import {
   resolveCatalogDecisionRuntime,
 } from "../../agents/model-catalog-decisions.js";
 import { findModelCatalogEntry } from "../../agents/model-catalog-lookup.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection.js";
+import { projectModelCatalogEntryForRoute } from "../../agents/model-catalog-route.js";
+import {
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveDefaultModelForAgent,
+} from "../../agents/model-selection.js";
 import { resolveNativeWebSearchRoute } from "../../agents/native-web-search.js";
 import { hasAuthProfileForProvider } from "../../agents/tools/model-config.helpers.js";
 import {
@@ -36,9 +40,10 @@ import type { PluginWebSearchProviderEntry } from "../../plugins/web-provider-ty
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import { parseConcreteConfigPathTokens } from "../../shared/dot-path.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 import {
   isWebSearchProviderConfigured,
-  listConfiguredWebSearchProviders,
+  listWebSearchProviders,
   resolveWebSearchProviderId,
   runWebSearch,
 } from "../../web-search/runtime.js";
@@ -86,7 +91,64 @@ function credentialSource(
     : "missing";
 }
 
-async function prepareWebSearchStatus(
+export function planInstalledWebSearch(
+  status: WebSearchStatusResult,
+  pluginId: string,
+): { select?: string; guidance: string } | undefined {
+  const entries = status.providers.filter(
+    (entry) => entry.pluginId === pluginId && entry.available,
+  );
+  if (!entries.length) {
+    return undefined;
+  }
+  const { route, provider } = status;
+  if (!status.enabled) {
+    return {
+      guidance: "Web search is disabled. Leave it off and ask before enabling it with this plugin.",
+    };
+  }
+  if (route.kind === "disabled") {
+    return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
+  }
+  const ready = entries.filter((entry) => entry.configured);
+  const next = ready.find((entry) => entry.requiresCredential) ?? ready[0];
+  if (!next) {
+    return { guidance: "The plugin's web search requires setup. Do not claim that it is ready." };
+  }
+  const active = provider?.toLowerCase() ?? (route.kind === "managed" ? route.provider : undefined);
+  const selected = ready.find((entry) => entry.id === active);
+  if (selected) {
+    return {
+      guidance: `Web search already uses ${selected.label} (${selected.id}). No switch is needed.`,
+    };
+  }
+  const previous =
+    provider ||
+    (route.kind === "native"
+      ? `${route.provider} native search`
+      : route.kind === "external"
+        ? `${status.model.runtimeLabel} native search`
+        : route.kind === "managed"
+          ? `the auto-detected ${route.label}`
+          : undefined);
+  const others = ready.filter((entry) => entry !== next).map((entry) => entry.id);
+  return {
+    select: next.id,
+    guidance: [
+      `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
+      previous
+        ? provider
+          ? `To switch back, set tools.web.search.provider to ${provider}.`
+          : "To switch back, remove tools.web.search.provider."
+        : "",
+      others.length ? `This plugin also offers ${others.join(", ")}.` : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
+
+export async function prepareWebSearchStatus(
   context: GatewayRequestContext,
   request: WebSearchStatusParams,
   requesterProfileId?: string,
@@ -96,21 +158,22 @@ async function prepareWebSearchStatus(
   if (!scope.ok) {
     return { error: scope.error };
   }
-  // Missing publication is unavailable auth, never permission to reopen storage on a request.
   const authStore = getPreparedRuntimeAuthProfileStoreSnapshot(scope.agentDir) ?? {
     version: AUTH_STORE_VERSION,
     profiles: {},
   };
   const defaultModel = resolveDefaultModelForAgent({ cfg: config, agentId: scope.agentId });
-  const modelRef = {
-    provider: request.modelProvider?.trim() || defaultModel.provider,
-    model: request.modelId?.trim() || defaultModel.model,
-  };
+  const modelProvider = request.modelProvider?.trim() || defaultModel?.provider;
+  const modelId = request.modelId?.trim() || defaultModel?.model;
+  if (!modelProvider || !modelId) {
+    return { error: errorShape(ErrorCodes.INVALID_REQUEST, NO_MODEL_CONFIGURED_MESSAGE) };
+  }
+  const modelRef = { provider: modelProvider, model: modelId };
   const activateDiscovery = await prepareBundledDiscoveryMode();
   const metadata = await resolveConfigWidePluginMetadataSnapshotAsync({ config });
   activateDiscovery();
   const sourceConfig = getRuntimeConfigSourceSnapshot() ?? config;
-  const available = listConfiguredWebSearchProviders({ config });
+  const available = listWebSearchProviders({ config });
   const availableIds = new Set(available.map((entry) => entry.id));
   const entries = new Map(
     [...listSearchProviderOptions(config), ...available].map((entry) => [entry.id, entry]),
@@ -167,25 +230,6 @@ async function prepareWebSearchStatus(
     authStore,
   });
   const selected = providers.find((entry) => entry.id === selectedId && entry.available);
-  // Auth-profile search shares model-auth health, so a dead sign-in is reported where search is.
-  // Expired OAuth may still refresh on use; only a failed test or search proves it is dead.
-  let selectedAuthIssue: string | undefined;
-  if (selected?.credentialSource === "auth-profile") {
-    const selectedProvider = entries.get(selected.id);
-    if (selectedProvider?.authProviderId) {
-      const health = buildAuthHealthSummary({
-        store: authStore,
-        cfg: config,
-        providers: [selectedProvider.authProviderId],
-      }).providers[0];
-      if (health?.status === "expired" || health?.status === "missing") {
-        const chatLogin = buildOAuthRefreshFailureLoginCommand(health.provider, {
-          surface: "chat",
-        });
-        selectedAuthIssue = `The ${health.provider} sign-in this provider uses is ${health.status}. If a test search fails, send \`${chatLogin}\` from a private chat or Control UI session, or run \`${buildOAuthRefreshFailureLoginCommand(health.provider)}\`.`;
-      }
-    }
-  }
   const status: WebSearchStatusResult = {
     enabled,
     provider,
@@ -216,12 +260,28 @@ async function prepareWebSearchStatus(
     };
     return { status, config, agentDir: scope.agentDir };
   }
-  // A named provider probe verifies that service, independently of a harness's native tools.
   if (provider && selected) {
     status.testProvider = { id: selected.id, label: selected.label };
   }
-  // Use published catalog/auth facts, without starting provider discovery on a Settings read.
   const catalog = await readPreparedCatalog(context, scope.agentId);
+  let selectedAuthIssue: string | undefined;
+  if (selected?.credentialSource === "auth-profile") {
+    const selectedProvider = entries.get(selected.id);
+    if (selectedProvider?.authProviderId) {
+      const health = buildAuthHealthSummary({
+        store: authStore,
+        cfg: config,
+        oauthRefreshConfigured: catalog?.oauthRefreshConfigured,
+        providers: [selectedProvider.authProviderId],
+      }).providers[0];
+      if (health?.status === "expired" || health?.status === "missing") {
+        const chatLogin = buildOAuthRefreshFailureLoginCommand(health.provider, {
+          surface: "chat",
+        });
+        selectedAuthIssue = `The ${health.provider} sign-in this provider uses is ${health.status}. If a test search fails, send \`${chatLogin}\` from a private chat or the OpenClaw app, or run \`${buildOAuthRefreshFailureLoginCommand(health.provider)}\`.`;
+      }
+    }
+  }
   if (catalog) {
     const entry = findModelCatalogEntry(catalog.entries, {
       provider: modelRef.provider,
@@ -257,6 +317,7 @@ async function prepareWebSearchStatus(
         entry,
         evaluation,
         pluginRegistry: catalog.pluginRegistry,
+        resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
       });
       status.model.runtime = runtime?.id ?? "openclaw";
       status.model.runtimeLabel =
@@ -265,29 +326,6 @@ async function prepareWebSearchStatus(
           : (catalog.pluginRegistry?.agentHarnesses.find(
               ({ harness }) => harness.id === status.model.runtime,
             )?.harness.label ?? "External agent runtime");
-      const native = resolveNativeWebSearchRoute({
-        config,
-        agentId: scope.agentId,
-        agentDir: scope.agentDir,
-        modelProvider: modelRef.provider,
-        modelId: modelRef.model,
-        authStore: catalog.authStore,
-        modelApi: evaluation.selectedRoute?.api ?? entry.api,
-        modelBaseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
-        modelParams: entry.params,
-        pluginMetadataSnapshot: catalog.metadataSnapshot,
-      });
-      if (status.model.runtime === "openclaw" && native.kind === "native") {
-        status.route = {
-          kind: "native",
-          provider: native.provider,
-          label: "Native web search",
-          testable: false,
-          reason:
-            "Search runs inside the selected model's response. Test it by asking this model to search in a chat.",
-        };
-        return { status, config, agentDir: scope.agentDir };
-      }
       if (status.model.runtime !== "openclaw") {
         status.route = {
           kind: "external",
@@ -296,6 +334,46 @@ async function prepareWebSearchStatus(
           testable: false,
           reason:
             "The selected harness determines native search availability when the turn starts. A configured OpenClaw provider does not prove which tool that harness will use. Test search in a chat with this model.",
+        };
+        return { status, config, agentDir: scope.agentDir };
+      }
+      const routeModel = evaluation.selectedRoute
+        ? projectModelCatalogEntryForRoute({
+            entry,
+            projection: { kind: "selected", route: evaluation.selectedRoute },
+            catalog: variants,
+          }).runtimeEntry
+        : entry;
+      const native = resolveNativeWebSearchRoute({
+        config,
+        agentId: scope.agentId,
+        agentDir: scope.agentDir,
+        modelProvider: modelRef.provider,
+        modelId: modelRef.model,
+        authStore: catalog.authStore,
+        modelApi: routeModel.api,
+        modelBaseUrl: routeModel.baseUrl,
+        modelParams: routeModel.params,
+        modelSupportsTools: routeModel.compat?.supportsTools,
+        pluginMetadataSnapshot: catalog.metadataSnapshot,
+      });
+      if (native.kind === "unavailable") {
+        status.route = {
+          kind: "unavailable",
+          label: "Model does not support tools",
+          testable: false,
+          reason: "Select a tool-capable model to search in chat.",
+        };
+        return { status, config, agentDir: scope.agentDir };
+      }
+      if (native.kind === "native") {
+        status.route = {
+          kind: "native",
+          provider: native.provider,
+          label: "Native web search",
+          testable: false,
+          reason:
+            "Search runs inside the selected model's response. Test it by asking this model to search in a chat.",
         };
         return { status, config, agentDir: scope.agentDir };
       }
@@ -357,7 +435,6 @@ function hasSearchAuthority(
   );
 }
 
-// Provider diagnostics may contain reflected credentials or request headers.
 function searchTestError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/401|403|auth|credential|api.?key|secret/i.test(message)) {
@@ -404,9 +481,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
       } else if (
@@ -453,18 +528,14 @@ export const webSearchHandlers: GatewayRequestHandlers = {
     }
     try {
       const requester = await prepareAuthenticatedProfile(options);
-      requester.assertCurrent();
       const prepared = await prepareWebSearchStatus(context, params, requester.profileId);
-      requester.assertCurrent();
       if (prepared.error) {
         respond(false, undefined, prepared.error);
         return;
       }
       const { status, config, agentDir } = prepared;
-      const hasCurrentAuthority = () => {
-        requester.assertCurrent();
-        return hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
-      };
+      const hasCurrentAuthority = () =>
+        hasSearchAuthority(options, "admin") && context.getRuntimeConfig() === config;
       if (!hasCurrentAuthority()) {
         respondSearchError(
           respond,
@@ -486,7 +557,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      const startedAt = Date.now();
+      const startedAt = monotonicNow();
       let result: WebSearchTestResult;
       try {
         assertSecretOwnerAvailable("capability", runtimeWebSecretOwnerId("search", provider));
@@ -519,7 +590,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
           },
         });
         const normalized = normalizeWebSearchOutput({ ...executed, query });
-        const latencyMs = Date.now() - startedAt;
+        const latencyMs = monotonicNow() - startedAt;
         if (normalized.kind === "results" || normalized.kind === "answer") {
           result = {
             provider: executed.provider,
@@ -556,7 +627,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
       } catch (error) {
         result = {
           provider,
-          latencyMs: Date.now() - startedAt,
+          latencyMs: monotonicNow() - startedAt,
           status: "error",
           error: searchTestError(error),
         };

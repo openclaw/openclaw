@@ -2,9 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectFilesEqual } from "../../test/helpers/file-snapshots.js";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import * as fileLocks from "./file-lock-sync.js";
 import * as rollback from "./sqlite-rollback-recovery.js";
 import { recoverManagedUpdateLeaseJournal } from "./update-managed-service-handoff-database-recovery.js";
@@ -28,14 +30,9 @@ beforeEach(() => {
   databasePath = path.join(directory, "handoffs.sqlite");
   retained = path.join(root, "retained");
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 function fixture() {
-  // Opening SQLite retains an identity descriptor that prevents Windows parent renames.
-  // These diagnostics need only a private file identity, not an admitted connection.
   fs.mkdirSync(directory, { mode: 0o700 });
   fs.writeFileSync(databasePath, "original", { mode: 0o600 });
   return captureManagedUpdateLeaseDatabaseIdentity(databasePath);
@@ -110,7 +107,6 @@ it.each([false, true])(
     );
     if (retainsOrdinaryAlias) {
       const ordinaryRealpath = fs.realpathSync;
-      // Windows S4U can retain a short TEMP spelling while native Root expands it.
       vi.spyOn(fs, "realpathSync").mockImplementation((...args) => {
         const resolved = ordinaryRealpath(...args);
         return args[0] === alias && typeof resolved === "string" ? alias : resolved;
@@ -118,7 +114,6 @@ it.each([false, true])(
       fs.realpathSync.native = ordinaryRealpath.native;
     }
     const acquireLock = fileLocks.acquireFileLockSyncWithRetry;
-    // Keep genuine self-contention deterministic without waiting for the retry budget.
     vi.spyOn(fileLocks, "acquireFileLockSyncWithRetry").mockImplementation((file, options) =>
       acquireLock(file, { ...options, timeoutMs: 0 }),
     );
@@ -169,8 +164,6 @@ it("preserves a bound ordinary-path receipt when native resolution expands its p
   initial(true, () => undefined);
   const alias = aliasedPath();
   const ordinaryRealpath = fs.realpathSync;
-  // Windows ordinary realpath can retain an 8.3 spelling. Keep the genuine
-  // native resolver and Root; only model that already-recorded path spelling.
   vi.spyOn(fs, "realpathSync").mockImplementation((...args) => {
     const resolved = ordinaryRealpath(...args);
     return args[0] === alias && typeof resolved === "string" ? alias : resolved;
@@ -179,7 +172,8 @@ it("preserves a bound ordinary-path receipt when native resolution expands its p
   const identity = captureManagedUpdateLeaseDatabaseIdentity(alias);
   expect(identity.databasePath).toBe(alias);
   const pinned = await prepareManagedHandoffLeaseDatabase(alias, identity);
-  pinned(true, () => undefined);
+  const canonical = await prepareManagedHandoffLeaseDatabase(databasePath);
+  canonical(true, () => pinned(true, () => undefined));
   expect(captureManagedUpdateLeaseDatabaseIdentity(alias)).toEqual(identity);
   expect(fs.existsSync(databasePath + ".lock")).toBe(false);
 });
@@ -234,7 +228,6 @@ describe("older writer contention", () => {
           : { originalUpdateKey: root }),
       };
       const store = await prepareManagedHandoffLeaseStore(options);
-      // Published writers hold SQLite directly and never participate in the new file mutex.
       using holder = new DatabaseSync(databasePath);
       holder.exec("BEGIN IMMEDIATE");
       const failure = captureError(() => store.acquire(root, "candidate", { kind: "update" }));
@@ -330,7 +323,10 @@ describe("cold journal recovery", () => {
       mutationSql: "UPDATE managed_update_handoffs SET owner='uncommitted-owner'",
     });
   const bytes = () =>
-    [databasePath, `${databasePath}-journal`].map((file) => fs.readFileSync(file));
+    [databasePath, `${databasePath}-journal`].map((file) => ({
+      file,
+      bytes: fs.readFileSync(file),
+    }));
 
   beforeEach(() => {
     installKey = path.join(root, "installation");
@@ -378,7 +374,7 @@ describe("cold journal recovery", () => {
         });
       }
       await expect(recover()).rejects.toThrow("definitely dead original executor");
-      expect(bytes()).toEqual(before);
+      expectFilesEqual(bytes(), before);
     },
   );
 
@@ -427,6 +423,9 @@ describe("cold journal recovery", () => {
       return prepared;
     });
     await expect(recover()).rejects.toThrow("database or journal changed");
-    expect(bytes()).toEqual([mainBytes, changedJournal]);
+    expectFilesEqual(bytes(), [
+      { file: databasePath, bytes: mainBytes },
+      { file: `${databasePath}-journal`, bytes: changedJournal ?? null },
+    ]);
   });
 });

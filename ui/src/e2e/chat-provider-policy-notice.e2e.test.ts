@@ -40,6 +40,7 @@ suite.define(() => {
         });
       await emitNotice(1, "buffering");
       await expect.poll(() => notice.textContent()).toContain("Cyber safety review");
+      const noticeNode = await notice.elementHandle();
       expect(await notice.getAttribute("role")).toBe("status");
       await expect
         .poll(async () => {
@@ -75,10 +76,11 @@ suite.define(() => {
       await emitNotice(2, "blocked", "unrelated-run");
       expect(await notice.textContent()).toContain("Cyber safety review");
       await emitNotice(2, "blocked");
-      await expect.poll(() => notice.textContent()).toContain("Cyber policy block");
+      await expect.poll(() => notice.textContent()).toContain("Response blocked");
       expect(await notice.getAttribute("role")).toBe("alert");
+      expect(await notice.evaluate((element, first) => element === first, noticeNode)).toBe(true);
       await emitNotice(3, "cleared");
-      expect(await notice.textContent()).toContain("Cyber policy block");
+      expect(await notice.textContent()).toContain("Response blocked");
       if (artifactDir) {
         await page.screenshot({ path: path.join(artifactDir, "after-blocked.png") });
       }

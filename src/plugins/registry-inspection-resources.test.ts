@@ -480,7 +480,6 @@ describe("owned plugin inspections", () => {
         const rejected = expect(release).rejects.toMatchObject({
           errors: fixtures.flatMap((fixture) => disposalError(fixture).errors),
         });
-        // Neither paused disposer may prevent its sibling from starting.
         await Promise.all(fixtures.map((fixture) => fixture.state.disposalStarted.promise));
         for (const fixture of fixtures) {
           expect(fixture.connection().database.isOpen).toBe(true);
@@ -551,6 +550,21 @@ describe("owned plugin inspections", () => {
       await expect(fixture.state.captured.abortCleanup).resolves.toBeUndefined();
       expect(fixture.state.captured.abortRead).toEqual({ value: 42 });
       expectConnection(fixture, { disposals: 1, open: false, cleanups: 0 });
+    });
+  });
+
+  it("disposes registration resources after the releasing invocation scope closes", async () => {
+    const fixture = createInspectionFixture({ queuedAbortCleanup: true });
+    await withInspection([fixture], async (inspection) => {
+      const resources = getPluginRegistryInspectionResources(inspection.registry)!;
+      const invocation = resources.createInvocationScope(inspection.registry);
+      const releaseInScope = invocation.run(() => AsyncLocalStorage.snapshot());
+      invocation.release();
+
+      await expect(releaseInScope(() => inspection.release())).resolves.toBeUndefined();
+      await expect(fixture.state.captured.abortCleanup).resolves.toBeUndefined();
+      expect(fixture.state.captured.abortRead).toEqual({ value: 42 });
+      expectDisposed(fixture);
     });
   });
 

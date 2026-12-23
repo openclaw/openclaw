@@ -1,10 +1,6 @@
 import path from "node:path";
 import { isWindowsDrivePath } from "@openclaw/fs-safe/archive";
 
-/**
- * Collapse drive and UNC spellings of `\\?\`, `\\.\`, `//?/`, and `//./` to the
- * archive name those paths already use. Volume GUIDs and POSIX absolutes stay unchanged.
- */
 export function normalizeWindowsNamespaceAlias(sourcePath: string): string {
   const slashed = sourcePath.replaceAll("\\", "/");
   const device = slashed.match(/^\/\/[?.]\/(.*)$/i);
@@ -20,7 +16,24 @@ export function normalizeWindowsNamespaceAlias(sourcePath: string): string {
   return sourcePath.includes("\\") ? portable.replaceAll("/", "\\") : portable;
 }
 
-// Creation and verification must agree on which archive paths can be restored.
+function encodeAbsolutePathForBackupArchive(sourcePath: string): string {
+  const normalized = normalizeWindowsNamespaceAlias(sourcePath).replaceAll("\\", "/");
+  const windowsMatch = normalized.match(/^([A-Za-z]):\/(.*)$/);
+  if (windowsMatch) {
+    const drive = windowsMatch[1]?.toUpperCase() ?? "UNKNOWN";
+    const rest = windowsMatch[2] ?? "";
+    return path.posix.join("windows", drive, rest);
+  }
+  if (normalized.startsWith("/")) {
+    return path.posix.join("posix", normalized.slice(1));
+  }
+  return path.posix.join("relative", normalized);
+}
+
+export function buildBackupArchivePath(archiveRoot: string, sourcePath: string): string {
+  return path.posix.join(archiveRoot, "payload", encodeAbsolutePathForBackupArchive(sourcePath));
+}
+
 function assertPortableRelativePathSyntax(
   value: string,
   label: string,
@@ -102,7 +115,6 @@ export function recordArchiveSymbolicLink(params: {
       `Archive symbolic link is outside the declared backup assets: ${params.entryPath} -> ${params.linkpath}`,
     );
   }
-  // Archives predating link reports only stored portable links to declared assets.
   if (!params.hasExternalLinkReport) {
     assertPortableRelativePathSyntax(params.linkpath, "Archive symbolic link target");
     const target = path.posix.join(path.posix.dirname(entryPath), params.linkpath);
@@ -112,7 +124,6 @@ export function recordArchiveSymbolicLink(params: {
   } else if (!params.state) {
     throw new Error("Backup manifest is missing the symbolic-link state boundary.");
   }
-  // Classify the recorded first hop without opening its target or collapsing a chain.
   const sourcePaths = params.platform === "win32" ? path.win32 : path.posix;
   const absolute = sourcePaths.isAbsolute(params.linkpath);
   const targetPaths = absolute ? sourcePaths : path.posix;

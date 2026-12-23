@@ -8,8 +8,6 @@ import { discoverDeepInfraSurfaces } from "./provider-models.js";
 
 const PROVIDER_ID = "deepinfra";
 
-// Canonical DeepInfra-wide video-gen shape. Wire per-model hints
-// (metadata.supported_durations etc.) in here once the backend emits them.
 export function buildDeepInfraVideoModelCapabilities(): VideoGenerationProviderCapabilities {
   return {
     providerOptions: {
@@ -43,7 +41,6 @@ async function listDeepInfraGenerationCatalog(
     return null;
   }
   const models = kind === "image_generation" ? catalog.imageGen : catalog.videoGen;
-  // Empty surfaces leave the registered provider's fallback authoritative.
   if (models.length === 0) {
     return null;
   }

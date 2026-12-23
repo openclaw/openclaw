@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { Header } from "tar";
+import { Header } from "tar/raw";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildOpenClawReleaseClawHubPlan,
@@ -127,6 +127,24 @@ function createClawPackBytes(duplicate: boolean) {
 }
 
 describe("collectPluginClawHubReleasePlan", () => {
+  it("plans native plugins with their repaired code-plugin family", async () => {
+    const nativeIds = ["acpx", "cloudflare", "diffs", "feishu"];
+    const rootDir = createTempPluginRepo({ extraExtensionIds: nativeIds });
+    const { fetchImpl } = createClawHubPlanFetch(
+      Object.fromEntries(
+        ["demo-plugin", ...nativeIds].map((id) => [`@openclaw/${id}`, "available"]),
+      ),
+    );
+    const plan = await collectPluginClawHubReleasePlan({ rootDir, fetchImpl });
+    expect(plan.candidates.map(({ packageName, family }) => ({ packageName, family }))).toEqual([
+      { packageName: "@openclaw/acpx", family: "code-plugin" },
+      { packageName: "@openclaw/cloudflare", family: "code-plugin" },
+      { packageName: "@openclaw/demo-plugin", family: "" },
+      { packageName: "@openclaw/diffs", family: "code-plugin" },
+      { packageName: "@openclaw/feishu", family: "code-plugin" },
+    ]);
+  });
+
   it.each([
     [{ state: "pending", stage: "checks", attemptId: "jd7abc_123-xyz" }, true],
     [{ state: "failed", recoverable: true, attemptId: "jd7abc_123-xyz" }, true],
@@ -253,8 +271,10 @@ describe("collectPluginClawHubReleasePlan", () => {
           registryBaseUrl,
           sleep: async () => {},
         }),
-      ).rejects.toThrow(`Failed to query ClawHub package @openclaw/demo-plugin: 503 ${detail}`);
-      expect(packageRequests).toBe(4);
+      ).rejects.toThrow(
+        `Failed to query ClawHub package @openclaw/demo-plugin: HTTP 503 ${detail}`,
+      );
+      expect(packageRequests).toBe(5);
     },
   );
 
@@ -413,16 +433,18 @@ describe("buildOpenClawReleaseClawHubPlan", () => {
 });
 
 describe("plugin-clawhub-publish.sh", () => {
-  it.each(["--dry-run", "--pack"])(
-    "runs %s without publishing and preserves its output contract",
-    (mode) => {
+  it.each([
+    { mode: "--dry-run", family: "bundle-plugin" },
+    { mode: "--dry-run", family: "code-plugin" },
+    { mode: "--pack", family: "" },
+  ])(
+    "runs $mode with $family without publishing and preserves its output contract",
+    ({ mode, family }) => {
       const repoDir = createTempPluginRepo({ git: true });
       const binDir = join(repoDir, "bin");
       const markerPath = join(repoDir, "clawhub-invoked");
       const outputDir = join(repoDir, "clawhub-artifacts");
       writeClawHubPackStub(binDir, markerPath);
-      // Release jobs run trusted tooling from an older candidate; its tsconfig
-      // paths must not redirect tooling workspace imports to candidate source.
       writeFileSync(join(repoDir, "stale-record-coerce.ts"), "export {};\n");
       writeJsonFile(join(repoDir, "tsconfig.json"), {
         compilerOptions: {
@@ -437,13 +459,13 @@ describe("plugin-clawhub-publish.sh", () => {
         publishOptions(
           repoDir,
           mode === "--dry-run"
-            ? { OPENCLAW_CLAWHUB_PACKAGE_FAMILY: "bundle-plugin" }
+            ? { OPENCLAW_CLAWHUB_PACKAGE_FAMILY: family }
             : { OPENCLAW_CLAWHUB_PACK_OUTPUT_DIR: outputDir },
         ),
       );
       const invocations = readFileSync(markerPath, "utf8");
       if (mode === "--dry-run") {
-        expect(invocations).toContain("--family bundle-plugin");
+        expect(invocations).toContain(`--family ${family}`);
       } else {
         expect(output).toContain("Packed ClawPack:");
         expect(existsSync(join(outputDir, "openclaw-demo-plugin-2026.4.1.tgz"))).toBe(true);
@@ -504,6 +526,7 @@ exit 99
         writeFileSync(join(runtimeDir, "index.js"), "export {};\n");
       }
       const attemptsPath = join(repoDir, "publish-attempts");
+      const receiptPath = join(repoDir, "receipt.json");
       const sleepsPath = join(repoDir, "sleeps");
       writeFileSync(sleepsPath, "");
       writeFileSync(
@@ -536,6 +559,8 @@ if ((attempts <= TEST_FAILURES)); then
   printf '%s\\n' "$TEST_ERROR" >&2
   exit "$TEST_EXIT_CODE"
 fi
+echo "submitted" >&2
+if [[ " $* " == *" --json "* ]]; then printf '{"attemptId":"attempt_demo"}\\n'; fi
 `,
         { mode: 0o755 },
       );
@@ -548,7 +573,9 @@ fi
         ),
         publishOptions(repoDir, {
           ...env,
+          OPENCLAW_CLAWHUB_PACKAGE_FAMILY: "code-plugin",
           OPENCLAW_CLAWHUB_PUBLISH_ATTEMPTS: "8",
+          OPENCLAW_CLAWHUB_PUBLISH_RECEIPT: receiptPath,
           OPENCLAW_CLAWHUB_PUBLISH_RETRY_DELAY_SECONDS: "60",
           OPENCLAW_PLUGIN_NPM_RUNTIME_BUILD: "0",
           TEST_ATTEMPTS: attemptsPath,
@@ -563,10 +590,14 @@ fi
       );
 
       const publishOutput = `${result.stdout}\n${result.stderr}`;
+      expect(readFileSync(markerPath, "utf8"), publishOutput).toContain("--family code-plugin");
       expect(existsSync(attemptsPath), publishOutput).toBe(true);
       expect(readFileSync(attemptsPath, "utf8"), publishOutput).toBe(String(attempts));
       expect(readFileSync(sleepsPath, "utf8")).toBe(sleeps.map((delay) => `${delay}\n`).join(""));
       expect(result.status === 0).toBe(attempts > 1 && !mutate);
+      expect(readFileSync(receiptPath, "utf8")).toBe(
+        result.status === 0 ? '{"attemptId":"attempt_demo"}\n' : "",
+      );
       if (sourceMode) {
         expect(result.stderr).toContain("no caller-bound artifact identity");
       }
@@ -664,7 +695,6 @@ function createClawHubPlanFetch(
         body: { trustedPublisher: state === "available" ? trustedPublisher : null },
       });
     }
-    // The legacy probe stays absent even when publication detail says pending/failed.
     routes.set(`${resource}/versions/2026.4.1`, { status: 404 });
     routes.set(
       `${resource}/versions/2026.4.1/publication`,

@@ -71,16 +71,18 @@ function CheckStatus(props: { state: CheckState }) {
       aria-label={label()}
       title={label()}
     >
-      <Show
-        when={props.state !== "skipped"}
-        fallback={
-          <StrokeIcon aria-hidden="true">
-            <circle cx="12" cy="12" r="10" />
-            <path d="M8 12h8" />
-          </StrokeIcon>
-        }
-      >
-        <Icon name={CHECK_PRESENTATION[props.state][1]} />
+      <Show when={props.state !== "running"} fallback={<span class="btn__spinner" />}>
+        <Show
+          when={props.state !== "skipped"}
+          fallback={
+            <StrokeIcon aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M8 12h8" />
+            </StrokeIcon>
+          }
+        >
+          <Icon name={CHECK_PRESENTATION[props.state][1]} />
+        </Show>
       </Show>
     </span>
   );
@@ -94,7 +96,6 @@ function duration(item: { startedAt?: string; completedAt?: string }, running: b
     : "";
 }
 
-/** Presentation-only details: the Gateway owns GitHub discovery, joins, and caching. */
 type DetailsState = {
   retryAt: number;
   expandedJobs: Record<number, boolean>;
@@ -102,7 +103,6 @@ type DetailsState = {
 const inputHandlers = new WeakMap<HTMLElement, (key: keyof ChatCiDetailsProps) => void>();
 
 type ChatCiDetailsProps = ChatCiDisclosureProps & {
-  /** Opt summaries into the containing Menu's native control navigation. */
   menuControls?: boolean;
   controls?: MenuControls;
 };
@@ -151,7 +151,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
     const gateway = host.gateway;
     connection.transition(gateway?.snapshot ?? { client: null, phase: "stopped" });
     reset();
-    // Revoke in-flight request scopes on every connection edge, before later acknowledgments.
     stopGateway = gateway
       ? subscribeCiGatewayUpdates(gateway, "details", (snapshot) => {
           if (connection.transition(snapshot)) {
@@ -174,7 +173,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
     if (target === next) {
       return false;
     }
-    // Head changes refresh the same open monitor; session changes dismiss it.
     if (sessionKey && sessionKey !== host.sessionKey) {
       disclosure.close();
     }
@@ -255,7 +253,6 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
       disclosure.visible() && requestController === controller && connection.isCurrent(scope);
     const pending = request();
     void setReceipt(pending);
-    // The read boundary observes failures even if this disclosure closes first.
     void pending.catch(() => {});
 
     async function request(): Promise<ControlUiSessionPullRequestCheckDetails | undefined> {
@@ -292,13 +289,11 @@ function ChatCiDetailsContent(props: ChatCiDetailsProps, host: ChatCiDetailsElem
         if (retryAt > Date.now()) {
           scheduleRetryAvailability(retryAt);
         } else if (result.status === "ready") {
-          // Completed jobs can be rerun on the same head without changing the summary counts.
           refreshTimer = setTimeout(load, REFRESH_MS);
         }
         return result;
       } catch (error) {
         if (current()) {
-          // Only explicit stale responses authorize retaining previous details.
           accepted = undefined;
           throw new Error(formatUiError(error, t("chat.pullRequests.checksUnavailable")), {
             cause: error,

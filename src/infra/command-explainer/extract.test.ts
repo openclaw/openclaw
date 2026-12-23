@@ -66,7 +66,6 @@ describe("command explainer tree-sitter runtime", () => {
       );
       expect(explanations.every((explanation) => explanation.ok)).toBe(true);
       expect(liveTrees.size).toBe(0);
-      // The outer command and two nested wrapper payloads share one native-memory lifetime.
       expect(peakLiveTrees).toBeGreaterThan(0);
       expect(peakLiveTrees).toBeLessThanOrEqual(3);
     } finally {
@@ -190,7 +189,6 @@ describe("command explainer tree-sitter runtime", () => {
     ],
     ["bash -c 'printf λ🦀'", ["printf", "λ🦀"], "printf λ🦀"],
     ['bash -c "printf a\\\nb"', ["printf", "ab"], "printf a\\\nb"],
-    ['bash -c "printf a\\\r\nb"', ["printf", "ab"], "printf a\\\r\nb"],
     ["bash -c 'cat <<EOF\nλ🦀\nEOF'", ["cat"], "cat"],
   ])("preserves decoded argv and wrapper source spans: %s", async (source, argv, rawCommand) => {
     const explanation = await explainShellCommand(source);
@@ -200,6 +198,12 @@ describe("command explainer tree-sitter runtime", () => {
     expect(source.slice(command.span.startIndex, command.span.endIndex)).toBe(rawCommand);
     expect(command.span.startIndex).toBe(source.indexOf(rawCommand));
     expect(command.span.startPosition).toEqual({ row: 0, column: source.indexOf(rawCommand) });
+  });
+
+  it("rejects CRLF shell text rather than normalizing it as a continuation", async () => {
+    await expect(explainShellCommand('bash -c "printf a\\\r\nb"')).rejects.toThrow(
+      "unsupported control characters",
+    );
   });
 
   it("normalizes static shell words before classifying commands", async () => {
@@ -306,6 +310,27 @@ describe("command explainer tree-sitter runtime", () => {
 
     await expectSourceRisk("cat <<EOF\nhello\nEOF", { kind: "heredoc" });
     await expectSourceRisk('cat <<< "hello"', { kind: "here-string" });
+  });
+
+  it.each([
+    ["x=$((y)); :", true],
+    ["x=${z:y}; :", true],
+    ["x=${!y}; :", true],
+    ['x="${y@P}"; :', true],
+    ["x=(${arr[y]}); :", true],
+    ["x[y]=1; :", true],
+    ["x=([y]=1); :", true],
+    ["x=([y]+=1); :", true],
+    ["x+=([y]=1); :", true],
+    ["x=([0]=1); :", true],
+    ["x=(one two); :", true],
+    ["x=$HOME; :", true],
+    ["x='$((y))'; :", true],
+    ["x=$((y)) env", false],
+    ["declare x=${y:z}", false],
+  ])("marks standalone assignments regardless of literal syntax: %s", async (source, flagged) => {
+    const explanation = await explainShellCommand(source);
+    expect(explanation.risks.some((risk) => risk.kind === "dynamic-assignment")).toBe(flagged);
   });
 
   it.each`

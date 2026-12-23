@@ -1,18 +1,3 @@
-// Measure successful connects against a built Gateway and an existing synthetic Team fixture:
-// node --import ./scripts/tsx.mjs scripts/perf/connect-tail-measure.ts --state-dir <fixture>
-//   --entry <build>/dist/entry.js --output <new-results-dir> --port 41994
-//   --auth trusted-proxy --samples 1000 --identities 65
-//   --clients 65 --warmup-ms 60000 --poll-ms 25000 --identity-prefix connect-tail
-// Repeat against base/candidate with the same fixture; first visits and warm visits are separate.
-// First visit means first in this run, not necessarily a newly created durable profile.
-// Use separate equivalently seeded fixtures to compare genuinely cold profile creation.
-// The child runs built JS directly: do not forward the controller's tsx loader to it.
-// Persistent clients poll sidebar lists; connect setup and warmup are excluded from samples.
-// --gateway-preload <native.mjs> adds optional native diagnostic instrumentation, never tsx.
-// This reports response latency and logged phases. connect-tail-preload.mjs also records full handler time.
-// --device-role operator|node signs device challenges; --seed-devices replaces the offline fixture
-// pairing records with approved devices whose old token issuer forces fresh issuance.
-// --interval-ms spaces reconnects; use >=1000 first/warm samples before interpreting p99.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -39,6 +24,7 @@ import { readBuildIdFromBuildInfoForModuleUrl } from "../../src/version.ts";
 import { stopChild, stopGatewayGracefully } from "../lib/gateway-bench-child.ts";
 import { createGatewayBenchEnv, waitForInitialProbe } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
 
@@ -59,10 +45,12 @@ const { values } = parseArgs({
     "device-role": { type: "string" },
     "interval-ms": { type: "string", default: "0" },
     "seed-devices": { type: "boolean", default: false },
+    "identity-delay-ms": { type: "string", default: "0" },
   },
 });
 assert(values["state-dir"] && values.output, "--state-dir and --output are required");
-assert(values.auth === "password" || values.auth === "trusted-proxy", "unknown --auth mode");
+assert(["password", "trusted-proxy", "cloudflare"].includes(values.auth), "unknown --auth mode");
+const cloudflare = values.auth === "cloudflare";
 assert(
   !values["device-role"] ||
     (values.auth === "password" && ["operator", "node"].includes(values["device-role"])),
@@ -91,6 +79,9 @@ const clientCount = integer(values.clients, "--clients", 0);
 const warmupMs = integer(values["warmup-ms"], "--warmup-ms", 0);
 const pollMs = integer(values["poll-ms"], "--poll-ms", 1);
 const intervalMs = integer(values["interval-ms"], "--interval-ms", 0);
+const identityDelayMs = integer(values["identity-delay-ms"], "--identity-delay-ms", 0);
+assert(identityDelayMs <= 4_000, "--identity-delay-ms must not exceed 4000");
+assert(cloudflare || identityDelayMs === 0, "--identity-delay-ms requires --auth cloudflare");
 const identityPrefix = values["identity-prefix"];
 assert(
   /^[a-z0-9][a-z0-9-]{0,47}$/iu.test(identityPrefix),
@@ -112,7 +103,6 @@ if (values["seed-devices"]) {
   const role = values["device-role"]!;
   const approvedScopes =
     role === "node" ? [] : ["operator.admin", "operator.read", "operator.write"];
-  // The caller owns this offline fixture. An old issuer forces fresh issuance after password auth.
   process.env.OPENCLAW_STATE_DIR = stateDir;
   const store = await import("../../src/infra/device-pairing-store.ts");
   const database = await import("../../src/state/openclaw-state-db.ts");
@@ -181,6 +171,19 @@ const residentIdentities = Array.from(
   (_, i) => `${identityPrefix}-resident-${i}@example.com`,
 );
 const allowedIdentities = [...identities, ...residentIdentities];
+const assertions = new Map(
+  allowedIdentities.map((email, index) => [
+    email,
+    `synthetic.${Buffer.from(
+      JSON.stringify({
+        iss: "https://connect-profile.cloudflareaccess.com",
+        exp: Math.floor(Date.now() / 1_000) + 3_600,
+        email,
+        accountId: index + 1,
+      }),
+    ).toString("base64url")}.synthetic`,
+  ]),
+);
 const scopes: OperatorScope[] = ["operator.admin", "operator.read", "operator.write"];
 const cfg: OpenClawConfig = JSON.parse(readFileSync(path.join(stateDir, "openclaw.json"), "utf8"));
 const agentIds = ["main", "reviewer", "researcher", "planner"];
@@ -205,17 +208,13 @@ cfg.plugins = {
   allow: [...TEAM_STRESS_PLUGIN_IDS],
   entries: Object.fromEntries(TEAM_STRESS_PLUGIN_IDS.map((id) => [id, { enabled: true }])),
 };
-// No turns are requested. Any incidental OpenAI discovery uses the synthetic HTTP endpoint.
 let providerRequests = 0;
 const mockProvider = createHttpServer((_request, response) => {
   providerRequests += 1;
   response.writeHead(200, { "content-type": "application/json" });
   response.end(JSON.stringify({ object: "list", data: [] }));
 });
-await new Promise<void>((resolve, reject) => {
-  mockProvider.once("error", reject);
-  mockProvider.listen(0, "127.0.0.1", resolve);
-});
+await listenOnLoopback(mockProvider);
 mockProvider.unref();
 const mockAddress = mockProvider.address();
 assert(mockAddress && typeof mockAddress !== "string");
@@ -255,14 +254,24 @@ cfg.gateway = {
             allowedIdentities.map((identity) => [identity, scopes]),
           ),
           trustedProxy: {
-            userHeader: "x-forwarded-user",
-            requiredHeaders: ["x-forwarded-proto", "x-forwarded-host"],
+            userHeader: cloudflare ? "cf-access-authenticated-user-email" : "x-forwarded-user",
+            requiredHeaders: [
+              "x-forwarded-proto",
+              "x-forwarded-host",
+              ...(cloudflare ? ["cf-access-jwt-assertion"] : []),
+            ],
             allowUsers: allowedIdentities,
             allowLoopback: true,
           },
         },
   controlUi: { enabled: false, allowedOrigins: [origin] },
 };
+if (cloudflare) {
+  cfg.gateway.roles = {
+    default: "synthetic",
+    definitions: { synthetic: { sessions: { others: "view" }, agents: "*", scopes } },
+  };
+}
 cfg.logging = {
   ...cfg.logging,
   file: path.join(output, "gateway-file.log"),
@@ -298,6 +307,9 @@ const child = spawn(
   [
     "--import",
     stopPreload.href,
+    ...(cloudflare
+      ? ["--import", new URL("./connect-profile-preload.mjs", import.meta.url).href]
+      : []),
     ...(values["gateway-preload"]
       ? ["--import", pathToFileURL(path.resolve(values["gateway-preload"])).href]
       : []),
@@ -309,7 +321,7 @@ const child = spawn(
     "--bind",
     "loopback",
     "--auth",
-    values.auth,
+    cloudflare ? "trusted-proxy" : values.auth,
     "--tailscale",
     "off",
     "--allow-unconfigured",
@@ -325,6 +337,7 @@ const child = spawn(
         TMPDIR: path.join(output, "tmp"),
         OPENCLAW_SKIP_CHANNELS: "1",
         OPENAI_API_KEY: "synthetic-local-only",
+        ...(cloudflare ? { OPENCLAW_BENCH_IDENTITY_DELAY_MS: String(identityDelayMs) } : {}),
       },
     }),
     detached: true,
@@ -368,8 +381,6 @@ const interrupt = () => {
 process.on("SIGINT", interrupt);
 process.on("SIGTERM", interrupt);
 
-// Only per-run clocks, random connection/installation tokens, paths and provenance vary.
-// Every other field, including scopes, capabilities and plugin descriptors, stays in the hash.
 const normalizedPaths = new Set([
   "server.connId",
   "server.bootId",
@@ -449,7 +460,7 @@ async function closePeer(client: Peer) {
 async function connect(identityEmail: string, deviceIndex?: number) {
   const started = performance.now();
   const startedAtMs = Date.now();
-  const proxy = values.auth === "trusted-proxy";
+  const proxy = values.auth !== "password";
   const device = deviceIndex === undefined ? undefined : devices[deviceIndex];
   const role = device ? values["device-role"]! : "operator";
   const requestedScopes = role === "node" ? [] : proxy ? ["operator.read"] : scopes;
@@ -479,7 +490,12 @@ async function connect(identityEmail: string, deviceIndex?: number) {
       ? {
           origin,
           headers: {
-            "x-forwarded-user": identityEmail,
+            ...(cloudflare
+              ? {
+                  "cf-access-authenticated-user-email": identityEmail,
+                  "cf-access-jwt-assertion": assertions.get(identityEmail)!,
+                }
+              : { "x-forwarded-user": identityEmail }),
             "x-forwarded-for": "192.0.2.10",
             "x-forwarded-proto": "https",
             "x-forwarded-host": "connect-tail.example",
@@ -709,6 +725,11 @@ try {
     buildId,
     entry,
     auth: values.auth,
+    identityDelayMs,
+    identityDependency:
+      cloudflare && existsSync(path.join(output, "identity-dependency.json"))
+        ? JSON.parse(readFileSync(path.join(output, "identity-dependency.json"), "utf8"))
+        : undefined,
     deviceRole: values["device-role"],
     seededDevices: values["seed-devices"],
     fixture,

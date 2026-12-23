@@ -6,6 +6,10 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  resolveConfiguredAgentDatabaseCandidatePaths,
+  type SessionStoreTarget,
+} from "../../config/sessions/targets.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   listAgentDatabaseAdmissionRefusals,
@@ -17,6 +21,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.paths.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import { readTrial, resolvePrefix } from "../../update/store.js";
 import { acpSessionRowMatchesEntry, buildAcpDatabaseSessionKey } from "./session-meta-keys.js";
 import { legacyAcpSessionKeyCandidates } from "./session-meta-migration-keys.js";
 import { resolveSessionStorePathForAcp } from "./session-meta-store.js";
@@ -27,13 +32,13 @@ function migrationRequired(source: string): never {
   );
 }
 
-/** Initial boot defers isolated stores; live readmission checks only its physical store. */
 export async function assertAcpSessionKeysMigratedForStartup(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   admittedAgentIds: readonly string[],
   admittedDatabase: OpenClawAgentDatabaseOptions | undefined,
-  assertCurrent?: () => void,
+  assertCurrent: (() => void) | undefined,
+  excludeTarget: (target: SessionStoreTarget) => boolean,
 ): Promise<void> {
   assertCurrent?.();
   const result = await executeExistingOpenClawStateRead({ env }, { type: "acpSessions.list" });
@@ -41,12 +46,12 @@ export async function assertAcpSessionKeysMigratedForStartup(
   if (!result) {
     return;
   }
+  const trialPhase = (await readTrial(resolvePrefix(env)))?.phase;
   const candidateAgentIds = [...new Set([...listAgentIds(cfg), ...admittedAgentIds])];
   const admittedPath = admittedDatabase
     ? resolveOpenClawAgentSqlitePath(admittedDatabase)
     : undefined;
-  // Unknown owners still require validation. Only the admission owner's explicit
-  // refusals defer a physical store, and its preparation borrow restores the check.
+  const configuredPaths = resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env });
   const refusedPaths = admittedDatabase
     ? []
     : listAgentDatabaseAdmissionRefusals({ env }).flatMap(
@@ -58,12 +63,13 @@ export async function assertAcpSessionKeysMigratedForStartup(
       toDatabaseOptions(resolveSqliteReadScope({ agentId, storePath, sessionKey, env })),
     );
   const ownsPath = (agentId: string, storePath: string, sessionKey: string) => {
-    if (admittedPath === undefined && refusedPaths.length === 0) {
-      return true;
-    }
     const pathname = candidatePath(agentId, storePath, sessionKey);
+    if (!configuredPaths.some((configuredPath) => matchesPath(pathname, configuredPath))) {
+      return false;
+    }
     return admittedPath === undefined
-      ? !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath))
+      ? !refusedPaths.some((refusedPath) => matchesPath(pathname, refusedPath)) &&
+          (trialPhase === "trial" || !readAgentDatabaseAdmissionRefusal(agentId, { env }))
       : matchesPath(pathname, admittedPath);
   };
   for (const row of result.rows) {
@@ -74,6 +80,17 @@ export async function assertAcpSessionKeysMigratedForStartup(
       local: boolean;
     }> = [];
     for (const identity of identities) {
+      if (
+        excludeTarget({
+          agentId: identity.agentId,
+          storePath: resolveSessionStorePathCore(cfg.session?.store, {
+            agentId: identity.agentId,
+            env,
+          }),
+        })
+      ) {
+        continue;
+      }
       let owner: ReturnType<typeof resolveSessionStorePathForAcp>;
       try {
         owner = resolveSessionStorePathForAcp({
@@ -112,8 +129,6 @@ export async function assertAcpSessionKeysMigratedForStartup(
       ) {
         continue;
       }
-      // Doctor retains unbound historical rows. Only a current binding needs
-      // migration; runtime never consumes these noncanonical rows directly.
       const { owner } = candidate;
       await withSessionEntryReadOnlyInWorker(
         {
@@ -140,7 +155,6 @@ export async function assertAcpSessionKeysMigratedForStartup(
   }
 }
 
-/** Refuse the startup scan's finding after legacy repair and canonical admission. */
 export function assertEmbeddedAcpMetadataMigratedForStartup(
   options: OpenClawAgentDatabaseOptions,
   sessionKey: string | undefined,

@@ -1,4 +1,7 @@
+import type { PreparedStateDatabaseReadAccess } from "../infra/gateway-state-owner.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { getProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import {
   getOpenClawDatabaseMaintenanceScope,
   isOpenClawDatabaseMaintenanceResourceOwned,
@@ -19,20 +22,24 @@ export type StateDatabaseBorrowers = {
   retiring: boolean;
   cleanupComplete: boolean;
   retirement?: RetirementIntent;
+  releaseJoin?: Deferred;
   asyncRetirement?: {
     start(): void;
     close(): Promise<void>;
   };
 };
 
-/** The canonical cache supplies identity and custody; this owner manages its native references. */
 export function createStateDatabaseRetainer(
   state: {
     borrowers: WeakMap<EngineConnection, StateDatabaseBorrowers>;
     cachedDatabases: Map<string, OpenClawStateDatabase>;
   },
   operations: {
-    assertOpen(pathname: string, ownership?: "cached-read"): void;
+    assertOpen(
+      pathname: string,
+      ownership?: "cached-read",
+      access?: PreparedStateDatabaseReadAccess,
+    ): void;
     capture(pathname: string): { assertCurrent(): void };
     retire(database: OpenClawStateDatabase, retireAdmission: boolean): void;
     retainFailed(database: OpenClawStateDatabase): void;
@@ -40,17 +47,20 @@ export function createStateDatabaseRetainer(
     touch(database: OpenClawStateDatabase): void;
   },
 ) {
-  const admit = (pathname: string, ownership?: "cached-read") => {
+  const admit = (
+    pathname: string,
+    ownership?: "cached-read",
+    access?: PreparedStateDatabaseReadAccess,
+  ) => {
     const scope = getOpenClawDatabaseMaintenanceScope();
     if (ownership === "cached-read") {
       scope?.assertReadAdmission();
     } else {
       scope?.assertAdmission();
     }
-    operations.assertOpen(pathname, ownership);
+    operations.assertOpen(pathname, ownership, access);
     return scope;
   };
-  // Only the synchronous entry points below can reach this already-admitted step.
   const retain = (
     database: OpenClawStateDatabase,
     scope: OpenClawDatabaseMaintenanceScope | undefined,
@@ -74,7 +84,6 @@ export function createStateDatabaseRetainer(
     state.borrowers.set(database.db, owner);
     const isCurrent = () =>
       !scope || isOpenClawDatabaseMaintenanceResourceOwned(database.db, scope);
-    /** Preserve the requesting owner's retirement when the last reference is only a read pin. */
     const requestedRetirement: RetirementIntent | undefined = readOnly
       ? undefined
       : {
@@ -94,7 +103,9 @@ export function createStateDatabaseRetainer(
       let unregister: (() => void) | undefined;
       const finish = (retirement?: RetirementIntent) => {
         owner.references.delete(retained);
-        if (retirement?.isCurrent()) {
+        if (owner.releaseJoin) {
+          owner.releaseJoin.resolve();
+        } else if (retirement?.isCurrent()) {
           retirement.retire();
         } else {
           owner.retiring = false;
@@ -103,7 +114,9 @@ export function createStateDatabaseRetainer(
         owner.asyncRetirement = undefined;
         unregister?.();
         unregister = undefined;
-        operations.touch(database);
+        if (!owner.releaseJoin) {
+          operations.touch(database);
+        }
       };
       const run = (): Promise<void> => {
         if (pending) {
@@ -120,7 +133,6 @@ export function createStateDatabaseRetainer(
           return Promise.resolve();
         }
         owner.retiring = true;
-        // Keep physical custody across the join, including synchronous cache-close attempts.
         owner.references.add(retained);
         unregister ??= operations.ownRetirement(database, close);
         pending = Promise.resolve()
@@ -131,9 +143,10 @@ export function createStateDatabaseRetainer(
           .catch((error: unknown) => {
             owner.references.add(retained);
             operations.retainFailed(database);
+            owner.releaseJoin?.reject(error);
+            owner.releaseJoin = undefined;
             throw error;
           });
-        // A synchronous final release hands failures to the registered lifecycle resource.
         void pending.catch(() => {});
         return pending;
       };
@@ -159,6 +172,12 @@ export function createStateDatabaseRetainer(
       }
       released = true;
       owner.references.delete(reference);
+      if (owner.releaseJoin) {
+        if (owner.references.size === 0) {
+          owner.releaseJoin.resolve();
+        }
+        return;
+      }
       if (owner.retirement && !owner.retirement.isCurrent()) {
         owner.retirement = undefined;
         owner.asyncRetirement = undefined;
@@ -182,7 +201,6 @@ export function createStateDatabaseRetainer(
       try {
         owner.retirement.retire();
       } catch (error) {
-        // The released reference transfers failed cleanup to the canonical cache.
         released = false;
         operations.retainFailed(database);
         throw error;
@@ -194,6 +212,10 @@ export function createStateDatabaseRetainer(
       release,
       async releaseAsync() {
         if (owner.cleanupComplete) {
+          return;
+        }
+        if (owner.releaseJoin) {
+          release();
           return;
         }
         const retirement =
@@ -210,13 +232,17 @@ export function createStateDatabaseRetainer(
     scope?.own(retainedReference, "shared-references", () => retainedReference.releaseAsync());
     return retainedReference;
   };
-  const findReadDatabase = (pathname: string, ownership?: "cached-read") => {
+  const findReadDatabase = (
+    pathname: string,
+    ownership?: "cached-read",
+    access?: PreparedStateDatabaseReadAccess,
+  ) => {
     const resolvedPath = resolveDatabasePath({ path: pathname });
     const database = state.cachedDatabases.get(resolvedPath);
     if (!database?.db.isOpen) {
       return { database: undefined, scope: undefined };
     }
-    return { database, scope: admit(resolvedPath, ownership) };
+    return { database, scope: admit(resolvedPath, ownership, access) };
   };
   const retainReadReference = (
     database: OpenClawStateDatabase,
@@ -232,7 +258,6 @@ export function createStateDatabaseRetainer(
       assertCurrent,
       observe() {
         assertCurrent();
-        // Failed schema admission must not transfer a maintenance-owned handle.
         observeOpenClawDatabaseMaintenanceResource(database.db);
       },
       release: () => reference.release(),
@@ -240,12 +265,22 @@ export function createStateDatabaseRetainer(
   };
   return {
     retain: (database: OpenClawStateDatabase) => retain(database, admit(database.path)),
-    retainForIndependentRead(this: void, pathname: string, ownership?: "cached-read") {
-      const { database, scope } = findReadDatabase(pathname, ownership);
+    retainForIndependentRead(
+      this: void,
+      pathname: string,
+      ownership?: "cached-read",
+      access?: PreparedStateDatabaseReadAccess,
+    ) {
+      const { database, scope } = findReadDatabase(pathname, ownership, access);
       return database ? retainReadReference(database, scope) : undefined;
     },
-    borrowForRead(this: void, pathname: string, ownership?: "cached-read") {
-      const { database, scope } = findReadDatabase(pathname, ownership);
+    borrowForRead(
+      this: void,
+      pathname: string,
+      ownership?: "cached-read",
+      access?: PreparedStateDatabaseReadAccess,
+    ) {
+      const { database, scope } = findReadDatabase(pathname, ownership, access);
       if (!database) {
         return undefined;
       }
@@ -257,11 +292,33 @@ export function createStateDatabaseRetainer(
   };
 }
 
+export async function joinStateDatabaseBorrowersReleased(
+  owner: StateDatabaseBorrowers | undefined,
+  pathname: string,
+): Promise<void> {
+  if (!owner || owner.cleanupComplete) {
+    return;
+  }
+  owner.retiring = true;
+  if (owner.references.size === 0) {
+    return;
+  }
+  if (!owner.releaseJoin) {
+    owner.releaseJoin = createDeferredCore();
+    getProcessCleanupBudget()?.warn(
+      `Waiting for ${owner.references.size} active native borrower(s) before retiring OpenClaw state database: ${pathname}`,
+    );
+  }
+  await owner.releaseJoin.promise;
+}
+
 export function assertStateDatabaseBorrowersReleased(
   owner: StateDatabaseBorrowers | undefined,
   pathname: string,
 ): void {
   if (owner?.references.size) {
-    throw new Error(`OpenClaw state database still has active native borrowers: ${pathname}`);
+    throw new Error(
+      `OpenClaw state database still has active native borrowers (${owner.references.size}): ${pathname}`,
+    );
   }
 }

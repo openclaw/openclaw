@@ -3,9 +3,10 @@ import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts
 
 export const NODE_DIAGNOSTIC_REPORT_GRACE_MS = 2_000;
 
-/** Selects the POSIX Node signal-report path shared by child test harnesses. */
-export function shouldEnableNodeDiagnosticReports(): boolean {
-  return process.platform !== "win32" && !process.versions.bun;
+export function shouldEnableNodeDiagnosticReports(
+  runtime: "node" | "bun" = process.versions.bun ? "bun" : "node",
+): boolean {
+  return process.platform !== "win32" && runtime === "node";
 }
 
 type NodeDiagnosticReport = {
@@ -25,7 +26,6 @@ function projectDiagnosticReport(report: unknown): NodeDiagnosticReport | undefi
   ) {
     return undefined;
   }
-  // Reports also contain argv, environment, host, and network metadata; never log those sections.
   const threadId = isRecord(report.header) ? report.header.threadId : undefined;
   return {
     ...(typeof threadId === "number" ? { threadId } : {}),
@@ -35,7 +35,6 @@ function projectDiagnosticReport(report: unknown): NodeDiagnosticReport | undefi
       if (!isRecord(handle)) {
         return handle;
       }
-      // Node's network exclusion flag retains socket and named-pipe endpoints.
       const { localEndpoint: _local, remoteEndpoint: _remote, ...execution } = handle;
       return execution;
     }),
@@ -62,9 +61,7 @@ export function collectNodeDiagnosticReport(
         if (report && performance.now() - startedAt >= minimumWaitMs) {
           finish(JSON.stringify(report, null, 2));
         }
-      } catch {
-        // Node writes directly to the report file; it may not exist or be complete yet.
-      }
+      } catch {}
     }, 50);
     const deadline = setTimeout(
       () =>

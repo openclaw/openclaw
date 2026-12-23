@@ -1,5 +1,5 @@
-// Keep this vocabulary below database contracts to avoid broker import cycles.
-// Keep caller-controlled SDK command names and suffixes out of metric labels.
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+
 const operations = [
   "admit",
   "audit.events.list",
@@ -10,6 +10,19 @@ const operations = [
   "database.domain.publish",
   "database.prepareWrite",
   "database.walMaintenance",
+  "localWorkspace.prepare",
+  "localWorkspace.pruneLegacy",
+  "localWorkspace.beginSweep",
+  "localWorkspace.finishSweep",
+  "localWorkspace.sweepBatch",
+  "localWorkspace.mutate",
+  "localWorkspace.manifest",
+  "localWorkspace.readBacking",
+  "localWorkspace.sweepCandidates",
+  "localWorkspace.reviewBase",
+  "localWorkspace.byProjectionPath",
+  "localWorkspace.exists",
+  "localWorkspace.get",
   "stateLease.acquire",
   "stateLease.release",
   "stateLease.renew",
@@ -68,7 +81,7 @@ const families = [
   "bootstrap",
   "capture",
   "channelIngress",
-  "claws",
+  "templates",
   "config",
   "conversation",
   "conversationBindings",
@@ -138,18 +151,353 @@ const families = [
   "workspace",
   "workshop",
   "worktrees",
+  "automationProactive",
+  "gatewayOwnerLease",
+  "hooks",
+  "meetingTranscripts",
+  "sessionRows",
+  "startupMetadata",
+  "voicewake",
 ] as const;
 
-export const sqliteWorkerRequestClasses: ReadonlySet<string> = new Set([
-  ...operations,
-  ...families,
-]);
+const sqliteWorkerRequestClasses: ReadonlySet<string> = new Set([...operations, ...families]);
 
-export function classifySqliteWorkerExecute(commandType: string): string {
+function classifySqliteWorkerExecute(commandType: string): string {
   if (sqliteWorkerRequestClasses.has(commandType)) {
     return commandType;
   }
   const separator = commandType.indexOf(".");
   const family = separator === -1 ? commandType : commandType.slice(0, separator);
   return sqliteWorkerRequestClasses.has(family) ? family : "execute";
+}
+
+const coreCommands = new Set([
+  "abortedPartial",
+  "acceptIntent",
+  "add",
+  "append",
+  "appendChunk",
+  "assistant",
+  "batch",
+  "boards.applyOps",
+  "boards.grant",
+  "boards.putWidget",
+  "cache.clear",
+  "cache.prune",
+  "cache.read",
+  "cache.retire",
+  "cache.stage.start",
+  "cache.write",
+  "cache.write.inline",
+  "cancel",
+  "catalog.pruneRemovedProviders",
+  "catalog.removeCredentials",
+  "catalog.replace",
+  "category.apply",
+  "category.prepare",
+  "claim",
+  "complete",
+  "connection.inspect",
+  "create",
+  "delete",
+  "deleteChunk",
+  "discardIntent",
+  "discover",
+  "enqueueIntent",
+  "finalize",
+  "finish",
+  "forget.mark",
+  "forget.purge",
+  "hasPending",
+  "index.facts",
+  "index.upgradeProviderKey",
+  "index.writeEmbeddingRefusal",
+  "index.writeMetadata",
+  "involvement",
+  "list",
+  "listPendingSessions",
+  "match",
+  "owner.assign",
+  "participant",
+  "preflight",
+  "prepare",
+  "prepareRun",
+  "prune",
+  "publishClosedTurn",
+  "put",
+  "readNextPending",
+  "record",
+  "recordFailure",
+  "remove",
+  "reserve",
+  "schema.admit",
+  "source.chunks",
+  "source.delete",
+  "source.hash",
+  "source.refresh",
+  "source.replace",
+  "source.replace.group",
+  "source.replace.inline",
+  "source.restoreFileProvenance",
+  "source.state",
+  "set-access",
+  "stage.append",
+  "stage.discard",
+  "stage.start",
+  "suggestion.add",
+  "suggestion.claim",
+  "suggestion.finalize",
+  "suggestion.release",
+  "sweep",
+  "vector.ensure",
+  "vector.prepare",
+
+  "devicePairing.ensureToken",
+  "devicePairing.list",
+  "devicePairing.lookup",
+  "devicePairing.updateMetadata",
+  "devicePairing.updatePresence",
+  "devicePairing.verifyToken",
+  "session.actor.acceptInput",
+  "session.actor.adoptRun",
+  "session.actor.appendToolResult",
+  "session.actor.appendTranscriptEvent",
+  "session.actor.completeTurn",
+  "session.actor.deliveryPending",
+  "session.actor.deliverySettled",
+  "session.actor.patch",
+  "session.actor.read",
+  "session.agentPurge.commit",
+  "session.agentPurge.prepare",
+  "session.archivePruning.deletePublished",
+  "session.archivePruning.pruneRetention",
+  "session.archivePruning.reclaimPages",
+  "session.archivePruning.removeLegacy",
+  "session.archives.preparePublication",
+  "session.archives.recordPublication",
+  "session.entries.replace",
+  "session.entry.acp",
+  "session.entry.patch.commit",
+  "session.entry.patch.prepare",
+  "session.entry.read",
+  "session.entry.readResult",
+  "session.entry.replacements.commit",
+  "session.entry.replacements.prepare",
+  "session.goal.mutate",
+  "session.lifecycle.delete",
+  "session.lifecycle.deletePlan",
+  "session.lifecycle.project",
+  "session.lifecycle.reset",
+  "session.maintenance.finalize",
+  "session.maintenance.metadata",
+  "session.maintenance.prepare",
+  "session.maintenance.size",
+  "session.messageCut.commit",
+  "session.messageCut.fork",
+  "session.messageCut.preflight",
+  "session.messageRewrite.commit",
+  "session.messageRewrite.modelPrompt",
+  "session.messageRewrite.prepare",
+  "session.metadata.append",
+  "session.metadata.initialize",
+  "session.metadata.mutation",
+  "session.nativeBindings.delete",
+  "session.parentFork.commit",
+  "session.parentFork.prepare",
+  "session.parentFork.source",
+  "session.pendingInputs.mutate",
+  "session.pendingInputs.read",
+  "session.pendingInputs.withdraw",
+  "session.providerReview.compare",
+  "session.reaction.set",
+  "session.rowTranscript.backfill",
+  "session.turn.commit",
+  "session.turn.prepare",
+  "trajectory.log.retire",
+  "trajectory.events.append",
+  "trajectory.archive.advance",
+  "trajectory.archive.ack",
+  "transcript.commit",
+  "transcript.prepare",
+  "usageCache.prune",
+  "usageCache.writeQuarters",
+  "usageCache.writeRollup",
+]);
+
+const projectionCommands = new Map([
+  ["preflight", "transcript-projection.preflight"],
+  ["listPendingSessions", "transcript-projection.preflight"],
+  ["sweep", "transcript-projection.sweep"],
+  ["claim", "transcript-projection.claim"],
+  ["deleteChunk", "transcript-projection.deleteChunk"],
+  ["appendChunk", "transcript-projection.appendChunk"],
+  ["finalize", "transcript-projection.finalize"],
+]);
+const projectionModuleSuffixes = [
+  "/config/sessions/session-transcript-projection-publication.worker.js",
+  "/config/sessions/session-transcript-projection-publication.worker.ts",
+];
+
+const requestPrefixes = [
+  ["pluginState.", "plugin_state"],
+  ["session.history.", "transcript_read"],
+  ["trajectory.", "transcripts"],
+  ["session.transcript.", "transcripts"],
+  ["transcripts.", "transcripts"],
+  ["session.", "sessions"],
+  ["cron.", "cron"],
+] as const;
+
+export function classifyWorkerRequest(commandType: unknown, commandInput?: unknown): string {
+  if (typeof commandType !== "string") {
+    return "execute";
+  }
+  if (coreCommands.has(commandType)) {
+    return commandType;
+  }
+  if (commandType === "auth-profile-rows") {
+    return "auth_profiles";
+  }
+  if (commandType === "database.domain.execute" || commandType === "database.domain.publish") {
+    const publication = isRecord(commandInput) ? commandInput : undefined;
+    const inner = publication && isRecord(publication.command) ? publication.command : undefined;
+    const moduleUrl = publication?.moduleUrl;
+    if (
+      commandType === "database.domain.publish" &&
+      typeof moduleUrl === "string" &&
+      typeof inner?.type === "string" &&
+      projectionModuleSuffixes.some((suffix) => moduleUrl.endsWith(suffix))
+    ) {
+      const projection = projectionCommands.get(inner.type);
+      if (projection) {
+        return projection;
+      }
+    }
+    const label = inner ? classifyWorkerRequest(inner.type) : "execute";
+    return label === "execute" ? "domain_execute" : label;
+  }
+  for (const [prefix, requestClass] of requestPrefixes) {
+    if (commandType.startsWith(prefix)) {
+      return requestClass;
+    }
+  }
+  return classifySqliteWorkerExecute(commandType);
+}
+
+/** Task kinds safe to publish as labels: fixed names, never caller data. */
+export const workerTaskKinds: ReadonlySet<string> = new Set([
+  "prepare",
+  "prepare-session",
+  "transcript-stats",
+  "session-entries",
+  "session-cleanup",
+  "session-memory-capture",
+  "history-page",
+  "transcript-hydration",
+  "transcript-maintenance",
+  "compaction-preparation",
+  "historical-eviction-candidates",
+  "usage-cost",
+  "model-context",
+  "context-messages",
+  "transcript-search",
+  "session-target-prepare",
+  "session-store-target",
+  "session-store-projection",
+  "session-membership-facts",
+  "session-target-inventory",
+  "combined-store-topology",
+  "pluginState.lookup",
+  "pluginState.lookupMany",
+  "pluginState.entries",
+  "pluginState.entriesInKeyRange",
+  "pluginState.count",
+  "transcript-facts-discover",
+  "transcript-facts-probe",
+  "agent-tool-usage",
+  "agent-tool-usage-import",
+  "session-retirement-read",
+  "trajectory-log-source",
+  "trajectory-events",
+  "transcript-raw-delta",
+  "transcript-visible-delta",
+  "transcript-replay-groups",
+  "transcript-latest-assistant",
+  "board-snapshot",
+  "board-widget-document",
+  "session-pending-archives",
+  "cold-storage-inventory",
+  "cold-store-idle",
+  "session-preview",
+  "session-title-fields",
+  "session-search-titles",
+  "transcript-watermark",
+  "transcript-report",
+  "session-activity-summary-source",
+  "current-turn-entry",
+  "recent-active-events",
+  "latest-active-message",
+  "voice-sessions",
+  "session-members",
+  "session-suggestions",
+  "session-reactions",
+  "session-exact-entries",
+  "session-row-facts",
+  "session-progress-card",
+  "session-pending-input-history",
+  "session-pending-input-orphans",
+  "session-pending-input-receipts",
+  "session-pending-input-source",
+  "conversation-rows",
+  "conversation-bindings",
+  "conversation-delivery",
+  "session-entry-read",
+  "session-entry-current",
+  "session-entry-list",
+  "restart-recovery",
+  "session-store-summary",
+  "session-identity-evidence",
+  "projection-status",
+  "transcript-message-presence",
+  "transcript-anchors",
+  "transcript-match",
+  "branch-summaries",
+  "session-maintenance-usage",
+  "session-archive-pruning",
+  "cli-process-history",
+  "prewarm",
+  "session-reset-recall",
+  "cold-metadata",
+  "lifecycle-artifact-plan",
+  "memory-session-targets",
+  "session-archive-inventory",
+  "session-archive-presence",
+  "session-corpus-inventory",
+  "session-row-presence",
+  "session-runtime-target",
+  "session-transcript-instances",
+  "sqlite-target",
+  "transcript-stats-batch",
+]);
+
+export function classifyWorkerTask(operation: string): string {
+  return workerTaskKinds.has(operation) ? operation : classifyWorkerRequest(operation);
+}
+
+const requestClasses = new Set([
+  ...workerTaskKinds,
+  ...coreCommands,
+  ...projectionCommands.values(),
+  ...sqliteWorkerRequestClasses,
+  ...requestPrefixes.map(([, requestClass]) => requestClass),
+  "task",
+  "open",
+  "close",
+  "execute",
+  "domain_execute",
+  "auth_profiles",
+]);
+
+export function normalizeWorkerRequestClass(requestClass: string | undefined): string {
+  return requestClass !== undefined && requestClasses.has(requestClass) ? requestClass : "other";
 }

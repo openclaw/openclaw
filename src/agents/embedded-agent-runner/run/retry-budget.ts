@@ -1,3 +1,5 @@
+import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+
 export type RunRetryKind = "progress_continuation" | "recovery";
 
 export type RunRetryBudget = {
@@ -20,26 +22,39 @@ export function beginRunAttempt(budget: RunRetryBudget): void {
 }
 
 export function recordRunModelProgress(budget: RunRetryBudget): void {
-  // Retain the current attempt's failed tail, not failures before a completed response.
-  // Partial output and tool-only continuations do not replenish this guard.
   budget.attemptsCounted = 1;
-}
-
-export function resolveRunRetryKind(params: {
-  preflightRecovery: { route: string; truncatedCount?: number };
-  retryingFromTranscript: boolean;
-  toolMetas: Array<{ isError?: boolean; meta?: string; toolName: string }>;
-}): RunRetryKind {
-  return params.retryingFromTranscript &&
-    params.preflightRecovery.route === "truncate_tool_results_only" &&
-    params.preflightRecovery.truncatedCount === 0 &&
-    params.toolMetas.some((tool) => tool.isError !== true)
-    ? "progress_continuation"
-    : "recovery";
 }
 
 export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void {
   if (kind === "progress_continuation") {
     budget.attemptsCounted = Math.max(0, budget.attemptsCounted - 1);
   }
+}
+
+export type RunModelWorkState = {
+  conversationScribe?: ConversationScribeWork;
+  hasModelWork: boolean;
+};
+
+export type ProviderRetryState = RunModelWorkState & {
+  transientRetryCount: number;
+  outputLimitRetryCount: number;
+  idleRetryCount: number;
+  rateLimitSeen: boolean;
+  sharedTpmFallback: boolean;
+  transientRetryWindowStartMs: number | null;
+  transientRetryResumedAtMs: number | null;
+};
+
+export function createProviderRetryState(): ProviderRetryState {
+  return {
+    hasModelWork: false,
+    transientRetryCount: 0,
+    outputLimitRetryCount: 0,
+    idleRetryCount: 0,
+    rateLimitSeen: false,
+    sharedTpmFallback: false,
+    transientRetryWindowStartMs: null,
+    transientRetryResumedAtMs: null,
+  };
 }

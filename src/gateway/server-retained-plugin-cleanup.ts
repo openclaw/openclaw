@@ -1,9 +1,17 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.js";
+import { visitConfigValueTree } from "../config/value-tree.js";
+import { resolveUserPath } from "../infra/home-dir.js";
+
 export async function cleanupGatewayRetiredPluginArtifacts(params: {
   log: {
     info: (message: string) => void;
     warn: (message: string) => void;
   };
   startupInstallPaths: Iterable<string>;
+  startupConfig: OpenClawConfig;
   signal: AbortSignal;
   assertCurrent: () => void;
 }): Promise<void> {
@@ -17,21 +25,29 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
       { hasRetainedManagedNpmInstallCandidates, cleanupRetainedManagedNpmInstallGenerations },
       captures,
       { hasPluginNativeCaptureCleanupCandidates },
+      { listAbandonedPluginInstalls },
       paths,
     ] = await Promise.all([
       import("../plugins/managed-npm-retention.js"),
       import("../plugins/plugin-source-capture-report.js"),
       import("../plugins/plugin-source-capture-directory.js"),
+      import("../plugins/abandoned-installs.js"),
       import("../config/paths.js"),
     ]);
     assertCurrent();
     const stateDir = paths.resolveStateDir();
-    const candidates = await Promise.all([
+    const findAbandonedInstalls = () =>
+      listAbandonedPluginInstalls().catch((error: unknown) => {
+        params.log.warn(`failed to look for unfinished plugin installs: ${String(error)}`);
+        return [];
+      });
+    const [abandonedInstalls, ...candidates] = await Promise.all([
+      findAbandonedInstalls(),
       hasRetainedManagedNpmInstallCandidates(),
       hasPluginNativeCaptureCleanupCandidates(stateDir),
     ]);
     assertCurrent();
-    if (!candidates.some(Boolean)) {
+    if (abandonedInstalls.length === 0 && !candidates.some(Boolean)) {
       return;
     }
     const [
@@ -49,6 +65,21 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
     await withPluginArtifactCleanupLease(
       { signal: params.signal, assertCurrent },
       async (assertOwned) => {
+        let removedInstalls = 0;
+        for (const directory of await findAbandonedInstalls()) {
+          await assertOwned();
+          try {
+            await fs.rm(directory, { recursive: true, force: true });
+            removedInstalls += 1;
+          } catch (error) {
+            params.log.warn(
+              `failed to clean unfinished plugin install ${directory}: ${String(error)}`,
+            );
+          }
+        }
+        if (removedInstalls > 0) {
+          params.log.info(`cleaned ${removedInstalls} unfinished plugin install(s)`);
+        }
         await using cache = createPluginCache();
         await withPluginCache(cache, async () => {
           const installedIndex = await preparePersistedInstalledPluginIndexCacheEntry({ stateDir });
@@ -68,10 +99,25 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
             params.log.warn(warning);
           }
           await assertInventoryCurrent();
+          const configuredPaths: string[] = [];
+          visitConfigValueTree([params.startupConfig, getRuntimeConfigSnapshot()], (value) => {
+            if (typeof value === "string") {
+              const trimmed = value.trim();
+              if (
+                path.isAbsolute(trimmed) ||
+                trimmed.startsWith("~/") ||
+                trimmed.startsWith("~\\")
+              ) {
+                configuredPaths.push(resolveUserPath(trimmed));
+              }
+            }
+            return true;
+          });
           const removedGenerations = await cleanupRetainedManagedNpmInstallGenerations({
             assertCurrent: assertInventoryCurrent,
             activeInstallPaths: [
               ...params.startupInstallPaths,
+              ...configuredPaths,
               ...Object.values(records).flatMap((record) =>
                 record.installPath ? [record.installPath] : [],
               ),

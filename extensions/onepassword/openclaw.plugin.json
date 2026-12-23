@@ -3,6 +3,9 @@
   "categories": ["security"],
   "name": "1Password",
   "description": "1Password SecretRef resolver and curated agent broker with approval policy and SQLite audit history.",
+  "homepage": "https://1password.com/",
+  "privacyPolicyUrl": "https://1password.com/legal/privacy",
+  "termsOfServiceUrl": "https://1password.com/legal/terms-of-service",
   "cliCommands": [
     {
       "name": "onepassword",
@@ -164,5 +167,9 @@
         }
       }
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Help me plan least-privilege 1Password access for this agent.",
+    "Review my registered 1Password secret slugs and approval policies without retrieving values."
+  ]
 }

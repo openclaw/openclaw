@@ -5,12 +5,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
 import { acquireGitSource } from "../../infra/git-source.js";
 import { sanitizeHostExecEnv } from "../../infra/host-env-security.js";
 import { withInstallWorkspace } from "../../infra/install-source-utils.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "../../plugins/git-install.js";
+import { isImmutableGitCommitRef, parseGitPluginSpec } from "../../plugins/git-source-spec.js";
 import type { InstallSafetyOverrides } from "../../plugins/install-security-scan.types.js";
 import { resolveUserPath } from "../../utils.js";
 import {
@@ -56,34 +56,31 @@ async function installLocalSkillDir(
     git?: SkillSourceOrigin["git"];
   },
 ): Promise<InstalledSkillSource> {
-  const slug = await (async (): Promise<string> => {
-    const { sourceDir, fallbackLabel, slug: slugInput, config } = params;
-    const explicit = normalizeOptionalString(slugInput);
-    const requestedSlug = explicit ? validateRequestedSkillSlug(explicit) : undefined;
-    let rootRealPath: string;
-    try {
-      rootRealPath = await fs.realpath(sourceDir);
-    } catch (error) {
-      throw new Error(`Skill path not found: ${sourceDir}`, { cause: error });
-    }
-    const diagnostics: LocalSkillLoadDiagnostic[] = [];
-    // Discovery owns the content rules. Install copies source bytes into a new
-    // file, so a hardlinked SKILL.md does not remain a hardlink after install.
-    // Rejecting that source link here would fail a skill the staged copy can load.
-    const loaded = loadSingleSkillDirectory({
-      skillDir: rootRealPath,
-      rootRealPath,
-      source: "source-install",
-      maxBytes: resolveSkillDiscoveryLimits(config).maxSkillFileBytes,
-      rejectHardlinks: false,
-      onDiagnostic: (diagnostic) => {
-        diagnostics.push(diagnostic);
-      },
-    });
-    if (!loaded) {
-      const message = diagnostics[0]?.message ?? "SKILL.md is missing";
-      throw new Error(`Skill source is not loadable: ${message}`);
-    }
+  const { sourceDir, fallbackLabel, slug: slugInput, config } = params;
+  const explicit = normalizeOptionalString(slugInput);
+  const requestedSlug = explicit ? validateRequestedSkillSlug(explicit) : undefined;
+  let rootRealPath: string;
+  try {
+    rootRealPath = await fs.realpath(sourceDir);
+  } catch (error) {
+    throw new Error(`Skill path not found: ${sourceDir}`, { cause: error });
+  }
+  const diagnostics: LocalSkillLoadDiagnostic[] = [];
+  const loaded = loadSingleSkillDirectory({
+    skillDir: rootRealPath,
+    rootRealPath,
+    source: "source-install",
+    maxBytes: resolveSkillDiscoveryLimits(config).maxSkillFileBytes,
+    rejectHardlinks: false,
+    onDiagnostic: (diagnostic) => {
+      diagnostics.push(diagnostic);
+    },
+  });
+  if (!loaded) {
+    const message = diagnostics[0]?.message ?? "SKILL.md is missing";
+    throw new Error(`Skill source is not loadable: ${message}`);
+  }
+  const slug = (() => {
     if (requestedSlug) {
       return requestedSlug;
     }
@@ -91,9 +88,7 @@ async function installLocalSkillDir(
     if (frontmatterName) {
       try {
         return validateRequestedSkillSlug(frontmatterName);
-      } catch {
-        // Invalid display names use the source label instead.
-      }
+      } catch {}
     }
     return validateRequestedSkillSlug(fallbackLabel);
   })();
@@ -106,7 +101,7 @@ async function installLocalSkillDir(
   const install = await installExtractedSkillRoot({
     workspaceDir: params.workspaceDir,
     slug,
-    extractedRoot: params.sourceDir,
+    extractedRoot: rootRealPath,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
@@ -222,9 +217,14 @@ export function isSkillSourceInstallSpec(raw: string): boolean {
   const trimmed = raw.trim();
   return (
     trimmed.toLowerCase().startsWith("git:") ||
+    trimmed === "." ||
+    trimmed === ".." ||
     trimmed.startsWith("./") ||
+    trimmed.startsWith(".\\") ||
     trimmed.startsWith("../") ||
+    trimmed.startsWith("..\\") ||
     trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
     path.isAbsolute(trimmed)
   );
 }
@@ -241,7 +241,12 @@ export async function installSkillFromSource(
   try {
     stat = await fs.stat(sourceDir);
   } catch (error) {
-    throw new Error(`Skill path not found: ${sourceDir}`, { cause: error });
+    if (!hasErrnoCode(error, "ENOENT")) {
+      throw new Error(`Skill path not found: ${sourceDir}`, { cause: error });
+    }
+  }
+  if (!stat) {
+    throw new Error(`Skill path not found: ${sourceDir}`);
   }
   if (!stat.isDirectory()) {
     throw new Error(`Skill path is not a directory: ${sourceDir}`);

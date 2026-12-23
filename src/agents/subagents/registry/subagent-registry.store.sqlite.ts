@@ -15,10 +15,16 @@ import {
 } from "./subagent-delivery-state.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { rowToSubagentRunRecord } from "./subagent-registry.store.codec.js";
-import { hasParentStoreColumns } from "./subagent-registry.store.kernel.js";
-import type { SubagentRunSqliteRow } from "./subagent-registry.store.row.js";
+import {
+  hasMaintenanceProtectedColumn,
+  hasParentStoreColumns,
+} from "./subagent-registry.store.kernel.js";
+import type {
+  SubagentRunSqliteRow,
+  SubagentRunSqliteWriteRow,
+} from "./subagent-registry.store.row.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
-import { collectSubagentSessionReadKeys } from "./subagent-session-read-scope.js";
+import { buildSubagentSessionChildren } from "./subagent-session-read-scope.js";
 
 type SubagentRegistryDatabase = Pick<OpenClawStateKyselyDatabase, "subagent_runs">;
 function parentStoreColumns(db: EngineConnection) {
@@ -57,7 +63,6 @@ type SubagentRegistryReadScope =
   | { kind: "runs"; runIds: readonly string[] };
 
 function subagentControllerFilter(controllerSessionKeys: readonly string[]) {
-  // The writer trims controller keys; older null/empty rows belong to their requester.
   return (eb: ExpressionBuilder<SubagentRegistryDatabase, "subagent_runs">) =>
     eb.or([
       eb("controller_session_key", "in", controllerSessionKeys),
@@ -72,7 +77,7 @@ function readSubagentRegistryRows(
   scope: SubagentRegistryReadScope | undefined,
   database: Pick<OpenClawStateDatabase, "db">,
   projection: "full" | "maintenance" = "full",
-): SubagentRunSqliteRow[] {
+): SubagentRunSqliteWriteRow[] {
   const { db } = database;
   const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
   let query = stateDb
@@ -88,6 +93,14 @@ function readSubagentRegistryRows(
     .select(
       projection === "full" ? "payload_json" : subagentMaintenancePayload(db).as("payload_json"),
     );
+  if (projection === "maintenance" && hasMaintenanceProtectedColumn(db)) {
+    query = query.where((eb) =>
+      eb.or([
+        eb("maintenance_protected", "is", null),
+        eb("maintenance_protected", "!=", sql.lit(0)),
+      ]),
+    );
+  }
   if (scope?.kind === "child") {
     query = query.where("child_session_key", "=", scope.sessionKey);
   } else if (scope?.kind === "runs") {
@@ -109,6 +122,7 @@ const subagentRetainedPayloadPaths = [
   "$.completion.resultText",
   "$.completion.fallbackResultText",
   "$.completion.terminalReply",
+  "$.lateExecCompletion.pendingMessage",
   "$.delivery.payload",
   "$.delivery.lastError",
   "$.execution.outcome.error",
@@ -119,11 +133,8 @@ const subagentRetainedPayloadPaths = [
   "$.queuedLaunch",
 ];
 
-// Keep duplicate envelopes for JSON.parse. The byte-length check rejects literal NUL
-// without instr's character-by-character scan of every retained result.
 function subagentMetadataPayload(db: EngineConnection): RawBuilder<string | null> {
   if (isPostgresSqlConnection(db)) {
-    // JSON text can retain values jsonb cannot represent; maintenance keeps its full-reader fallback.
     return /* kysely-allow-raw: Guard the engine's JSON mutation without changing stored payload bytes. */ sql<
       string | null
     >`CASE WHEN pg_input_is_valid(payload_json, 'jsonb') THEN ${jsonRemovePaths(
@@ -144,7 +155,6 @@ function subagentMetadataPayload(db: EngineConnection): RawBuilder<string | null
   );
 }
 
-// Maintenance must send malformed/overdepth text to the original parser.
 const subagentMaintenancePayload = (db: EngineConnection) =>
   /* kysely-allow-raw: preserve full-reader parsing when SQLite cannot trim the payload. */
   sql<string>`COALESCE(${subagentMetadataPayload(db)}, payload_json)`;
@@ -163,12 +173,15 @@ const subagentSessionListPaths = [
   "collectorCompletion.status",
   "runTimeoutSeconds",
   "execution.status",
-  "execution.interruptionReason",
   "execution.startedAt",
   "execution.endedAt",
   "execution.outcome.status",
   "completion.required",
   "delivery.status",
+  "delivery.requesterDelivery.state",
+  "delivery.requesterDelivery.runId",
+  "delivery.requesterDelivery.at",
+  "delivery.requesterDelivery.blockingRunId",
   "delivery.disposition",
   "delivery.suspendedAt",
   "delivery.handoffLeaseId",
@@ -229,7 +242,6 @@ function projectSessionListJsonMembers(
           ]
         : [],
     );
-    // Keep duplicate envelopes ordered for the canonical parser's last-key selection.
     return /* kysely-allow-raw: PostgreSQL's JSON member projection preserves the bounded metadata contract. */ sql<string>`(SELECT coalesce(json_object_agg(${key}, CASE
       ${sql.join(nested, sql` `)}
       WHEN ${valueType} = 'object' THEN '{}'::json WHEN ${valueType} = 'array' THEN '[]'::json
@@ -244,7 +256,6 @@ function projectSessionListJsonMembers(
         ]
       : [],
   );
-  // JSON.parse owns last-key selection. Scalar leaves retain invalid container types, not bodies.
   return /* kysely-allow-raw: bounded registry metadata excludes every retained body, including duplicated envelopes. */ sql<string>`(SELECT json_group_object(${key}, CASE
     ${sql.join(nested, sql` `)}
     WHEN ${type} = 'object' THEN json('{}') WHEN ${type} = 'array' THEN json('[]')
@@ -367,7 +378,7 @@ export function loadSubagentRunsByIdsInDatabase(
 }
 
 function decodeSubagentRegistryRows<T>(
-  rows: Iterable<SubagentRunSqliteRow>,
+  rows: Iterable<SubagentRunSqliteWriteRow>,
   project: (entry: SubagentRunRecord) => T,
 ): Map<string, T> {
   const runs = new Map<string, T>();
@@ -380,7 +391,6 @@ function decodeSubagentRegistryRows<T>(
   return runs;
 }
 
-/** Read the bounded projection needed by maintenance protection. */
 export function loadSubagentMaintenanceRunsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
 ): Map<string, SubagentRunMaintenanceRecord> {
@@ -390,7 +400,6 @@ export function loadSubagentMaintenanceRunsInDatabase(
   );
 }
 
-/** Loads only the canonical fields needed to build session-list topology metadata. */
 export function loadSubagentSessionListRunsFromSqlite(
   controllerSessionKeys: readonly string[] | undefined,
   database: Pick<OpenClawStateDatabase, "db">,
@@ -412,57 +421,77 @@ export function loadSubagentSessionListRunsFromSqlite(
   return runs;
 }
 
-/** Select identities and physical records in one snapshot, before codec filtering. */
 export function loadSubagentRunsForSessionsInDatabase(
   database: Pick<OpenClawStateDatabase, "db">,
   sessionKeys: readonly string[],
   inMemoryRuns: Iterable<Pick<SubagentRunReadRecord, "childSessionKey" | "requesterSessionKey">>,
-) {
+): {
+  sessionKeys: Set<string>;
+  runIds: string[];
+  runs: Map<string, SubagentRunRecord>;
+} {
+  const selected = new Set(sessionKeys.map((key) => key.trim()).filter(Boolean));
+  if (selected.size === 0) {
+    return {
+      sessionKeys: selected,
+      runIds: [],
+      runs: new Map(),
+    };
+  }
+  const liveChildren = buildSubagentSessionChildren(inMemoryRuns);
   const { db } = database;
-  const result = runSqliteReadSnapshotSync(db, () => {
+  return runSqliteReadSnapshotSync(db, () => {
     const stateDb = getNodeSqliteKysely<SubagentRegistryDatabase>(db);
-    const identities = executeSqliteQuerySync(
+    const childLookupKeys = new Set(selected);
+    let frontier = [...selected];
+    while (frontier.length > 0) {
+      const nextFrontier: string[] = [];
+      const enqueue = (rawChild: string) => {
+        const child = rawChild.trim();
+        if (!child) {
+          return;
+        }
+        childLookupKeys.add(child);
+        childLookupKeys.add(rawChild);
+        if (!selected.has(child)) {
+          selected.add(child);
+          nextFrontier.push(child);
+        }
+      };
+      const persistedChildren = executeSqliteQuerySync(
+        db,
+        stateDb
+          .selectFrom("subagent_runs")
+          .select("child_session_key")
+          .where("requester_session_key", "in", sqliteStringSet(frontier)),
+      ).rows;
+      for (const row of persistedChildren) {
+        enqueue(row.child_session_key);
+      }
+      for (const requester of frontier) {
+        for (const child of liveChildren.get(requester) ?? []) {
+          enqueue(child);
+        }
+      }
+      frontier = nextFrontier;
+    }
+    const rows = executeSqliteQuerySync(
       db,
       stateDb
         .selectFrom("subagent_runs")
-        .select(["run_id", "child_session_key", "requester_session_key"])
+        .selectAll()
+        .where("child_session_key", "in", sqliteStringSet([...childLookupKeys]))
+        .orderBy("created_at", "asc")
         .orderBy("run_id", "asc"),
     ).rows;
-    const selected = collectSubagentSessionReadKeys(
-      sessionKeys,
-      identities.map((row) => ({
-        childSessionKey: row.child_session_key,
-        requesterSessionKey: row.requester_session_key,
-      })),
-      inMemoryRuns,
-    );
-    // Preserve duplicate physical identities, including rows outside the selected tree.
-    const selectedRunIds = new Set(
-      identities
-        .filter((row) => selected.has(row.child_session_key.trim()))
-        .map((row) => row.run_id.trim()),
-    );
-    const runIds = identities
-      .filter((row) => selectedRunIds.has(row.run_id.trim()))
-      .map((row) => row.run_id);
+    const runIds = rows.map((row) => row.run_id).toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const runs = new Map<string, SubagentRunRecord>();
-    const complete = runIds.length === identities.length;
-    if (runIds.length) {
-      const query = stateDb.selectFrom("subagent_runs").selectAll();
-      const rows = executeSqliteQuerySync(
-        db,
-        (complete ? query : query.where("run_id", "in", sqliteStringSet(runIds)))
-          .orderBy("created_at", "asc")
-          .orderBy("run_id", "asc"),
-      ).rows;
-      for (const row of rows) {
-        const entry = rowToSubagentRunRecord(row);
-        if (entry) {
-          runs.set(entry.runId, entry);
-        }
+    for (const row of rows) {
+      const entry = rowToSubagentRunRecord(row);
+      if (entry) {
+        runs.set(entry.runId, entry);
       }
     }
-    return { sessionKeys: selected, runIds, runs, complete };
+    return { sessionKeys: selected, runIds, runs };
   });
-  return result;
 }

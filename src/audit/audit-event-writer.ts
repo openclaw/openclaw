@@ -1,4 +1,3 @@
-/** Non-blocking process-owned queue for audit metadata persistence. */
 import { randomUUID } from "node:crypto";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -23,6 +22,7 @@ import type { ExecutionIdentityAdmissionWork } from "./execution-identity-admiss
 
 const MAX_PENDING_AUDIT_EVENTS = 4_096;
 const MAX_AUDIT_BATCH_SIZE = 32;
+const AUDIT_BATCH_DELAY_MS = 5;
 const MAX_CONSECUTIVE_UNKNOWN_OUTCOMES = 3;
 const AUDIT_MAINTENANCE_INTERVAL_MS = 60 * 60_000;
 const AUDIT_RETRY_DELAY_MS = 25;
@@ -31,6 +31,7 @@ const AUDIT_RETRY_REPORT_MS = 1_000;
 const AUDIT_WRITER_SHUTDOWN_TIMEOUT_MS = OPENCLAW_SQLITE_BUSY_TIMEOUT_MS + 5_000;
 
 type AuditMaintenanceAttempt = "settled" | "more" | "retry";
+export type AuditWriterWarningKind = "persistence" | "queue-full";
 
 export type AuditEventWriter = {
   ready: Promise<void>;
@@ -39,22 +40,18 @@ export type AuditEventWriter = {
     start: AgentRunStartedAuditEventInput,
     finish: AgentRunFinishedAuditEventInput,
   ) => boolean;
-  /** Reports only queue acceptance; persistence succeeds or fails asynchronously. */
   recordExecutionIdentity: (work: ExecutionIdentityAdmissionWork) => boolean;
-  /** For decision owners without a native durable record; approvals must not use this path. */
   recordExecutionDecision: (receipt: DecisionReceiptV1) => boolean;
-  /** Raw private refs are projected only after this work reaches the FIFO owner. */
   recordExecutionDecisionWork: (work: ExecutionDecisionWork) => boolean;
   stop: () => Promise<void>;
 };
 
-/** Start one bounded queue; retain the owner environment or claimed state rejects its writes. */
 export function createAuditEventWriter(options: {
   scheduler: GatewayScheduler;
   stateDir?: string;
   maxPending?: number;
   onContention?: (message: string) => void;
-  onError?: (error: string) => void;
+  onError?: (error: string, kind: AuditWriterWarningKind) => void;
 }): AuditEventWriter {
   const { scheduler } = options;
   const database = {
@@ -68,9 +65,10 @@ export function createAuditEventWriter(options: {
   let shutdownExpired = false;
   let maintenancePending = true;
   let scheduled: ReturnType<typeof setImmediate> | undefined;
+  let batchTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
-  let retryDelayMs = 0;
+  let retryStartedAt: number | undefined;
   let retryReported = false;
   let unknownBatch: { size: number; attempts: number } | undefined;
   let resolveReady!: () => void;
@@ -81,8 +79,8 @@ export function createAuditEventWriter(options: {
   let resolveStop: (() => void) | undefined;
   let stopTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const fail = (error: unknown) => {
-    options.onError?.(formatAuditWriterError(error));
+  const fail = (error: unknown, kind: AuditWriterWarningKind = "persistence") => {
+    options.onError?.(formatAuditWriterError(error), kind);
   };
   const reportContention = (message: string) => {
     options.onContention?.(formatAuditWriterError(message));
@@ -97,13 +95,12 @@ export function createAuditEventWriter(options: {
     if (shutdownExpired) {
       return undefined;
     }
-    // Existing state opens lazily inside the audit command.
     const result = await runOpenClawStateWorkerOperation<
       AuditWriterOperations[Key]["output"] | undefined
     >(context, (scope) => (shutdownExpired ? Promise.resolve(undefined) : scope.execute(command)), {
       existingOnly: true,
     });
-    if (result !== undefined || shutdownExpired) {
+    if (result !== undefined || shutdownExpired || command.type === "audit.writer.prune") {
       return result;
     }
     return runOpenClawStateWorkerOperation<AuditWriterOperations[Key]["output"] | undefined>(
@@ -113,13 +110,12 @@ export function createAuditEventWriter(options: {
   };
   const resetRetry = () => {
     retryAttempt = 0;
-    retryDelayMs = 0;
+    retryStartedAt = undefined;
     retryReported = false;
   };
   const reportMaintenance = async (): Promise<AuditMaintenanceAttempt> => {
     let more = false;
     try {
-      // A submitted pass settles all remaining bounded families even after the shutdown deadline.
       const results = await execute({ type: "audit.writer.prune", input: undefined });
       for (const result of results ?? []) {
         if (result.status === "retry") {
@@ -132,7 +128,6 @@ export function createAuditEventWriter(options: {
         more = (result.deleted ?? 0) > 0 || more;
       }
     } catch (error) {
-      // A rejected transport can follow committed families; never replay an unknown pass.
       fail(error);
     }
     return more ? "more" : "settled";
@@ -148,10 +143,8 @@ export function createAuditEventWriter(options: {
         unknownBatch.attempts += 1;
         fail(error);
         if (unknownBatch.attempts < MAX_CONSECUTIVE_UNKNOWN_OUTCOMES) {
-          // Replay original IDs; committed items are no-ops.
           return [{ status: "retry" }];
         }
-        // Drop a repeatedly crashing batch so later queued work can proceed.
         unknownBatch = undefined;
         return requests.map(() => ({ status: "settled" }));
       }
@@ -171,7 +164,7 @@ export function createAuditEventWriter(options: {
     resolveStop = undefined;
     finish?.();
   };
-  const schedule = () => {
+  const schedule = (delayMs = 0) => {
     if (draining || shutdownExpired) {
       return;
     }
@@ -187,20 +180,36 @@ export function createAuditEventWriter(options: {
       }
       return;
     }
-    scheduled = setImmediate(() => {
-      void drainOne();
-    });
-    if (!stopped) {
-      scheduled.unref?.();
+    if (batchTimer) {
+      if (delayMs > 0) {
+        return;
+      }
+      clearTimeout(batchTimer);
+      batchTimer = undefined;
+    }
+    if (delayMs > 0) {
+      batchTimer = setTimeout(() => {
+        batchTimer = undefined;
+        void drainOne();
+      }, delayMs);
+      batchTimer.unref?.();
+    } else {
+      scheduled = setImmediate(() => {
+        void drainOne();
+      });
+      if (!stopped) {
+        scheduled.unref?.();
+      }
     }
   };
-  const scheduleRetry = () => {
+  const scheduleRetry = (attemptStartedAt: number) => {
     const delayMs = Math.min(
       AUDIT_RETRY_MAX_DELAY_MS,
       AUDIT_RETRY_DELAY_MS * 2 ** Math.min(6, retryAttempt - 1),
     );
-    retryDelayMs += delayMs;
-    if (!retryReported && retryDelayMs >= AUDIT_RETRY_REPORT_MS) {
+    // Count the worker round trips as well as the wait until the next attempt.
+    retryStartedAt ??= attemptStartedAt;
+    if (!retryReported && performance.now() - retryStartedAt + delayMs >= AUDIT_RETRY_REPORT_MS) {
       retryReported = true;
       reportContention("audit event persistence delayed by worker retries");
     }
@@ -219,6 +228,7 @@ export function createAuditEventWriter(options: {
     }
     draining = true;
     let retry = false;
+    let attemptStartedAt = performance.now();
     try {
       if (maintenancePending) {
         maintenancePending = false;
@@ -230,17 +240,16 @@ export function createAuditEventWriter(options: {
           return;
         }
         resetRetry();
+        attemptStartedAt = performance.now();
       }
       if (shutdownExpired) {
         return;
       }
-      // Keep submitted items in the bounded queue until their native attempts settle.
       const requests = queue.slice(0, unknownBatch?.size ?? MAX_AUDIT_BATCH_SIZE);
       if (requests.length > 0) {
         const results = await processRequests(requests);
         retry = results.at(-1)?.status === "retry";
         const settled = results.length - (retry ? 1 : 0);
-        // Release the whole settled prefix before an error observer can enqueue or throw.
         for (const request of queue.splice(0, settled)) {
           pendingRows -= request.type === "record-run" ? 2 : 1;
         }
@@ -261,9 +270,14 @@ export function createAuditEventWriter(options: {
       if (shutdownExpired) {
         finishStop();
       } else if (retry) {
-        scheduleRetry();
+        scheduleRetry(attemptStartedAt);
       } else if (queue.length > 0 || maintenancePending) {
-        schedule();
+        const coalesce =
+          !stopped &&
+          !maintenancePending &&
+          queue.length > 1 &&
+          queue.length < MAX_AUDIT_BATCH_SIZE;
+        schedule(coalesce ? AUDIT_BATCH_DELAY_MS : 0);
       } else if (stopped) {
         finishStop();
       }
@@ -284,7 +298,7 @@ export function createAuditEventWriter(options: {
     const rows = message.type === "record-run" ? 2 : 1;
     if (stopped || pendingRows + rows > maxPending) {
       if (!stopped) {
-        fail(`audit event queue is full (${maxPending}); dropping metadata`);
+        fail(`audit event queue is full (${maxPending}); dropping metadata`, "queue-full");
       }
       return false;
     }
@@ -293,10 +307,11 @@ export function createAuditEventWriter(options: {
         message.type === "record-execution-decision-work"
           ? { ...message, work: parseExecutionDecisionWork(message.work) }
           : message;
-      // Preserve the former Worker boundary's clone and prototype-stripping contract.
       queue.push(structuredClone(boundedMessage));
       pendingRows += rows;
-      schedule();
+      if (!batchTimer || queue.length >= MAX_AUDIT_BATCH_SIZE) {
+        schedule();
+      }
       return true;
     } catch (error) {
       if (message.type !== "record-event" && message.type !== "record-run") {
@@ -339,12 +354,15 @@ export function createAuditEventWriter(options: {
             clearImmediate(scheduled);
             scheduled = undefined;
           }
+          if (batchTimer) {
+            clearTimeout(batchTimer);
+            batchTimer = undefined;
+          }
           if (retryTimer) {
             clearTimeout(retryTimer);
             retryTimer = undefined;
           }
           fail("audit event writer shutdown timed out; pending metadata may be lost");
-          // The deadline drops waiting metadata, but a submitted mutation must settle.
           if (!draining) {
             resolveReady();
             finishStop();

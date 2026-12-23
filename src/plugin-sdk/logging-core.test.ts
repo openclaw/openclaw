@@ -112,7 +112,6 @@ it.each(["standalone", "bound"] as const)(
     vi.setSystemTime(6_000);
     resetDiagnosticStateForTest();
     const ref = { sessionKey: "agent:main:sdk-recovery", sessionId: "sdk-recovery-session" };
-    // The host creates work; the public logging API does not manufacture session state.
     const operation = createReplyOperation({ ...ref, resetTriggered: false });
     operation.setPhase("running");
     logSessionStateChange({ ...ref, state: "processing" });
@@ -140,7 +139,7 @@ it.each(["standalone", "bound"] as const)(
       }
       vi.setSystemTime(336_000);
       await clock.advanceTo(336_000);
-      expect(operation.watchdog.decide().action).toBe("warn");
+      expect(operation.watchdog.decide().action).toBe("observe");
       expect(recover).not.toHaveBeenCalled();
       vi.setSystemTime(366_000);
       expect(operation.watchdog.decide().action).toBe("stop");
@@ -154,7 +153,6 @@ it.each(["standalone", "bound"] as const)(
           expectedState: "processing",
         }),
       );
-      // The callback remains the selected dispatch adapter, not an extra built-in effect.
       expect(operation.result).toBeNull();
     } finally {
       logging.stopDiagnosticHeartbeat();

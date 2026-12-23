@@ -1,6 +1,6 @@
 import path from "node:path";
+import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import type { BackupSymbolicLink } from "../infra/backup-archive-path-policy.js";
-import { buildBackupArchivePath } from "./backup-shared.js";
 import {
   type BackupManifest,
   type NormalizedArchiveEntry,
@@ -21,7 +21,6 @@ export function resolveBackupRecoveryConfig(
   const recoveryConfigContextPath = buildBackupArchivePath(manifest.archiveRoot, contextSource);
   let source = manifest.paths?.configSourcePath ?? contextSource;
   if (!manifest.paths?.configSourcePath) {
-    // Legacy archives can recover a recorded first hop when its payload was captured.
     const link = symbolicLinks.find(({ entryPath }) => entryPath === recoveryConfigContextPath);
     if (link) {
       const sourcePaths = manifest.platform === "win32" ? path.win32 : path.posix;

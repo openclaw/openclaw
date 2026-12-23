@@ -8,7 +8,10 @@ import {
   type MockGatewayRequest,
 } from "../test-helpers/control-ui-e2e.ts";
 import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
-import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
@@ -47,8 +50,6 @@ async function recordUpdateTraffic(page: Page): Promise<MockGatewayRequest[]> {
     traffic.push(request);
   });
   await page.addInitScript(() => {
-    // Mock request logs belong to one document; keep the proof across both
-    // stale-chunk recovery and the explicit reload that tests non-replay.
     window.addEventListener("DOMContentLoaded", () => {
       const gatewayWindow = window as unknown as {
         openclawControlUiE2eGateway: { requests: MockGatewayRequest[] };
@@ -93,10 +94,10 @@ suite.define(() => {
           page.on("pageerror", (error) => errors.push(String(error)));
           const traffic = await recordUpdateTraffic(page);
           if (source === "missing triage module") {
-            // A replaced installation can retire the current document's lazy chunks.
-            await page.route(
+            await failControlUiModuleForDocuments(
+              page,
               controlUiE2eBuiltModuleRequest("ui/src/app/update-triage.runtime.ts"),
-              (route) => route.abort("failed"),
+              Infinity,
             );
           }
           const config = { update: { channel: "stable", auto: { enabled: true } } };
@@ -142,7 +143,10 @@ suite.define(() => {
           const updateRuns = () => traffic.filter(({ method }) => method === "update.run");
           expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
           await gateway.waitForRequest("update.status");
-          await page.getByRole("button", { name: "Update Gateway…", exact: true }).waitFor();
+          await page
+            .locator(".updates-timeline")
+            .getByRole("button", { name: "Update and restart", exact: true })
+            .waitFor();
           if (source === "automatic") {
             const now = Date.now();
             await gateway.emitGatewayEvent("update.available", {
@@ -157,9 +161,15 @@ suite.define(() => {
                 },
               },
             });
-            await page.getByText("Applying update…", { exact: true }).waitFor();
+            await page
+              .locator(".updates-timeline")
+              .getByText("Applying update…", { exact: true })
+              .waitFor();
           } else {
-            await page.getByRole("button", { name: "Update Gateway…", exact: true }).click();
+            await page
+              .locator(".updates-timeline")
+              .getByRole("button", { name: "Update and restart", exact: true })
+              .click();
             await page
               .locator("openclaw-modal-dialog")
               .getByRole("button", { name: "Update and restart", exact: true })
@@ -188,10 +198,24 @@ suite.define(() => {
           if (source !== "automatic") {
             const dialog = page.locator("openclaw-modal-dialog");
             await dialog.getByRole("button", { name: "Retry update", exact: true }).waitFor();
-            expect(await dialog.textContent()).toContain("ENOSPC");
-            await dialog.getByRole("button", { name: "Close", exact: true }).click();
+            expect(
+              await dialog.locator("summary").filter({ hasText: "Step details" }).count(),
+            ).toBe(1);
+            expect(await dialog.locator("details pre").textContent()).toContain("ENOSPC");
+            expect(
+              await dialog
+                .locator("details")
+                .first()
+                .evaluate((node) => node.hasAttribute("open")),
+            ).toBe(false);
+            await dialog
+              .locator("openclaw-modal-actions")
+              .getByRole("button", { name: "Close", exact: true })
+              .click();
           }
-          const diagnose = page.getByRole("button", { name: "Diagnose update", exact: true });
+          const diagnose = page
+            .locator(".updates-timeline")
+            .getByRole("button", { name: "Ask OpenClaw", exact: true });
           await diagnose.waitFor();
           expect(await diagnose.isEnabled()).toBe(true);
           expect(await page.locator(".custodian__alert-card").count()).toBe(0);
@@ -207,13 +231,14 @@ suite.define(() => {
             source === "missing triage module" ? page.waitForEvent("domcontentloaded") : null;
           await diagnose.click();
           if (source === "missing triage module") {
-            // The existing reachable-document recovery reloads once. The final
-            // page must retain the cause and host-side guidance if the chunk is still absent.
             await replacementDocument;
             await gateway.waitForRequest("update.status");
-            const status = page.locator("#config-section-update .settings-status");
+            const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(questions()).toHaveLength(0);
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
           } else {
@@ -240,12 +265,14 @@ suite.define(() => {
           }
           await expect.poll(updateRuns).toHaveLength(source === "automatic" ? 0 : 1);
           if (source !== "missing triage module") {
-            // Loading the same retained failure never repeats the user's action.
             await page.reload();
             await gateway.waitForRequest("update.status");
-            const status = page.locator("#config-section-update .settings-status");
+            const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(
               await page.locator("openclaw-assistant-panel .assistant-panel").isVisible(),
@@ -308,7 +335,6 @@ suite.define(() => {
               };
             }
           }, storageFailure);
-          // The server retains the failure independently of denied browser storage.
           const gateway = await installMockGateway(page, {
             featureMethods: [...defaultControlUiFeatureMethods, "openclaw.chat"],
             methodResponses: {
@@ -336,10 +362,15 @@ suite.define(() => {
               await page.reload();
             }
             await gateway.waitForRequest("update.status");
-            const status = page.locator("#config-section-update .settings-status");
+            const status = page.locator(".updates-timeline > .updates-event").first();
             await status.getByText("openclaw triage", { exact: false }).waitFor();
-            expect(await status.textContent()).toContain("ENOSPC");
-            const diagnose = page.getByRole("button", { name: "Diagnose update", exact: true });
+            expect(
+              await status.locator(".updates-event__body").first().textContent(),
+            ).not.toContain("ENOSPC");
+            expect(await status.locator("details pre").textContent()).toContain("ENOSPC");
+            const diagnose = page
+              .locator(".updates-timeline")
+              .getByRole("button", { name: "Ask OpenClaw", exact: true });
             await diagnose.waitFor();
             expect(await page.locator(".custodian__alert-card").count()).toBe(0);
             expect(await gateway.getRequests("openclaw.chat")).toHaveLength(0);

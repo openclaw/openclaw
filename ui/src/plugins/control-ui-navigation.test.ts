@@ -55,13 +55,16 @@ it("opens navigation actions through the sidebar menu owner for pointer and keyb
   const run = vi.fn();
   const abort = new AbortController();
   const entry = registrations({ pageHref: () => "/boards" }, abort.signal);
-  const actions = [{ id: "delete", label: "Delete board…", icon: "trash", destructive: true, run }];
+  const actions = [
+    { id: "delete", label: "Delete board…", icon: "trash", destructive: true, run },
+    { id: "open", label: "Open board", run },
+  ];
   const entries = [entry("boards", { actions }), entry("plain")];
   const menuRoot = document.createElement("div");
   const menuHost = {} as SidebarMenusOwner;
   const menus = createRoot((dispose) => {
     onTestFinished(dispose);
-    return createSidebarMenus({ host: menuHost, element: menuRoot, commit: async () => true });
+    return createSidebarMenus({ host: menuHost, commit: async () => true });
   });
   await menus.preloadMenuRenderer();
   const provider = providerFor(entries);
@@ -109,6 +112,9 @@ it("opens navigation actions through the sidebar menu owner for pointer and keyb
     expect(event.defaultPrevented).toBe(false);
   }
   const staleMenu = open(link, pointer());
+  const textOnly = staleMenu.querySelector('[data-value="open"]');
+  expect(textOnly?.textContent?.trim()).toBe("Open board");
+  expect(textOnly?.querySelector("svg")).toBeNull();
   const staleItem = staleMenu.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
   abort.abort();
   staleItem.click();
@@ -172,3 +178,34 @@ it("shows the active plugin section's ordered children and leaves pinned childre
     );
   }
 });
+
+it.each([
+  [true, "page"],
+  [false, null],
+])(
+  "marks a parent listed alone for a child's open page only when it stands for its section (%s)",
+  async (section, current) => {
+    const registration = registrations({
+      pageHref: ({ id, params }) => `/${id}${params?.board ? `/${params.board}` : ""}`,
+    });
+    const entries = [
+      registration("boards"),
+      registration("alpha", {
+        parent: "boards",
+        page: { id: "boards", params: { board: "alpha" } },
+      }),
+    ];
+    const provider = providerFor(entries);
+    const parent = Object.assign(contribution("boards"), {
+      navigationChildren: false,
+      navigationSection: section,
+    });
+    provider.append(parent);
+    window.history.replaceState(null, "", "/boards/alpha");
+    document.body.append(provider);
+    await parent.updateComplete;
+
+    expect(parent.querySelectorAll("a")).toHaveLength(1);
+    expect(parent.querySelector("a")?.getAttribute("aria-current")).toBe(current);
+  },
+);

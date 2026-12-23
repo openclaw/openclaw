@@ -14,7 +14,15 @@ import {
 } from "../internal/discord.js";
 import { getDiscordRuntime } from "../runtime.js";
 import { canViewDiscordGuildChannel } from "../send.permissions.js";
-import { type DiscordGuildEntryResolved, resolveDiscordGuildEntry } from "./allow-list.js";
+import {
+  type DiscordGuildEntryResolved,
+  hasConfiguredDiscordChannels,
+  resolveDiscordChannelConfigWithFallback,
+  resolveDiscordGuildEntry,
+  resolveDiscordMemberAccessState,
+} from "./allow-list.js";
+import { formatDiscordUserTag } from "./format.js";
+import { applyDiscordHistoryEdit } from "./history-edits.js";
 import { discordEventQueueLog, runDiscordListenerWithSlowLog } from "./listeners.queue.js";
 import type { DiscordLivePolicyReader } from "./live-policy.js";
 import { clearPresences, setPresence } from "./presence-cache.js";
@@ -32,6 +40,7 @@ import {
 import { DiscordPresenceBaselineCache } from "./presence-transition-cache.js";
 import { isThreadArchived } from "./thread-bindings.discord-api.js";
 import { getThreadBindingManager } from "./thread-bindings.manager.js";
+import { resolveFetchedDiscordThreadLikeChannelContext } from "./thread-channel-context.js";
 import { closeDiscordThreadSessions } from "./thread-session-close.js";
 export { DiscordReactionListener, DiscordReactionRemoveListener } from "./listeners.reactions.js";
 
@@ -65,14 +74,20 @@ export class DiscordMessageListener {
 
   async handle(data: DiscordRawMessageEvent, client: Client) {
     this.onEvent?.();
-    // This awaits only the durable append. Agent dispatch remains detached behind
-    // the ingress drain, so later gateway events never wait for a model turn.
     try {
       await this.handler(data, client);
     } catch (err) {
       const logger = this.logger ?? discordEventQueueLog;
       logger.error(danger(`discord handler failed: ${String(err)}`));
     }
+  }
+}
+
+export class DiscordMessageUpdateListener {
+  readonly type = GatewayDispatchEvents.MessageUpdate;
+
+  handle(data: ListenerDataByEvent[GatewayDispatchEvents.MessageUpdate], client: Client) {
+    applyDiscordHistoryEdit(client, data);
   }
 }
 
@@ -85,8 +100,6 @@ export class DiscordInteractionListener {
 
   async handle(data: DiscordInteractionEvent, client: Client) {
     this.onEvent?.();
-    // Hand off immediately so slash/component handling can wait on session locks
-    // or compaction without blocking later gateway events.
     void Promise.resolve()
       .then(() => client.handleInteraction(data))
       .catch((err: unknown) => {
@@ -100,11 +113,73 @@ type PresenceUpdateEvent = ListenerDataByEvent[GatewayDispatchEvents.PresenceUpd
 type GuildCreateEvent = Parameters<GuildCreateListener["handle"]>[0];
 type GuildDeleteEvent = ListenerDataByEvent[GatewayDispatchEvents.GuildDelete];
 type GuildPresenceState = { available: boolean; inferUnknownAsNewlyAvailable: boolean };
+type PresenceTargetChannel = Awaited<
+  ReturnType<typeof resolveFetchedDiscordThreadLikeChannelContext>
+>;
+
+async function isDiscordPresenceMemberAllowed(params: {
+  client: Client;
+  guildInfo: DiscordGuildEntryResolved;
+  guildId: string;
+  channelId: string;
+  userId: string;
+  allowNameMatching: boolean;
+}): Promise<{ allowed: boolean; channel?: PresenceTargetChannel }> {
+  const { client, guildInfo } = params;
+  let channelConfig = null;
+  let channel: PresenceTargetChannel | undefined;
+  if (hasConfiguredDiscordChannels(guildInfo.channels)) {
+    const fetched = await client.fetchChannel(params.channelId);
+    if (!fetched) {
+      return { allowed: false };
+    }
+    channel = await resolveFetchedDiscordThreadLikeChannelContext({
+      client,
+      channel: fetched,
+      channelIdFallback: params.channelId,
+    });
+    channelConfig = resolveDiscordChannelConfigWithFallback({
+      guildInfo,
+      channelId: params.channelId,
+      channelName: channel.channelName,
+      channelSlug: channel.channelSlug,
+      parentId: channel.isThreadChannel ? channel.threadParentId : channel.parentId,
+      parentName: channel.isThreadChannel ? channel.threadParentName : undefined,
+      parentSlug: channel.isThreadChannel ? channel.threadParentSlug : "",
+      scope: channel.isThreadChannel ? "thread" : "channel",
+    });
+  }
+  const sender = params.allowNameMatching
+    ? await client.fetchUser(params.userId).then((user) => ({
+        id: user.id,
+        name: user.username,
+        tag: formatDiscordUserTag(user),
+      }))
+    : { id: params.userId };
+  const access = (memberRoleIds: string[]) =>
+    resolveDiscordMemberAccessState({
+      channelConfig,
+      guildInfo,
+      memberRoleIds,
+      sender,
+      allowNameMatching: params.allowNameMatching,
+    });
+  const { hasAccessRestrictions, memberAllowed } = access([]);
+  if (!hasAccessRestrictions || memberAllowed) {
+    return { allowed: true, channel };
+  }
+  if (!(channelConfig?.roles ?? guildInfo.roles)?.length) {
+    return { allowed: false };
+  }
+  return {
+    allowed: access((await client.fetchMember(params.guildId, params.userId)).roles).memberAllowed,
+    channel,
+  };
+}
 
 export class DiscordPresenceListener {
   readonly type = GatewayDispatchEvents.PresenceUpdate;
   private readonly presenceBaseline: DiscordPresenceBaselineCache;
-  // Retain FIFO across reconnects; each latest chain also settles its predecessors at shutdown.
   private readonly pendingByGuildUser = new Map<string, Promise<void>>();
   private readonly pendingGuildSeeds = new Map<string, Promise<void>>();
   private readonly guildPresenceState = new Map<string, GuildPresenceState>();
@@ -121,6 +196,7 @@ export class DiscordPresenceListener {
       botUserId?: string;
       readPolicy?: DiscordLivePolicyReader;
       guildEntries?: Record<string, DiscordGuildEntryResolved>;
+      allowNameMatching?: boolean;
       nowMs?: () => number;
       cooldownStore?: PluginStateKeyedStore<number>;
       presenceBaseline?: DiscordPresenceBaselineCache;
@@ -141,7 +217,6 @@ export class DiscordPresenceListener {
       inferUnknownAsNewlyAvailable: false,
     });
     this.presenceBaseline.clearScope(data.id);
-    // Cache metadata before awaiting greeting policy so updates and READY retain dispatch order.
     if (data.unavailable !== true && "presences" in data && Array.isArray(data.presences)) {
       for (const presence of data.presences) {
         const userId = presence.user?.id;
@@ -183,8 +258,6 @@ export class DiscordPresenceListener {
     if (data.unavailable === true || !("presences" in data) || !Array.isArray(data.presences)) {
       return;
     }
-    // Discord documents snapshots above 75,000 members as partial. Unknown members from those
-    // guilds stay suppressed until an explicit offline update establishes the transition.
     state.inferUnknownAsNewlyAvailable = data.member_count <= 75_000;
     for (const presence of data.presences) {
       const userId = presence.user?.id;
@@ -229,8 +302,6 @@ export class DiscordPresenceListener {
 
   resetGatewaySession(): void {
     this.hasGatewayReset = true;
-    // A READY event starts a new Gateway session and rebuilds guild presence state. Hold emission
-    // during that rebuild so the re-observation burst cannot wake the agent per member.
     this.emissionGate.noteGatewaySessionReset(this.params.nowMs?.() ?? Date.now());
     this.presenceBaseline.clear();
     this.guildPresenceState.clear();
@@ -258,14 +329,14 @@ export class DiscordPresenceListener {
     }
     const policy = await this.params.readPolicy?.();
     const cfg = policy?.cfg ?? this.params.cfg;
-    const config = resolveDiscordGuildEntry({
+    const guildInfo = resolveDiscordGuildEntry({
       guildId: data.guild_id,
       guildEntries: policy ? policy.guildEntries : this.params.guildEntries,
-    })?.presenceEvents;
-    if (!config || config.enabled === false) {
+    });
+    const config = guildInfo?.presenceEvents;
+    if (!guildInfo || !config || config.enabled === false) {
       return;
     }
-    // Filter before every baseline read or write. Excluded traffic must not consume bounded state.
     if (config.users !== undefined && !config.users.includes(userId)) {
       return;
     }
@@ -280,8 +351,6 @@ export class DiscordPresenceListener {
     const lastEmittedAtMs = await this.cooldownStore.lookup(presenceKey);
     const nowMs = this.params.nowMs?.() ?? Date.now();
     const presenceScope = data.guild_id;
-    // A complete GUILD_CREATE lists currently online members. A later first-seen member is newly
-    // available to the guild, but may have joined after the snapshot; never assert prior offline.
     const availabilityKind = this.presenceBaseline.isOffline(presenceScope, presenceKey)
       ? "observed-offline"
       : this.guildPresenceState.get(data.guild_id)?.inferUnknownAsNewlyAvailable === true &&
@@ -314,21 +383,15 @@ export class DiscordPresenceListener {
     const reconnectGate = this.emissionGate.evaluateReconnectWindow(nowMs, gateOptions);
     if (!reconnectGate.allowed) {
       logSuppression(reconnectGate);
-      // Mark online so the member is not re-greeted at window end; a later observed
-      // offline-to-online transition still emits normally.
       this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
       return;
     }
 
-    // Reserve before Discord REST lookups so a presence storm cannot bypass the burst cap by
-    // filling the permission queue. Release every unqueued attempt; commit only after enqueue.
     const burstNowMs = this.params.nowMs?.() ?? Date.now();
     const burstGate = this.emissionGate.reserveBurst(data.guild_id, burstNowMs, gateOptions);
     if (!burstGate.allowed) {
       logSuppression(burstGate);
       if (burstGate.reason === "burst-pending") {
-        // Pending permission checks cap REST concurrency, but they are not emitted greetings.
-        // Keep this member retryable after a lookup settles instead of advancing its baseline.
         return;
       }
       this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
@@ -356,6 +419,18 @@ export class DiscordPresenceListener {
         this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
         return;
       }
+      const member = await isDiscordPresenceMemberAllowed({
+        client,
+        guildInfo,
+        guildId: data.guild_id,
+        channelId: presenceEvent.channelId,
+        userId,
+        allowNameMatching: policy?.allowNameMatching ?? this.params.allowNameMatching ?? false,
+      });
+      if (!member.allowed) {
+        this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
+        return;
+      }
       const canViewTargetChannel = await canViewDiscordGuildChannel(
         data.guild_id,
         presenceEvent.channelId,
@@ -367,8 +442,6 @@ export class DiscordPresenceListener {
         },
       );
       if (!canViewTargetChannel) {
-        // Presence is guild-wide. Require target-channel visibility so private channel greetings
-        // cannot be triggered by unrelated guild members.
         this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
         return;
       }
@@ -377,8 +450,6 @@ export class DiscordPresenceListener {
           ttlMs: DISCORD_PRESENCE_GREETING_COOLDOWN_MS,
         });
         if (!cooldownReserved) {
-          // Another live listener won the durable claim while this one awaited Discord. Treat the
-          // member as online locally so overlapping provider generations cannot retry the greeting.
           this.recordPresenceBaseline(data.guild_id, presenceKey, "online");
           return;
         }
@@ -415,6 +486,24 @@ export class DiscordPresenceListener {
           to: `channel:${presenceEvent.channelId}`,
           accountId: this.params.accountId,
         },
+        // Same guild, parent and channel facts a message turn in this channel carries,
+        // so the turn runs under that channel's tool policy. The wake has no sender: it is an
+        // unattributed host event and keeps the session principal's authority.
+        // (docs/concepts/session-tool.md)
+        groupSpace: data.guild_id,
+        ...(member.channel?.isThreadChannel
+          ? {
+              groupParentId: member.channel.threadParentId,
+              // A thread inherits its parent's entry; its own title never selects a name key.
+              groupChannel: member.channel.threadParentSlug
+                ? `#${member.channel.threadParentSlug}`
+                : undefined,
+            }
+          : {
+              groupChannel: member.channel?.channelSlug
+                ? `#${member.channel.channelSlug}`
+                : undefined,
+            }),
       });
       const accepted = await receipt.accepted;
       if (!accepted.ok) {
@@ -454,7 +543,6 @@ export class DiscordPresenceListener {
     if (!evictedGuildId) {
       return;
     }
-    // Only the guild whose authoritative marker was shed loses snapshot-absence evidence.
     const state = this.guildPresenceState.get(evictedGuildId);
     if (state) {
       state.inferUnknownAsNewlyAvailable = false;
@@ -536,8 +624,6 @@ export class DiscordThreadUpdateListener {
           return;
         }
 
-        // Claim before awaiting REST because listener jobs may overlap. Keep the newest claims
-        // bounded across long-lived gateway sessions so ordinary updates cannot grow memory forever.
         this.rejoinClaims.set(threadId, true);
         pruneMapToMaxSize(this.rejoinClaims, DISCORD_THREAD_REJOIN_CLAIM_MAX_ENTRIES);
         try {

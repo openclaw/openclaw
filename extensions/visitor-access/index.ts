@@ -1,7 +1,7 @@
-import { definePluginEntry, type OpenClawPluginApi } from "./api.js";
+import { definePluginEntry, type OpenClawPluginApi, type VisitorGrantLifetime } from "./api.js";
 import { createVisitorAccessReader } from "./src/access.js";
 import { VisitorPolicyClient } from "./src/cloudflare.js";
-import { visitorConfigSchema, visitorPluginSchema } from "./src/config.js";
+import { visitorConfigSchema, visitorLimitsSchema, visitorPluginSchema } from "./src/config.js";
 import { visitorErrorText } from "./src/errors.js";
 import type { VisitorGrant } from "./src/grant-record.js";
 import { resolveVisitorSignInUrl } from "./src/invite-result.js";
@@ -29,14 +29,15 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
   }
   const config = visitorConfigSchema.parse(api.pluginConfig);
   const lifetime = new AbortController();
+  let grantLifetime: VisitorGrantLifetime;
   const store = api.runtime.state.openKeyedStore<VisitorGrant>({
     namespace: "visitor-grants",
-    // Fixed storage bound survives config reload; maxVisitors controls admission.
     maxEntries: 500,
     overflowPolicy: "reject-new",
   });
   const service = new VisitorAccessService(
-    config,
+    () =>
+      visitorLimitsSchema.parse(api.runtime.config.current().plugins?.entries?.[api.id]?.config),
     store,
     new VisitorPolicyClient(
       config,
@@ -48,12 +49,11 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
     createVisitorAccessReader(api.runtime),
     api.runtime.gateway.resolveGitHubAccount,
     lifetime.signal,
+    (grantId) => grantLifetime.terminateGrant(grantId),
   );
   const runtime: VisitorRuntime = {
     service,
     async readInviter() {
-      // Best-effort attribution only. users.self uses the bound requester, never a tool argument,
-      // sender ID, or session owner. Unidentified/system turns must not borrow a human identity.
       try {
         const { profile } = await api.runtime.gateway.request<{
           profile: { id: string; displayName?: string | null };
@@ -72,14 +72,12 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
     errorText: (error) => visitorErrorText(error, config.apiToken),
   };
 
-  // Read only while setting up a welcome session, at most once per invitation.
   const welcome = new VisitorWelcome(
     service,
     api.runtime.gateway,
     () => api.runtime.config.current({ clone: true }),
     api.logger,
   );
-  // Pulled by the guest Control UI on load; params select nothing (see README "Welcome session").
   api.registerGatewayMethod(
     WELCOME_ENSURE_METHOD,
     async ({ client, respond }) => {
@@ -89,6 +87,10 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
   );
 
   api.registerGatewayAccessPolicy({
+    version: 2,
+    bindLifetime: (capability) => {
+      grantLifetime = capability;
+    },
     resume({ profile, grantId }) {
       return service.resume(profile.emails, grantId, profile.githubAccountIds);
     },
@@ -141,12 +143,10 @@ function registerVisitorPlugin(api: OpenClawPluginApi): void {
         void sweep();
       }, 3_600_000);
       interval.unref();
-      // Admission checks the loaded grant's expiry; provider cleanup need not delay connects.
       void sweep();
     })());
   };
   api.on("gateway_start", start);
-  // Services, unlike gateway hooks alone, stop on plugin hot replacement too.
   api.registerService({
     id: "visitor-access-expiry",
     start,
@@ -169,5 +169,11 @@ export default definePluginEntry({
   name: "Visitor Access",
   description: "Internal Cloudflare Access visitor grants with managed expiry.",
   configSchema: visitorPluginSchema,
+  reload: {
+    hotPrefixes: [
+      "plugins.entries.visitor-access.config.maxVisitors",
+      "plugins.entries.visitor-access.config.defaultTtlDays",
+    ],
+  },
   register: registerVisitorPlugin,
 });

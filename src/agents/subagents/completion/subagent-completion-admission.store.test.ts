@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   completeSessionDelivery,
   loadPendingSessionDeliveries,
@@ -12,31 +11,35 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import * as workerAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { forbidMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
-import {
-  bindSubagentRunGatewayOwners,
-  retryDeferredSubagentCompletionSource,
-} from "../registry/subagent-registry-gateway-owner.js";
-import { getSubagentActivationRuns, subagentRuns } from "../registry/subagent-registry-memory.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteOutcomeKnown,
   restoreSubagentRunsFromDisk,
 } from "../registry/subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
 import { readSubagentRun } from "../registry/subagent-registry.store.sqlite.js";
-import { admitSubagentCompletionDelivery } from "./subagent-completion-admission.store.js";
+import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
 import {
+  admitSubagentCompletionDelivery,
+  reconcileRetiredSubagentCancellation,
+  settleSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
+} from "./subagent-completion-admission.store.js";
+import {
+  failedRecords,
   seedSubagentCompletionDelivery,
   seedSubagentCompletionOwner,
   withSubagentCompletionWorkerState,
   records as requesterRecords,
   currentCompletionRun,
   armRequesterWake,
+  readCompletionSystemEvents,
   settleRequesterCompletionBatch,
   updateCompletionOwner,
 } from "./subagent-completion-admission.test-helpers.js";
@@ -44,6 +47,7 @@ import {
   admitCorrelatedSubagentSessionDelivery,
   settleCorrelatedSubagentDelivery,
 } from "./subagent-completion-delivery.js";
+import type { RequesterWakeCommittedWrite } from "./subagent-completion-mutation.types.js";
 
 function records() {
   const now = Date.now();
@@ -68,6 +72,7 @@ function records() {
       kind: "agentTurn",
       sessionKey: subagent.requesterSessionKey,
       message: "load native result at delivery time",
+      expectedMediaUrls: ["/tmp/completed-result.png"],
       messageId: "completion:1",
       idempotencyKey: "completion:1",
       owner: {
@@ -137,22 +142,13 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("native subagent completion worker admission", () => {
   it.each(["pending", "acknowledged", "failed"] as const)(
-    "preserves a legacy completion queue until its %s receipt reconciles",
+    "preserves produced media completion until its %s receipt reconciles",
     async (receipt) => {
-      await withAdmissionState(async ({ input, context, admit, owner, pending, runId }) => {
+      await withAdmissionState(async ({ input, context, admit, owner, pending }) => {
         await admit();
         if (receipt === "acknowledged") {
           await markSessionDeliverySettlement(input.queueEntry, "recovered", context);
         }
-        const gateway = createContext();
-        const resolver = () => gateway;
-        await bindSubagentRunGatewayOwners({
-          runs: subagentRuns,
-          entries: [...getSubagentActivationRuns(subagentRuns)],
-          resumedRuns: new Set(),
-          getGatewayContextResolver: () => resolver,
-          onRecovered: () => {},
-        });
         expect(owner()?.delivery).toMatchObject({
           status: "in_progress",
           queueId: input.queueEntry.id,
@@ -174,16 +170,56 @@ describe("native subagent completion worker admission", () => {
           await completeSessionDelivery(input.queueEntry.id, context);
         }
         expect(await pending()).toEqual([]);
-        await retryDeferredSubagentCompletionSource(
-          expectDefined(subagentRuns.get(runId), "settled completion"),
-        );
         expect(owner()?.delivery).toMatchObject({
-          status: receipt === "failed" ? "failed" : "delivered",
-          disposition: receipt === "failed" ? "permanent_failure" : "delivered",
+          status: "delivered",
+          disposition: "delivered",
         });
       });
     },
   );
+
+  it("keeps acknowledged legacy inference inert instead of settling its completion", async () => {
+    await withAdmissionState(async ({ input, context, admit, owner, pending }) => {
+      if (input.queueEntry.kind !== "agentTurn") {
+        throw new Error("Expected the legacy inference fixture");
+      }
+      delete input.queueEntry.expectedMediaUrls;
+      await admit();
+      const before = owner();
+      await markSessionDeliverySettlement(input.queueEntry, "recovered", context);
+      const queued = expectDefined((await pending())[0], "legacy inference receipt");
+      await settleCorrelatedSubagentDelivery(queued, "recovered", context);
+      expect(owner()).toEqual(before);
+      await expect(
+        settleSubagentCompletionDelivery({
+          subagent: expectDefined(subagentRuns.get(input.subagent.runId), "completion owner"),
+          queueId: queued.id,
+          context,
+        }),
+      ).rejects.toThrow("lost its produced delivery or native owner");
+      expect(owner()).toEqual(before);
+      expect(await pending()).toEqual([queued]);
+    });
+  });
+
+  it("reconciles an already-consumed pending history result", async () => {
+    await withAdmissionState(async ({ runId, owner, context }) => {
+      await updateCompletionOwner(runId, (current) => ({
+        ...current,
+        delivery: {
+          ...current.delivery!,
+          requesterDelivery: { state: "consumed", runId: "consumed-requester", at: Date.now() },
+        },
+      }));
+      expect(
+        await settleSubagentCompletionInHistory({
+          subagent: expectDefined(subagentRuns.get(runId), "consumed owner"),
+          context,
+        }),
+      ).toBe(true);
+      expect(owner()?.delivery?.status).toBe("delivered");
+    });
+  });
 
   it("commits queue and native owner atomically, then acknowledges replay without rewriting them", async () => {
     await withAdmissionState(async ({ input, database, admit, owner, runId }) => {
@@ -267,6 +303,32 @@ describe("native subagent completion worker admission", () => {
     });
   });
 
+  it("reconciles a retired cancellation only for the captured end time", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const { subagent } = failedRecords("cancelled", { status: "error", error: "stopped" });
+      const now = Date.now();
+      const endedAt = now - 9 * 24 * 60 * 60_000;
+      subagent.execution.endedAt = endedAt;
+      subagent.cleanupCompletedAt = endedAt;
+      subagent.completion = { required: true };
+      subagent.delivery = { status: "pending" };
+      subagent.killReconciliation = { killedAt: endedAt };
+      seedSubagentCompletionOwner({ subagent, databaseOptions: { database } });
+
+      const stale = copySubagentRunRuntimeOwner(subagent, structuredClone(subagent));
+      stale.execution.endedAt = endedAt - 1;
+      expect(await reconcileRetiredSubagentCancellation(stale, now)).toBe(false);
+      expect(readSubagentRun(database, subagent.runId)?.killReconciliation).toEqual({
+        killedAt: endedAt,
+      });
+      expect(await reconcileRetiredSubagentCancellation(subagent, now)).toBe(true);
+      expect(
+        expectDefined(readSubagentRun(database, subagent.runId), "retired owner")
+          .killReconciliation,
+      ).toBeUndefined();
+    });
+  });
+
   it("admits a raw-key completion independently of another agent's newer run", async () => {
     await withAdmissionState(async ({ input, database, admit, pending }) => {
       const { subagent, queueEntry, expected } = input;
@@ -347,6 +409,7 @@ describe("native subagent completion worker admission", () => {
                 kind: "agentTurn",
                 sessionKey: input.expected.requesterSessionKey,
                 message: "done",
+                expectedMediaUrls: ["/tmp/completed-result.png"],
                 messageId: "facade-completion",
               },
             });
@@ -421,15 +484,13 @@ it("settles a requester cohort after concurrently admitted children complete", a
       armRequesterWake(input, ids);
       seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
     }
-    const acknowledged = createDeferredCore();
-    const release = createDeferredCore();
+    const acknowledgedGate = createEnteredGate();
     let held = false;
     using _ = probe.command(stateWorker, async (command, executeOptions, scope) => {
       const receipt = await scope.execute(command, executeOptions);
       if (command.type === "subagents.persistChanges" && !held) {
         held = true;
-        acknowledged.resolve();
-        await release.promise;
+        await acknowledgedGate.hold();
       }
       return receipt;
     });
@@ -455,9 +516,9 @@ it("settles a requester cohort after concurrently admitted children complete", a
       assertCurrent: () => {},
     });
     try {
-      await Promise.race([acknowledged.promise, Promise.all(completions)]);
+      await Promise.race([acknowledgedGate.entered, Promise.all(completions)]);
       expect(currentCompletionRun(inputs[0]!).execution.status).toBe("running");
-      release.resolve();
+      acknowledgedGate.release();
       await Promise.all(completions);
       await expect(settled).resolves.toEqual({ applied: true, publication: "published" });
       await updateCompletionOwner(ids[0]!, (current) => ({
@@ -481,9 +542,42 @@ it("settles a requester cohort after concurrently admitted children complete", a
         expect(stored.get(input.subagent.runId)?.requesterSettleWake).toBeUndefined();
       }
     } finally {
-      release.resolve();
+      acknowledgedGate.release();
       await Promise.allSettled([...completions, settled]);
     }
+  });
+});
+
+it("retains a committed settlement without another parent input after publication fails", async () => {
+  await withSubagentCompletionWorkerState(async (database) => {
+    const { subagent } = armRequesterWake(requesterRecords());
+    seedSubagentCompletionOwner({ subagent, databaseOptions: { database } });
+    let committed: RequesterWakeCommittedWrite | undefined;
+    const settle = (onPublished: () => void) =>
+      settleRequesterCompletionBatch({
+        entries: [subagent],
+        outcome: { delivered: false, path: "none", error: "Requester unavailable" },
+        committed,
+        onCommitted: (receipt) => {
+          committed = receipt;
+        },
+        onPublished,
+      });
+    await expect(
+      settle(() => {
+        throw new Error("Synthetic publication observer failure");
+      }),
+    ).rejects.toMatchObject({ outcome: "committed", publication: "published" });
+    expect(readCompletionSystemEvents(database)).toEqual([]);
+    expect(subagentRuns.get(subagent.runId)?.delivery).toMatchObject({
+      status: "delivered",
+      disposition: "delivered",
+    });
+    database.db.exec(
+      "CREATE TRIGGER reject_replay BEFORE UPDATE ON subagent_runs BEGIN SELECT RAISE(ABORT, 'outcome replayed'); END",
+    );
+    await expect(settle(() => {})).resolves.toEqual({ applied: true, publication: "published" });
+    expect(readCompletionSystemEvents(database)).toEqual([]);
   });
 });
 

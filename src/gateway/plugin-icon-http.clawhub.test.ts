@@ -1,9 +1,7 @@
 import { writeFileSync } from "node:fs";
-import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { bindHttpResponseAuthority } from "./http-request-authority.js";
 import { createTestGatewayHttpServer } from "./http-server.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -14,12 +12,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./http-utils.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./http-utils.js")>()),
-  authorizeControlUiReadRequestOrReply: ({ res }: { res: ServerResponse }) =>
-    bindHttpResponseAuthority(
-      { authMethod: "token", operatorScopes: ["operator.admin", "operator.read"] },
-      res,
-      () => true,
-    ),
+  authorizeControlUiReadRequestOrReply: () => ({
+    authMethod: "token",
+    operatorScopes: ["operator.admin", "operator.read"],
+  }),
 }));
 
 vi.mock("../media/fetch.js", async (importOriginal) => ({
@@ -57,8 +53,8 @@ const iconFixtureDir = fixtureDirs.make("openclaw-plugin-clawhub-icon-");
 const localIconPath = path.join(iconFixtureDir, "icon.png");
 const localSource = { kind: "file", path: localIconPath, rootPath: iconFixtureDir };
 const imageResult = { buffer: PNG_BYTES, contentType: "image/png" };
-const metadata = (icon: string | null = packageUrl, image = publisherUrl) =>
-  Response.json({ package: { name: packageName, icon }, owner: { image } });
+const metadata = (icon: string | null = packageUrl) =>
+  Response.json({ package: { name: packageName, icon }, owner: { image: publisherUrl } });
 const server = createTestGatewayHttpServer((req, res) =>
   handlePluginIconHttpRequest(req, res, {
     auth: { mode: "token", token: "test-token", allowTailscale: false },
@@ -80,16 +76,19 @@ beforeEach(() => {
   mocks.resolveIconSource.mockReset().mockResolvedValue([source]);
   mocks.fetchMetadata.mockReset().mockImplementation(async () => metadata());
   mocks.readRemoteMediaBuffer.mockReset().mockResolvedValue(imageResult);
-  vi.stubGlobal("fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.href === metadataUrl) {
-      return mocks.fetchMetadata(input, init);
-    }
-    if (url.origin === `http://127.0.0.1:${port}`) {
-      return realFetch(input, init);
-    }
-    throw new Error(`Unexpected icon fixture request: ${url.origin}${url.pathname}`);
-  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.href === metadataUrl) {
+        return mocks.fetchMetadata(input, init);
+      }
+      if (url.origin === `http://127.0.0.1:${port}`) {
+        return realFetch(input, init);
+      }
+      throw new Error(`Unexpected icon fixture request: ${url.origin}${url.pathname}`);
+    }),
+  );
 });
 
 afterEach(() => vi.unstubAllGlobals());

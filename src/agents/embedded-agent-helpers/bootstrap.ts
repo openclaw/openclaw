@@ -1,98 +1,19 @@
-/**
- * Builds and sanitizes bootstrap context inserted into embedded-agent sessions.
- */
+import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sliceUtf16Safe, truncateUtf16Safe } from "../../utils.js";
 import { resolveAgentConfig } from "../agent-scope.js";
+import type { BootstrapInjectionStat } from "../bootstrap-budget.types.js";
+import type { ModelProfileWorkspaceContext } from "../model-profile.types.js";
 import type { WorkspaceBootstrapFile } from "../workspace.js";
 import { DEFAULT_BOOTSTRAP_MAX_CHARS } from "./bootstrap-limits.js";
 import type { EmbeddedContextFile } from "./context-file.js";
 
-type ContentBlockWithSignature = {
-  thought_signature?: unknown;
-  thoughtSignature?: unknown;
-  [key: string]: unknown;
-};
-
-type ThoughtSignatureSanitizeOptions = {
-  allowBase64Only?: boolean;
-  includeCamelCase?: boolean;
-};
-
-function isBase64Signature(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return false;
-  }
-  const compact = trimmed.replace(/\s+/g, "");
-  if (!/^[A-Za-z0-9+/=_-]+$/.test(compact)) {
-    return false;
-  }
-  const isUrl = compact.includes("-") || compact.includes("_");
-  try {
-    const buf = Buffer.from(compact, isUrl ? "base64url" : "base64");
-    if (buf.length === 0) {
-      return false;
-    }
-    const encoded = buf.toString(isUrl ? "base64url" : "base64");
-    const normalize = (input: string) => input.replace(/=+$/g, "");
-    return normalize(encoded) === normalize(compact);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Strips Claude-style thought_signature fields from content blocks.
- *
- * Gemini expects thought signatures as base64-encoded bytes, but Claude stores message ids
- * like "msg_abc123...". We only strip "msg_*" to preserve any provider-valid signatures.
- */
-export function stripThoughtSignatures<T>(
-  content: T,
-  options?: ThoughtSignatureSanitizeOptions,
-): T {
-  if (!Array.isArray(content)) {
-    return content;
-  }
-  const allowBase64Only = options?.allowBase64Only ?? false;
-  const includeCamelCase = options?.includeCamelCase ?? false;
-  const signatureKeys = ["thought_signature", ...(includeCamelCase ? ["thoughtSignature"] : [])];
-  const shouldStripSignature = (value: unknown): boolean => {
-    if (!allowBase64Only) {
-      return typeof value === "string" && value.startsWith("msg_");
-    }
-    return typeof value !== "string" || !isBase64Signature(value);
-  };
-  return content.map((block) => {
-    if (!block || typeof block !== "object") {
-      return block;
-    }
-    const rec = block as ContentBlockWithSignature;
-    const strippedKeys = signatureKeys.filter((key) => shouldStripSignature(rec[key]));
-    if (strippedKeys.length === 0) {
-      return block;
-    }
-    const next = { ...rec };
-    for (const key of strippedKeys) {
-      delete next[key];
-    }
-    return next;
-  }) as T;
-}
-
 const DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS = 60_000;
-// USER.md stays directive-sized so profile guidance cannot crowd out project
-// rules or durable facts from the shared bootstrap budget.
 export const USER_BOOTSTRAP_MAX_CHARS = 4_000;
 const MIN_BOOTSTRAP_FILE_BUDGET_CHARS = 64;
-// Ratios split `contentBudget` (= maxChars − marker.length − join separators), not `maxChars`.
-// The marker and "\n" separators are already reserved before this split runs; these ratios
-// only divide what's left between head and tail. Ratios sum to 1.0 — the iteration loop,
-// post-loop guard, and final `truncateUtf16Safe` clamp absorb any `Math.floor` residue.
 const BOOTSTRAP_HEAD_RATIO = 0.75;
 const BOOTSTRAP_TAIL_RATIO = 0.25;
 const MIN_BOOTSTRAP_TRIMMED_CONTENT_CHARS = 16;
@@ -114,8 +35,6 @@ type TrimBootstrapResult = {
   originalLength: number;
 };
 
-// Rendered text is bounded; compact warning identities live for the process so
-// cache eviction or a session reset cannot re-emit the same truncation warning.
 const trimmedBootstrapCache = new Map<string, TrimBootstrapResult>();
 const MAX_TRIMMED_BOOTSTRAP_ENTRIES = 256;
 const warnedBootstrapTruncations = new Set<string>();
@@ -209,7 +128,6 @@ function trimAgentsBootstrapContent(trimmed: string, maxChars: number): string {
   let headChars = Math.floor(maxChars * AGENTS_POLICY_HEAD_RATIO);
   let tailChars = Math.floor(maxChars * AGENTS_POLICY_TAIL_RATIO);
   let digestBudget = Math.floor(maxChars * AGENTS_POLICY_DIGEST_RATIO);
-  // Budget refinement reselects these distinct source-ordered lines without reparsing them.
   const candidates: PolicyDigestCandidate[] = [];
   if (!(digestBudget <= 0)) {
     let lastProseLine: string | null = null;
@@ -220,11 +138,9 @@ function trimAgentsBootstrapContent(trimmed: string, maxChars: number): string {
         continue;
       }
       if (/^\s*(?:`{3,}|~{3,})/u.test(line)) {
-        // Framing cannot cross a fence boundary.
         lastProseLine = null;
       } else if (isPolicyDigestCandidate(line)) {
         candidates.push({
-          // Select framing and its candidate as one indivisible text unit.
           text: lastProseLine === null ? line : `${lastProseLine}\n${line}`,
           highPriority: AGENTS_POLICY_DIGEST_HIGH_PRIORITY_PATTERN.test(line),
         });
@@ -369,12 +285,45 @@ function clampToBudget(content: string, budget: number): string {
     : `${truncateUtf16Safe(content, budget - 1)}…`;
 }
 
+export function prepareBootstrapProfileBudget(defaults?: ModelProfileWorkspaceContext) {
+  if (!defaults) {
+    return undefined;
+  }
+  // Keep accounting beside the rendered text, never in the model-visible prefix or its cache key.
+  return {
+    defaults,
+    limits: new Map<string, NonNullable<BootstrapInjectionStat["profileBudget"]>>(),
+  };
+}
+
+export type BootstrapProfileBudget = ReturnType<typeof prepareBootstrapProfileBudget>;
+
+function profileFileLimit(
+  file: Omit<WorkspaceBootstrapFile, "name"> & { name: string },
+  filePath: string,
+  budget: NonNullable<BootstrapProfileBudget>,
+) {
+  const root = file.origin?.rootPath;
+  if (
+    !root ||
+    file.origin?.kind !== "agent-workspace" ||
+    file.personalUser ||
+    !Object.hasOwn(budget.defaults.files, file.name) ||
+    filePath !== path.join(root, file.name)
+  ) {
+    return undefined;
+  }
+  const limits: Readonly<Partial<Record<string, number>>> = budget.defaults.files;
+  return limits[file.name];
+}
+
 export function buildBootstrapContextFiles(
   files: (Omit<WorkspaceBootstrapFile, "name"> & { name: string })[],
   opts?: {
     warn?: (message: string, dedupeKey?: string) => void;
     maxChars?: number;
     totalMaxChars?: number;
+    profileBudget?: BootstrapProfileBudget;
   },
 ): EmbeddedContextFile[] {
   const maxChars = opts?.maxChars ?? DEFAULT_BOOTSTRAP_MAX_CHARS;
@@ -383,6 +332,8 @@ export function buildBootstrapContextFiles(
     Math.floor(opts?.totalMaxChars ?? Math.max(maxChars, DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS)),
   );
   let remainingTotalChars = totalMaxChars;
+  const budget = opts?.profileBudget;
+  let remainingProfileChars = budget?.defaults.totalMaxChars ?? 0;
   const result: EmbeddedContextFile[] = [];
   for (const file of files) {
     if (remainingTotalChars <= 0) {
@@ -395,7 +346,21 @@ export function buildBootstrapContextFiles(
       );
       continue;
     }
+    const limit = budget && profileFileLimit(file, pathValue, budget);
+    if (budget && limit !== undefined) {
+      budget.limits.set(pathValue, { maxChars: limit, remainingChars: remainingProfileChars });
+      if (remainingProfileChars <= 0) {
+        continue;
+      }
+    }
+    const availableChars =
+      limit === undefined
+        ? remainingTotalChars
+        : Math.min(limit, remainingTotalChars, remainingProfileChars);
     const appendContext = (content: string, includePersonalUser = false) => {
+      if (limit !== undefined) {
+        remainingProfileChars -= content.length;
+      }
       remainingTotalChars = Math.max(0, remainingTotalChars - content.length);
       result.push({
         path: pathValue,
@@ -403,9 +368,14 @@ export function buildBootstrapContextFiles(
         ...(includePersonalUser && file.personalUser ? { personalUser: file.personalUser } : {}),
       });
     };
+    const fileBudget =
+      file.name?.toLowerCase() === USER_BOOTSTRAP_FILENAME.toLowerCase()
+        ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
+        : maxChars;
+    const fileMaxChars = Math.max(1, Math.min(fileBudget, availableChars));
     if (file.missing) {
       const missingText = `[MISSING] Expected at: ${pathValue}`;
-      const cappedMissingText = clampToBudget(missingText, remainingTotalChars);
+      const cappedMissingText = clampToBudget(missingText, fileMaxChars);
       if (!cappedMissingText) {
         break;
       }
@@ -418,12 +388,6 @@ export function buildBootstrapContextFiles(
       );
       break;
     }
-    const fileBudget =
-      file.name?.toLowerCase() === USER_BOOTSTRAP_FILENAME.toLowerCase()
-        ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
-        : maxChars;
-    const fileMaxChars = Math.max(1, Math.min(fileBudget, remainingTotalChars));
-    // Personal instructions are indivisible: never turn a cut-off directive into new policy.
     if (file.personalUser && (file.content ?? "").trimEnd().length > fileMaxChars) {
       opts?.warn?.("Personal USER.md exceeds the bootstrap budget; using shared defaults.");
       continue;
@@ -456,18 +420,32 @@ export function buildBootstrapContextFiles(
   return result;
 }
 
-/** Builds bounded context files from already-resolved bootstrap file metadata. */
+type BootstrapFileOptions = {
+  config?: OpenClawConfig;
+  agentId?: string | null;
+  profileBudget?: BootstrapProfileBudget;
+  warn?: (message: string) => void;
+};
+export function resolveBootstrapFileLimits(params: BootstrapFileOptions) {
+  const maxChars = resolveBootstrapCharLimit(params.config, params.agentId, "bootstrapMaxChars", 0);
+  const totalMaxChars = resolveBootstrapCharLimit(
+    params.config,
+    params.agentId,
+    "bootstrapTotalMaxChars",
+    0,
+  );
+  return {
+    maxChars: maxChars || DEFAULT_BOOTSTRAP_MAX_CHARS,
+    totalMaxChars: totalMaxChars || DEFAULT_BOOTSTRAP_TOTAL_MAX_CHARS,
+    // Either explicit limit opts out of the coupled preset, even when set to today's default.
+    profileBudget: maxChars || totalMaxChars ? undefined : params.profileBudget,
+    warn: params.warn,
+  };
+}
+
 export function buildBootstrapContextForFiles(
   bootstrapFiles: WorkspaceBootstrapFile[],
-  params: {
-    config?: OpenClawConfig;
-    agentId?: string | null;
-    warn?: (message: string) => void;
-  },
+  params: BootstrapFileOptions,
 ): EmbeddedContextFile[] {
-  return buildBootstrapContextFiles(bootstrapFiles, {
-    maxChars: resolveBootstrapMaxChars(params.config, params.agentId),
-    totalMaxChars: resolveBootstrapTotalMaxChars(params.config, params.agentId),
-    warn: params.warn,
-  });
+  return buildBootstrapContextFiles(bootstrapFiles, resolveBootstrapFileLimits(params));
 }

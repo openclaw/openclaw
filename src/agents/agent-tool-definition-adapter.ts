@@ -1,20 +1,20 @@
 import {
+  extractErrorCode,
+  formatErrorMessage,
+  readErrorName,
+} from "@openclaw/normalization-core/error-coercion";
+import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
+  copyInternalToolRepeatArguments,
 } from "../../packages/agent-core/src/internal-hooks.js";
-/**
- * Owns hook execution, client-tool delegation, result coercion, and safe
- * logging for failed tool calls.
- */
+import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { logDebug, logError } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { isPlainObject } from "../utils.js";
-import {
-  captureAgentToolSourceExecutionGuard,
-  runAgentToolSourceExecutionGuard,
-} from "./agent-tool-source-execution-guard.js";
+import { runAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import {
   buildBlockedToolResult,
@@ -36,28 +36,22 @@ import {
   getCodeModeExecBeforeHookMetadata,
   normalizeCodeModeExecBeforeHookParams,
 } from "./code-mode-control-tools.js";
-import type { ClientToolDefinition } from "./embedded-agent-runner/run/params.js";
+import type { ClientToolDefinition } from "./command/shared-types.js";
 import { readNodePermissionError } from "./node-permission-error.js";
-import { projectAgentToolDefinition } from "./prepared-tool-surface.js";
+import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
+import { isExecLikeToolName } from "./tool-error-summary.js";
+import { ToolInputError } from "./tool-input-error.js";
+import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
-import { jsonResult, payloadTextResult, ToolInputError } from "./tools/common.js";
-
-function captureSourceInvocationGuard(tool: AnyAgentTool, signal?: AbortSignal): () => void {
-  const assertCurrent = captureAgentToolSourceExecutionGuard(signal);
-  return () => {
-    assertCurrent();
-    runAgentToolSourceExecutionGuard(tool);
-  };
-}
+import { jsonResult, payloadTextResult } from "./tools/tool-results.js";
 
 type ToolExecuteArgs = Parameters<ToolDefinition["execute"]>;
 const toolDefinitionSources = new WeakMap<ToolDefinition, AnyAgentTool>();
 
-/** Policy follows the concrete registered definition back to its runtime-owned source. */
 export function getToolDefinitionSource(definition: ToolDefinition): AnyAgentTool | undefined {
   return toolDefinitionSources.get(definition);
 }
@@ -80,10 +74,13 @@ function buildToolExecutionErrorResult(params: {
   cause?: unknown;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
+  const execDenied =
+    isExecLikeToolName(params.toolName) && extractErrorCode(params.cause) === "SYSTEM_RUN_DENIED";
   return jsonResult({
     status: "error",
     tool: params.toolName,
-    error: params.message,
+    error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
+    ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }
@@ -113,15 +110,16 @@ async function executeAdaptedToolOperation(params: {
     }
     const described = describeToolExecutionError(err);
     const operatorHint = described.operatorHint ? ` ${described.operatorHint}` : "";
-    // Operator-only: the hint names containment configuration and stays out of the
-    // model-visible result below.
-    logError(`[tools] ${params.normalizedToolName} failed:${operatorHint}`);
+    const name = readErrorName(err);
+    const diagnostic = formatErrorMessage(err, { includeCode: true });
+    logError(
+      `[tools] ${params.normalizedToolName} failed: ${name ? `${name}: ` : ""}${diagnostic}${operatorHint}`,
+    );
     const result = buildToolExecutionErrorResult({
       toolName: params.normalizedToolName,
       message: described.message,
       cause: err,
     });
-    // Error presentation must preserve private execution and content provenance.
     return typeof err === "object" && err !== null
       ? copyInternalToolResultState(err, result)
       : result;
@@ -143,54 +141,11 @@ function attachAdapterExecutionPreparer<T extends ToolDefinition>(definition: T)
   );
 }
 
-export const CLIENT_TOOL_NAME_CONFLICT_PREFIX = "client tool name conflict:";
-
-export function findClientToolNameConflicts(params: {
-  tools: ClientToolDefinition[];
-  existingToolNames?: Iterable<string>;
-}): string[] {
-  const existingNormalized = new Set<string>();
-  for (const name of params.existingToolNames ?? []) {
-    const trimmed = name.trim();
-    if (trimmed) {
-      existingNormalized.add(normalizeToolPolicyName(trimmed));
-    }
-  }
-
-  const conflicts = new Set<string>();
-  const seenClientNames = new Map<string, string>();
-  for (const tool of params.tools) {
-    const rawName = (tool.function?.name ?? "").trim();
-    if (!rawName) {
-      continue;
-    }
-    const normalizedName = normalizeToolPolicyName(rawName);
-    if (existingNormalized.has(normalizedName)) {
-      conflicts.add(rawName);
-    }
-    const priorClientName = seenClientNames.get(normalizedName);
-    if (priorClientName) {
-      conflicts.add(priorClientName);
-      conflicts.add(rawName);
-      continue;
-    }
-    seenClientNames.set(normalizedName, rawName);
-  }
-  return Array.from(conflicts);
-}
-
-/** Detect client tool conflict errors without depending on object identity. */
-export function isClientToolNameConflictError(err: unknown): err is Error {
-  return err instanceof Error && err.message.startsWith(CLIENT_TOOL_NAME_CONFLICT_PREFIX);
-}
-
 export function toToolDefinitions(
   tools: AnyAgentTool[],
   hookContext?: HookContext,
   abortSignal?: AbortSignal,
 ): ToolDefinition[] {
-  // Adaptation installs policy hooks outside source tools. Bind their lifetime
-  // here too, so revoked generations cannot leave approvals waiting upstream.
   const resolveAbortSignal = (signal?: AbortSignal) =>
     signal && abortSignal ? AbortSignal.any([signal, abortSignal]) : (signal ?? abortSignal);
   return tools.map((tool) => {
@@ -202,11 +157,12 @@ export function toToolDefinitions(
     const definition = {
       ...projectAgentToolDefinition(tool),
       prepareArguments: tool.prepareArguments,
+      interruptible: tool.interruptible,
       execute: async (...args: ToolExecuteArgs): Promise<AgentToolResult<unknown>> => {
         const [toolCallId, params, callSignal, onUpdate] = args;
         const signal = resolveAbortSignal(callSignal);
         signal?.throwIfAborted();
-        const assertSourceCurrent = captureSourceInvocationGuard(tool, signal);
+        runAgentToolSourceExecutionGuard(tool);
         const control = readInternalExecutionControl(args[4]);
         recordStructuredReplayTrustForToolCall(toolCallId, tool, hookContext?.runId);
         let executeParams = params;
@@ -264,17 +220,19 @@ export function toToolDefinitions(
               if (decision && !decision.launch) {
                 return { content: [], details: { status: "skipped" } };
               }
-              assertSourceCurrent();
+              signal?.throwIfAborted();
               decision?.start?.();
               recordAdjustedParamsForToolCall(toolCallId, executeParams, hookContext?.runId);
             }
-            assertSourceCurrent();
+            signal?.throwIfAborted();
             return await tool.execute(toolCallId, executeParams, signal, onUpdate);
           },
         });
       },
     } satisfies ToolDefinition;
+    copyInternalToolRepeatArguments(tool, definition);
     toolDefinitionSources.set(definition, tool);
+    copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
     if (!sourcePreparer) {
@@ -282,7 +240,6 @@ export function toToolDefinitions(
     }
     return attachInternalToolExecutionPreparer(definition, async (params) => {
       const signal = resolveAbortSignal(params.signal);
-      const assertSourceCurrent = captureSourceInvocationGuard(tool, signal);
       signal?.throwIfAborted();
       recordStructuredReplayTrustForToolCall(params.toolCallId, tool, hookContext?.runId);
       const settle = (run: () => Promise<unknown>) =>
@@ -316,7 +273,7 @@ export function toToolDefinitions(
       };
       let prepared: Awaited<ReturnType<typeof sourcePreparer>>;
       try {
-        assertSourceCurrent();
+        runAgentToolSourceExecutionGuard(tool);
         prepared = await sourcePreparer({
           toolCallId: params.toolCallId,
           args: params.args,
@@ -334,9 +291,9 @@ export function toToolDefinitions(
         kind: "ready",
         args: ready.args,
         execute: (onImplementationStart) =>
-          settle(async () => {
-            assertSourceCurrent();
-            return await ready.execute(onImplementationStart);
+          settle(() => {
+            signal?.throwIfAborted();
+            return ready.execute(onImplementationStart);
           }),
         dispose: ready.dispose,
       };
@@ -395,7 +352,7 @@ export function toClientToolDefinitions(
       parameters: func.parameters as ToolDefinition["parameters"],
       execute: async (...args: ToolExecuteArgs): Promise<AgentToolResult<unknown>> => {
         const [toolCallId, params, signal] = args;
-        const assertSourceCurrent = captureAgentToolSourceExecutionGuard(signal);
+        signal?.throwIfAborted();
         const control = readInternalExecutionControl(args[4]);
         recorder?.reserve?.(toolCallId, func.name);
         try {
@@ -420,14 +377,12 @@ export function toClientToolDefinitions(
             throw new Error(outcome.reason);
           }
           const paramsRecord = coerceParamsRecord(outcome.params, func.parameters);
-          // Client-hosted tools have no tool-owned finalizer, so hook reconciliation
-          // produces the canonical execution shape consumed here.
           const decision = control ? await control.pause(paramsRecord) : undefined;
           if (decision && !decision.launch) {
             recorder?.discard?.(toolCallId, func.name);
             return { content: [], details: { status: "skipped" } };
           }
-          assertSourceCurrent();
+          signal?.throwIfAborted();
           decision?.start?.();
           if (typeof onClientToolCall === "function") {
             onClientToolCall(func.name, paramsRecord);
@@ -447,7 +402,6 @@ export function toClientToolDefinitions(
           }
           throw err;
         }
-        // Return a terminal pending result; the client will execute the tool.
         return {
           ...jsonResult({
             status: "pending",

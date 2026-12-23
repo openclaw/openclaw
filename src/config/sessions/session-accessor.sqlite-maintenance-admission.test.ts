@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { expect, test, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runExclusiveSqliteTranscriptArchiveWorker as runArchive } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationResult } from "./session-accessor.sqlite-lifecycle-types.js";
@@ -22,7 +23,6 @@ const options = {
   env: { OPENCLAW_STATE_DIR: "/synthetic/maintenance-admission" },
 };
 
-// Only storage boundaries are substituted; both FIFOs and request context restoration are real.
 vi.mock("../../infra/node-sqlite.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/node-sqlite.js")>()),
   openNodeSqliteDatabase: () => {
@@ -54,10 +54,21 @@ vi.mock("../../state/openclaw-agent-db.js", async (importOriginal) => {
         : actual.getOpenClawAgentDatabaseIfOpen(request),
   };
 });
-vi.mock("../../state/openclaw-agent-db-identity.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../state/openclaw-agent-db-identity.js")>()),
-  readOpenClawAgentDatabaseIdentity: () => ({ filename: options.path }),
-}));
+vi.mock("../../state/openclaw-agent-db-identity.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/openclaw-agent-db-identity.js")>();
+  return {
+    ...actual,
+    readOpenClawAgentDatabaseIdentity: (): ReturnType<
+      typeof actual.readOpenClawAgentDatabaseIdentity
+    > => ({
+      identity: "synthetic-file",
+      birthtime: undefined,
+      incarnation: "synthetic-connection",
+      filename: options.path,
+      canonicalPath: options.path,
+    }),
+  };
+});
 vi.mock("../../state/openclaw-agent-db-validation-cache.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/openclaw-agent-db-validation-cache.js")>()),
   getOpenClawAgentDatabaseValidation: () => undefined,
@@ -100,8 +111,7 @@ test("maintenance preparation yields to foreground writes and retains commit adm
   const checkpoints = new Map(
     ["preparation", "validation-gap", "commit-gap"].map((name) => [name, createDeferredCore()]),
   );
-  const archiveEntered = createDeferredCore();
-  const releaseArchive = createDeferredCore();
+  const archiveEnteredGate = createEnteredGate();
   const admissions: number[] = [];
   const order: string[] = [];
   const foreground = ["preceding-writer", "preparation-writer", "validation-writer"];
@@ -146,11 +156,8 @@ test("maintenance preparation yields to foreground writes and retains commit adm
       dispatch: () => worker.postMessage({ type: "start" }, []),
     }),
   );
-  const earlierArchive = runArchive(async () => {
-    archiveEntered.resolve();
-    await releaseArchive.promise;
-  });
-  await archiveEntered.promise;
+  const earlierArchive = runArchive(archiveEnteredGate.wait);
+  await archiveEnteredGate.entered;
   const finalization = runSqliteSessionReclamation({
     onWorkerResult: () => {
       order.push("published");
@@ -166,14 +173,12 @@ test("maintenance preparation yields to foreground writes and retains commit adm
   const settledFinalization = finalization.then(() => {
     throw new Error("Finalization settled before its protocol checkpoint");
   });
-  // Observe early failure while any protocol checkpoint is pending.
   void settledFinalization.catch(() => {});
   const waitFor = (checkpoint: string) =>
     Promise.race([checkpoints.get(checkpoint)!.promise, settledFinalization]);
   try {
-    // A preceding archive request can still acquire this store's writer.
     await write("preceding-writer");
-    releaseArchive.resolve();
+    archiveEnteredGate.release();
     await earlierArchive;
     await waitFor("preparation");
     void write("preparation-writer");
@@ -192,7 +197,7 @@ test("maintenance preparation yields to foreground writes and retains commit adm
     expect(order).toEqual([...foreground, "published", "later-writer"]);
     expect(storage.release).toHaveBeenCalledOnce();
   } finally {
-    releaseArchive.resolve();
+    archiveEnteredGate.release();
     worker.postMessage({ type: "settle" }, []);
     await Promise.allSettled([earlierArchive, finalization, ...writers]);
     await worker.terminate();

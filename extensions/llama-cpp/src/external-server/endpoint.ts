@@ -1,9 +1,7 @@
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
-import { LLAMA_SERVER_DEFAULT_ORIGIN } from "./defaults.js";
+import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
 
-/** Resolves the server origin and its OpenAI-compatible `/v1` inference base. */
-export function resolveLlamaServerEndpoint(configuredBaseUrl?: string) {
-  const configured = configuredBaseUrl?.trim() || LLAMA_SERVER_DEFAULT_ORIGIN;
+function parseLlamaServerUrl(configured: string) {
   const parsed = new URL(
     /^[a-z][a-z\d+.-]*:\/\//iu.test(configured) ? configured : `http://${configured}`,
   );
@@ -13,7 +11,30 @@ export function resolveLlamaServerEndpoint(configuredBaseUrl?: string) {
   if (parsed.username || parsed.password) {
     throw new TypeError("llama-server base URL must not contain credentials");
   }
+  return parsed;
+}
 
+export function matchesLlamaServerModelEndpoint(
+  modelBaseUrl: string | undefined,
+  inferenceBaseUrl: string,
+) {
+  const override = modelBaseUrl?.trim();
+  if (!override) {
+    return true;
+  }
+  // Model overrides go straight to the client. Only provider setup adds /v1
+  // and removes query parameters, so those differences must keep routes apart.
+  const url = parseLlamaServerUrl(override);
+  url.pathname = url.pathname.replace(/\/+$/u, "");
+  return url.href === inferenceBaseUrl;
+}
+
+export function resolveLlamaServerEndpoint(
+  configuredBaseUrl?: string,
+  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
+) {
+  const configured = configuredBaseUrl?.trim() || server.defaultOrigin;
+  const parsed = parseLlamaServerUrl(configured);
   const pathname = parsed.pathname.replace(/\/+$/u, "").replace(/\/v1$/iu, "");
   parsed.pathname = pathname || "/";
   parsed.search = "";
@@ -25,11 +46,11 @@ export function resolveLlamaServerEndpoint(configuredBaseUrl?: string) {
   };
 }
 
-/** Canonicalizes persisted provider config for the shared OpenAI transport. */
 export function normalizeLlamaServerProviderConfig(
   provider: ModelProviderConfig,
+  server: LlamaServerIdentity = LLAMA_CPP_SERVER,
 ): ModelProviderConfig {
-  const endpoint = resolveLlamaServerEndpoint(provider.baseUrl);
+  const endpoint = resolveLlamaServerEndpoint(provider.baseUrl, server);
   const request = provider.request ?? {};
   const normalizedRequest =
     typeof request.allowPrivateNetwork === "boolean"

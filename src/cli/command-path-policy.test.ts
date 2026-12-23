@@ -52,7 +52,7 @@ function expectProxy(args: string[], expected: "default" | "bypass") {
 describe("command-path-policy", () => {
   it("keeps config-only agent commands on config-only startup", () => {
     const agentPolicy = resolveCliCommandPathPolicy(["agent"]);
-    expect(agentPolicy.pluginRegistry).toEqual({ scope: "all" });
+    expect(agentPolicy.pluginRegistry).toEqual({ scope: "local-agent" });
     expectLoadPluginsResolver(agentPolicy);
     expectConfigGuardResolver(agentPolicy);
     expect(agentPolicy.loadPlugins(commandContext(["agent"]))).toBe(false);
@@ -144,10 +144,19 @@ describe("command-path-policy", () => {
     expectProxy(["tools", "effective"], "bypass");
   });
 
+  it("leaves the gateway auth-token config read to the command", () => {
+    expectResolvedPolicy("gateway auth-token", {
+      ...skip,
+      loadPlugins: "never",
+      ensureCliPath: true,
+    });
+  });
+
   it("resolves mixed network proxy policies from argv-sensitive catalog entries", () => {
     expectProxy(["gateway"], "default");
     expectProxy(["gateway", "run"], "default");
     expectProxy(["gateway", "health"], "bypass");
+    expectProxy(["gateway", "auth-token", "--show"], "bypass");
     expectProxy(["node", "run"], "default");
     expectProxy(["node", "status"], "bypass");
     expectProxy(["agent", "--local"], "default");

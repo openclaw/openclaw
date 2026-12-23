@@ -9,14 +9,13 @@ import {
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Real-repository hub checks share the main planner suite's import graph.
 describe("CI changed Node test plan", () => {
   it("protects caught and deferred owner contracts without widening a direct test edit", () => {
     const cwd = argvTempDirs.make("changed-protected-owner-contracts-");
     const source = "src/cli/fixture-command.ts";
     const sibling = "src/cli/fixture-command.test.ts";
     const caught = "src/cli/update-cli.test.ts";
-    const deferred = "src/cli/claws-cli-legacy-resume.test.ts";
+    const deferred = "src/cli/templates-cli.test.ts";
     const unrelated = "src/other/unprotected.test.ts";
     writeFileSync(path.join(cwd, "package.json"), "{}\n");
     for (const file of [source, sibling, caught, deferred, unrelated]) {

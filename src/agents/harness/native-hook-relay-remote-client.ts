@@ -1,6 +1,5 @@
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { request } from "node:https";
+import { Agent, request } from "node:https";
+import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import type {
   InvokeNativeHookRelayParams,
   NativeHookRelayProcessResponse,
@@ -9,31 +8,20 @@ import type {
 const MAX_CREDENTIAL_BYTES = 16_384;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
-/** Read a dedicated credential, never a Gateway config or shared state database. */
 export async function invokeRemoteNativeHookRelay(
   credentialPath: string,
   params: InvokeNativeHookRelayParams,
   signal: AbortSignal,
 ): Promise<NativeHookRelayProcessResponse> {
-  const file = await open(credentialPath, constants.O_RDONLY | constants.O_NOFOLLOW);
   let credential: { url: string; token: string };
   try {
-    const stat = await file.stat();
-    if (!stat.isFile() || stat.size > MAX_CREDENTIAL_BYTES) {
-      throw new Error("Invalid native hook callback credential");
-    }
-    const buffer = Buffer.alloc(MAX_CREDENTIAL_BYTES + 1);
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > MAX_CREDENTIAL_BYTES) {
-      throw new Error("Invalid native hook callback credential");
-    }
-    try {
-      credential = JSON.parse(buffer.subarray(0, bytesRead).toString("utf8"));
-    } catch {
-      throw new Error("Invalid native hook callback credential");
-    }
-  } finally {
-    await file.close();
+    const { buffer } = await readRegularFile({
+      filePath: credentialPath,
+      maxBytes: MAX_CREDENTIAL_BYTES,
+    });
+    credential = JSON.parse(buffer.toString("utf8"));
+  } catch {
+    throw new Error("Invalid native hook callback credential");
   }
   if (
     !credential ||
@@ -54,6 +42,10 @@ export async function invokeRemoteNativeHookRelay(
   }
   signal.throwIfAborted();
   const body = JSON.stringify(params);
+  const agent =
+    process.env.NODE_USE_ENV_PROXY === "1"
+      ? new Agent({ keepAlive: false, maxSockets: 1, proxyEnv: process.env })
+      : false;
   return await new Promise((resolve, reject) => {
     let outcome:
       | { ok: true; value: NativeHookRelayProcessResponse }
@@ -63,14 +55,11 @@ export async function invokeRemoteNativeHookRelay(
       outcome ??= { ok: false, error: new Error(message) };
       req.destroy();
     };
-    // Node's HTTPS client verifies certificates, honors NODE_EXTRA_CA_CERTS, and
-    // does not follow redirects. A relay credential never leaves this endpoint.
     const req = request(
       url,
       {
         method: "POST",
-        // The cold relay owns this socket through close, never an idle pooled connection.
-        agent: false,
+        agent,
         signal,
         headers: {
           authorization: `Bearer ${credential.token}`,
@@ -114,10 +103,11 @@ export async function invokeRemoteNativeHookRelay(
         });
       },
     );
-    // Do not surface URLs, headers, or a server-supplied error containing secrets.
     req.on("error", () => fail("Native hook callback connection failed"));
-    // An error or response end does not yet prove the owned socket closed.
     req.once("close", () => {
+      if (agent) {
+        agent.destroy();
+      }
       if (outcome?.ok) {
         resolve(outcome.value);
       } else {

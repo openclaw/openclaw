@@ -41,7 +41,7 @@ export async function verifyBuzzAfterSetup(params: {
 }): Promise<void> {
   try {
     const { callGatewayFromCli } = await import("openclaw/plugin-sdk/gateway-runtime");
-    const reloadDeadline = Date.now() + GATEWAY_RELOAD_WAIT_MS;
+    const reloadDeadline = performance.now() + GATEWAY_RELOAD_WAIT_MS;
     let reloadPending = false;
     while (true) {
       try {
@@ -65,13 +65,11 @@ export async function verifyBuzzAfterSetup(params: {
           reloadPending = true;
         }
       } catch (error) {
-        // A listener handoff is expected only after the Gateway has confirmed
-        // that the saved revision is newer than its active runtime revision.
         if (!reloadPending || !isGatewayNotRunningError(error)) {
           throw error;
         }
       }
-      const remainingMs = reloadDeadline - Date.now();
+      const remainingMs = reloadDeadline - performance.now();
       if (remainingMs <= 0) {
         throw new Error(
           `Gateway did not apply the saved Buzz configuration within ${GATEWAY_RELOAD_WAIT_MS / 1000} seconds`,

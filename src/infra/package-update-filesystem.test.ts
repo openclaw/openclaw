@@ -12,6 +12,7 @@ import {
   copyPackagePathEntry,
   discardPackageUpdateBackup,
   removePackagePath,
+  renameStagedNpmPackageRoot,
   restoreNpmPackageRoot,
 } from "./package-update-filesystem.js";
 import { interceptStagedFileSync } from "./package-update-sync.test-support.js";
@@ -111,6 +112,34 @@ it("keeps forced package cleanup idempotent when the parent is already absent", 
   expect(assertCurrent).toHaveBeenCalled();
   await expectMissing(parent);
 });
+
+it.runIf(process.platform !== "win32")(
+  "refuses unjournaled symlink activation revoked during canonical source resolution",
+  async () => {
+    await writeFiles({ "target/marker.txt": "candidate" });
+    await fs.symlink("target", source);
+    let revoked = false;
+    const realpath = fs.realpath.bind(fs);
+    vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
+      const resolved = await realpath(...args);
+      if (String(args[0]) === source) {
+        revoked = true;
+      }
+      return resolved;
+    });
+    const published = vi.fn();
+    await expect(
+      activateStagedNpmPackageRoot(source, destination, undefined, {
+        assertCaller: assertOwner(() => revoked, errno("owner revoked", "EXDEV")),
+        onPublished: published,
+        warnings: [],
+      }),
+    ).rejects.toThrow("owner revoked");
+    expect(published).not.toHaveBeenCalled();
+    await expectMissing(destination);
+    expect(await fs.readlink(source)).toBe("target");
+  },
+);
 
 it.each(["copy", "remove", "activate", "restore", "discard"] as const)(
   "rejects a returned Promise at the raw %s authority boundary before filesystem effects",
@@ -520,7 +549,7 @@ it("does not compensate a root rename after its original owner refused once", as
 });
 
 function restoreRenameRetryHarness() {
-  const wait = vi.fn(async () => {});
+  const wait = vi.fn<(ms: number) => Promise<void>>(async () => {});
   vi.spyOn(retry, "retryAsync").mockImplementation((fn, options) =>
     runRetry(fn, { ...(typeof options === "object" ? options : {}), sleep: wait }),
   );
@@ -551,86 +580,117 @@ it("names the retained backup when publication fails without a candidate", async
   await expectFile(path.join(backupRoot, "marker.txt"), "original");
 });
 
-it("stops Windows rollback rename retries when the update owner refuses", async () => {
-  const liveRoot = path.join(root, "live");
+it.each([
+  ["owner", "update owner revoked"],
+  ["retained backup", "package path changed"],
+  ["live parent", "package path changed"],
+] as const)("stops Windows package rename retries when the %s changes", async (change, refusal) => {
+  const liveRoot = path.join(root, "live", "openclaw");
   const backupRoot = path.join(root, "backup");
-  const displacedRoot = path.join(root, "displaced");
-  await writeFiles({ "live/marker.txt": "candidate", "backup/marker.txt": "original" });
+  const stage = path.join(root, "stage", "openclaw");
+  const activation = change === "live parent";
+  await writeFiles({
+    "live/openclaw/marker.txt": "candidate",
+    "backup/marker.txt": "original",
+    "stage/openclaw/marker.txt": "staged",
+  });
   const wait = restoreRenameRetryHarness();
-  const refused = errno("update owner revoked", "EPERM");
   const rename = fs.rename.bind(fs);
-  let publicationAttempts = 0;
-  let revoked = false;
+  const denied = activation ? stage : backupRoot;
+  let attempts = 0;
   vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-    if (String(from) === backupRoot) {
-      publicationAttempts++;
-      if (publicationAttempts === 1) {
-        throw errno("EPERM: package is in use", "EPERM");
-      }
+    if (String(from) === denied && ++attempts === 1) {
+      throw errno("EPERM: package is in use", "EPERM");
     }
     return rename(from, to);
   });
   wait.mockImplementationOnce(async () => {
-    revoked = true;
+    const replaced = activation ? path.dirname(liveRoot) : backupRoot;
+    if (change !== "owner") {
+      await rename(replaced, `${replaced}.retained`);
+      await fs.mkdir(replaced);
+    }
   });
+  const revoked = () => change === "owner" && wait.mock.calls.length > 0;
+  const assertCurrent = assertOwner(revoked, errno("update owner revoked", "EPERM"));
 
   await expect(
-    restoreNpmPackageRoot({
-      liveRoot,
-      backupRoot,
-      displacedRoot,
-      candidatePresent: true,
-      platform: "win32",
-      assertCurrent: () => {
-        if (revoked) {
-          throw refused;
-        }
-      },
-    }),
-  ).rejects.toBe(refused);
+    activation
+      ? activateStagedNpmPackageRoot(stage, path.join(root, "live", "next"), undefined, {
+          assertCaller: assertCurrent,
+          warnings: [],
+          platform: "win32",
+        })
+      : restoreNpmPackageRoot({
+          liveRoot,
+          backupRoot,
+          displacedRoot: path.join(root, "displaced"),
+          candidatePresent: true,
+          platform: "win32",
+          assertCurrent,
+        }),
+  ).rejects.toThrow(refusal);
 
-  expect(publicationAttempts).toBe(1);
-  await expectMissing(liveRoot);
-  await expectFile(path.join(backupRoot, "marker.txt"), "original");
+  expect(attempts).toBe(1);
+  const retained = change === "retained backup" ? `${backupRoot}.retained` : denied;
+  await expectFile(path.join(retained, "marker.txt"), activation ? "staged" : "original");
+  if (activation) {
+    await expectMissing(path.join(root, "live", "next"));
+  } else if (change === "owner") {
+    await expectMissing(liveRoot);
+  } else {
+    await expectFile(path.join(liveRoot, "marker.txt"), "candidate");
+    await expectMissing(path.join(root, "displaced"));
+  }
 });
 
-it("stops Windows rollback rename retries when the retained backup changes identity", async () => {
-  const liveRoot = path.join(root, "live");
-  const backupRoot = path.join(root, "backup");
-  const displacedRoot = path.join(root, "displaced");
-  await writeFiles({ "live/marker.txt": "candidate", "backup/marker.txt": "original" });
+it("stops Windows staging rename retries at the update deadline", async () => {
+  await writeFiles({ "source/marker.txt": "staged" });
   const wait = restoreRenameRetryHarness();
-  const rename = fs.rename.bind(fs);
-  let publicationAttempts = 0;
-  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-    if (String(from) === backupRoot) {
-      publicationAttempts++;
-      if (publicationAttempts === 1) {
-        throw errno("EPERM: package is in use", "EPERM");
-      }
-    }
-    return rename(from, to);
+  let now = 1_000_000;
+  const start = now;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  wait.mockImplementation(async (ms) => {
+    now += ms;
   });
-  wait.mockImplementationOnce(async () => {
-    await rename(backupRoot, `${backupRoot}.retained`);
-    await fs.mkdir(backupRoot);
-    await fs.writeFile(path.join(backupRoot, "replacement"), "keep");
+  let attempts = 0;
+  vi.spyOn(fs, "rename").mockImplementation(async () => {
+    attempts++;
+    throw errno("EPERM: package is in use", "EPERM");
   });
 
   await expect(
-    restoreNpmPackageRoot({
-      liveRoot,
-      backupRoot,
-      displacedRoot,
-      candidatePresent: true,
-      platform: "win32",
-    }),
-  ).rejects.toThrow("package path changed");
+    renameStagedNpmPackageRoot(source, destination, "win32", start + 1_000),
+  ).rejects.toThrow(/staging rename failed after 3 attempts/u);
 
-  expect(publicationAttempts).toBe(1);
-  await expectFile(path.join(liveRoot, "marker.txt"), "candidate");
-  await expectMissing(displacedRoot);
-  await expectFile(path.join(`${backupRoot}.retained`, "marker.txt"), "original");
+  expect(attempts).toBe(3);
+  expect(now - start).toBeLessThanOrEqual(1_000);
+  await expectFile(path.join(source, "marker.txt"), "staged");
+  await expectMissing(destination);
+});
+
+it("publishes the Windows staging rename when the lock clears before the deadline", async () => {
+  await writeFiles({ "source/marker.txt": "staged" });
+  const wait = restoreRenameRetryHarness();
+  let now = 1_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  wait.mockImplementation(async (ms) => {
+    now += ms;
+  });
+  const rename = fs.rename.bind(fs);
+  let attempts = 0;
+  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    if (++attempts === 1) {
+      throw errno("EPERM: package is in use", "EPERM");
+    }
+    return rename(from, to);
+  });
+
+  await renameStagedNpmPackageRoot(source, destination, "win32", now + 1_000);
+
+  expect(attempts).toBe(2);
+  await expectFile(path.join(destination, "marker.txt"), "staged");
+  await expectMissing(source);
 });
 
 it.each(["copy", "cleanup"] as const)(

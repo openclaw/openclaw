@@ -3,7 +3,10 @@ import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/sessi
 import { projectExecutionSessionEntry } from "../../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
+import {
+  evaluateContextEngineHostSupport,
+  OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST,
+} from "../../context-engine/host-compat.js";
 import { ensureContextEnginesInitialized } from "../../context-engine/init.js";
 import {
   resolveContextEngine,
@@ -41,10 +44,7 @@ import { materializePreparedRuntimeModel } from "../runtime-plan/materialize-mod
 import type { SandboxContext } from "../sandbox/types.js";
 import { beginForegroundSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { prepareSessionPlacementSandbox } from "../session-placement-admission.js";
-import {
-  buildCompactionFailureResult,
-  DEFERRED_CONTEXT_ENGINE_COMPACTION_REASON,
-} from "./compact-reasons.js";
+import { buildCompactionFailureResult } from "./compact-reasons.js";
 import {
   runForegroundCompactionWork,
   withQueuedCompactionTurn,
@@ -72,7 +72,6 @@ import {
 } from "./compaction-runtime-preparation.js";
 import type { acceptCompactionSuccessor } from "./compaction-successor.js";
 import { resolveContextEngineCapabilities } from "./context-engine-capabilities.js";
-import { runContextEngineMaintenance } from "./context-engine-maintenance.js";
 import { log } from "./logger.js";
 import { resolveTieredModel } from "./model-resolution.js";
 import { resolveModelAsync } from "./model.js";
@@ -103,18 +102,11 @@ function assertQueuedCompactionPreparationActive(
   params: CompactEmbeddedAgentSessionParams,
   host: QueuedCompactionHostOptions,
 ): void {
-  // Preparation runs outside the execution queue. Revalidate after each await
-  // so a cancelled or replaced owner cannot continue expensive setup.
   params.abortSignal?.throwIfAborted();
   host.assertActive?.();
 }
 
-/**
- * Compacts a session with lane queueing (session lane + global lane).
- * Use this from outside a lane context. If already inside a lane, use
- * `compactEmbeddedAgentSessionDirect` to avoid deadlocks.
- */
-export async function compactEmbeddedAgentSession(
+export async function compactQueuedEmbeddedAgentSession(
   input: CompactEmbeddedAgentSessionParams,
   options: QueuedCompactionHostOptions,
 ): Promise<EmbeddedAgentCompactResult> {
@@ -132,11 +124,7 @@ export async function compactEmbeddedAgentSession(
     const assertHostActive = options.assertActive;
     const host = {
       ...options,
-      assertActive: composeSessionSourceAssertion([
-        assertHostActive,
-        sourceAuthority.assertActive,
-        sourceAuthority.operatorAuthority?.assertCurrent,
-      ]),
+      assertActive: composeSessionSourceAssertion([assertHostActive, sourceAuthority.assertActive]),
     };
     const signals = [input.abortSignal, sourceAuthority.operatorAuthority?.signal].filter(
       (signal): signal is AbortSignal => signal !== undefined,
@@ -157,13 +145,14 @@ export async function compactEmbeddedAgentSession(
         ...params,
         missingSessionKey: "resolve-existing",
       }));
+    const controllerStorePath = params.sessionTarget?.storePath ?? runtimeTarget.storePath;
     if (
       params.trigger === "manual" &&
       !sourceOperation &&
       getSessionControllerOperation(
         runtimeTarget.sessionKey,
         captureSessionTarget({
-          storeScope: runtimeTarget.storePath,
+          storeScope: controllerStorePath,
           sessionKey: runtimeTarget.sessionKey,
           agentId: runtimeTarget.agentId,
           incarnation: runtimeTarget.sessionId,
@@ -174,12 +163,24 @@ export async function compactEmbeddedAgentSession(
     }
     return await withQueuedCompactionCancellationResult(params, () =>
       withQueuedCompactionTurn(
-        { ...runtimeTarget, replyOperation: sourceOperation, abortSignal: params.abortSignal },
+        {
+          ...runtimeTarget,
+          storePath: controllerStorePath,
+          replyOperation: sourceOperation,
+          abortSignal: params.abortSignal,
+          requester: options.requester,
+        },
         async (operation, operationSignal, onSettled) => {
           host.replyOperation = operation;
+          host.onTranscriptCommitted = () => {
+            if (!sourceOperation) {
+              operation?.freezeAbort();
+            }
+          };
           const onCommitted = host.onCommitted;
           host.onCommitted = (accepted) => {
             operation?.updateSessionId(accepted.sessionId);
+            host.onTranscriptCommitted?.();
             onCommitted?.(accepted);
           };
           const releaseForeground =
@@ -189,7 +190,6 @@ export async function compactEmbeddedAgentSession(
           if (releaseForeground) {
             onSettled(releaseForeground);
           }
-          // Resolve the storage address first, then freeze its owner before runtime/plugin awaits.
           const entry =
             host.preparedSession?.entry ??
             (await readSessionEntryReadOnlyInWorker(
@@ -224,7 +224,6 @@ export async function compactEmbeddedAgentSession(
           };
           let activeParams = resolvedParams;
           if (resolvedParams.trigger === "manual") {
-            // The native compactor borrows this turn and must not overlap its attached writer.
             const attachment = operation
               ? getSessionControllerEntryForOperation(operation).attachment
               : undefined;
@@ -308,9 +307,6 @@ async function compactEmbeddedAgentSessionImpl(
       selectedHarnessRuntime: resolveSessionPinnedHarnessId(inputParams.sessionEntry),
     };
     const runtimeSelection = resolveCompactionRuntimeSelection(requestedSelection);
-    // Native control operations reuse the backend's existing authenticated session.
-    // Run them before generic model preparation so subscription-only CLI sessions do
-    // not incorrectly require an OpenClaw model API credential.
     const nativeCliResult = await compactNativeCliSession({
       runtime: runtimeSelection.selectedHarnessRuntime,
       replyOperation: host.replyOperation,
@@ -326,8 +322,6 @@ async function compactEmbeddedAgentSessionImpl(
       return nativeCliResult;
     }
     assertQueuedCompactionPreparationActive(inputParams, host);
-    // Compaction admits new work even when an engine restores a predecessor context.
-    // Keep caller authority, but select metadata from the committed inventory.
     const lease = await runOutsidePluginRuntimeGenerationScope(() =>
       acquireAgentRunPreparedModelRuntime(
         {
@@ -358,8 +352,7 @@ async function compactEmbeddedAgentSessionImpl(
         },
       ),
     );
-    const factoryResources = owner.adoptLease(lease);
-    // Admission can replace config and agent storage while preserving the requested workspace.
+    owner.adoptLease(lease);
     const admittedParams = {
       ...inputParams,
       ...(placementSandbox ? { sandbox: placementSandbox } : {}),
@@ -368,7 +361,7 @@ async function compactEmbeddedAgentSessionImpl(
       agentDir: lease.snapshot.agentDir,
     };
     assertQueuedCompactionPreparationActive(inputParams, host);
-    return await withPluginRuntimeGenerationScope(lease.snapshot, async () => {
+    const runPreparedCompaction = async (): Promise<EmbeddedAgentCompactResult> => {
       owner.captureContext();
       await ensureContextEnginesInitialized();
       const contextEngine = await owner.resolveEngine(() =>
@@ -385,11 +378,10 @@ async function compactEmbeddedAgentSessionImpl(
       if (lockedHarnessRuntime === "auto") {
         return lockedCompactionRuntimeFailure();
       }
-      // A concrete model lock does not pin the observed or requested runtime. Only
-      // durable native ownership can forbid a prepared transport's host fallback.
       const {
         runtimePolicySessionKey,
         runtimePolicyAgentId,
+        boundHarnessRuntime,
         selectedHarnessRuntime,
         target: resolvedCompactionTarget,
         runtimeModelAuth: { plan: reusableRuntimeAuthPlan, modelAuth: initialModelAuth },
@@ -408,14 +400,13 @@ async function compactEmbeddedAgentSessionImpl(
       const lockedNativeHarness = Boolean(
         lockedHarnessRuntime && lockedHarnessRuntime !== "openclaw",
       );
-      // Ensure the policy-selected harness plugin so selection can pick implicit codex.
       await ensureSelectedAgentHarnessPlugin({
         config: params.config,
         provider: ceProvider,
         modelId: ceModelId,
         agentId: runtimePolicyAgentId,
         sessionKey: runtimePolicySessionKey,
-        agentHarnessId: params.agentHarnessId,
+        agentHarnessId: boundHarnessRuntime,
         agentHarnessRuntimeOverride: selectedHarnessRuntime,
         workspaceDir: resolvedWorkspaceDir,
         pluginRegistry: requireActivePluginRegistry(),
@@ -433,8 +424,6 @@ async function compactEmbeddedAgentSessionImpl(
       });
       assertQueuedCompactionPreparationActive(params, host);
       const { model: ceRuntimeModel, authStorage, modelRegistry } = modelResolution;
-      // Stock compaction prepares auth inside its fallback owner. Checking the primary
-      // here would reject a cooled profile before that owner can select a healthy model.
       const preparedAuth =
         contextEngine.info.ownsCompaction || selectedNativeHarnessCompaction
           ? await prepareCompactionHarnessAuth({
@@ -510,8 +499,6 @@ async function compactEmbeddedAgentSessionImpl(
               runtimeAuthPlan,
             }
           : {
-              // The executing owner resolves the full attempt set; forwarding one
-              // generated plan would collapse cross-route and direct fallback.
               authProfileId: resolvedCompactionTarget.authProfileId,
               authProfileIdSource: resolvedCompactionTarget.authProfileId
                 ? params.authProfileIdSource
@@ -557,8 +544,17 @@ async function compactEmbeddedAgentSessionImpl(
         contextEngineSelectionSource: contextEngine.info.id === "legacy" ? "default" : "configured",
         promptTokenBudget: contextTokenBudget,
       });
-      const contextEngineOwnsCompaction = contextEngine.info.ownsCompaction === true;
-      let requiredPreflightNativeCapabilityUsed = false;
+      const contextEngineOwnsCompaction =
+        contextEngine.info.ownsCompaction === true &&
+        evaluateContextEngineHostSupport({
+          contextEngineInfo: contextEngine.info,
+          operation: "agent-run",
+          host: {
+            id: `agent-harness:${preparedHarnessRuntime}`,
+            label: `agent harness "${preparedHarnessRuntime}"`,
+            capabilities: preparedAuth?.selectedPreparedHarness.contextEngineHostCapabilities ?? [],
+          },
+        }).ok;
       const harnessResult =
         attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)
           ? await runPrimaryNativeCompactionInLanes(
@@ -577,32 +573,12 @@ async function compactEmbeddedAgentSessionImpl(
                     contextTokenBudget,
                     contextEngineRuntimeContext,
                   },
-                  {
-                    preparedModelRuntime,
-                    sourceAuthority: host.sourceAuthority,
-                    ...(preparedParams.preflightRequired === true
-                      ? {
-                          nativeCompactionRequest: "required_preflight",
-                          onNativeCompactionCapabilityUsed: () => {
-                            requiredPreflightNativeCapabilityUsed = true;
-                          },
-                        }
-                      : {}),
-                  },
+                  { preparedModelRuntime, sourceAuthority: host.sourceAuthority },
                 );
               },
             )
           : undefined;
-      // Only the private dispatched native capability may authorize required-preflight
-      // fallback for a locked harness; public result fields cannot escape the lock.
-      if (
-        lockedNativeHarness &&
-        !(
-          preparedParams.preflightRequired === true &&
-          requiredPreflightNativeCapabilityUsed &&
-          isRecoverableNativeHarnessBindingFailure(harnessResult)
-        )
-      ) {
+      if (lockedNativeHarness) {
         return harnessResult ?? lockedCompactionRuntimeFailure(selectedHarnessRuntime);
       }
       if (harnessResult) {
@@ -617,66 +593,6 @@ async function compactEmbeddedAgentSessionImpl(
         return createQueuedCompactionAbortedResult();
       }
       host.assertActive?.();
-      // Budget maintenance may outlive reply preflight only when its engine owns
-      // the transcript and explicitly supports background turn maintenance.
-      if (
-        preparedParams.deferOwningContextEngineCompaction === true &&
-        preparedParams.trigger === "budget" &&
-        contextEngineOwnsCompaction &&
-        contextEngine.info.turnMaintenanceMode === "background" &&
-        typeof contextEngine.maintain === "function"
-      ) {
-        let deferredScheduled = false;
-        let deferredScheduleFailure: unknown;
-        try {
-          await runContextEngineMaintenance({
-            contextEngine,
-            sessionId: preparedParams.sessionId,
-            sessionKey: contextEngineSessionKey ?? preparedParams.sessionKey,
-            sessionTarget: projectQueuedCompactionSessionTarget(preparedParams),
-            sessionFile: preparedParams.sessionFile,
-            reason: "turn",
-            runtimeContext: contextEngineRuntimeContext,
-            runtimeSettings: contextEngineRuntimeSettings,
-            config: preparedParams.config,
-            contextEngineAgentId: preparedParams.contextEngineAgentId,
-            disposeDeferredContextEngineAfterMaintenance: true,
-            factoryResources,
-            onDeferredMaintenance: () => {
-              deferredScheduled = true;
-              owner.transferEngine();
-            },
-            onDeferredMaintenanceFailure: (error) => {
-              deferredScheduleFailure = error;
-            },
-          });
-        } catch (err) {
-          log.warn("failed to defer context-engine budget compaction", {
-            errorMessage: formatErrorMessage(err),
-          });
-        }
-        if (!deferredScheduled || deferredScheduleFailure) {
-          log.warn(
-            `[compaction] failed to schedule context-engine-owned budget compaction background maintenance ` +
-              `(sessionKey=${preparedParams.sessionKey ?? preparedParams.sessionId}` +
-              `${deferredScheduleFailure ? ` error=${formatErrorMessage(deferredScheduleFailure)}` : ""})`,
-          );
-          return buildCompactionFailureResult(
-            "failed to schedule background context-engine maintenance",
-            { reason: "deferred_compaction_not_scheduled" },
-          );
-        }
-        log.info(
-          `[compaction] deferred context-engine-owned budget compaction to background maintenance ` +
-            `(sessionKey=${preparedParams.sessionKey ?? preparedParams.sessionId} ` +
-            `scheduled=${String(deferredScheduled)})`,
-        );
-        return {
-          ok: true,
-          compacted: false,
-          reason: DEFERRED_CONTEXT_ENGINE_COMPACTION_REASON,
-        };
-      }
       return await executeQueuedContextEngineCompaction({
         params,
         preparedParams,
@@ -694,6 +610,9 @@ async function compactEmbeddedAgentSessionImpl(
         contextTokenBudget,
         attemptNativeHarnessCompaction,
       });
-    });
+    };
+    return await lease.run(() =>
+      withPluginRuntimeGenerationScope(lease.snapshot, runPreparedCompaction),
+    );
   });
 }

@@ -14,7 +14,6 @@ import { prepareWorkerProjectSnapshot, workerProjectSeedKey } from "./workspace-
 
 const requireModule = createRequire(import.meta.url);
 
-/** Execute the provider's generated script against real fixtures with a controlled Git result. */
 export async function runProjectScriptWithGitProbe(
   script: string,
   home: string,
@@ -22,6 +21,7 @@ export async function runProjectScriptWithGitProbe(
     args: string[],
     options: cp.SpawnSyncOptionsWithStringEncoding,
   ) => cp.SpawnSyncReturns<string> | undefined,
+  manifestProbe?: typeof probe,
 ): Promise<string> {
   let stdout = "";
   let stderr = "";
@@ -42,14 +42,18 @@ export async function runProjectScriptWithGitProbe(
       {
         ...cp,
         spawnSync: (command: string, ...args: Parameters<typeof probe>) =>
-          (command === "git" ? probe(...args) : undefined) ?? cp.spawnSync(command, ...args),
+          (command === "git"
+            ? probe(...args)
+            : command === process.execPath && args[0][0] === "-e"
+              ? manifestProbe?.(...args)
+              : undefined) ?? cp.spawnSync(command, ...args),
       },
     ],
   ]);
-  // Both provider scripts wrap their Node program in a shell heredoc.
   const source = script.slice(script.indexOf("\n", script.indexOf("node <<'PROJECT_")) + 1);
   await runInNewContext(source.slice(0, source.lastIndexOf("\n")), {
     Buffer,
+    URL,
     performance,
     setTimeout,
     clearTimeout,

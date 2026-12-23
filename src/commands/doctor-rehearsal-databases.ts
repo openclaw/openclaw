@@ -7,16 +7,12 @@ import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createRehearsalPathInspector } from "./doctor-update-rehearsal-paths.js";
 
-/** Only core images in Doctor's currently owned disposable namespace need no second backup. */
 export function createDoctorRehearsalDatabaseCoverage(env: NodeJS.ProcessEnv) {
   const root = resolveUpdateRehearsalRoot(env);
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!root || !maintenance?.ownsSchemaMaintenance) {
     return undefined;
   }
-  maintenance.assertAdmission();
-  // The native Doctor owner protects shared-state admission. Agent paths are
-  // discovered separately; that owner does not pretend to lock each agent file.
   maintenance.assertDatabaseAccess(resolveOpenClawStateSqlitePath(env));
   const inspect = (pathname: string) => {
     const inspector = createRehearsalPathInspector(root, []);
@@ -52,7 +48,6 @@ export function createDoctorRehearsalDatabaseCoverage(env: NodeJS.ProcessEnv) {
   const family = new Set<string>();
   const aliases = new Map<string, string>();
   const assertCurrent = () => {
-    maintenance.assertAdmission();
     maintenance.assertDatabaseAccess(resolveOpenClawStateSqlitePath(env));
     if (resolveUpdateRehearsalRoot(env) !== root || realpathSync(root) !== root) {
       throw new Error("Disposable Doctor database namespace changed");
@@ -76,7 +71,6 @@ export function createDoctorRehearsalDatabaseCoverage(env: NodeJS.ProcessEnv) {
   };
   return {
     assertCurrent,
-    /** Call with the complete core discovery, never arbitrary plugin declarations. */
     admit(paths: readonly string[]): readonly string[] {
       assertCurrent();
       for (const filename of paths) {
@@ -98,7 +92,6 @@ export function createDoctorRehearsalDatabaseCoverage(env: NodeJS.ProcessEnv) {
             }
           }
         } catch {
-          // Unknown or foreign physical data keeps its ordinary backup requirement.
           continue;
         }
         for (const [entry, identity] of captured) {

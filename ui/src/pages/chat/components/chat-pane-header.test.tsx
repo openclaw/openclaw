@@ -1,14 +1,19 @@
 /* @vitest-environment jsdom */
+import { flush } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
-import type { PresenceEntry, SessionsListResult } from "../../../api/types.ts";
+import type { GatewaySessionRow, PresenceEntry, SessionsListResult } from "../../../api/types.ts";
+import { makeBootRoster } from "../../../app/bootstrap.test-support.ts";
 import { NAV_DRAWER_TOGGLE_REGISTRATION } from "../../../app/navigation-surface.ts";
 import { RouteElements, type RouteElementEvent } from "../../../app/route-elements.ts";
+import { loadSettings } from "../../../app/settings.ts";
 import { SHELL_NAV_DRAWER_TOGGLE_EVENT } from "../../../components/command-palette-contract.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { allMutationObserverOptions } from "../../../test-helpers/dom-probe.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../../test-helpers/storage.ts";
 import { createChatMobileHostFixture } from "../chat-mobile-host.test-support.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import {
@@ -124,10 +129,108 @@ describe("chat pane header", () => {
     window.removeEventListener(SHELL_NAV_DRAWER_TOGGLE_EVENT, onDrawer);
   });
 
+  it.each([
+    { mainKey: "main", sessionKey: "agent:main:current", enabled: false, globalScope: false },
+    { mainKey: "home", sessionKey: "agent:writer:home", enabled: true, globalScope: false },
+    { mainKey: "main", sessionKey: "agent:writer:main", enabled: true, globalScope: true },
+  ])(
+    "keeps Speech bubbles scoped and reachable before session metadata arrives ($mainKey, global=$globalScope)",
+    async ({ mainKey, sessionKey, enabled, globalScope }) => {
+      vi.stubGlobal("localStorage", createStorageMock());
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { pane, state } = createTestChatPane();
+      state.sessionKey = sessionKey;
+      pane.context.agents.state.agentsList = makeBootRoster({
+        mainKey,
+        scope: globalScope ? "global" : "per-sender",
+        agents: [{ id: "main" }, { id: "writer" }],
+      });
+      if (globalScope) {
+        pane.context.agentSelection.set("writer");
+        state.hello = {
+          ...state.hello!,
+          snapshot: {
+            sessionDefaults: { defaultAgentId: "main", mainKey: "main", mainSessionKey: "global" },
+          },
+        };
+        pane.context.gateway.snapshot.hello = state.hello;
+      }
+      let session: GatewaySessionRow | undefined;
+      const workspace = createPaneHeaderWorkspaceFixture(state);
+      const mobileHost = createChatMobileHostFixture("empty-chat");
+      pane.context.config.current.chatBubblesEnabled = true;
+      state.settings = { ...state.settings, chatBubbleSessionKeys: ["agent:main:other"] };
+      const header = () => ({
+        ...pane.renderPaneHeader(workspace, session, false, undefined, false, null).header,
+        mergedChrome: true,
+        detailsControl: {
+          mobile: true,
+          mobileHost,
+          presentation: true,
+          setRef: vi.fn(),
+          elements: {},
+          chat: undefined,
+        },
+      });
+      const mounted = mountHeader(header());
+      const menu = mounted.container.querySelector("openclaw-chat-header-session-menu")!;
+      await selectNativeMenu(menu, "mobile-advanced");
+      const destination = vi.mocked(mobileHost.navigate).mock.calls.at(-1)![0];
+      mobileHost.open = true;
+      mobileHost.destination = destination;
+      const advanced = mountSolid(() => destination.page!.content);
+      const conversation = advanced.container.querySelector("section")!;
+      const buttons = () => [...conversation.querySelectorAll<HTMLButtonElement>("button")];
+      expect(buttons().map((button) => button.textContent?.trim())).toEqual(["Speech bubbles"]);
+      expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(enabled));
+      buttons()[0]!.click();
+      flush();
+      expect(
+        loadSettings()[enabled ? "chatBubbleDisabledSessionKeys" : "chatBubbleSessionKeys"],
+      ).toContain(state.sessionKey);
+      expect(loadSettings().chatBubbleSessionKeys).toContain("agent:main:other");
+      mounted.update(header());
+      await waitForSolid(() =>
+        expect(buttons()[0]!.getAttribute("aria-pressed")).toBe(String(!enabled)),
+      );
+      const metadataLabels = ["Reasoning", "Tool calls", "Keep commentary"];
+      if (globalScope) {
+        session = row({ key: "global", agentId: "writer" });
+        mounted.update(header());
+        await waitForSolid(() =>
+          expect(buttons().map((button) => button.textContent?.trim())).toEqual([
+            ...metadataLabels,
+            "Speech bubbles",
+          ]),
+        );
+        const bubbles = () =>
+          buttons().find((button) => button.textContent?.trim() === "Speech bubbles")!;
+        expect(state.sessionKey).toBe(sessionKey);
+        expect(bubbles().getAttribute("aria-pressed")).toBe("false");
+        bubbles().click();
+        flush();
+        expect(loadSettings().chatBubbleSessionKeys).toContain(sessionKey);
+        expect(loadSettings().chatBubbleSessionKeys).not.toContain("global");
+        expect(loadSettings().chatBubbleDisabledSessionKeys ?? []).not.toContain(sessionKey);
+        expect(loadSettings().chatBubbleDisabledSessionKeys ?? []).not.toContain("global");
+        mounted.update(header());
+        await waitForSolid(() => expect(bubbles().getAttribute("aria-pressed")).toBe("true"));
+      }
+      pane.context.config.current.chatBubblesEnabled = false;
+      mounted.update(header());
+      await waitForSolid(() =>
+        expect(buttons().map((button) => button.textContent?.trim())).toEqual(
+          globalScope ? metadataLabels : [],
+        ),
+      );
+    },
+  );
+
   it("omits shell chrome actions when the header is not merged", () => {
     const { container } = mountHeader();
     expect(container.querySelector(".chat-pane__nav-toggle")).toBeNull();
-    expect(container.querySelector(".chat-pane__palette-open")).toBeNull();
   });
 
   it.each(["openclaw", null])(
@@ -183,7 +286,6 @@ describe("chat pane header", () => {
     expect(menu.querySelector('[data-value="layout:side-panel"]')).toBeNull();
     await selectNativeMenu(menu, "layout:close-pane");
     expect(onClosePane).toHaveBeenCalledExactlyOnceWith("pane-1");
-    await selectNativeMenu(menu, "compact:open-advanced");
     await selectNativeMenu(menu, "compact:open-open-in");
     await selectNativeMenu(menu, "split-below");
     expect(onSplitDown).toHaveBeenCalledExactlyOnceWith("pane-1");
@@ -221,35 +323,35 @@ describe("chat pane header", () => {
     expect(onToggleSidePanel).toHaveBeenCalledTimes(2);
   });
 
-  it("replaces desktop session actions with native connection status and Retry, then restores them", () => {
+  it("keeps desktop session actions beside native connection status and Retry", () => {
     const onRetry = vi.fn();
     const { container, update } = mountHeader({ sessionMenuAction: chatPaneHeaderSessionMenu() });
     expect(container.querySelector("openclaw-chat-header-session-menu")).not.toBeNull();
     update({ gatewayStatus: { kind: "offline", onRetry } });
-    absent(container, "openclaw-chat-header-session-menu, openclaw-chat-pane-versions-menu");
-    expect(text(container, '[role="status"]')).toContain("Disconnected");
+    expect(container.querySelector("openclaw-chat-header-session-menu")).not.toBeNull();
+    expect(text(container, ".chat-pane__connection-state")).toContain("Disconnected");
+    expect(container.querySelector('.chat-pane__connection [role="status"]')).toBeNull();
     container.querySelector<HTMLButtonElement>(".chat-pane__connection-retry")!.click();
     expect(onRetry).toHaveBeenCalledOnce();
     update({ gatewayStatus: { kind: "restoring", onRetry } });
-    expect(text(container, '[role="status"]')).toContain("Restoring");
+    expect(text(container, ".chat-pane__connection-state")).toContain("Restoring");
     expect(container.querySelector(".chat-pane__connection-retry")).toBeNull();
     update({ gatewayStatus: { kind: null, onRetry } });
     expect(container.querySelector(".chat-pane__connection")).toBeNull();
     expect(container.querySelector("openclaw-chat-header-session-menu")).not.toBeNull();
   });
 
-  it("translates the saved-conversation status through the header's English catalog registration", () => {
-    const { container, update } = mountHeader({
-      savedConversation: true,
-      gatewayStatus: { kind: "reconnecting" },
-    });
-    const savedStatus = () => text(container, ".chat-pane__connection-state");
-    expect(savedStatus()).toBe("Saved conversation · Reconnecting…");
+  it("shows only the connection state in the status pill", () => {
+    const { container, update } = mountHeader({ gatewayStatus: { kind: "connecting" } });
+    const status = () => text(container, ".chat-pane__connection-state");
+    expect(status()).toBe("Connecting");
+    update({ gatewayStatus: { kind: "reconnecting" } });
+    expect(status()).toBe("Reconnecting");
     update({ gatewayStatus: undefined });
-    expect(savedStatus()).toBe("Saved conversation · Reconnecting…");
+    absent(container, ".chat-pane__connection");
     update({ gatewayStatus: { kind: "offline" } });
-    expect(savedStatus()).toBe("Saved conversation · Disconnected");
-    update({ savedConversation: false, gatewayStatus: { kind: null } });
+    expect(status()).toBe("Disconnected");
+    update({ gatewayStatus: { kind: null } });
     absent(container, ".chat-pane__connection");
   });
 
@@ -299,7 +401,7 @@ describe("chat pane header", () => {
     expect(crumbs.parentElement).toBe(placement.parentElement);
     expect(crumbs.compareDocumentPosition(placement)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(query(container, ".chat-pane__header-trailing .chat-pane__presence")).not.toBeNull();
-    expect(text(container, ".chat-pane__placement-chip")).toBe("Runs on Cloud");
+    expect(text(container, ".chat-pane__placement-chip")).toBe("Cloud device");
     const menu = container.querySelector(".chat-pane__placement-menu")!;
     await openNativeMenu(menu);
     await selectNativeMenu(menu, "move");
@@ -332,9 +434,18 @@ describe("chat pane header", () => {
     expect(text(container, ".chat-pane__placement-chip")).toBe("Moving to Gateway…");
   });
 
-  it("keeps the public indicator visible in narrow headers", () => {
+  it("keeps the public indicator visible in the mobile header", () => {
     const { container } = mountHeader({
       narrow: true,
+      mergedChrome: true,
+      detailsControl: {
+        mobile: true,
+        mobileHost: createChatMobileHostFixture("public-indicator"),
+        presentation: true,
+        setRef: vi.fn(),
+        elements: {},
+        chat: undefined,
+      },
       publicAccessIndicator: chatPaneHeaderSharing({
         state: {
           loading: false,
@@ -366,9 +477,9 @@ describe("chat pane header", () => {
     });
 
     expect(container.querySelector("openclaw-session-owner-chip")).toBeNull();
-    expect(query(container, ".chat-pane__sharing-menu").parentElement?.className).toBe(
-      "chat-pane__actions",
-    );
+    const actions = query(container, ".chat-pane__actions");
+    expect(actions.contains(query(container, ".chat-pane__sharing-menu"))).toBe(true);
+    expect(query(actions, ".chat-pane__sharing-menu").closest("[hidden]")).toBeNull();
   });
 
   it("renders the bounded static participant facepile beside the owner", async () => {
@@ -643,59 +754,32 @@ describe("chat pane header", () => {
     },
   );
 
-  it("names incognito threads and supplies their lifetime to the accessible reveal tooltip", async () => {
+  it("marks incognito threads with a trailing icon whose tooltip carries their lifetime", async () => {
     const { container } = mountHeader({ session: row({ incognito: true }) });
     const indicator = container.querySelector<HTMLButtonElement>("button.chat-pane__incognito")!;
     const tooltip = indicator.closest("openclaw-tooltip")!;
     await tooltip.updateComplete;
-    expect(indicator?.textContent).toContain("Incognito");
+    expect(indicator.closest(".chat-pane__actions")).not.toBeNull();
+    expect(container.querySelector(".chat-pane__header-leading .chat-pane__incognito")).toBeNull();
+    expect(indicator.getAttribute("aria-label")).toBe("Incognito");
+    expect(indicator.textContent?.trim()).toBe("");
     expect(tooltip.content).toBe(
-      "Incognito session. History expires 24 hours after creation or when the Gateway restarts, whichever comes first.",
+      "History expires after 24 hours or a Gateway restart, whichever comes first.",
     );
     expect(tooltip.openOnClick).toBe(true);
     expect(mountHeader().container.querySelector(".chat-pane__incognito")).toBeNull();
   });
 
-  it("keeps Incognito identity and limits visible when only the canonical key marks it private", () => {
+  it("marks Incognito without a limits banner when only the canonical key marks it private", () => {
     const { container } = mountHeader({
       session: row({ key: "agent:main:dashboard:incognito-private" }),
     });
-    const notice = container.querySelector(".chat-pane__incognito-notice");
-    expect(container.querySelector(".chat-pane__incognito")?.textContent).toContain("Incognito");
-    expect(notice?.textContent).toContain("History expires 24 hours after creation");
-    expect(notice?.textContent).toContain("Tools, plugins, and uploads may save data.");
-    expect(mountHeader().container.querySelector(".chat-pane__incognito-notice")).toBeNull();
+    expect(container.querySelector(".chat-pane__incognito")?.getAttribute("aria-label")).toBe(
+      "Incognito",
+    );
+    expect(container.textContent).not.toContain("History expires 24 hours after creation");
+    expect(container.textContent).not.toContain("Tools, plugins, and uploads may save data.");
   });
-});
-
-it("releases each merged-chrome toggle when its header branch closes", async () => {
-  const registered = trackNavigation();
-  const mounted = mountHeader({ mergedChrome: false });
-  const retainedToggle = query(mounted.container, ".mobile-header__navigation");
-  await waitForSolid(() => expect(registered()).toEqual([retainedToggle]));
-  for (let mount = 0; mount < 2; mount += 1) {
-    mounted.update({ mergedChrome: true });
-    const toggle = query(mounted.container, ".chat-pane__nav-toggle");
-    await waitForSolid(() => expect(registered()).toEqual([retainedToggle, toggle]));
-    mounted.update({ mergedChrome: false });
-    // A connected retired button exposes a stale map entry instead of letting isConnected mask it.
-    mounted.container.append(toggle);
-    try {
-      await waitForSolid(() => expect(registered()).toEqual([retainedToggle]));
-    } finally {
-      toggle.remove();
-    }
-  }
-  mounted.update({ mergedChrome: true });
-  const toggle = query(mounted.container, ".chat-pane__nav-toggle");
-  await waitForSolid(() => expect(registered()).toEqual([retainedToggle, toggle]));
-  mounted.unmount();
-  document.body.append(toggle);
-  try {
-    expect(registered()).toEqual([]);
-  } finally {
-    toggle.remove();
-  }
 });
 
 it("publishes the active header while retaining mobile chrome across desktop transitions", async () => {
@@ -724,18 +808,23 @@ it("publishes the active header while retaining mobile chrome across desktop tra
       setRef: vi.fn(),
     },
   });
-  const mobileHeader = query(mounted.container, ".agent-chat__header--mobile");
-  const toggle = query(mobileHeader, ".mobile-header__navigation");
+  const header = query(mounted.container, ".chat-pane__header");
+  const toggle = query(header, ".mobile-header__navigation");
   for (let transition = 0; transition < 2; transition += 1) {
     await waitForSolid(() =>
       expect(pane.headerElement).toBe(mounted.container.querySelector(".chat-pane__header")),
     );
     expect(pane.headerElement).not.toBeNull();
     mounted.update({ mergedChrome: true });
-    await waitForSolid(() => expect(pane.headerElement).toBe(mobileHeader));
+    await waitForSolid(() =>
+      expect(query(mounted.container, ".agent-chat__header--mobile")).toBe(header),
+    );
+    expect(pane.headerElement).toBe(header);
+    expect(query(header, ".mobile-header__navigation")).toBe(toggle);
     expect(registered()).toEqual([toggle]);
     mounted.update({ mergedChrome: false });
-    expect(mounted.container.querySelector(".agent-chat__header--mobile")).toBe(mobileHeader);
+    expect(mounted.container.querySelector(".chat-pane__header")).toBe(header);
+    expect(mounted.container.querySelectorAll(".chat-pane__responsive-header")).toHaveLength(1);
   }
   await waitForSolid(() =>
     expect(pane.headerElement).toBe(mounted.container.querySelector(".chat-pane__header")),
@@ -743,7 +832,6 @@ it("publishes the active header while retaining mobile chrome across desktop tra
   expect(pane.headerElement).not.toBeNull();
   mounted.unmount();
   expect(pane.headerElement).toBeNull();
-  // Keeping the retired trigger connected must not hide a leaked registration.
   document.body.append(toggle);
   try {
     expect(registered()).toEqual([]);

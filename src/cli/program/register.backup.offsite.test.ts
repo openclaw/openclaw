@@ -24,6 +24,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { formatCliFailureLines, isExpectedCliError } from "../failure-output.js";
 import { registerBackupCommand } from "./register.backup.js";
 import { registerStorageCommand } from "./register.storage.js";
 
@@ -86,7 +87,14 @@ function createCliHarness() {
     const program = new Command().exitOverride();
     registerBackupCommand(program);
     registerStorageCommand(program);
-    await program.parseAsync([...argv, "--json"], { from: "user" });
+    await program.parseAsync([...argv, "--json"], { from: "user" }).catch((error: unknown) => {
+      if (!isExpectedCliError(error)) {
+        throw error;
+      }
+      const lines = formatCliFailureLines({ title: "The CLI command failed.", error });
+      defaultRuntime.error(lines.join("\n"));
+      defaultRuntime.exit(1);
+    });
     return writeJson.mock.calls.at(-1)?.[0];
   };
   const create = async (namespace: string, ...args: string[]): Promise<OffsiteBackupResult> =>
@@ -256,7 +264,7 @@ describe("offsite backup CLI", () => {
         path.join(state.workspaceDir, "workspace-note.txt"),
         "excluded workspace\n",
       );
-      const { run, create, from, reject } = createCliHarness();
+      const { run, create, from, reject, errors } = createCliHarness();
       openOpenClawStateDatabase();
       await closeOpenClawStateDatabaseAsync();
       expect((await fs.stat(resolveOpenClawStateSqlitePath())).isFile()).toBe(true);
@@ -342,7 +350,6 @@ describe("offsite backup CLI", () => {
         hostname: os.hostname(),
         claimedAt: expect.any(Number),
       });
-      // Recovery must work without this installation owning the namespace.
       await scoped.delete("owner.json");
       await writeClaim(foreignClaim);
       await location.close();
@@ -358,6 +365,27 @@ describe("offsite backup CLI", () => {
       });
       expect(await from("verify", "test-host", "latest")).toMatchObject({ ok: true });
       const target = state.path("staged");
+      await expect(
+        from("restore", "test-host", "latest", "--target", target, "--local-companion"),
+      ).rejects.toThrow("CLI exit 1");
+      expect(errors.mock.calls.flat().join(" ")).toContain("requires a local-companion checkpoint");
+      await expectAbsent(target);
+      delete process.env.OPENCLAW_OFFSITE_TEST_UNSET_PG;
+      await expect(
+        from(
+          "restore",
+          "test-host",
+          "latest",
+          "--target",
+          target,
+          "--postgres-connection-env",
+          "OPENCLAW_OFFSITE_TEST_UNSET_PG",
+        ),
+      ).rejects.toThrow("CLI exit 1");
+      expect(errors.mock.calls.flat().join(" ")).toContain(
+        "OPENCLAW_OFFSITE_TEST_UNSET_PG is not set",
+      );
+      await expectAbsent(target);
       await from("restore", "test-host", "latest", "--target", target);
       const capturedState = created.assets.find((asset) => asset.kind === "state");
       expect(capturedState).toBeDefined();
@@ -398,11 +426,8 @@ describe("offsite backup CLI", () => {
       vi.spyOn(os, "hostname").mockReturnValue("nested-tmp-host");
       const { destination, create } = await prepareStorage(state, nestedTmp);
       await fs.writeFile(state.statePath("operator-note.txt"), "preserved state\n");
-      // Nested TMPDIR uses the state parent, outside Doctor's scanned roots.
       const fallbackRoot = path.dirname(state.stateDir);
 
-      // A hard-killed earlier upload leaves its plaintext scratch archive behind
-      // with no live lifetime token; a concurrent run still holds its token.
       const abandoned = await createBackupScratchDirectory(fallbackRoot);
       const active = await createBackupScratchDirectory(fallbackRoot);
       const stray = path.join(fallbackRoot, "openclaw-backup-strayf");

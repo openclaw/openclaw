@@ -4,7 +4,6 @@ import type { WorkboardCard } from "../../lib/workboard/types.ts";
 
 type Measurement = { layout: string; height: number };
 
-/** A column owns its scrollport. Lists and widgets retain their existing layout. */
 export function createWorkboardColumnWindow(input: {
   cards: () => WorkboardCard[];
   enabled: () => boolean;
@@ -30,7 +29,6 @@ export function createWorkboardColumnWindow(input: {
     let top = 0;
     return input.cards().map((card) => {
       const known = measured.get(card.id);
-      // Offscreen cards keep their last measured height until visited again.
       const height = known?.layout === layout ? known.height : 180;
       const item = { card, top, height };
       top += height + gap;
@@ -128,20 +126,17 @@ export function createWorkboardColumnWindow(input: {
       const row = input.rows.get(card.id);
       const known = measured.get(card.id);
       if (row && (!known || known.layout !== layout)) {
-        // Layout invalidation needs fresh supplied geometry even if the height stayed the same.
         observer?.unobserve(row);
         observer?.observe(row);
       }
     }
     if (layoutChanged || measurementsChanged || previous.gap !== gap) {
-      // Let the new spacer commit before restoring an anchor into its geometry.
       publishViewport(element.scrollTop, viewportHeight, width, gap);
       scheduleLayout();
       return;
     }
     const next = describePositions(layout, gap);
     const item = anchor && next.find((entry) => entry.card.id === anchor?.id);
-    // Preserve the visible card when measured heights or live ordering change above it.
     if (item && anchor && element.scrollTop !== item.top + anchor.offset) {
       element.scrollTop = item.top + anchor.offset;
     }
@@ -179,7 +174,6 @@ export function createWorkboardColumnWindow(input: {
         event.target instanceof Element
           ? event.target.closest<HTMLElement>(".workboard-column__item")
           : null;
-      // Keep one remembered row across external focus for deferred dialog return focus.
       setFocused(row?.dataset.cardId);
     },
     beforeAt(this: void, clientY: number, draggedId: string | null): string | null | undefined {
@@ -208,7 +202,13 @@ export function createWorkboardColumnWindow(input: {
       let element: HTMLDivElement;
       onSettled(() => {
         viewport = element;
-        captureAnchor(element.scrollTop);
+        const initialLayout = input.layout();
+        const gap = Number.parseFloat(getComputedStyle(element).rowGap) || 0;
+        if (view().width === 0) {
+          measuredLayout = initialLayout;
+          publishViewport(element.scrollTop, element.clientHeight, element.clientWidth, gap);
+        }
+        captureAnchor(element.scrollTop, describePositions(initialLayout, gap));
         observeViewport = () => {
           if (observer) {
             return;
@@ -232,7 +232,6 @@ export function createWorkboardColumnWindow(input: {
               }
             }
             if (changed) {
-              // Publish outside resize delivery so rendering cannot trigger another resize loop.
               measurementsPending = true;
             }
             scheduleLayout();
@@ -249,7 +248,6 @@ export function createWorkboardColumnWindow(input: {
           observeViewport();
         }
         const mutations = new MutationObserver(scheduleLayout);
-        // Stable slots also signal offscreen insertions that leave visible membership unchanged.
         mutations.observe(content, {
           childList: true,
           subtree: true,
@@ -278,6 +276,14 @@ export function createWorkboardColumnWindow(input: {
     rowRef() {
       let element: HTMLDivElement;
       onSettled(() => {
+        const id = element.dataset.cardId;
+        const initialHeight = element.getBoundingClientRect().height;
+        if (active() && id && initialHeight > 0) {
+          const layout = input.layout();
+          measuredLayout ??= layout;
+          measured.set(id, { layout, height: initialHeight });
+          setMeasureRevision((value) => value + 1);
+        }
         observer?.observe(element);
         return () => observer?.unobserve(element);
       });

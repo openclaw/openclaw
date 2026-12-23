@@ -1,4 +1,3 @@
-// Loaded after hello so capability renewal does not inflate the startup chunk.
 import {
   GatewayProtocolRequestError,
   resolveSafeTimeoutDelayMs,
@@ -7,12 +6,8 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 const RENEWAL_LEAD_MS = 15_000;
 const MIN_RENEWAL_DELAY_MS = 1_000;
-// Used only when a refresh response omits expiry; an early one-minute refresh
-// is safe because it asks the server to rotate rather than extending authority.
 const MISSING_EXPIRY_RENEWAL_DELAY_MS = 60_000;
 const RETRY_START_MS = 1_000;
-// Stay well below the server capability lifetime while limiting unsupported
-// gateways to one cheap refresh request per five minutes per tab.
 const RETRY_MAX_MS = 5 * 60_000;
 
 export function createCanvasSurfaceLease(params: {

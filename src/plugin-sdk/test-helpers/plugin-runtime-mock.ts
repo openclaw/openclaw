@@ -1,5 +1,5 @@
-// Plugin runtime mock helpers build minimal runtime doubles for plugin SDK tests.
 import { vi } from "vitest";
+import { hasExecutableCommand } from "../../auto-reply/command-detection.js";
 import {
   resolveInboundDebounceMs,
   type InboundDebounceCreateParams,
@@ -177,6 +177,13 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
       ensureAgentWorkspace: vi
         .fn<PluginRuntime["agent"]["ensureAgentWorkspace"]>()
         .mockResolvedValue({ dir: "/tmp/workspace" }),
+      explainToolAvailability: vi.fn<PluginRuntime["agent"]["explainToolAvailability"]>(
+        async ({ agentId, toolNames }) => ({
+          agentId: agentId ?? "main",
+          sandbox: { mode: "off", source: "agents.defaults.sandbox.mode" },
+          tools: toolNames.map((name) => ({ name, available: true })),
+        }),
+      ),
       session: {
         resolveStorePath: vi.fn<PluginRuntime["agent"]["session"]["resolveStorePath"]>(
           () => "/tmp/agent-sessions.json",
@@ -257,6 +264,9 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
         ),
         listSessionEntriesAsync: vi
           .fn<PluginRuntime["agent"]["session"]["listSessionEntriesAsync"]>()
+          .mockResolvedValue([]),
+        listSessionEntriesByKeyAsync: vi
+          .fn<PluginRuntime["agent"]["session"]["listSessionEntriesByKeyAsync"]>()
           .mockResolvedValue([]),
         withSessionEntriesAsync: vi.fn(async (_params, consume) =>
           consume([]),
@@ -497,6 +507,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
           ),
       },
       commands: {
+        hasExecutableCommand: vi.fn(hasExecutableCommand),
         resolveCommandAuthorizedFromAuthorizers: vi.fn<
           PluginRuntime["channel"]["commands"]["resolveCommandAuthorizedFromAuthorizers"]
         >(() => false),
@@ -546,6 +557,7 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
     subagent: {
       complete: vi.fn(),
       forkSession: vi.fn(),
+      runForkedTurn: vi.fn(),
       run: vi.fn(),
       waitForRun: vi.fn(),
       getSessionMessages: vi.fn(),
@@ -564,6 +576,10 @@ export function createPluginRuntimeMock(overrides: PluginRuntimeMockOverrides = 
       create: vi.fn(),
       release: vi.fn(),
       removeIfLossless: vi.fn(),
+    },
+    skills: {
+      readUsage: vi.fn(async () => ({ tracked: false, usage: new Map() })),
+      recordUsed: vi.fn(() => false),
     },
     nodes: {
       list: vi.fn(async () => ({ nodes: [] })),

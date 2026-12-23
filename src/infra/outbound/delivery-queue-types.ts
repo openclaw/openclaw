@@ -1,4 +1,3 @@
-// Outbound delivery queue contracts shared by storage and failure lifecycle owners.
 import type { CommandOwnerAssertion } from "../../auto-reply/command-owner-authority.js";
 import type { SessionWriterDeliveryAuthority } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchKind } from "../../auto-reply/reply/reply-dispatcher.types.js";
@@ -8,10 +7,11 @@ import type {
   OutboundReplyFacts,
   RenderedMessageBatchPlan,
 } from "../../channels/message/types.js";
-import type { SessionDeliveryGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import type { SessionTranscriptDeliveryMirror } from "../../config/sessions/transcript-mirror.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { PluginHookReplyPayloadSendingContext } from "../../plugins/hook-types.js";
+import type { BackgroundSessionResultProvenance } from "../../sessions/background-session-result.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import type {
   DeliveryQueueCompletionRetention,
   DeliveryQueueEntryState,
@@ -24,21 +24,17 @@ import type { OutboundSessionContext } from "./session-context.js";
 
 export const FINAL_TEXT_RECOVERY_MAX_ATTEMPTS = 2;
 
-/** Serializable owner callback for a durable queue entry. */
 export type DurableDeliveryCompletion =
   | {
       kind: "conversation";
       agentId: string;
       operationId: string;
       storePath?: string;
-      /** Present on Gateway-owned conversation intents created with route authorization. */
       routeFingerprint?: string;
     }
   | {
       kind: "pending-final";
-      /** Null means an owner was admitted without recoverable authority; fail closed. */
       commandOwnerReference?: CommandOwnerAssertion["recoveryReference"];
-      /** Older queue records retain the canonical locator's original owner selection. */
       agentId?: string;
       deliveryId: string;
       intentId: string;
@@ -46,6 +42,10 @@ export type DurableDeliveryCompletion =
       sessionKey: string;
       storePath: string;
       sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
+    }
+  | {
+      kind: "plugin-notice";
+      pluginId: string;
     };
 
 export function hasActiveDeliveryOwner(entry: DeliveryQueueEntryState, now: number): boolean {
@@ -69,15 +69,15 @@ export type QueuedReplyPayloadSendingHook = {
   context: PluginHookReplyPayloadSendingContext;
 };
 
-export type QueuedDeliveryPayload = {
-  sessionGeneration?: SessionDeliveryGeneration;
+export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceipt"> & {
+  sessionGeneration?: ChatRef;
+  transcriptProvenance?: BackgroundSessionResultProvenance;
   channel: string;
   to: string;
   accountId?: string;
   queuePolicy?: "required" | "best_effort";
   requireUnknownSendReconciliation?: boolean;
   retryAmbiguousFinalText?: true;
-  /** Current failed attempt had a typed transport error and no accepted message. */
   ambiguousTransportError?: true;
   requiresProducerClaim?: boolean;
   preparedBatch?: PreparedOutboundBatch;
@@ -91,7 +91,6 @@ export type QueuedDeliveryPayload = {
   gifPlayback?: boolean;
   forceDocument?: boolean;
   silent?: boolean;
-  /** Retained persisted metadata; never used for delivery, hooks, or transcript ownership. */
   mirror?: {
     sessionKey: string;
     agentId?: string;
@@ -144,6 +143,7 @@ export type QueuedDelivery = Omit<QueuedDeliveryPayload, "preparedBatch" | "payl
   Omit<DeliveryQueueEntryState, "attemptCount" | "recoveryState" | "acknowledgedAt"> & {
     preparedBatch: PreparedOutboundBatch;
     attemptCount: number;
+    connectionRetryAt?: number;
     effectiveReplyToId?: string | null;
     recoveryState?:
       | "producer_claimed"

@@ -7,6 +7,9 @@ const elements = {
   activityLabel: document.querySelector("#activity-label"),
   actionControls: document.querySelector("#action-controls"),
   channel: document.querySelector("#channel"),
+  channelLabel: document.querySelector("#channel-label"),
+  channelField: document.querySelector("#channel-field"),
+  bundledInstall: document.querySelector("#bundled-install"),
   connectionChoices: document.querySelector("#connection-choices"),
   connectionLocal: document.querySelector("#connection-local"),
   connectionRemote: document.querySelector("#connection-remote"),
@@ -43,6 +46,8 @@ const elements = {
   remoteTransportSsh: document.querySelector("#remote-transport-ssh"),
   remoteUrl: document.querySelector("#remote-url"),
   remoteUrlField: document.querySelector("#remote-url-field"),
+  runtimeFlavor: document.querySelector("#runtime-flavor"),
+  runtimeSeparator: document.querySelector("#runtime-separator"),
   setupBack: document.querySelector("#setup-back"),
   setupContinue: document.querySelector("#setup-continue"),
   setupNavigation: document.querySelector(".setup-navigation"),
@@ -75,24 +80,39 @@ function show(element, visible) {
   element.classList.toggle("hidden", !visible);
 }
 
+function bundledRuntimeLabel() {
+  return firstRunBuild?.runtimeFlavor === "jit" ? "JIT"
+    : firstRunBuild?.runtimeFlavor === "aot" ? "AOT (experimental)" : null;
+}
+
 function render({
   activity = null,
   description,
   dot = "working",
   eyebrow = "DESKTOP COMPANION",
+  keepLineBreaks = false,
   showInstall = false,
   title,
 }) {
   elements.eyebrow.textContent = eyebrow;
   elements.title.textContent = title;
   elements.description.textContent = description;
+  elements.description.classList.toggle("keep-line-breaks", keepLineBreaks);
   elements.statusDot.className = `status-dot ${dot}`;
   show(elements.activity, Boolean(activity));
   if (activity) {
     elements.activityLabel.textContent = activity;
   }
-  elements.installHint.textContent =
-    firstRunBuild?.platform === "freebsd"
+  const bundled = bundledRuntimeLabel();
+  elements.installButton.textContent = bundled ? "Install bundled OpenClaw" : "Install OpenClaw";
+  elements.bundledInstall.textContent = bundled
+    ? `Bundled with app v${firstRunBuild.version} · ${bundled}` : "";
+  show(elements.bundledInstall, Boolean(bundled));
+  show(elements.channelLabel, !bundled);
+  show(elements.channelField, !bundled);
+  elements.installHint.textContent = bundled
+    ? "Installs this app's bundled OpenClaw runtime in ~/.openclaw. Update the desktop app to change versions."
+    : firstRunBuild?.platform === "freebsd"
       ? "Installs the CLI in ~/.openclaw using your system Node.js and npm."
       : "Installs OpenClaw and its managed runtime in ~/.openclaw.";
   show(elements.installControls, showInstall);
@@ -288,7 +308,7 @@ async function connect(action) {
     title: "One moment",
   } : {
     activity: "Checking local services…",
-    description: "Finding your gateway and preparing the Control UI.",
+    description: "Finding your gateway and preparing OpenClaw.",
     title: "Connecting to OpenClaw",
   });
   try {
@@ -299,8 +319,7 @@ async function connect(action) {
     const snapshot = await invoke("bootstrap");
     if (snapshot.phase === "missingCli" || snapshot.phase === "unconfigured") {
       firstRunPhase = snapshot.phase;
-      firstRunBuild = await invoke("build_info").catch(() => null);
-      if (firstRunBuild?.releaseBuild === false) {
+      if (firstRunBuild?.releaseBuild === false && !bundledRuntimeLabel()) {
         elements.channel.value = "dev";
       }
       if (snapshot.setupError) {
@@ -330,8 +349,10 @@ function renderWelcome() {
 
 function renderConnectionChoices(error = null) {
   const freebsd = firstRunBuild?.platform === "freebsd";
+  const bundled = bundledRuntimeLabel();
   elements.localSubtitle.textContent = freebsd
     ? "Connect to a Gateway you start with the FreeBSD service or in a terminal."
+    : bundled ? `Bundled with app v${firstRunBuild.version} · ${bundled}. Installs and starts automatically.`
     : "Private to this computer. Installs and starts automatically.";
   render({
     description: error || (freebsd
@@ -339,6 +360,7 @@ function renderConnectionChoices(error = null) {
       : "Most people choose this computer. OpenClaw installs everything and keeps your assistant running in the background."),
     dot: error ? "error" : "idle",
     eyebrow: "CHOOSE YOUR GATEWAY",
+    keepLineBreaks: Boolean(error) && firstRunBuild?.platform === "linux",
     title: "Where should your assistant live?",
   });
   show(elements.connectionChoices, true);
@@ -359,6 +381,8 @@ function selectConnection(connection) {
   elements.footerMode.textContent = isRemote ? "REMOTE GATEWAY" : "LOCAL GATEWAY";
   show(elements.remoteDetails, isRemote);
   show(elements.setupContinue, !isRemote && !editingConnection);
+  elements.setupContinue.textContent = bundledRuntimeLabel() && firstRunPhase === "missingCli"
+    ? "Install bundled OpenClaw" : "Continue";
   show(elements.discovery, isRemote);
   if (isRemote) {
     void refreshGateways();
@@ -414,7 +438,7 @@ async function continueLocalSetup() {
     }
     return;
   }
-  if (firstRunBuild?.releaseBuild === false) {
+  if (firstRunBuild?.releaseBuild === false && !bundledRuntimeLabel()) {
     render({
       description:
         firstRunBuild?.platform === "freebsd"
@@ -461,7 +485,7 @@ async function connectRemoteGateway() {
   remoteConnectionPending = true;
   elements.remoteConnect.disabled = true;
   elements.setupContinue.disabled = true;
-  showRemoteFeedback("Preparing the remote dashboard…", false);
+  showRemoteFeedback("Preparing the remote Gateway…", false);
 
   try {
     await invoke("connect_remote_gateway", {
@@ -476,7 +500,7 @@ async function connectRemoteGateway() {
           : null,
       remotePort: isDirect ? null : remotePort,
     });
-    showRemoteFeedback("Opening the remote dashboard…", false);
+    showRemoteFeedback("Opening the remote Gateway…", false);
   } catch (error) {
     showRemoteFeedback(friendlyError(error), true);
   } finally {
@@ -594,14 +618,16 @@ async function install() {
   render({
     activity: "Installing OpenClaw…",
     description:
-      firstRunBuild?.platform === "freebsd"
+      bundledRuntimeLabel()
+        ? "This app's bundled OpenClaw runtime is being installed in your home directory."
+        : firstRunBuild?.platform === "freebsd"
         ? "Installing the CLI requires a compatible system Node.js and npm. Start the Gateway with the package service or in a terminal after installation."
         : "OpenClaw and its managed runtime are being installed in your home directory.",
     eyebrow: "INSTALLING",
     title: "Preparing your companion",
   });
   try {
-    await invoke("install_cli", { channel: elements.channel.value });
+    await invoke("install_cli", { channel: bundledRuntimeLabel() ? "stable" : elements.channel.value });
     elements.logStatus.textContent = "COMPLETE";
   } catch (error) {
     const message = friendlyError(error);
@@ -611,6 +637,7 @@ async function install() {
       description: message,
       dot: "error",
       eyebrow: "SETUP ISSUE",
+      keepLineBreaks: firstRunBuild?.platform === "linux",
       showInstall: true,
       title: "OpenClaw needs attention",
     });
@@ -725,6 +752,7 @@ await listen("updater://ready", ({ payload }) => {
 });
 await listen("updater://available-manual", ({ payload }) => {
   const availableUpdate = {
+    actionLabel: "Open download page",
     message: "Install the latest system package from the release page.",
     title: `Update available v${payload.version}`,
   };
@@ -732,10 +760,11 @@ await listen("updater://available-manual", ({ payload }) => {
     let result = availableUpdate;
     try {
       await invoke("open_release_page");
-    } catch (error) {
+    } catch {
       result = {
-        message: friendlyError(error),
-        title: "Could not open release page",
+        actionLabel: "Try again",
+        message: `In your browser, go to ${payload.releaseUrl}`,
+        title: "OpenClaw couldn’t open the release page",
       };
     }
     if (updateAction !== openDownloadPage || elements.updateBanner.classList.contains("hidden")) {
@@ -744,13 +773,11 @@ await listen("updater://available-manual", ({ payload }) => {
     renderUpdate({
       ...result,
       action: openDownloadPage,
-      actionLabel: "Open download page",
     });
   };
   renderUpdate({
     ...availableUpdate,
     action: openDownloadPage,
-    actionLabel: "Open download page",
   });
 });
 await listen("updater://error", ({ payload }) => {
@@ -764,12 +791,23 @@ void refreshGateways();
 window.setInterval(() => void refreshGateways(), 2000);
 
 const mode = new URLSearchParams(window.location.search).get("mode");
+firstRunBuild = await invoke("build_info").catch(() => null);
+if (firstRunBuild?.runtimeFlavor === "jit" || firstRunBuild?.runtimeFlavor === "aot") {
+  elements.runtimeFlavor.textContent = firstRunBuild.runtimeFlavor === "aot"
+    ? "BUNDLED AOT · EXPERIMENTAL"
+    : "BUNDLED JIT";
+  if (firstRunBuild.testProfile) {
+    elements.runtimeFlavor.textContent += ` · PROFILE ${firstRunBuild.testProfile.toUpperCase()}`;
+  }
+  elements.runtimeFlavor.title = `OpenClaw ${firstRunBuild.version}`;
+  show(elements.runtimeFlavor, true);
+  show(elements.runtimeSeparator, true);
+}
 if (mode === "connectionSettings") {
   await editConnection();
 } else if (mode === "remoteError") {
   renderRemoteRetry();
 } else if (mode === "missingCli") {
-  firstRunBuild = await invoke("build_info").catch(() => null);
   render({
     description: "Install the OpenClaw CLI to connect to a local Gateway.",
     dot: "idle",
@@ -781,7 +819,7 @@ if (mode === "connectionSettings") {
   render({
     activity: "Retrying every few seconds…",
     description:
-      "The gateway connection dropped. OpenClaw will restore the dashboard automatically.",
+      "The gateway connection dropped. OpenClaw will reconnect automatically.",
     eyebrow: "GATEWAY OFFLINE",
     title: "Reconnecting",
   });

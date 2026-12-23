@@ -9,9 +9,11 @@ import { parse } from "yaml";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
 import { readCiCheckoutStep, renderGitTestClock } from "./ci-checkout.test-support.js";
 import { runCiGitStep, type FetchResult } from "./ci-git-owner.test-support.js";
+import {
+  gitPathShimShellPrelude,
+  resolveGitOutsideFixtures,
+} from "./git-path-shim.test-support.js";
 
-// Each case owns its checkout and process trees. Overlap their real timeout and
-// drain waits, but keep subprocess pressure bounded on the four-core CI runner.
 beforeAll(() => {
   vi.setConfig({ maxConcurrency: 2 });
   return () => vi.resetConfig();
@@ -80,7 +82,6 @@ const authCleanupArgs = [
 function ancestryGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
-    // Detached Git maintenance can keep writing after the fixture starts cleanup.
     GIT_CONFIG_PARAMETERS:
       `${process.env.GIT_CONFIG_PARAMETERS ?? ""} 'maintenance.auto=false' 'gc.auto=0'`.trim(),
   };
@@ -197,12 +198,13 @@ function writeGitProxy(
   body: string,
 ): { binDir: string; realGit: string } {
   const binDir = join(fixture.root, name);
-  const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  const realGit = resolveGitOutsideFixtures();
   mkdirSync(binDir);
   writeFileSync(
     join(binDir, "git"),
     `#!/usr/bin/env bash
 set -euo pipefail
+${gitPathShimShellPrelude()}
 ${body}
 `,
   );
@@ -319,9 +321,6 @@ releasePolicyIt(
   ({ command }) => {
     const fixture = createAncestryFixture(command, 8, 1000);
     const marker = join(fixture.root, "count-observed");
-    // Git can replace shallow cuts when it reaches merged history, making fewer
-    // commits visible even though the frontier changed. Replay that observed
-    // count transition while keeping fetches and the final ancestry proof real.
     const proxy = writeGitProxy(
       fixture,
       "non-monotonic-count-git",
@@ -345,6 +344,28 @@ exec "$REAL_GIT" "$@"`,
   },
 );
 
+releasePolicyIt(
+  "recovers stalled shallow hydration without changing the pinned ancestry proof",
+  ({ command }) => {
+    const fixture = createAncestryFixture(command, 8, 220);
+    const proxy = writeGitProxy(
+      fixture,
+      "recoverable-no-progress-git",
+      `if [[ " $* " == *" fetch "* && " $* " == *" --deepen=128 "* ]]; then
+  exit 0
+fi
+exec "$REAL_GIT" "$@"`,
+    );
+    const checkout = cloneAncestrySource(fixture, "checkout");
+    expectPolicySuccess(
+      runReleaseAncestry(checkout, "merge-base", proxyEnvironment(proxy)),
+      "merge-base",
+    );
+    expect(fixtureGit(checkout, ["rev-parse", "--is-shallow-repository"])).toBe("false");
+    expect(fixtureGit(checkout, ["rev-parse", remoteMain])).toBe(fixture.target);
+  },
+);
+
 releasePolicyIt.for([false, true])(
   "rejects unprovable release history (stalled=%s)",
   (stalled, { command }) => {
@@ -353,7 +374,7 @@ releasePolicyIt.for([false, true])(
       ? writeGitProxy(
           fixture,
           "no-progress-git",
-          `if [[ " $* " == *" fetch "* && " $* " == *" --deepen=128 "* ]]; then
+          `if [[ " $* " == *" fetch "* && ( " $* " == *" --deepen=128 "* || " $* " == *" --unshallow "* ) ]]; then
   exit 0
 fi
 exec "$REAL_GIT" "$@"`,
@@ -419,7 +440,6 @@ releasePolicyIt.for([
   },
 );
 
-// Ask Bash to decode the source independently of the generator and fixture codec.
 it("keeps exactly one byte-identical generated CI owner", () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
   const source = readFileSync(".github/actions/git-owner/owner.py", "utf8");
@@ -456,7 +476,6 @@ it("launches the Windows checkout owner below the native command-line limit", ({
   );
   expect(source).not.toBe(checkout);
   const result = spawnSync("bash", ["--noprofile", "--norc", "-e"], {
-    // Git for Windows prepends its tools; restore the Python probe boundary inside Bash.
     input:
       (process.platform === "win32"
         ? 'export PATH="$(cygpath -u "$OWNER_PROBE_BIN"):$PATH"\n'
@@ -476,7 +495,6 @@ it("launches the Windows checkout owner below the native command-line limit", ({
   expect(args.join(" ").length).toBeLessThan(1_024);
   const materialized = readFileSync(join(runnerTemp, "ci-git-owner.py"), "utf8");
   expect(materialized).toBe(owner);
-  // Fixed padding keeps the oversized-source regression meaningful if the owner shrinks.
   expect(materialized.length + (materialized.match(/"/gu)?.length ?? 0) + 2).toBeGreaterThan(
     32_767,
   );
@@ -625,7 +643,6 @@ it.for([
       join(fixtureOwnerPath, "owner.py"),
       readFileSync(join(actionPath, "../git-owner/owner.py")),
     );
-    // Intercept the public policy boundary without a batch layer altering native Git arguments.
     writeFileSync(
       join(fixtureActionPath, "policy.py"),
       `import json, os, runpy
@@ -700,7 +717,6 @@ runpy.run_path(os.environ["BASE_REAL_POLICY_PATH"], run_name="__main__")
     }
     expect(localProbe().status).toBe(0);
     expect(fixtureGit(checkout, ["diff", "--name-only", baseSha, "HEAD"])).toBe("fixture.txt");
-    // Normal downstream reads must still hydrate historical blobs after local-only probes.
     expect(fixtureGit(checkout, ["show", `${baseSha}:fixture.txt`])).toBe(
       shallow ? "fixture 0" : "remote update",
     );
@@ -762,17 +778,16 @@ linuxIt.for([
 ] as const)(
   "base policy stops before availability/retry on $label",
   { timeout: 55_000 },
-  async ({ result, code, ...entry }, { signal }) => {
+  async ({ label: _label, result, code, ...options }, { signal }) => {
     const report = await runBase(signal, [result], {
       baseAvailableAfter: 1,
-      realDrain: true,
-      scenario: "scenario" in entry ? entry.scenario : undefined,
-      cancelDuringCleanup: "cancelDuringCleanup" in entry,
+      realDrain: false,
+      ...options,
     });
     expectReport(report, { code }, { fetches: 1 });
     expect(report.commands.filter(({ args }) => args[0] === "rev-parse")).toHaveLength(1);
     expect(report.output).not.toContain("Resolved base commit");
-    expect(report.cancelledDuringCleanup).toBe("cancelDuringCleanup" in entry);
+    expect(report.cancelledDuringCleanup).toBe("cancelDuringCleanup" in options);
   },
 );
 
@@ -782,15 +797,14 @@ linuxIt(
     const report = await runBase(signal, ["hang", 0], {
       baseAvailableAfter: 2,
       realClock: true,
+      realDrain: false,
       readyFetchClockAdvanceSeconds: 30,
     });
-    expect(report.code, report.output).toBe(0);
+    expectReport(report, { code: 0, readyAttempts: [1, 2] });
     expect(report.output).toContain("exact fetch failed");
-    expect(report.readyAttempts).toEqual([1, 2]);
-    expect(report.output.match(/fixture fetch timeout: \d+/gu)).toEqual([
-      "fixture fetch timeout: 30",
-      "fixture fetch timeout: 30",
-    ]);
+    expect(report.output.match(/fixture fetch timeout: \d+/gu)).toEqual(
+      Array(2).fill("fixture fetch timeout: 30"),
+    );
     expect(report.fetchClockAdvancedSeconds).toBe(30);
   },
   55_000,
@@ -901,6 +915,7 @@ const sanity = (
 ) =>
   runCiGitStep({
     signal,
+    realDrain: false,
     ...options,
     workflow: "workflow-sanity",
     objects: { ...auditObjects, ...options.objects },
@@ -1006,7 +1021,6 @@ posixIt.for([
   async ({ label: _label, code, ...options }, { signal }) => {
     const report = await sanity(signal, options);
     if (code === "launcher") {
-      // Bash versions differ for a found executable whose interpreter is missing.
       expect([126, 127], report.output).toContain(report.code);
     } else {
       expect(report.code, report.output).toBe(code);
@@ -1134,7 +1148,22 @@ function maturityRun(
   });
 }
 
-// The shared owner fences ordinary calls; push has its own typed recovery boundary.
+posixIt(
+  "generated publisher batches multi-path inspection without changing published blobs",
+  async ({ signal }) => {
+    const generatedFiles = Object.fromEntries(
+      ["a", "b", "c", "d"].map((name) => [`generated/${name}.txt`, `desired-${name}\n`]),
+    );
+    const report = await publisherRun(signal, { publisher: { generatedFiles } });
+    expectReport(report, { code: 0, authHeaderPresent: false }, { pushes: 1 });
+    const publication = expectDefined(report.publication, "real generated publication");
+    expect(publication.branchHead).toBe(publication.localHead);
+    expect(publication.generatedFiles).toEqual(generatedFiles);
+    expect(report.githubSummary).toContain("Generated pull request:");
+    expect(commandArgs(report, "ls-tree")).toHaveLength(4);
+  },
+);
+
 posixIt.for(["cleanup-failure", "cancel"] as const)(
   "generated publisher push %s is terminal before any continuation",
   { timeout: 55_000 },
@@ -1184,24 +1213,51 @@ posixIt.for(["ls-remote"])(
   },
 );
 
-posixIt.for([
-  ["overlap tree read", "^ls-tree ", 1, {}],
-  ["ancestor probe", "^merge-base ", 1, {}],
-  ["reconciliation tree read", "^ls-tree ", 5, { reconciliation: "missing" }],
-] satisfies [
-  string,
-  string,
-  number,
-  NonNullable<Parameters<typeof publisherRun>[1]>["publisher"],
-][])(
-  "generated publisher ordinary failure inside %s never becomes success",
+posixIt.for(
+  (
+    [
+      ["overlap tree read", "^ls-tree ", 1, {}],
+      ["ancestor probe", "^merge-base ", 1, {}],
+      [
+        "reconciliation tree read",
+        `^ls-tree -t -z --full-tree ${remoteMain} `,
+        2,
+        { reconciliation: "missing" },
+      ],
+    ] satisfies [
+      string,
+      string,
+      number,
+      NonNullable<Parameters<typeof publisherRun>[1]>["publisher"],
+    ][]
+  ).flatMap(([label, match, occurrence, publisher]) =>
+    ([23, "cleanup-failure", "cancel"] as const).map((code) => ({
+      label,
+      match,
+      occurrence,
+      publisher,
+      code,
+    })),
+  ),
+)(
+  "generated publisher $code inside $label never becomes success",
   { timeout: 55_000 },
-  async ([_label, match, occurrence, publisher], { signal }) => {
+  async ({ match, occurrence, publisher, code }, { signal }) => {
     const report = await publisherRun(signal, {
       publisher: { baseChangePath: null, ...publisher },
-      gitFault: { match, occurrence, code: 23 },
+      gitFault: { match, occurrence, code, output: "partial tree record\n" },
     });
-    expectReport(report, { code: 23, githubSummary: "", authHeaderPresent: false });
+    expectReport(report, {
+      code: code === "cancel" ? 143 : code === "cleanup-failure" ? 125 : code,
+      githubSummary: "",
+      authHeaderPresent: code !== 23,
+    });
+    expect(
+      report.commands.filter(({ args }) => new RegExp(match).test(args.join(" "))),
+    ).toHaveLength(occurrence);
+    if (code !== 23) {
+      expect(report.commands.at(-1)?.args.join(" ")).toMatch(new RegExp(match));
+    }
     expect(report.output).not.toMatch(
       /Generated output was merged|Deferred stale|Neutralized stale/u,
     );

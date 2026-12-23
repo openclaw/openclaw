@@ -2,14 +2,30 @@ import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 
 export const CONTROL_UI_BUILD_ID_ATTRIBUTE = "data-openclaw-control-ui-build-id";
 
-/** Root files emitted by the Control UI build and served under any configured mount. */
+export function controlUiPublicAssetVersion(buildId: string): string {
+  return buildId.slice(-64);
+}
+
+export function isImmutableControlUiPublicAsset(
+  asset: string,
+  version: string | null,
+  buildId: string,
+): boolean {
+  return (
+    isControlUiVersionedPublicAsset(asset) &&
+    (version === buildId || version === controlUiPublicAssetVersion(buildId))
+  );
+}
+
 export const CONTROL_UI_ROOT_PUBLIC_ASSETS = [
   "apple-touch-icon.png",
   "favicon-32.png",
   "favicon.ico",
+  "favicon-still.svg",
   "favicon.svg",
   "manifest.webmanifest",
   "sw.js",
+  "pdf-preview-worker.js",
 ] as const;
 export type ControlUiRootPublicAsset = (typeof CONTROL_UI_ROOT_PUBLIC_ASSETS)[number];
 
@@ -17,7 +33,6 @@ export function isControlUiRootPublicAsset(value: string): value is ControlUiRoo
   return CONTROL_UI_ROOT_PUBLIC_ASSETS.some((asset) => asset === value);
 }
 
-/** Public build inputs covered by the document's content-bound cache identity. */
 export function isControlUiVersionedPublicAsset(value: string): boolean {
   return (
     (isControlUiRootPublicAsset(value) && value !== "sw.js") ||

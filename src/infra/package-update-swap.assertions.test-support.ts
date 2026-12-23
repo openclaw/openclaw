@@ -1,10 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import type { PackageUpdateTransaction } from "./package-update-swap-contract.js";
 import { swapStagedPackageInstall } from "./package-update-swap.js";
+import * as pathExchange from "./path-exchange.js";
 
 export const readText = (...parts: string[]) => fs.readFile(path.join(...parts), "utf8");
+
+export const publishWithoutPathExchange = () =>
+  vi.spyOn(pathExchange, "supportsPathExchange").mockReturnValue(false);
+
+export const refusePathExchange = (reason: string) =>
+  vi.spyOn(pathExchange, "exchangePaths").mockResolvedValue({ status: "unavailable", reason });
 
 export async function expectVersion(root: string, version: string) {
   expect(await readText(root, "package.json")).toContain(`"version":"${version}"`);

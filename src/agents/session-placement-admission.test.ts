@@ -25,6 +25,7 @@ vi.mock("./subagents/registry/subagent-registry.js", () => ({
   markRequesterTurnYielded: vi.fn(async () => 1),
 }));
 
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
@@ -78,12 +79,7 @@ afterEach(() => {
 
 describe("captured compaction placement owner", () => {
   const params = {
-    currentTarget: {
-      agentId: "main",
-      sessionId: "before",
-      sessionKey: "agent:main:turn",
-      storePath: "/tmp/agent.sqlite",
-    },
+    currentTarget: mainSessionTarget("before", "agent:main:turn", "/tmp/agent.sqlite"),
     successorSessionId: "after",
   };
   const install = (
@@ -562,7 +558,7 @@ describe("local turn placement admission", () => {
             },
             { admittedRunContext },
           ),
-        ).rejects.toThrow("admitted run authority is no longer active");
+        ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
         expect(settleRequesterAfterSessionSpawns).not.toHaveBeenCalled();
       },
     );

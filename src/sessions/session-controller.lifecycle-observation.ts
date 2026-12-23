@@ -10,7 +10,6 @@ import {
 } from "./session-controller.lifecycle-projections.js";
 import { targetFrom, type TargetInput, type SessionTarget } from "./session-controller.target.js";
 
-/** Awaits controller custody, rejecting with the caller's abort reason if it cancels first. */
 export async function waitUnlessAborted<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
   return await racePromiseWithAbortSignal(pending, signal, (aborted) =>
     aborted.reason instanceof Error
@@ -19,20 +18,17 @@ export async function waitUnlessAborted<T>(pending: Promise<T>, signal?: AbortSi
   );
 }
 
-/** Start work only after all retiring source cleanup has settled. */
 export async function runAfterRetiringSessionSources<T>(
   targets: readonly SessionTarget[],
   requiredSessionId: string | undefined,
   run: () => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  // Waiting inputs stay queued; only retiring inputs must settle before activation.
   for (;;) {
     const retiring = targets.flatMap((target) =>
       sourceSettlements(target, requiredSessionId, "retiring"),
     );
     if (!retiring.length) {
-      // Invoke in this frame so a withdrawal cannot slip between the check and activation.
       return await run();
     }
     await waitUnlessAborted(Promise.all(retiring), signal);
@@ -57,11 +53,13 @@ export function captureSessionControllerSettlement(params: TargetInput): Promise
   if (!effects.length && !operations.length && !sources.length) {
     return undefined;
   }
-  return Promise.all([
+  const settled = Promise.all([
     ...sources,
     ...effects.map((effect) => effect.ref.released),
     ...operations.map((operation) => operation.ownerSettlement),
   ]).then(() => undefined);
+  void settled.catch(() => {});
+  return settled;
 }
 export function isSessionControllerWorkActive(
   scope: string,
@@ -77,7 +75,6 @@ export function isSessionControllerWorkActive(
     )
   );
 }
-/** Tokens are one-shot references stored on the exact effect owner, not admissions. */
 export function consumeSessionEffectHandoff(
   params: TargetInput & {
     handoffId: string;

@@ -5,6 +5,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
 import { setConfiguredMcpServer } from "../agents/mcp-config-mutation.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import {
@@ -23,6 +25,27 @@ import {
 import { writeProbeMcpServer } from "./mcp-cli.test-support.js";
 import { runCliWithExitFinalization } from "./one-shot-exit.js";
 
+const afterConfigRead = vi.hoisted(() => ({
+  once: undefined as (() => Promise<void>) | undefined,
+}));
+
+// mock-isolation: Lands a competing edit between this command's read and its write.
+vi.mock("../config/mcp-config.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../config/mcp-config.js")>();
+  return {
+    ...actual,
+    listConfiguredMcpServers: async (
+      ...args: Parameters<typeof actual.listConfiguredMcpServers>
+    ) => {
+      const loaded = await actual.listConfiguredMcpServers(...args);
+      const competing = afterConfigRead.once;
+      afterConfigRead.once = undefined;
+      await competing?.();
+      return loaded;
+    },
+  };
+});
+
 const mcp = (...args: string[]) => runMcpCommand(["mcp", ...args]);
 const flags = (options: Record<string, string | true>) =>
   Object.entries(options).flatMap(([key, value]) => (value === true ? [key] : [key, value]));
@@ -37,6 +60,24 @@ const setServer = (
   server: object | string = { command: "node", args: ["server.mjs"] },
   name = "docs",
 ) => mcp("set", name, typeof server === "string" ? server : JSON.stringify(server));
+
+it("keeps a competing edit that lands after configure reads the server", async () => {
+  await setServer({ command: "node", args: ["server.mjs"] });
+  afterConfigRead.once = async () => {
+    const disabled = await setConfiguredMcpServer({
+      name: "docs",
+      server: { command: "node", args: ["server.mjs"], enabled: false },
+    });
+    expect(disabled.ok).toBe(true);
+  };
+  await mcp("configure", "docs", "--timeout", "12");
+  expect(await readServer()).toEqual({
+    command: "node",
+    args: ["server.mjs"],
+    enabled: false,
+    requestTimeoutMs: 12_000,
+  });
+});
 
 async function readJson(...args: string[]) {
   mockLog.mockClear();
@@ -365,6 +406,19 @@ it.each([
   expect(await readServer()).toEqual({ command: "node", args: [script] });
 });
 
+it("probes a new server while holding state ownership for its launch", async () => {
+  const owned: boolean[] = [];
+  setCreateSessionMcpRuntimeOverride((params) =>
+    probeRuntime(params, "cli-probe-custody", async () => {
+      owned.push(captureGatewayStateOwner(resolveOpenClawStateSqlitePath()) !== undefined);
+      return catalog({ docs: { serverName: "docs", launchSummary: "node", toolCount: 0 } });
+    }),
+  );
+  await mcp("add", "docs", "--command", "node");
+  expect(owned).toEqual([true]);
+  expect(await readServer()).toEqual({ command: "node" });
+});
+
 const filteredServer = {
   command: process.execPath,
   codex: { agents: ["docs-agent"], defaultToolsApprovalMode: "auto" },
@@ -387,6 +441,25 @@ it.each`
     expect(await readServer()).toEqual(expected);
   },
 );
+
+it.each(
+  ["__proto__", "constructor", "prototype"].flatMap((key) =>
+    ["--env", "--header"].map((flag) => ({ key, flag })),
+  ),
+)("rejects reserved key $key in $flag without changing config", async ({ key, flag }) => {
+  await writeMcpServers({ existing: { command: "node", enabled: false } });
+  const before = await fs.readFile(configPath, "utf8");
+  await expectFailure(
+    `${flag} key "${key}" is reserved; use a different key name.`,
+    "add",
+    "docs",
+    ...(flag === "--env" ? ["--command", "node"] : ["--url", "https://mcp.example.com/mcp"]),
+    "--no-probe",
+    flag,
+    ` ${key} =SYNTHETIC_SECRET`,
+  );
+  expect(await fs.readFile(configPath, "utf8")).toBe(before);
+});
 
 it("rejects hexadecimal MCP timeout options before writing configuration", async () => {
   await expect(
@@ -412,21 +485,24 @@ it("rejects hexadecimal MCP timeout options before writing configuration", async
   });
 });
 
+async function createProbeAdder() {
+  const serverPath = path.join(workspaceDir, "probe-server.mjs");
+  await writeProbeMcpServer(serverPath);
+  return (name: string, mode: string, extra: Record<string, string> = {}) =>
+    addServer(name, {
+      "--command": process.execPath,
+      "--arg": serverPath,
+      "--env": `MCP_MODE=${mode}`,
+      ...extra,
+    });
+}
+
+// A timed-out child can retain offline state ownership until process exit. Give it its own home.
 it(
   "requires initialize to finish within the configured probe timeout before saving",
   { timeout: 10_000 },
   async () => {
-    const serverPath = path.join(workspaceDir, "probe-server.mjs");
-
-    await writeProbeMcpServer(serverPath);
-    const addProbe = (name: string, mode: string, extra: Record<string, string> = {}) =>
-      addServer(name, {
-        "--command": process.execPath,
-        "--arg": serverPath,
-        "--env": `MCP_MODE=${mode}`,
-        ...extra,
-      });
-
+    const addProbe = await createProbeAdder();
     const startedAt = performance.now();
     await expect(
       addProbe("hung", "hang-start", { "--connect-timeout": "0.2" }),
@@ -439,16 +515,19 @@ it(
       'MCP server "hung" timed out: did not complete initialize within 0.2s',
     );
     await expect(fs.readFile(configPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-
-    await addProbe("ok", "normal");
-    expect(lastLogLine()).toBe(`Saved MCP server "ok" to ${configPath}.`);
-
-    await expect(addProbe("crash", "crash")).rejects.toMatchObject({ code: 1 });
-
-    const saved: Record<string, unknown> = await readJson("list");
-    expect(Object.keys(saved)).toEqual(["ok"]);
   },
 );
+
+it("saves only the MCP server that initialized successfully", async () => {
+  const addProbe = await createProbeAdder();
+  await addProbe("ok", "normal");
+  expect(lastLogLine()).toBe(`Saved MCP server "ok" to ${configPath}.`);
+
+  await expect(addProbe("crash", "crash")).rejects.toMatchObject({ code: 1 });
+
+  const saved: Record<string, unknown> = await readJson("list");
+  expect(Object.keys(saved)).toEqual(["ok"]);
+});
 
 it("explains only disabled servers and overrides while preserving JSON output", async () => {
   await writeMcpServers({
@@ -703,7 +782,7 @@ it("fails named probes for disabled MCP servers", async () => {
 });
 
 it("reports omitted enabled servers while accepting omitted disabled servers", async () => {
-  const invocationExitCode = process.exitCode;
+  const invocationExitCode = process.exitCode ?? 0;
 
   let catalogServers: Record<
     string,
@@ -720,7 +799,6 @@ it("reports omitted enabled servers while accepting omitted disabled servers", a
   expect(JSON.parse(lastLogLine())).toMatchObject({ servers: {}, diagnostics: [] });
   expect(lastErrorLine()).toBe(`MCP check did not connect to "incomplete" in ${configPath}.`);
   expect(process.exitCode).toBe(1);
-  // The next probe represents a new CLI invocation, not a continuation of its failed status.
   process.exitCode = invocationExitCode;
 
   await writeMcpServers({
@@ -794,7 +872,6 @@ it("fails when removing an unknown MCP server", async () => {
 it("starts the channel bridge with parsed serve options", async () => {
   const tokenFile = path.join(workspaceDir, "gateway.token");
   await fs.writeFile(tokenFile, "secret-token\n", "utf-8");
-
   await mcp(
     "serve",
     ...flags({
@@ -804,7 +881,6 @@ it("starts the channel bridge with parsed serve options", async () => {
       "--verbose": true,
     }),
   );
-
   expect(serveOpenClawChannelMcp).toHaveBeenCalledWith({
     gatewayUrl: "ws://127.0.0.1:18789",
     gatewayToken: "secret-token",
@@ -814,14 +890,16 @@ it("starts the channel bridge with parsed serve options", async () => {
   });
 });
 
-it("points serve startup failures at the deep Gateway health diagnostic", async () => {
-  serveOpenClawChannelMcp.mockRejectedValueOnce(new Error("gateway unavailable"));
-
+it("reports serve flag errors as-is and start failures with one hint period", async () => {
+  const modeError = 'Invalid --claude-channel-mode value. Use "auto", "on", or "off".';
+  await expectFailure(modeError, "serve", "--claude-channel-mode", "bad");
+  serveOpenClawChannelMcp.mockRejectedValueOnce(new Error("gateway closed (1006)."));
   await expectFailure(
-    "MCP server failed to start: gateway unavailable. Run openclaw gateway status --deep --require-rpc to inspect Gateway health.",
+    "MCP server failed to start: gateway closed (1006). Run openclaw gateway status --deep --require-rpc to inspect Gateway health.",
     "serve",
   );
 });
+
 it("emits one JSON failure for an unknown server in show", async () => {
   expect(await readJsonFailure("show", "missing")).toMatchObject({
     ok: false,

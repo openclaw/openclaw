@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
@@ -24,6 +25,7 @@ import {
   type HandleInlineActionsInput,
 } from "./get-reply-inline-actions.test-support.js";
 import { stripInlineStatus } from "./reply-inline.js";
+import { resolveSessionResetCommand } from "./session-reset-command.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 function commandCtx(body: string, overrides: Parameters<typeof buildTestCtx>[0] = {}) {
@@ -91,7 +93,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 
 const renderedSlackMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -108,6 +109,14 @@ vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => (
 
 function expectReply(result: Awaited<ReturnType<typeof runBaseInlineActions>>, text: string) {
   expect(result).toEqual({ kind: "reply", reply: { text } });
+}
+
+function expectInlineProfileCall(toolExecute: ReturnType<typeof vi.fn>, signal?: AbortSignal) {
+  expect(mockCallArgs(toolExecute, "toolExecute")).toEqual([
+    expect.stringMatching(/^cmd_/),
+    { command: "display name", commandName: "set_profile", skillName: "matrix-profile" },
+    signal,
+  ]);
 }
 
 async function routeSender(ctx: ReturnType<typeof buildTestCtx>, isGroup: boolean) {
@@ -133,7 +142,7 @@ async function routeSender(ctx: ReturnType<typeof buildTestCtx>, isGroup: boolea
 
 function toolFixture<T = { content: string }>(
   name: "spawn_subagent" | "set_profile" | "send_status" | "list_sessions",
-  execute?: () => Promise<T>,
+  execute: () => Promise<T>,
   extra: Partial<
     Pick<
       Parameters<typeof createInlineToolDispatchFixture>[0],
@@ -157,7 +166,7 @@ function toolFixture<T = { content: string }>(
   return createInlineToolDispatchFixture<T | { content: string }>({
     body: `/${name} ${args}`,
     toolName,
-    execute: execute ?? (async () => ({ content: "sent" })),
+    execute,
     skill,
     sourceFilePath: `/tmp/plugin/commands/${name.replaceAll("_", "-")}.md`,
     ...extra,
@@ -257,7 +266,6 @@ describe("handleInlineActions", () => {
       ctx,
       cleanedBody: stripInlineStatus("/status").cleaned,
       command: {
-        isAuthorizedSender: true,
         rawBodyNormalized: "/status",
         commandBodyNormalized: "/status",
       },
@@ -292,7 +300,6 @@ describe("handleInlineActions", () => {
         surface: "discord",
         channel: "discord",
         channelId: "discord",
-        isAuthorizedSender: true,
         rawBodyNormalized: "<@123> /status what's next?",
         commandBodyNormalized: "<@123> /status what's next?",
       },
@@ -307,8 +314,7 @@ describe("handleInlineActions", () => {
       directives: clearInlineDirectives("<@123> what's next?"),
       abortedLastRun: false,
     });
-    expect(buildStatusReplyMock).toHaveBeenCalledTimes(1);
-    expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+    expectCallCount(1, buildStatusReplyMock, handleCommandsMock);
   });
 
   it.each(["stale queued message", "empty channel config"])(
@@ -345,8 +351,7 @@ describe("handleInlineActions", () => {
       });
       expect(result).toEqual({ kind: "reply", reply: undefined });
       expect(typing.cleanup).toHaveBeenCalledOnce();
-      expect(handleCommandsMock).not.toHaveBeenCalled();
-      expect(prepareSkillCommandsForWorkspaceMock).not.toHaveBeenCalled();
+      expectNoCalls(handleCommandsMock, prepareSkillCommandsForWorkspaceMock);
       expect(createOpenClawToolsMock).not.toHaveBeenCalled();
       expect(toolExecute).not.toHaveBeenCalled();
     },
@@ -385,39 +390,60 @@ describe("handleInlineActions", () => {
     expect(handleCommandsMock).not.toHaveBeenCalled();
   });
 
-  it("keeps literal $ patterns in bundle command arguments", async () => {
+  it.each([
+    ["preloaded bundle arguments", "/office_hours", "price $$ and $& here", false],
+    ["lazy workspace commands", "/skill office_hours", "build me a deployment plan", true],
+  ] as const)("expands %s", async (_name, command, args, lazy) => {
     handleCommandsMock.mockResolvedValue({ shouldContinue: false, reply: { text: "done" } });
-    const ctx = commandCtx("/office_hours price $$ and $& here");
+    const ctx = commandCtx(`${command} ${args}`);
     const skillCommands = officeHoursSkillCommands();
-
+    prepareSkillCommandsForWorkspaceMock.mockReturnValue(skillCommands);
     const result = await runTestInlineActions({
       ctx,
-      overrides: {
-        cfg: { commands: { text: true } },
-        skillCommands,
-      },
+      overrides: { cfg: { commands: { text: true } }, skillCommands: lazy ? [] : skillCommands },
     });
-
     expectReply(result, "done");
-    expect(ctx.Body).toBe("Act as an engineering advisor.\n\nFocus on:\nprice $$ and $& here");
+    const expected = `Act as an engineering advisor.\n\nFocus on:\n${args}`;
+    expect(ctx.Body).toBe(expected);
     const commandArgs = handleCommandsMock.mock.calls[0]?.[0];
-    expect(commandArgs?.ctx.Body).toBe(
-      "Act as an engineering advisor.\n\nFocus on:\nprice $$ and $& here",
-    );
+    expect(commandArgs?.ctx.Body).toBe(expected);
+    expect(commandArgs?.skillCommands).toEqual(skillCommands);
+    expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledTimes(lazy ? 1 : 0);
   });
+
+  it.each(["claude", "cursor"] as const)(
+    "preserves the %s bundle format when rewriting inline commands",
+    async (bundleFormat) => {
+      const skillCommands: SkillCommandSpec[] = [
+        {
+          name: "charge",
+          skillName: "charge",
+          description: "Charge",
+          promptTemplate: "Charge $1.00",
+          bundleFormat,
+        },
+      ];
+      const expected =
+        bundleFormat === "claude"
+          ? "Charge new.md.00"
+          : "Charge $1.00\n\nUser input:\nold.md new.md";
+      for (const body of ["/charge old.md new.md", "/skill charge old.md new.md"]) {
+        const ctx = commandCtx(body);
+        await runTestInlineActions({ ctx, overrides: { skillCommands } });
+        expect(ctx.Body).toBe(expected);
+      }
+    },
+  );
 
   it("keeps unauthorized explicit skill references as plain text", async () => {
     const body = "Please use $office_hours to build me a deployment plan";
-    const ctx = buildTestCtx({
-      Body: body,
-      CommandBody: body,
+    const ctx = commandCtx(body, {
       Provider: "webchat",
       Surface: "webchat",
     });
 
     const result = await runTestInlineActions({
       ctx,
-      cleanedBody: body,
       command: {
         isAuthorizedSender: false,
       },
@@ -435,9 +461,7 @@ describe("handleInlineActions", () => {
   it("preserves suppressed inline command text under a wildcard command allowlist", async () => {
     const body = "Explain /help please";
     const cfg = { commands: { allowFrom: { "*": ["*"] } } };
-    const ctx = buildTestCtx({
-      Body: body,
-      CommandBody: body,
+    const ctx = commandCtx(body, {
       CommandInterpretationSuppressed: true,
     });
     const command = buildCommandContext({
@@ -450,7 +474,6 @@ describe("handleInlineActions", () => {
 
     const result = await runTestInlineActions({
       ctx,
-      typing: createTypingController(),
       cleanedBody: ctx.agentText,
       command,
       overrides: { cfg, allowTextCommands: true },
@@ -459,29 +482,6 @@ describe("handleInlineActions", () => {
     expect(result.kind).toBe("continue");
     expect(ctx.agentText).toBe(body);
     expect(handleCommandsMock).not.toHaveBeenCalled();
-  });
-
-  it("loads workspace skills when /skill gets an empty preloaded command list", async () => {
-    handleCommandsMock.mockResolvedValue({ shouldContinue: false, reply: { text: "done" } });
-    const ctx = commandCtx("/skill office_hours build me a deployment plan");
-    const skillCommands = officeHoursSkillCommands();
-    prepareSkillCommandsForWorkspaceMock.mockReturnValue(skillCommands);
-
-    const result = await runTestInlineActions({
-      ctx,
-      overrides: {
-        cfg: { commands: { text: true } },
-        skillCommands: [],
-      },
-    });
-
-    expectReply(result, "done");
-    expect(prepareSkillCommandsForWorkspaceMock).toHaveBeenCalledOnce();
-    expect(ctx.Body).toBe(
-      "Act as an engineering advisor.\n\nFocus on:\nbuild me a deployment plan",
-    );
-    const commandArgs = handleCommandsMock.mock.calls[0]?.[0];
-    expect(commandArgs?.skillCommands).toEqual(skillCommands);
   });
 
   it("returns a visible error for an allowlist-hidden addressed skill", async () => {
@@ -495,16 +495,7 @@ describe("handleInlineActions", () => {
     });
     prepareSkillCommandsForWorkspaceMock.mockImplementation(
       (params: { includeAllowlistHidden?: boolean }) =>
-        params.includeAllowlistHidden
-          ? [
-              {
-                name: "office_hours",
-                skillName: "office-hours",
-                description: "Engineering office hours",
-                skillFile: "/tmp/skills/office-hours/SKILL.md",
-              },
-            ]
-          : [],
+        params.includeAllowlistHidden ? officeHoursSkillCommands(true) : [],
     );
 
     const result = await runTestInlineActions({
@@ -512,7 +503,6 @@ describe("handleInlineActions", () => {
       typing,
       cleanedBody: channelBody,
       command: {
-        isAuthorizedSender: true,
         rawBodyNormalized: normalizedBody,
         commandBodyNormalized: normalizedBody,
       },
@@ -532,16 +522,28 @@ describe("handleInlineActions", () => {
     expect(typing.cleanup).toHaveBeenCalledOnce();
   });
 
-  it("passes requesterAgentIdOverride into inline tool runtimes", async () => {
-    const fixture = toolFixture("spawn_subagent", async () => ({ text: "spawned" }));
-    const result = await runTool(fixture, { agentId: "named-worker" });
-
-    expectReply(result, "✅ Done.");
-    expect(createOpenClawToolsMock.mock.calls[0]?.[0]).toMatchObject({
-      requesterAgentIdOverride: "named-worker",
-    });
-    expect(fixture.toolExecute).toHaveBeenCalledTimes(1);
-  });
+  it.each([false, true])(
+    "passes prepared tool construction facts (sandboxed=%s)",
+    async (sandboxed) => {
+      const fixture = toolFixture(sandboxed ? "list_sessions" : "spawn_subagent", async () =>
+        sandboxed ? { content: "listed" } : { text: "spawned" },
+      );
+      const result = await runTool(
+        fixture,
+        sandboxed
+          ? {
+              cfg: { commands: { text: true }, agents: { defaults: { sandbox: { mode: "all" } } } },
+              sessionKey: "agent:main:thread",
+            }
+          : { agentId: "named-worker" },
+      );
+      expectReply(result, sandboxed ? "listed" : "✅ Done.");
+      expect(createOpenClawToolsMock.mock.calls[0]?.[0]).toMatchObject(
+        sandboxed ? { sandboxed: true } : { requesterAgentIdOverride: "named-worker" },
+      );
+      expect(fixture.toolExecute).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("passes sender identity into inline tool runtimes", async () => {
     const fixture = toolFixture("set_profile", async () => ({ text: "updated" }), {
@@ -572,16 +574,7 @@ describe("handleInlineActions", () => {
         },
       },
     });
-    const toolCall = mockCallArgs(fixture.toolExecute, "toolExecute");
-    expect(toolCall).toEqual([
-      expect.stringMatching(/^cmd_/),
-      {
-        command: "display name",
-        commandName: "set_profile",
-        skillName: "matrix-profile",
-      },
-      undefined,
-    ]);
+    expectInlineProfileCall(fixture.toolExecute);
   });
 
   it("honors construction-time before-tool-call blocks for inline tool dispatch", async () => {
@@ -613,16 +606,7 @@ describe("handleInlineActions", () => {
     expectReply(result, "❌ Tool call blocked: denied by policy");
     const toolsArgs = createOpenClawToolsMock.mock.calls[0]?.[0];
     expect(toolsArgs).toMatchObject({ sessionId: "target-session", currentChannelId: "whatsapp" });
-    const blockedToolCall = mockCallArgs(fixture.toolExecute, "toolExecute");
-    expect(blockedToolCall).toEqual([
-      expect.stringMatching(/^cmd_/),
-      {
-        command: "display name",
-        commandName: "set_profile",
-        skillName: "matrix-profile",
-      },
-      abortController.signal,
-    ]);
+    expectInlineProfileCall(fixture.toolExecute, abortController.signal);
     expect(fixture.typing.cleanup).toHaveBeenCalledTimes(1);
   });
 
@@ -688,26 +672,6 @@ describe("handleInlineActions", () => {
     expect(fixture.toolExecute).not.toHaveBeenCalled();
   });
 
-  it("passes sandboxed runtime state into inline tool construction", async () => {
-    const fixture = toolFixture("list_sessions", async () => ({ content: "listed" }));
-
-    const result = await runTool(fixture, {
-      cfg: {
-        commands: { text: true },
-        agents: { defaults: { sandbox: { mode: "all" } } },
-      },
-      sessionKey: "agent:main:thread",
-    });
-
-    expectReply(result, "listed");
-    expect(createOpenClawToolsMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sandboxed: true,
-      }),
-    );
-    expect(fixture.toolExecute).toHaveBeenCalled();
-  });
-
   it("marks command-handler terminal replies for direct delivery (#87107)", async () => {
     handleCommandsMock.mockResolvedValueOnce({
       shouldContinue: false,
@@ -719,7 +683,6 @@ describe("handleInlineActions", () => {
     const result = await runTestInlineActions({
       ctx,
       command: {
-        isAuthorizedSender: true,
         senderId: "sender-1",
         senderIsOwner: true,
         abortKey: "sender-1",
@@ -734,8 +697,6 @@ describe("handleInlineActions", () => {
       throw new Error("expected reply");
     }
     expect(result.reply).toEqual({ text: "⚙️ Compacted (76k → 934 tokens)" });
-    // Source suppression keeps the existing message-tool contract; command
-    // provenance permits final delivery beside an active session operation.
     expect(getReplyPayloadMetadata(result.reply as object)).toMatchObject({
       commandReply: true,
       deliverDespiteSourceReplySuppression: true,
@@ -762,23 +723,22 @@ describe("handleInlineActions", () => {
     const { result, routing, onBlockReply } = await routeSender(ctx, false);
     expect(result.kind).toBe("continue");
     expect(routing.cleanedBody).toBe(agentText);
-    expect(onBlockReply).not.toHaveBeenCalled();
-    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expectNoCalls(onBlockReply, handleCommandsMock);
   });
   it.each([
     {
       name: "channel mention",
-      rawText: "<@BOT> (Bek (Ops)) Please /help continue",
-      commandSourceText: "<@BOT> (Bek (Ops)) Please /help continue",
-      commandText: "Please /help continue",
+      rawText: "<@BOT> (Bek (Ops)) /help Please continue",
+      commandSourceText: "<@BOT> (Bek (Ops)) /help Please continue",
+      commandText: "/help Please continue",
       expected: "<@BOT> (Bek (Ops)) Please continue",
     },
 
     {
       name: "multiline sender before attachment context",
-      rawText: "<@BOT> (Bek (Ops)) Please /help\ncontinue\n[slack attachment unavailable]",
-      commandSourceText: "<@BOT> (Bek (Ops)) Please /help\ncontinue",
-      commandText: "Please /help continue",
+      rawText: "<@BOT> (Bek (Ops)) /help Please\ncontinue\n[slack attachment unavailable]",
+      commandSourceText: "<@BOT> (Bek (Ops)) /help Please\ncontinue",
+      commandText: "/help Please",
       expected: "<@BOT> (Bek (Ops)) Please\ncontinue\n[slack attachment unavailable]",
     },
   ])("routes a Slack inline shortcut once after $name rendering", async (params) => {
@@ -803,7 +763,6 @@ describe("handleInlineActions", () => {
       text: "Sender help output",
       isStatusNotice: true,
     });
-    // The ordinary command pass still sees the full sender body; only one call selects /help.
     expect(
       handleCommandsMock.mock.calls
         .map(([commandParams]) => commandParams.command.commandBodyNormalized)
@@ -812,7 +771,7 @@ describe("handleInlineActions", () => {
   });
   it("keeps recorded shortcuts inside a skill prompt template", async () => {
     const body = "/skill office_hours compare /help and /commands";
-    const ctx = buildTestCtx({ Body: body, RawBody: body, CommandBody: body });
+    const ctx = commandCtx(body, { RawBody: body });
     const onBlockReply = vi.fn(async () => {});
     handleCommandsMock.mockImplementation(async ({ command }) => ({
       shouldContinue: true,
@@ -820,8 +779,6 @@ describe("handleInlineActions", () => {
     }));
     const result = await runTestInlineActions({
       ctx,
-      typing: createTypingController(),
-      cleanedBody: body,
       overrides: {
         cfg: { commands: { text: true } },
         skillCommands: officeHoursSkillCommands(),
@@ -850,7 +807,41 @@ describe("sender command dispatch ownership", () => {
     buildStatusReplyMock.mockReset();
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    shape: "prose" | "skill" | "standalone" | "inline";
+    surface?: string;
+    forwarded: boolean;
+    commandName: string;
+    commandText: string;
+    normalized?: string;
+    botUsername?: string;
+    expectedPrompt?: string;
+  }>([
+    ...["discord", "slack", "telegram", "whatsapp", "signal", "imessage", "webchat"].map(
+      (surface) => ({
+        name: `${surface} slash mentions in prose`,
+        shape: "prose" as const,
+        surface,
+        forwarded: false,
+        commandName: "/help",
+        commandText: "Please explain /help and /status before /reset.",
+      }),
+    ),
+    {
+      name: "bracketed command example",
+      shape: "prose",
+      forwarded: false,
+      commandName: "/help",
+      commandText: "[example] /help",
+    },
+    {
+      name: "sender-label command example",
+      shape: "prose",
+      forwarded: false,
+      commandName: "/status",
+      commandText: "Ada: /status",
+    },
     {
       name: "explicit skill reference",
       shape: "skill",
@@ -893,6 +884,7 @@ describe("sender command dispatch ownership", () => {
       normalized = commandText,
       botUsername,
       expectedPrompt,
+      surface = "discord",
     }) => {
       const suffix = forwarded ? "\n[Forwarded message]\nA separate quoted request." : "";
       const agentText = commandText + suffix;
@@ -902,11 +894,12 @@ describe("sender command dispatch ownership", () => {
         RawBody: commandText,
         CommandBody: commandText,
         CommandAuthorized: true,
-        Provider: "discord",
-        Surface: "discord",
-        From: "discord:123456789012345678",
+        Provider: surface,
+        Surface: surface,
+        From: `${surface}:123456789012345678`,
         To: "channel:223456789012345678",
         SenderId: "123456789012345678",
+        SenderName: "Ada",
         BotUsername: botUsername,
       });
       const sessionCtx = { ...ctx, BodyStripped: ctx.agentText };
@@ -915,6 +908,7 @@ describe("sender command dispatch ownership", () => {
         commands: { text: true },
         agents: { defaults: { thinkingDefault: "off" as const, reasoningDefault: "off" as const } },
       });
+      const sessionKey = `agent:main:${surface}:direct:123456789012345678`;
       const sessionEntry = { sessionId: "sender-command-session", updatedAt: 1 };
       const onBlockReply = vi.fn(async (_reply: { text?: string }) => {});
       const commandReply = "Output for " + commandName;
@@ -924,6 +918,16 @@ describe("sender command dispatch ownership", () => {
           : { shouldContinue: true },
       );
 
+      const resetCommand = resolveSessionResetCommand({
+        ctx,
+        cfg,
+        agentId: "main",
+        isGroup: false,
+        commandText: ctx.commandText,
+        rawText: ctx.rawText,
+        resetTriggers: ["/new", "/reset"],
+        resetAuthorized: true,
+      });
       const directiveResult = await resolveReplyDirectives(
         replyDirectiveParams({
           ctx,
@@ -931,9 +935,9 @@ describe("sender command dispatch ownership", () => {
           agentCfg: cfg.agents.defaults,
           sessionCtx,
           sessionEntry,
-          sessionKey: "agent:main:discord:direct:123456789012345678",
+          sessionKey,
           storePath: undefined,
-          triggerBodyNormalized: ctx.commandText,
+          triggerBodyNormalized: resetCommand.triggerBodyNormalized,
           commandAuthorized: true,
           typing,
         }),
@@ -955,7 +959,7 @@ describe("sender command dispatch ownership", () => {
         overrides: {
           cfg,
           sessionEntry,
-          sessionKey: "agent:main:discord:direct:123456789012345678",
+          sessionKey,
           allowTextCommands: routed.allowTextCommands,
           inlineStatusRequested: routed.inlineStatusRequested,
           inlineCommand: routed.inlineCommand,
@@ -970,7 +974,12 @@ describe("sender command dispatch ownership", () => {
         ([params]) => params.command.commandBodyNormalized,
       );
 
-      if (shape === "skill") {
+      if (shape === "prose") {
+        expect(result.kind).toBe("continue");
+        expect(sessionCtx.agentText).toBe(commandText);
+        expect(dispatched).toEqual([]);
+        expectNoCalls(onBlockReply, buildStatusReplyMock);
+      } else if (shape === "skill") {
         const expected = expandedOfficeHoursRequest(commandText);
         expect(result.kind).toBe("continue");
         expect(sessionCtx.agentText).toBe(expected);

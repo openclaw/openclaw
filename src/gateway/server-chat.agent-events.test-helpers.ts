@@ -7,11 +7,13 @@ import {
   type AgentEventStream,
 } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createChatRunState } from "./server-chat-state.js";
 import type { ChatRunRegistration, ChatRunState } from "./server-chat-state.js";
 import type { GatewayRequestContext, RespondFn } from "./server-methods/shared-types.js";
+import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
 import { agentDiscoveryMock } from "./test-helpers.runtime-state.js";
 
 type AgentEventHandler = (event: AgentEventPayload) => void | Promise<void>;
@@ -63,13 +65,13 @@ export function emitAgentEvents(
   );
 }
 
-/** Preserve synchronous event ingress while joining every accepted handler at unsubscribe. */
 export function subscribeAgentEvents(handler: AgentEventHandler) {
   const pending: Array<Promise<void>> = [];
   const unsubscribe = onAgentRuntimeEvent((event) => {
-    const accepted = Promise.resolve(handler(event));
+    const accepted = new Promise<void>((resolve) => {
+      resolve(handler(event));
+    });
     pending.push(accepted);
-    // Observe rejection now; drain retains the original promise and still fails.
     accepted.catch(() => undefined);
   });
   const drain = () => Promise.all(pending);
@@ -80,6 +82,33 @@ export function subscribeAgentEvents(handler: AgentEventHandler) {
     },
     { drain },
   );
+}
+
+export async function createHistoryEventHandler(context: GatewayRequestContext) {
+  const {
+    createAgentEventHandler,
+    createSessionEventSubscriberRegistry,
+    createSessionMessageSubscriberRegistry,
+  } = await import("./server-chat.js");
+  const terminalTracking = createGatewayTerminalTracking({
+    getScopedRpcSource: (runId) => getRpcSourceForGateway(runId, context.resolveGatewayContext),
+  });
+  return createAgentEventHandler({
+    broadcast: context.broadcast,
+    broadcastToConnIds: context.broadcastToConnIds,
+    nodeHasSessionSubscribers: () => false,
+    nodeSendToSession: context.nodeSendToSession,
+    agentRunSeq: context.agentRunSeq,
+    chatRunState: context.chatRunState,
+    resolveSessionKeyForRun: () => "main",
+    clearAgentRunContext: vi.fn(),
+    toolEventRecipients: context.chatRunState.toolEventRecipients,
+    sessionEventSubscribers: createSessionEventSubscriberRegistry(),
+    sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
+    clearTrackedActiveRun: terminalTracking.clearTrackedActiveRun,
+    settleTrackedTerminal: terminalTracking.settleTrackedTerminal,
+    trackTrackedRunTerminalPersistence: terminalTracking.trackTrackedRunTerminalPersistence,
+  });
 }
 
 export function registerChatRun(
@@ -170,16 +199,6 @@ export function createDirectChatContext(
     readChatMetadata: vi.fn(async () => {
       throw new Error("prepared chat metadata is unavailable in direct handler tests");
     }),
-    recoveryRuntime: {
-      prepareFailedWorkerPlacement: async () => undefined,
-      prepareRestartRecovery: () => undefined,
-      resumeChatInput: async () => {
-        throw new Error("Unexpected chat input recovery");
-      },
-      dispatchAgent: vi.fn(),
-      waitForAgent: vi.fn(),
-      sendRecoveryNotice: vi.fn(),
-    },
     dedupe: new Map(),
     ...overrides,
   } as unknown as GatewayRequestContext;
@@ -214,7 +233,6 @@ export function createOversizedReplayTranscriptEvent(options: {
     parentId: options.parentId,
     message: {
       role: "assistant",
-      // Replay metadata repeats the text; keep each row below the per-message byte cap.
       content: Array.from({ length: options.siblingCount }, (_, index) => ({
         type: "text",
         text: `projected sibling ${index + 1} ${"x".repeat(50_000)}`,
@@ -273,8 +291,6 @@ export function registerChatConnectionIdentityTest(harness: {
           params.idempotencyKey,
           "agent:main:main",
         ]);
-        // Removal precedes fallback persistence. Capture this turn's release only
-        // after it reaches cleanup, rather than before pending work acquires custody.
         await harness.waitForSessionWork();
         expect(context.removeChatRun).toHaveBeenCalledTimes(removeCount + 1);
       };
@@ -343,7 +359,6 @@ export function registerChatConnectionIdentityTest(harness: {
   });
 }
 
-/** Bounded widget retention shares the agent-event fixture without growing its event-fanout suite. */
 export function registerBoundedWidgetSnapshotsTest({
   createHarness,
   widgetResult,
@@ -375,7 +390,6 @@ export function registerBoundedWidgetSnapshotsTest({
       );
     const publishWidget = async (index: number, titleChars = 1_700) => {
       const result = widgetResult(id(index), "assistant_message", "a".repeat(titleChars));
-      // These fixtures survive embedded and default Codex tool-result text caps.
       expect(result.content[0]?.text.length).toBeLessThan(8_000);
       await publish(result);
     };
@@ -410,7 +424,6 @@ export function registerBoundedWidgetSnapshotsTest({
     expect.soft(await snapshot()).toEqual(Array.from({ length: 25 }, (_, index) => id(index + 12)));
     expect.soft(logWarnMock).toHaveBeenCalledTimes(3);
 
-    // A descriptor that cannot fit alone must retire the old suffix too.
     await publish(widgetResult(id(37), "assistant_message", "a".repeat(65_536)));
     expect.soft(await snapshot()).toEqual([]);
     await publish(widgetResult(id(38), "assistant_message", "a".repeat(65_536)));

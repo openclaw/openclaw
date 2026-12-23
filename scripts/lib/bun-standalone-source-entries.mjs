@@ -94,7 +94,6 @@ function entryOutput(config, name, source, format, packageType) {
       format: format === "esm" ? "es" : format,
       pkgType: packageType,
     });
-    // tsdown's node defaults use fixed extensions; nodeBuildConfig explicitly opts out.
     const fixedExtension = config.fixedExtension ?? (config.platform ?? "node") === "node";
     const extension =
       extensionOptions?.js ??
@@ -121,7 +120,7 @@ function entryOutput(config, name, source, format, packageType) {
  * @typedef {Pick<ReturnType<typeof import("./bundled-plugin-build-entries.mjs").collectSourceCheckoutPluginBuildEntries>[number], "id" | "sourceEntries" | "runtimeExtension"> & (
  *   { isolated: false } | {
  *     isolated: true,
- *     runtimeBuildConfig: StandaloneSourceConfig,
+ *     runtimeBuildConfigs: (StandaloneSourceConfig & { entry: Record<string, string> })[],
  *     runtimeBuildPlan: import("./plugin-npm-runtime-build.mts").PluginNpmRuntimeBuildPlan
  *   }
  * )} StandaloneSourcePluginEntry
@@ -162,7 +161,6 @@ export function createStandaloneSourceEntries({
     }
     return packages.get(directory);
   };
-  // tsdown externalizes runtime dependency names from the nearest package to the build cwd.
   const dependenciesByConfig = new WeakMap();
   const getPackageDependencies = (config) => {
     if (!dependenciesByConfig.has(config)) {
@@ -252,20 +250,21 @@ export function createStandaloneSourceEntries({
     }
   }
   for (const plugin of pluginEntries.filter((entry) => entry.isolated)) {
-    for (const source of plugin.sourceEntries) {
-      const name = source.replace(/^\.\//u, "").replace(/\.[^.]+$/u, plugin.runtimeExtension);
-      add(
-        bundledDistPluginFile(plugin.id, name),
-        path.join("extensions", plugin.id, source),
-        plugin.runtimeBuildConfig,
-        plugin.runtimeExtension === ".cjs" ? "cjs" : "esm",
-        {
-          pluginEntry: plugin,
-          pluginPlan: plugin.runtimeBuildPlan,
-          moduleUrlOutputRoot: bundledDistPluginFile(plugin.id, ""),
-          contextId: `plugin:${plugin.id}`,
-        },
-      );
+    for (const [configIndex, config] of plugin.runtimeBuildConfigs.entries()) {
+      for (const [name, source] of Object.entries(config.entry)) {
+        add(
+          bundledDistPluginFile(plugin.id, `${name}${plugin.runtimeExtension}`),
+          source,
+          config,
+          plugin.runtimeExtension === ".cjs" ? "cjs" : "esm",
+          {
+            pluginEntry: plugin,
+            pluginPlan: plugin.runtimeBuildPlan,
+            moduleUrlOutputRoot: bundledDistPluginFile(plugin.id, ""),
+            contextId: `plugin:${plugin.id}:${configIndex}`,
+          },
+        );
+      }
     }
   }
   const resolve = (output) =>
@@ -281,7 +280,6 @@ export function createStandaloneSourceEntries({
         output: entry.output,
         source: entry.relativeSource,
       }));
-      // The isolated-plugin build moves its complete backend output into root dist.
       const outputRoot = records[0]?.moduleUrlOutputRoot
         ? path.resolve(sourceRoot, records[0].moduleUrlOutputRoot)
         : path.resolve(sourceRoot, config.cwd ?? ".", config.outDir ?? "dist");
@@ -356,6 +354,7 @@ export function createStandaloneSourceEntries({
     getPackageDependencies,
     resolve,
     isUnrenderedSource,
+    moduleUrlTargets,
     resolveModuleUrl,
     resolveEmittedModuleUrl,
     resolveImport: (specifier) => importEntries.get(specifier),
@@ -364,7 +363,6 @@ export function createStandaloneSourceEntries({
   };
 }
 
-/** Load the repository's build owners without running their build hooks or changing cwd. */
 export async function loadStandaloneSourceEntries(options) {
   const sourceRoot = path.resolve(options.sourceRoot);
   if (path.resolve(process.cwd()) !== sourceRoot) {
@@ -398,11 +396,9 @@ export async function loadStandaloneSourceEntries(options) {
       }
       return Object.assign(entry, {
         runtimeBuildPlan,
-        runtimeBuildConfig: runtimePlans.createPluginNpmRuntimeBuildOptions(runtimeBuildPlan),
+        runtimeBuildConfigs: runtimePlans.createPluginNpmRuntimeBuildOptions(runtimeBuildPlan),
       });
     });
-  // These programs are already original JavaScript. Their existing manifest and
-  // static-asset owners identify them; no emitted-source scanning is needed.
   const originalJavaScriptEntries = [
     ...Object.values(processManifest.createStandaloneRuntimeProcessEntrypoints(import.meta.url, []))
       .map((entry) => entry.distWorkerPath)

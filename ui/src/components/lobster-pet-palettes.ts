@@ -1,5 +1,3 @@
-// Rarity ladder loosely mirrors real lobster genetics: blue and gold lead into
-// terminal fantasies whose geometry and styling key off each id.
 export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "crimson", shell: "#ff4f40", claw: "#ff775f" }, 26],
   [{ id: "blue", shell: "#4a7dfc", claw: "#7fa4ff" }, 7],
@@ -10,7 +8,6 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "aurora", shell: "#dce6f0", claw: "#e9f0f7" }, 2],
   [{ id: "nebula", shell: "#34255c", claw: "#4a3a7d" }, 2],
   [{ id: "banana", shell: "#f7e27d", claw: "#f3d55b" }, 2],
-  // CSS values are the palette color contract; var()/rgba() pass through.
   [{ id: "mood", shell: "var(--accent, #7f77dd)", claw: "var(--accent-hover, #9a93e8)" }, 1.5],
   [{ id: "bee", shell: "#f4c531", claw: "#2b2b23" }, 1.5],
   [{ id: "rubberduck", shell: "#ffd93b", claw: "#ffb03b" }, 1.5],
@@ -22,6 +19,9 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "leonardodepinchy", shell: "#ddc595", claw: "#b99161" }, 1],
   [{ id: "shellvis", shell: "#f0c49f", claw: "#4b6694" }, 1],
   [{ id: "alexandergrahamshell", shell: "#d7c3a5", claw: "#aa8759" }, 1],
+  [{ id: "santaclaws", shell: "#c8202f", claw: "#de3a3f" }, 1],
+  [{ id: "clawnadian", shell: "#d52b1e", claw: "#e5483b" }, 1],
+  [{ id: "clawlombian", shell: "#f47a5c", claw: "#f9937a" }, 1],
   [{ id: "clawtron", shell: "#8d99a6", claw: "#a2aeba" }, 1],
   [{ id: "selene", shell: "#c9ced8", claw: "#d8dde5" }, 1],
   [{ id: "geode", shell: "#6b6474", claw: "#7d7588" }, 1],
@@ -42,8 +42,6 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "pixel", shell: "#d84c3e", claw: "#ef8f6a" }, 0.7],
   [{ id: "blueprint", shell: "#123a66", claw: "#123a66" }, 0.7],
   [{ id: "phosphor", shell: "#0d2415", claw: "#0f2b19" }, 0.7],
-  // Terminal ink rides a theme var so the glyph art stays legible on light
-  // cards; the CSS contract passes var() values through untouched (mood).
   [
     { id: "ascii", shell: "var(--lob-ascii-ink, #d8dee6)", claw: "var(--lob-ascii-ink, #d8dee6)" },
     0.7,
@@ -54,7 +52,6 @@ export const LOBSTER_PALETTE_WEIGHTS = [
   [{ id: "eclipse", shell: "#14161d", claw: "#1d2026" }, 0.65],
   [{ id: "heisenbug", shell: "#262a33", claw: "#343945" }, 0.6],
   [{ id: "invisible", shell: "rgba(127,140,160,0.07)", claw: "rgba(127,140,160,0.07)" }, 0.55],
-  // The classic-logo grails stay the final, strictly rarest two entries.
   [{ id: "retro", shell: "#e8262c", claw: "#f04a3e" }, 0.5],
   [{ id: "goldenretro", shell: "#e8b422", claw: "#f6cf5a" }, 0.1],
 ] as const;

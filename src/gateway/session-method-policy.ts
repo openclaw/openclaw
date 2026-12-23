@@ -1,8 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-// Static method policy is shared by metadata discovery and runtime target resolution.
-// Keep it independent of session storage so scope/profile classification does not load the runtime.
-type SessionMutationTargetField = "key" | "parentSessionKey" | "sessionKey";
+type SessionMutationTargetField =
+  | "key"
+  | "sidebarParentKey"
+  | "parentSessionKey"
+  | "requesterSessionKey"
+  | "sessionKey";
 
 type SessionTargetPolicy = {
   fields?: readonly SessionMutationTargetField[];
@@ -16,6 +19,7 @@ type SessionTargetPolicy = {
 
 const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["worktrees.recoverFile", { fields: ["sessionKey"], required: true }],
+  ["worktrees.restore", { fields: ["sessionKey"] }],
   ["skills.library.activate", { fields: ["sessionKey"], required: true }],
   ["agent", { fields: ["sessionKey"], runStart: true }],
   ["board.event", { fields: ["sessionKey"], required: true }],
@@ -23,20 +27,23 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["board.update", { fields: ["sessionKey"], required: true }],
   ["board.widget.grant", { fields: ["sessionKey"], required: true }],
   ["board.widget.put", { fields: ["sessionKey"], required: true }],
+  ["chat.videoUpload", { fields: ["sessionKey"], required: true }],
   ["chat.abort", { fields: ["sessionKey"], required: true }],
   ["chat.inject", { fields: ["sessionKey"], required: true }],
   ["chat.send", { fields: ["sessionKey"], required: true, runStart: true, mayCreate: true }],
+  ["chat.steerNow", { fields: ["sessionKey"], required: true }],
   ["mcp.app.onboard", { fields: ["sessionKey"], required: true, runStart: true }],
-  ["mcp.app.launch", { fields: ["sessionKey"], required: true }],
-  ["mcp.app.settings", { fields: ["sessionKey"], required: true }],
-  ["mcp.app.mention", { fields: ["sessionKey"], required: true }],
-  ["mcp.app.callTool", { fields: ["sessionKey"], required: true }],
+  ["mcp.app.launch", { fields: ["sessionKey"], required: true, runStart: true }],
+  ["mcp.app.settings", { fields: ["sessionKey"], required: true, runStart: true }],
+  ["mcp.app.mention", { fields: ["sessionKey"], required: true, runStart: true }],
+  ["mcp.app.callTool", { fields: ["sessionKey"], required: true, runStart: true }],
   ["mcp.app.removeModelContext", { fields: ["sessionKey"], required: true }],
-  ["mcp.app.formResource", { fields: ["sessionKey"], required: true }],
+  ["mcp.app.formResource", { fields: ["sessionKey"], required: true, runStart: true }],
   ["mcp.app.writeResource", { fields: ["sessionKey"], required: true }],
   ["mcp.app.updateModelContext", { fields: ["sessionKey"], required: true }],
   ["message.action", { fields: ["sessionKey"], runStart: true }],
   ["plugins.sessionAction", { fields: ["sessionKey"] }],
+  ["openclaw.setup.welcome.start", { fields: ["sessionKey"], required: true, runStart: true }],
   ["progressCard.get", { fields: ["sessionKey"], required: true }],
   ["progressCard.put", { fields: ["sessionKey"], required: true }],
   ["progressCard.refresh", { fields: ["sessionKey"], required: true, runStart: true }],
@@ -45,7 +52,6 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["sessions.processes.stop", { fields: ["key"], required: true }],
   ["sessions.abort", { fields: ["key"], required: true }],
   ["sessions.assignOwner", { fields: ["key"], required: true }],
-  // This changes a personal list preference, not the shared session.
   ["sessions.setInvolvement", { fields: ["key"], readOnly: true }],
   ["sessions.companion.ask", { fields: ["sessionKey"], readOnly: true }],
   ["sessions.companion.reset", { fields: ["sessionKey"], required: true }],
@@ -60,16 +66,17 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["sessions.github.action", { fields: ["sessionKey"], required: true }],
   ["sessions.github.confirm", { fields: ["sessionKey"], required: true }],
   ["sessions.fork", { fields: ["sessionKey"], required: true }],
-  ["sessions.patch", { fields: ["key"], required: true, mayCreate: true }],
+  ["sessions.patch", { fields: ["key", "sidebarParentKey"], required: true, mayCreate: true }],
   ["sessions.goal.update", { fields: ["sessionKey"], required: true }],
   ["sessions.goal.clear", { fields: ["sessionKey"], required: true }],
   ["sessions.providerReview.continue", { fields: ["sessionKey"], required: true, runStart: true }],
   ["sessions.pluginPatch", { fields: ["key"], required: true }],
-  ["sessions.recover", { fields: ["key"], required: true }],
   ["sessions.reset", { fields: ["key"], required: true }],
   ["sessions.rewind", { fields: ["sessionKey"], required: true }],
   ["sessions.send", { fields: ["key"], required: true, runStart: true, mayCreate: true }],
   ["sessions.steer", { fields: ["key"], required: true, runStart: true }],
+  ["sessions.steerTarget", { fields: ["sessionKey"], required: true }],
+  ["sessions.steerActive", { fields: ["sessionKey"], required: true }],
   ["sessions.branches.switch", { fields: ["sessionKey"], required: true }],
   ["talk.voice.set", { fields: ["sessionKey"] }],
   ["tools.invoke", { fields: ["sessionKey"], runStart: true }],
@@ -93,6 +100,11 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
     { fields: ["sessionKey"], profileIndependent: true, runStart: true, mayCreate: true },
   ],
   ["talk.session.steer", { fields: ["sessionKey"], profileIndependent: true }],
+  ["talk.session.appendAudio", { profileIndependent: true }],
+  ["talk.session.close", { profileIndependent: true }],
+  ["talk.dictation.recovery", { fields: ["sessionKey"], required: true, profileIndependent: true }],
+  ["voicecall.initiate", { fields: ["requesterSessionKey"] }],
+  ["voicecall.start", { fields: ["requesterSessionKey"] }],
   ["wake", { fields: ["sessionKey"], profileIndependent: true, runStart: true }],
   ["board.action", { required: true }],
   ["sessions.groups.delete", { required: true }],
@@ -103,7 +115,14 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["plugin.approval.resolve", { approval: true }],
 ]);
 
+const GITHUB_PUBLICATION_READ_METHODS = new Set([
+  "sessions.github.options",
+  "sessions.github.readiness",
+  "sessions.github.status",
+]);
+
 const DIRECT_SESSION_READ_METHODS = new Set([
+  "talk.catalog",
   "board.get",
   "chat.history",
   "controlUi.sessionPullRequests.subscribe",
@@ -117,15 +136,18 @@ const DIRECT_SESSION_READ_METHODS = new Set([
   "sessions.companion.state",
   "sessions.diff",
   "sessions.files.get",
+  "sessions.files.stat",
   "sessions.files.download",
   "sessions.files.assets",
+  "sessions.files.preview",
+  "sessions.files.preview.release",
   "sessions.files.list",
   "sessions.files.reveal",
-  "sessions.github.options",
-  "sessions.github.status",
+  ...GITHUB_PUBLICATION_READ_METHODS,
   "sessions.messages.unsubscribe",
   "sessions.setInvolvement",
   "talk.voice.get",
+  "tools.effective",
 ]);
 
 const INDIRECT_SESSION_READ_METHODS = new Set([
@@ -155,9 +177,21 @@ export function isSessionTargetMethod(method: string): boolean {
   );
 }
 
-/** Only these reads are wholly bounded by their direct session keys. */
+export function isGitHubPublicationReadMethod(method: string): boolean {
+  return GITHUB_PUBLICATION_READ_METHODS.has(method);
+}
+
 export function isDirectSessionReadMethod(method: string): boolean {
   return DIRECT_SESSION_READ_METHODS.has(method);
+}
+
+export function sessionMethodDatabaseAdmission(method: string): "read" | "write" {
+  return isDirectSessionReadMethod(method) ||
+    method === "sessions.messages.subscribe" ||
+    method === "sessions.resolve" ||
+    method === "chat.metadata"
+    ? "read"
+    : "write";
 }
 
 export function sessionMutationTargetFields(method: string): readonly SessionMutationTargetField[] {
@@ -184,7 +218,6 @@ export function isSessionProfileDependentMethod(method: string): boolean {
   return SESSION_TARGET_POLICY_BY_METHOD.has(method) || method === "sessions.patchMany";
 }
 
-/** Run starts require participation even when the operator has admin scope. */
 export function isAgentRunStartMethod(method: string, requestParams: unknown): boolean {
   return (
     SESSION_TARGET_POLICY_BY_METHOD.get(method)?.runStart === true ||
@@ -204,4 +237,25 @@ export function isSessionArchiveMutation(method: string, requestParams: unknown)
         ? requestParams
         : undefined;
   return isRecord(patch) && typeof patch.archived === "boolean";
+}
+
+export function isParticipantPublicationMethod(method: string, params: unknown): boolean {
+  const request = isRecord(params) ? params : undefined;
+  if (!request || request.publishingSessionKey !== undefined) {
+    return false;
+  }
+  return (
+    method === "sessions.github.publish" ||
+    (method === "sessions.github.action" &&
+      [
+        "edit",
+        "ready",
+        "request_review",
+        "rebase",
+        "inspect_pr",
+        "prepare_pr",
+        "refresh_base",
+        "upload_evidence",
+      ].includes(String(request.action)))
+  );
 }

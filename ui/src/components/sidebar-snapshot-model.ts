@@ -2,13 +2,15 @@ import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
-import type { SidebarSnapshotSession } from "./sidebar-snapshot-data.ts";
+import type { SidebarSnapshotSession, SidebarSnapshotModel } from "./sidebar-snapshot-data.ts";
 
 export {
   parseSidebarSnapshot,
   type SidebarSnapshotModel,
   type SidebarSnapshotSession,
 } from "./sidebar-snapshot-data.ts";
+
+export type SidebarPluginTab = Omit<SidebarSnapshotModel["plugins"][number], "key">;
 
 export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): number {
   return entries.filter((entry) => {
@@ -61,7 +63,6 @@ function snapshotChildren(value: SidebarRecentSession["subagentSummary"]) {
     runningChildCount: value.runningChildCount || undefined,
     queuedChildCount: value.queuedChildCount || undefined,
     unreadChildCount: value.unreadChildCount || undefined,
-    failedChildCount: value.failedChildCount || undefined,
   };
   return Object.values(state).some((item) => item !== undefined) ? state : undefined;
 }
@@ -82,13 +83,18 @@ export function snapshotSessions(
       ]);
       const display = presentation?.(row);
       const state = {
+        pinnable: row.snapshot ? row.snapshot.pinnable : row.pinnable ? undefined : false,
+        childCount: privateChildren
+          ? undefined
+          : row.snapshot
+            ? row.snapshot.childCount
+            : row.childSessionKeys.filter((key) => !isIncognitoSessionKey(key)).length || undefined,
         ...snapshotChildren(privateChildren ? undefined : row),
         unread: row.unread || undefined,
         isRunVisuallyActive: (row.isRunVisuallyActive ?? row.hasActiveRun) || undefined,
         hasAutomation: row.hasAutomation || undefined,
-        status: row.isChild || row.status !== "done" ? row.status : undefined,
+        status: row.status !== "done" ? row.status : undefined,
         workSession: row.workSession || undefined,
-        acpSession: row.acpSession || undefined,
         workspaceKind: row.workspaceKind,
         attention: snapshotAttention(
           privateChildren ? (row.ownAttention ?? { kind: "none" }) : row.attention,
@@ -111,11 +117,11 @@ export function snapshotSessions(
         isChild: row.isChild,
         category: row.category,
         archived: row.archived,
+        snoozedUntil: row.snoozedUntil,
         boardFace: row.boardFace,
         state: Object.values(state).some((value) => value !== undefined) ? state : undefined,
         childrenDisplayMode: display?.childrenDisplayMode,
         childLoadParentKeys: row.childLoadParentKeys?.filter((key) => !isIncognitoSessionKey(key)),
-        // Parent attention can summarize private descendants even after their rows are omitted.
         snapshotSubtitle: privateChildren ? undefined : display?.snapshotSubtitle,
         children: snapshotSessions(row.children, presentation),
       };
@@ -127,67 +133,68 @@ export function snapshotSections(
   collapsedSections: ReadonlySet<string>,
   presentation?: Parameters<typeof snapshotSessions>[1],
 ) {
-  const sections = source.flatMap((section) => {
-    const rows = snapshotSessions(section.rows, presentation);
-    if (section.rows.length > 0 && rows.length === 0) {
-      return [];
-    }
-    return [
-      {
-        ...section,
-        rows,
-        ...(rows.length !== section.rows.length
-          ? {
-              totalRowCount: rows.length,
-              visibleRowCount: Math.min(section.visibleRowCount, rows.length),
-              collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
-            }
-          : {}),
-      },
-    ];
-  });
+  const sections = source.flatMap(
+    ({ hiddenIncognitoCount = 0, collapsedRunning: _running, ...section }) => {
+      const rows = snapshotSessions(section.rows, presentation);
+      if (section.rows.length > 0 && rows.length === 0) {
+        return [];
+      }
+      return [
+        {
+          ...section,
+          totalRowCount:
+            section.totalRowCount - hiddenIncognitoCount - (section.rows.length - rows.length),
+          rows,
+          ...(rows.length !== section.rows.length
+            ? {
+                visibleRowCount: Math.min(section.visibleRowCount, rows.length),
+                collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
+              }
+            : {}),
+        },
+      ];
+    },
+  );
   const retained = new Set<string>(sections.map((section) => section.id));
   return {
     sections,
-    // Pinned and Online render outside the projected list sections.
     collapsedSections: [...collapsedSections].filter(
       (id) => id === "pinned" || id === "online" || retained.has(id),
     ),
   };
 }
 
-export function restoreSnapshotSession(
-  row: SidebarSnapshotSession,
-  selected: string,
-): SidebarRecentSession {
+export function restoreSnapshotSession(row: SidebarSnapshotSession): SidebarRecentSession {
   const state = row.state;
+  const children = row.children.map(restoreSnapshotSession);
   return {
     ...row,
     ...state,
     snapshot: state ?? {},
     renameValue: row.label,
-    active: row.key === selected,
-    visuallyActive: row.key === selected,
     hasActiveRun: false,
     modelSelectionLocked: true,
     pinnable: false,
     cloudWorkerStopAction: null,
     hasAutomation: state?.hasAutomation ?? false,
     unread: state?.unread ?? false,
-    attention: restoreAttention(state?.attention, row.key),
+    attention: restoreAttention(
+      state?.attention === "error" ? (state.ownAttention ?? state.attention) : state?.attention,
+      row.key,
+    ),
     ownAttention: state?.ownAttention && restoreAttention(state.ownAttention, row.key),
     subagentSummary: state?.subagentSummary && {
       ...state.subagentSummary,
-      attention: restoreAttention(state.subagentSummary.attention, row.key),
+      attention: restoreAttention(
+        state.subagentSummary.attention === "error" ? "none" : state.subagentSummary.attention,
+        row.key,
+      ),
       runningChildCount: state.subagentSummary.runningChildCount ?? 0,
-      failedChildCount: state.subagentSummary.failedChildCount ?? 0,
     },
     childSessionKeys: row.children.map((child) => child.key),
     childLoadParentKeys: row.childLoadParentKeys ?? [],
-    children: row.children.map((child) => restoreSnapshotSession(child, selected)),
+    children,
     loadingChildren: false,
-    containsActiveDescendant: false,
     runningChildCount: state?.runningChildCount ?? 0,
-    failedChildCount: state?.failedChildCount ?? 0,
   };
 }

@@ -16,7 +16,6 @@ export {
   beginReplyMessageInjectionTarget,
   finalizeReplyMessageInjectionAttempt,
 } from "./session-controller.message-injection.js";
-export { beginSessionControllerSteer } from "./session-controller.steer.js";
 export { createReplyOperation } from "./session-controller.operation.js";
 export {
   abortActiveReplyRuns,
@@ -37,8 +36,5 @@ export {
 } from "./session-controller.barriers.js";
 export { bindSessionControllerSourceTurnId } from "./session-controller.source-turn.js";
 export { markReplyOperationGlobalLaneWaitProgress } from "./session-controller.lifecycle-runtime.js";
-export {
-  waitForReplyRunFollowupAdmission,
-  waitForSessionRunIdle,
-} from "./session-controller.wait.js";
+export { waitForSessionRunIdle } from "./session-controller.wait.js";
 export { stopReplyOperationForRestart } from "./session-controller.stop-runtime.js";

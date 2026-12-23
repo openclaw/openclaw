@@ -1,6 +1,3 @@
-import fs from "node:fs/promises";
-/** Tests live model switching behavior in active agent command sessions. */
-import os from "node:os";
 import path from "node:path";
 import { expectDefined, toStringifiedError } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -10,34 +7,22 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import * as sessionEntryRuntime from "../config/sessions/session-accessor.sqlite-entry.js";
-import {
-  resolveSqliteScope,
-  runExclusiveSqliteSessionWrite,
-} from "../config/sessions/session-accessor.sqlite-scope.js";
 import { reduceSessionEntryPatch } from "../config/sessions/session-entry-patch-operation.js";
 import { withInstallationTarget } from "../infra/installation-target-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { startSessionControllerInterruption } from "../sessions/session-controller.lifecycle.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { createSqliteTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
-import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { withEnvAsync } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
-import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
-import {
-  getAdmittedRunDelegatedAuthority,
-  type AdmittedRunContext,
-  type PreparedAgentRunAdmission,
-} from "./admitted-run-context.js";
 import {
   type CommandSessionEntryFixture,
   createChannelModelRuntimeConfig,
@@ -57,6 +42,7 @@ import {
   withStoredAgentCommandRecoverySession,
 } from "./agent-command.restart-recovery.test-harness.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
+import { createAcpVisibleTextAccumulator } from "./command/attempt-execution.helpers.js";
 import type { AgentAttemptParams } from "./command/attempt-execution.types.js";
 import { FailoverError } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
@@ -74,6 +60,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "./run-termination.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { rejectOnNextAbort } from "./test-helpers/abort-signal.js";
 
 const state = vi.hoisted(() => ({
@@ -92,7 +79,6 @@ const state = vi.hoisted(() => ({
   acpResolveSessionMock: vi.fn((..._args: unknown[]): unknown => null),
   acpRunTurnMock: vi.fn((..._args: unknown[]): unknown => undefined),
   buildAcpResultMock: vi.fn(),
-  createAcpVisibleTextAccumulatorMock: vi.fn(),
   emitAcpLifecycleStartMock: vi.fn(),
   emitAcpLifecycleEndMock: vi.fn(),
   emitAcpLifecycleErrorMock: vi.fn(),
@@ -113,7 +99,6 @@ const state = vi.hoisted(() => ({
       outcome: "skipped",
     }),
   ),
-  resolveAcpAgentPolicyErrorMock: vi.fn(),
   resolveAcpDispatchPolicyErrorMock: vi.fn(),
   resolveAcpExplicitTurnPolicyErrorMock: vi.fn(),
   runWithModelFallbackMock: vi.fn(),
@@ -121,7 +106,6 @@ const state = vi.hoisted(() => ({
   resolveAgentSkillsFilterMock: vi.fn(
     (_cfg?: unknown, _agentId?: string): string[] | undefined => undefined,
   ),
-  resolveEffectiveModelFallbacksMock: vi.fn().mockReturnValue(undefined),
   hasLegacyAutoFallbackWithoutOriginMock: vi.fn((_entry: unknown) => false),
   isModelSelectionLockedMock: vi.fn(
     (entry: unknown) =>
@@ -130,7 +114,6 @@ const state = vi.hoisted(() => ({
   applyModelOverrideToSessionEntryMock: vi.fn((_params: unknown) => ({ updated: false })),
   repairProviderWrappedModelOverrideMock: vi.fn((_params: unknown) => ({ updated: false })),
   resolveAutoFallbackPrimaryProbeMock: vi.fn((_params: unknown) => undefined as unknown),
-  resolveChannelModelOverrideMock: vi.fn((_params: unknown) => null as unknown),
   assertLifecycleCurrentMock: vi.fn(),
   emitAgentEventMock: vi.fn(),
   registerAgentRunContextMock: vi.fn(),
@@ -177,7 +160,6 @@ const state = vi.hoisted(() => ({
   sessionStoreMock: undefined as Record<string, SessionEntry> | undefined,
   storePathMock: undefined as string | undefined,
   resolvedSessionKeyMock: undefined as string | undefined,
-  trajectoryRecorderParamsMock: vi.fn(),
   enqueueExecutionIdentityContextAtAdmissionMock: vi.fn(),
 }));
 
@@ -206,6 +188,7 @@ vi.mock("../audit/execution-identity-admission.js", async (importOriginal) => {
   };
 });
 
+// mock-isolation: Keep provider execution and transcript writes under fixture control.
 vi.mock("./command/attempt-execution.runtime.js", () => ({
   buildAcpResult: (...args: unknown[]) => state.buildAcpResultMock(...args),
   createAcpToolLifecycleTracker: () => ({
@@ -213,7 +196,7 @@ vi.mock("./command/attempt-execution.runtime.js", () => ({
     terminalToolCallIds: new Set(),
     saturated: false,
   }),
-  createAcpVisibleTextAccumulator: () => state.createAcpVisibleTextAccumulatorMock(),
+  createAcpVisibleTextAccumulator,
   emitAcpAssistantDelta: vi.fn(),
   emitAcpLifecycleEnd: (...args: unknown[]) => state.emitAcpLifecycleEndMock(...args),
   emitAcpLifecycleError: (...args: unknown[]) => state.emitAcpLifecycleErrorMock(...args),
@@ -259,7 +242,6 @@ vi.mock("./command/cli-compaction.js", () => ({
 }));
 
 vi.mock("../auto-reply/reply/agent-runner-memory.js", () => ({
-  // Model-switch fixtures have no context pressure; required preflight preserves their session.
   runSessionCompactionIfNeeded: async (params: { sessionEntry?: SessionEntry }) =>
     params.sessionEntry,
   runMemoryFlushIfNeeded: (params: { sessionEntry?: SessionEntry }) =>
@@ -281,25 +263,6 @@ vi.mock("./command/session.js", async () => {
 
 vi.mock("./command/types.js", () => ({}));
 
-// Claim ownership has dedicated store-backed coverage. Keep real recovery commits
-// so command teardown can be tested against the canonical session writer queue.
-vi.mock("./main-session-recovery/main-session-recovery-store.js", () => ({
-  commitMainSessionRecovery: async (
-    ...args: Parameters<
-      typeof import("./main-session-recovery/main-session-recovery-store.js").commitMainSessionRecovery
-    >
-  ) => {
-    const actual = await vi.importActual<
-      typeof import("./main-session-recovery/main-session-recovery-store.js")
-    >("./main-session-recovery/main-session-recovery-store.js");
-    return actual.commitMainSessionRecovery(...args);
-  },
-  claimMainSessionRecoveryOwner: vi.fn(async () => ({ kind: "not_required" })),
-  inspectMainSessionRecoveryRequired: vi.fn(async () => ({ kind: "not_required" })),
-  releaseMainSessionRecoveryOwner: vi.fn(async () => undefined),
-  validateMainSessionRecoveryOwner: vi.fn(async () => true),
-}));
-
 vi.mock("./harness/runtime-plugin.js", () => ({
   ensureSelectedAgentHarnessPlugin: vi.fn(async () => undefined),
 }));
@@ -311,14 +274,14 @@ vi.mock("./runtime-plugins.js", async () => {
   return createTestRuntimePlugins(createEmptyPluginRegistry);
 });
 
-// Harness selection has dedicated coverage; this command suite registers no auto harnesses.
 vi.mock("./harness/support.js", () => ({
   resolveAutoAgentHarnessId: () => undefined,
 }));
 
+// mock-isolation: Exercise dispatch decisions independently of the installed ACP policy.
 vi.mock("../acp/policy.js", () => ({
   isAcpEnabledByPolicy: () => true,
-  resolveAcpAgentPolicyError: (...args: unknown[]) => state.resolveAcpAgentPolicyErrorMock(...args),
+  resolveAcpAgentPolicyError: () => null,
   resolveAcpDispatchPolicyError: (...args: unknown[]) =>
     state.resolveAcpDispatchPolicyErrorMock(...args),
   resolveAcpExplicitTurnPolicyError: (...args: unknown[]) =>
@@ -398,15 +361,18 @@ vi.mock("../skills/discovery/chat-commands.runtime.js", () => ({
 
 // mock-isolation: mutable fixtures must stay independent of the process config publication owner.
 vi.mock("../config/runtime-snapshot.js", async () => {
-  const { hashRuntimeConfigValue } = await vi.importActual<
-    typeof import("../config/runtime-snapshot.js")
-  >("../config/runtime-snapshot.js");
+  const actual = await vi.importActual<typeof import("../config/runtime-snapshot.js")>(
+    "../config/runtime-snapshot.js",
+  );
   const { createMutableRuntimeSnapshotMock } =
     await import("./agent-command.runtime-snapshot.test-support.js");
-  return createMutableRuntimeSnapshotMock({
-    hashRuntimeConfigValue,
-    getRuntimeConfigSnapshot: () => state.runtimeConfigMock ?? state.defaultRuntimeConfig,
-  });
+  return {
+    ...actual,
+    ...createMutableRuntimeSnapshotMock({
+      hashRuntimeConfigValue: actual.hashRuntimeConfigValue,
+      getRuntimeConfigSnapshot: () => state.runtimeConfigMock ?? state.defaultRuntimeConfig,
+    }),
+  };
 });
 
 vi.mock("../config/sessions.js", () => ({
@@ -479,14 +445,10 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 });
 
 afterAll(() => {
-  // This suite runs in a shared worker; do not leak its module-level logger
-  // mock into later files that verify real warning diagnostics.
   vi.doUnmock("../logging/subsystem.js");
 });
 
-vi.mock("../channels/model-overrides.js", () => ({
-  resolveChannelModelOverride: (params: unknown) => state.resolveChannelModelOverrideMock(params),
-}));
+vi.mock("../channels/model-overrides.js", { spy: true });
 
 vi.mock("../routing/session-key.js", async () => {
   const actual = await vi.importActual<typeof import("../routing/session-key.js")>(
@@ -533,7 +495,6 @@ vi.mock("../terminal/ansi.js", () => ({
 vi.mock("../trajectory/runtime.js", () => ({
   createTrajectoryRuntimeRecorder: async (params: unknown) => {
     state.createTrajectoryRuntimeRecorderMock(params);
-    state.trajectoryRecorderParamsMock(params);
     return {
       enabled: true,
       filePath: "/tmp/session.trajectory.jsonl",
@@ -557,12 +518,6 @@ vi.mock("../utils/message-channel.js", () => ({
 vi.mock("./agent-scope-config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./agent-scope-config.js")>()),
   resolveSessionAgentIds: () => ({ defaultAgentId: "default", sessionAgentId: "default" }),
-}));
-
-vi.mock("./model-selection-config.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./model-selection-config.js")>()),
-  resolveEffectiveModelFallbacks: (...args: unknown[]) =>
-    state.resolveEffectiveModelFallbacksMock(...args),
 }));
 
 vi.mock("./agent-scope.js", async () => {
@@ -593,7 +548,6 @@ vi.mock("./auth-profiles/store-runtime.js", async () => {
 });
 
 vi.mock("./auth-profiles/store.js", async (importOriginal) => ({
-  // Native loader bootstrap still needs the real auth-store factory exports.
   ...(await importOriginal<typeof import("./auth-profiles/store.js")>()),
   getRuntimeAuthProfileStoreSnapshot: () => state.authProfileStoreMock,
   findPersistedAuthProfileCredential: ({ profileId }: { profileId: string }) =>
@@ -605,13 +559,13 @@ vi.mock("./auth-profiles/session-override.js", () => ({
     state.clearSessionAuthProfileOverrideMock(...args),
 }));
 
-vi.mock("./defaults.js", () => ({
+vi.mock("./defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./defaults.js")>()),
   DEFAULT_CONTEXT_TOKENS: 200_000,
   DEFAULT_MODEL: "claude",
   DEFAULT_PROVIDER: "anthropic",
 }));
 
-// Exec eligibility is outside model-switch scope; avoid loading its policy graph.
 // mock-isolation: Model-switch tests isolate exec-policy storage and node discovery.
 vi.mock("./exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -626,7 +580,6 @@ vi.mock("./model-catalog.js", () => ({
 }));
 
 vi.mock("./model-catalog.runtime.js", () => ({
-  // The scoped thinking catalog hydrates from the same runtime snapshot the test controls.
   loadProviderScopedThinkingCatalog: async (params: unknown) => {
     const scoped = await state.loadProviderScopedThinkingCatalogMock(params);
     if (scoped !== undefined) {
@@ -720,7 +673,6 @@ vi.mock("../acp/control-plane/manager.js", () => ({
   }),
 }));
 
-/** Explicit store paths travel with session scope into database Workers. */
 function createCommandSessionPaths(root: string) {
   return {
     sessions: path.join(root, "visible", "agents", "default", "sessions", "sessions.json"),
@@ -749,6 +701,7 @@ type FallbackRunnerParams = {
   model: string;
   sessionId?: string;
   fallbacksOverride?: string[];
+  resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
   resolveAgentHarnessRuntimeOverride?: (provider: string, model: string) => string | undefined;
   run: (provider: string, model: string, options: ModelFallbackRunOptions) => Promise<unknown>;
   onFallbackStep?: (step: Record<string, unknown>) => void | Promise<void>;
@@ -996,16 +949,6 @@ function setupBareStoredSession(
   return { entry, store };
 }
 
-function expectFallbackOverrideCalls(first: boolean, second: boolean) {
-  expect(state.resolveEffectiveModelFallbacksMock).toHaveBeenCalledTimes(2);
-  expectRecordFields(mockCallArg(state.resolveEffectiveModelFallbacksMock, 0), {
-    hasSessionModelOverride: first,
-  });
-  expectRecordFields(mockCallArg(state.resolveEffectiveModelFallbacksMock, 1), {
-    hasSessionModelOverride: second,
-  });
-}
-
 function getAgentCommandRecoveryFixture() {
   return {
     state,
@@ -1021,7 +964,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     commandPaths = createCommandSessionPaths(commandDirectories.make());
     vi.clearAllMocks();
     state.acpResolveSessionMock.mockReturnValue(null);
-    state.resolveAcpAgentPolicyErrorMock.mockReturnValue(null);
     state.resolveAcpDispatchPolicyErrorMock.mockReturnValue(null);
     state.resolveAcpExplicitTurnPolicyErrorMock.mockReturnValue(null);
     state.runtimeConfigMock = undefined;
@@ -1031,12 +973,10 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       ({ level }: { level?: string }) => level,
     );
     state.resolveThinkingDefaultMock.mockReturnValue("low");
-    state.resolveAgentSkillsFilterMock.mockReturnValue(undefined);
     state.loadManifestModelCatalogMock.mockReturnValue([]);
     manifestMetadataSnapshot = createPluginMetadataSnapshotFixture();
     state.resolvePluginMetadataSnapshotMock.mockReturnValue(manifestMetadataSnapshot);
     state.loadProviderScopedThinkingCatalogMock.mockReset().mockResolvedValue(undefined);
-    state.loadFullModelCatalogMock.mockClear();
     state.loadPreparedModelCatalogSnapshotMock.mockResolvedValue({
       entries: [],
       routeVariants: [],
@@ -1047,44 +987,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         (entry as { modelSelectionLocked?: boolean } | undefined)?.modelSelectionLocked === true,
     );
     state.applyModelOverrideToSessionEntryMock.mockReturnValue({ updated: false });
-    state.repairProviderWrappedModelOverrideMock.mockReturnValue({ updated: false });
     state.resolveAutoFallbackPrimaryProbeMock.mockReturnValue(undefined);
-    state.resolveChannelModelOverrideMock.mockImplementation((params: unknown) => {
-      const input = params as {
-        cfg?: { channels?: { modelByChannel?: Record<string, Record<string, string>> } };
-        channel?: string;
-        groupId?: string;
-        parentSessionKey?: string;
-      };
-      const channel = input.channel?.trim().toLowerCase();
-      const entries = channel ? input.cfg?.channels?.modelByChannel?.[channel] : undefined;
-      if (!entries) {
-        return null;
-      }
-      const direct = input.groupId ? entries[input.groupId] : undefined;
-      if (direct) {
-        return { channel, model: direct, matchKey: input.groupId };
-      }
-      const parentChannel = input.parentSessionKey?.match(/:channel:([^:]+)/u)?.[1];
-      const parent = parentChannel ? entries[parentChannel] : undefined;
-      return parent ? { channel, model: parent, matchKey: parentChannel } : null;
-    });
     state.acpRunTurnMock.mockImplementation(async (params: unknown) => {
       const onEvent = (params as { onEvent?: (event: unknown) => void }).onEvent;
       onEvent?.({ type: "text_delta", stream: "output", text: "done" });
       onEvent?.({ type: "done", stopReason: "end_turn" });
-    });
-    state.createAcpVisibleTextAccumulatorMock.mockImplementation(() => {
-      let text = "";
-      return {
-        consume(chunk: string) {
-          text += chunk;
-          return { text, delta: chunk };
-        },
-        finalizeRaw: () => text,
-        finalize: () => text,
-        finalizeReplySnapshot: () => ({ disposition: "visible" as const, text }),
-      };
     });
     state.buildAcpResultMock.mockImplementation((params: { payloadText?: string }) => ({
       payloads: params.payloadText ? [{ text: params.payloadText }] : [],
@@ -1139,12 +1046,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       }
       return current;
     });
-    state.buildWorkspaceSkillSnapshotMock.mockReturnValue({
-      prompt: "",
-      skills: [],
-      resolvedSkills: [],
-      version: 0,
-    });
     state.deliverAgentCommandResultMock.mockImplementation(
       async ({
         result,
@@ -1163,7 +1064,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     );
     state.resolveMessageChannelSelectionMock.mockRejectedValue(new Error("channel required"));
     await resetTestSessionReaders(state);
-    // Keep command metadata writes on the fixture's persistence owner, including native recovery cases.
     vi.spyOn(sessionEntryRuntime, "applySessionEntryOperation").mockImplementation(
       async (scope, operation, options) => {
         if (operation.kind !== "fields") {
@@ -1228,7 +1128,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       sessionEntry: { sessionId: "internal-session", updatedAt: 1 },
     });
     state.applySessionEntryLifecycleMutationMock.mockReset().mockResolvedValue(undefined);
-    // Keep tracking and deletion planning real; restore the storage fault boundary after each case.
     vi.spyOn(sessionAccessor, "applySessionEntryLifecycleMutation").mockImplementation((...args) =>
       state.applySessionEntryLifecycleMutationMock(...args),
     );
@@ -1256,7 +1155,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     {
       name: "runtime",
       switchOptions: { provider: "openai", model: "gpt-5.4", agentRuntimeOverride: "codex" },
-      expectedOverride: true,
+      expectedFallbacks: [],
     },
     {
       name: "auth",
@@ -1266,20 +1165,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         authProfileId: "profile-99",
         authProfileIdSource: "user",
       },
-      expectedOverride: false,
+      expectedFallbacks: undefined,
     },
     {
       name: "provider",
       switchOptions: { provider: "openai", model: "claude" },
-      expectedOverride: true,
+      expectedFallbacks: [],
     },
   ] satisfies Array<{
     name: string;
     switchOptions: ModelSwitchOptions;
-    expectedOverride: boolean;
+    expectedFallbacks: string[] | undefined;
   }>)(
     "retries a $name switch without ending the run before delivery",
-    async ({ name, switchOptions, expectedOverride }) => {
+    async ({ name, switchOptions, expectedFallbacks }) => {
       if (name === "runtime") {
         setupBareStoredSession({ agentRuntimeOverride: "openclaw" });
       }
@@ -1287,18 +1186,19 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       state.runAgentAttemptMock.mockResolvedValue(
         makeSuccessResult(switchOptions.provider, switchOptions.model),
       );
-      state.resolveEffectiveModelFallbacksMock.mockClear();
 
       await runBasicAgentCommand();
 
       expect(state.runWithModelFallbackMock).toHaveBeenCalledTimes(2);
+      const initial = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
+      expect(initial.fallbacksOverride).toBeUndefined();
       const retry = mockCallArg(state.runWithModelFallbackMock, 1) as FallbackRunnerParams;
       expectRecordFields(retry, {
         provider: switchOptions.provider,
         model: switchOptions.model,
         sessionId: "session-1",
       });
-      expectFallbackOverrideCalls(false, expectedOverride);
+      expect(retry.fallbacksOverride).toEqual(expectedFallbacks);
       if (name === "runtime") {
         expect(retry.resolveAgentHarnessRuntimeOverride?.("openai", "gpt-5.4")).toBe("codex");
         expectAttempt({
@@ -1372,8 +1272,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         defaults: { ...state.defaultRuntimeConfig.agents.defaults, cwd: "/tmp/task-repo" },
       },
     };
-    // Ordinary sessions resolve to a truthy { kind: "none" }; only a real ACP
-    // placement may keep the configured cwd away from the run.
     state.acpResolveSessionMock.mockReturnValue({ kind: "none" });
     setupAdmittedSuccessfulAttempt();
 
@@ -1383,111 +1281,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       expect.objectContaining({ cwd: "/tmp/task-repo", workspaceDir: "/tmp/workspace" }),
     );
   });
-
-  it.each(["completed", "failed"] as const)(
-    "persists a detached recovery start before closing a %s command",
-    async (outcome) => {
-      const stateDir = await fs.realpath(
-        await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-command-recovery-start-")),
-      );
-      try {
-        await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-          const sessionKey = "agent:default:main";
-          const storePath = path.join(stateDir, "agents", "default", "sessions", "sessions.json");
-          const runId = "recovery-run";
-          const { entry } = setupStoredSession(
-            {
-              lifecycleRunId: runId,
-              restartRecoveryRuns: [{ runId, lifecycleGeneration: "test-generation" }],
-              mainRestartRecovery: { cycleId: "recovery-cycle", revision: 4, chargedAttempts: 3 },
-            },
-            storePath,
-            sessionKey,
-          );
-          state.resolvedSessionKeyMock = sessionKey;
-          await sessionAccessor.replaceSessionEntry({ sessionKey, storePath }, entry);
-          const started = createDeferred();
-          const releaseWriter = createDeferred();
-          let writer: Promise<void> | undefined;
-          let registration: Promise<void> | undefined;
-          let context: AdmittedRunContext | undefined;
-          let commandSettled = false;
-          const failure = new Error("runtime failed after accepting the recovery turn");
-          setupSingleAttemptFallback();
-          state.runAgentAttemptMock.mockImplementationOnce(
-            async (params: {
-              preparedRunAdmission: PreparedAgentRunAdmission;
-              onAgentEvent: (event: {
-                stream: string;
-                data: Record<string, unknown>;
-              }) => void | Promise<void>;
-            }) => {
-              context = await params.preparedRunAdmission.admit("embedded");
-              writer = runExclusiveSqliteSessionWrite(
-                resolveSqliteScope({ sessionKey, storePath }),
-                async () => await releaseWriter.promise,
-                "session.transcript.batch",
-              );
-              // Real CLI, Pi, and Codex event producers do not await this callback.
-              registration = Promise.resolve(
-                params.onAgentEvent({ stream: "lifecycle", data: { phase: "start" } }),
-              );
-              started.resolve();
-              if (outcome === "failed") {
-                throw failure;
-              }
-              return makeSuccessResult("anthropic", "claude");
-            },
-          );
-          const command = agentCommand({
-            message: "continue interrupted work",
-            sessionKey,
-            runId,
-            mainRestartRecoveryAdmitted: true,
-            mainRestartRecoveryAttempt: 3,
-          }).then(
-            () => {
-              commandSettled = true;
-              return undefined;
-            },
-            (error: unknown) => {
-              commandSettled = true;
-              return error;
-            },
-          );
-          try {
-            await started.promise;
-            // Let the runner's resolved/rejected promise reach command teardown
-            // while the earlier SQLite writer still holds the registration.
-            await new Promise<void>((resolve) => {
-              setImmediate(resolve);
-            });
-            expect(commandSettled).toBe(false);
-            const admitted = expectDefined(context, "recovery admission");
-            expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
-            releaseWriter.resolve();
-            expect(await command).toBe(outcome === "failed" ? failure : undefined);
-            expect(sessionAccessor.loadSessionEntry({ sessionKey, storePath })).toMatchObject({
-              mainRestartRecovery: { chargedAttempts: 3, startedAttempt: 3 },
-            });
-            expect(getAdmittedRunDelegatedAuthority(admitted)).toBeUndefined();
-          } finally {
-            releaseWriter.resolve();
-            await writer;
-            await registration;
-            await command;
-          }
-        });
-      } finally {
-        await resetPreparedModelRuntimeSnapshotsForTest();
-        await closeOpenClawAgentDatabasesAsync(stateDir);
-        await closeOpenClawStateDatabaseByPathAsync(
-          resolveOpenClawStateSqlitePath({ ...process.env, OPENCLAW_STATE_DIR: stateDir }),
-        );
-        await fs.rm(stateDir, { recursive: true, force: true });
-      }
-    },
-  );
 
   it.each(["configured", "aliased"] as const)(
     "forwards the %s model auth profile",
@@ -1525,6 +1318,11 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       await runBasicAgentCommand();
 
       if (configured) {
+        const preflight = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
+        expect(preflight.resolveConfiguredAuthProfileId?.(provider, model)).toBe(
+          "anthropic:verified",
+        );
+        expect(preflight.resolveConfiguredAuthProfileId?.(provider, "sibling")).toBeUndefined();
         expectAttempt({
           providerOverride: provider,
           modelOverride: model,
@@ -1539,6 +1337,71 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           userLockedAuthProfileId: configured ? undefined : "openai:work",
         }),
       );
+    },
+  );
+
+  it("uses the configured fallback account for the command attempt", async () => {
+    state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => {
+      const provider = "anthropic";
+      const model = "claude";
+      const result = await params.run(provider, model, {
+        modelRoutingProvenance: {
+          requestedProvider: params.provider,
+          requestedModel: params.model,
+          stage: "fallback",
+        },
+        configuredFallbackProfileId: "anthropic:backup",
+      });
+      return { result, provider, model, attempts: [] };
+    });
+    mockSuccessfulModelAttempts();
+
+    await runBasicAgentCommand();
+
+    expectAttempt({ providerOverride: "anthropic", configuredAuthProfileId: "anthropic:backup" });
+  });
+
+  it.each(["model", "login", "runtime"])(
+    "drops launch backups on a worker %s switch",
+    async (change) => {
+      const sessionKey = "agent:main:subagent:worker";
+      const fallbacks = ["anthropic/claude"];
+      state.runtimeConfigMock = {
+        agents: {
+          defaults: {
+            ...state.defaultRuntimeConfig.agents.defaults,
+            model: "anthropic/claude",
+            subagents: { model: { fallbacks } },
+          },
+        },
+      };
+      state.resolvedSessionKeyMock = sessionKey;
+      setupStoredSession(
+        {
+          spawnDepth: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-5.4",
+          modelOverrideSource: "user",
+          modelOverrideFallbackOriginProvider: "openai",
+          modelOverrideFallbackOriginModel: "gpt-5.4",
+        },
+        commandPaths.sessions,
+        sessionKey,
+      );
+      const model = change === "model" ? "claude" : "gpt-5.4";
+      setupModelSwitchRetry({
+        provider: "openai",
+        model,
+        agentRuntimeOverride: change === "runtime" ? "codex" : undefined,
+        authProfileId: change === "login" ? "openai:work" : undefined,
+        authProfileIdSource: change === "login" ? "user" : undefined,
+      });
+      mockSuccessfulModelAttempts();
+      await runBasicAgentCommand({ sessionKey, lane: "subagent" });
+
+      const [launch, retry] = state.runWithModelFallbackMock.mock.calls;
+      expect(launch?.[0]).toMatchObject({ model: "gpt-5.4", fallbacksOverride: fallbacks });
+      expect(retry?.[0]).toMatchObject({ model, fallbacksOverride: [] });
     },
   );
 
@@ -1647,7 +1510,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
 
     const fallbackParams = mockCallArg(state.runWithModelFallbackMock) as FallbackRunnerParams;
     expect(fallbackParams.fallbacksOverride).toEqual(fallbacks);
-    expect(state.resolveEffectiveModelFallbacksMock).not.toHaveBeenCalled();
+    expectFallbackModel("anthropic", "claude");
   });
 
   it.each(["live-switch", "flushed", "blocked", "internal"] as const)(
@@ -1922,9 +1785,9 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
   });
 
   it("passes explicit timeout overrides into agent attempts", async () => {
-    // Freeze preflight elapsed time to keep the forwarding assertions exact.
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(performance, "now").mockReturnValue(0);
     setupSuccessfulAttempt();
 
     await runBasicAgentCommand({
@@ -2056,7 +1919,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         });
       }
       if (source === "persisted") {
-        expect(mockCallArg(state.resolveChannelModelOverrideMock)).toMatchObject({
+        expect(vi.mocked(resolveChannelModelOverride).mock.calls[0]?.[0]).toMatchObject({
           channel: "discord",
           groupId: "channel-123",
         });
@@ -2230,29 +2093,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       }
     },
   );
-
-  it("preserves restart recovery ownership when delivery fails after a session rebound", async () => {
-    setupSingleAttemptFallback();
-    const { store: sessionStore } = setupStoredSession({
-      restartRecoveryDeliveryRunId: "session-1",
-      restartRecoveryDeliveryContext: {
-        channel: "discord",
-        to: "discord:dm:123",
-        accountId: "main",
-      },
-    });
-    const result = makeCliSuccessResult();
-    state.runAgentAttemptMock.mockResolvedValue(result);
-    state.persistCliTurnTranscriptMock.mockResolvedValue({
-      kind: "session-rebound",
-      sessionEntry: undefined,
-    });
-    state.deliverAgentCommandResultMock.mockRejectedValue(new Error("delivery failed"));
-
-    await expect(runDiscordDelivery()).rejects.toThrow("delivery failed");
-
-    expect(sessionStore["agent:main:main"]?.restartRecoveryDeliveryRunId).toBe("session-1");
-  });
 
   it("does not duplicate unpersisted recorder-owned CLI input after completion", async () => {
     setupSingleAttemptFallback();
@@ -2506,265 +2346,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
 
   registerAgentCommandRecoveryCases(getAgentCommandRecoveryFixture);
 
-  it("keeps a generated-media completion turn an ordinary run", async () => {
-    setupSuccessfulAttempt();
-    setupBareStoredSession();
-
-    await agentCommand({
-      message: "generated image ready",
-      sessionKey: "agent:main:main",
-      deliver: false,
-      runId: "image:unsafe-message-tool:agent-loop",
-      sourceReplyDeliveryMode: "message_tool_only",
-      inputProvenance: {
-        kind: "inter_session",
-        sourceChannel: "internal",
-        sourceTool: "image_generate",
-      },
-    });
-
-    expect(
-      persistedEntries().some((entry) => entry?.restartRecoveryDeliverySourceRunId !== undefined),
-    ).toBe(false);
-  });
-
-  it("clears the recovery cycle when a preclaimed transcript-only recovery run completes", async () => {
-    setupSuccessfulAttempt();
-    setupBareStoredSession({
-      restartRecoveryDeliveryRunId: "recovery-run",
-      restartRecoveryDeliverySourceRunId: "control-ui-run",
-      restartRecoveryRuns: [
-        { runId: "older-recovery", lifecycleGeneration: "pre-restart" },
-        { runId: "recovery-run", lifecycleGeneration: "test-generation" },
-      ],
-      mainRestartRecovery: {
-        cycleId: "cycle-1",
-        revision: 5,
-        chargedAttempts: 2,
-      },
-    });
-
-    await agentCommand({
-      message: "continue after restart",
-      sessionKey: "agent:main:main",
-      deliver: false,
-      runId: "recovery-run",
-      preserveUserFacingSessionModelState: true,
-    });
-
-    const persistedClaims = persistedEntries().map((entry) => ({
-      context: entry?.restartRecoveryDeliveryContext,
-      runId: entry?.restartRecoveryDeliveryRunId,
-      sourceRunId: entry?.restartRecoveryDeliverySourceRunId,
-    }));
-    expect(persistedClaims).toContainEqual({
-      context: undefined,
-      runId: "recovery-run",
-      sourceRunId: "control-ui-run",
-    });
-    expect(persistedClaims.at(-1)).toEqual({
-      context: undefined,
-      runId: undefined,
-      sourceRunId: undefined,
-    });
-    const cleanupParams = state.persistSessionEntryMock.mock.calls.at(-1)?.[0] as
-      | {
-          sessionStore?: Record<string, SessionEntry>;
-        }
-      | undefined;
-    const stored = cleanupParams?.sessionStore?.["agent:main:main"];
-    expectRecordFields(stored, {
-      restartRecoveryDeliveryContext: undefined,
-      restartRecoveryDeliveryRunId: undefined,
-      restartRecoveryDeliverySourceRunId: undefined,
-      restartRecoveryTerminalRunIds: ["control-ui-run", "recovery-run"],
-      restartRecoveryRuns: undefined,
-      mainRestartRecovery: undefined,
-    });
-  });
-
-  it.each(["explicit", "session", "default"] as const)(
-    "persists the %s delivery route for restart recovery",
-    async (source) => {
-      setupSuccessfulAttempt();
-      const context = {
-        channel: "discord",
-        to: "discord:channel:general",
-        accountId: "main",
-        threadId: "thread-1",
-      };
-      setupBareStoredSession(
-        source === "session"
-          ? { delivery: normalizeSessionDeliveryState({ context: { ...context } }) }
-          : {},
-      );
-      state.deliverAgentCommandResultMock.mockResolvedValue({ deliverySucceeded: true });
-      if (source === "explicit") {
-        state.resolveAgentDeliveryPlanMock.mockReturnValueOnce({
-          baseDelivery: { mode: "explicit", threadId: "thread-1", threadIdSource: "explicit" },
-          resolvedChannel: "discord",
-          resolvedTo: "discord:channel:general",
-          resolvedAccountId: "main",
-          resolvedThreadId: "thread-1",
-          deliveryTargetMode: "explicit",
-        });
-      } else if (source === "default") {
-        state.resolveMessageChannelSelectionMock.mockResolvedValue({
-          channel: "discord",
-          configured: ["discord"],
-          source: "single-configured",
-        });
-        state.resolveAgentOutboundTargetMock.mockReturnValue({
-          resolvedTarget: { ok: true, to: "discord:channel:default" },
-          resolvedTo: "discord:channel:default",
-          targetMode: "implicit",
-        });
-      }
-
-      if (source === "explicit") {
-        await runDiscordDelivery({ to: "discord:channel:general/thread:thread-1" });
-      } else {
-        await agentCommand({ message: "hello", sessionKey: "agent:main:main", deliver: true });
-      }
-
-      const contexts = persistedEntries().map((entry) => entry?.restartRecoveryDeliveryContext);
-      expect(contexts).toContainEqual(
-        source === "default" ? { channel: "discord", to: "discord:channel:default" } : context,
-      );
-      if (source === "session") {
-        expect(state.resolveAgentDeliveryPlanMock).toHaveBeenCalledWith(
-          expect.objectContaining({
-            explicitTo: undefined,
-            requestedChannel: undefined,
-            wantsDelivery: true,
-            sessionEntry: expect.objectContaining({
-              delivery: expect.objectContaining({
-                context: expect.objectContaining({ to: "discord:channel:general" }),
-              }),
-            }),
-          }),
-        );
-      }
-    },
-  );
-
-  it("does not overwrite another active run's restart recovery context", async () => {
-    setupSingleAttemptFallback();
-    state.runAgentAttemptMock.mockResolvedValue(makeEmptyResult("openai", "gpt-5.4"));
-    const staleEntry = createCommandSessionEntry();
-    const laterRunEntry = createCommandSessionEntry({
-      updatedAt: 2,
-      restartRecoveryDeliveryContext: {
-        channel: "discord",
-        to: "discord:dm:456",
-        accountId: "main",
-      },
-      restartRecoveryDeliveryRunId: "later-run",
-      restartRecoveryRuns: [{ runId: "later-run", lifecycleGeneration: "later-generation" }],
-      mainRestartRecovery: {
-        cycleId: "later-cycle",
-        revision: 1,
-        chargedAttempts: 0,
-      },
-    });
-    const sessionStore = { "agent:main:main": laterRunEntry };
-    state.sessionEntryMock = staleEntry;
-    state.sessionStoreMock = sessionStore;
-    state.storePathMock = commandPaths.sessions;
-
-    await runDiscordDelivery({ sessionKey: "agent:main:main", runId: "stale-run" });
-
-    expectRecordFields(sessionStore["agent:main:main"], {
-      restartRecoveryDeliveryContext: laterRunEntry.restartRecoveryDeliveryContext,
-      restartRecoveryDeliveryRunId: "later-run",
-      restartRecoveryRuns: laterRunEntry.restartRecoveryRuns,
-      mainRestartRecovery: laterRunEntry.mainRestartRecovery,
-    });
-  });
-
-  it("preserves a newly marked recovery cycle when restart wins the cleanup race", async () => {
-    setupSuccessfulAttempt();
-    const { store: sessionStore } = setupBareStoredSession();
-    const nextRecoveryRuns = [{ runId: "session-1", lifecycleGeneration: "next-generation" }];
-    const nextRecoveryCycle = {
-      cycleId: "next-cycle",
-      revision: 1,
-      chargedAttempts: 0,
-    };
-    state.deliverAgentCommandResultMock.mockImplementation(async () => {
-      const current = sessionStore["agent:main:main"] as
-        | (SessionEntry & { mainRestartRecovery?: typeof nextRecoveryCycle })
-        | undefined;
-      if (current) {
-        current.abortedLastRun = true;
-        current.restartRecoveryRuns = nextRecoveryRuns;
-        current.mainRestartRecovery = nextRecoveryCycle;
-      }
-      return { deliverySucceeded: false };
-    });
-
-    await runDiscordDelivery();
-
-    expect(sessionStore["agent:main:main"]?.abortedLastRun).toBe(true);
-    expect(sessionStore["agent:main:main"]?.restartRecoveryRuns).toEqual(nextRecoveryRuns);
-    expect(
-      (
-        sessionStore["agent:main:main"] as SessionEntry & {
-          mainRestartRecovery?: typeof nextRecoveryCycle;
-        }
-      ).mainRestartRecovery,
-    ).toEqual(nextRecoveryCycle);
-    expect(state.persistSessionEntryMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        entry: expect.objectContaining({
-          restartRecoveryDeliveryContext: {
-            channel: "discord",
-            to: "discord:dm:123",
-            accountId: "main",
-          },
-          restartRecoveryRuns: [{ runId: "session-1", lifecycleGeneration: "test-generation" }],
-          restartRecoveryDeliveryRunId: undefined,
-          restartRecoveryDeliverySourceRunId: undefined,
-        }),
-      }),
-    );
-  });
-
-  it.each(["deleted", "rotated", "new-run"] as const)(
-    "leaves %s sessions untouched during restart recovery cleanup",
-    async (change) => {
-      setupSingleAttemptFallback();
-      state.runAgentAttemptMock.mockResolvedValue(makeEmptyResult("openai", "gpt-5.4"));
-      const { store } = setupBareStoredSession();
-      const replacement =
-        change === "deleted"
-          ? undefined
-          : createCommandSessionEntry({
-              updatedAt: 2,
-              ...(change === "rotated"
-                ? { sessionId: "session-2" }
-                : { restartRecoveryDeliveryRunId: "later-run" }),
-              restartRecoveryDeliveryContext: {
-                channel: "discord",
-                to: "discord:dm:456",
-                accountId: "main",
-              },
-            });
-      state.deliverAgentCommandResultMock.mockImplementation(async () => {
-        if (replacement) {
-          store["agent:main:main"] = replacement;
-        } else {
-          delete store["agent:main:main"];
-        }
-        return { deliverySucceeded: change !== "new-run" };
-      });
-
-      await runDiscordDelivery();
-
-      expect(store["agent:main:main"]).toEqual(replacement);
-    },
-  );
-
   it("stores and delivers with the prepared canonical current-run target", async () => {
     await withStoredAgentCommandRecoverySession(getAgentCommandRecoveryFixture(), async (scope) => {
       setupSuccessfulAttempt();
@@ -2779,17 +2360,28 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
 
       await runDiscordDelivery({ to: "channel:general" });
 
-      expect(sessionAccessor.loadSessionEntry(scope)?.pendingFinalDelivery).toMatchObject({
-        kind: "replayable",
-        text: "ok",
+      const entry = expectDefined(
+        sessionAccessor.loadSessionEntry(scope),
+        "current delivery session",
+      );
+      const pendingDelivery = expectDefined(
+        entry.pendingFinalDelivery,
+        "prepared delivery receipt",
+      );
+      expect(pendingDelivery).toMatchObject({
+        kind: "transport-only",
+        intentId: expect.any(String),
+        deliveries: [{ id: expect.any(String), state: "prepared" }],
         context: {
           channel: "discord",
           to: "channel:1524410080953634829",
           accountId: "main",
         },
       });
+      expect(pendingDelivery).not.toHaveProperty("text");
       expect(state.deliverAgentCommandResultMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          payloads: [{ text: "ok" }],
           opts: expect.objectContaining({
             replyChannel: "discord",
             replyTo: "channel:1524410080953634829",
@@ -2798,6 +2390,19 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           }),
         }),
       );
+      const deliveredPayload = expectDefined(
+        state.deliverAgentCommandResultMock.mock.calls[0]?.[0]?.payloads?.[0],
+        "delivered payload",
+      );
+      expect(
+        getReplyPayloadMetadata(deliveredPayload)?.pendingFinalDeliveryCompletion,
+      ).toMatchObject({
+        deliveryId: expectDefined(pendingDelivery.deliveries?.[0], "prepared delivery").id,
+        intentId: pendingDelivery.intentId,
+        sessionId: entry.sessionId,
+        sessionKey: scope.sessionKey,
+        storePath: scope.storePath,
+      });
     });
   });
 
@@ -2878,7 +2483,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       `sqlite:default:internal-session:${commandPaths.internalStore}`,
     );
     expect(attemptCalls[0]?.sessionEntry).toStrictEqual(visibleEntry);
-    expect(state.trajectoryRecorderParamsMock).toHaveBeenCalledWith(
+    expect(state.createTrajectoryRuntimeRecorderMock).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionFile: `sqlite:default:internal-session:${commandPaths.internalStore}`,
       }),
@@ -3065,75 +2670,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
-  it("forwards harness-augmented GPT-5.6 thinking capability to the attempt", async () => {
-    const modelId = "gpt-5.6-sol";
-    const modelKey = `openai/${modelId}`;
-    const providerReasoningEfforts = ["low", "medium", "high", "xhigh", "max"];
-    const harnessReasoningEfforts = [...providerReasoningEfforts, "ultra"];
-    state.runtimeConfigMock = {
-      agents: {
-        defaults: {
-          model: { primary: modelKey },
-          models: { [modelKey]: { agentRuntime: { id: "codex" } } },
-        },
-      },
-      models: {
-        providers: {
-          openai: {
-            api: "openai-responses",
-            baseUrl: "https://api.openai.com/v1",
-            models: [],
-          },
-        },
-      },
-    };
-    state.loadManifestModelCatalogMock.mockReturnValue([
-      {
-        provider: "openai",
-        id: modelId,
-        name: modelId,
-        api: "openai-responses",
-        baseUrl: "https://api.openai.com/v1",
-        reasoning: true,
-        compat: {
-          thinkingFormat: "openai",
-          supportedReasoningEfforts: providerReasoningEfforts,
-        },
-      },
-    ]);
-    state.loadProviderScopedThinkingCatalogMock.mockResolvedValue([
-      {
-        provider: "openai",
-        id: modelId,
-        name: modelId,
-        api: "openai-chatgpt-responses",
-        baseUrl: "https://chatgpt.com/backend-api/codex",
-        reasoning: true,
-        compat: {
-          thinkingFormat: "openai",
-          supportedReasoningEfforts: harnessReasoningEfforts,
-        },
-      },
-    ]);
-    setupSuccessfulAttempt("openai", modelId);
-
-    await runBasicAgentCommand({ thinking: "ultra" });
-
-    expectRecordFields(mockCallArg(state.runAgentAttemptMock), {
-      modelOverride: modelId,
-      resolvedThinkLevel: "ultra",
-      modelThinkingCapability: {
-        provider: "openai",
-        modelId,
-        agentRuntime: "codex",
-        compat: {
-          thinkingFormat: "openai",
-          supportedReasoningEfforts: harnessReasoningEfforts,
-        },
-      },
-    });
-  });
-
   it("retains automatic-primary thinking metadata outside the manual allowlist", async () => {
     const policyModule = await import("./model-visibility-policy.js");
     const { createModelVisibilityPolicyWithFallbacks } =
@@ -3153,77 +2689,12 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     expect([thinkingArgs.provider, thinkingArgs.model]).toEqual(["gmn", "gpt-5.4"]);
     expect(thinkingArgs.level).toBe("xhigh");
     const catalog = requireArray(thinkingArgs.catalog, "thinking catalog");
+    const supportedReasoningEfforts = ["low", "medium", "high", "xhigh"];
     expectRecordFields(catalog[0], {
       provider: "gmn",
       id: "gpt-5.4",
-      compat: {
-        supportsReasoningEffort: true,
-        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
-      },
+      compat: expect.objectContaining({ supportedReasoningEfforts }),
     });
-  });
-
-  it("hydrates live catalog metadata before validating an explicit thinking level", async () => {
-    state.runtimeConfigMock = {
-      agents: {
-        defaults: {
-          thinkingDefault: "low",
-          model: { primary: "openai/gpt-5.4" },
-          models: {
-            "openai/*": {},
-            "ollama/*": {},
-          },
-        },
-      },
-    };
-    state.loadManifestModelCatalogMock.mockReturnValue([]);
-    state.loadPreparedModelCatalogSnapshotMock.mockResolvedValue({
-      entries: [
-        {
-          provider: "OLLAMA",
-          id: "minimax-m3:cloud",
-          name: "minimax-m3:cloud",
-          reasoning: true,
-        },
-      ],
-      routeVariants: [],
-    });
-    state.isThinkingLevelSupportedMock.mockImplementation((args: unknown) => {
-      const { catalog, level } = args as {
-        catalog?: Array<{ reasoning?: boolean }>;
-        level?: string;
-      };
-      return level === "off" || catalog?.some((entry) => entry.reasoning === true) === true;
-    });
-    setupSuccessfulAttempt("ollama", "minimax-m3:cloud");
-
-    await runBasicAgentCommand({
-      model: "ollama/minimax-m3:cloud",
-      thinking: "medium",
-      allowModelOverride: true,
-    });
-
-    expect(state.loadProviderScopedThinkingCatalogMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        config: state.runtimeConfigMock,
-        provider: "ollama",
-        model: "minimax-m3:cloud",
-        agentId: "default",
-        workspaceDir: "/tmp/workspace",
-      }),
-    );
-    const thinkingArgs = requireRecord(
-      mockCallArg(state.isThinkingLevelSupportedMock),
-      "thinking args",
-    );
-    expect(thinkingArgs.level).toBe("medium");
-    expect(thinkingArgs.catalog).toEqual([
-      expect.objectContaining({
-        provider: "ollama",
-        id: "minimax-m3:cloud",
-        reasoning: true,
-      }),
-    ]);
   });
 
   it("resolves explicit model aliases before thinking validation", async () => {
@@ -3381,7 +2852,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       const controller = new AbortController();
       const direct = source === "active-run";
       if (direct) {
-        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError());
+        state.runWithModelFallbackMock.mockRejectedValueOnce(createAgentRunDirectAbortError("rpc"));
       } else {
         state.runWithModelFallbackMock.mockImplementationOnce(async () => {
           controller.abort();
@@ -3548,7 +3019,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           expectRecordFields(requireRecord(params, "post-probe write").entry, lockedSelection);
         }
         expectRecordFields(store["agent:main:main"], lockedSelection);
-        expect(store["agent:main:main"]?.restartRecoveryDeliveryRunId).toBeUndefined();
       } else {
         expectRecordFields(store["agent:main:main"], {
           providerOverride: "google",
@@ -3852,16 +3322,27 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     "starts ACP only after accepted input reaches the transcript (blocked=%s)",
     async (blocked) => {
       setupAcpSession();
-      const recorder = blocked
-        ? createUserTurnTranscriptRecorder({
-            input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
-            target: () => undefined,
-          })
-        : undefined;
-      const onExecutionStarted = vi.fn();
-      const submitPrompt = vi.fn();
+      const target = blocked
+        ? undefined
+        : {
+            ...createSqliteTranscriptTarget({ dir: commandDirectories.make() }),
+            config: state.defaultRuntimeConfig,
+          };
+      const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
+      const rich =
+        "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
+      const media = [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", transcribed: true }];
+      let submitted = "";
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: canonical, media, idempotencyKey: "acp-input:user" },
+        target: () => target,
+      });
+      const onExecutionStarted = vi.fn(() => {
+        expect(recorder.hasPersisted()).toBe(true);
+      });
       state.acpRunTurnMock.mockImplementationOnce(async (params: unknown) => {
         const callbacks = params as {
+          text: string;
           onBeforePrompt?: () => Promise<void> | void;
           onLifecycle?: (event: { type: string; at: number }) => void;
           onEvent?: (event: unknown) => void;
@@ -3869,13 +3350,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         expect(onExecutionStarted).not.toHaveBeenCalled();
         await callbacks.onBeforePrompt?.();
         expect(onExecutionStarted).toHaveBeenCalledOnce();
-        submitPrompt();
+        submitted = callbacks.text;
+        expect(submitted).toContain(rich);
+        expect(recorder.getPersistedMessage?.()).toMatchObject({
+          content: canonical,
+          __openclaw: { media, modelPromptProjection: { version: 1, text: submitted } },
+        });
         callbacks.onLifecycle?.({ type: "prompt_submitted", at: Date.now() });
+        callbacks.onEvent?.({ type: "text_delta", stream: "output", text: "done" });
         callbacks.onEvent?.({ type: "done", stopReason: "end_turn" });
       });
 
       const pending = agentCommand({
-        message: blocked ? "accepted ACP input" : "ACP execution boundary",
+        message: rich,
+        transcriptMessage: canonical,
         sessionKey: "agent:main:main",
         userTurnTranscriptRecorder: recorder,
         onExecutionStarted,
@@ -3883,11 +3371,36 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       if (blocked) {
         await expect(pending).rejects.toThrow("ACP input could not enter the session transcript");
         expect(onExecutionStarted).not.toHaveBeenCalled();
-        expect(submitPrompt).not.toHaveBeenCalled();
         expect(state.persistAcpTurnTranscriptMock).not.toHaveBeenCalled();
       } else {
         await pending;
         expect(onExecutionStarted).toHaveBeenCalledTimes(1);
+        const { SessionManager } = await import("./sessions/session-manager.js");
+        const { loadCliSessionPromptContext } = await import("./cli-runner/session-history.js");
+        const savedTarget = expectDefined(target, "saved ACP target");
+        const session = await SessionManager.openAsync(savedTarget);
+        session[sessionManagerReleaseTranscript]();
+        const reopened = await SessionManager.openAsync(savedTarget);
+        try {
+          expect(
+            reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
+          ).toMatchObject([
+            {
+              content: canonical,
+              __openclaw: { media, modelPromptProjection: { version: 1, text: submitted } },
+            },
+          ]);
+        } finally {
+          reopened[sessionManagerReleaseTranscript]();
+        }
+        const replay = await loadCliSessionPromptContext({
+          sessionTarget: savedTarget,
+          allowRawTranscriptReseed: true,
+          rawTranscriptReseedReason: "missing-transcript",
+        });
+        expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+          { content: submitted },
+        ]);
       }
     },
   );

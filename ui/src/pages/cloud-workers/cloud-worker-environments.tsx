@@ -1,3 +1,5 @@
+import { ErrorCodes, isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import {
   action,
@@ -19,18 +21,20 @@ import type {
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { GatewayRequestError, resolveGatewayErrorDetailCode } from "../../api/gateway.ts";
 import { showConfirmDialog, type ConfirmDialogOptions } from "../../components/confirm-dialog.ts";
+import { InlineAlert } from "../../components/solid/inline-alert.tsx";
+import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import {
   DocsLink,
   SettingsEmpty,
   SettingsPage,
   SettingsSection,
   SettingsRow,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/index.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { resolveEditableSnapshotConfig } from "../../lib/config/config-state-model.ts";
 import { formatUiError, UserFacingError } from "../../lib/format-error.ts";
-import { formatRelativeTimestamp } from "../../lib/format.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -39,34 +43,51 @@ import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { showToast } from "../../lib/toast.ts";
+import { CloudEnvironmentsAdminRequired } from "./cloud-worker-admin-required.tsx";
 import {
   cloudEnvironments,
-  environmentState,
   isUnassignedPreparation,
   showPreparationRow,
   type SnapshotImage,
+  type SnapshotPinPreview,
+  type SnapshotPinTarget,
   type SnapshotsResult,
 } from "./cloud-worker-environment-model.ts";
 import { CloudWorkerMachinePool } from "./cloud-worker-machine-pool.tsx";
 import { readCloudWorkerRepositories } from "./cloud-worker-repositories-config.ts";
+import { CloudWorkerRepositoryList } from "./cloud-worker-repository-list.tsx";
 import { CloudWorkerSnapshotPolicy } from "./cloud-worker-snapshot-policy.tsx";
+import "./cloud-worker-environments.css";
 import {
   CloudWorkerBuildRow,
   CloudWorkerEnvironmentSheet,
   CloudWorkerSnapshotRow,
 } from "./cloud-worker-snapshot-rows.tsx";
-import "./cloud-worker-environments.css";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
 type MutationKind = "preparing" | "mutating" | "recovering" | "destroying";
 type MutationSlot = "preparing" | "image" | "destroying";
+type PinReceipt = SnapshotPinTarget & { pinned: SnapshotImage["pinned"] };
+type InventoryRead = { images?: { pinReceipt?: PinReceipt } };
 const preparationErrors = new Map([
   ["capacity", "capacity"],
   ["invalid_project", "invalidProject"],
   ["invalid_profile", "invalidProfile"],
   ["profile_not_found", "invalidProfile"],
 ]);
+
+function isUnreadableEnvironment(environment: EnvironmentSummary) {
+  return environment.type === "worker" && environment.status === "error" && !environment.worker;
+}
+
+function applyPinReceipt(result: SnapshotsResult | null, receipt: PinReceipt) {
+  const image = result?.images.find((candidate) => candidate.profileKey === receipt.profileKey);
+  const checkpoint = receipt.previous ? image?.previous : image;
+  if (checkpoint?.checkpointId === receipt.checkpointId) {
+    checkpoint.pinned = receipt.pinned;
+  }
+}
 
 export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) {
   const context = useApplication();
@@ -75,15 +96,16 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
   const [view, setView] = createStore<{
     result: SnapshotsResult | null;
     inventory: EnvironmentsListResult | null;
+    initialInventorySettled: boolean;
   }>({
     result: null,
     inventory: null,
+    initialInventorySettled: false,
   });
   const [loadRequest, setLoadRequest] = createSignal<{ promise: Promise<void> }>();
   const readPending = createMemo<boolean>(() => loadRequest()?.promise.then(() => false) ?? false, {
     loadingValue: true,
   });
-  // Keep accepted inventory visible while optional image details are still loading.
   const loading = () => isPending(readPending) || latest(readPending);
   const [notice, setNotice] = createSignal<string | null>(null);
   const operations: Partial<Record<MutationSlot, GatewayConnectionScope>> = {};
@@ -93,14 +115,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
 
   function showFeedback(promise: Promise<void>) {
     void setFeedback(() => promise);
-    // The error boundary may retire before its admitted work settles.
     void promise.catch(() => {});
   }
 
   const dismissed = new Set<string>();
 
   let refreshAgain = false;
-  let activeLoad: object | undefined;
+  let activeLoad: InventoryRead | undefined;
 
   const polling = createTimeout(() => void load(), 10_000);
   let previousInputs: readonly [string | null | undefined, boolean] | undefined;
@@ -155,11 +176,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     const [preparing, setPreparing] = createOptimistic(false);
     const [image, setImage] = createOptimistic(false);
     const [destroying, setDestroying] = createOptimistic(false);
+    const [pin, setPin] = createOptimistic<SnapshotPinPreview | undefined>(undefined);
     return {
       epoch,
       preparing: { read: preparing, write: setPreparing },
       image: { read: image, write: setImage },
       destroying: { read: destroying, write: setDestroying },
+      pin: { read: pin, write: setPin },
     };
   });
   const presentMutation = action(function* (
@@ -167,9 +190,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     slot: MutationSlot,
     settled: Promise<void>,
     retired: Promise<void>,
+    pin?: SnapshotPinPreview,
   ) {
     if (current.epoch === gateway.readEpoch()) {
       current[slot].write(true);
+      if (pin) {
+        current.pin.write(pin);
+      }
     }
     yield Promise.race([settled, retired]);
   });
@@ -185,7 +212,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     }
   }
   onSettled(() => {
-    // Config and permission receipts invalidate the inventory at their synchronous owners.
     const stop = runtime.subscribe(syncInventoryInputs);
     syncInventoryInputs();
     return () => {
@@ -219,7 +245,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     if (!scope || !canCallNow("environments.list") || document.visibilityState === "hidden") {
       return undefined;
     }
-    const request = {};
+    const request: InventoryRead = {};
     activeLoad = request;
     const promise = (async () => {
       try {
@@ -230,10 +256,12 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
           return;
         }
         setView((draft) => {
+          draft.initialInventorySettled = true;
           draft.inventory = {
             ...inventory,
             environments: inventory.environments.filter(
-              (environment) => !dismissed.has(environment.id),
+              (environment) =>
+                isUnreadableEnvironment(environment) || !dismissed.has(environment.id),
             ),
           };
         });
@@ -247,11 +275,15 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         ) {
           setNotice(null);
         }
-        // Capture settles before worker readiness; read images after that readiness snapshot.
-        const result = canCallNow("crabbox.images.list")
-          ? await scope.client.request<SnapshotsResult>("crabbox.images.list", {})
-          : null;
+        let result: SnapshotsResult | null = null;
+        if (canCallNow("crabbox.images.list")) {
+          request.images = {};
+          result = await scope.client.request<SnapshotsResult>("crabbox.images.list", {});
+        }
         if (gateway.isCurrent(scope)) {
+          if (result && request.images?.pinReceipt) {
+            applyPinReceipt(result, request.images.pinReceipt);
+          }
           setView((draft) => {
             draft.result = result;
           });
@@ -261,13 +293,15 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         }
       } catch (error) {
         if (gateway.isCurrent(scope)) {
+          setView((draft) => {
+            draft.initialInventorySettled = true;
+          });
           throw error;
         }
       } finally {
         if (gateway.isCurrent(scope) && activeLoad === request) {
           activeLoad = undefined;
           polling.cancel();
-          // This native microtask samples settled state once for polling, without subscribing.
           queueMicrotask(() => {
             if (!gateway.isCurrent(scope)) {
               return;
@@ -301,7 +335,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
 
   function prepare(profileId: string, projectPath: string) {
     const scope = gateway.capture();
-    if (!scope || operations.preparing || !canCallNow("environments.prepare")) {
+    if (!scope || activeLoad || operations.preparing || !canCallNow("environments.prepare")) {
       return;
     }
     const eligible = view.result?.profiles.some(
@@ -321,11 +355,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
       });
       if (gateway.isCurrent(scope)) {
         setNotice(
-          i18n.t(
-            result.reused
-              ? "cloudWorkersPage.snapshots.buildReused"
-              : "cloudWorkersPage.snapshots.buildStarted",
-          ),
+          i18n.t(`cloudWorkersPage.snapshots.${result.reused ? "buildReused" : "buildStarted"}`),
         );
         await load();
       }
@@ -344,7 +374,7 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
       return;
     }
     const confirmed = await confirm({
-      title: i18n.t(`cloudWorkersPage.snapshots.${dismiss ? "dismissBuild" : "cancelBuild"}`),
+      title: i18n.t(`cloudWorkersPage.snapshots.${dismiss ? "dismissBuild" : "cancelBuildTitle"}`),
       message: i18n.t(
         `cloudWorkersPage.snapshots.${dismiss ? "dismissBuildMessage" : "cancelBuildMessage"}`,
       ),
@@ -359,8 +389,6 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     await runSnapshotMutation(scope, "destroying", async () => {
       await scope.client.request("environments.destroy", { environmentId });
       if (gateway.isCurrent(scope)) {
-        // The Gateway keeps a terminal build record until its retention window ends, so
-        // clearing the row is a local view decision that lasts until this page reloads.
         if (dismiss) {
           dismissed.add(environmentId);
           setView((draft) => {
@@ -454,7 +482,12 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     ) {
       return;
     }
-    void runSnapshotMutation(scope, "mutating", async () => {
+    const pinned = !checkpoint.pinned;
+    const pin =
+      operation === "pin" && (image.projectKey || image.projectLabel || image.projectRoot)
+        ? { profileKey: image.profileKey, checkpointId, previous, pinned }
+        : undefined;
+    const mutate = async () => {
       if (operation !== "pin") {
         const confirmed = await confirm({
           title: i18n.t(`cloudWorkersPage.snapshots.${operation}Title`),
@@ -478,23 +511,40 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         if (result.status === "retiring") {
           resultNotice = i18n.t("cloudWorkersPage.snapshots.deletionRetiring");
         }
-      } else {
-        await scope.client.request<SnapshotImage>(method, {
+      } else if (operation === "pin") {
+        const receipt = await scope.client.request<SnapshotImage>(method, {
           checkpointId,
-          ...(operation === "pin" ? { pinned: !checkpoint.pinned } : {}),
+          pinned,
         });
+        const written = previous ? receipt.previous : receipt;
+        if (
+          pin &&
+          gateway.isCurrent(scope) &&
+          receipt.profileKey === pin.profileKey &&
+          written?.checkpointId === checkpointId
+        ) {
+          const confirmed = { ...pin, pinned: written.pinned };
+          setView((draft) => applyPinReceipt(draft.result, confirmed));
+          if (activeLoad?.images) {
+            activeLoad.images.pinReceipt = confirmed;
+          }
+        }
+      } else {
+        await scope.client.request(method, { checkpointId });
       }
       if (gateway.isCurrent(scope)) {
         setNotice(resultNotice);
         await load();
       }
-    });
+    };
+    void runSnapshotMutation(scope, "mutating", mutate, pin);
   }
 
   async function runSnapshotMutation(
     scope: GatewayConnectionScope,
     kind: MutationKind,
     mutate: () => Promise<void>,
+    pin?: SnapshotPinPreview,
   ) {
     const slot = kind === "mutating" || kind === "recovering" ? "image" : kind;
     if (operations[slot]) {
@@ -508,8 +558,15 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         await mutate();
       } catch (error) {
         if (gateway.isCurrent(scope)) {
-          if (kind === "mutating") {
-            showToast({ message: formatUiError(error) });
+          if (
+            kind === "mutating" ||
+            (kind === "preparing" &&
+              isGatewayProtocolResponseError(error) &&
+              error.gatewayCode === ErrorCodes.UNAVAILABLE &&
+              error.retryable &&
+              asNullableRecord(error.details)?.reason === "request-start-timeout")
+          ) {
+            showToast({ severity: "error", message: formatUiError(error) });
           } else {
             const code =
               error instanceof GatewayRequestError ? resolveGatewayErrorDetailCode(error) : null;
@@ -530,16 +587,17 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
     if (kind !== "mutating") {
       showFeedback(pending);
     }
-    // Commit owner receipts before starting a presentation-only action transition.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
     if (operations[slot] === scope && gateway.isCurrent(scope)) {
-      await presentMutation(current, slot, settled, retired);
+      await presentMutation(current, slot, settled, retired, pin);
     }
     return settled;
   }
 
+  const snapshotsKnown = () =>
+    view.result !== null || (gateway.connected && !canCall("crabbox.images.list"));
   const environments = createMemo(() =>
     cloudEnvironments(
       view.result?.images ?? [],
@@ -562,26 +620,29 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         showPreparationRow(environment),
     ),
   );
-  const current = createMemo(
-    () => environments().find((environment) => environment.key === selected()) ?? environments()[0],
+  const unreadableEnvironments = createMemo(() =>
+    (view.inventory?.environments ?? []).filter(isUnreadableEnvironment),
   );
+  const current = createMemo(() => {
+    const key = selected();
+    return key === null ? environments()[0] : environments().find((entry) => entry.key === key);
+  });
   return (
-    <>
+    <Show
+      when={!canCall("environments.list") || view.initialInventorySettled}
+      fallback={<SettingsPage children={<SettingsEmpty message={t("common.loading")} />} />}
+    >
       <SettingsPage>
         <Show
           when={canCall("environments.list") || view.inventory !== null}
-          fallback={
-            gateway.connected ? (
-              <SettingsEmpty message={t("cloudWorkersPage.environments.adminRequired")} />
-            ) : undefined
-          }
+          fallback={gateway.connected ? <CloudEnvironmentsAdminRequired /> : undefined}
         >
           <Loading on={feedback()}>
             <Errored
               fallback={(err) => (
-                <div class="callout warning" role="alert">
+                <InlineAlert tone="warning" role="alert">
                   {formatUiError(err())}
-                </div>
+                </InlineAlert>
               )}
             >
               {completion()}
@@ -592,77 +653,60 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
               {notice()}
             </div>
           </Show>
+          <For each={unreadableEnvironments()} keyed={(environment) => environment.id}>
+            {(environment) => (
+              <InlineAlert tone="warning" role="alert">
+                {environment().label ?? environment().id}
+              </InlineAlert>
+            )}
+          </For>
           <Show
             when={environments().length}
             fallback={
-              <SettingsEmpty
-                message={
-                  loading() ? (
-                    t("common.loading")
-                  ) : (
+              view.inventory && (
+                <SettingsEmpty
+                  message={
                     <>
                       {t("cloudWorkersPage.environments.empty")}{" "}
                       <DocsLink url="https://docs.openclaw.ai/gateway/cloud-workers">
                         {t("cloudWorkersPage.environments.docs")}
                       </DocsLink>
                     </>
-                  )
-                }
-              />
+                  }
+                />
+              )
             }
           >
             <div class="cloud-environments">
-              <div
-                class="cloud-environments__list"
-                aria-label={t("cloudWorkersPage.environments.repositories")}
+              <CloudWorkerRepositoryList
+                environments={environments()}
+                currentKey={current()?.key}
+                snapshotsKnown={snapshotsKnown()}
+                onSelect={setSelected}
+              />
+              <Show
+                when={current()}
+                fallback={
+                  <Show when={selected()}>
+                    {(key) => (
+                      <SettingsUnavailable
+                        message={t("cloudWorkersPage.environments.repositoryUnavailable", {
+                          repository: key(),
+                        })}
+                      />
+                    )}
+                  </Show>
+                }
               >
-                <For each={environments()} keyed={(environment) => environment.key}>
-                  {(entry) => {
-                    const state = () => environmentState(entry());
-                    const age = () => {
-                      const builtAt = entry()
-                        .images.filter((image) => image.state === "available")
-                        .toSorted(
-                          (a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0),
-                        )[0]?.createdAtMs;
-                      const worker = entry().workers.find(
-                        (w) => w.worker?.state === "ready",
-                      )?.worker;
-                      return builtAt ?? (worker ? Date.now() - worker.ageMs : undefined);
-                    };
-                    return (
-                      <button
-                        type="button"
-                        class={[
-                          "cloud-environments__row",
-                          {
-                            "cloud-environments__row--selected": current()?.key === entry().key,
-                          },
-                        ]}
-                        aria-pressed={current()?.key === entry().key ? "true" : "false"}
-                        onClick={() => setSelected(entry().key)}
-                      >
-                        <span>{entry().label}</span>
-                        <span class="cloud-environments__status">
-                          {t(`cloudWorkersPage.environments.${state()}`)}
-                          {state() === "ready" && age() !== undefined
-                            ? ` · ${formatRelativeTimestamp(age())}`
-                            : ""}
-                        </span>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-              <Show when={current()}>
                 {(environment) => (
                   <CloudWorkerEnvironmentSheet
                     environment={environment()}
                     profiles={view.result?.profiles ?? []}
-                    busy={
-                      presentation().image.read() || presentation().preparing.read() || loading()
-                    }
+                    snapshotsKnown={snapshotsKnown()}
+                    busy={presentation().image.read() || presentation().preparing.read()}
+                    refreshing={loading()}
                     canCall={canCall}
+                    pinPreview={presentation().pin.read()}
                     deleteReason={deleteReason}
                     onRebuild={prepare}
                     onMutate={mutateImage}
@@ -677,8 +721,11 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
         </Show>
       </SettingsPage>
       <SettingsPage>
-        <details class="cloud-environments__advanced">
-          <summary>{t("cloudWorkersPage.environments.advanced")}</summary>
+        <SettingsDisclosure
+          sections
+          setting="cloudWorkersPage.advanced"
+          title={t("cloudWorkersPage.environments.advanced")}
+        >
           {props.machines()}
           <CloudWorkerMachinePool inventory={view.inventory} />
           <CloudWorkerSnapshotPolicy />
@@ -717,13 +764,13 @@ export function CloudWorkerEnvironments(props: { machines: () => JSX.Element }) 
               </For>
               <For each={view.result?.legacyLeases ?? []} keyed={(lease) => lease.leaseId}>
                 {(lease) => (
-                  <SettingsRow title={lease().leaseId} description={lease().recoveryHint} />
+                  <SettingsRow info title={lease().leaseId} description={lease().recoveryHint} />
                 )}
               </For>
             </SettingsSection>
           </Show>
-        </details>
+        </SettingsDisclosure>
       </SettingsPage>
-    </>
+    </Show>
   );
 }

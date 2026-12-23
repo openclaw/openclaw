@@ -1,5 +1,32 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSessionChoices } from "./tui-session-picker.js";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { FilterableSelectList } from "./components/filterable-select-list.js";
+import { SearchableSelectList } from "./components/searchable-select-list.js";
+import {
+  createTuiCommandHandlersHarness,
+  firstMockArg,
+} from "./tui-command-handlers-test-support.js";
+import { buildSessionChoices, resolveResumeSession } from "./tui-session-picker.js";
+
+it.each(["sessions", "agents"])("cancels /%s before its list arrives", async (command) => {
+  const held = createDeferred<boolean>();
+  const h = createTuiCommandHandlersHarness({
+    listSessions: vi.fn(() =>
+      held.promise.then(() => ({ sessions: [{ key: "agent:main:late" }] })),
+    ),
+    refreshAgents: vi.fn(() => held.promise),
+    agents: [{ id: "late" }],
+  });
+  const pending = h.handleCommand(`/${command}`);
+  const picker = firstMockArg(h.openOverlay, "openOverlay");
+  assert(picker instanceof FilterableSelectList || picker instanceof SearchableSelectList);
+  picker.handleInput("\x1b");
+  expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
+  held.resolve(true);
+  await pending;
+  expect(h.openOverlay).toHaveBeenCalledOnce();
+  expect(picker.render(80).join("\n")).not.toContain("late");
+});
 
 describe("buildSessionChoices", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -31,5 +58,38 @@ describe("buildSessionChoices", () => {
     ]);
 
     expect(choice?.description).toBe("Use `[[reply_to_current]]` literally.");
+  });
+});
+
+describe("resolveResumeSession", () => {
+  it.each(["Café", "한국어"])("matches canonically equivalent titles for %s", (title) => {
+    for (const [stored, query] of [
+      [title.normalize("NFD"), title],
+      [title, title.normalize("NFD")],
+    ] as const) {
+      const session = { key: "agent:main:original", displayName: stored };
+      expect(resolveResumeSession([session], query)).toMatchObject({
+        kind: "match",
+        session: { value: session.key },
+      });
+    }
+  });
+
+  it("keeps equivalent titles ambiguous and exact session keys authoritative", () => {
+    const sessions = [
+      { key: "agent:main:first", displayName: "Café" },
+      { key: "agent:main:second", displayName: "Café".normalize("NFD") },
+    ];
+    const result = resolveResumeSession(sessions, "Café");
+    expect(result.kind).toBe("ambiguous");
+    if (result.kind === "ambiguous") {
+      expect(result.candidates.map((candidate) => candidate.value)).toEqual(
+        sessions.map((session) => session.key),
+      );
+    }
+    expect(resolveResumeSession(sessions, sessions[1]!.key)).toMatchObject({
+      kind: "match",
+      session: { value: sessions[1]!.key },
+    });
   });
 });

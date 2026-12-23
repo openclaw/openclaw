@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage as errorMessage, toErrorObject } from "../../infra/errors.js";
 import { realpathOrResolve } from "../../infra/path-existence.js";
+import { registerProcessExitCleanup } from "../../infra/process-exit-cleanup.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
@@ -12,12 +14,17 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import { sleep } from "../../utils/sleep.js";
 import {
   assertManagedWorktreeRemovalComplete,
+  lockState,
   lockWorktreeForProcess,
   unlockWorktree,
 } from "./git-lock.js";
 import { worktreePathExists } from "./git.js";
 import { readRegistryWorktree, readRegistryWorktrees } from "./registry-read.js";
-import { claimWorktreeRemovalRow, releaseWorktreeRunLeaseRow } from "./registry.js";
+import {
+  claimWorktreeRemovalRow,
+  recordRegistryWorktreeActivity,
+  releaseWorktreeRunLeaseRow,
+} from "./registry.js";
 import { setWorktreeRunEndCleanupFailure, withWorktreeRunEnd } from "./run-end-lifecycle.js";
 import {
   admitWorktreeRunLeaseRowAsync,
@@ -47,15 +54,9 @@ type WorktreeRunSource = {
 
 type HeldWorktreeLock = { refcount: number; gitLocked: boolean };
 
-// The git lock is a per-process single-holder resource; a parent and a same-process
-// child that share one worktree refcount it here so a child release does not unlock
-// the parent's still-live checkout.
 const heldGitLocks = new Map<string, HeldWorktreeLock>();
 const gitLockTransitionTails = new Map<string, Promise<void>>();
 
-// A cleanup that could not finish (persistent state-database delete or git unlock
-// failure) is retained here for lifecycle retries. Unknown native admission stays
-// fenced until process death permits stale-owner reaping; deletion could race a late insert.
 type LeaseCleanup = {
   env: NodeJS.ProcessEnv;
   context: OpenClawStateWorkerContext;
@@ -91,6 +92,7 @@ async function retainGitLock(context: OpenClawStateWorkerContext, id: string): P
       }
       const options = { beforeRun: () => context.admission.assertCurrent() };
       await assertManagedWorktreeRemovalComplete(record, options);
+      await recordRegistryWorktreeActivity(context.environment, record, options.beforeRun);
       await lockWorktreeForProcess(record, options);
       held.gitLocked = true;
     } catch (error) {
@@ -116,8 +118,6 @@ async function releaseGitLock(cleanup: LeaseCleanup): Promise<boolean> {
       return true;
     }
     if (held.refcount > 0) {
-      // A newer holder adopted a guard whose prior unlock failed. Its own final
-      // release now owns the unlock; stale cleanup must not drop that generation.
       return true;
     }
     if (!held.gitLocked) {
@@ -127,7 +127,11 @@ async function releaseGitLock(cleanup: LeaseCleanup): Promise<boolean> {
     try {
       const record = await readRegistryWorktree(cleanup.context, cleanup.id);
       if (record) {
-        await unlockWorktree(record);
+        await recordRegistryWorktreeActivity(cleanup.context.environment, record);
+        const lock = await lockState(record);
+        if (lock.kind === "live" && lock.pid === process.pid) {
+          await unlockWorktree(record);
+        }
       }
     } catch (error) {
       log.warn(`failed to unlock worktree ${cleanup.id}: ${errorMessage(error)}`);
@@ -145,8 +149,6 @@ export async function resolveWorktreeForPath(params: {
   const context = captureOpenClawStateWorkerContext({ env: process.env });
   const boundId = params.sessionEntry?.worktree?.id;
   if (boundId !== undefined) {
-    // The session's stored binding is authoritative: if that worktree is gone the
-    // run must fail closed rather than silently continue as an unmanaged directory.
     const record = await readRegistryWorktree(context, boundId);
     if (!record || record.removedAt !== undefined) {
       throw new Error(`managed worktree was removed: ${record?.path ?? boundId}`);
@@ -158,23 +160,22 @@ export async function resolveWorktreeForPath(params: {
   if (records.length === 0) {
     return undefined;
   }
-  const bases = new Map<string, string>();
-  for (const record of records) {
-    bases.set(record.id, await realpathOrResolve(record.path));
-  }
-  const seen = new Set<string>();
-  for (const candidate of params.candidatePaths) {
-    if (!candidate || seen.has(candidate)) {
+  const bases = new Map(records.map((record, index) => [record.path, index] as const).toReversed());
+  for (const candidate of new Set(params.candidatePaths)) {
+    if (!candidate) {
       continue;
     }
-    seen.add(candidate);
-    const real = await realpathOrResolve(candidate);
-    for (const record of records) {
-      const base = bases.get(record.id);
-      if (base && (real === base || real.startsWith(`${base}${path.sep}`))) {
-        context.admission.assertCurrent();
-        return { context, record };
+    let first = records.length;
+    for (let current = await realpathOrResolve(candidate); ; current = path.dirname(current)) {
+      first = Math.min(first, bases.get(current) ?? records.length);
+      if (path.dirname(current) === current) {
+        break;
       }
+    }
+    const record = records[first];
+    if (record) {
+      context.admission.assertCurrent();
+      return { context, record };
     }
   }
   context.admission.assertCurrent();
@@ -193,7 +194,6 @@ async function deleteRunLeaseRowWithRetries(cleanup: LeaseCleanup): Promise<bool
       return true;
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {
-        // Neither lifecycle retry nor process exit may replay an uncertain release.
         cleanup.admissionSettled = false;
         throw error;
       }
@@ -208,9 +208,6 @@ async function deleteRunLeaseRowWithRetries(cleanup: LeaseCleanup): Promise<bool
   return false;
 }
 
-// Drives a lease cleanup as far as it can and returns true only once both the token
-// row and the git guard are released. Keeps everything until each step succeeds so a
-// removal stays correctly blocked while cleanup is still owed.
 async function runLeaseCleanup(cleanup: LeaseCleanup): Promise<boolean> {
   if (!cleanup.admissionSettled) {
     return false;
@@ -237,6 +234,7 @@ async function runLeaseCleanup(cleanup: LeaseCleanup): Promise<boolean> {
 }
 
 function retainCleanupFailure(cleanup: LeaseCleanup, error: unknown): void {
+  materializeErrorStack(error);
   cleanup.failure = error;
   pendingLeaseCleanups.add(cleanup);
   setWorktreeRunEndCleanupFailure(cleanup.context, cleanup, { error });
@@ -255,16 +253,13 @@ function ensureExitCleanupRegistered(): void {
     return;
   }
   exitCleanupRegistered = true;
-  // Only settled admissions can be deleted synchronously; unknown writers may still insert.
-  process.on("exit", () => {
+  registerProcessExitCleanup(() => {
     for (const cleanup of pendingLeaseCleanups) {
       if (cleanup.admissionSettled && !cleanup.rowDeleted) {
         try {
           cleanup.context.admission.assertCurrent();
           releaseWorktreeRunLeaseRow(cleanup.context.environment, cleanup.id, cleanup.token);
-        } catch {
-          // Best effort at exit; the dead pid also lets a later process prune it.
-        }
+        } catch {}
       }
     }
   });
@@ -275,7 +270,6 @@ export async function acquireWorktreeRunLease(
   opts: {
     env?: NodeJS.ProcessEnv;
     exclusive?: true;
-    /** Creation can reconcile a missing checkout while retaining exclusive registry custody. */
     allowMissingCheckout?: true;
     source?: WorktreeRunSource;
   } = {},
@@ -299,7 +293,6 @@ export async function acquireWorktreeRunLease(
     },
     { independent: true },
   );
-  // Publishing the handle never waits for release; the existing owner still joins its cleanup.
   void settled.catch(ready.reject);
   return ready.promise;
 }
@@ -315,7 +308,6 @@ async function acquireWorktreeRunLeaseInScope(
     throw new Error("Worktree run source belongs to another worktree");
   }
   ensureExitCleanupRegistered();
-  // Retry any cleanup a prior run could not finish before starting a new one.
   await drainPendingLeaseCleanups();
   const token = randomUUID();
   const pid = process.pid;
@@ -330,8 +322,6 @@ async function acquireWorktreeRunLeaseInScope(
     gitRetained: false,
     refcountReleased: true,
   };
-  // Serialize refcount and Git transitions so a cleanup retry cannot unlock a
-  // newer same-process holder after a prior generation's unlock failed.
   try {
     await admitWorktreeRunLeaseRowAsync(
       context,

@@ -44,12 +44,13 @@ Options:
   -Help                   Show this help
 
 Support: https://community.openclaw.ai/
-FAQ: https://docs.openclaw.ai/start/faq
+FAQ: https://docs.openclaw.ai/help/faq
 "@ | Write-Output
     return
 }
 
 $script:InstallExitCode = 0
+$script:NodeSecurityWarningPrinted = $false
 
 function Fail-Install {
     param([int]$Code = 1)
@@ -293,10 +294,10 @@ function Test-NodeVersionSupported {
         return $false
     }
     if ($major -eq 24) {
-        return ($minor -gt 22 -or ($minor -eq 22 -and $patch -ge 1))
+        return ($minor -ge 16)
     }
     if ($major -eq 26) {
-        return ($minor -gt 12 -or ($minor -eq 12 -and $patch -ge 1))
+        return ($minor -ge 1)
     }
     return ($major -gt 26)
 }
@@ -326,6 +327,71 @@ function Test-NodeSqliteSupported {
             )
         )
     )
+}
+
+function Test-NodePackageEngine {
+    param([string]$Version, [string]$Engine = $script:NodePackageEngine)
+
+    # Unknown package metadata must not trigger a download for a recommendation alone.
+    if ([string]::IsNullOrWhiteSpace($Engine)) { $Engine = ">=24.16.0 <25 || >=26.1.0" }
+    $versionMatch = [regex]::Match($Version, '^v?(\d+\.\d+\.\d+)')
+    if (-not $versionMatch.Success) { return $false }
+    $current = [version]$versionMatch.Groups[1].Value
+    $satisfied = $false
+    foreach ($clause in ($Engine -split '\|\|')) {
+        # Same >=floor [<ceiling] subset as the package preinstall guard.
+        $match = [regex]::Match($clause, '^\s*>=\s*v?(\d+\.\d+\.\d+)(?:\s+<\s*v?(\d+(?:\.\d+\.\d+)?))?\s*$')
+        if (-not $match.Success) { return $null }
+        $lower = [version]$match.Groups[1].Value
+        $upper = $match.Groups[2].Value
+        if ($upper -and -not $upper.Contains('.')) { $upper += '.0.0' }
+        if ($current -ge $lower -and (-not $upper -or $current -lt [version]$upper)) { $satisfied = $true }
+    }
+    return $satisfied
+}
+
+function Resolve-NodePackageEngine {
+    param([string]$RepoDir)
+    $script:NodePackageEngine = ">=24.16.0 <25 || >=26.1.0"
+    try {
+        if ($InstallMethod -eq 'git') {
+            $package = Get-Content -LiteralPath (Join-Path $RepoDir 'package.json') -Raw | ConvertFrom-Json
+            $output = @($package.engines.node)
+            $global:LASTEXITCODE = 0
+        } else {
+            $target = Resolve-NpmOpenClawInstallSpec -PackageName 'openclaw' -RequestedTag $Tag
+            $output = @(Invoke-NpmCommand -Arguments @('view', $target, 'engines.node', '--fetch-timeout=5000', '--fetch-retries=0') 2>$null)
+        }
+        if ($LASTEXITCODE -eq 0 -and $output.Count -eq 1) {
+            $engine = $output[0].ToString().Trim()
+            $verdict = Test-NodePackageEngine -Version '0.0.0' -Engine $engine
+            if ($engine -and $null -ne $verdict) {
+                $script:NodePackageEngine = $engine
+                return
+            }
+        }
+    } catch { }
+    Write-Host "[!] Could not resolve target Node requirement; using $script:NodePackageEngine" -ForegroundColor Yellow
+}
+
+function Ensure-Node {
+    if (-not (Check-Node)) {
+        if (-not (Install-Node)) {
+            return $false
+        }
+
+        # npm may only become available during provisioning; admit the actual target.
+        if ($InstallMethod -eq 'npm') { Resolve-NodePackageEngine }
+
+        # Verify installation
+        if (-not (Check-Node)) {
+            Write-Host ""
+            Write-Host "Error: Node.js installation may require a terminal restart" -ForegroundColor Red
+            Write-Host "Please close this terminal, open a new one, and run this installer again." -ForegroundColor Yellow
+            return $false
+        }
+    }
+    return $true
 }
 
 function Check-Node {
@@ -373,16 +439,36 @@ process.stdout.write(JSON.stringify(result));
         if ($nodeVersion) {
             if (
                 (Test-NodeVersionSupported -Version $nodeVersion) -and
+                (Test-NodePackageEngine -Version $nodeVersion) -and
                 (Test-NodeSqliteSupported -Version $sqliteVersion) -and
                 $sqlite.text -and $sqlite.blob -and $sqlite.json -and -not $sqlite.error
             ) {
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
+                $release = [version]([regex]::Match($nodeVersion, '\d+\.\d+\.\d+').Value)
+                $affectedAlpha = $nodeVersion -cmatch '^v?27\.0\.0-alpha\.0\.[0-3]\.\d+(\+|$)'
+                $risk = ""
+                $upgrade = "Node 24.24.0+ on the 24.x line or Node 26.15.1+"
+                if ($release.Major -eq 24 -and $release -lt [version]'24.24.0') {
+                    $risk = "misses the December 9, 2026 Node.js security fixes"
+                } elseif ($affectedAlpha -or ($release.Major -eq 26 -and $release -lt [version]'26.15.1')) {
+                    $risk = "is affected by critical JSON.parse memory corruption (CVE-2026-143945)"
+                    if ($affectedAlpha) {
+                        $upgrade = "Node 27.0.0-alpha.0.4.0+ or Node 26.15.1+"
+                    }
+                }
+                if ($risk -and -not $script:NodeSecurityWarningPrinted) {
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level and $risk. Upgrade to $upgrade. Restart all affected Node.js processes after upgrading. Continuing with this compatible runtime.")
+                    $script:NodeSecurityWarningPrinted = $true
+                }
                 return $true
+            } elseif (-not (Test-NodePackageEngine -Version $nodeVersion)) {
+                Write-Host "[!] Node.js $nodeVersion does not satisfy the target package; upgrading Node.js" -ForegroundColor Yellow
+                return $false
             } elseif ($sqlite.available -and -not $sqlite.text -and -not $sqlite.error) {
-                Write-Host "[!] Node $nodeVersion`: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.22.1+/26.12.1+ or a build with the fix" -ForegroundColor Yellow
+                Write-Host "[!] Node $nodeVersion`: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif ($sqlite.error -or -not $sqlite.blob -or -not $sqlite.json) {
-                Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability check failed; use 24.22.1+/26.12.1+ or a build with the fix" -ForegroundColor Yellow
+                Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability check failed; use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif (Test-NodeVersionSupported -Version $nodeVersion) {
                 $sqliteVersionLabel = if ([string]::IsNullOrWhiteSpace($sqliteVersion)) {
@@ -393,7 +479,7 @@ process.stdout.write(JSON.stringify(result));
                 Write-Host "[!] Node.js $nodeVersion uses SQLite $sqliteVersionLabel; SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x is required" -ForegroundColor Yellow
                 return $false
             } else {
-                Write-Host "[!] Node.js $nodeVersion found, but Node 24.22.1+ or Node 26.12.1+ is required" -ForegroundColor Yellow
+                Write-Host "[!] Node.js $nodeVersion found, but Node 24.16.0+ or Node 26.1.0+ is required" -ForegroundColor Yellow
                 return $false
             }
         }
@@ -1118,6 +1204,32 @@ function Invoke-OpenClawCommand {
     }
 }
 
+function Get-TrustedWindowsCmdExe {
+    if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        return $null
+    }
+
+    $candidate = Join-Path (Join-Path $env:SystemRoot "System32") "cmd.exe"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return $candidate
+    }
+    return $null
+}
+
+function Write-OpenClawSetupRecovery {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$CommandPath,
+        [string[]]$Arguments
+    )
+
+    $shownArgs = (@($Arguments) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join " "
+    $quotedPath = "'" + ($CommandPath.Replace("'", "''")) + "'"
+    $shown = if ([string]::IsNullOrWhiteSpace($shownArgs)) { "& $quotedPath" } else { "& $quotedPath $shownArgs" }
+    Write-Host "Setup did not start. Run:" -ForegroundColor Yellow
+    Write-Host "  $shown" -ForegroundColor Cyan
+}
+
 function Invoke-InteractiveOpenClawCommand {
     param(
         [Parameter(ValueFromRemainingArguments = $true)]
@@ -1129,7 +1241,30 @@ function Invoke-InteractiveOpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
-    $process = Start-Process -FilePath $commandPath -ArgumentList $Arguments -NoNewWindow -Wait -PassThru
+    $isBatch = [System.IO.Path]::GetExtension($commandPath) -match '^\.(cmd|bat)$'
+    $previousShimPath = $env:OPENCLAW_INSTALLER_SETUP_SHIM
+    try {
+        $launchPath = $commandPath
+        $launchArguments = $Arguments
+        if ($isBatch) {
+            $launchPath = Get-TrustedWindowsCmdExe
+            if (-not $launchPath) {
+                throw "openclaw $($Arguments -join ' ') could not start because cmd.exe was not found."
+            }
+            # Expand the path once inside quotes, preserving literal %, &, and !.
+            # The only caller supplies the fixed onboard command.
+            $env:OPENCLAW_INSTALLER_SETUP_SHIM = $commandPath
+            $launchArguments = '/d /v:off /s /c ""%OPENCLAW_INSTALLER_SETUP_SHIM%" ' + ($Arguments -join ' ') + '"'
+        }
+        $process = Start-Process -FilePath $launchPath -ArgumentList $launchArguments -NoNewWindow -Wait -PassThru
+    } catch {
+        Write-OpenClawSetupRecovery -CommandPath $commandPath -Arguments $Arguments
+        throw
+    } finally {
+        if ($isBatch) {
+            $env:OPENCLAW_INSTALLER_SETUP_SHIM = $previousShimPath
+        }
+    }
     if ($process.ExitCode -ne 0) {
         throw "openclaw $($Arguments -join ' ') failed with exit code $($process.ExitCode)."
     }
@@ -1740,7 +1875,8 @@ function Publish-TextFileAtomically {
     [System.IO.File]::WriteAllText($temporaryPath, $Contents, $encoding)
     try {
         if (Test-Path -LiteralPath $Path) {
-            [System.IO.File]::Replace($temporaryPath, $Path, $null)
+            # PowerShell passes $null to a .NET string parameter as "", which File.Replace rejects as a backup path.
+            [System.IO.File]::Replace($temporaryPath, $Path, [NullString]::Value)
         } else {
             [System.IO.File]::Move($temporaryPath, $Path)
         }
@@ -1811,8 +1947,8 @@ function Install-OpenClaw {
                 Write-Host "Install Git for Windows, then reopen PowerShell and retry:" -ForegroundColor Yellow
                 Write-Host "  https://git-scm.com/download/win" -ForegroundColor Cyan
             } else {
-                Write-Host "Re-run with verbose output to see the full error:" -ForegroundColor Yellow
-                Write-Host '  powershell -c "irm https://openclaw.ai/install.ps1 | iex"' -ForegroundColor Cyan
+                Write-Host 'If the requested version is not published, or npm cannot reach the registry, run `npm.cmd view openclaw dist-tags` and retry with latest, beta, or an exact published version:' -ForegroundColor Yellow
+                Write-Host '  powershell -c "& ([scriptblock]::Create((irm https://openclaw.ai/install.ps1))) -Tag latest"' -ForegroundColor Cyan
             }
             Write-NpmInstallFailureDetails -Output $npmOutput -CacheRoots $npmDebugLogRoots
             return $false
@@ -1853,14 +1989,36 @@ function Assert-GitCheckoutHasCommit {
 }
 
 function Resolve-PhysicalDirectoryPath {
-    param([string]$Path)
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$ResolvingLinks
+    )
 
-    # Legacy PowerShell/.cmd argument passing strips embedded quotes; keep code on stdin.
-    $resolved = 'process.stdout.write(require("node:fs").realpathSync(process.argv[2]))' | & node - $Path
-    if ($LASTEXITCODE -ne 0 -or -not $resolved) {
+    if ($null -eq $ResolvingLinks) {
+        $ResolvingLinks = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    }
+    $directory = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (-not $directory.PSIsContainer) {
         throw "Could not resolve directory path: $Path"
     }
-    return [string]$resolved
+    # A linked ancestor also needs resolving before Node is available.
+    if ($directory.Parent) {
+        $parent = Resolve-PhysicalDirectoryPath -Path $directory.Parent.FullName -ResolvingLinks $ResolvingLinks
+        $directory = Get-Item -LiteralPath (Join-Path $parent $directory.Name) -Force -ErrorAction Stop
+    }
+    if ($directory.LinkType -eq 'Junction' -or $directory.LinkType -eq 'SymbolicLink') {
+        if (-not $ResolvingLinks.Add($directory.FullName)) {
+            throw "Could not resolve directory path: $Path"
+        }
+        Push-Location -LiteralPath $directory.Parent.FullName
+        try {
+            return (Resolve-PhysicalDirectoryPath -Path @($directory.Target)[0] -ResolvingLinks $ResolvingLinks)
+        } finally {
+            Pop-Location
+            $null = $ResolvingLinks.Remove($directory.FullName)
+        }
+    }
+    return $directory.FullName
 }
 
 function Resolve-GitCheckoutPath {
@@ -1870,7 +2028,10 @@ function Resolve-GitCheckoutPath {
     if (-not $parentDir) {
         $parentDir = (Get-Location).Path
     }
-    New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+    # Windows PowerShell 5.1 rejects New-Item on a drive root such as C:\, even with -Force.
+    if (-not (Test-Path -LiteralPath $parentDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $parentDir | Out-Null
+    }
     $parentDir = Resolve-PhysicalDirectoryPath -Path $parentDir
     $repoEntry = Get-Item -LiteralPath $RepoDir -Force -ErrorAction SilentlyContinue
     if ($repoEntry -and $repoEntry.PSIsContainer) {
@@ -2010,6 +2171,7 @@ function Install-OpenClawFromGit {
     $RepoDir = Resolve-GitCheckoutPath -RepoDir $RepoDir
     $repoUrl = "https://github.com/openclaw/openclaw.git"
     Write-Host "[*] Installing OpenClaw from GitHub ($repoUrl)..." -ForegroundColor Yellow
+    Write-Host "[i] Git installs compile OpenClaw locally. For a prebuilt installation on a small host, use -InstallMethod npm."
 
     Assert-GitCheckoutHasCommit -RepoDir $RepoDir
     if (-not (Test-Path -LiteralPath (Join-Path $RepoDir ".git"))) {
@@ -2032,6 +2194,14 @@ function Install-OpenClawFromGit {
         }
     } else {
         Write-Host "[!] Git update disabled; skipping git pull" -ForegroundColor Yellow
+    }
+
+    Resolve-NodePackageEngine -RepoDir $RepoDir
+    if (-not (Ensure-Node)) { return $false }
+    $memoryCheck = Join-Path $RepoDir "scripts/lib/tsdown-memory-admission.mts"
+    if (Test-Path -LiteralPath $memoryCheck -PathType Leaf) {
+        & node $memoryCheck
+        if ($LASTEXITCODE -ne 0) { return $false }
     }
 
     $prevPnpmChildConcurrency = $env:PNPM_CONFIG_CHILD_CONCURRENCY
@@ -2119,17 +2289,17 @@ function Install-OpenClawFromGit {
         }
     }
 
-    $entryPath = Join-Path $RepoDir "dist\\entry.js"
+    $entryPath = Join-Path $RepoDir "dist\entry.js"
     if (-not (Test-Path $entryPath)) {
         Write-Host "[!] OpenClaw build did not produce $entryPath" -ForegroundColor Red
         return $false
     }
 
-    $binDir = Join-Path $env:USERPROFILE ".local\\bin"
+    $binDir = Join-Path $env:USERPROFILE ".local\bin"
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     }
-    node $entryPath --version 2>$null | Out-Null
+    node $entryPath --version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Git replacement failed CLI verification" -ForegroundColor Red
         return $false
@@ -2160,51 +2330,70 @@ function Run-Doctor {
     }
 }
 
-function Test-GatewayServiceLoaded {
-    try {
-        $statusJson = (Invoke-OpenClawCommand daemon status --json 2>$null)
-        if ([string]::IsNullOrWhiteSpace($statusJson)) {
-            return $false
-        }
-        $parsed = $statusJson | ConvertFrom-Json
-        if ($parsed -and $parsed.service -and $parsed.service.loaded) {
-            return $true
-        }
-    } catch {
-        return $false
-    }
-    return $false
-}
-
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
     }
-    if (-not (Test-GatewayServiceLoaded)) {
+    try {
+        $status = (Invoke-OpenClawCommand daemon status --json 2>$null) | ConvertFrom-Json
+    } catch {
         return
+    }
+    if (-not $status.service.loaded) {
+        return
+    }
+
+    if (-not $status.service.command.startupEntryPaths) {
+        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+        if (-not $taskName) {
+            $taskName = "OpenClaw Gateway"
+            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+            if ($profile -and $profile -ine "default") {
+                $taskName += " ($profile)"
+            }
+        }
+        try {
+            $scheduler = New-Object -ComObject 'Schedule.Service'
+            $scheduler.Connect()
+            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+            if ($taskEnabled -isnot [bool]) {
+                throw "Scheduled Task enabled policy is unavailable."
+            }
+            if (-not $taskEnabled) {
+                return
+            }
+        } catch {
+            Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
+            return
+        }
     }
 
     Write-Host "[*] Refreshing loaded gateway service..." -ForegroundColor Yellow
     try {
-        Invoke-OpenClawCommand gateway install --force | Out-Null
+        $installArgs = @("gateway", "install", "--force")
+        if ($status.gateway.portSource -eq "service args") {
+            $installArgs += @("--port", [string]$status.gateway.port)
+        }
+        Invoke-OpenClawCommand @installArgs | Out-Null
     } catch {
         Write-Host "[!] Gateway service refresh failed; continuing." -ForegroundColor Yellow
         return
     }
 
     try {
-        Invoke-OpenClawCommand gateway restart | Out-Null
+        Invoke-OpenClawCommand gateway start | Out-Null
         Invoke-OpenClawCommand gateway status --json | Out-Null
         Write-Host "[OK] Gateway service refreshed" -ForegroundColor Green
     } catch {
-        Write-Host "[!] Gateway service restart failed; continuing. Run: openclaw gateway restart" -ForegroundColor Yellow
+        Write-Host "[!] Gateway service start failed; continuing. Run: openclaw gateway start" -ForegroundColor Yellow
     }
 }
 
 function Test-PreviousGitWrapper {
     $wrapper = Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd"
     if (-not (Test-Path -LiteralPath $wrapper -PathType Leaf)) { return $false }
-    return ([System.IO.File]::ReadAllText($wrapper) -match '^@echo off\r?\nnode ".+[\\/]dist[\\/]entry\.js" %\*\r?\n?$')
+    # `openclaw update` points a Git install's wrapper at the release launcher (padded so a running cmd.exe exits cleanly).
+    return ([System.IO.File]::ReadAllText($wrapper) -match '^(@echo off\r?\nnode|@goto run\r?\n@rem x*\r?\n@exit /b %errorlevel%\r?\n:run\r?\n@node) ".+([\\/]dist[\\/]+entry\.js|[\\/]git-install[\\/]openclaw-launcher\.mjs)" %\*\r?\n?$')
 }
 
 function Remove-PreviousGitWrapper {
@@ -2339,27 +2528,21 @@ function Main {
     # Check for existing installation
     $isUpgrade = Check-ExistingOpenClaw
 
-    # Step 1: Node.js
-    if (-not (Check-Node)) {
-        if (-not (Install-Node)) {
-            Fail-Install
-            return
-        }
-
-        # Verify installation
-        if (-not (Check-Node)) {
-            Write-Host ""
-            Write-Host "Error: Node.js installation may require a terminal restart" -ForegroundColor Red
-            Write-Host "Please close this terminal, open a new one, and run this installer again." -ForegroundColor Yellow
-            Fail-Install
-            return
-        }
+    if ($InstallMethod -eq 'npm') {
+        Resolve-NodePackageEngine
+        if (-not (Ensure-Node)) { Fail-Install; return }
     }
 
     $finalGitDir = $null
 
     # Step 2: OpenClaw
     if ($InstallMethod -eq "git") {
+        $finalGitDir = $GitDir
+        $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
+        if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
+            Fail-Install
+            return
+        }
         $hadNpmOwner = $false
         try {
             $npmCommand = Get-NpmCommandPath
@@ -2368,12 +2551,6 @@ function Main {
                 $hadNpmOwner = ($LASTEXITCODE -eq 0)
             }
         } catch { }
-        $finalGitDir = $GitDir
-        $gitInstallResults = @(Install-OpenClawFromGit -RepoDir $GitDir -SkipUpdate:$NoGitUpdate)
-        if (-not (Test-BooleanSuccessResult -Results $gitInstallResults)) {
-            Fail-Install
-            return
-        }
         if ($hadNpmOwner) {
             Remove-PreviousNpmOwner -GitWrapper (Join-Path (Join-Path $env:USERPROFILE ".local\bin") "openclaw.cmd")
         }
@@ -2420,7 +2597,7 @@ function Main {
                     Fail-Install
                     return
                 }
-                & $npmCandidate --version 2>$null | Out-Null
+                & $npmCandidate --version | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Fail-Install
                     return

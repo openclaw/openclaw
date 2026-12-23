@@ -1,4 +1,3 @@
-import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import type { createDeferredCore } from "../../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import type { DomainScope } from "../../../state/openclaw-state-worker-store.types.js";
@@ -15,6 +14,10 @@ export type PendingRegistryWrite = {
   admission: OpenClawStateWorkerContext["admission"];
   settled: ReturnType<typeof createDeferredCore<void>>;
   uncertain?: SubagentRegistryWriteFailure;
+  onReconciled?: (
+    rows: ReadonlyMap<string, SubagentRunRecord>,
+    context: OpenClawStateWorkerContext,
+  ) => void;
   killClaim?: SubagentRunRecord;
   rekeys?: Array<{
     from: string;
@@ -38,16 +41,17 @@ export type SubagentRegistryWriteAuthority = {
 
 export type SubagentRunMutationOptions<P extends SubagentRunMutation<unknown>> = {
   runs?: Map<string, SubagentRunRecord>;
+  deleteOnly?: boolean;
   preparedRows?: () => ReadonlyMap<string, SubagentRunRecord>;
   context?: OpenClawStateWorkerContext;
   assertCurrent?: () => void;
   pendingKillClaim?: SubagentRunRecord;
-  gatewayRecovery?: {
-    expected: SubagentRunRecord;
-    previousResolver: GatewayContextResolver;
-    resolver: GatewayContextResolver;
-    gateway: NonNullable<ReturnType<GatewayContextResolver>>;
-  };
+  onCommitted?: (value: P["value"]) => void;
+  onUncertain?: () => void;
+  onReconciled?: (
+    rows: ReadonlyMap<string, SubagentRunRecord>,
+    context: OpenClawStateWorkerContext,
+  ) => void;
   onPublished?: (
     postimages: ReadonlyMap<string, SubagentRunRecord | null>,
     value: P["value"],

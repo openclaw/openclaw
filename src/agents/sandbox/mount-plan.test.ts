@@ -2,11 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "../../infra/runtime-worker-url.js";
 import { DOCKER_SANDBOX_ENGINE as engine, execContainer } from "./container-engine.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
   prepareSandboxMountPlan,
   compareSandboxMountPlan,
+  resolveSandboxContainerOnlyMounts,
   sandboxContainerShowsWorkspacePaths,
 } from "./mount-plan.js";
 
@@ -39,12 +41,9 @@ beforeEach(() => {
   root = fs.realpathSync(tempDirs.make("openclaw-mount-plan-"));
   for (const subdir of [
     "empty",
-    "private/skills/nested",
-    "private/data/nested",
-    "agent/skills/nested",
-    "agent/data/nested",
     "agent/.agents/skills",
-    "materialized/skills/nested",
+    ...["private", "agent", "materialized"].map((dir) => `${dir}/skills/nested`),
+    ...["private", "agent"].map((dir) => `${dir}/data/nested`),
   ]) {
     fs.mkdirSync(path.join(root, subdir), { recursive: true });
   }
@@ -80,17 +79,33 @@ async function expectMounts(
     stderr: "",
     code: 0,
   });
-  expect(
-    (await compareSandboxMountPlan({ engine, containerName: "retained", plan })) === "match",
-  ).toBe(matches);
+  const result = await compareSandboxMountPlan({ engine, containerName: "retained", plan });
+  expect(result === "match").toBe(matches);
 }
 
 describe("managed mount plan", () => {
+  it("prepares managed mounts without synchronous filesystem work after runtime initialization", async () => {
+    const { closeSkillsWatchers } = await import("../../skills/runtime/refresh.js");
+    resolveRuntimeWorkerThreadExecArgv(
+      new URL("../../skills/runtime/discovery.worker.ts", import.meta.url),
+    );
+    await closeSkillsWatchers();
+    using exists = vi.spyOn(fs, "existsSync");
+    using stat = vi.spyOn(fs, "statSync");
+    using lstat = vi.spyOn(fs, "lstatSync");
+    using realpath = vi.spyOn(fs, "realpathSync");
+    const plan = await prepare("rw", { workspaceSource: "managed-worktree" });
+    expect(plan.binds).toContain(skillsBind);
+    expect(exists).not.toHaveBeenCalled();
+    expect(stat).not.toHaveBeenCalled();
+    expect(lstat).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
   it("allocates managed skill mount targets as the workspace host owner before engine create", async () => {
     const workspace = path.join(root, "agent");
     fs.mkdirSync(path.join(workspace, ".openclaw"), { mode: 0o750 });
     if (process.platform !== "win32") {
-      // mkdir's mode is filtered by the runner's umask.
       fs.chmodSync(path.join(workspace, ".openclaw"), 0o750);
     }
     fs.writeFileSync(path.join(workspace, ".openclaw/project.json"), "preserved");
@@ -104,8 +119,35 @@ describe("managed mount plan", () => {
       "preserved",
     );
     expect(plan.binds).toContain(skillsBind);
+    fs.rmSync(path.join(workspace, ".openclaw/sandbox-skills"), { recursive: true });
+    const repaired = await prepare("rw", { workspaceSource: "managed-worktree" });
+    expect(repaired.binds).toEqual(plan.binds);
+    expect(fs.statSync(target).isDirectory()).toBe(true);
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "explains how to repair an inaccessible existing skills mountpoint",
+    async () => {
+      const blocked = path.join(root, "agent/.openclaw");
+      fs.mkdirSync(blocked, { mode: 0o700 });
+      fs.chmodSync(blocked, 0o000);
+      try {
+        const error = await prepare("rw", { workspaceSource: "managed-worktree" }).catch(
+          (failure: unknown) => failure,
+        );
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain(
+          `Cannot prepare sandbox skills mountpoint "${path.join(blocked, "sandbox-skills/skills")}"`,
+        );
+        expect((error as Error).message).toMatch(/ownership.*search.*write/);
+        expect((error as Error).cause).toBeInstanceOf(Error);
+        expect(fs.statSync(blocked).mode & 0o777).toBe(0);
+      } finally {
+        fs.chmodSync(blocked, 0o700);
+      }
+      expect(fs.readdirSync(blocked)).toEqual([]);
+    },
+  );
   it("rechecks the workspace owner after namespace lookup before creating scaffold directories", async () => {
     const authority = new AbortController();
     vi.mocked(resolveDockerSourceNamespace).mockImplementationOnce(async () => {
@@ -121,28 +163,29 @@ describe("managed mount plan", () => {
     expect(fs.existsSync(path.join(root, "agent/.openclaw"))).toBe(false);
   });
 
-  it("refuses an aliased managed mount target without creating outside the workspace", async () => {
-    const outside = path.join(root, "outside");
-    fs.mkdirSync(outside);
-    fs.symlinkSync(
-      outside,
-      path.join(root, "agent/.openclaw"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    await expect(prepare("rw", { workspaceSource: "managed-worktree" })).rejects.toThrow();
-    expect(fs.readdirSync(outside)).toEqual([]);
-  });
+  it.each([{}, { workspaceSource: "managed-worktree" }] as const)(
+    "refuses a symlinked mount ancestor without creating outside the workspace (%j)",
+    async (overrides) => {
+      const outside = path.join(root, "outside");
+      fs.mkdirSync(outside);
+      fs.symlinkSync(
+        outside,
+        path.join(root, "agent/.openclaw"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await expect(prepare("rw", overrides)).rejects.toThrow();
+      expect(fs.readdirSync(outside)).toEqual([]);
+    },
+  );
 
   it("pins writable ancestors of nested protected skill mounts so they cannot be renamed", async () => {
     const workspace = path.join(root, "agent");
     const plan = await prepare("rw", { workdir: "/srv/work/" });
-    // Ancestors exist on the host before create, owned by the workspace owner.
     for (const ancestor of [".agents", ".openclaw", ".openclaw/sandbox-skills"]) {
       const stat = fs.lstatSync(path.join(workspace, ancestor));
       expect(stat.isDirectory()).toBe(true);
       expect(stat.uid).toBe(fs.statSync(workspace).uid);
     }
-    // Each ancestor is a writable self-bind ordered before the protected mount it pins.
     const index = (spec: string) => plan.binds.indexOf(spec);
     expect(index("/host/agent/.agents:/srv/work/.agents:z")).toBeGreaterThan(-1);
     expect(index("/host/agent/.agents:/srv/work/.agents:z")).toBeLessThan(
@@ -156,34 +199,30 @@ describe("managed mount plan", () => {
     ).toBeLessThan(
       index("/host/materialized skills/skills:/srv/work/.openclaw/sandbox-skills/skills:ro,z"),
     );
-    // Direct children of the workdir are already mountpoints; no extra bind.
     expect(plan.binds.filter((spec) => spec.endsWith(":/srv/work:z"))).toHaveLength(1);
   });
 
-  it("keeps a read-only Gateway ancestor bind read-only instead of failing startup", async () => {
-    const namespace = await resolveDockerSourceNamespace(engine);
-    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-      ...namespace!,
-      namespaceBind("/host/agents-ro", path.join(root, "agent/.agents"), false),
-    ]);
-    const plan = await prepare("rw");
-    expect(plan.binds).toContain("/host/agents-ro:/workspace/.agents:ro,z");
-    expect(plan.binds).toContain("/host/agents-ro/skills:/workspace/.agents/skills:ro,z");
-  });
-
-  it("keeps a writable Gateway child under a read-only Gateway ancestor writable", async () => {
-    fs.mkdirSync(path.join(root, "agent/.agents/output"));
-    const namespace = await resolveDockerSourceNamespace(engine);
-    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
-      ...namespace!,
-      namespaceBind("/host/agents-ro", path.join(root, "agent/.agents"), false),
-      namespaceBind("/host/agents-output", path.join(root, "agent/.agents/output")),
-    ]);
-    const plan = await prepare("rw");
-    expect(plan.binds).toContain("/host/agents-ro:/workspace/.agents:ro,z");
-    expect(plan.binds).toContain("/host/agents-output:/workspace/.agents/output:z");
-    expect(plan.binds).toContain("/host/agents-ro/skills:/workspace/.agents/skills:ro,z");
-  });
+  it.each([false, true])(
+    "preserves Gateway ancestor access with writable child=%s",
+    async (child) => {
+      const output = path.join(root, "agent/.agents/output");
+      if (child) {
+        fs.mkdirSync(output);
+      }
+      const namespace = await resolveDockerSourceNamespace(engine);
+      vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+        ...namespace!,
+        namespaceBind("/host/agents-ro", path.join(root, "agent/.agents"), false),
+        ...(child ? [namespaceBind("/host/agents-output", output)] : []),
+      ]);
+      const plan = await prepare("rw");
+      expect(plan.binds).toContain("/host/agents-ro:/workspace/.agents:ro,z");
+      expect(plan.binds).toContain("/host/agents-ro/skills:/workspace/.agents/skills:ro,z");
+      if (child) {
+        expect(plan.binds).toContain("/host/agents-output:/workspace/.agents/output:z");
+      }
+    },
+  );
 
   it("detects a retained container created before ancestor pinning as a mount change", async () => {
     const plan = await prepare("rw");
@@ -198,18 +237,6 @@ describe("managed mount plan", () => {
       null,
       false,
     );
-  });
-
-  it("refuses a symlinked protected-mount ancestor without creating outside the workspace", async () => {
-    const outside = path.join(root, "outside-ancestor");
-    fs.mkdirSync(outside);
-    fs.symlinkSync(
-      outside,
-      path.join(root, "agent/.openclaw"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    await expect(prepare("rw")).rejects.toThrow();
-    expect(fs.readdirSync(outside)).toEqual([]);
   });
 
   it("does not pin ancestors below a read-only workspace", async () => {
@@ -290,6 +317,26 @@ describe("managed mount plan", () => {
     expect(plan.binds).toContain("/custom/data:/workspace/data/:ro");
     expect(plan.binds.some((mount) => mount.startsWith("/host/hidden:"))).toBe(false);
   });
+});
+
+it("distinguishes a mount-table timeout from an unrelated command abort", async () => {
+  const deadline = new AbortController();
+  using timeout = vi.spyOn(AbortSignal, "timeout");
+  timeout.mockReturnValueOnce(deadline.signal);
+  const aborted = new DOMException("Aborted", "AbortError");
+  vi.mocked(execContainer)
+    .mockImplementationOnce(async (_engine, _args, opts) => {
+      expect(opts?.signal).toBe(deadline.signal);
+      deadline.abort();
+      throw aborted;
+    })
+    .mockRejectedValueOnce(aborted);
+  const params = { engine, containerName: "fixture", mounts: [] };
+  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toMatchObject({
+    message: "Sandbox container mount inspection timed out.",
+    cause: aborted,
+  });
+  await expect(resolveSandboxContainerOnlyMounts(params)).rejects.toBe(aborted);
 });
 
 describe("retained mount identity", () => {

@@ -25,6 +25,7 @@ import {
 } from "./openclaw-state-db.js";
 import {
   addPreCutoverClientCredentialTablesForTest,
+  restorePreTemplateStateIdentifiersForTest,
   withStateMigrationBackupForTest,
 } from "./openclaw-state-schema.test-support.js";
 
@@ -54,6 +55,7 @@ function legacyReceiptDatabase() {
   const databasePath = database.path;
   closeState();
   const legacy = new DatabaseSync(databasePath);
+  restorePreTemplateStateIdentifiersForTest(legacy);
   addPreCutoverClientCredentialTablesForTest(legacy);
   legacy.exec(`
     ALTER TABLE cron_run_receipts DROP COLUMN delivery_attempt_state;
@@ -65,7 +67,6 @@ function legacyReceiptDatabase() {
     UPDATE schema_meta SET schema_version = 19;
   `);
   legacy.close();
-  // The fixture represents bytes created by a previous process, outside this load's admission.
   const replacement = `${databasePath}.legacy`;
   copyFileSync(databasePath, replacement);
   renameSync(replacement, databasePath);
@@ -89,14 +90,13 @@ it.each(["managed transaction", "implicit snapshot"] as const)(
           expect(readVersion(writer.db)).toBe(SCHEMA_VERSION);
           observeReads((queries) => {
             expect(readVersion(db)).toBe(19);
-            // Managed reads qualify the retained catalog once after sibling DDL.
             const qualificationQueries =
               kind === "managed transaction"
                 ? [
                     "PRAGMA schema_version",
                     "PRAGMA user_version",
                     "SELECT type, name, tbl_name, sql FROM main.sqlite_schema WHERE type IN ('table', 'view', 'index', 'trigger')",
-                    'select "value_json" from "config_machine_state" where "state_key" = ?',
+                    'select * from "config_machine_state" where "state_key" = ?',
                   ]
                 : [];
             expect(queries).toEqual(qualificationQueries);
@@ -141,11 +141,8 @@ it.each(["runtime open", "doctor repair"] as const)(
         }
         openState(options);
       });
-      const integrityChecks = queries.filter((sql) => /^PRAGMA integrity_check\s*;?$/iu.test(sql));
-      expect(integrityChecks).toHaveLength(entry === "runtime open" ? 1 : 0);
-      if (entry === "doctor repair") {
-        expect(queries).toContain("PRAGMA quick_check;");
-      }
+      // Neither path requested a check, so neither scans the live file.
+      expect(queries.filter((sql) => /^PRAGMA (integrity|quick)_check/iu.test(sql))).toEqual([]);
     } finally {
       migration.restore();
     }
@@ -159,10 +156,8 @@ it.each(["runtime open", "doctor repair"] as const)(
     expectRow(db, "PRAGMA user_version", { user_version: SCHEMA_VERSION });
     expectRow(db, "PRAGMA integrity_check", { integrity_check: "ok" });
     db.exec("UPDATE cron_run_receipts SET delivery_attempt_state = 'started'");
-    // Reuse remains valid while a sibling is live; final close requires readmission.
     const survivingReader = openOpenClawStateReadOnlyLocation(database.path, database.path);
     closeState();
-    // Final close retires admission; the cold reopen precedes the warm-borrow observation.
     openState(options);
     try {
       observeReads((readQueries) => {

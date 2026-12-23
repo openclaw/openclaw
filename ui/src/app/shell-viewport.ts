@@ -1,8 +1,9 @@
 import { listen } from "../lib/reactive/listener.ts";
 
 const KEYBOARD_MIN_SHRINK = 80;
+const PRESS_AND_HOLD_MS = 300;
 
-export type ShellViewportSnapshot = Readonly<{
+type ShellViewportSnapshot = Readonly<{
   width: number;
   layoutHeight: number;
   height: number;
@@ -15,7 +16,6 @@ export type ShellViewportSnapshot = Readonly<{
 let snapshot: ShellViewportSnapshot | undefined;
 const listeners = new Set<() => void>();
 
-/** Read-only facts from the existing observer; subscribing never starts a detector. */
 export const shellViewport = {
   get snapshot(): ShellViewportSnapshot | undefined {
     return snapshot;
@@ -60,7 +60,99 @@ function hasKeyboardFocus(): boolean {
   return target instanceof HTMLElement && target.isContentEditable;
 }
 
-/** One viewport owner for the app and fixed/body-portaled shell surfaces. */
+function consumesVerticalPan(path: readonly EventTarget[], deltaY: number): boolean {
+  for (const target of path) {
+    if (!(target instanceof Element) || target === document.documentElement) {
+      continue;
+    }
+    if (target.scrollHeight - target.clientHeight < 1) {
+      continue;
+    }
+    const overflow = getComputedStyle(target).overflowY;
+    if (overflow !== "auto" && overflow !== "scroll") {
+      continue;
+    }
+    if (
+      deltaY > 0
+        ? target.scrollTop > 0
+        : target.scrollTop + target.clientHeight < target.scrollHeight - 1
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function lockKeyboardPan(viewport: VisualViewport): () => void {
+  let start: { x: number; y: number; time: number } | null = null;
+  let block: boolean | null = null;
+  const stops = [
+    listen(
+      document,
+      "touchstart",
+      (event: TouchEvent) => {
+        const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+        start = touch ? { x: touch.clientX, y: touch.clientY, time: event.timeStamp } : null;
+        block = null;
+      },
+      { passive: true, capture: true },
+    ),
+    listen(
+      document,
+      "touchmove",
+      (event: TouchEvent) => {
+        const touch = event.touches.length === 1 ? event.touches[0] : undefined;
+        if (!start || !touch) {
+          return;
+        }
+        if (block === null) {
+          const deltaX = touch.clientX - start.x;
+          const deltaY = touch.clientY - start.y;
+          if (deltaY === 0 || Math.abs(deltaX) > Math.abs(deltaY)) {
+            return;
+          }
+          block =
+            event.timeStamp - start.time < PRESS_AND_HOLD_MS &&
+            !(deltaY > 0 && viewport.offsetTop > 0) &&
+            !consumesVerticalPan(event.composedPath(), deltaY);
+        }
+        if (block && event.cancelable) {
+          event.preventDefault();
+        }
+      },
+      { passive: false, capture: true },
+    ),
+  ];
+  return () => stops.forEach((stop) => stop());
+}
+
+function refreshStandaloneViewportFit(): (() => void) | undefined {
+  if (
+    !window.matchMedia?.(
+      "(display-mode: standalone) and (orientation: landscape) and (height < 100lvh)",
+    ).matches
+  ) {
+    return undefined;
+  }
+  const meta = document.getElementsByName("viewport").item(0);
+  if (!(meta instanceof HTMLMetaElement) || !meta.content.includes("viewport-fit=cover")) {
+    return undefined;
+  }
+  const original = meta.content;
+  const temporary = original.replace("viewport-fit=cover", "viewport-fit=contain");
+  meta.content = temporary;
+  const restore = () => {
+    if (meta.content === temporary) {
+      meta.content = original;
+    }
+  };
+  const frame = requestAnimationFrame(restore);
+  return () => {
+    cancelAnimationFrame(frame);
+    restore();
+  };
+}
+
 export function connectShellViewport(): () => void {
   const viewport = window.visualViewport;
   if (!viewport) {
@@ -68,51 +160,57 @@ export function connectShellViewport(): () => void {
   }
   const root = document.documentElement;
   let frame: number | null = null;
+  let checkFit = true;
+  let restoreFit: (() => void) | undefined;
   let focusHeight: number | null = null;
   let width = root.clientWidth || window.innerWidth;
+  let unlockPan: (() => void) | null = null;
   const update = () => {
     frame = null;
     const layoutHeight = root.clientHeight || window.innerHeight;
     const nextWidth = root.clientWidth || window.innerWidth;
+    const height = viewport.height > 0 ? viewport.height : layoutHeight;
+    const offsetTop = Math.max(0, viewport.offsetTop);
     const focused = hasKeyboardFocus();
-    // Rotation changes the unoccluded reference; a portrait height must not
-    // classify the following landscape viewport as a still-open keyboard.
     if (width !== nextWidth || !focused) {
       focusHeight = null;
     }
     width = nextWidth;
     if (focused) {
-      focusHeight ??= Math.max(layoutHeight, viewport.height);
+      focusHeight ??= Math.max(layoutHeight, height);
     }
     const nativeScale = viewport.scale === 1;
     const keyboard =
       nativeScale &&
       focused &&
-      Math.max(layoutHeight, focusHeight ?? 0) - viewport.height >= KEYBOARD_MIN_SHRINK;
+      Math.max(layoutHeight, focusHeight ?? 0) - height >= KEYBOARD_MIN_SHRINK;
+    if (checkFit || (snapshot?.keyboardVisible && !keyboard && !focused)) {
+      checkFit = false;
+      restoreFit?.();
+      restoreFit = nativeScale ? refreshStandaloneViewportFit() : undefined;
+    }
+    root.toggleAttribute("data-shell-keyboard", keyboard);
     if (keyboard) {
       root.style.setProperty("--shell-safe-area-bottom", "0px");
+      unlockPan ??= lockKeyboardPan(viewport);
     } else {
       root.style.removeProperty("--shell-safe-area-bottom");
+      unlockPan?.();
+      unlockPan = null;
     }
 
-    // Publish a cap independently of keyboard detection: browser chrome and
-    // standalone viewport-unit mismatches can hide less than 80px. CSS keeps
-    // the smaller dynamic canvas, so this never promotes it to a larger one.
     if (nativeScale) {
-      // A panned caret uses layout coordinates: height alone lifts the footer
-      // twice. Insets are consumed by the app's CSS, not subtracted here too.
-      root.style.setProperty(
-        "--shell-viewport-height",
-        String(Math.max(0, viewport.height + viewport.offsetTop)) + "px",
-      );
+      root.style.setProperty("--shell-visible-height", `${height}px`);
+      root.style.setProperty("--shell-viewport-height", `${height + offsetTop}px`);
     } else {
       root.style.removeProperty("--shell-viewport-height");
+      root.style.removeProperty("--shell-visible-height");
     }
     publish({
       width,
       layoutHeight,
-      height: viewport.height,
-      offsetTop: viewport.offsetTop,
+      height,
+      offsetTop,
       nativeScale,
       keyboardVisible: keyboard,
       focusHeight,
@@ -125,7 +223,10 @@ export function connectShellViewport(): () => void {
     listen(viewport, "resize", schedule),
     listen(viewport, "scroll", schedule),
     listen(window, "resize", schedule),
-    listen(window, "orientationchange", schedule),
+    listen(window, "orientationchange", () => {
+      checkFit = true;
+      schedule();
+    }),
     listen(document, "focusin", () => {
       if (hasKeyboardFocus()) {
         focusHeight ??= viewport.height;
@@ -137,11 +238,15 @@ export function connectShellViewport(): () => void {
   update();
   return () => {
     stops.forEach((stop) => stop());
+    restoreFit?.();
+    unlockPan?.();
     if (frame !== null) {
       cancelAnimationFrame(frame);
     }
     root.style.removeProperty("--shell-viewport-height");
+    root.style.removeProperty("--shell-visible-height");
     root.style.removeProperty("--shell-safe-area-bottom");
+    root.removeAttribute("data-shell-keyboard");
     publish(undefined);
   };
 }

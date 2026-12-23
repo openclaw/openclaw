@@ -9,6 +9,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { makeCronJob } from "./delivery.test-helpers.js";
 import type { CronService } from "./service.js";
 import {
   createCronServiceWithStateForTest,
@@ -61,7 +62,6 @@ function createDeferredIsolatedRun() {
     runStarted: started.promise,
     completeRun: result.resolve,
     settle: async (run?: Promise<unknown>) => {
-      // The caller stops scheduling first; storage must outlive the admitted core and tick.
       result.resolve({ status: "ok", summary: "done" });
       try {
         await run;
@@ -113,18 +113,15 @@ async function readResponsiveCronSnapshot(cron: CronService) {
 }
 
 function futureJob(id: string, createdAtMs = nowMs, withNextRun = true): CronJob {
-  return {
+  return makeCronJob({
     id,
     name: id,
-    enabled: true,
     createdAtMs,
     updatedAtMs: createdAtMs,
     schedule: { kind: "every", everyMs: 60_000, anchorMs: createdAtMs },
-    sessionTarget: "isolated",
-    wakeMode: "next-heartbeat",
     payload: { kind: "agentTurn", message: id },
     state: withNextRun ? { nextRunAtMs: createdAtMs + 60_000 } : {},
-  };
+  });
 }
 
 function systemEventJob(id: string, schedule: CronJob["schedule"]) {
@@ -139,6 +136,27 @@ function systemEventJob(id: string, schedule: CronJob["schedule"]) {
   };
 }
 
+function observeSchedulerRefreshes(holdReply?: (input: unknown) => Promise<void> | undefined) {
+  const refreshes: Promise<unknown>[] = [];
+  const createLease = stateWorker.createOpenClawStateWorkerLease;
+  vi.spyOn(stateWorker, "createOpenClawStateWorkerLease").mockImplementation((...args) => {
+    const lease = createLease(...args);
+    const execute = lease.execute;
+    vi.spyOn(lease, "execute").mockImplementation((command) => {
+      const completed = execute(command);
+      if (command.type !== "cron.schedulerRefresh") {
+        return completed;
+      }
+      const hold = holdReply?.(command.input);
+      const reply = hold ? completed.then((result) => hold.then(() => result)) : completed;
+      refreshes.push(reply);
+      return reply;
+    });
+    return lease;
+  });
+  return refreshes;
+}
+
 describe("CronService read operations", () => {
   afterEach(() => {
     for (const cron of services.splice(0)) {
@@ -146,19 +164,49 @@ describe("CronService read operations", () => {
     }
     vi.restoreAllMocks();
   });
-  it("publishes the scheduler's next run after a cached list and status read", async () => {
+  it("publishes changed scheduler snapshots without waking on unchanged reads or declarations", async ({
+    signal,
+  }) => {
     const now = Date.parse("2026-09-30T12:00:00.000Z");
+    const startupDispatched = createDeferred();
+    const refreshes = observeSchedulerRefreshes(() => {
+      startupDispatched.resolve();
+      return undefined;
+    });
     const { cron, state, clock, scheduler } = createService({}, now);
+    const { cron: passive } = createService({ cronEnabled: false }, now);
+    const declaration = {
+      ...systemEventJob("snapshot tick", { kind: "every", everyMs: 60_000, anchorMs: now }),
+      declarationKey: "plugin:synthetic:maintenance",
+    };
+    const settleRefreshes = async () => {
+      await nextEventLoopTurn();
+      await Promise.all(refreshes);
+    };
     try {
+      const job = await cron.add(declaration);
       await cron.start();
-      const job = await cron.add(
-        systemEventJob("snapshot tick", { kind: "every", everyMs: 60_000, anchorMs: now }),
-      );
+      await withinTest(startupDispatched.promise, signal);
+      await Promise.all(refreshes);
+      await state.schedulerDrain;
+      await settleRefreshes();
+      refreshes.length = 0;
+      const revision = cronStoreModule.getCronJobsStoreRevision(state.deps.storeKey);
       const before = await cron.listPage();
       const beforeStatus = await cron.status();
       expect(before.jobs[0]?.state.nextRunAtMs).toBe(now + 60_000);
       expect(await cron.status()).toBe(beforeStatus);
+      for (let index = 0; index < 3; index++) {
+        expect((await passive.listPage()).jobs[0]?.id).toBe(job.id);
+        expect(await cron.add(declaration)).toMatchObject({ created: false, updated: false });
+      }
+      await settleRefreshes();
+      expect(refreshes).toHaveLength(0);
+      expect(cronStoreModule.getCronJobsStoreRevision(state.deps.storeKey)).toBe(revision);
       await cron.update(job.id, { name: "updated snapshot tick" });
+      await settleRefreshes();
+      expect(refreshes.length).toBeGreaterThan(0);
+      expect((await passive.listPage()).jobs[0]?.name).toBe("updated snapshot tick");
       const updatedStatus = await cron.status();
       expect(updatedStatus).not.toBe(beforeStatus);
       expect(await cron.status()).toBe(updatedStatus);
@@ -180,6 +228,7 @@ describe("CronService read operations", () => {
       expect(before.jobs[0]?.state.nextRunAtMs).toBe(now + 60_000);
     } finally {
       cron.stop();
+      await state.schedulerDrain;
       await scheduler.stop();
     }
   });
@@ -216,7 +265,9 @@ describe("CronService read operations", () => {
     expect(maintenance).not.toHaveBeenCalled();
   });
 
-  it("refreshes once per queued mutation boundary without losing later notifications", async () => {
+  it("refreshes once per queued mutation boundary without losing later notifications", async ({
+    signal,
+  }) => {
     const jobs = Array.from({ length: 40 }, (_, index) => {
       const everyMs = (index + 1) * 60_000;
       return {
@@ -226,30 +277,20 @@ describe("CronService read operations", () => {
       };
     });
     await writeCronStoreSnapshot({ storePath, jobs });
-    const refreshes: Promise<unknown>[] = [];
-    const dispatched = createDeferred();
-    const releaseReply = createDeferred();
-    let holdNextReply = false;
-    const createLease = stateWorker.createOpenClawStateWorkerLease;
-    vi.spyOn(stateWorker, "createOpenClawStateWorkerLease").mockImplementation((...args) => {
-      const lease = createLease(...args);
-      const execute = lease.execute;
-      vi.spyOn(lease, "execute").mockImplementation((command) => {
-        const completed = execute(command);
-        if (command.type === "cron.schedulerRefresh") {
-          refreshes.push(completed);
-          if (holdNextReply) {
-            holdNextReply = false;
-            dispatched.resolve();
-            return completed.then(async (result) => {
-              await releaseReply.promise;
-              return result;
-            });
-          }
-        }
-        return completed;
-      });
-      return lease;
+    const startupDispatched = createDeferred();
+    const dispatched = [createDeferred(), createDeferred(), createDeferred()];
+    const releaseReplies = [createDeferred(), createDeferred()];
+    const snapshots: unknown[] = [];
+    let observingMutations = false;
+    const refreshes = observeSchedulerRefreshes((input) => {
+      if (!observingMutations) {
+        startupDispatched.resolve();
+        return undefined;
+      }
+      snapshots.push(input);
+      const index = snapshots.length - 1;
+      dispatched[index]?.resolve();
+      return releaseReplies[index]?.promise;
     });
     const { cron, state, scheduler } = createService();
     const releaseMutation = createDeferred();
@@ -257,16 +298,17 @@ describe("CronService read operations", () => {
     const pending: Promise<unknown>[] = [];
     try {
       await cron.start();
-      await nextEventLoopTurn();
+      await withinTest(startupDispatched.promise, signal);
       await Promise.all(refreshes);
+      await state.schedulerDrain;
+      await nextEventLoopTurn();
       refreshes.length = 0;
-      holdNextReply = true;
+      observingMutations = true;
 
       pending.push(locked(state, () => releaseMutation.promise));
       for (let index = 0; index < 40; index += 1) {
         sessionChanges.emit({ all: true, scope: "config" });
       }
-      // A newer mutation has its own publication boundary even before the first unlocks.
       pending.push(
         locked(state, async () => {
           await releaseLaterMutation.promise;
@@ -275,7 +317,7 @@ describe("CronService read operations", () => {
       );
       sessionChanges.emit({ all: true, scope: "config" });
       releaseMutation.resolve();
-      await dispatched.promise;
+      await withinTest(dispatched[0]!.promise, signal);
       await nextEventLoopTurn();
       expect(refreshes).toHaveLength(1);
       expect(state.schedulingPaused).toBe(false);
@@ -283,22 +325,31 @@ describe("CronService read operations", () => {
       releaseLaterMutation.resolve();
       await Promise.all(pending);
       await nextEventLoopTurn();
-      expect(refreshes).toHaveLength(2);
+      expect(refreshes).toHaveLength(1);
       expect(state.schedulingPaused).toBe(true);
 
-      // A notification after dispatch must survive while an earlier reply remains pending.
       sessionChanges.emit({ all: true, scope: "config" });
       await nextEventLoopTurn();
+      expect(refreshes).toHaveLength(1);
+      releaseReplies[0]!.resolve();
+      await withinTest(dispatched[1]!.promise, signal);
+      expect(refreshes).toHaveLength(2);
+      releaseReplies[1]!.resolve();
+      await withinTest(dispatched[2]!.promise, signal);
       expect(refreshes).toHaveLength(3);
-      releaseReply.resolve();
       await Promise.all(refreshes);
+      await nextEventLoopTurn();
+      expect(refreshes).toHaveLength(3);
+      expect(snapshots).toMatchObject([{ paused: false }, { paused: true }, { paused: true }]);
       expect((await loadCronStore(storePath)).jobs.map(({ state: jobState }) => jobState)).toEqual(
         jobs.map(({ state: jobState }) => jobState),
       );
     } finally {
       releaseMutation.resolve();
       releaseLaterMutation.resolve();
-      releaseReply.resolve();
+      for (const reply of releaseReplies) {
+        reply.resolve();
+      }
       await Promise.allSettled(pending);
       await Promise.allSettled(refreshes);
       cron.stop();
@@ -431,13 +482,11 @@ describe("CronService read operations", () => {
 
     expect(jobs[0]?.state.lastStatus).toBeUndefined();
     expect(jobs[0]?.state.runningAtMs).toBeUndefined();
-    expect(jobs[0]?.state.nextRunAtMs).toBe(nowMs + 120_000);
+    expect(jobs[0]?.state.nextRunAtMs).toBe(nowMs - 60_000);
+    expect(jobs[0]?.state.admissionDeferred?.retryAtMs).toBe(nowMs + 120_000);
   });
   it("keeps sibling writes visible when separately loaded services mutate and run jobs", async () => {
-    const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
-      status: "ok",
-    }));
-    const { cron: cronA } = createService({ runSessionEvent });
+    const { cron: cronA, runSessionEvent } = createService();
     const { cron: cronB } = createService();
 
     await cronA.status();
@@ -457,12 +506,9 @@ describe("CronService read operations", () => {
   });
 
   it("avoids duplicate runs across lexical aliases of one store", async () => {
-    const runSessionEvent = vi.fn<NonNullable<CronServiceDeps["runSessionEvent"]>>(async () => ({
-      status: "ok",
-    }));
     const now = Date.parse("2025-12-13T00:00:00.000Z");
-    const deps = { runSessionEvent };
-    const first = createService(deps, now);
+    const first = createService({}, now);
+    const { runSessionEvent } = first;
 
     await first.cron.start();
     const atMs = Date.parse("2025-12-13T00:00:01.000Z");
@@ -472,7 +518,7 @@ describe("CronService read operations", () => {
     });
 
     const aliasedStorePath = `${path.dirname(storePath)}/../${path.basename(path.dirname(storePath))}/${path.basename(storePath)}`;
-    const second = createService({ ...deps, storePath: aliasedStorePath }, now);
+    const second = createService({ runSessionEvent, storePath: aliasedStorePath }, now);
 
     await second.cron.start();
     expect((await cronStoreModule.loadCronStore(aliasedStorePath)).jobs).toHaveLength(1);

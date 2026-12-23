@@ -1,6 +1,5 @@
-// Memory Core tests cover generic embedding provider.integration plugin behavior.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { DatabaseSync } from "node:sqlite";
+import path from "node:path";
 import { text as readText } from "node:stream/consumers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
@@ -8,8 +7,9 @@ import {
   listRegisteredEmbeddingProviders,
   restoreRegisteredEmbeddingProviders,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { createEmbeddingProvider, resolveEmbeddingProviderIndexIdentity } from "./embeddings.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
@@ -32,6 +32,20 @@ type TestServer = {
 };
 
 const servers: TestServer[] = [];
+const directories = useAutoCleanupTempDirTracker(afterAll);
+let transportDatabase: MemoryIndexDatabase;
+beforeAll(async () => {
+  transportDatabase = await MemoryIndexDatabase.openShadow(
+    path.join(directories.make("embedding-transport-index-"), "index.sqlite"),
+    false,
+  );
+  await transportDatabase.admitSchema({
+    cacheEnabled: false,
+    ftsEnabled: false,
+    ftsTokenizer: "unicode61",
+  });
+});
+afterAll(() => transportDatabase.closeShadow());
 let registeredEmbeddingProvidersSnapshot: ReturnType<typeof listRegisteredEmbeddingProviders>;
 
 async function startEmbeddingServer(options?: {
@@ -152,6 +166,28 @@ afterEach(async () => {
 });
 
 describe("memory-core generic embedding provider contract", () => {
+  it.each([
+    ["box/org/embed", "org/embed"],
+    ["openai-compatible/org/embed", "org/embed"],
+    ["org/embed", "org/embed"],
+    ["box/box/embed", "box/embed"],
+  ])("predicts the wire model for %s before opening the index", async (model, expected) => {
+    const { baseUrl, requests } = await startEmbeddingServer();
+    const options = createMemoryEmbeddingOptions({ baseUrl, provider: "box", model });
+    options.config.models = {
+      providers: { box: { api: "openai-completions", baseUrl, models: [] } },
+    };
+    const cold = resolveEmbeddingProviderIndexIdentity(options);
+    expect(requests).toHaveLength(0);
+    const { provider, runtime } = await createEmbeddingProvider(options);
+    await provider?.embedBatch(["document"], { inputType: "document" });
+    expect(requests[0]?.body.model).toBe(expected);
+    expect(provider?.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toMatchObject({ provider: "box", baseUrl, model: expected });
+    expect(cold?.provider).toEqual({ id: "openai-compatible", model: expected });
+    expect(cold?.cacheKeyData).toBeUndefined();
+  });
+
   it("uses the core OpenAI-compatible provider through the generic registry", async () => {
     const server = await startEmbeddingServer();
 
@@ -253,7 +289,6 @@ describe("memory-core generic embedding provider contract", () => {
   });
 });
 
-// Keep batching, splitting, retry classification, and timeout ownership real.
 function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration) {
   return Object.assign(Object.create(MemoryManagerEmbeddingOps.prototype), {
     provider: generation.provider,
@@ -262,7 +297,7 @@ function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration
     syncProviderGeneration: generation,
     cache: { enabled: false },
     settings: { sync: {} },
-    markLocalEmbeddingProviderDegraded: () => {},
+    markEmbeddingProviderFailure: () => {},
   }) as {
     settings: {
       sync: object;
@@ -281,7 +316,6 @@ function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration
 
 async function createMemoryEmbeddingOwnerForServer(
   baseUrl: string,
-  database: DatabaseSync,
   overrides?: {
     provider?: string;
     model?: string;
@@ -295,12 +329,11 @@ async function createMemoryEmbeddingOwnerForServer(
   if (!provider) {
     throw new Error("expected the OpenAI-compatible embedding provider to be created");
   }
-  const indexDatabase = new MemoryIndexDatabase(database);
   const generation: MemorySemanticProviderGeneration = {
     kind: "semantic",
     provider,
     runtime: created.runtime,
-    database: indexDatabase,
+    database: transportDatabase,
     cacheWritesInvalidated: false,
     providerKey: "integration-proof",
     identities: [],
@@ -312,8 +345,6 @@ async function createMemoryEmbeddingOwnerForServer(
   };
 }
 
-// Unique text lengths make each vector identify its own input, because the
-// fixture server answers with `[text.length, indexWithinRequest + 0.5, 3]`.
 function distinctCandidates(
   count: number,
 ): Array<MemoryIndexWorkItem & { chunk: IndexedMemoryChunk }> {
@@ -345,83 +376,68 @@ describe("memory query instructions over real transport", () => {
     { model: "generic-embedding-alias", inputFormat: { query: "query: ", document: "passage: " } },
   ])("formats both retrieval roles for $model", async ({ model, inputFormat }) => {
     const server = await startEmbeddingServer();
-    const database = new DatabaseSync(":memory:");
-    try {
-      const { owner } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, database, {
-        model,
-      });
-      owner.settings.inputFormat = inputFormat;
-      await owner.embedBatchWithRetry(["remember this"]);
-      await owner.embedQueryWithRetry("find this");
-      owner.settings.queryInstruction = "custom: ";
-      await owner.embedQueryWithRetry("find this");
-      expect(server.requests.map(({ body }) => body.input)).toEqual([
-        ["passage: remember this"],
-        ["query: find this"],
-        ["custom: find this"],
-      ]);
-    } finally {
-      database.close();
-    }
+    const { owner } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
+      model,
+    });
+    owner.settings.inputFormat = inputFormat;
+    await owner.embedBatchWithRetry(["remember this"]);
+    await owner.embedQueryWithRetry("find this");
+    owner.settings.queryInstruction = "custom: ";
+    await owner.embedQueryWithRetry("find this");
+    expect(server.requests.map(({ body }) => body.input)).toEqual([
+      ["passage: remember this"],
+      ["query: find this"],
+      ["custom: find this"],
+    ]);
   });
 
   it("keeps other Nemotron families raw and supports explicit empty prefixes", async () => {
     const server = await startEmbeddingServer();
-    const database = new DatabaseSync(":memory:");
-    try {
-      const { owner } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, database, {
-        model: "nvidia/llama-embed-nemotron-8b",
-      });
-      await owner.embedBatchWithRetry(["remember this"]);
-      await owner.embedQueryWithRetry("find this");
-      owner.settings.inputFormat = { query: "", document: "" };
-      await owner.embedBatchWithRetry(["remember this"]);
-      await owner.embedQueryWithRetry("find this");
-      expect(server.requests[0]?.rawBody).toBe(server.requests[2]?.rawBody);
-      expect(server.requests[1]?.rawBody).toBe(server.requests[3]?.rawBody);
-      expect(server.requests.map(({ body }) => body.input)).toEqual([
-        ["remember this"],
-        ["find this"],
-        ["remember this"],
-        ["find this"],
-      ]);
-    } finally {
-      database.close();
-    }
+    const { owner } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
+      model: "nvidia/llama-embed-nemotron-8b",
+    });
+    await owner.embedBatchWithRetry(["remember this"]);
+    await owner.embedQueryWithRetry("find this");
+    owner.settings.inputFormat = { query: "", document: "" };
+    await owner.embedBatchWithRetry(["remember this"]);
+    await owner.embedQueryWithRetry("find this");
+    expect(server.requests[0]?.rawBody).toBe(server.requests[2]?.rawBody);
+    expect(server.requests[1]?.rawBody).toBe(server.requests[3]?.rawBody);
+    expect(server.requests.map(({ body }) => body.input)).toEqual([
+      ["remember this"],
+      ["find this"],
+      ["remember this"],
+      ["find this"],
+    ]);
   });
 
   it("changes generic query bytes and vectors while preserving document requests", async () => {
     const server = await startEmbeddingServer();
-    const database = new DatabaseSync(":memory:");
-    try {
-      const { owner } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, database, {
-        model: "generic-embedding-alias",
-      });
-      const documents = await owner.embedBatchWithRetry(["remember this"]);
-      const bare = await owner.embedQueryWithRetry("find this");
-      owner.settings.queryInstruction = "search_query: ";
-      const instructed = await owner.embedQueryWithRetry("find this");
-      expect(instructed).toEqual([23, 0.5, 3]);
-      expect(bare).toEqual([9, 0.5, 3]);
-      expect(await owner.embedBatchWithRetry(["remember this"])).toEqual(documents);
-      owner.settings.queryInstruction = "";
-      expect(await owner.embedQueryWithRetry("find this")).toEqual(bare);
-      expect(server.requests[0]?.rawBody).toBe(server.requests[3]?.rawBody);
-      expect(server.requests[1]?.rawBody).toBe(server.requests[4]?.rawBody);
-      expect(server.requests.map(({ body }) => body.input)).toEqual([
-        ["remember this"],
-        ["find this"],
-        ["search_query: find this"],
-        ["remember this"],
-        ["find this"],
-      ]);
-      expect(server.requests[2]?.body).toEqual({
-        ...server.requests[1]?.body,
-        input: ["search_query: find this"],
-      });
-    } finally {
-      database.close();
-    }
+    const { owner } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
+      model: "generic-embedding-alias",
+    });
+    const documents = await owner.embedBatchWithRetry(["remember this"]);
+    const bare = await owner.embedQueryWithRetry("find this");
+    owner.settings.queryInstruction = "search_query: ";
+    const instructed = await owner.embedQueryWithRetry("find this");
+    expect(instructed).toEqual([23, 0.5, 3]);
+    expect(bare).toEqual([9, 0.5, 3]);
+    expect(await owner.embedBatchWithRetry(["remember this"])).toEqual(documents);
+    owner.settings.queryInstruction = "";
+    expect(await owner.embedQueryWithRetry("find this")).toEqual(bare);
+    expect(server.requests[0]?.rawBody).toBe(server.requests[3]?.rawBody);
+    expect(server.requests[1]?.rawBody).toBe(server.requests[4]?.rawBody);
+    expect(server.requests.map(({ body }) => body.input)).toEqual([
+      ["remember this"],
+      ["find this"],
+      ["search_query: find this"],
+      ["remember this"],
+      ["find this"],
+    ]);
+    expect(server.requests[2]?.body).toEqual({
+      ...server.requests[1]?.body,
+      input: ["search_query: find this"],
+    });
   });
 });
 
@@ -435,6 +451,24 @@ describe("memory-core embedding batch recovery over real transport", () => {
       requests: [16, 16, 1],
     },
     { model: "Embedding-V1", limit: 16, requests: [16, 16, 1] },
+    {
+      model: "qianfan/qianfan/bge-large-en",
+      resolvedModel: "qianfan/bge-large-en",
+      limit: 33,
+      requests: [33],
+    },
+    {
+      model: "openai-compatible/qianfan/embedding-v1",
+      resolvedModel: "qianfan/embedding-v1",
+      limit: 33,
+      requests: [33],
+    },
+    {
+      model: "openai-compatible/embedding-v1",
+      resolvedModel: "embedding-v1",
+      limit: 16,
+      requests: [16, 16, 1],
+    },
     { model: "custom-embedding-model", limit: 33, requests: [33] },
   ])(
     "indexes 33 inputs using Qianfan's documented cap for $model",
@@ -456,38 +490,32 @@ describe("memory-core embedding batch recovery over real transport", () => {
               }
             : undefined,
       });
-      const database = new DatabaseSync(":memory:");
-      try {
-        const { owner, generation, options } = await createMemoryEmbeddingOwnerForServer(
-          server.baseUrl,
-          database,
-          {
-            provider: "qianfan",
-            model,
-            config: createQianfanConfig(server.baseUrl),
-          },
-        );
-        const embeddings = await owner.embedChunksInBatches(
-          distinctCandidates(33),
-          generation,
-          8000,
-        );
-        expect(generation.provider.id).toBe("qianfan");
-        expect(generation.runtime?.id).toBe("qianfan");
-        expect(resolveEmbeddingProviderIndexIdentity(options)?.provider).toEqual({
-          id: "qianfan",
-          model: resolvedModel ?? model,
-        });
+      const { owner, generation, options } = await createMemoryEmbeddingOwnerForServer(
+        server.baseUrl,
+        {
+          provider: "qianfan",
+          model,
+          config: createQianfanConfig(server.baseUrl),
+        },
+      );
+      const embeddings = await owner.embedChunksInBatches(distinctCandidates(33), generation, 8000);
+      expect(generation.provider.id).toBe("qianfan");
+      expect(generation.runtime?.id).toBe("qianfan");
+      const expected = resolvedModel ?? model;
+      expect(generation.provider.model).toBe(expected);
+      expect(generation.runtime?.cacheKeyData).toMatchObject({ model: expected });
+      expect(server.requests.map((r) => r.body.model)).toEqual(requests.map(() => expected));
+      expect(resolveEmbeddingProviderIndexIdentity(options)?.provider).toEqual({
+        id: "qianfan",
+        model: expected,
+      });
 
-        expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
-          requests,
-        );
-        expect(embeddings).toEqual(
-          Array.from({ length: 33 }, (_, index) => [index + 1, (index % limit) + 0.5, 3]),
-        );
-      } finally {
-        database.close();
-      }
+      expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
+        requests,
+      );
+      expect(embeddings).toEqual(
+        Array.from({ length: 33 }, (_, index) => [index + 1, (index % limit) + 0.5, 3]),
+      );
     },
   );
 
@@ -594,28 +622,20 @@ describe("memory-core embedding batch recovery over real transport", () => {
             ? { status: 400, body: JSON.stringify({ error: { message } }) }
             : undefined,
       });
-      const database = new DatabaseSync(":memory:");
-      try {
-        const { owner, generation } = await createMemoryEmbeddingOwnerForServer(
-          server.baseUrl,
-          database,
-        );
-        generation.provider.maxInputsPerRequest = maxInputsPerRequest;
-        const embeddings = await owner.embedChunksInBatches(
-          distinctCandidates(count),
-          generation,
-          8000,
-        );
+      const { owner, generation } = await createMemoryEmbeddingOwnerForServer(server.baseUrl);
+      generation.provider.maxInputsPerRequest = maxInputsPerRequest;
+      const embeddings = await owner.embedChunksInBatches(
+        distinctCandidates(count),
+        generation,
+        8000,
+      );
 
-        expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
-          requests,
-        );
-        expect(embeddings).toEqual(
-          Array.from({ length: count }, (_, index) => [index + 1, (index % limit) + 0.5, 3]),
-        );
-      } finally {
-        database.close();
-      }
+      expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
+        requests,
+      );
+      expect(embeddings).toEqual(
+        Array.from({ length: count }, (_, index) => [index + 1, (index % limit) + 0.5, 3]),
+      );
     },
   );
 
@@ -634,46 +654,30 @@ describe("memory-core embedding batch recovery over real transport", () => {
         }),
       }),
     });
-    const database = new DatabaseSync(":memory:");
-    try {
-      const { owner, generation } = await createMemoryEmbeddingOwnerForServer(
-        server.baseUrl,
-        database,
-      );
-      await expect(
-        owner.embedChunksInBatches(distinctCandidates(100), generation, 8000),
-      ).rejects.toMatchObject({
-        code: "MEMORY_EMBEDDING_OPERATION_FAILED",
-        operation: "batch",
-      });
-      expect(server.requests).toHaveLength(1);
-    } finally {
-      database.close();
-    }
+    const { owner, generation } = await createMemoryEmbeddingOwnerForServer(server.baseUrl);
+    await expect(
+      owner.embedChunksInBatches(distinctCandidates(100), generation, 8000),
+    ).rejects.toMatchObject({
+      code: "MEMORY_EMBEDDING_OPERATION_FAILED",
+      operation: "batch",
+    });
+    expect(server.requests).toHaveLength(1);
   });
 
   it("does not retry or split when the endpoint ignores requested dimensions", async () => {
-    // The fixture server always answers with three dimensions.
     const server = await startEmbeddingServer();
-    const database = new DatabaseSync(":memory:");
-    try {
-      const { owner, generation } = await createMemoryEmbeddingOwnerForServer(
-        server.baseUrl,
-        database,
-        { outputDimensionality: 2 },
-      );
-      await expect(
-        owner.embedChunksInBatches(distinctCandidates(4), generation, 8000),
-      ).rejects.toMatchObject({
-        code: "MEMORY_EMBEDDING_OPERATION_FAILED",
-        operation: "batch",
-        message: expect.stringContaining(
-          "expected 2 dimensions, got 3 at index 0; the endpoint did not honor the requested dimensions",
-        ),
-      });
-      expect(server.requests.map((request) => request.body.dimensions)).toEqual([2]);
-    } finally {
-      database.close();
-    }
+    const { owner, generation } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
+      outputDimensionality: 2,
+    });
+    await expect(
+      owner.embedChunksInBatches(distinctCandidates(4), generation, 8000),
+    ).rejects.toMatchObject({
+      code: "MEMORY_EMBEDDING_OPERATION_FAILED",
+      operation: "batch",
+      message: expect.stringContaining(
+        "expected 2 dimensions, got 3 at index 0; the endpoint did not honor the requested dimensions",
+      ),
+    });
+    expect(server.requests.map((request) => request.body.dimensions)).toEqual([2]);
   });
 });

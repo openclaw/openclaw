@@ -127,53 +127,76 @@ describe("stored chat snapshot hydration", () => {
     await writer.flush();
   }
 
-  it("displays a prepared cached page while the socket cannot open", async () => {
-    const client = createGatewayBrowserClientFixture();
-    Object.defineProperty(client, "connectSent", { get: () => new Promise(() => {}) });
-    const pane = createMountedPane("agent:main:offline-boot", new Map(), client);
-    pane.context.gateway.snapshot.phase = "connecting";
-    const snapshot = {
-      messages: [nativeHistoryMessage(1, "Saved page before socket open")],
-      sessionId: "saved-session",
-      pagination: { hasMore: false as const },
-    };
-    const read = createDeferred<typeof snapshot>();
-    pane.sessionSnapshotStore = { readReady: () => undefined, read: () => read.promise } as never;
-    try {
-      const state = startPane(pane);
-      read.resolve(snapshot);
-      await read.promise;
-      await Promise.resolve();
-      expect(state.chatMessages).toEqual(snapshot.messages);
-      expect(state.connected).toBe(false);
-    } finally {
-      pane.disconnectedCallback();
-    }
-  });
-
-  it.each(["connecting", "connected"] as const)(
-    "adopts stored history without waiting for connection or paint (%s)",
-    async (phase) => {
-      const pane = createMountedPane("agent:main:first-paint", new Map());
+  it.each([
+    { phase: "connecting", socketBlocked: false },
+    { phase: "connected", socketBlocked: false },
+    { phase: "connecting", socketBlocked: true },
+  ] as const)(
+    "adopts stored history without waiting for connection or paint ($phase, blocked=$socketBlocked)",
+    async ({ phase, socketBlocked }) => {
+      const client = createGatewayBrowserClientFixture();
+      if (socketBlocked) {
+        Object.defineProperty(client, "connectSent", { get: () => new Promise(() => {}) });
+      }
+      const pane = createMountedPane("agent:main:first-paint", new Map(), client);
       pane.context.gateway.snapshot.phase = phase;
       const snapshot = {
         messages: [nativeHistoryMessage(1, "cached first paint")],
         sessionId: "saved-session",
         pagination: { hasMore: false as const },
       };
+      const read = createDeferred<typeof snapshot>();
       const store = new SessionSnapshotStore();
-      vi.spyOn(store, "read").mockResolvedValue(snapshot);
+      vi.spyOn(store, "read").mockReturnValue(read.promise);
       pane.sessionSnapshotStore = store;
       try {
         const state = startPane(pane);
+        read.resolve(snapshot);
         await chatHistoryRequests(state).initialSnapshotHydration?.promise;
         expect(state.chatMessages).toEqual(snapshot.messages);
+        if (socketBlocked) {
+          expect(state.connected).toBe(false);
+        }
       } finally {
         pane.disconnectedCallback();
         store.disconnect();
       }
     },
   );
+
+  it.each([
+    { next: "agent:main:main:thread:$ab", accepts: false },
+    { next: "AGENT:MAIN:MAIN:THREAD:$Ab", accepts: true },
+  ])("fences a held opaque Matrix snapshot for $next", async ({ next, accepts }) => {
+    const originalKey = "agent:main:main:thread:$Ab";
+    const snapshot = {
+      messages: [nativeHistoryMessage(1, "Original thread reply")],
+      sessionId: "original-session",
+      pagination: { hasMore: false as const },
+    };
+    const read = createDeferred<typeof snapshot>();
+    const store = new SessionSnapshotStore();
+    vi.spyOn(store, "read").mockReturnValue(read.promise);
+    const pane = createMountedPane(originalKey, new Map());
+    pane.sessionSnapshotStore = store;
+    let pending: Promise<void> | undefined;
+    try {
+      const state = startPane(pane);
+      pending = expectDefined(
+        chatHistoryRequests(state).initialSnapshotHydration,
+        "held snapshot hydration",
+      ).promise;
+      state.sessionKey = next;
+      read.resolve(snapshot);
+      await pending;
+      expect(state.chatMessages).toEqual(accepts ? snapshot.messages : []);
+    } finally {
+      read.resolve(snapshot);
+      await pending;
+      pane.disconnectedCallback();
+      store.disconnect();
+    }
+  });
 
   it.each(
     ["memory", "stored"].flatMap((cacheMode) =>
@@ -234,7 +257,6 @@ describe("stored chat snapshot hydration", () => {
       };
       const first = mount();
       try {
-        // A stale network response commits the still-visible local prompt to cache.
         await loadChatHistory(first.state);
         const cached = readChatSessionSnapshot(sharedMessages, first.state, {
           sessionKey: targetSessionKey,
@@ -286,7 +308,6 @@ describe("stored chat snapshot hydration", () => {
             "remounted initial image",
           ),
         );
-        // jsdom has no decoder; deliver the loaded-preview boundary before custody.
         Object.defineProperty(displayed, "naturalWidth", { value: 1 });
         displayed.dispatchEvent(new Event("load"));
         const expectRenderedInput = (text: string, author: string | undefined) => {
@@ -297,7 +318,11 @@ describe("stored chat snapshot hydration", () => {
           expect(container.querySelector('[aria-busy="true"]')).toBeNull();
           expect(container.textContent).toContain(text);
           const sender = container.querySelector(".chat-sender-name");
-          expect(sender?.textContent?.trim()).toBe(author ?? "Message");
+          if (author === undefined) {
+            expect(sender).toBeNull();
+          } else {
+            expect(sender?.textContent?.trim()).toBe(author);
+          }
         };
         expectRenderedInput("Keep the attributed initial image", "Local Author");
         const metadata = {

@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionUsageTimeSeries } from "../../../../src/shared/session-usage-timeseries-types.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createUsageDetailFixture } from "./usage-details.test-support.ts";
 import { cleanupUsagePageTest, contextWithClient } from "./usage-page.test-support.ts";
@@ -103,10 +103,7 @@ it("does not retain detail data when the selected session changes", async () => 
 
 it("clears retained details and preserves read authorization errors while draining", async () => {
   const pending = deferred<never>();
-  const authorizationError = new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: "missing scope: operator.read",
-  });
+  const authorizationError = gatewayRequestError("INVALID_REQUEST", "missing scope: operator.read");
   await loadedDetails();
   request.mockReturnValue(pending.promise);
   const timeline = details.timeSeries.load("agent:main:detail");
@@ -116,7 +113,7 @@ it("clears retained details and preserves read authorization errors while draini
   await Promise.all([timeline, conversation]);
 
   const error =
-    "You don't have permission to view usage details. Ask the person who manages OpenClaw for access.";
+    "This connection doesn’t have read access to usage details. Ask the person who manages your access to grant it.";
   for (const detail of [details.timeSeries, details.sessionLogs]) {
     expect(detail.data).toBeNull();
     expect(detail.status).toEqual(status(error, false));

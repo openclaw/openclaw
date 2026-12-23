@@ -7,6 +7,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import { patchSessionEntry, upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
@@ -53,6 +54,7 @@ import {
   readCodexAppServerBinding,
   testCodexAppServerBindingStore,
 } from "./session-binding.test-helpers.js";
+import { withCodexSessionDescendantCancellation } from "./session-cancellation.js";
 import {
   appendSqliteHistoryMessage,
   attachSqliteSessionTarget,
@@ -75,13 +77,17 @@ type Terminal = {
   settled: Promise<unknown>;
 };
 
-function createSourceBoundHostCapabilities(signal: AbortSignal) {
+function createSourceBoundHostCapabilities(
+  signal: AbortSignal,
+  requestCustody = Object.freeze({}),
+) {
   const bindModelExecution = () => ({
     signal,
     assertCurrent: () => signal.throwIfAborted(),
     release: () => {},
   });
   return createCodexTestHostCapabilities({
+    captureRequestCustody: () => requestCustody,
     bindModelExecution,
     retainSourceAuthority: () => ({
       ...bindModelExecution(),
@@ -93,7 +99,6 @@ function createSourceBoundHostCapabilities(signal: AbortSignal) {
 
 async function fixture(options: { failSettlement?: boolean } = {}) {
   setRuntimeConfigSnapshot({ tools: { web: { search: { enabled: false } } } });
-  // Keep the attempt budget under test control while sockets, workers, and real children progress.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const sessionFile = path.join(tempDir, "native-owner-session.jsonl");
   const workspaceDir = path.join(tempDir, "workspace");
@@ -125,6 +130,7 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         error.errors.length > 0 &&
         error.errors.every(isExpectedSettlementFailure)));
   const turns: string[] = [];
+  const nativeChildTurns = new Map<string, string>();
   let attemptSequence = 0;
   let socket: WebSocket | undefined;
   let registeredUrl: string | undefined;
@@ -164,7 +170,6 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         "-e",
         "process.stdout.write('qualification-ready\\n'); setTimeout(() => process.exit(0), 30000)",
       ],
-      // Synthetic task-owned processes receive no inherited secrets or profile state.
       env: {},
       stdinMode: "pipe-closed",
     }),
@@ -211,14 +216,17 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         return turnStartResult(turnId);
       }
       if (method === "turn/interrupt") {
-        expect(input.threadId).toBe(threadId);
-        expect(input.turnId).toBe(turns.at(-1));
-        // Codex acknowledges the interrupt before publishing its matching terminal.
+        const interruptedThreadId = String(input.threadId);
+        expect(input.turnId).toBe(
+          interruptedThreadId === threadId
+            ? turns.at(-1)
+            : nativeChildTurns.get(interruptedThreadId),
+        );
         void nextTurn().then(() =>
           harness.notify({
             method: "turn/completed",
             params: {
-              threadId,
+              threadId: interruptedThreadId,
               turn: { id: String(input.turnId), status: "interrupted", items: [] },
             },
           }),
@@ -265,7 +273,8 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
     });
     params.agentDir = agentDir;
     params.sessionTarget = { ...sessionScope, sessionId: params.sessionId };
-    params.hostCapabilities = createSourceBoundHostCapabilities(source.signal);
+    const requestCustody = Object.freeze({});
+    params.hostCapabilities = createSourceBoundHostCapabilities(source.signal, requestCustody);
     params.senderId = actor;
     params.onAgentEvent = (event) => {
       if (event.stream === "lifecycle" && event.data.phase === "start") {
@@ -295,13 +304,13 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
       }),
     ]);
     if (turns.length > 1) {
-      // A replaced relay keeps its retired listener for 250ms to reject stale callers.
       await vi.advanceTimersByTimeAsync(250);
     }
     const turnId = turns.at(-1)!;
     const commandThreadId = nativeChild?.threadId ?? threadId;
     const commandTurnId = nativeChild?.turnId ?? turnId;
     if (nativeChild) {
+      nativeChildTurns.set(nativeChild.threadId, nativeChild.turnId);
       await harness.notify({
         method: "thread/started",
         params: {
@@ -312,7 +321,6 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
           },
         },
       });
-      // The registered monitor must claim the child from this exact accepted parent turn.
       await harness.notify(
         itemNotification(
           {
@@ -330,7 +338,7 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         }),
       );
     }
-    const server = await sandboxExecServerRegistry.servers.get(sandbox.runtimeId);
+    const server = await sandboxExecServerRegistry.servers.get(sandbox);
     if (!server || "node" in server || !socket) {
       throw new Error("Expected the real local sandbox exec-server owner");
     }
@@ -349,7 +357,7 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         session_id: threadId,
         ...(nativeChild ? { agent_id: nativeChild.threadId } : {}),
         turn_id: commandTurnId,
-        tool_name: "exec_command",
+        tool_name: "Bash",
         tool_use_id: itemId,
         tool_input: { command: "qualification-task-owned-process" },
       },
@@ -429,6 +437,26 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         }
       },
       run,
+      stopDescendants: async () => {
+        const current = await captureSessionEntryCurrentCheckAsync(sessionScope);
+        try {
+          return await withCodexSessionDescendantCancellation(
+            bindingStore,
+            {
+              agentId: sessionScope.agentId,
+              sessionKey: sessionScope.sessionKey,
+              sessionId: params.sessionId,
+              lifecycleRevision: current.entry?.lifecycleRevision,
+              requesterTurnRunId: params.runId,
+              acceptsRequest: (custody) => custody === requestCustody,
+              assertCurrent: () => source.signal.throwIfAborted(),
+            },
+            (cancel) => cancel(),
+          );
+        } finally {
+          current.release();
+        }
+      },
       complete: async (answer?: string) => {
         if (answer) {
           await harness.notify({
@@ -486,8 +514,6 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
       await terminal.settled;
     },
     retainSecondConsumer: async () => {
-      // Same production lease operation used by a concurrent /btw turn or another
-      // permitted session sharing this sandbox runtime; no fabricated process inventory.
       retainedEnvironment = await ensureCodexSandboxExecServerEnvironment({
         client: harness.client,
         sandbox,
@@ -524,7 +550,6 @@ async function fixture(options: { failSettlement?: boolean } = {}) {
         try {
           await Promise.resolve(cleanup());
         } catch (error) {
-          // Only this fixture's induced backend failure may recur during disposal.
           if (!isExpectedSettlementFailure(error)) {
             errors.push(error);
           }
@@ -592,12 +617,13 @@ describe("native background process source authority", () => {
     );
   });
 
-  it("sole sandbox lease normal completion settles its task-owned process", async () => {
+  it("normal completion retains its confirmed background process until settlement", async () => {
     await using f = await fixture();
     const staff = await f.begin("maintainer");
     expect(staff.terminal.alive).toBe(true);
     expect(readAttemptTerminal(await staff.complete()).aborted).toBe(false);
-    await staff.terminal.settled;
+    expect(staff.terminal.alive).toBe(true);
+    await f.settleBackgroundProcess(staff.terminal);
     expect(staff.terminal.alive).toBe(false);
     expect(f.terminated).toEqual([]);
   });
@@ -624,6 +650,25 @@ describe("native background process source authority", () => {
     await guest.terminal.settled;
     expect(f.terminated).toEqual([]);
     expect(staff.terminal.alive).toBe(true);
+  });
+
+  it("descendant Stop settles its admitted child process without canceling foreground or retained peer work", async () => {
+    await using f = await fixture();
+    const staff = await f.begin("maintainer");
+    await f.retainSecondConsumer();
+    await staff.complete();
+    const guest = await f.begin("guest", {
+      threadId: "guest-native-child",
+      turnId: "guest-native-child-turn",
+    });
+    expect((await guest.stopDescendants()).killed).toBe(1);
+    expect(guest.terminal.alive).toBe(false);
+    await guest.terminal.settled;
+    expect(guest.controller.signal.aborted).toBe(false);
+    expect(guest.sourceSignal.aborted).toBe(false);
+    expect(staff.terminal.alive).toBe(true);
+    expect(f.terminated).toEqual([]);
+    expect(readAttemptTerminal(await guest.complete()).aborted).toBe(false);
   });
 
   it("preserves the earlier maintainer terminal when the later guest source ends on the reused thread", async () => {
@@ -681,7 +726,6 @@ describe("native background process source authority", () => {
         expect(owner.terminal.alive).toBe(true);
       }
       lease.release.resolve();
-      // Existing processes keep cleanup custody, never reusable session authority.
       await expect(completion).rejects.toMatchObject({
         name: "AgentHarnessSessionSupersededError",
       });
@@ -701,8 +745,6 @@ describe("native background process source authority", () => {
         expect(inventory.data).toEqual([
           expect.objectContaining({ processId: peer.terminal.processId }),
         ]);
-        // A cleanup-only physical claim is still protected native work. A
-        // new source must not change its configuration before peer settlement.
         await expect(f.begin("maintainer")).rejects.toMatchObject({
           name: "CodexAdoptedThreadActiveError",
         });
@@ -739,7 +781,6 @@ describe("native background process source authority", () => {
 
 describe("managed-only Codex sandbox compatibility", () => {
   it("executes the advertised sandbox alias after a managed-only native catalog upgrade", async () => {
-    // Keep worker preparation outside the policy fixture's logical attempt budget.
     vi.useFakeTimers({ toFake: ["Date"] });
     const f = createSandboxPolicyRun();
     const options = {

@@ -7,18 +7,14 @@ import {
   type ModelAliasIndex,
 } from "../../agents/model-selection.js";
 import { readPreparedModelCatalog } from "../../agents/prepared-model-catalog.js";
-import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { isModelSelectionLocked } from "../../sessions/model-overrides.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { resolveStoredModelOverrideAsync } from "../../sessions/stored-model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
-import {
-  sessionDeliveryChannel,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
-import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import { isAuthorizedTextSlashCommandTurn, isNativeCommandTurn } from "../command-turn-context.js";
 import { markCommandReplyForDelivery, type ReplyPayload } from "../reply-payload.js";
@@ -32,7 +28,6 @@ import { resolveReplyDirectives } from "./get-reply-directives.js";
 import { initFastReplySessionState } from "./get-reply-fast-path.js";
 import { handleInlineActions } from "./get-reply-inline-actions.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { stripStructuralPrefixes } from "./mentions.js";
 import { resolveContextTokens } from "./model-selection-context.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { persistReplySessionEntry } from "./session-entry-persistence.js";
@@ -52,13 +47,11 @@ function shouldRunNativeSlashCommandFastPath(ctx: MsgContext): boolean {
   if (!isNativeCommandTurn(commandTurn) && !isAuthorizedTextSlashCommandTurn(commandTurn)) {
     return false;
   }
-  const commandName = resolveSlashCommandName(stripStructuralPrefixes(ctx.commandText ?? ""));
+  const commandName = resolveSlashCommandName(ctx.commandText);
   if (
     !commandName ||
     commandName === "new" ||
     commandName === "reset" ||
-    // Prompt-producing commands must be consumed once by the full reply pipeline;
-    // their resulting text is not another command or directive invocation.
     commandName === "dashboard" ||
     commandName === "followup"
   ) {
@@ -84,10 +77,10 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   agentCfg: AgentDefaults;
   commandAuthorized: boolean;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   provider: string;
-  model: string;
+  model: string | undefined;
   workspaceDir: string;
   typing: ReturnType<typeof createTypingController>;
   preparedModelCatalog?: ModelCatalogSnapshot;
@@ -97,9 +90,10 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
   | { handled: true; reply: ReplyPayload | ReplyPayload[] | undefined }
   | { handled: false; queueModeOverride?: QueueMode }
 > {
-  if (!shouldRunNativeSlashCommandFastPath(params.ctx)) {
+  if (!shouldRunNativeSlashCommandFastPath(params.ctx) || !params.model) {
     return { handled: false };
   }
+  const model = params.model;
 
   const sessionState = await initFastReplySessionState(params);
   if (params.commandAuthorized) {
@@ -130,8 +124,6 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
         entry: persistedInitialEntry,
       });
     }
-    // Commit the synthesized activity/channel touch before commands or directives
-    // capture their own mutation baseline.
     sessionState.sessionEntry = persistedInitialEntry;
     sessionState.sessionEntryHandle.replaceCurrent(persistedInitialEntry);
     sessionState.sessionId = persistedInitialEntry.sessionId;
@@ -153,6 +145,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     cfg: params.cfg,
     agentId: params.agentId,
     sessionKey: sessionState.sessionKey,
+    runtimePolicySessionKey: sessionState.runtimePolicySessionKey,
     sessionScope: sessionState.sessionScope,
     storePath: sessionState.storePath,
     workspaceDir: params.workspaceDir,
@@ -162,7 +155,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     const targetSessionEntry =
       sessionState.sessionStore[sessionState.sessionKey] ?? sessionState.sessionEntry;
     const canApplyStoredModel =
-      params.provider === params.defaultProvider && params.model === params.defaultModel;
+      params.provider === params.defaultProvider && model === params.defaultModel;
     const storedModelOverride = canApplyStoredModel
       ? await resolveStoredModelOverrideAsync({
           sessionEntry: targetSessionEntry,
@@ -182,33 +175,12 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       !normalizeOptionalString(targetSessionEntry?.modelOverride) &&
       !normalizeOptionalString(targetSessionEntry?.providerOverride) &&
       canApplyStoredModel;
-    const deliveryChannel = normalizeMessageChannel(sessionDeliveryChannel(targetSessionEntry));
-    // Shared sessions can retain another channel's peer; never let that stale
-    // identity outrank the authorized current command's live sender.
-    const deliveryOrigin =
-      deliveryChannel && deliveryChannel === normalizeMessageChannel(command.channel)
-        ? sessionDeliveryOrigin(targetSessionEntry)
-        : undefined;
     const channelModelOverride = canApplyChannelModel
-      ? resolveChannelModelOverride({
+      ? resolveSessionChannelModelOverride({
           cfg: params.cfg,
+          ctx: params.ctx,
           channel: command.channel,
-          groupId: targetSessionEntry?.groupId,
-          groupChatType: targetSessionEntry?.chatType ?? params.ctx.ChatType,
-          groupChannel: targetSessionEntry?.groupChannel ?? params.ctx.GroupChannel,
-          groupSubject: targetSessionEntry?.subject ?? params.ctx.GroupSubject,
-          parentSessionKey:
-            params.ctx.ModelParentSessionKey ??
-            params.ctx.ParentSessionKey ??
-            targetSessionEntry?.parentSessionKey,
-          directUserIds: [
-            deliveryOrigin?.nativeDirectUserId,
-            deliveryOrigin?.from,
-            deliveryOrigin?.to,
-            params.ctx.OriginatingTo,
-            params.ctx.From,
-            params.ctx.SenderId,
-          ],
+          sessionEntry: targetSessionEntry,
         })
       : null;
     const resolvedChannelModel = channelModelOverride
@@ -229,14 +201,10 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
             model: storedModelOverride.model,
           })
         : null;
-    // Parent/channel preferences replace the base route. Direct session pins stay
-    // with status's selected/active-model owner, which also supplies thinking defaults.
     const statusProvider =
       resolvedInheritedModel?.provider ?? resolvedChannelModel?.ref.provider ?? params.provider;
-    const statusModel =
-      resolvedInheritedModel?.model ?? resolvedChannelModel?.ref.model ?? params.model;
+    const statusModel = resolvedInheritedModel?.model ?? resolvedChannelModel?.ref.model ?? model;
     const resolvedThinkLevel = normalizeThinkLevel(targetSessionEntry?.thinkingLevel);
-    // This fast path has no model-state owner; prepare side-effect-free catalog facts directly.
     const thinkingCatalog = await readPreparedModelCatalog({
       config: params.cfg,
       agentId: params.agentId,
@@ -250,6 +218,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       reply: markCommandReplyForDelivery(
         await buildStatusReply({
           ...commandScope(),
+          ctx: params.ctx,
           command,
           sessionEntry: targetSessionEntry,
           parentSessionKey: targetSessionEntry?.parentSessionKey ?? params.ctx.ParentSessionKey,
@@ -291,12 +260,17 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     return loadedSkillCommands;
   };
 
-  // These commands need the selected model's transcript or context budget.
-  const needsModelSelection =
+  const needsToolsModelSelection =
     command.isAuthorizedSender &&
-    (command.commandBodyNormalized === "/compact" ||
-      command.commandBodyNormalized.startsWith("/compact ") ||
-      command.commandBodyNormalized.startsWith("/context "));
+    (command.commandBodyNormalized === "/tools" ||
+      command.commandBodyNormalized === "/tools compact" ||
+      command.commandBodyNormalized === "/tools verbose");
+  const needsModelSelection =
+    needsToolsModelSelection ||
+    (command.isAuthorizedSender &&
+      (command.commandBodyNormalized === "/compact" ||
+        command.commandBodyNormalized.startsWith("/compact ") ||
+        command.commandBodyNormalized.startsWith("/context ")));
   const commandResult = needsModelSelection
     ? { shouldContinue: true, reply: undefined }
     : await (
@@ -329,11 +303,11 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
         resolvedBlockStreamingBreak: "text_end",
         resolveDefaultThinkingLevel: async () => undefined,
         provider: params.provider,
-        model: params.model,
+        model,
         contextTokens: resolveContextTokens({
           cfg: params.cfg,
           provider: params.provider,
-          model: params.model,
+          model,
         }),
         ...createSkillCommandLoaders(skillCommandsRuntimeLoader.load, {
           workspaceDir: params.workspaceDir,
@@ -358,9 +332,38 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     return { handled: true, reply: markCommandReplyForDelivery(commandResult.reply) };
   }
   const continuationTriggerBodyNormalized = command.rawBodyNormalized;
+  const targetSessionEntry =
+    sessionState.sessionStore[sessionState.sessionKey] ?? sessionState.sessionEntry;
+  const sessionModelSelectionLocked = isModelSelectionLocked(targetSessionEntry);
+  const hasResolvedTurnModelOverride =
+    !sessionModelSelectionLocked && Boolean(normalizeOptionalString(params.opts?.modelOverride));
+  let selectedChannelModel: ReturnType<typeof resolveModelRefFromString> = null;
+  if (
+    needsToolsModelSelection &&
+    params.cfg.channels?.modelByChannel &&
+    !hasResolvedTurnModelOverride &&
+    !sessionModelSelectionLocked
+  ) {
+    const channelModelOverride = resolveSessionChannelModelOverride({
+      cfg: params.cfg,
+      ctx: params.ctx,
+      channel: command.channel,
+      sessionEntry: targetSessionEntry,
+    });
+    selectedChannelModel = channelModelOverride
+      ? resolveModelRefFromString({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          raw: channelModelOverride.model,
+          defaultProvider: params.defaultProvider,
+          aliasIndex: params.aliasIndex,
+        })
+      : null;
+  }
 
   const directiveResult = await resolveReplyDirectives({
     ...params,
+    model,
     ...sessionState,
     conversation: prepareReplyConversation({
       ctx: sessionState.sessionCtx,
@@ -369,9 +372,21 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
     }),
     triggerBodyNormalized: continuationTriggerBodyNormalized,
     resetTriggered: false,
+    ...(needsToolsModelSelection
+      ? {
+          provider:
+            selectedChannelModel?.ref.provider ??
+            (sessionModelSelectionLocked ? params.defaultProvider : params.provider),
+          model:
+            selectedChannelModel?.ref.model ??
+            (sessionModelSelectionLocked ? (params.defaultModel ?? model) : model),
+          primaryProvider: selectedChannelModel?.ref.provider ?? params.defaultProvider,
+          primaryModel: selectedChannelModel?.ref.model ?? params.defaultModel,
+          hasResolvedTurnModelOverride,
+        }
+      : {}),
   });
   if (directiveResult.kind === "reply") {
-    // The canonical directive owner already finalizes typing for every terminal reply.
     return { handled: true, reply: markCommandReplyForDelivery(directiveResult.reply) };
   }
 

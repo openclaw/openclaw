@@ -106,7 +106,10 @@ async function mutateBackground(
   context.admission.assertCurrent();
   options.signal?.throwIfAborted();
   options.assertCurrent?.();
-  const finishMutation = beginUserPreferenceMutation(context.admission);
+  const finishMutation = beginUserPreferenceMutation(context.admission, {
+    profileId,
+    keys: ["ui.background"],
+  });
   try {
     const mutation: UserBackgroundWriteInput = { profileId, expected: input, image };
     return await runOpenClawStateWorkerOperation(
@@ -129,7 +132,6 @@ async function mutateBackground(
       },
     );
   } finally {
-    // The worker owner joins accepted native settlement before releasing this publication fence.
     finishMutation();
   }
 }

@@ -14,15 +14,6 @@ Reference for plugin packaging (`package.json` metadata), manifests (`openclaw.p
 **Looking for a walkthrough?** The how-to guides cover packaging in context: [Channel plugins](/plugins/sdk-channel-plugins#step-1-package-and-manifest) and [Provider plugins](/plugins/sdk-provider-plugins#step-1-package-and-manifest).
 </Tip>
 
-On this page:
-
-- [Package metadata](#package-metadata)
-- [Plugin manifest](#plugin-manifest)
-- [Setup entry](#setup-entry)
-- [Config schema](#config-schema)
-- [Setup wizards](#setup-wizards)
-- [Publishing and installing](#publishing-and-installing)
-
 ## Package metadata
 
 Your `package.json` needs an `openclaw` field that tells the plugin system what your plugin provides:
@@ -53,7 +44,7 @@ Your `package.json` needs an `openclaw` field that tells the plugin system what 
       "version": "1.0.0",
       "type": "module",
       "dependencies": {
-        "typebox": "1.3.37"
+        "typebox": "1.4.3"
       },
       "peerDependencies": {
         "openclaw": ">=2026.3.24-beta.2"
@@ -75,50 +66,76 @@ Your `package.json` needs an `openclaw` field that tells the plugin system what 
 </Tabs>
 
 <Note>
-Publishing externally on ClawHub requires `compat` and `build`. Shared publish snippets live in `docs/snippets/plugin-publish/`.
+Publishing externally on ClawHub requires `compat` and `build`.
 </Note>
 
 ### `openclaw` fields
 
-<ParamField path="extensions" type="string[]">
-  Entry point files (relative to package root). Valid source entries for workspace and git checkout development.
-</ParamField>
-<ParamField path="runtimeExtensions" type="string[]">
-  Built JavaScript peers for `extensions`, preferred when OpenClaw loads an installed npm package. See [SDK entry points](/plugins/sdk-entrypoints) for the source/built resolution order.
-</ParamField>
-<ParamField path="setupEntry" type="string">
-  Lightweight setup-only entry (optional).
-</ParamField>
-<ParamField path="runtimeSetupEntry" type="string">
-  Built JavaScript peer for `setupEntry`. Requires `setupEntry` to also be set.
-</ParamField>
-<ParamField path="plugin" type="object">
-  `{ id, label }` fallback plugin identity, used when a plugin has no channel/provider metadata to derive an id or label from.
-</ParamField>
-<ParamField path="channel" type="object">
-  Channel catalog metadata for setup, picker, quickstart, and status surfaces.
-</ParamField>
-<ParamField path="install" type="object">
-  Install hints: `npmSpec`, `localPath`, `defaultChoice`, `minHostVersion`, `expectedIntegrity`, `allowInvalidConfigRecovery`, `requiredPlatformPackages`.
-</ParamField>
-<ParamField path="startup" type="object">
-  Startup behavior flags.
-</ParamField>
-<ParamField path="compat" type="object">
-  `pluginApi` version range this plugin supports. Required for external ClawHub publishes.
-</ParamField>
+| Field               | Type       | Meaning                                                                                                                          |
+| ------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `extensions`        | `string[]` | Entry point files, relative to the package root.                                                                                 |
+| `runtimeExtensions` | `string[]` | Built JavaScript peers for `extensions`, preferred for installed npm packages. See [SDK entry points](/plugins/sdk-entrypoints). |
+| `setupEntry`        | `string`   | Optional lightweight [setup entry](#setup-entry).                                                                                |
+| `runtimeSetupEntry` | `string`   | Built JavaScript peer for `setupEntry`. Requires `setupEntry`.                                                                   |
+| `plugin`            | `object`   | `{ id, label }` fallback identity when there is no channel or provider metadata.                                                 |
+| `channel`           | `object`   | [Channel catalog metadata](/plugins/sdk-setup#openclaw-channel).                                                                 |
+| `install`           | `object`   | [Install hints](/plugins/sdk-setup#openclaw-install).                                                                            |
+| `startup`           | `object`   | Startup behavior flags.                                                                                                          |
+| `compat`            | `object`   | Supported `pluginApi` version range. Required for external ClawHub publishes.                                                    |
 
-<Note>
-Provider ids (`providers: string[]`) are manifest metadata, not package metadata. Declare them in `openclaw.plugin.json`, not here — see [Plugin manifest](/plugins/manifest).
-</Note>
+Provider ids (`providers: string[]`) belong in `openclaw.plugin.json`, not here. See [Plugin manifest](/plugins/manifest).
 
 ### `openclaw.channel`
 
-`openclaw.channel` is cheap package metadata for channel discovery and setup surfaces before runtime loads.
+Package metadata for channel discovery and setup surfaces before runtime loads.
+
+| Field                                  | Type       | What it means                                                                                         |
+| -------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------- |
+| `id`                                   | `string`   | Primary channel id.                                                                                   |
+| `label`                                | `string`   | Primary channel label.                                                                                |
+| `selectionLabel`                       | `string`   | Picker/setup label when it should differ from `label`.                                                |
+| `detailLabel`                          | `string`   | Secondary detail label for channel catalogs and status surfaces.                                      |
+| `docsPath`                             | `string`   | Docs path for setup and selection links.                                                              |
+| `docsLabel`                            | `string`   | Docs link label when it should differ from the channel id.                                            |
+| `blurb`                                | `string`   | Short onboarding/catalog description.                                                                 |
+| `order`                                | `number`   | Sort order in channel catalogs.                                                                       |
+| `aliases`                              | `string[]` | Extra lookup aliases for channel selection.                                                           |
+| `preferOver`                           | `string[]` | Lower-priority plugin/channel ids this channel should outrank.                                        |
+| `systemImage`                          | `string`   | Optional icon/system-image name for channel UI catalogs.                                              |
+| `selectionDocsPrefix`                  | `string`   | Prefix before docs links; omit for default or use `""` to suppress it.                                |
+| `selectionDocsOmitLabel`               | `boolean`  | Show the docs path directly instead of a labeled docs link.                                           |
+| `selectionExtras`                      | `string[]` | Extra short strings appended in selection copy.                                                       |
+| `markdownCapable`                      | `boolean`  | Marks the channel as markdown-capable for outbound formatting.                                        |
+| `exposure`                             | `object`   | Booleans: `configured` (status listings), `setup` (setup pickers), `docs` (docs/navigation surfaces). |
+| `quickstartAllowFrom`                  | `boolean`  | Opt into the standard quickstart `allowFrom` setup flow.                                              |
+| `forceAccountBinding`                  | `boolean`  | Require explicit account binding even when only one account exists.                                   |
+| `preferSessionLookupForAnnounceTarget` | `boolean`  | Prefer session lookup when resolving announce targets.                                                |
+| `setup`                                | `object`   | Serializable [setup fields](#channel-owned-setup-fields) for CLI option discovery.                    |
+
+```json
+{
+  "openclaw": {
+    "channel": {
+      "id": "my-channel",
+      "label": "My Channel",
+      "selectionLabel": "My Channel (self-hosted)",
+      "docsPath": "/channels/my-channel",
+      "blurb": "Webhook-based self-hosted chat integration.",
+      "order": 80,
+      "aliases": ["mc"],
+      "preferOver": ["my-channel-legacy"],
+      "selectionDocsPrefix": "Guide:",
+      "markdownCapable": true,
+      "exposure": { "configured": true, "setup": true, "docs": true },
+      "quickstartAllowFrom": true
+    }
+  }
+}
+```
 
 ### Channel-owned setup fields
 
-Channel plugins should define setup fields once in runtime code with `defineChannelSetupContract(...)` and publish the matching serializable projection under `openclaw.channel.setup.fields`. The runtime definition infers the plugin-local input type, parses both guided and non-interactive values, and keeps channel-specific keys out of core types. Package metadata lets `openclaw channels add <channel-id> --help` and `openclaw channels add --channel <channel-id> --help` discover only the selected channel's options without loading the plugin.
+Define setup fields once in runtime code with `defineChannelSetupContract(...)` and publish the matching projection under `openclaw.channel.setup.fields`. `openclaw channels add <channel-id> --help` and `openclaw channels add --channel <channel-id> --help` can then list the channel's options without loading the plugin.
 
 ```ts
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
@@ -169,129 +186,59 @@ export const setupContract = defineChannelSetupContract({
 }
 ```
 
-Supported field kinds are `string`, `boolean`, `integer`, `string-list`, and `choice`. Use `sensitive: true` for credentials. Each field key must equal the camelCased attribute name of its long CLI flag, including any negated form, such as `apiToken` for `--api-token`. Boolean fields may add `cli.negatedFlags` when both positive and `--no-*` forms are needed. `channel`, `account`, and the account display `name` remain the shared control envelope.
+- Field kinds are `string`, `boolean`, `integer`, `string-list`, and `choice`. Use `sensitive: true` for credentials.
+- Each key must equal the camelCased name of its long CLI flag, such as `apiToken` for `--api-token`. Boolean fields may add `cli.negatedFlags` for a `--no-*` form.
+- `channel`, `account`, and the account display `name` are shared options, not channel fields.
+- For a boolean `useEnv` field, set `envVars` to the environment variable names the runtime requires. Non-interactive setup then rejects `--use-env` before writing config when any is empty. Set `envVarMode: "any"` when one is enough.
+- The `setup`/`ChannelSetupInput` adapter stays available for existing external plugins. New plugins should expose `setupContract`, which OpenClaw prefers when both are present.
 
-For a boolean `useEnv` field, set `envVars` to the static environment variable names required by the plugin runtime. Non-interactive channel setup then rejects `--use-env` before writing config when any declared variable is empty. Set `envVarMode: "any"` when one variable from the list is sufficient, such as an inline credential or file-path alternative. Omitting `envVars` preserves the plugin's existing validation behavior.
+Use `afterAccountConfigWritten` (or a wizard's `afterConfigWritten`) for connection checks and other work that requires saved configuration. The callbacks receive the saved `cfg` with `${VAR}` references resolved. Failures are warnings and do not undo the saved configuration.
 
-The released `setup`/`ChannelSetupInput` adapter stays available for existing external plugins. New plugins should expose `setupContract`. OpenClaw always prefers it when both are present.
+### `openclaw.install`
 
-Use `afterAccountConfigWritten` (or a wizard's `afterConfigWritten`) for connection checks and other work that requires saved configuration. OpenClaw runs these callbacks after the write succeeds and passes a runtime `cfg` reread from the exact committed file, with environment references and plugin defaults resolved. The saved file can retain `${VAR}` references. Missing or invalid saved configuration prevents callback execution. Callback failures are reported as post-setup warnings without undoing the saved configuration.
+This is package metadata, not manifest metadata.
 
-| Field                                  | Type       | What it means                                                                 |
-| -------------------------------------- | ---------- | ----------------------------------------------------------------------------- |
-| `id`                                   | `string`   | Primary channel id.                                                           |
-| `label`                                | `string`   | Primary channel label.                                                        |
-| `selectionLabel`                       | `string`   | Picker/setup label when it should differ from `label`.                        |
-| `detailLabel`                          | `string`   | Secondary detail label for richer channel catalogs and status surfaces.       |
-| `docsPath`                             | `string`   | Docs path for setup and selection links.                                      |
-| `docsLabel`                            | `string`   | Override label used for docs links when it should differ from the channel id. |
-| `blurb`                                | `string`   | Short onboarding/catalog description.                                         |
-| `order`                                | `number`   | Sort order in channel catalogs.                                               |
-| `aliases`                              | `string[]` | Extra lookup aliases for channel selection.                                   |
-| `preferOver`                           | `string[]` | Lower-priority plugin/channel ids this channel should outrank.                |
-| `systemImage`                          | `string`   | Optional icon/system-image name for channel UI catalogs.                      |
-| `selectionDocsPrefix`                  | `string`   | Prefix before docs links; omit for default or use `""` to suppress it.        |
-| `selectionDocsOmitLabel`               | `boolean`  | Show the docs path directly instead of a labeled docs link in selection copy. |
-| `selectionExtras`                      | `string[]` | Extra short strings appended in selection copy.                               |
-| `markdownCapable`                      | `boolean`  | Marks the channel as markdown-capable for outbound formatting decisions.      |
-| `exposure`                             | `object`   | Channel visibility controls for setup, configured lists, and docs surfaces.   |
-| `quickstartAllowFrom`                  | `boolean`  | Opt this channel into the standard quickstart `allowFrom` setup flow.         |
-| `forceAccountBinding`                  | `boolean`  | Require explicit account binding even when only one account exists.           |
-| `preferSessionLookupForAnnounceTarget` | `boolean`  | Prefer session lookup when resolving announce targets for this channel.       |
-| `setup`                                | `object`   | Serializable channel-owned setup fields used for lazy CLI option discovery.   |
+| Field                        | Type                                | What it means                                                                                                                                                                                          |
+| ---------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `clawhubSpec`                | `string`                            | Primary ClawHub spec for install, update, and onboarding; preferred when present.                                                                                                                      |
+| `npmSpec`                    | `string`                            | npm spec for fallback flows. Choices from npm require trusted catalog metadata with a registry `npmSpec`.                                                                                              |
+| `localPath`                  | `string`                            | Local development or bundled install path.                                                                                                                                                             |
+| `defaultChoice`              | `"clawhub"` \| `"npm"` \| `"local"` | Preferred source when several are available.                                                                                                                                                           |
+| `minHostVersion`             | `string`                            | Minimum OpenClaw version, `>=x.y.z` or `>=x.y.z-prerelease`. Older hosts skip external plugins; invalid strings are rejected.                                                                          |
+| `expectedIntegrity`          | `string`                            | Expected npm dist integrity, usually `sha512-...`, enforced on install and update. Pair it with an exact version in `npmSpec`.                                                                         |
+| `allowInvalidConfigRecovery` | `boolean`                           | Bundled plugins only. Lets reinstall repair a missing bundled plugin path or a stale `channels.<id>` entry for the same plugin. Other broken config still stops and points to `openclaw doctor --fix`. |
+| `requiredPlatformPackages`   | `string[]`                          | Platform-specific npm aliases verified during npm install.                                                                                                                                             |
 
-Example:
+Pinned npm install:
 
 ```json
 {
   "openclaw": {
-    "channel": {
-      "id": "my-channel",
-      "label": "My Channel",
-      "selectionLabel": "My Channel (self-hosted)",
-      "detailLabel": "My Channel Bot",
-      "docsPath": "/channels/my-channel",
-      "docsLabel": "my-channel",
-      "blurb": "Webhook-based self-hosted chat integration.",
-      "order": 80,
-      "aliases": ["mc"],
-      "preferOver": ["my-channel-legacy"],
-      "selectionDocsPrefix": "Guide:",
-      "selectionExtras": ["Markdown"],
-      "markdownCapable": true,
-      "exposure": {
-        "configured": true,
-        "setup": true,
-        "docs": true
-      },
-      "quickstartAllowFrom": true
+    "install": {
+      "npmSpec": "@wecom/wecom-openclaw-plugin@1.2.3",
+      "expectedIntegrity": "sha512-REPLACE_WITH_NPM_DIST_INTEGRITY",
+      "defaultChoice": "npm"
     }
   }
 }
 ```
 
-`exposure` supports:
-
-- `configured`: include the channel in configured/status-style listing surfaces
-- `setup`: include the channel in interactive setup/configure pickers
-- `docs`: mark the channel as public-facing in docs/navigation surfaces
-
-### `openclaw.install`
-
-`openclaw.install` is package metadata, not manifest metadata.
-
-| Field                        | Type                                | What it means                                                                    |
-| ---------------------------- | ----------------------------------- | -------------------------------------------------------------------------------- |
-| `clawhubSpec`                | `string`                            | Primary ClawHub spec for install/update and onboarding install-on-demand flows.  |
-| `npmSpec`                    | `string`                            | Primary npm spec for install/update fallback flows.                              |
-| `localPath`                  | `string`                            | Local development or bundled install path.                                       |
-| `defaultChoice`              | `"clawhub"` \| `"npm"` \| `"local"` | Preferred install source when multiple sources are available.                    |
-| `minHostVersion`             | `string`                            | Minimum supported OpenClaw version, `>=x.y.z` or `>=x.y.z-prerelease`.           |
-| `expectedIntegrity`          | `string`                            | Expected npm dist integrity string, usually `sha512-...`, for pinned installs.   |
-| `allowInvalidConfigRecovery` | `boolean`                           | Lets bundled-plugin reinstall flows recover from specific stale-config failures. |
-| `requiredPlatformPackages`   | `string[]`                          | Required platform-specific npm aliases verified during npm install.              |
-
-<AccordionGroup>
-  <Accordion title="Onboarding behavior">
-    Interactive onboarding uses `openclaw.install` for install-on-demand surfaces: if your plugin exposes provider auth choices or channel setup/catalog metadata before runtime loads, onboarding can prompt for ClawHub, npm, or local install, install or enable the plugin, then continue the selected flow. ClawHub choices use `clawhubSpec` and are preferred when present. Choices from npm require trusted catalog metadata with a registry `npmSpec` (exact versions and `expectedIntegrity` are optional pins, enforced on install/update when set). Keep "what to show" in `openclaw.plugin.json` and "how to install it" in `package.json`.
-  </Accordion>
-  <Accordion title="minHostVersion enforcement">
-    If `minHostVersion` is set, install and non-bundled manifest-registry loading both enforce it. Older hosts skip external plugins. Invalid version strings are rejected. Bundled source plugins are assumed to be co-versioned with the host checkout.
-  </Accordion>
-  <Accordion title="Pinned npm installs">
-    For pinned npm installs, keep the exact version in `npmSpec` and add the expected artifact integrity:
-
-    ```json
-    {
-      "openclaw": {
-        "install": {
-          "npmSpec": "@wecom/wecom-openclaw-plugin@1.2.3",
-          "expectedIntegrity": "sha512-REPLACE_WITH_NPM_DIST_INTEGRITY",
-          "defaultChoice": "npm"
-        }
-      }
-    }
-    ```
-
-  </Accordion>
-  <Accordion title="allowInvalidConfigRecovery scope">
-    `allowInvalidConfigRecovery` is not a general bypass for broken configs. It is narrow bundled-plugin recovery only, letting reinstall/setup repair known upgrade leftovers like a missing bundled plugin path or a stale `channels.<id>` entry for that same plugin. If config is broken for unrelated reasons, install still stops and tells the operator to run `openclaw doctor --fix`.
-  </Accordion>
-</AccordionGroup>
+Keep "what to show" in `openclaw.plugin.json` and "how to install it" in `package.json`.
 
 ### Setup-time gateway methods
 
-If your setup/full entry registers gateway RPC methods, keep them on a plugin-specific prefix. Reserved core admin namespaces (`config.*`, `exec.approvals.*`, `wizard.*`, `update.*`) stay core-owned and always normalize to `operator.admin`.
+Put gateway RPC methods on a plugin-specific prefix. The core admin namespaces (`config.*`, `exec.approvals.*`, `wizard.*`, `update.*`) are reserved and always require `operator.admin`.
 
 ## Plugin manifest
 
-Every native plugin must ship an `openclaw.plugin.json` in the package root. OpenClaw uses this to validate config without executing plugin code.
+Every native plugin must ship an `openclaw.plugin.json` in the package root, so OpenClaw can validate config without executing plugin code. Even plugins with no config must ship a schema; an empty one is valid. Add `channels` for channel plugins and `providers` for provider plugins.
 
 ```json
 {
-  "id": "my-plugin",
-  "name": "My Plugin",
-  "description": "Adds My Plugin capabilities to OpenClaw",
+  "id": "my-channel",
+  "name": "My Channel",
+  "description": "Adds My Channel to OpenClaw",
+  "channels": ["my-channel"],
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -305,37 +252,11 @@ Every native plugin must ship an `openclaw.plugin.json` in the package root. Ope
 }
 ```
 
-For channel plugins, add `channels` (and provider plugins add `providers`):
-
-```json
-{
-  "id": "my-channel",
-  "channels": ["my-channel"],
-  "configSchema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {}
-  }
-}
-```
-
-Even plugins with no config must ship a schema. An empty schema is valid:
-
-```json
-{
-  "id": "my-plugin",
-  "configSchema": {
-    "type": "object",
-    "additionalProperties": false
-  }
-}
-```
-
 See [Plugin manifest](/plugins/manifest) for the full schema reference.
 
 ## Setup entry
 
-`setup-entry.ts` is a lightweight alternative to `index.ts` that OpenClaw loads when it only needs setup surfaces (onboarding, config repair, disabled channel inspection):
+`setup-entry.ts` is a lightweight alternative to `index.ts`. OpenClaw loads it for onboarding, config repair, and channels that are disabled or enabled but unconfigured:
 
 ```typescript
 // setup-entry.ts
@@ -345,55 +266,28 @@ import { myChannelPlugin } from "./src/channel.js";
 export default defineSetupPluginEntry(myChannelPlugin);
 ```
 
-This avoids loading heavy runtime code (crypto libraries, CLI registrations, background services) during setup flows.
+Register only the channel plugin object and, when needed, setup-time runtime surfaces through `registerSetupRuntime`. Leave out CLI registrations, background services, heavy imports (crypto, SDKs), and gateway methods only needed after startup.
 
-Bundled workspace channels that keep setup-safe exports in sidecar modules can use `defineBundledChannelSetupEntry(...)` from `openclaw/plugin-sdk/channel-entry-contract` instead of `defineSetupPluginEntry(...)`. That bundled contract also supports an optional `runtime` export so setup-time runtime wiring can stay lightweight and explicit.
-
-<AccordionGroup>
-  <Accordion title="When OpenClaw uses setupEntry instead of the full entry">
-    - The channel is disabled but needs setup/onboarding surfaces.
-    - The channel is enabled but unconfigured.
-
-  </Accordion>
-  <Accordion title="What setupEntry must register">
-    - The channel plugin object (via `defineSetupPluginEntry`).
-    - Setup-time runtime surfaces declared through `registerSetupRuntime`, when needed.
-
-    Setup-time gateway methods should still avoid reserved core admin namespaces such as `config.*` or `update.*`.
-
-  </Accordion>
-  <Accordion title="What setupEntry should NOT include">
-    - CLI registrations.
-    - Background services.
-    - Heavy runtime imports (crypto, SDKs).
-    - Gateway methods only needed after startup.
-
-  </Accordion>
-</AccordionGroup>
+Bundled workspace channels with setup-safe exports in sidecar modules can use `defineBundledChannelSetupEntry(...)` from `openclaw/plugin-sdk/channel-entry-contract`, which also supports an optional `runtime` export.
 
 ### Narrow setup helper imports
 
-For hot setup-only paths, prefer the narrow setup helper interfaces over the broader `plugin-sdk/setup` umbrella when you only need part of the setup surface:
+In setup-only paths, prefer the narrow subpaths over the broader `plugin-sdk/setup`:
 
-| Import path                | Use it for                                                     | Key exports                                                                                                                                                                                                                                                                                                           |
-| -------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugin-sdk/setup-runtime` | setup-time runtime helpers that stay available in `setupEntry` | `createSetupTranslator`, `createPatchedAccountSetupAdapter`, `createEnvPatchedAccountSetupAdapter`, `createSetupInputPresenceValidator`, `noteChannelLookupFailure`, `noteChannelLookupSummary`, `promptResolvedAllowFrom`, `splitSetupEntries`, `createAllowlistSetupWizardProxy`, `createDelegatedSetupWizardProxy` |
-| `plugin-sdk/setup-tools`   | setup/install CLI/archive/docs helpers                         | `formatCliCommand`, `detectBinary`, `extractArchive`, `resolveBrewExecutable`, `formatDocsLink`, `CONFIG_DIR`                                                                                                                                                                                                         |
+| Import path                | Use it for                                   | Key exports                                                                                                                                                                                                                                                                                                           |
+| -------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugin-sdk/setup-runtime` | Runtime helpers available in `setupEntry`    | `createSetupTranslator`, `createPatchedAccountSetupAdapter`, `createEnvPatchedAccountSetupAdapter`, `createSetupInputPresenceValidator`, `noteChannelLookupFailure`, `noteChannelLookupSummary`, `promptResolvedAllowFrom`, `splitSetupEntries`, `createAllowlistSetupWizardProxy`, `createDelegatedSetupWizardProxy` |
+| `plugin-sdk/setup-tools`   | Setup/install CLI, archive, and docs helpers | `formatCliCommand`, `detectBinary`, `extractArchive`, `resolveBrewExecutable`, `formatDocsLink`, `CONFIG_DIR`                                                                                                                                                                                                         |
+| `plugin-sdk/setup`         | The full toolbox                             | Includes config-patch helpers such as `moveSingleAccountChannelSectionToDefaultAccount(...)`                                                                                                                                                                                                                          |
 
-Use the broader `plugin-sdk/setup` interface when you want the full shared setup toolbox, including config-patch helpers such as `moveSingleAccountChannelSectionToDefaultAccount(...)`.
-
-Use `createSetupTranslator(...)` for fixed setup wizard copy. It uses the first nonblank value from `OPENCLAW_LOCALE`, `LC_ALL`, `LC_MESSAGES`, and `LANG`, in that order, then falls back to English. Set `OPENCLAW_LOCALE=en` for an explicit English override. Keep plugin-specific setup text in plugin-owned code and use shared catalog keys only for common setup labels, status text, and official bundled plugin setup copy.
-
-The setup patch adapters do no eager work when a plugin imports them. Their bundled single-account promotion contract-surface lookup is lazy, so importing `plugin-sdk/setup-runtime` does not eagerly load bundled contract-surface discovery before the adapter is actually used.
+`createSetupTranslator(...)` handles fixed wizard copy. It uses the first nonblank value from `OPENCLAW_LOCALE`, `LC_ALL`, `LC_MESSAGES`, and `LANG`, then falls back to English. Set `OPENCLAW_LOCALE=en` to force English. Keep plugin-specific setup text in plugin-owned code.
 
 ### Channel-owned setup input fields
 
-`ChannelSetupInput` is a generic envelope shared by setup callers and channel
-plugins. Its permanently typed fields are `name`, `token`, `tokenFile`,
-`useEnv`, `allowFrom`, and `defaultTo`. Additional plugin-owned keys can still
-be present on the runtime input object, but the shared type does not declare an
-index signature. Each plugin must declare and narrow its own setup fields or
-validate them with a plugin-owned schema at the adapter boundary:
+`ChannelSetupInput` is a shared envelope. Its permanently typed fields are
+`name`, `token`, `tokenFile`, `useEnv`, `allowFrom`, and `defaultTo`. Declare and
+narrow your own setup fields, or validate them with a plugin-owned schema at the
+adapter boundary:
 
 ```typescript
 import type { ChannelSetupAdapter, ChannelSetupInput } from "openclaw/plugin-sdk/channel-setup";
@@ -421,40 +315,34 @@ export const acmeSetupAdapter: ChannelSetupAdapter = {
 };
 ```
 
-Channel-specific fields that were previously declared directly on
-`ChannelSetupInput` remain temporarily typed for external source compatibility.
-They are deprecated. A 2026-07-22 registry sweep of 426 published out-of-tree
-channel plugins removed 21 fields with no readers and retained 22 with known
-readers. Each retained field is deleted as soon as no published plugin reads it.
-No version boundary is required. New and bundled plugins must not rely on this
-tier. Declare the fields they own locally.
+Other channel-specific fields still typed on `ChannelSetupInput` are deprecated
+and can be deleted in any release. Do not rely on them.
 
 ### Channel-owned single-account promotion
 
-When a channel upgrades from a single-account top-level config to `channels.<id>.accounts.*`, the default shared behavior moves promoted account-scoped values into `accounts.default`.
+When a channel upgrades from a single-account top-level config to `channels.<id>.accounts.*`, OpenClaw moves account-scoped values into `accounts.default`. If exactly one named account already exists, or `defaultAccount` points at an existing custom key, the Matrix plugin promotes into that account instead.
 
-Every channel plugin can extend or narrow that promotion through its setup adapter:
+Extend or narrow the promotion through the setup adapter:
 
-- `configPromotion: "preserve-root"`: keep all root values in place, including common name, policy, and delivery fields. The plugin owns its account layout
-- `singleAccountKeysToMove`: extra top-level keys that should move into the promoted account
-- `namedAccountPromotionKeys`: when named accounts already exist, only these keys move into the promoted account. Shared policy/delivery keys stay at the channel root
-- `resolveSingleAccountPromotionTarget(...)`: choose which existing account receives promoted values
+| Setting                                    | Effect                                                                                                                          |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `configPromotion: "preserve-root"`         | Keep all root values in place, including common name, policy, and delivery fields.                                              |
+| `singleAccountKeysToMove`                  | Extra top-level keys to move. Declare it, even as an empty array, to opt out of legacy key promotion; common fields still move. |
+| `namedAccountPromotionKeys`                | When named accounts already exist, move only these keys.                                                                        |
+| `resolveSingleAccountPromotionTarget(...)` | Choose which existing account receives promoted values.                                                                         |
 
-The presence of `singleAccountKeysToMove` marks the promotion contract complete. Declare the field even when it is an empty array to opt out of legacy key promotion. An empty array does not suppress common fields. Adapters that omit the field retain a reader-backed pre-declaration promotion tier for already-published plugins. The 2026-07-22 registry sweep removed 23 keys with no published dependents and retained six common keys plus the setup-only `rooms` key. Each retained key is deleted as soon as its published readers migrate to declarations. No version boundary is required.
+Adapters that omit `singleAccountKeysToMove` still get legacy key promotion, which can be removed in any release.
 
-Declare `openclaw.setupFeatures.configPromotion: true` in the plugin package manifest when doctor must load these declarations from the lightweight setup entry. Doctor discovers that entry through the plugin manifest for both bundled and installed plugins, including disabled plugins. The setup-only plugin surface and the full channel plugin must expose the same declarations.
+Declare `openclaw.setupFeatures.configPromotion` in `package.json` so Doctor can honor the choice for bundled, installed, and disabled plugins:
 
-For a plugin-owned root layout, also declare `openclaw.setupFeatures.configPromotion: "preserve-root"` in `package.json`. Doctor reads this static declaration for installed and bundled plugins, including disabled plugins, without executing their runtime. Omitting the declaration or using `false` does not opt out of promotion. The runtime declaration belongs on the adapter passed to `defineChannelSetupContract`, and covers shared CLI, declarative wizard, and policy-writer promotion. It does not change helpers that explicitly migrate a base name. Use a selected-account writer when the root remains an implicit identity. Buzz is an example of this layout.
+- `true` loads the declarations from the lightweight setup entry. The setup entry and the full channel plugin must expose the same declarations.
+- `"preserve-root"` declares a plugin-owned root layout without executing the plugin. Also put the runtime declaration on the adapter passed to `defineChannelSetupContract`.
 
-When calling `moveSingleAccountChannelSectionToDefaultAccount(...)` with an already resolved plugin, pass its setup adapter as `setupSurface`. Caller-supplied setup surfaces take precedence over loaded and bundled lookup, which keeps scoped or setup-only plugins independent of global registration.
-
-<Note>
-Matrix is the current bundled example. If exactly one named Matrix account already exists, or if `defaultAccount` points at an existing custom key such as `Ops`, promotion preserves that account instead of creating a new `accounts.default` entry.
-</Note>
+Omitting it or using `false` does not opt out of promotion. When calling `moveSingleAccountChannelSectionToDefaultAccount(...)` with an already resolved plugin, pass its setup adapter as `setupSurface`.
 
 ## Config schema
 
-Plugin config is validated against the JSON Schema in your manifest. Users configure plugins via:
+Plugin config is validated against the JSON Schema in your manifest. Users configure it under `plugins.entries`, and your plugin receives it as `api.pluginConfig` during registration. Channel-specific config goes under `channels.<id>` instead:
 
 ```json5
 {
@@ -467,15 +355,6 @@ Plugin config is validated against the JSON Schema in your manifest. Users confi
       },
     },
   },
-}
-```
-
-Your plugin receives this config as `api.pluginConfig` during registration.
-
-For channel-specific config, use the channel config section instead:
-
-```json5
-{
   channels: {
     "my-channel": {
       token: "bot-token",
@@ -487,7 +366,7 @@ For channel-specific config, use the channel config section instead:
 
 ### Building channel config schemas
 
-Use `buildChannelConfigSchema` to convert a Zod schema into the `ChannelConfigSchema` wrapper used by plugin-owned config artifacts:
+`buildChannelConfigSchema` converts a Zod schema into the `ChannelConfigSchema` wrapper:
 
 ```typescript
 import { buildChannelConfigSchema } from "openclaw/plugin-sdk/channel-config-schema";
@@ -503,25 +382,13 @@ const accountSchema = z.object({
 const configSchema = buildChannelConfigSchema(accountSchema);
 ```
 
-If you already author the contract as JSON Schema or TypeBox, use the direct helper so OpenClaw can skip Zod-to-JSON-Schema conversion on metadata paths:
+If you author the contract as JSON Schema or TypeBox, pass it to `buildJsonChannelConfigSchema` from the same subpath, for example `buildJsonChannelConfigSchema(Type.Object({ token: Type.Optional(Type.String()) }))`.
 
-```typescript
-import { buildJsonChannelConfigSchema } from "openclaw/plugin-sdk/channel-config-schema";
-import { Type } from "typebox";
-
-const configSchema = buildJsonChannelConfigSchema(
-  Type.Object({
-    token: Type.Optional(Type.String()),
-    allowFrom: Type.Optional(Type.Array(Type.String())),
-  }),
-);
-```
-
-For third-party plugins, the cold-path contract is still the plugin manifest: mirror the generated JSON Schema into `openclaw.plugin.json#channelConfigs` so config schema, setup, and UI surfaces can inspect `channels.<id>` without loading runtime code.
+Third-party plugins must also mirror the generated JSON Schema into `openclaw.plugin.json#channelConfigs`, so config, setup, and UI surfaces can inspect `channels.<id>` without loading runtime code.
 
 ## Setup wizards
 
-Channel plugins can provide interactive setup wizards for `openclaw onboard`. The wizard is a `ChannelSetupWizard` object on the `ChannelPlugin`:
+Channel plugins can provide interactive setup wizards for `openclaw onboard` through a `ChannelSetupWizard` object on the `ChannelPlugin`:
 
 ```typescript
 import type { ChannelSetupWizard } from "openclaw/plugin-sdk/channel-setup";
@@ -556,112 +423,59 @@ const setupWizard: ChannelSetupWizard = {
 
 `ChannelSetupWizard` also supports `textInputs`, `dmPolicy`, `allowFrom`, `groupAccess`, `prepare`, `finalize`, and more. See the Discord plugin's `src/setup-core.ts` for a full bundled example.
 
-Before a durable setup effect, await `options.beforePersistentEffect?.()` to run
-host preparation. Hosted channel wizards also supply
-`options.assertPersistentEffectCurrent`, a synchronous check of the live wizard
-owner. Carry that check through asynchronous credential preparation and invoke it
-at the storage owner's final write admission. Detached QR login callbacks must
-stop after their wizard is disposed, replaced, or completed; a successful earlier
-preparation check does not keep that wizard alive. This optional lifetime check
-does not replace the existing asynchronous preparation callback.
+Before a setup effect that persists, await `options.beforePersistentEffect?.()`.
+Hosted wizards also supply `options.assertPersistentEffectCurrent`; call it right
+before the final storage write. Detached QR login callbacks must stop after their
+wizard is disposed, replaced, or completed.
 
-<AccordionGroup>
-  <Accordion title="Shared allowFrom prompts">
-    For DM allowlist prompts that only need the standard `note -> prompt -> parse -> merge -> patch` flow, prefer the shared setup helpers from `openclaw/plugin-sdk/setup`: `createPromptParsedAllowFromForAccount(...)` and `createTopLevelChannelParsedAllowFromPrompt(...)`.
-  </Accordion>
-  <Accordion title="Standard channel setup status">
-    For channel setup status blocks that only vary by labels, scores, and optional extra lines, prefer `createStandardChannelSetupStatus(...)` from `openclaw/plugin-sdk/setup` instead of hand-rolling the same `status` object in each plugin.
-  </Accordion>
-  <Accordion title="Optional channel setup surface">
-    For optional setup surfaces that should only appear in certain contexts, use `createOptionalChannelSetupSurface` from `openclaw/plugin-sdk/channel-setup`:
+Shared helpers:
 
-    ```typescript
-    import { createOptionalChannelSetupSurface } from "openclaw/plugin-sdk/channel-setup";
-
-    const setupSurface = createOptionalChannelSetupSurface({
-      channel: "my-channel",
-      label: "My Channel",
-      npmSpec: "@myorg/openclaw-my-channel",
-      docsPath: "/channels/my-channel",
-    });
-    // Returns { setupAdapter, setupWizard }
-    ```
-
-    `plugin-sdk/channel-setup` also exposes the lower-level `createOptionalChannelSetupAdapter(...)` and `createOptionalChannelSetupWizard(...)` builders when you only need one half of that optional-install surface.
-
-    The generated optional adapter/wizard reject real config writes. They reuse one install-required message across `validateInput`, `applyAccountConfig`, and `finalize`, and append a docs link when `docsPath` is set.
-
-  </Accordion>
-  <Accordion title="Binary-backed setup helpers">
-    For binary-backed setup UIs, prefer the shared delegated helpers instead of copying the same binary/status glue into every channel:
-
-    - `createDetectedBinaryStatus(...)` for status blocks that vary only by labels, hints, scores, and binary detection
-    - `createCliPathTextInput(...)` for path-backed text inputs
-    - `createDelegatedSetupWizardProxy(...)` when `setupEntry` needs to forward status, prepare, or finalize behavior to a heavier full wizard lazily
-    - `createDelegatedTextInputShouldPrompt(...)` when `setupEntry` only needs to delegate a `textInputs[*].shouldPrompt` decision
-
-  </Accordion>
-</AccordionGroup>
+| Helper                                                                                          | Subpath                    | Use                                                                                                                                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `createPromptParsedAllowFromForAccount(...)`, `createTopLevelChannelParsedAllowFromPrompt(...)` | `plugin-sdk/setup`         | Standard DM allowlist prompts                                                                                                                                                                                                                          |
+| `createStandardChannelSetupStatus(...)`                                                         | `plugin-sdk/setup`         | Status blocks that vary only by labels, scores, and extra lines                                                                                                                                                                                        |
+| `createOptionalChannelSetupSurface({ channel, label, npmSpec, docsPath })`                      | `plugin-sdk/channel-setup` | Returns `{ setupAdapter, setupWizard }` for a channel that is not installed yet. Both reject real config writes with an install-required message. `createOptionalChannelSetupAdapter(...)` and `createOptionalChannelSetupWizard(...)` build one half. |
+| `createDetectedBinaryStatus(...)`                                                               | `plugin-sdk/setup`         | Status blocks backed by binary detection                                                                                                                                                                                                               |
+| `createCliPathTextInput(...)`                                                                   | `plugin-sdk/setup-runtime` | Path-backed text inputs                                                                                                                                                                                                                                |
+| `createDelegatedSetupWizardProxy(...)`                                                          | `plugin-sdk/setup-runtime` | Forward status, prepare, or finalize from `setupEntry` to a heavier wizard                                                                                                                                                                             |
+| `createDelegatedTextInputShouldPrompt(...)`                                                     | `plugin-sdk/setup-runtime` | Delegate only a `textInputs[*].shouldPrompt` decision                                                                                                                                                                                                  |
 
 ## Publishing and installing
 
-**External plugins:** publish to [ClawHub](/clawhub), then install:
+Publish external plugins to [ClawHub](/clawhub), then install:
 
-<Tabs>
-  <Tab title="ClawHub (default)">
-    ```bash
-    openclaw plugins install @myorg/openclaw-my-plugin
-    ```
+```bash
+openclaw plugins install @myorg/openclaw-my-plugin            # ClawHub by default
+openclaw plugins install clawhub:@myorg/openclaw-my-plugin    # ClawHub only
+openclaw plugins install npm:@myorg/openclaw-my-plugin        # npm directly
+```
 
-    Package specs, including `@openclaw/*`, install from ClawHub by default. Only bare plugin ids without a version or tag can select a bundled copy or official catalog entry. Use `clawhub:`, `npm:`, `git:`, or `npm-pack:` to select the source explicitly — see [Manage plugins](/plugins/manage-plugins).
-
-  </Tab>
-  <Tab title="ClawHub only">
-    ```bash
-    openclaw plugins install clawhub:@myorg/openclaw-my-plugin
-    ```
-  </Tab>
-  <Tab title="npm package spec">
-    Use npm when a package has not moved to ClawHub yet, or when you need a
-    direct npm install path during migration:
-
-    ```bash
-    openclaw plugins install npm:@myorg/openclaw-my-plugin
-    ```
-
-  </Tab>
-</Tabs>
-
-**In-repo plugins:** place under the bundled plugin workspace tree. They are automatically discovered during build.
+Only a bare plugin id without a version or tag can select a bundled copy or official catalog entry. Use `clawhub:`, `npm:`, `git:`, or `npm-pack:` to select the source explicitly; see [Manage plugins](/plugins/manage-plugins).
 
 <Info>
-For npm-sourced installs, `openclaw plugins install` installs the package into a per-plugin project under `~/.openclaw/npm/projects` with lifecycle scripts disabled (`--ignore-scripts`). Keep plugin dependency trees pure JS/TS and avoid packages that require `postinstall` builds.
+npm installs go into a per-plugin project under `~/.openclaw/npm/projects` with lifecycle scripts disabled (`--ignore-scripts`). Use pure JS/TS dependencies and avoid packages that require `postinstall` builds.
 </Info>
 
 <Note>
-Gateway startup does not install plugin dependencies. npm/git/ClawHub install flows own dependency convergence. Local plugins must already have their dependencies installed.
+Gateway startup does not install or repair plugin dependencies; the install flows do. Local plugins must already have their dependencies installed. Declare runtime dependencies in the plugin package that owns them.
 </Note>
-
-Bundled package metadata is explicit, not inferred from built JavaScript at gateway startup. Runtime dependencies belong in the plugin package that owns them. Packaged OpenClaw startup never repairs or mirrors plugin dependencies.
 
 ### ClawHub publishing
 
-Skills and plugin packages use separate ClawHub publish commands. For plugin packages, use the package-specific command:
+Use the package-specific command for plugins:
 
 ```bash
 clawhub package publish your-org/your-plugin --dry-run
 clawhub package publish your-org/your-plugin
 ```
 
-<Note>
-`clawhub skill publish <path>` is a different command for publishing a skill folder, not a plugin package. See [Publishing on ClawHub](/clawhub/publishing).
-</Note>
+`clawhub skill publish <path>` publishes a skill folder, not a plugin package. See [Publishing on ClawHub](/clawhub/publishing).
 
 ## Related
 
-- [Building plugins](/plugins/building-plugins) — step-by-step getting started guide
-- [Plugin manifest](/plugins/manifest) — full manifest schema reference
-- [SDK entry points](/plugins/sdk-entrypoints) — `definePluginEntry` and `defineChannelPluginEntry`
-- [Plugin SDK overview](/plugins/sdk-overview) — import map and registration API reference
-- [Plugin SDK subpaths](/plugins/sdk-subpaths) — the public entry point catalog
-- [Plugin architecture internals](/plugins/architecture-internals) — load pipeline and registry model
+- [Building plugins](/plugins/building-plugins) - step-by-step getting started guide
+- [Plugin manifest](/plugins/manifest) - full manifest schema reference
+- [SDK entry points](/plugins/sdk-entrypoints) - `definePluginEntry` and `defineChannelPluginEntry`
+- [Plugin SDK overview](/plugins/sdk-overview) - import map and registration API reference
+- [Plugin SDK subpaths](/plugins/sdk-subpaths) - the public entry point catalog
+- [Plugin architecture internals](/plugins/architecture-internals) - load pipeline and registry model

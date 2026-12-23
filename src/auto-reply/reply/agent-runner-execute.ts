@@ -1,12 +1,19 @@
 import crypto from "node:crypto";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import {
+  combineAgentRunTerminalOutcomes,
+  type AgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import { withBeforeAgentReplyObserver } from "../../plugins/before-agent-reply.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
   resolveReplyRunDeliveryContext,
   resolveSourceReplyPolicy,
@@ -15,17 +22,20 @@ import {
 } from "./agent-runner-core.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import { markPostCompactionModelFailurePayload } from "./agent-runner-failure-reply.js";
-import { accountAgentTurnCompaction } from "./agent-runner-result-accounting.js";
+import {
+  accountAgentTurnCompaction,
+  prepareRejectedGoalUsage,
+} from "./agent-runner-result-accounting.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
-import { createGoalContinuationReturn } from "./goal-continuation.js";
 import {
   buildRecoverablePendingFinalDeliveryText,
   normalizePendingFinalDeliveryPayloads,
 } from "./pending-final-delivery.js";
 import { claimNextQueuedFollowupRequestFrom, enqueueFollowupRun } from "./queue.js";
 import { admitFollowupRunLifecycle } from "./queue/lifecycle.js";
+import type { PendingReplyDelivery } from "./reply-input-admission.js";
 import {
   isReplyOperationSuperseded,
   resolveReplyOperationAbortReason,
@@ -34,7 +44,6 @@ import {
   recordReplyOperationAgentTurn,
   resolveReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { createReplyRestartRecoveryClaimController } from "./restart-recovery-claim.js";
 import { buildStalledTurnRecoveryRun, STALLED_TURN_GUIDANCE } from "./stalled-turn-recovery.js";
 
 export function prependCompactionNotices(
@@ -48,7 +57,6 @@ export function prependCompactionNotices(
   return [...notices, ...(Array.isArray(result) ? result : result ? [result] : [])];
 }
 
-/** Continues a saved stalled request once, retaining its final-feedback obligation. */
 export function continueStalledReplyTurn({
   followupRun,
   queueKey,
@@ -61,26 +69,20 @@ export function continueStalledReplyTurn({
   runFollowupTurn: FinalizeReplyAgentRunInput["runFollowupTurn"];
   guidance?: string;
 }): boolean {
-  // A rerun would hit the same saturated quota.
   if (replyOperation.staleExpiryReason === "rate_limited") {
     return false;
   }
-  // Preflight can stall before admission persists the request. Transcript-only
-  // recovery cannot answer that input; leave its notice with dispatch.
   if (
     followupRun.stalledTurnRecovery ||
     followupRun.userTurnTranscriptRecorder?.hasPersisted() !== true
   ) {
     return false;
   }
-  try {
-    followupRun.operatorAuthority?.assertCurrent();
-  } catch {
+  if (followupRun.operatorAuthority?.signal?.aborted) {
     return false;
   }
   const queuedRequest = !guidance && claimNextQueuedFollowupRequestFrom(queueKey, followupRun);
   if (queuedRequest) {
-    // The handoff owns the same last-resort feedback as a dedicated recovery.
     queuedRequest.stalledTurnRecovery = true;
     followupRun.stalledTurnRecovery = true;
     queuedRequest.currentInboundContext = appendCurrentInboundContext(
@@ -89,8 +91,6 @@ export function continueStalledReplyTurn({
     );
     return true;
   }
-  // Group-thread participants declare no queued reply owner, so a recovery's
-  // answer would be dropped; leave the notice with the stalled turn's dispatch.
   if (followupRun.queuedFollowupReplyDisposition?.kind === "drop") {
     return false;
   }
@@ -123,19 +123,13 @@ type ExecutePreparedReplyAgentRunInput = Omit<
 > &
   Pick<
     RunReplyAgentParams,
-    "blockReplyChunking" | "toolProgressDetail" | "transcriptCommandBody" | "typing" | "typingMode"
+    "blockReplyChunking" | "toolProgressDetail" | "transcriptCommandBody" | "typingMode"
   > & {
-    admitUserTurn: ReturnType<typeof createReplyRestartRecoveryClaimController>["admitUserTurn"];
+    admitUserTurn: (recorder?: UserTurnTranscriptRecorder) => Promise<void>;
     applyReplyToMode: (payload: ReplyPayload) => ReplyPayload;
-    beginBeforeAgentReply: ReturnType<
-      typeof createReplyRestartRecoveryClaimController
-    >["beginBeforeAgentReply"];
-    checkpointBeforeAgentReply: ReturnType<
-      typeof createReplyRestartRecoveryClaimController
-    >["checkpointBeforeAgentReply"];
+    recordPendingDelivery: (delivery: PendingReplyDelivery) => Promise<void>;
     resolveVisibleReplyDelivery: () => Promise<boolean>;
     getActiveSessionEntry: () => SessionEntry | undefined;
-    isRestartRecoveryArmed: () => Promise<boolean>;
     onCompactionNoticePayload: (payload: ReplyPayload) => void;
     preflightCompactionApplied: boolean;
     setRunFollowupTurn: (runner: FinalizeReplyAgentRunInput["runFollowupTurn"]) => void;
@@ -148,12 +142,12 @@ export async function executePreparedReplyAgentRun(
   context: ExecutePreparedReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
   const onAgentRunTerminalOutcome = context.opts?.onAgentRunTerminalOutcome;
-  let terminalOutcome: "completed" | "failed" | undefined;
+  let terminalOutcome: AgentRunTerminalOutcome | undefined;
   const executionOpts = onAgentRunTerminalOutcome
     ? {
         ...context.opts,
-        onAgentRunTerminalOutcome: (outcome: "completed" | "failed") => {
-          terminalOutcome = outcome === "failed" ? outcome : (terminalOutcome ?? outcome);
+        onAgentRunTerminalOutcome: (outcome: AgentRunTerminalOutcome) => {
+          terminalOutcome = combineAgentRunTerminalOutcomes(terminalOutcome, outcome);
         },
       }
     : context.opts;
@@ -176,7 +170,7 @@ export async function executePreparedReplyAgentRun(
       executionOpts,
     );
   } catch (error) {
-    if (terminalOutcome !== undefined) {
+    if (terminalOutcome === "completed") {
       terminalOutcome = "failed";
     }
     throw error;
@@ -195,8 +189,7 @@ async function executePreparedReplyAgentRunWithCompletion(
   const {
     activeSessionStore,
     admitUserTurn,
-    beginBeforeAgentReply,
-    checkpointBeforeAgentReply,
+    recordPendingDelivery,
     defaultModel,
     followupRun,
     getActiveSessionEntry,
@@ -211,16 +204,13 @@ async function executePreparedReplyAgentRunWithCompletion(
     storePath,
     toolProgressDetail,
     traceAgentPhase,
-    typing,
     typingMode,
   } = context;
   let activeSessionEntry = getActiveSessionEntry();
 
-  // Queued turns outlive this invocation and must not inherit its terminal buffer.
   const runFollowupTurn = createFollowupRunner({
     resolveGatewayContext: getGatewayContextResolver(replyOperation),
     opts,
-    typing,
     typingMode,
     sessionEntry: activeSessionEntry,
     sessionStore: activeSessionStore,
@@ -233,52 +223,25 @@ async function executePreparedReplyAgentRunWithCompletion(
 
   replyOperation.setPhase("running");
   const runStartedAt = Date.now();
-  const userTurnAdmission = await admitUserTurn(followupRun.userTurnTranscriptRecorder);
+  await admitUserTurn(followupRun.userTurnTranscriptRecorder);
   activeSessionEntry = getActiveSessionEntry();
-  if (userTurnAdmission === "duplicate-source") {
-    return returnWithQueuedFollowupDrain(undefined);
-  }
-  // Adoption marks run start and must never be spool-replayed (would re-run tools).
-  // New input and its recovery claim share admission; otherwise lifecycle start owns the claim.
+  const admittedGoalBudget = captureSessionGoalBudget(activeSessionEntry?.goal);
   await admitFollowupRunLifecycle(followupRun);
-  const runWithGoalReturn = createGoalContinuationReturn(
-    sessionKey &&
-      storePath &&
-      activeSessionEntry?.goal?.status === "active" &&
-      (activeSessionEntry.agentHarnessId === undefined ||
-        activeSessionEntry.agentHarnessId === "openclaw")
-      ? {
-          base: followupRun,
-          initialGoalId: activeSessionEntry.goal.id,
-          expectedSession: activeSessionEntry,
-          sessionKey,
-          storePath,
-          queueKey: context.queueKey,
-          settings: context.resolvedQueue,
-          operation: replyOperation,
-          runFollowup: runFollowupTurn,
-        }
-      : undefined,
-  );
   const runOutcome = await withBeforeAgentReplyObserver(
     {
       beforeDispatch: async () => {
-        const result = await beginBeforeAgentReply();
-        activeSessionEntry = getActiveSessionEntry();
-        return result;
+        replyOperation.abortSignal.throwIfAborted();
+        return true;
       },
       afterDispatch: async (hookResult) => {
         if (!hookResult?.handled) {
-          await checkpointBeforeAgentReply({ state: undefined });
-          activeSessionEntry = getActiveSessionEntry();
           return hookResult;
         }
+        await followupRun.userTurnTranscriptRecorder?.persistHandledReply?.();
+        activeSessionEntry = getActiveSessionEntry();
         const hookReply = hookResult.reply ?? {};
         const hookFinalDeliveryText = buildRecoverablePendingFinalDeliveryText([hookReply]);
         const normalizedHookReplies = normalizePendingFinalDeliveryPayloads([hookReply]);
-        let hookCheckpoint: Parameters<typeof checkpointBeforeAgentReply>[0] = {
-          state: normalizedHookReplies.length === 0 ? "handled-silent" : "pending",
-        };
         if (sessionKey && storePath && normalizedHookReplies.length > 0) {
           const sourceReplyPolicy = resolveSourceReplyPolicy({
             ...context,
@@ -293,34 +256,23 @@ async function executePreparedReplyAgentRunWithCompletion(
                 agentId: followupRun.run.agentId,
                 deliveryId: pendingFinalDeliveryDeliveryId,
                 intentId: pendingFinalDeliveryIntentId,
-                ...(activeSessionEntry?.restartRecoveryDeliveryRunId
-                  ? { recoveryRunId: activeSessionEntry.restartRecoveryDeliveryRunId }
-                  : {}),
                 sessionId: replyOperation.sessionId,
                 sessionKey,
                 storePath,
               },
             });
-            hookCheckpoint = {
-              state: "handled-reply",
-              pendingFinalDelivery: {
-                text: hookFinalDeliveryText ?? "",
-                intentId: pendingFinalDeliveryIntentId,
-                deliveries: [{ id: pendingFinalDeliveryDeliveryId, state: "prepared" }],
-                context: resolveReplyRunDeliveryContext({
-                  ...context,
-                  sessionKey,
-                  sessionEntry: activeSessionEntry,
-                }),
-              },
-            };
-          } else {
-            // dispatch-from-config owns source visibility for every returned payload.
-            // This checkpoint records that recovery owes no delivery; the outer gate drops the reply.
-            hookCheckpoint = { state: "handled-silent" };
+            await recordPendingDelivery({
+              text: hookFinalDeliveryText ?? "",
+              intentId: pendingFinalDeliveryIntentId,
+              deliveries: [{ id: pendingFinalDeliveryDeliveryId, state: "prepared" }],
+              context: resolveReplyRunDeliveryContext({
+                ...context,
+                sessionKey,
+                sessionEntry: activeSessionEntry,
+              }),
+            });
           }
         }
-        await checkpointBeforeAgentReply(hookCheckpoint);
         activeSessionEntry = getActiveSessionEntry();
         return hookResult;
       },
@@ -328,14 +280,12 @@ async function executePreparedReplyAgentRunWithCompletion(
     () =>
       withCurrentUserTurnInput(followupRun.userTurnTranscriptRecorder, () =>
         traceAgentPhase("reply.run_agent_turn", () =>
-          runWithGoalReturn(() =>
-            executeAgentTurn({
-              ...context,
-              opts: executionOpts,
-              resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
-              replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
-            }),
-          ),
+          executeAgentTurn({
+            ...context,
+            opts: executionOpts,
+            resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
+            replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
+          }),
         ),
       ),
   );
@@ -348,7 +298,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   activeSessionEntry = getActiveSessionEntry();
 
   if (runOutcome.outcome.kind !== "settled") {
-    // Only captured facts cross cancellation; no successor adoption, hooks, or reply work.
     await accountAgentTurnCompaction({
       compaction: runOutcome.outcome.compaction,
       sessionStore: activeSessionStore,
@@ -359,6 +308,33 @@ async function executePreparedReplyAgentRunWithCompletion(
     return {};
   }
   if (runOutcome.outcome.kind !== "settled") {
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: runOutcome.outcome,
+      admittedGoalBudget,
+      followupRun,
+    });
+    if (goalUsage) {
+      await withAgentTurnCompletion(
+        {
+          agentId: followupRun.run.agentId,
+          storePath,
+          sessionKey,
+          entry: activeSessionEntry,
+          writer: runOutcome.outcome.sessionWriter,
+          operation: replyOperation,
+          activitySummaryCompletion: context.activitySummaryCompletion,
+          publish(entry) {
+            activeSessionEntry = entry;
+            if (activeSessionStore && sessionKey) {
+              activeSessionStore[sessionKey] = entry;
+            }
+          },
+        },
+        async (completion) => {
+          completion?.patch(goalUsage);
+        },
+      );
+    }
     if (
       runOutcome.outcome.kind === "rejected" &&
       !replyOperation.result &&
@@ -377,18 +353,17 @@ async function executePreparedReplyAgentRunWithCompletion(
   }
 
   const execution = runOutcome.outcome;
-  const result = await runWithGoalReturn(() =>
-    finalizeReplyAgentRun({
-      ...context,
-      opts: executionOpts,
-      activeSessionEntry,
-      preflightCompactionApplied,
-      runFollowupTurn,
-      execution,
-      runId: runOutcome.runId,
-      runStartedAt,
-    }),
-  );
+  const result = await finalizeReplyAgentRun({
+    ...context,
+    opts: executionOpts,
+    activeSessionEntry,
+    admittedGoalBudget,
+    preflightCompactionApplied,
+    runFollowupTurn,
+    execution,
+    runId: runOutcome.runId,
+    runStartedAt,
+  });
   const { postCompactionModelFailure } = execution;
   if (Array.isArray(result)) {
     return result.map((payload) =>

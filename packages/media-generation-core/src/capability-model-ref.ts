@@ -22,7 +22,41 @@ function normalizeProviderForMatch(
   return normalized && normalizeProviderId ? normalizeProviderId(normalized) : normalized;
 }
 
-/** Finds a provider by id or alias using the caller's provider-id normalization rules. */
+export function buildCapabilityProviderDefaultRefs(params: {
+  providers: readonly CapabilityModelProviderCandidate[];
+  preferredProvider: string | undefined;
+  normalizeProviderId?: ProviderIdNormalizer;
+}): string[] {
+  const defaults = new Map<string, { ref: string; aliases: readonly string[] }>();
+  for (const provider of params.providers) {
+    const providerId = normalizeOptionalString(provider.id);
+    const modelId = normalizeOptionalString(provider.defaultModel);
+    if (!providerId || !modelId || defaults.has(providerId)) {
+      continue;
+    }
+    defaults.set(providerId, {
+      ref: `${providerId}/${modelId}`,
+      aliases: provider.aliases ?? [],
+    });
+  }
+
+  const preferred = normalizeProviderForMatch(params.preferredProvider, params.normalizeProviderId);
+  const prioritized: string[] = [];
+  const remaining: string[] = [];
+  for (const [providerId, entry] of [...defaults].toSorted(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )) {
+    const matchesPreferred =
+      preferred !== undefined &&
+      (normalizeProviderForMatch(providerId, params.normalizeProviderId) === preferred ||
+        entry.aliases.some(
+          (alias) => normalizeProviderForMatch(alias, params.normalizeProviderId) === preferred,
+        ));
+    (matchesPreferred ? prioritized : remaining).push(entry.ref);
+  }
+  return [...prioritized, ...remaining];
+}
+
 export function findCapabilityProviderById<T extends CapabilityModelProviderCandidate>(params: {
   providers: readonly T[];
   providerId?: string;
@@ -44,26 +78,38 @@ export function findCapabilityProviderById<T extends CapabilityModelProviderCand
   });
 }
 
-/** Resolves a bare model name to the provider that advertises it for this capability. */
 export function resolveCapabilityProviderModelOnlyRef(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;
+  requireUniqueProvider?: boolean;
 }): CapabilityModelRef | null {
   const model = normalizeOptionalString(params.raw);
   if (!model) {
     return null;
   }
-  const provider = params.providers.find((candidate) => {
+  let match: CapabilityModelRef | null = null;
+  for (const candidate of params.providers) {
     const models = [candidate.defaultModel, ...(candidate.models ?? [])];
-    return models.some((entry) => normalizeOptionalString(entry) === model);
-  });
-  return provider ? { provider: provider.id, model } : null;
+    if (!models.some((entry) => normalizeOptionalString(entry) === model)) {
+      continue;
+    }
+    if (match && match.provider !== candidate.id) {
+      throw new Error(
+        `Multiple providers list ${model}. Choose a provider/model reference such as ${match.provider}/${model} or ${candidate.id}/${model}.`,
+      );
+    }
+    match = { provider: candidate.id, model };
+    if (!params.requireUniqueProvider) {
+      break;
+    }
+  }
+  return match;
 }
 
-/** Resolves provider/model refs first, then falls back to model-only catalog matching. */
 export function resolveCapabilityModelRefForProviders(params: {
   providers: readonly CapabilityModelProviderCandidate[];
   raw?: string;
+  requireUniqueProvider?: boolean;
   parseModelRef: (raw: string | undefined) => CapabilityModelRef | null;
   normalizeProviderId?: ProviderIdNormalizer;
 }): CapabilityModelRef | null {
@@ -82,5 +128,11 @@ export function resolveCapabilityModelRefForProviders(params: {
   ) {
     return parsed;
   }
-  return resolveCapabilityProviderModelOnlyRef({ providers: params.providers, raw }) ?? parsed;
+  return (
+    resolveCapabilityProviderModelOnlyRef({
+      providers: params.providers,
+      requireUniqueProvider: params.requireUniqueProvider,
+      raw,
+    }) ?? parsed
+  );
 }

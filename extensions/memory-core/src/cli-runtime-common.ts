@@ -1,3 +1,4 @@
+import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import {
   normalizeExtraMemoryPathEntries,
   type MemoryExtraPath,
@@ -17,17 +18,15 @@ import {
   resolveDefaultAgentId,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
+import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import {
   formatMemoryCoreSidecarNotice,
   loadMemoryCommandConfig,
   resolveForeignMemorySlotOwner,
 } from "./cli-memory-slot.js";
 import type { MemoryCommandOptions } from "./cli.types.js";
-import type { MemoryCoreAcquireLocalService } from "./memory/embedding-local-service.js";
 import { getMemorySearchManager } from "./memory/index.js";
 import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
-import type { ShortTermAuditSummary } from "./short-term-promotion.js";
 const { warn } = theme;
 export type MemoryManager = NonNullable<
   Awaited<ReturnType<typeof getMemorySearchManager>>["manager"]
@@ -37,6 +36,7 @@ export async function syncMemoryWithProgress(params: {
   sync: NonNullable<MemoryManager["sync"]>;
   options: Pick<MemoryCommandOptions, "force" | "verbose">;
   elapsed?: boolean;
+  signal?: AbortSignal;
   onError?: (error: unknown) => void;
 }): Promise<void> {
   const startedAt = params.elapsed ? Date.now() : 0;
@@ -68,24 +68,28 @@ export async function syncMemoryWithProgress(params: {
           force: Boolean(params.options.force),
           progress: (syncUpdate) => {
             if (syncUpdate.label) {
-              lastLabel = syncUpdate.label;
+              lastLabel = terminalText`${syncUpdate.label}`;
             }
             lastCompleted = syncUpdate.completed;
             lastTotal = syncUpdate.total;
             update({
               completed: syncUpdate.completed,
               total: syncUpdate.total,
-              label: params.elapsed ? buildLabel() : syncUpdate.label,
+              label: params.elapsed
+                ? buildLabel()
+                : syncUpdate.label === undefined
+                  ? undefined
+                  : terminalText`${syncUpdate.label}`,
             });
             if (params.elapsed) {
               progress.setLabel(buildLabel());
             } else if (syncUpdate.label) {
-              progress.setLabel(syncUpdate.label);
+              progress.setLabel(terminalText`${syncUpdate.label}`);
             }
           },
         });
       } catch (error) {
-        if (!params.onError) {
+        if (params.signal?.aborted || !params.onError) {
           throw error;
         }
         params.onError(error);
@@ -100,27 +104,10 @@ export async function syncMemoryWithProgress(params: {
 
 type MemoryManagerPurpose = Parameters<typeof getMemorySearchManager>[0]["purpose"];
 function emitMemoryCommandWarning(message: string, toStderr: boolean): void {
-  defaultRuntime[toStderr ? "error" : "log"](warn(message));
+  defaultRuntime[toStderr ? "error" : "log"](warn(terminalText`${message}`));
 }
-/** Tells the operator that a Memory Core command acts on its sidecar index only. */
 export function emitMemoryCoreSidecarNotice(owner: string, params?: { json?: boolean }): void {
   emitMemoryCommandWarning(formatMemoryCoreSidecarNotice(owner), Boolean(params?.json));
-}
-export function resolveMemoryPluginConfig(cfg: OpenClawConfig): Record<string, unknown> {
-  return resolvePluginConfigObject(cfg, "memory-core") ?? {};
-}
-export function formatAuditCounts(audit: ShortTermAuditSummary): string {
-  const coverage = audit.conceptTagScripts;
-  const scriptCoverage = coverage
-    ? (["latin", "cjk", "mixed", "other"] as const)
-        .flatMap((script) => {
-          const count = coverage[`${script}EntryCount`];
-          return count > 0 ? [`${count} ${script}`] : [];
-        })
-        .join(", ")
-    : "";
-  const suffix = scriptCoverage ? ` · scripts=${scriptCoverage}` : "";
-  return `${audit.entryCount} entries · ${audit.promotedCount} promoted · ${audit.conceptTaggedEntryCount} concept-tagged · ${audit.spacedEntryCount} spaced${suffix}`;
 }
 function resolveExplicitMemoryAgent(cfg: OpenClawConfig, agent?: string): string | undefined {
   const trimmed = agent?.trim();
@@ -150,28 +137,28 @@ export async function withMemoryCommand(params: {
   commandName: string;
   options: Pick<MemoryCommandOptions, "agent" | "json">;
   allAgents?: boolean;
+  signal?: AbortSignal;
   purpose?: MemoryManagerPurpose;
   inspectSources?: boolean;
-  acquireLocalService?: MemoryCoreAcquireLocalService;
+  acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
-  /** Refuse instead of answering from the sidecar index when another plugin owns the slot. */
   requiresMemorySlot?: boolean;
   run: (context: { manager: MemoryManager; cfg: OpenClawConfig; agentId: string }) => Promise<void>;
 }): Promise<OpenClawConfig> {
   const { agent, json } = params.options;
-  // Status owns one aggregate document; single-agent commands report acquisition failures here.
   const onUnavailable = json && !params.allAgents ? defaultRuntime.writeJson : undefined;
   const { config: cfg, diagnostics } = await loadMemoryCommandConfig(
     params.commandName,
     params.purpose === "status" ? "read_only_status" : undefined,
   );
+  params.signal?.throwIfAborted();
   for (const entry of diagnostics) {
     emitMemoryCommandWarning(`[secrets] ${entry}`, json === true);
   }
   const slotOwner = resolveForeignMemorySlotOwner(cfg);
   if (slotOwner && params.requiresMemorySlot) {
     const message = `${params.commandName} reads only Memory Core's sidecar index, but plugins.slots.memory selects "${slotOwner}". Search the selected memory through the agent's memory tools or the ${slotOwner} plugin's own commands.`;
-    defaultRuntime.error(message);
+    defaultRuntime.error(terminalText`${message}`);
     process.exitCode = 1;
     onUnavailable?.({
       ...formatCliJsonFailure(message),
@@ -186,6 +173,9 @@ export async function withMemoryCommand(params: {
     ? resolveMemoryAgentIds(cfg, agent)
     : [resolveMemoryAgent(cfg, agent)];
   for (const agentId of agentIds) {
+    if (params.signal?.aborted) {
+      break;
+    }
     await withManager<MemoryManager>({
       getManager: () =>
         getMemorySearchManager({
@@ -193,26 +183,34 @@ export async function withMemoryCommand(params: {
           agentId,
           purpose: params.purpose,
           inspectSources: params.inspectSources,
+          signal: params.signal,
           acquireLocalService: params.acquireLocalService,
           runInBackgroundContext: params.runInBackgroundContext,
         }),
       onMissing: (error) => {
         if (!error?.trim()) {
+          if (params.signal?.aborted) {
+            return;
+          }
           defaultRuntime.log("Memory search disabled.");
           onUnavailable?.({ agentId, status: "disabled" });
           return;
         }
         const message = `${params.commandName} failed (${agentId}): ${error}`;
-        defaultRuntime.error(message);
+        defaultRuntime.error(terminalText`${message}`);
         process.exitCode = 1;
         onUnavailable?.({ ...formatCliJsonFailure(message), agentId });
       },
       onCloseError: (err) =>
-        defaultRuntime.error(`Memory manager close failed: ${formatErrorMessage(err)}`),
+        defaultRuntime.error(terminalText`Memory manager close failed: ${formatErrorMessage(err)}`),
       close: async (manager) => {
         await manager.close?.();
       },
-      run: async (manager) => params.run({ manager, cfg, agentId }),
+      run: async (manager) => {
+        if (!params.signal?.aborted) {
+          await params.run({ manager, cfg, agentId });
+        }
+      },
     });
   }
   return cfg;

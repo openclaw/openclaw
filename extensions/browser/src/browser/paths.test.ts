@@ -166,7 +166,6 @@ async function prepareUploadPathCase(
   };
 }
 
-// Keep URI/root-precedence cases ordered across ingest and strict use-time validation.
 function registerUploadPathCases(resolver: UploadPathResolver, cases: UploadPathCase[]) {
   for (const [title, scenario, expectedError] of cases) {
     it(title, async () => {
@@ -194,7 +193,7 @@ describe("resolveExistingUploadPaths", () => {
       "Invalid media reference",
     ],
     ["rejects nested absolute inbound media paths", "nested-absolute", directChild],
-    ["rejects files outside both managed upload roots", "outside", "inbound media directory"],
+    ["rejects files outside both managed upload roots", "outside", "uploads directory"],
   ]);
 });
 

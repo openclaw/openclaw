@@ -224,8 +224,6 @@ async function readPublicationState(expected, context) {
   return publication;
 }
 
-// Receipts identify the original operation; only the registry selects what can
-// happen now. Pending work belongs to ClawHub's existing finalizer, not recovery.
 function selectRecoveryOperation(entry, publication) {
   if (publication.state === "published") {
     return "verify";
@@ -271,6 +269,15 @@ async function waitForPublicationState(
       throw new Error(`ClawHub recovery timed out: ${expected.name}.`);
     }
     const state = await readPublicationState(expected, context);
+    if (expected.publicationStatus === "unavailable") {
+      if (state.state === "published") {
+        context.report(describeRecoveryOperation(expected, "verify"));
+        return state;
+      }
+      throw new Error(
+        `ClawHub publication outcome is unknown: ${expected.name}@${expected.version}; receipt missing, registry state ${state.state}, observed attempt ${state.attemptId ?? "unavailable"}. Cannot bind the original attempt; ask the ClawHub operator to reconcile the sealed child run and inventory. No recovery or replacement publication performed.`,
+      );
+    }
     if (recoverAttemptChange) {
       const operation = selectRecoveryOperation(expected, state);
       if (operation !== "recover") {
@@ -317,6 +324,24 @@ async function waitForPublicationState(
   }
 }
 
+/**
+ * @typedef {{name: string, version: string, recoveredFromAttemptId: string, attemptId: string, publicationStatus: string}} ClawHubRecoveryRecord
+ * @typedef {{schemaVersion: number, complete: boolean, recovered: ClawHubRecoveryRecord[]}} ClawHubRecoveryResult
+ */
+
+/**
+ * @param {object} options
+ * @param {unknown} options.manifest
+ * @param {string} options.reason
+ * @param {string} [options.registry]
+ * @param {string} options.token
+ * @param {typeof fetch} [options.fetchImpl]
+ * @param {(milliseconds: number) => Promise<void>} [options.wait]
+ * @param {number} [options.timeoutMilliseconds]
+ * @param {(message: string) => void} [options.report]
+ * @param {() => void | Promise<void>} [options.revalidateAuthority]
+ * @param {(result: ClawHubRecoveryResult) => void | Promise<void>} [options.onProgress]
+ */
 export async function executeClawHubRecoveryManifest({
   manifest: rawManifest,
   reason,
@@ -329,19 +354,19 @@ export async function executeClawHubRecoveryManifest({
     }),
   timeoutMilliseconds = 30 * 60 * 1000,
   report = console.error,
+  revalidateAuthority,
+  onProgress,
 }) {
   const manifest = validateClawHubRecoveryManifest(rawManifest);
   const trimmedReason = reason?.trim();
   if (!trimmedReason || trimmedReason.length > 500 || !token) {
     throw new Error("ClawHub recovery requires a token and a 1-500 character reason.");
   }
-  const unavailable = manifest.packages.find((entry) => entry.publicationStatus === "unavailable");
-  if (unavailable) {
-    throw new Error(
-      `ClawHub package was not staged and has no recoverable attempt: ${unavailable.name}.`,
-    );
-  }
-  const recovered = [];
+  const unresolved = [];
+  /** @type {ClawHubRecoveryResult} */
+  const result = { schemaVersion: 1, complete: false, recovered: [] };
+  const { recovered } = result;
+  await onProgress?.(result);
   for (const entry of manifest.packages) {
     const deadline = Date.now() + timeoutMilliseconds;
     let lastMessage;
@@ -357,11 +382,22 @@ export async function executeClawHubRecoveryManifest({
         lastMessage = message;
       },
     };
-    let publication = await waitForPublicationState(entry, context, deadline, {
-      attemptId: entry.attemptId,
-      recoverAttemptChange: true,
-      recoverLegacyUnpublished: true,
-    });
+    let publication;
+    try {
+      publication = await waitForPublicationState(entry, context, deadline, {
+        attemptId: entry.attemptId,
+        recoverAttemptChange: true,
+        recoverLegacyUnpublished: true,
+      });
+    } catch (error) {
+      if (entry.publicationStatus !== "unavailable") {
+        throw error;
+      }
+      const message = `Unresolved missing ClawHub receipt for ${entry.name}@${entry.version}: ${error instanceof Error ? error.message : String(error)}`;
+      context.report(message);
+      unresolved.push(message);
+      continue;
+    }
     if (publication.state === "published") {
       continue;
     }
@@ -374,6 +410,7 @@ export async function executeClawHubRecoveryManifest({
           publication.attemptId,
         ),
       );
+      await revalidateAuthority?.();
       started = await requestRecovery(
         `/api/v1/publish/attempts/${encodeURIComponent(entry.attemptId)}/recover`,
         {
@@ -424,6 +461,15 @@ export async function executeClawHubRecoveryManifest({
       name: entry.name,
       version: entry.version,
     });
+    const record = {
+      name: entry.name,
+      version: entry.version,
+      recoveredFromAttemptId: entry.attemptId,
+      attemptId: started.attemptId,
+      publicationStatus: started.publicationStatus,
+    };
+    recovered.push(record);
+    await onProgress?.(result);
     if (["blocked", "failed", "expired"].includes(started.publicationStatus)) {
       throw new Error(`ClawHub recovery ${started.publicationStatus}: ${entry.name}.`);
     }
@@ -433,19 +479,26 @@ export async function executeClawHubRecoveryManifest({
         recoverLegacyUnpublished: false,
         staleAttemptId: entry.attemptId,
       });
+      record.publicationStatus = state.state;
+      await onProgress?.(result);
       if (state.state !== "published") {
         throw new Error(`ClawHub recovery ${state.state}: ${entry.name}.`);
       }
     }
-    recovered.push({
-      name: entry.name,
-      version: entry.version,
-      recoveredFromAttemptId: entry.attemptId,
-      attemptId: started.attemptId,
-      publicationStatus: "published",
-    });
   }
-  return { schemaVersion: 1, complete: true, recovered };
+  if (unresolved.length) {
+    throw new Error(
+      `${unresolved.join("\n")}\nIndependent recoveries completed: ${
+        recovered
+          .filter((entry) => entry.publicationStatus === "published")
+          .map((entry) => `${entry.name}@${entry.version}`)
+          .join(", ") || "none"
+      }.`,
+    );
+  }
+  result.complete = true;
+  await onProgress?.(result);
+  return result;
 }
 
 async function main() {
@@ -511,16 +564,23 @@ async function main() {
       JSON.parse(readFileSync(values.manifest, "utf8")),
       JSON.parse(readFileSync(values["run-json"], "utf8")),
     );
+    let outputCreated = false;
     const result = await executeClawHubRecoveryManifest({
       manifest,
       reason: values.reason,
       registry: values.registry,
       token: process.env.CLAWHUB_TOKEN,
+      onProgress: values.output
+        ? (progress) => {
+            mkdirSync(dirname(values.output), { recursive: true });
+            writeFileSync(values.output, `${JSON.stringify(progress, null, 2)}\n`, {
+              flag: outputCreated ? "w" : "wx",
+            });
+            outputCreated = true;
+          }
+        : undefined,
     });
-    if (values.output) {
-      mkdirSync(dirname(values.output), { recursive: true });
-      writeFileSync(values.output, `${JSON.stringify(result, null, 2)}\n`, { flag: "wx" });
-    } else {
+    if (!values.output) {
       console.log(JSON.stringify(result));
     }
     return;
@@ -581,7 +641,13 @@ async function main() {
   }
 }
 
-if (process.argv[1] && isDirectRunUrl(realpathSync(process.argv[1]), import.meta.url)) {
+let invokedAsMain = false;
+if (process.argv[1]) {
+  try {
+    invokedAsMain = isDirectRunUrl(realpathSync(process.argv[1]), import.meta.url);
+  } catch {}
+}
+if (invokedAsMain) {
   try {
     await main();
   } catch (error) {

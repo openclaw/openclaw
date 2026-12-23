@@ -34,6 +34,53 @@ function installed(overrides: Partial<PluginCatalogEntry>): PluginCatalogEntry {
 
 describe("plugin discovery identity and local join", () => {
   it.each([
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: ["web-search", "web-fetch"],
+      publishedOnly: true,
+    },
+    { artifactContracts: undefined, filters: ["web-fetch"], publishedOnly: true },
+    {
+      artifactContracts: { webFetchProviders: ["reader"] },
+      filters: ["web-fetch"],
+      publishedOnly: undefined,
+    },
+    {
+      artifactContracts: { webSearchProviders: ["finder"] },
+      filters: [],
+      publishedOnly: undefined,
+    },
+  ])(
+    "separates selected-release matches from installed declarations: %j",
+    ({ artifactContracts, filters, publishedOnly }) => {
+      const local = catalogState([
+        installed({
+          clawhubPackage: remote.packageName,
+          version: "1.0.0",
+        }),
+      ]);
+      const [row] = joinClawHubPluginCatalog({
+        remote: [{ ...remote, latestVersion: "2.0.0" }],
+        local,
+        capabilityFilter: filters.length
+          ? { slugs: filters, manifests: new Map([["memory-plus", { artifactContracts }]]) }
+          : undefined,
+      });
+      expect(row?.local.installed).toBe(true);
+      expect(row?.local.publishedOnlyCapabilityMatch).toBe(publishedOnly);
+      expect(Value.Check(PluginDiscoveryEntrySchema, row)).toBe(true);
+    },
+  );
+
+  it("keeps third-party prompt text in local detail without requiring runtime inspection", () => {
+    const recommendedPrompts = ["Plan my week. Prioritize commitments."];
+    const plugin = installed({ id: "community-planner", origin: "global", recommendedPrompts });
+    const { detail } = joinLocalPluginDetail({ plugin, local: catalogState([plugin]) });
+    expect(detail.recommendedPrompts).toEqual(recommendedPrompts);
+    expect(Value.Check(PluginDiscoveryDetailSchema, detail)).toBe(true);
+  });
+
+  it.each([
     [false, true],
     [true, true],
     [false, false],
@@ -513,7 +560,7 @@ describe("plugin discovery identity and local join", () => {
     ({ categories }) => {
       const plugin = {
         id: "calendar-local",
-        name: "Memory Calendar",
+        name: categories ? "Memory Cafe\u0301" : "Memory Café",
         description: "Coordinate a local calendar.",
         packageName: "@openclaw/calendar-local",
         installed: false,
@@ -531,7 +578,10 @@ describe("plugin discovery identity and local join", () => {
       } as const;
 
       const matches = joinClawHubPluginCatalog({ ...common, query: "memory" });
-      expect(matches.map((item) => item.catalog.name)).toEqual(["Memory Calendar", "Memory Plus"]);
+      expect(matches.map((item) => item.catalog.name)).toEqual([plugin.name, "Memory Plus"]);
+      const query = categories ? "CAFÉ" : "CAFE\u0301";
+      const filtered = joinClawHubPluginCatalog({ ...common, remote: [], query });
+      expect(filtered.map((item) => item.catalog.name)).toEqual([plugin.name]);
       expect(joinClawHubPluginCatalog({ ...common, remote: [], query: "unrelated" })).toHaveLength(
         0,
       );

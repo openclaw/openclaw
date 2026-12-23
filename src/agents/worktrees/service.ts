@@ -1,47 +1,42 @@
-import { randomUUID } from "node:crypto";
-import fs from "node:fs/promises";
-import path from "node:path";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import { startGitOperationTiming } from "../../infra/git-operation-timing.js";
 import { runGitReadOperation } from "../../infra/git-read-cache.js";
-import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { acquireManagedWorktree } from "./activity.js";
-import {
-  withWorktreeAllocationLease,
-  withWorktreeMutationLease,
-  type WorktreeAllocationGuard,
-} from "./allocation.js";
-import {
-  logWorktreeBase,
-  resolveWorktreeCreationBase,
-  withWorktreeBasePreparation,
-} from "./base-ref.js";
+import { withWorktreeMutationLease, type WorktreeAllocationGuard } from "./allocation.js";
+import { withWorktreeBasePreparation } from "./base-ref.js";
 import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import {
-  directorySizeBytes,
   estimateWorktreeGitBytes,
   requireAllocationSpace,
   retryWorktreeCapacityReleases,
-  WORKTREE_SETUP_HEADROOM_BYTES,
 } from "./capacity.js";
-import { resolveWorktreeSourceProfile } from "./checkout-profiles.js";
-import { addManagedWorktree } from "./checkout.js";
+import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { ensureEmptyWorktreeSource, removeUnusedEmptyWorktreeSource } from "./empty-source.js";
-import { hasWorktreeUnknownOutcome, WorktreePendingContentionError } from "./errors.js";
-import { collectRetiredWorktreeArtifacts } from "./gc-artifacts.js";
+import {
+  hasWorktreeUnknownOutcome,
+  WorktreePendingContentionError,
+  WorktreeRemovalLockError,
+} from "./errors.js";
+import { collectRetiredWorktreeArtifacts, type WorktreeOrphanCleanup } from "./gc-artifacts.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import { autoRemovalProtectionReason, type WorktreeCleanupDeferrals } from "./gc-protection.js";
 import {
   createWorktreeGcRemoval,
   removeWorktreeIfLossless,
-  type WorktreeCleanupOwnerPolicy,
+  type ManagedWorktreeGcParams,
+  type WorktreeLosslessRemovalOptions,
 } from "./gc-removal.js";
 import { createWorktreeGcPrefilter, lockState, unlockWorktree } from "./git-lock.js";
 import { createWorktreeGitMaintenance } from "./git-maintenance.js";
-import { commandError, worktreePathExists, runGit } from "./git.js";
+import { worktreePathExists } from "./git.js";
 import { validateName } from "./name.js";
-import { worktreeOwnerMatches } from "./owner.js";
+import {
+  admitWorktreeCreation,
+  isCliNativeWorktreeOwner,
+  withManagedWorktreeOwnerGit,
+  worktreeOwnerMatches,
+} from "./owner.js";
 import { readPendingWorktrees, reservePendingWorktree } from "./pending-slots.js";
 import {
   timeWorktreePreparationPhase,
@@ -55,34 +50,45 @@ import {
   readLiveRegistryWorktreeByPath,
   readLiveRegistryWorktreeByOwner,
 } from "./registry-read.js";
-import { deferFailedWorktreeRemoval, isWorktreeRemovalTimeout } from "./registry-retirement.js";
 import {
   assertWorktreeRemovalAvailable,
   insertRegistryWorktree,
-  createWorktreeRemovalClaimsGuard,
   updateRegistryWorktree,
 } from "./registry.js";
-import { assertExactStateOwner } from "./removal-git.js";
-import { removeSettledManagedWorktree, type RemoveWorktreeParams } from "./removal.js";
+import { readRetiredCheckoutBacklog } from "./removal-git.js";
 import {
+  claimManagedRemoval,
+  removeManagedWorktreeWithAllocation,
+  type RemoveWorktreeParams,
+} from "./removal.js";
+import {
+  resolveRegisteredRepository,
   resolveRepository,
   resolveRepositoryIdentity,
   type ResolvedRepository,
 } from "./repository-paths.js";
 import {
+  advanceManagedTemplate,
   completeRepositoryWorktreeSetup,
-  type MaterializedRepositoryWorktree,
+  materializeRepositoryWorktree,
 } from "./repository-setup.js";
-import { captureWorktreeRunEndContext, withWorktreeRunEnd } from "./run-end-lifecycle.js";
+import { IDLE_GC_MS } from "./retention.js";
+import {
+  captureWorktreeRunEndContext,
+  withWorktreeRunEnd,
+  onManagedTemplateUsed,
+  recordManagedTemplateUse,
+} from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { reapWorktreeRunLeases } from "./run-lease-store.js";
-import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
+import { abortWorktreeRemoval } from "./run-lease.js";
 import { reconcileListedWorktrees } from "./service-list.js";
 import {
   removeFailedWorktree,
   createWithWorktreeAllocation,
   reserveOwnedWorktree,
   prepareWorktreeDestination,
+  prepareWorktreeRepository,
   readWorktreeGitInventory,
   findWorktreeByName,
   rebindLiveWorktreeRepository,
@@ -90,17 +96,17 @@ import {
   withWorktreeSources,
   type RepositoryCreationParams,
 } from "./service-preparation.js";
-import {
-  exactStateRetirementSchema,
-  type ExactStateRetirement,
-} from "./snapshot-exact-state-contract.js";
+import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
+import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
+import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import {
-  restoreManagedWorktreeSnapshot,
-  requireManagedWorktreeRestoreRecord,
-} from "./snapshot-restore.js";
-import { collectWorktreeTemplates } from "./template-cache.js";
+  collectRetiredWorktreeTemplates,
+  collectWorktreeTemplates,
+  type RetiredWorktreeTemplateCursor,
+} from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
+import type { ManagedTemplateRequest } from "./template-registry.js";
 import type {
   CreateEmptyManagedWorktreeParams,
   CreateManagedWorktreeParams,
@@ -123,8 +129,7 @@ export {
   type WorktreeRemovalFailureReason,
 } from "./removal-errors.js";
 
-export const IDLE_GC_MS = 7 * 24 * 60 * 60 * 1000; // Idle worktrees remain restorable after automatic cleanup.
-export const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // Snapshot refs expire with their registry affordance.
+export const SNAPSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const WORKTREE_GC_INTERVAL_MS = 60 * 60 * 1000;
 
 export { WorktreeRepositoryError } from "./errors.js";
@@ -135,56 +140,119 @@ type ServiceOptions = {
   getConfig?: () => OpenClawConfig;
 };
 
-type ManagedWorktreeGcParams = WorktreeCleanupOwnerPolicy &
-  WorktreeMutationGuard & {
-    checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
-  };
-
 type WorktreeCreation =
   | ManagedWorktreeCreationOutcome
   | (() => Promise<ManagedWorktreeCreationOutcome>);
 
-async function claimManagedRemoval(
-  env: NodeJS.ProcessEnv,
-  record: ManagedWorktreeRecord,
-  params: RemoveWorktreeParams,
-): Promise<string> {
-  const token = params.claimToken ?? randomUUID();
-  const claim = () =>
-    claimWorktreeRemoval(env, {
-      worktreeId: record.id,
-      token,
-      assertCurrent: params.commitGuard,
-      workerAuthority: {
-        ...params.workerAuthority,
-        assertCurrent: params.workerAuthority
-          ? params.workerAuthority.assertCurrent
-          : params.commitGuard,
-        predicates: [...(params.workerAuthority?.predicates ?? []), { kind: "binding", record }],
-      },
+async function runTemplateCleanup(
+  {
+    progress,
+    checkpoint,
+    assertCurrent,
+    retired,
+  }: {
+    progress: WorktreeGcProgress;
+    checkpoint: ManagedWorktreeGcParams["checkpoint"];
+    assertCurrent: () => void;
+    retired?: boolean;
+  },
+  collect: (onError: (error: unknown, id: string) => Promise<void>) => Promise<void>,
+): Promise<void> {
+  let checkpointing = false;
+  try {
+    await collect(async (error, id) => {
+      progress.error("templates", error, id);
+      checkpointing = true;
+      await checkpoint?.(progress.result);
+      assertCurrent();
+      checkpointing = false;
     });
-  await (params.withOwnerMutation ? params.withOwnerMutation(claim) : claim());
-  return token;
+  } catch (error) {
+    // A failed checkpoint belongs to the job, not to the removal that just finished.
+    if (checkpointing) {
+      throw error;
+    }
+    assertCurrent();
+    progress.error("templates", error);
+    log.warn(`${retired ? "retired " : ""}worktree template cleanup deferred: ${String(error)}`);
+  }
 }
 
 export class ManagedWorktreeService {
-  private readonly env: NodeJS.ProcessEnv;
+  private readonly envOverride: NodeJS.ProcessEnv | undefined;
   private readonly getConfig: ServiceOptions["getConfig"];
   private readonly capacity: ReturnType<typeof createWorktreeCapacityOwner>;
   private readonly cleanupDeferrals: WorktreeCleanupDeferrals = new Map();
-  private readonly orphanCleanupFailures: Parameters<
-    typeof collectRetiredWorktreeArtifacts
-  >[0]["orphanFailures"] = new Map();
-  private readonly maintainGit: ReturnType<typeof createWorktreeGitMaintenance>;
+  private readonly orphanCleanup: WorktreeOrphanCleanup = { failures: new Map() };
+  private readonly retiredTemplateCursor: RetiredWorktreeTemplateCursor = {};
+  private artifactSweeps = 0;
+  readonly maintainGit: ReturnType<typeof createWorktreeGitMaintenance>;
 
   constructor(options: ServiceOptions = {}) {
-    this.env = options.env ?? process.env;
+    this.envOverride = options.env;
     this.getConfig = options.getConfig;
-    this.maintainGit = createWorktreeGitMaintenance(this.env);
+    this.maintainGit = createWorktreeGitMaintenance(this.envOverride, () =>
+      (this.getConfig ?? getRuntimeConfig)(),
+    );
     this.capacity = createWorktreeCapacityOwner({
-      env: this.env,
+      env: this.envOverride,
       getConfig: this.getConfig,
     });
+  }
+
+  private get env(): NodeJS.ProcessEnv {
+    return this.envOverride ?? process.env;
+  }
+
+  onTemplateUsed(listener: (repoRoot: string) => void): () => void {
+    return onManagedTemplateUsed(this.env, listener);
+  }
+
+  async prewarm(
+    request: ManagedTemplateRequest & { targetCommit: string },
+    params: WorktreeMutationGuard,
+  ): Promise<boolean> {
+    const config = this.getConfig?.();
+    if (
+      config?.worktreeAcceleration === false ||
+      (await isSandboxWritableWorktreeSource(
+        request.template,
+        config ?? getRuntimeConfig(),
+        this.env,
+      ))
+    ) {
+      return false;
+    }
+    return await withWorktreeRunEnd(this.env, () =>
+      withWorktreeMutationLease(
+        { ...params, env: this.env, id: `prewarm:${request.template.cacheKey}` },
+        (guard) =>
+          withWorktreeSources(this.env, async (retainRepository) => {
+            const repository = await resolveRegisteredRepository(request.template.repoRoot);
+            if (repository.commonDir !== request.template.commonDir) {
+              return false;
+            }
+            await retainRepository({ ...guard, repository });
+            const commit = request.targetCommit;
+            const bytes = await estimateWorktreeGitBytes(repository.repoRoot, commit, {
+              signal: guard.signal,
+              assertCurrent: guard.commitGuard,
+              preparationKey: commit,
+              idleIoPriority: guard.idleIoPriority,
+            });
+            await advanceManagedTemplate(this.env, request, guard, (cloneBytes) =>
+              requireAllocationSpace(
+                guard,
+                this.env,
+                request.template.worktreeRoot,
+                repository,
+                cloneBytes ?? 2 * bytes,
+              ),
+            );
+            return true;
+          }),
+      ),
+    );
   }
 
   async create(params: CreateManagedWorktreeParams): Promise<ManagedWorktreeRecord> {
@@ -194,24 +262,23 @@ export class ManagedWorktreeService {
   async createWithOutcome(
     params: CreateManagedWorktreeParams,
   ): Promise<ManagedWorktreeCreationOutcome & { sourceRoot: string }> {
-    return withWorktreePreparationTiming("managed", () =>
-      withWorktreeRunEnd(this.env, async () => {
-        params.signal?.throwIfAborted();
-        const repository = await resolveRepository(params.repoRoot);
-        const outcome = await withWorktreeBasePreparation(repository, async (prepareBase) =>
-          createWithWorktreeAllocation(
-            { ...params, env: this.env },
-            async (guard, publication) =>
-              await withWorktreeSources(this.env, async (retainRepository) => {
-                const retainSources = await retainRepository({ ...params, ...guard, repository });
-                const gitInventory = await readWorktreeGitInventory(
-                  repository.repoRoot,
-                  params.name,
-                );
-                const owned = { ...params, ...guard, retainSources, prepareBase, gitInventory };
-                const creation = await this.withAllocationLease(owned, (allocation) =>
-                  reserveOwnedWorktree(
-                    { ...owned, ...allocation },
+    return withManagedWorktreeOwnerGit(params, () =>
+      withWorktreePreparationTiming("managed", () =>
+        withWorktreeRunEnd(this.env, async () => {
+          const repository = await prepareWorktreeRepository(params, this.env);
+          const outcome = await withWorktreeBasePreparation(repository, async (prepareBase) =>
+            createWithWorktreeAllocation(
+              { ...params, env: this.env },
+              async (guard, publication) =>
+                await withWorktreeSources(this.env, async (retainRepository) => {
+                  const retainSources = await retainRepository({ ...params, ...guard, repository });
+                  const gitInventory = await readWorktreeGitInventory(
+                    repository.repoRoot,
+                    params.name,
+                  );
+                  const owned = { ...params, ...guard, retainSources, prepareBase, gitInventory };
+                  const creation = await reserveOwnedWorktree(
+                    owned,
                     repository,
                     this.env,
                     (current, name, slots) =>
@@ -223,15 +290,15 @@ export class ManagedWorktreeService {
                         publication,
                         slots,
                       ),
-                  ),
-                );
-                return typeof creation === "function" ? await creation() : creation;
-              }),
-            (record) => this.rollbackPreparation(record, params.withRollback),
-          ),
-        );
-        return { ...outcome, sourceRoot: repository.sourceRoot };
-      }),
+                  );
+                  return typeof creation === "function" ? await creation() : creation;
+                }),
+              (record) => this.rollbackPreparation(record, params.withRollback),
+            ),
+          );
+          return { ...outcome, sourceRoot: repository.sourceRoot };
+        }),
+      ),
     );
   }
 
@@ -246,18 +313,18 @@ export class ManagedWorktreeService {
       withWorktreeRunEnd(this.env, async () => {
         let sourceRoot: string | undefined;
         try {
-          return await createWithWorktreeAllocation(
-            { ...params, env: this.env },
-            async (guard, publication) =>
-              withWorktreeSources(this.env, async (retainRepository) => {
-                const creation = await this.withAllocationLease(
-                  { ...params, ...guard },
-                  async (allocation) => {
+          return await withWorktreeMutationLease(
+            { ...params, env: this.env, id: `empty-source:${params.ownerId}` },
+            (source) =>
+              createWithWorktreeAllocation(
+                { ...params, ...source, env: this.env },
+                async (guard, publication) =>
+                  withWorktreeSources(this.env, async (retainRepository) => {
                     const repoRoot = await ensureEmptyWorktreeSource({
                       env: this.env,
                       ownerId: params.ownerId,
-                      signal: allocation.signal,
-                      commitGuard: allocation.commitGuard,
+                      signal: guard.signal,
+                      commitGuard: guard.commitGuard,
                     });
                     sourceRoot = repoRoot;
                     const repository = await resolveRepository(repoRoot);
@@ -271,8 +338,8 @@ export class ManagedWorktreeService {
                       gitInventory,
                     };
                     const retainSources = await retainRepository({ ...prepared, repository });
-                    return await reserveOwnedWorktree(
-                      { ...prepared, ...allocation, retainSources },
+                    const creation = await reserveOwnedWorktree(
+                      { ...prepared, retainSources },
                       repository,
                       this.env,
                       (current, name, slots) =>
@@ -285,25 +352,19 @@ export class ManagedWorktreeService {
                           slots,
                         ),
                     );
-                  },
-                );
-                return typeof creation === "function" ? await creation() : creation;
-              }),
-            (record) => this.rollbackPreparation(record, params.withRollback),
+                    return typeof creation === "function" ? await creation() : creation;
+                  }),
+                (record) => this.rollbackPreparation(record, params.withRollback),
+              ),
           );
         } catch (error) {
           if (sourceRoot) {
             const repoRoot = sourceRoot;
             try {
-              // Cancellation retires caller authority. Reacquire allocation ownership
-              // before cleaning a source that never received a registry record.
-              await this.withAllocationLease({}, async (guard) => {
-                await removeUnusedEmptyWorktreeSource({
-                  env: this.env,
-                  record: { repoRoot, ownerKind: "session", ownerId: params.ownerId },
-                  signal: guard.signal,
-                  commitGuard: () => guard.commitGuard?.(),
-                });
+              await removeUnusedEmptyWorktreeSource({
+                env: this.env,
+                record: { repoRoot, ownerKind: "session", ownerId: params.ownerId },
+                commitGuard: () => {},
               });
             } catch (cleanupError) {
               throw new AggregateError(
@@ -324,8 +385,7 @@ export class ManagedWorktreeService {
     withRollback?: CreateManagedWorktreeParams["withRollback"],
   ): Promise<void> {
     return withWorktreeRunEnd(this.env, async () => {
-      // Match creation's allocation → checkout order, without retaining a canceled caller.
-      await this.withAllocationLease({ id: prepared.id }, async (allocation) => {
+      await withWorktreeMutationLease({ id: prepared.id, env: this.env }, async (allocation) => {
         const remove = async (assertCheckoutCurrent?: () => void) => {
           const commitGuard = () => {
             allocation.commitGuard?.();
@@ -352,12 +412,10 @@ export class ManagedWorktreeService {
           ) {
             throw new Error("Worktree changed before preparation rollback; checkout preserved.");
           }
-          // The existing removal claim owns later changes, including its recovery snapshot.
-          await this.removeWithAllocation(
+          await removeManagedWorktreeWithAllocation(
             {
               id: prepared.id,
               reason: "session-create-failed",
-              // Restored data requires a fresh recovery snapshot before checkout deletion.
               allowSnapshotLoss: prepared.snapshotRef === undefined,
               signal: allocation.signal,
               commitGuard,
@@ -371,19 +429,17 @@ export class ManagedWorktreeService {
               rollbackGuard: allocation.rollbackGuard,
               requireDiskSpace: allocation.requireDiskSpace,
             },
+            {
+              env: this.env,
+              getConfig: this.getConfig ?? getRuntimeConfig,
+              snapshotRetentionMs: SNAPSHOT_RETENTION_MS,
+            },
             undefined,
           );
         };
         await (withRollback ? withRollback(remove) : remove());
       });
     });
-  }
-
-  private async withAllocationLease<T>(
-    params: WorktreeMutationGuard & { id?: string },
-    run: (guard: WorktreeAllocationGuard) => Promise<T>,
-  ): Promise<T> {
-    return await withWorktreeAllocationLease({ ...params, env: this.env }, run);
   }
 
   private async reserveForRepository(
@@ -406,22 +462,22 @@ export class ManagedWorktreeService {
       if (collision.state === "pending" && worktreeOwnerMatches(collision.record, params)) {
         throw new WorktreePendingContentionError(collision.record.id);
       }
+      const conflict = (await params.gitInventory.hasBranch(
+        `refs/heads/${collision.record.branch}`,
+      ))
+        ? `branch already exists: ${collision.record.branch}. `
+        : "";
       throw new Error(
-        `Interrupted worktree creation retained at ${collision.record.path}; inspect its Git registration and choose an unused name before retrying.`,
+        `${conflict}Interrupted worktree creation retained at ${collision.record.path}; inspect its Git registration and choose an unused name before retrying.`,
       );
     }
     const suppliedName = params.name === undefined ? undefined : validateName(params.name);
-    // Names belong to the repository across storage roots. Reuse and restore must
-    // keep their recorded paths even when the new allocation volume is unavailable.
     const existing = suppliedName
       ? await findWorktreeByName(this.env, repository.fingerprint, suppliedName)
       : undefined;
     if (existing && params.profiles?.length) {
       throw new Error("Source profiles require a new worktree; choose an unused --name.");
     }
-    // Name reuse only ever adopts the caller's own record. Without this guard a
-    // caller-chosen name could bind a new owner to another session's or a
-    // manual checkout and run inside it.
     if (
       existing &&
       (!existing.removedAt || existing.snapshotRef) &&
@@ -433,8 +489,12 @@ export class ManagedWorktreeService {
     }
     if (existing && existing.removedAt === undefined) {
       if (await worktreePathExists(existing.path)) {
+        const record = await rebindLiveWorktreeRepository(this.env, existing, {
+          ...allocation,
+          admitCreation: params.admitCreation,
+        });
         return {
-          record: await rebindLiveWorktreeRepository(this.env, existing, allocation),
+          record,
           materialized: false,
         };
       }
@@ -454,11 +514,9 @@ export class ManagedWorktreeService {
       );
     }
     if (existing && existing.removedAt !== undefined && existing.snapshotRef) {
-      const record = await withWorktreeMutationLease(
-        { ...allocation, env: this.env, id: existing.id },
-        (guard) => this.restoreWithAllocation({ ...guard, id: existing.id }),
-      );
-      publication.record = { ...record };
+      await admitWorktreeCreation(params, existing);
+      const record = await this.restore({ ...allocation, id: existing.id });
+      publication.record = record;
       return { record, materialized: true };
     }
     const destination = await prepareWorktreeDestination({
@@ -466,12 +524,12 @@ export class ManagedWorktreeService {
       configuredRoot: this.getConfig?.().worktreeRoot,
       repository,
       gitInventory: params.gitInventory,
-      owner: params,
+      pendingSlots: slots,
       suppliedName,
       suggestedName: params.suggestedName ?? inferredName,
+      worktreeId: publication.id,
     });
     await params.retainSources([destination.worktreePath]);
-    await this.capacity.admit(allocation);
     const createdAt = Date.now();
     const pending: ManagedWorktreeRecord = {
       id: publication.id,
@@ -486,13 +544,46 @@ export class ManagedWorktreeService {
       createdAt,
       lastActiveAt: createdAt,
     };
-    publication.pending = pending;
-    await reservePendingWorktree(this.env, pending, allocation.workerAuthority);
+    await admitWorktreeCreation(params, pending);
     return () =>
-      this.createReservedRepository(params, repository, destination, pending, publication);
+      this.createRepositoryWorktree(params, repository, destination, pending, publication);
   }
 
-  private async createReservedRepository(
+  private async reserveRepositorySlot(
+    params: WorktreeAllocationGuard,
+    pending: ManagedWorktreeRecord,
+    publication: WorktreeCreationPublication,
+  ): Promise<void> {
+    await this.capacity.withAllocation(
+      { ...params, env: this.env, id: `branches:${pending.repoRoot}` },
+      async (admission) => {
+        const currentSlots = await readPendingWorktrees(this.env);
+        const currentRecords = await readRegistryWorktrees(this.env, {
+          liveOnly: true,
+          reservationCandidatesFor: pending,
+        });
+        const currentCollision =
+          currentRecords.find(
+            (record) =>
+              (pending.ownerId && worktreeOwnerMatches(record, pending)) ||
+              (record.repoFingerprint === pending.repoFingerprint && record.name === pending.name),
+          ) ??
+          currentSlots.find(
+            ({ record, state }) =>
+              (state === "pending" && pending.ownerId && worktreeOwnerMatches(record, pending)) ||
+              (record.repoFingerprint === pending.repoFingerprint && record.name === pending.name),
+          )?.record;
+        if (currentCollision) {
+          throw new WorktreePendingContentionError(currentCollision.id);
+        }
+        await this.capacity.admit(admission);
+        publication.pending = pending;
+        await reservePendingWorktree(this.env, pending, admission.workerAuthority);
+      },
+    );
+  }
+
+  private async createRepositoryWorktree(
     params: RepositoryCreationParams,
     repository: ResolvedRepository,
     destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
@@ -502,11 +593,14 @@ export class ManagedWorktreeService {
     let prepared = false;
     try {
       const materialized = await withWorktreeSource(params, async (current) => {
-        const created = await this.materializeRepositoryWorktree(
+        const created = await materializeRepositoryWorktree(
           { ...current, retainSources: params.retainSources, prepareBase: params.prepareBase },
+          this.env,
           repository,
           destination,
           publication.id,
+          () => this.reserveRepositorySlot(current, pending, publication),
+          () => (this.getConfig ?? getRuntimeConfig)(),
         );
         prepared = true;
         return created;
@@ -514,8 +608,7 @@ export class ManagedWorktreeService {
       const provisionedPaths = await timeWorktreePreparationPhase("provision", () =>
         completeRepositoryWorktreeSetup(params, this.env, repository, materialized),
       );
-      // Pending → live preserves the slot count; retained checkout custody owns publication.
-      return await timeWorktreePreparationPhase("publication", () =>
+      const result = await timeWorktreePreparationPhase("publication", () =>
         withWorktreeSource(params, async (current) => {
           current.signal?.throwIfAborted();
           current.commitGuard?.();
@@ -533,6 +626,14 @@ export class ManagedWorktreeService {
           return { record, materialized: true };
         }),
       );
+      if (materialized.recipe && !isCliNativeWorktreeOwner(params)) {
+        try {
+          recordManagedTemplateUse(this.env, materialized.recipe);
+        } catch (error) {
+          log.warn(`worktree template refresh unavailable: ${String(error)}`);
+        }
+      }
+      return result;
     } catch (error) {
       const failures = [error];
       if (prepared && !publication.record && !hasWorktreeUnknownOutcome(error)) {
@@ -578,143 +679,12 @@ export class ManagedWorktreeService {
     }
   }
 
-  private async materializeRepositoryWorktree(
-    params: Omit<RepositoryCreationParams, "gitInventory">,
-    repository: ResolvedRepository,
-    destination: Awaited<ReturnType<typeof prepareWorktreeDestination>>,
-    worktreeId: string,
-  ): Promise<MaterializedRepositoryWorktree> {
-    const { root, worktreePath, branch } = destination;
-    // Default-base resolution fetches remote refs; it is an effect, not just discovery.
-    params.signal?.throwIfAborted();
-    params.commitGuard?.();
-    await requireAllocationSpace(params, this.env, worktreePath, repository);
-    params.commitGuard?.();
-    const base = await timeWorktreePreparationPhase("base", () =>
-      resolveWorktreeCreationBase(repository.repoRoot, params),
-    );
-    params.onProgress?.("checkout");
-    let gitBytes = 0;
-    const provisionedBytes =
-      params.provisionIgnoredFiles === false
-        ? 0
-        : (
-            await runGitWorkerOperation(
-              {
-                type: "worktree.provisioning-inspection",
-                input: { sourceRoot: repository.sourceRoot },
-              },
-              { signal: params.signal, assertCurrent: params.commitGuard },
-            )
-          ).estimatedBytes;
-    const setupStat =
-      params.runSetupScript === false
-        ? undefined
-        : await fs
-            .stat(path.join(repository.sourceRoot, ".openclaw", "worktree-setup.sh"))
-            .catch(() => undefined);
-    const runRepositorySetup = setupStat?.isFile() === true && (setupStat.mode & 0o111) !== 0;
-    const onPromptReady =
-      params.onPromptReady &&
-      !runRepositorySetup &&
-      !(await worktreePathExists(path.join(repository.sourceRoot, ".worktreeinclude")))
-        ? params.onPromptReady
-        : undefined;
-    const setupBytes = runRepositorySetup
-      ? Math.max(
-          WORKTREE_SETUP_HEADROOM_BYTES,
-          await directorySizeBytes(repository.sourceRoot, {
-            signal: params.signal,
-            assertCurrent: params.commitGuard,
-          }),
-        )
-      : 0;
-    params.signal?.throwIfAborted();
-    params.commitGuard?.();
-    const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
-    const addCheckout = async () => {
-      const sourceProfile = params.profiles?.length
-        ? await resolveWorktreeSourceProfile(repository.repoRoot, gitBase, params.profiles, {
-            signal: params.signal,
-            commitGuard: () => params.commitGuard?.(),
-          })
-        : undefined;
-      params.signal?.throwIfAborted();
-      params.commitGuard?.();
-      await fs.mkdir(root, { recursive: true });
-      return await addManagedWorktree({
-        env: this.env,
-        now: Date.now,
-        waitBudget: params.waitBudget,
-        enabled: this.getConfig?.().worktreeAcceleration !== false,
-        repoRoot: repository.repoRoot,
-        commonDir: repository.commonDir,
-        worktreeRoot: path.dirname(root),
-        destination: worktreePath,
-        sourceOnly: params.provisionIgnoredFiles === false,
-        branch,
-        base: sourceProfile?.commit ?? gitBase,
-        sourceProfile,
-        ...(onPromptReady
-          ? {
-              onPromptReady: async (commit: string) =>
-                onPromptReady({
-                  id: worktreeId,
-                  path: worktreePath,
-                  branch,
-                  repoRoot: repository.repoRoot,
-                  commit,
-                }),
-            }
-          : {}),
-        prepareCommit: async (commit) => {
-          const guard = { signal: params.signal, assertCurrent: params.commitGuard };
-          await logWorktreeBase(repository.repoRoot, base, commit, {
-            worktreePath,
-            ownerId: params.ownerId,
-            now: Date.now(),
-            ...guard,
-          });
-          return (gitBytes = await estimateWorktreeGitBytes(repository.repoRoot, commit, {
-            ...guard,
-            preparationKey: base.preparationKey,
-          }));
-        },
-        requireSpace: (cloneBytes) =>
-          requireAllocationSpace(
-            params,
-            this.env,
-            worktreePath,
-            repository,
-            (cloneBytes ?? 2 * gitBytes) + 2 * provisionedBytes + setupBytes,
-          ),
-        signal: params.signal,
-        commitGuard: () => params.commitGuard?.(),
-        rollbackGuard: params.rollbackGuard,
-      });
-    };
-    const added = await timeWorktreePreparationPhase("checkout", addCheckout);
-    params.signal?.throwIfAborted();
-    params.commitGuard?.();
-    if (added.code !== 0) {
-      throw commandError("git worktree add", added);
-    }
-    return {
-      worktreePath,
-      recordBase: base.recordRef,
-      provisionedBytes,
-      setupBytes,
-      runRepositorySetup,
-    };
-  }
-
   async list(): Promise<ManagedWorktreeRecord[]> {
     return await withWorktreeRunEnd(this.env, async () =>
       reconcileListedWorktrees(this.env, await readRegistryWorktrees(this.env)),
     );
   }
 
-  /** Returns persisted worktree facts without probing paths or mutating lifecycle state. */
   listRegistryRecords = (): Promise<ManagedWorktreeRecord[]> => readRegistryWorktrees(this.env);
 
   async findLiveByOwner(
@@ -728,13 +698,7 @@ export class ManagedWorktreeService {
     );
   }
 
-  /** Resolves the repository facts shared by managed worktrees and project discovery. */
-  async resolveRepositoryIdentity(repoRoot: string): Promise<{
-    checkoutRoot: string;
-    repoRoot: string;
-    originUrl: string;
-    fingerprint: string;
-  }> {
+  async resolveRepositoryIdentity(repoRoot: string) {
     return await resolveRepositoryIdentity(repoRoot);
   }
 
@@ -742,11 +706,6 @@ export class ManagedWorktreeService {
     return await runGitReadOperation({ type: "repository.identities", input: { roots } });
   }
 
-  /**
-   * Lists selectable base refs for a repository without touching the network.
-   * Base-ref pickers must stay snappy; resolveWorktreeBase() still fetches on create
-   * when no explicit ref is chosen.
-   */
   async listRepositoryBranches(
     repoRoot: string,
     options: { includeRepositoryStatus?: boolean } = {},
@@ -788,11 +747,10 @@ export class ManagedWorktreeService {
         }
         params = { ...params, exactState: exactStateRetirementSchema.parse(params.exactState) };
       }
-      let removalPath: string | undefined;
+      let removalError: unknown;
       let deferral: WorktreeRemovalDeferral | undefined;
       const timing = startGitOperationTiming("worktree-removal", log, () => ({
         id: params.id,
-        path: removalPath,
         deferred: deferral ?? false,
       }));
       let outcome: "returned" | "threw" = "threw";
@@ -801,12 +759,12 @@ export class ManagedWorktreeService {
           params.id,
           await readRegistryWorktreeForMutation({ ...params, env: this.env }),
         );
-        removalPath = record.path;
-        // A session mutation must not wait on a remover that needs its final publication fence.
+        if (record.cleanup?.state === "preserved" && !params.retryPreserved) {
+          outcome = "returned";
+          return { removed: false, preserved: record.cleanup };
+        }
         assertWorktreeRemovalAvailable(this.env, record.id, params.claimToken);
         if (params.withOwnerMutation && !params.claimToken) {
-          // Publish custody before taking the checkout lease: a session delete/restore
-          // must reject this claim instead of holding the lifecycle while awaiting us.
           params = { ...params, claimToken: await claimManagedRemoval(this.env, record, params) };
         }
         const result = await withWorktreeMutationLease(
@@ -814,9 +772,22 @@ export class ManagedWorktreeService {
           async (guard) => {
             timing?.markPhase();
             try {
-              return await this.removeWithAllocation({ ...params, ...guard }, timing, (value) => {
-                deferral = value;
-              });
+              return await removeManagedWorktreeWithAllocation(
+                { ...params, ...guard },
+                {
+                  env: this.env,
+                  getConfig: this.getConfig ?? getRuntimeConfig,
+                  snapshotRetentionMs: SNAPSHOT_RETENTION_MS,
+                  callerSignal: params.signal,
+                },
+                timing,
+                (value) => {
+                  deferral = value;
+                },
+              );
+            } catch (error) {
+              timing?.markRemovalFailure(error, params.signal, guard.signal);
+              throw error;
             } finally {
               timing?.markRemovalStage();
               timing?.markPhase();
@@ -826,116 +797,15 @@ export class ManagedWorktreeService {
         outcome = "returned";
         return result;
       } catch (error) {
+        removalError = error;
         if (params.withOwnerMutation && params.claimToken && !hasWorktreeUnknownOutcome(error)) {
           await abortWorktreeRemoval(this.env, params.id, params.claimToken);
         }
         throw error;
       } finally {
-        timing?.finish(outcome);
+        timing?.finish(outcome, removalError);
       }
     });
-  }
-
-  private async removeWithAllocation(
-    params: RemoveWorktreeParams & WorktreeAllocationGuard,
-    timing: ReturnType<typeof startGitOperationTiming>,
-    onDeferred?: (value: WorktreeRemovalDeferral | undefined) => void,
-  ): Promise<RemoveManagedWorktreeResult> {
-    timing?.markRemovalStage("preparation");
-    params.signal?.throwIfAborted();
-    params.commitGuard?.();
-    const record = requireActiveWorktreeRecord(
-      params.id,
-      await readRegistryWorktreeForMutation({ ...params, env: this.env }),
-    );
-    if (params.exactState) {
-      assertExactStateOwner(record, params.exactState);
-      const pending = await runGit(
-        record.repoRoot,
-        ["show-ref", "--verify", "--quiet", `refs/openclaw/removals/${record.id}`],
-        { signal: params.signal, beforeRun: params.commitGuard },
-      );
-      if (pending.code === 0) {
-        throw new Error(
-          "Previous worktree removal may be incomplete; source and recovery snapshot preserved",
-        );
-      }
-      if (pending.code !== 1) {
-        throw commandError("git show-ref", pending);
-      }
-    }
-    const claimToken = params.claimToken ?? (await claimManagedRemoval(this.env, record, params));
-    createWorktreeRemovalClaimsGuard(this.env, [record.id], claimToken)();
-    try {
-      const { withSettledLocalWorkspace } =
-        await import("../../gateway/worker-environments/local-workspace-projection.js");
-      return await withSettledLocalWorkspace(
-        {
-          worktree: record,
-          env: this.env,
-          assertCurrent: params.commitGuard,
-          workerAuthority: params.workerAuthority,
-          retireRuntime: true,
-        },
-        (accepted) =>
-          removeSettledManagedWorktree(
-            {
-              ...params,
-              claimToken,
-              workerAuthority: {
-                ...params.workerAuthority,
-                ...accepted?.workerAuthority,
-                leaseSet: accepted?.workerAuthority.leaseSet ?? params.workerAuthority.leaseSet,
-              },
-              commitGuard: () => {
-                params.commitGuard?.();
-                accepted?.assertCurrent();
-              },
-            },
-            {
-              env: this.env,
-              getConfig: this.getConfig ?? getRuntimeConfig,
-              snapshotRetentionMs: SNAPSHOT_RETENTION_MS,
-            },
-            timing,
-            accepted?.prepareArchive,
-          ),
-      );
-    } catch (error) {
-      timing?.markRemovalFailure();
-      timing?.markRemovalStage("finalization");
-      if (hasWorktreeUnknownOutcome(error)) {
-        throw error;
-      }
-      let failure = error;
-      try {
-        if (timing && isWorktreeRemovalTimeout(error)) {
-          const progress = timing.removalProgress();
-          const deferred = await deferFailedWorktreeRemoval({
-            env: this.env,
-            id: record.id,
-            ...progress,
-            reason: `Git ${progress.stage} timed out; cleanup deferred`,
-            now: Date.now(),
-            previousAttempts: record.gcRetry?.attempts ?? 0,
-            claimToken,
-            assertCurrent: params.rollbackGuard,
-          });
-          onDeferred?.(deferred);
-        }
-      } catch (deferralError) {
-        if (hasWorktreeUnknownOutcome(deferralError)) {
-          throw deferralError;
-        }
-        failure = new AggregateError(
-          [error, deferralError],
-          "Worktree removal and timeout recording failed",
-          { cause: deferralError },
-        );
-      }
-      await abortWorktreeRemoval(this.env, record.id, claimToken);
-      throw failure;
-    }
   }
 
   async recoverRemoval(params: { id: string; snapshot: string } & WorktreeMutationGuard) {
@@ -950,50 +820,67 @@ export class ManagedWorktreeService {
   }
 
   async restore(
-    params: { id: string; recoverExactState?: ExactStateRetirement } & WorktreeMutationGuard,
+    params: WorktreeRestoreRequest & WorktreeMutationGuard,
   ): Promise<ManagedWorktreeRecord> {
     return await withWorktreeRunEnd(this.env, async () => {
-      const record = requireManagedWorktreeRestoreRecord(
-        params.id,
-        await readRegistryWorktreeForMutation({ ...params, env: this.env }),
-      );
-      return await this.withAllocationLease({ ...params, id: record.id }, (guard) =>
-        this.restoreWithAllocation({ ...params, ...guard, id: record.id }),
-      );
+      return await withWorktreeMutationLease({ ...params, env: this.env }, async (guard) => {
+        return await restoreManagedWorktreeSnapshot(
+          { ...params, ...guard },
+          {
+            env: this.env,
+            getConfig: this.getConfig,
+            admitCapacity: (reserve) =>
+              this.capacity.withAllocation(
+                { ...params, ...guard, env: this.env },
+                async (allocation) => {
+                  await this.capacity.admit(allocation);
+                  await reserve(allocation);
+                },
+              ),
+          },
+        );
+      });
     });
   }
 
-  private async restoreWithAllocation(
-    params: { id: string; recoverExactState?: ExactStateRetirement } & WorktreeAllocationGuard,
-  ): Promise<ManagedWorktreeRecord> {
-    return await restoreManagedWorktreeSnapshot(params, {
-      env: this.env,
-      getConfig: this.getConfig,
-      admitCapacity: () => this.capacity.admit(params),
-    });
-  }
-
-  async removeIfLossless(id: string, guard: WorktreeMutationGuard = {}): Promise<boolean> {
+  async removeIfLossless(
+    id: string,
+    guard: WorktreeLosslessRemovalOptions &
+      Pick<RemoveWorktreeParams, "onRemovalRecorded" | "admitRepositoryBinding"> = {},
+  ): Promise<boolean> {
     return withWorktreeRunEnd(this.env, async () => {
       guard.signal?.throwIfAborted();
       guard.commitGuard?.();
+      const record = requireActiveWorktreeRecord(
+        id,
+        await readRegistryWorktreeForMutation({ ...guard, env: this.env, id }),
+      );
+      const admitRepositoryBinding = guard.ownerCleanup
+        ? async (target: ManagedWorktreeRecord) => {
+            if (target.repoRoot !== record.repoRoot) {
+              throw new WorktreeRemovalLockError("busy", "session repository binding changed");
+            }
+            await guard.admitRepositoryBinding?.(target);
+          }
+        : guard.admitRepositoryBinding;
       return await removeWorktreeIfLossless({
         ...guard,
-        record: requireActiveWorktreeRecord(
-          id,
-          await readRegistryWorktreeForMutation({ ...guard, env: this.env, id }),
-        ),
+        record,
         env: this.env,
         getConfig: this.getConfig ?? getRuntimeConfig,
-        prepareRecord: (record) => rebindLiveWorktreeRepository(this.env, record, guard),
+        prepareRecord: (current, commitGuard) =>
+          rebindLiveWorktreeRepository(this.env, current, {
+            ...guard,
+            commitGuard,
+            admitRepositoryBinding,
+          }),
         remove: async (params) => {
-          await this.release(id, guard);
+          await this.release(id, { ...guard, commitGuard: params.commitGuard });
           return await this.remove({
             ...guard,
             ...params,
+            admitRepositoryBinding,
             reason: "run-end",
-            requireLossless: true,
-            runEndCleanup: { outcome: "removed-lossless", at: Date.now() },
           });
         },
       });
@@ -1025,6 +912,75 @@ export class ManagedWorktreeService {
     }
   }
 
+  async collectArtifacts(
+    params: Pick<ManagedWorktreeGcParams, "admitOrphanRemoval" | "signal" | "commitGuard">,
+  ): Promise<ManagedWorktreeGcResult> {
+    return withWorktreeRunEnd(this.env, async () => {
+      const progress = new WorktreeGcProgress();
+      const records = await readRegistryWorktrees(this.env);
+      await this.collectArtifactsInto(
+        { ...params, automatic: true },
+        records,
+        progress,
+        Date.now(),
+      );
+      return progress.result;
+    });
+  }
+
+  private async collectArtifactsInto(
+    params: ManagedWorktreeGcParams,
+    records: readonly ManagedWorktreeRecord[],
+    progress: WorktreeGcProgress,
+    now: number,
+  ): Promise<void> {
+    const commitGuard = () => {
+      params.signal?.throwIfAborted();
+      params.commitGuard?.();
+    };
+    const phase = params.admitOrphanRemoval ? this.artifactSweeps++ % 4 : 0;
+    const templatesFirst = phase === 0 || phase === 2;
+    const collectTemplates = () =>
+      runTemplateCleanup(
+        { progress, checkpoint: params.checkpoint, assertCurrent: commitGuard, retired: true },
+        (onError) =>
+          collectRetiredWorktreeTemplates(
+            this.env,
+            {
+              signal: params.signal,
+              commitGuard,
+              admitRemoval: params.admitOrphanRemoval,
+              beforeRemoval: params.beforeOrphanRemoval,
+              cursor: this.retiredTemplateCursor,
+              presentFirst: phase === 2,
+            },
+            onError,
+          ),
+      );
+    if (templatesFirst) {
+      await collectTemplates();
+    }
+    const result = await collectRetiredWorktreeArtifacts({
+      env: this.env,
+      getConfig: this.getConfig,
+      records,
+      expiresBefore: now - SNAPSHOT_RETENTION_MS,
+      retryDeferred: params.retryDeferred,
+      beforeOrphanRemoval: params.beforeOrphanRemoval,
+      admitOrphanRemoval: params.admitOrphanRemoval,
+      progress,
+      orphanCleanup: this.orphanCleanup,
+      reserveForSnapshots: phase === 3 && this.orphanCleanup.nextSnapshotId !== undefined,
+      guard: params,
+      beforeRemoval: params.beforeArtifactRemoval,
+      automatic: params.automatic,
+    });
+    Object.assign(progress.result, result);
+    if (!templatesFirst) {
+      await collectTemplates();
+    }
+  }
+
   async gc(params: ManagedWorktreeGcParams = {}): Promise<ManagedWorktreeGcResult> {
     return withWorktreeRunEnd(this.env, async () => {
       const assertCurrent = () => {
@@ -1035,15 +991,25 @@ export class ManagedWorktreeService {
       const now = Date.now();
       const prefilter = createWorktreeGcPrefilter();
       const progress = new WorktreeGcProgress();
+      const backlog = await readRetiredCheckoutBacklog(
+        resolveManagedWorktreeRoot(this.env),
+        params.signal,
+      );
+      assertCurrent();
+      if (backlog) {
+        progress.result.retiredCheckoutBacklog = backlog;
+        if (backlog.directories > 0 || !backlog.directoriesComplete) {
+          await params.checkpoint?.(progress.result);
+          assertCurrent();
+        }
+      }
       for (const error of await retryWorktreeCapacityReleases(this.env)) {
         progress.error("limits", error);
       }
       assertCurrent();
       if (params.retryDeferred) {
-        // Repair before cleanup can defer the repository for those same missing objects.
         await this.maintainGit({ ...params, progress });
         assertCurrent();
-        this.orphanCleanupFailures.clear();
       }
       const { records, leases } = await readWorktreeCleanupState(this.env);
       const classification = { ...params, ...(await params.prepareOwners?.(records)) };
@@ -1080,10 +1046,10 @@ export class ManagedWorktreeService {
         progress,
         policy: params,
         expiresBefore: now - IDLE_GC_MS,
-        classifyOwner: classification.readOwnerState,
+        ownerCensus: classification,
         signal: params.signal,
         assertCurrent,
-        remove: (input) => this.remove(input),
+        remove: (input) => this.remove({ ...input, retryPreserved: params.retryDeferred }),
       });
       await this.capacity.cleanup({
         records,
@@ -1093,39 +1059,36 @@ export class ManagedWorktreeService {
         checkpoint: () => params.checkpoint?.(progress.result) ?? Promise.resolve(),
       });
       await collect(protect, () => params.checkpoint?.(progress.result));
-      try {
-        if (await hasTemplatesAsync(this.env)) {
-          await collectWorktreeTemplates(
-            this.env,
-            now - IDLE_GC_MS,
-            { signal: params.signal, commitGuard: assertCurrent },
-            (error, id) => progress.error("templates", error, id),
-          );
-        }
-      } catch (error) {
-        assertCurrent();
-        progress.error("templates", error);
-        log.warn(`worktree template cleanup deferred: ${String(error)}`);
+      await runTemplateCleanup(
+        { progress, checkpoint: params.checkpoint, assertCurrent },
+        async (onError) => {
+          if (await hasTemplatesAsync(this.env)) {
+            await collectWorktreeTemplates(
+              this.env,
+              now - IDLE_GC_MS,
+              {
+                signal: params.signal,
+                commitGuard: assertCurrent,
+                beforeRemoval: params.beforeTemplateRemoval,
+                excludeRetired: true,
+              },
+              onError,
+            );
+          }
+        },
+      );
+      await params.checkpoint?.(progress.result);
+      assertCurrent();
+      if (!params.deferArtifacts) {
+        await this.collectArtifactsInto(params, records, progress, now);
       }
-      const { orphansDeleted, snapshotsPruned } = await collectRetiredWorktreeArtifacts({
-        env: this.env,
-        getConfig: this.getConfig,
-        records,
-        expiresBefore: now - SNAPSHOT_RETENTION_MS,
-        progress,
-        orphanFailures: this.orphanCleanupFailures,
-        withAllocationLease: (run) => this.withAllocationLease(params, run),
-      });
       try {
         await reapWorktreeRunLeases(this.env, leases.staleScopes, assertCurrent);
       } catch (error) {
         progress.error("idle", error);
       }
-      progress.result.orphansDeleted = orphansDeleted;
-      progress.result.snapshotsPruned = snapshotsPruned;
       assertCurrent();
       if (!params.retryDeferred) {
-        // Cleanup has released allocation ownership and retired its refs before maintenance.
         await this.maintainGit({ ...params, progress });
       }
       assertCurrent();
@@ -1142,4 +1105,3 @@ export type {
   ManagedWorktreeRecord,
   RemoveManagedWorktreeResult,
 } from "./types.js";
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

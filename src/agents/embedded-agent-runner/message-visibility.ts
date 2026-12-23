@@ -9,17 +9,12 @@ import {
   isReplyPayloadTerminalContent,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
-import {
-  isSilentAssistantTranscriptMessage,
-  resolveAssistantMessagePhase,
-} from "../../shared/chat-message-content.js";
+import { resolveAssistantMessagePhase } from "../../shared/chat-message-content.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../delivery-evidence-values.js";
 
-export function collectMediaUrlsFromRecord(
+function collectMediaUrlsFromRecord(
   record: Record<string, unknown>,
   output: Set<string>,
-  // Payloads arrive as in-process `unknown` objects, so a malformed
-  // self-referential `attachments` chain must not recurse indefinitely.
   seen = new WeakSet<object>(),
 ) {
   if (seen.has(record)) {
@@ -94,13 +89,6 @@ export function getTranscriptMessageRole(message: unknown): string | undefined {
   return typeof role === "string" ? role : undefined;
 }
 
-/** System and malformed records do not constitute a resumable transcript tail. */
-export function isMeaningfulTranscriptMessage(message: unknown): boolean {
-  const role = getTranscriptMessageRole(message);
-  return Boolean(role && role !== "system");
-}
-
-/** Recognizes persisted progress without mistaking an ordinary assistant answer for completion. */
 export function isIntermediateAssistantTranscriptMessage(message: unknown): boolean {
   const record = asOptionalObjectRecord(message);
   if (record?.role !== "assistant") {
@@ -117,18 +105,5 @@ export function isIntermediateAssistantTranscriptMessage(message: unknown): bool
     return phase === "commentary";
   }
   const fallback = asOptionalRecord(record.openclawStreamFallback);
-  // Keyed segments are durable progress items; unkeyed/current fallbacks can
-  // become the final answer and must never bypass restart completion checks.
   return fallback?.source === "segment" && hasNonEmptyString(fallback.itemId);
-}
-
-/** Only a completed final assistant row can prove terminal silence. */
-export function isTerminalSilentAssistantMessage(message: unknown): boolean {
-  const record = asOptionalObjectRecord(message);
-  return (
-    record?.stopReason === "stop" &&
-    record.endTurn !== false &&
-    !isIntermediateAssistantTranscriptMessage(message) &&
-    isSilentAssistantTranscriptMessage(message)
-  );
 }

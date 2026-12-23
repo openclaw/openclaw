@@ -1,8 +1,8 @@
-// Session patch tests cover model/provider edits, subagent patching, provider
-// aliases, model catalog validation, and rejected invalid patch payloads.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
-import type { ModelCatalogEntry } from "../agents/model-catalog.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
+import * as authStore from "../agents/auth-profiles/store-runtime.js";
+import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import * as modelSelection from "../agents/model-selection.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
@@ -36,7 +36,6 @@ vi.mock("../acp/runtime/session-meta-readonly.js", () => ({
   readAcpSessionMetaForEntryAsync: acpSessionMetaMocks.readAcpSessionMetaForEntryAsync,
 }));
 
-// This suite owns patch projection; provider policy artifacts have dedicated contract coverage.
 vi.mock("../plugins/provider-thinking.js", () => ({
   resolveEffectiveThinkingProfile: providerThinkingMocks.resolveProviderThinkingProfile,
 }));
@@ -176,7 +175,6 @@ function expectAuthOverride(
   entry: SessionEntry,
   expected: {
     profile: string | undefined;
-    source?: string;
     compactionCount?: number;
   },
 ) {
@@ -186,7 +184,7 @@ function expectAuthOverride(
     entry.authProfileOverrideCompactionCount,
   ]).toEqual([
     expected.profile,
-    expected.profile === undefined ? undefined : (expected.source ?? "user"),
+    expected.profile === undefined ? undefined : "user",
     expected.profile === undefined ? undefined : expected.compactionCount,
   ]);
 }
@@ -270,6 +268,7 @@ describe("gateway sessions patch", () => {
   });
 
   test("keeps a custom SVG icon through store normalization, unrelated patches, and clearing", async () => {
+    using defaults = vi.spyOn(modelSelection, "resolveDefaultModelForAgent");
     const svg =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>';
     const icon = `data:image/svg+xml,${encodeURIComponent(svg)}`;
@@ -284,6 +283,7 @@ describe("gateway sessions patch", () => {
     expect(store[MAIN_SESSION_KEY].icon).toBe(icon);
     expect(expectPatchOk(await patch({ icon: null })).icon).toBeUndefined();
     expect(store[MAIN_SESSION_KEY].color).toBe("purple");
+    expect(defaults).not.toHaveBeenCalled();
   });
 
   test("keeps manual renames independent of automatic device-label writes and clears", async () => {
@@ -296,7 +296,6 @@ describe("gateway sessions patch", () => {
 
     expect(await patch({ autoLabel })).toMatchObject({ autoLabel });
     await patch({ label });
-    // A reconnect can finish after a manual rename; the automatic writer owns a different field.
     expect(await patch({ autoLabel: "Updated device" })).toMatchObject({
       label,
       autoLabel: "Updated device",
@@ -306,7 +305,6 @@ describe("gateway sessions patch", () => {
     expect(cleared.autoLabel).toBe("Updated device");
     expect((await patch({ autoLabel: null })).autoLabel).toBeUndefined();
 
-    // Automatic names do not participate in unique custom-label lookup.
     store.other = { sessionId: "other", updatedAt: 1, label: autoLabel, autoLabel };
     expect(await patch({ autoLabel })).toMatchObject({ autoLabel });
   });
@@ -340,51 +338,46 @@ describe("gateway sessions patch", () => {
     });
   });
 
-  test("attributes the archive transition and clears attribution on restore", async () => {
-    const archivedBy = { type: "human" as const, id: "profile-ada", label: "Ada" };
-    const archived = await patchOk({
-      mainEntry: { pinnedAt: 10 },
-      archived: true,
-      expectedSessionId: "sess",
-      archivedBy,
-    });
-    expect(archived.archivedAt).toEqual(expect.any(Number));
-    expect(archived.archivedBy).toEqual(archivedBy);
-    expect(archived.archiveReason).toBe("manual");
-    expect(archived.pinnedAt).toBeUndefined();
-
-    const idempotent = await patchOk({
-      mainEntry: {
-        archivedAt: archived.archivedAt,
+  test.each([undefined, { type: "human" as const, id: "profile-ada", label: "Ada" }])(
+    "attributes the archive transition and clears attribution on restore: %j",
+    async (archivedBy) => {
+      const archived = await patchOk({
+        mainEntry: { pinnedAt: 10 },
+        archived: true,
+        expectedSessionId: "sess",
         archivedBy,
-        archiveReason: "manual",
-      },
-      archived: true,
-      expectedSessionId: "sess",
-      archivedBy: { type: "human", id: "profile-bob", label: "Bob" },
-    });
-    expect(idempotent.archivedAt).toBe(archived.archivedAt);
-    expect(idempotent.archivedBy).toEqual(archivedBy);
-    expect(idempotent.archiveReason).toBe("manual");
+      });
+      expect(archived.archivedAt).toEqual(expect.any(Number));
+      expect(archived.archivedBy).toEqual(archivedBy);
+      expect(archived.archiveReason).toBe("manual");
+      expect(archived.pinnedAt).toBeUndefined();
 
-    const restored = await patchOk({
-      store: { [MAIN_SESSION_KEY]: idempotent },
-      archived: false,
-      expectedSessionId: "sess",
-    });
-    expect([restored.archivedAt, restored.archivedBy, restored.archiveReason]).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
-  });
+      const idempotent = await patchOk({
+        mainEntry: {
+          archivedAt: archived.archivedAt,
+          archivedBy,
+          archiveReason: "manual",
+        },
+        archived: true,
+        expectedSessionId: "sess",
+        archivedBy: { type: "human", id: "profile-bob", label: "Bob" },
+      });
+      expect(idempotent.archivedAt).toBe(archived.archivedAt);
+      expect(idempotent.archivedBy).toEqual(archivedBy);
+      expect(idempotent.archiveReason).toBe("manual");
 
-  test("does not fabricate archive attribution without an actor", async () => {
-    const archived = await patchOk({ mainEntry: {}, archived: true, expectedSessionId: "sess" });
-
-    expect(archived.archivedAt).toEqual(expect.any(Number));
-    expect(archived.archivedBy).toBeUndefined();
-  });
+      const restored = await patchOk({
+        store: { [MAIN_SESSION_KEY]: idempotent },
+        archived: false,
+        expectedSessionId: "sess",
+      });
+      expect([restored.archivedAt, restored.archivedBy, restored.archiveReason]).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+    },
+  );
 
   const childPinError = "cannot pin a child session; pin its parent session instead";
   test.each<[string, Partial<SessionEntry>, boolean, string?]>([
@@ -469,7 +462,7 @@ describe("gateway sessions patch", () => {
     expect(read.agentStatus).toBeUndefined();
   });
 
-  test("commits a read acknowledgement without ageing the session row", async () => {
+  test("commits read and unread marks without ageing the session row", async () => {
     const store = mainStoreEntry({
       markedUnreadAt: 40,
       agentStatus: { note: "Waiting", attention: "hand", expiresAt: Date.now() + 60_000 },
@@ -482,7 +475,7 @@ describe("gateway sessions patch", () => {
     expect(read.agentStatus).toBeUndefined();
 
     const marked = await patchOk({ store, unread: true });
-    expect(marked.updatedAt).toBeGreaterThan(1);
+    expect(marked.updatedAt).toBe(1);
     expect(marked.markedUnreadAt).toEqual(expect.any(Number));
 
     const pinned = await patchOk({
@@ -622,6 +615,7 @@ describe("gateway sessions patch", () => {
     expect(set.toolOverrides).toEqual({
       mcpServers: { alpha: true, zeta: false },
       mcpToolsDeny: { alpha: ["read", "write"] },
+      webSearch: true,
     });
 
     const replaced = await patchOk({ store, toolOverrides: { skills: { release: false } } });
@@ -802,6 +796,7 @@ describe("gateway sessions patch", () => {
       authProfileOverride: "openai:good",
       authProfileOverrideSource: "user",
       thinkingLevel: "high",
+      fastMode: "ultrafast",
     });
     const entry = await withAgentSessionModelPatchOrigin(
       async () =>
@@ -821,8 +816,10 @@ describe("gateway sessions patch", () => {
       prevModelOverrideFallbackOriginModel: "gpt-primary",
       prevAuthProfileOverride: "openai:good",
       prevThinkingLevel: "high",
+      prevFastMode: "ultrafast",
       source: "agent-patch",
     });
+    expect(entry.fastMode).toBeUndefined();
     const firstMarker = entry.modelFallback;
 
     const second = await withAgentSessionModelPatchOrigin(
@@ -872,15 +869,49 @@ describe("gateway sessions patch", () => {
       const entry = await patchOk({ store, ...patch });
       expect(entry.thinkingLevel).toBe(thinking);
       expect(entry.contextWindow).toBe(context);
+      if (!thinking) {
+        expect(entry.modelFallback).not.toHaveProperty("prevThinkingLevel");
+      }
+      if (!context) {
+        expect(entry.modelFallback).not.toHaveProperty("prevContextWindow");
+      }
+      expect(entry.modelFallback?.prevThinkingLevel).toBe(thinking);
+      expect(entry.modelFallback?.prevContextWindow).toBe(context);
       expect(entry.modelFallback).toMatchObject({
         prevModel: OPENAI_GPT_ID,
         prevProvider: "openai",
-        prevThinkingLevel: thinking,
-        prevContextWindow: context,
+        preferencePatchTs: {
+          ...("thinkingLevel" in patch ? { thinkingLevel: 1 } : {}),
+          ...("contextWindow" in patch ? { contextWindow: 1 } : {}),
+        },
         ts: 1,
         source: "agent-patch",
       });
       expect(input).toEqual(before);
+    },
+  );
+
+  test.each([false, "ultrafast", null] as const)(
+    "keeps the previous model's speed separate from a pending speed edit: %s",
+    async (fastMode) => {
+      const store = mainStoreEntry({
+        fastMode: true,
+        modelFallback: {
+          source: "agent-patch",
+          ts: 1,
+          prevModel: OPENAI_GPT_ID,
+          prevProvider: "openai",
+          prevThinkingLevel: "high",
+          prevFastMode: true,
+        },
+      });
+      const entry = await patchOk({ store, fastMode });
+      expect(entry.modelFallback).toMatchObject({
+        prevFastMode: true,
+        prevThinkingLevel: "high",
+        ts: 1,
+      });
+      expect(entry.fastMode).toBe(fastMode ?? undefined);
     },
   );
 
@@ -906,6 +937,30 @@ describe("gateway sessions patch", () => {
     expect(entry.modelOverrideSource).toBe("default");
     expect(entry.liveModelSwitchPending).toBeUndefined();
     expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { model: ANTHROPIC_SONNET_MODEL, expected: "ultrafast" },
+    { model: ANTHROPIC_OPUS_MODEL, expected: undefined },
+    { model: ANTHROPIC_OPUS_MODEL, explicit: false, expected: false },
+  ] as const)("scopes a saved speed to the selected model: %j", async (row) => {
+    const entry = await patchOk({
+      mainEntry: {
+        providerOverride: "anthropic",
+        modelOverride: ANTHROPIC_SONNET_ID,
+        fastMode: "ultrafast",
+      },
+      cfg: modelConfig(ANTHROPIC_SONNET_MODEL, {
+        models: { [ANTHROPIC_SONNET_MODEL]: {}, [ANTHROPIC_OPUS_MODEL]: {} },
+      }),
+      loadGatewayModelCatalog: async () => [
+        catalogEntry(ANTHROPIC_SONNET_MODEL),
+        catalogEntry(ANTHROPIC_OPUS_MODEL),
+      ],
+      model: row.model,
+      ...("explicit" in row ? { fastMode: row.explicit } : {}),
+    });
+    expect(entry.fastMode).toBe(row.expected);
   });
 
   test.each([true, false])(
@@ -1095,6 +1150,18 @@ describe("gateway sessions patch", () => {
     expectPatchError(result, 'thinkingLevel "medium" is not supported');
   });
 
+  test("accepts a thinking level supported only by the active fallback", async () => {
+    const selectedModel = "gmn/gpt-5.4";
+    const activeModel = "openai/gpt-5.5";
+    const entry = await patchOk({
+      cfg: modelConfig(selectedModel),
+      mainEntry: { fallbackNotice: { kind: "active", selectedModel, activeModel } },
+      thinkingLevel: "xhigh",
+      loadGatewayModelCatalog: loadCatalog(selectedModel, activeModel),
+    });
+    expect(entry.thinkingLevel).toBe("xhigh");
+  });
+
   test("validates global patches against the selected agent", async () => {
     const entry = await patchOk({
       cfg: agentConfig(undefined, {
@@ -1113,6 +1180,33 @@ describe("gateway sessions patch", () => {
 
     expect(entry.thinkingLevel).toBe("xhigh");
   });
+
+  test.each(["codex", "openclaw"] as const)(
+    "saves Persistent only on an eligible %s route",
+    async (id) => {
+      const ref = "openai/gpt-6.3-astra";
+      const cfg = modelConfig(ref, { models: { [ref]: { agentRuntime: { id } } } });
+      const row = catalogEntry(ref, {
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        reasoning: true,
+        compat:
+          id === "codex"
+            ? { supportedReasoningEfforts: ["medium", "persistent"] }
+            : { thinkingLevels: ["medium", "persistent"] },
+      });
+      const patch = { cfg, thinkingLevel: "PERSISTENT" };
+      const entry = await patchOk({ ...patch, loadGatewayModelCatalog: async () => [row] });
+      expect(entry.thinkingLevel).toBe("persistent");
+      const rejected = await runPatch({
+        ...patch,
+        loadGatewayModelCatalog: async () => [
+          { ...row, compat: { supportedReasoningEfforts: ["medium"] } },
+        ],
+      });
+      expectPatchError(rejected, 'thinkingLevel "persistent" is not supported');
+    },
+  );
 
   test.each(["configured", "session"] as const)(
     "validates Ultra with the %s runtime override",
@@ -1411,9 +1505,9 @@ describe("gateway sessions patch", () => {
     { profile: "newprofile", existing: true },
     { profile: "openai:user@example.com", existing: false },
   ])("persists @profile=$profile (existing=$existing)", async ({ profile, existing }) => {
+    using previousProfile = vi.spyOn(authStore, "prepareAuthProfileProvider");
     const store = existing
       ? mainStoreEntry({
-          sessionId: "sess-live-profile-only",
           providerOverride: "anthropic",
           modelOverride: ANTHROPIC_SONNET_ID,
           authProfileOverride: "oldprofile",
@@ -1428,9 +1522,8 @@ describe("gateway sessions patch", () => {
     });
     expectModelSelection(entry, "anthropic", ANTHROPIC_SONNET_ID);
     expectAuthOverride(entry, { profile });
-    if (existing) {
-      expect(entry.liveModelSwitchPending).toBe(true);
-    }
+    expect(previousProfile).not.toHaveBeenCalled();
+    expect(entry.liveModelSwitchPending).toBe(existing ? true : undefined);
   });
 
   test("resolves bare allowlisted model ids before persisting @profile suffix", async () => {
@@ -1448,5 +1541,3 @@ describe("gateway sessions patch", () => {
     expect(entry.authProfileOverride).toBe("work");
   });
 });
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -2,9 +2,11 @@ import { existsSync, realpathSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as configEnv from "../config/config-env-vars.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.entry.js";
 import { retainSessionEntryWorkerPublication } from "../config/sessions/session-accessor.sqlite-entry-worker-publication.js";
@@ -129,17 +131,13 @@ function interceptSnapshotRead(
 }
 
 async function holdWriter(options: Parameters<typeof runOpenClawAgentWorkerWrite>[0]) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  const held = runOpenClawAgentWorkerWrite(options, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await entered.promise;
+  const enteredGate = createEnteredGate();
+  const held = runOpenClawAgentWorkerWrite(options, enteredGate.wait);
+  await enteredGate.entered;
   const pending: Promise<unknown>[] = [held];
   return {
     async release() {
-      release.resolve();
+      enteredGate.release();
       await held;
     },
     track<T>(promise: Promise<T>): Promise<T> {
@@ -148,7 +146,7 @@ async function holdWriter(options: Parameters<typeof runOpenClawAgentWorkerWrite
       return promise;
     },
     async [Symbol.asyncDispose]() {
-      release.resolve();
+      enteredGate.release();
       await Promise.allSettled(pending);
     },
   };
@@ -225,6 +223,19 @@ it("preserves committed Boards and admits followers after publication cleanup is
     interception.mockRestore();
     await settled;
   }
+});
+
+it("serves committed dashboard metadata while an unrelated writer holds admission", async ({
+  signal,
+}) => {
+  const { options, store, target, putHtml } = fixture();
+  await putHtml("initial");
+  await store.getSnapshotWithHtmlViewMetadata(target);
+  await using writer = await holdWriter(options);
+  const read = writer.track(store.getSnapshotWithHtmlViewMetadata(target));
+  expect(await withinTest(read, signal)).toMatchObject({
+    snapshot: { revision: 1, widgets: [{ name: "initial", revision: 1 }] },
+  });
 });
 
 it("reads the committed MCP document after an earlier queued write", async () => {
@@ -313,10 +324,9 @@ it.each(["mutation", "document"] as const)(
     const laterRoot = path.join(home, "later-state");
     const mixedEnv = { HOME: home, USERPROFILE: home, OpenClaw_State_Dir: env.OPENCLAW_STATE_DIR };
     const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-    using _ = vi.spyOn(configEnv, "cloneEnvWithPlatformSemantics").mockImplementation((input) =>
-      // Exercise the Windows clone while paths and native SQLite retain the host platform.
-      withMockedPlatform("win32", () => cloneEnv(input)),
-    );
+    using _ = vi
+      .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
+      .mockImplementation((input) => withMockedPlatform("win32", () => cloneEnv(input)));
     const captured = new SqliteBoardStore({
       resolveSession: () => ({ agentId: options.agentId, sessionKey: target.sessionKey }),
       env: mixedEnv,
@@ -343,9 +353,14 @@ it.each(["mutation", "document"] as const)(
   },
 );
 
-it.each(["target", "database"] as const)(
-  "refuses disclosure after %s revocation during an aliased read",
-  async (revoked) => {
+it.each([
+  { revoked: "target", metadata: false },
+  { revoked: "database", metadata: false },
+  { revoked: "target", metadata: true },
+  { revoked: "database", metadata: true },
+])(
+  "refuses disclosure after $revoked revocation during an aliased read (metadata: $metadata)",
+  async ({ revoked, metadata }) => {
     const { database, options, target, putHtml } = fixture();
     await putHtml("status", "private");
     const authority = new AbortController();
@@ -361,11 +376,10 @@ it.each(["target", "database"] as const)(
       }),
       env: options.env,
     });
-    // With no host connection, only the reader's retained close registration can revoke it.
     await closeOpenClawAgentDatabasesAsync();
     expect(database.db.isOpen).toBe(false);
     using publication = vi
-      .spyOn(workerStore, "openOpenClawAgentSqliteWorkerStore")
+      .spyOn(workerStore, "openOpenClawAgentSqliteWorkerStoreV2")
       .mockImplementation(() => {
         throw new Error("Board read acquired a write-capable publication");
       });
@@ -386,7 +400,10 @@ it.each(["target", "database"] as const)(
       }
     });
     const consume = vi.fn();
-    await expect(reader.useSnapshot(target, consume)).rejects.toThrow(
+    const read = metadata
+      ? reader.getSnapshotWithHtmlViewMetadata(target).then(consume)
+      : reader.useSnapshot(target, consume);
+    await expect(read).rejects.toThrow(
       revoked === "target"
         ? "board session changed; retry"
         : "Session history database read was revoked",

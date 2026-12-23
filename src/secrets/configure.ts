@@ -1,4 +1,3 @@
-/** Interactive and noninteractive secrets configure workflow. */
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { log, confirm, select, text, type CANCEL_SYMBOL } from "@clack/prompts";
@@ -9,6 +8,7 @@ import {
   normalizeStringifiedOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeCsvOrLooseStringList } from "@openclaw/normalization-core/string-normalization";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { listAgentIds, resolveAgentDir, resolveDefaultAgentId } from "../agents/agent-scope.js";
 import { AUTH_STORE_VERSION } from "../agents/auth-profiles/constants.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
@@ -24,7 +24,7 @@ import {
 } from "../config/types.secrets.js";
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
@@ -169,13 +169,10 @@ async function promptRequiredText(params: {
 const AUTH_PROFILE_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
 
 function validateEnvNameCsv(value: string): string | undefined {
-  const entries = normalizeCsvOrLooseStringList(value);
-  for (const entry of entries) {
-    if (!isValidEnvSecretRefId(entry)) {
-      return `Invalid env name: ${entry}`;
-    }
-  }
-  return undefined;
+  const invalid = normalizeCsvOrLooseStringList(value).find(
+    (entry) => !isValidEnvSecretRefId(entry),
+  );
+  return invalid === undefined ? undefined : terminalText`Invalid env name: ${invalid}`;
 }
 
 async function promptEnvNameCsv(params: {
@@ -246,12 +243,12 @@ function resolveSuggestedEnvSecretId(candidate: ConfigureCandidate): string | un
 
 function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: string): string {
   const knownAgentIds = new Set(listAgentIds(config));
-  if (!explicitAgentId) {
+  if (explicitAgentId === undefined) {
     return resolveDefaultAgentId(config);
   }
-  const normalized = normalizeAgentId(explicitAgentId);
-  if (knownAgentIds.has(normalized)) {
-    return normalized;
+  const normalized = normalizeAgentIdSelectorStrict(explicitAgentId);
+  if (normalized.ok && knownAgentIds.has(normalized.value)) {
+    return normalized.value;
   }
   const known = [...knownAgentIds].toSorted().join(", ");
   throw new Error(
@@ -259,19 +256,6 @@ function resolveConfigureAgentId(config: OpenClawConfig, explicitAgentId?: strin
   );
 }
 
-/**
- * Counts plaintext (non-SecretRef) credentials in the canonical shared
- * auth-profile store. `secrets configure` only edits the selected agent's
- * local store; shared profiles are not writable here. Surfacing the count
- * lets an operator know a shared plaintext migration is pending so they do
- * not mistake "no shared candidate" for "shared store is clean".
- *
- * Classification mirrors `secrets audit` (audit.ts): the raw shared row is
- * read without normalization so a stored `key` survives even when a sibling
- * `keyRef` is present (the normalized loader drops `key` in that case), and
- * an authored value that is itself a supported SecretRef shorthand
- * (`$ENV` / `${ENV}`) is treated as a reference, not plaintext.
- */
 function countSharedAuthProfilePlaintext(env: NodeJS.ProcessEnv): number {
   const shared = readPersistedSharedAuthProfileStoreRaw(env);
   if (!isRecord(shared) || !isRecord(shared.profiles)) {
@@ -470,7 +454,7 @@ async function promptExecProvider(
         const entries = normalizeCsvOrLooseStringList(value ?? "");
         for (const entry of entries) {
           if (!isAbsolutePathValue(entry)) {
-            return `Trusted dir must be absolute: ${entry}`;
+            return terminalText`Trusted dir must be absolute: ${entry}`;
           }
         }
         return undefined;
@@ -591,8 +575,8 @@ async function configureProvidersInteractive(
           message: "Select plugin preset",
           options: presetEntries.map((entry) => ({
             value: entry,
-            label: entry.displayName,
-            hint: `${entry.providerAlias} | ${entry.pluginId}:${entry.id} | exec plugin`,
+            label: terminalText`${entry.displayName}`,
+            hint: terminalText`${entry.providerAlias} | ${entry.pluginId}:${entry.id} | exec plugin`,
           })),
         }),
       );
@@ -600,7 +584,7 @@ async function configureProvidersInteractive(
       if (current) {
         const shouldReplace = assertNoCancel(
           await confirm({
-            message: `Replace provider "${preset.providerAlias}" with the ${preset.displayName} preset?`,
+            message: terminalText`Replace provider "${preset.providerAlias}" with the ${preset.displayName} preset?`,
             initialValue: false,
           }),
         );
@@ -618,8 +602,8 @@ async function configureProvidersInteractive(
           message: action === "edit" ? "Select provider to edit" : "Select provider to remove",
           options: providerEntries.map(([providerAlias, providerConfig]) => ({
             value: { alias: providerAlias, provider: providerConfig },
-            label: providerAlias,
-            hint: providerHint(providerConfig),
+            label: terminalText`${providerAlias}`,
+            hint: terminalText`${providerHint(providerConfig)}`,
           })),
         }),
       );
@@ -633,7 +617,7 @@ async function configureProvidersInteractive(
       }
       const shouldRemove = assertNoCancel(
         await confirm({
-          message: `Remove provider "${alias}"?`,
+          message: terminalText`Remove provider "${alias}"?`,
           initialValue: false,
         }),
       );
@@ -644,7 +628,6 @@ async function configureProvidersInteractive(
   }
 }
 
-/** Runs interactive secrets configuration and returns changed config/auth-store state. */
 export async function runSecretsConfigureInteractive(
   params: {
     providersOnly?: boolean;
@@ -694,11 +677,6 @@ export async function runSecretsConfigureInteractive(
         store: authStore,
       },
     });
-    // `secrets configure` only edits the selected agent's local auth-profile
-    // store. Shared-store credentials are not writable here (routing a shared
-    // SecretRef through this plan would write to the per-agent database).
-    // Warn when the canonical shared store still carries plaintext so the
-    // operator knows a shared migration is pending rather than already clean.
     const sharedPlaintextCount = countSharedAuthProfilePlaintext(env);
     if (sharedPlaintextCount > 0) {
       log.warn(
@@ -726,10 +704,8 @@ export async function runSecretsConfigureInteractive(
         hint: string;
       }> = visibleCandidates.map((candidate) => ({
         value: candidate,
-        label: candidate.label,
+        label: terminalText`${candidate.label}`,
         hint: [
-          // Auth profiles live in the agent's SQLite store; naming the retired
-          // JSON file here sent operators looking for a file that no longer exists.
           candidate.configFile === "auth-profile-store" ? "auth profile store" : "openclaw.json",
           candidate.isDerived === true ? "derived" : undefined,
         ]
@@ -739,7 +715,7 @@ export async function runSecretsConfigureInteractive(
       options.push({
         value: "__create_auth_profile__",
         label: "Create auth profile mapping",
-        hint: `Add a new auth-profiles target for agent ${configureAgentId}`,
+        hint: terminalText`Add a new auth-profiles target for agent ${configureAgentId}`,
       });
       if (hasDerivedCandidates) {
         options.push({
@@ -899,4 +875,3 @@ export async function runSecretsConfigureInteractive(
 
   return { plan, preflight };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

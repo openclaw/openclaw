@@ -3,23 +3,6 @@ import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, vi } from "vitest";
 import { requireRecord } from "./dispatch.preview.test-support.js";
 
-export function expectRecordFields(
-  record: Record<string, unknown>,
-  fields: Record<string, unknown>,
-) {
-  for (const [key, value] of Object.entries(fields)) {
-    expect(record[key]).toEqual(value);
-  }
-}
-
-export function requireMockCall(mock: unknown, index: number, label: string): unknown[] {
-  const call = (mock as { mock?: { calls?: unknown[][] } }).mock?.calls?.[index];
-  if (!call) {
-    throw new Error(`missing ${label} call ${index + 1}`);
-  }
-  return call;
-}
-
 export function planUpdate(title: string) {
   return { type: "plan_update", title };
 }
@@ -37,7 +20,7 @@ export function contentTaskId(prefix: string) {
   return expect.stringMatching(new RegExp(`^${prefix}_[a-f0-9]{8}_1$`, "u"));
 }
 
-type Checkpoint = { kind: "checkpoint"; run: () => Promise<void> };
+type Checkpoint = { kind: "checkpoint"; run: () => Promise<unknown> };
 export function checkpoint(run: Checkpoint["run"]): Checkpoint {
   return { kind: "checkpoint", run };
 }
@@ -107,7 +90,6 @@ export async function emitSlackToolProgressTestEvent(
   await reply?.onItemEvent?.({ ...item, itemId: entry.itemId ?? item.itemId });
 }
 
-/** A model preamble stays visible while successful and failed work continues. */
 export async function emitCompactProgressScenario(reply: GetReplyOptions) {
   const plan = (steps: EventPayload<"onPlanUpdate">["steps"], explanation?: string) =>
     reply.onPlanUpdate?.({ phase: "update", steps, ...(explanation ? { explanation } : {}) });
@@ -171,7 +153,7 @@ export type TestDispatchSequenceEntry =
     }
   | { kind: "queued_followup" }
   | { kind: "item"; progressText: string }
-  | { kind: "checkpoint"; run: () => Promise<void> };
+  | { kind: "checkpoint"; run: () => Promise<unknown> };
 
 export function preamble(
   progressText: string,

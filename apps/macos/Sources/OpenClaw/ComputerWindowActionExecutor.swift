@@ -86,29 +86,58 @@ final class ComputerWindowActionExecutor {
     private let windows: WindowManagementService
     private let menu: MenuService
     private let observationService: DesktopObservationService
-    private let snapshotManager: InMemorySnapshotManager
+    private let artifactDirectory: URL
     private var lifecycleGeneration: UInt64?
     private var appRefs: [String: ServiceApplicationInfo] = [:]
     private var windowRefs: [String: WindowTarget] = [:]
     private var observation: ObservationState?
     private var executionAuthority: ComputerActionExecutionAuthority?
 
-    init() {
-        let snapshotManager = InMemorySnapshotManager()
+    /// Owned window snapshots carry a capture file; the manager deletes it with
+    /// the snapshot instead of leaving it in the temporary directory.
+    static var snapshotManagerOptions: InMemorySnapshotManager.Options {
+        InMemorySnapshotManager.Options(deleteArtifactsOnCleanup: true)
+    }
+
+    convenience init() {
+        let snapshotManager = InMemorySnapshotManager(options: Self.snapshotManagerOptions)
         let automation = UIAutomationService(snapshotManager: snapshotManager)
         let applications = ApplicationService()
         let menu = MenuService(applicationService: applications)
+        self.init(
+            automation: automation,
+            applications: applications,
+            menu: menu,
+            observationService: DesktopObservationService(
+                screenCapture: ScreenCaptureService(loggingService: LoggingService()),
+                automation: automation,
+                applications: applications,
+                menu: menu,
+                snapshotManager: snapshotManager))
+    }
+
+    /// `automation` and `observationService` must share one snapshot manager so
+    /// element actions resolve the snapshots that observations publish.
+    /// Captures go into `artifactDirectory`, by default a directory of this
+    /// executor below the per-process directory.
+    init(
+        automation: UIAutomationService,
+        applications: ApplicationService,
+        menu: MenuService,
+        observationService: DesktopObservationService,
+        artifactDirectory: URL? = nil)
+    {
         self.automation = automation
         self.applications = applications
         self.windows = WindowManagementService(applicationService: applications)
         self.menu = menu
-        self.snapshotManager = snapshotManager
-        self.observationService = DesktopObservationService(
-            screenCapture: ScreenCaptureService(loggingService: LoggingService()),
-            automation: automation,
-            applications: applications,
-            menu: menu,
-            snapshotManager: snapshotManager)
+        if let artifactDirectory {
+            self.artifactDirectory = artifactDirectory
+        } else {
+            self.artifactDirectory = WindowObservationArtifacts.processDirectory
+                .appendingPathComponent(self.executionID, isDirectory: true)
+        }
+        self.observationService = observationService
     }
 
     func perform(
@@ -296,21 +325,31 @@ final class ComputerWindowActionExecutor {
         guard let windowID = CGWindowID(exactly: target.window.windowID) else {
             throw ComputerActionService.ComputerActionError.staleObservation
         }
+        // A detection-only observation returns a transient UUID that the snapshot
+        // manager rejects as a snapshot reference. Saving the snapshot lets
+        // Peekaboo reserve, store, and publish an owned `ps1_` reference instead;
+        // its capture file goes into the executor-owned directory.
         let request = DesktopObservationRequest(
             target: .pid(target.app.processIdentifier, window: .id(windowID)),
             capture: DesktopCaptureOptions(focus: .background),
             detection: DesktopDetectionOptions(
                 mode: .accessibility,
-                traversalBudget: limits))
-        let result = try await self.withExecutionAuthority {
-            try await self.observationService.observe(request)
-        }
-        if let elements = result.elements {
-            try await self.withExecutionAuthority {
-                try await self.snapshotManager.storeDetectionResult(
-                    snapshotId: elements.snapshotId,
-                    result: elements)
+                traversalBudget: limits),
+            output: DesktopObservationOutputOptions(
+                path: self.artifactDirectory.path + "/",
+                saveSnapshot: true))
+        try WindowObservationArtifacts.prepare(self.artifactDirectory)
+        let observationStartedAt = Date()
+        let result: DesktopObservationResult
+        do {
+            result = try await self.withExecutionAuthority {
+                try await self.observationService.observe(request)
             }
+        } catch {
+            WindowObservationArtifacts.discardArtifacts(
+                writtenSince: observationStartedAt,
+                in: self.artifactDirectory)
+            throw error
         }
         let observedWindow = result.capture.metadata.windowInfo ?? target.window
         guard observedWindow.windowID == target.window.windowID else {
@@ -435,19 +474,9 @@ final class ComputerWindowActionExecutor {
         guard params.action != .middleClick, params.action != .tripleClick else {
             return Self.backgroundEscalation(reason: "background_click_variant_unavailable")
         }
-        guard let identity = target.window.mutationIdentity else {
-            throw ComputerActionService.ComputerActionError.staleObservation
-        }
         do {
-            let result = try await self.withExecutionAuthority {
-                try await self.automation.clickWithOutcome(
-                    target: resolved.target,
-                    clickType: params.action.peekabooClickType,
-                    snapshotId: resolved.snapshotId,
-                    expectedWindowIdentity: identity,
-                    expectedWindowBounds: target.window.bounds)
-            }
-            return Self.result(from: result.outcome, background: true)
+            return try await self.backgroundClick(
+                resolved, type: params.action.peekabooClickType, target: target)
         } catch let failure as DesktopActionFailure {
             return Self.failureResult(failure, background: true)
         }
@@ -466,6 +495,9 @@ final class ComputerWindowActionExecutor {
                 target: target,
                 foreground: mode == .foreground)
             if !focusResult.ok { return focusResult }
+        }
+        if params.action == .type {
+            ComputerAgentCursor.hide()
         }
         do {
             let outcome: DesktopActionOutcome?
@@ -674,9 +706,11 @@ final class ComputerWindowActionExecutor {
         return try self.resolveElement(elementRef, observation: observation)
     }
 
+    private typealias ResolvedClick = (target: ClickTarget, point: CGPoint, snapshotId: String)
+
     private func clickTarget(
         _ params: OpenClawComputerActParams,
-        windowRef: String) throws -> (target: ClickTarget, point: CGPoint, snapshotId: String)
+        windowRef: String) throws -> ResolvedClick
     {
         let observation = try self.resolveObservation(params.observationId, windowRef: windowRef)
         if params.elementRef != nil {
@@ -729,18 +763,33 @@ final class ComputerWindowActionExecutor {
             try Self.postForegroundClick(at: element.bounds.centerPoint, action: .leftClick, modifiers: nil)
             return OpenClawComputerActResult(ok: true, effect: .unverifiable)
         }
+        return try await self.backgroundClick(
+            (.elementId(element.id), element.bounds.centerPoint, observation.snapshotId),
+            type: .single,
+            target: target)
+    }
+
+    private func backgroundClick(
+        _ resolved: ResolvedClick,
+        type: ClickType,
+        target: WindowTarget) async throws -> OpenClawComputerActResult
+    {
         guard let identity = target.window.mutationIdentity else {
             throw ComputerActionService.ComputerActionError.staleObservation
         }
         let result = try await self.withExecutionAuthority {
             try await self.automation.clickWithOutcome(
-                target: .elementId(element.id),
-                clickType: .single,
-                snapshotId: observation.snapshotId,
+                target: resolved.target,
+                clickType: type,
+                snapshotId: resolved.snapshotId,
                 expectedWindowIdentity: identity,
                 expectedWindowBounds: target.window.bounds)
         }
-        return Self.result(from: result.outcome, background: true)
+        let response = Self.result(from: result.outcome, background: true)
+        if response.ok {
+            ComputerAgentCursor.show(at: resolved.point, in: target.window.windowID)
+        }
+        return response
     }
 
     @discardableResult

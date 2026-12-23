@@ -7,6 +7,7 @@ import {
   type ConversationListParams,
   type GatewayCoreRequestParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
@@ -48,14 +49,10 @@ it("rejects malformed payloads before invoking the typed handler", async () => {
   await defineValidatedGatewayMethod("conversations.list", validateList, action, mapError)(options);
   expect(action).not.toHaveBeenCalled();
   expect(mapError).not.toHaveBeenCalled();
-  expect(options.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "INVALID_REQUEST",
-      message: expect.stringContaining("invalid conversations.list params"),
-    }),
-  );
+  expectRpcError(options.respond, {
+    code: "INVALID_REQUEST",
+    message: expect.stringContaining("invalid conversations.list params"),
+  });
 });
 
 it.each([false, true])("maps handler failures after validation (async: %s)", async (async) => {

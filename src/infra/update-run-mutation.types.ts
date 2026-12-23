@@ -1,4 +1,5 @@
 import type { SqliteWorkerCommand } from "./sqlite-worker-contract.js";
+import type { PluginCohortRecoveryWriteBinding } from "./update-plugin-cohort-schema.js";
 import type { UpdateResultPayload } from "./update-result-payload.js";
 import type {
   InterruptedUpdateSettlement,
@@ -28,10 +29,21 @@ export type UpdateRunPatch = Partial<
 
 export type UpdateRunPhasePatch = UpdateRunPatch & { step?: UpdateRunStep };
 
+/**
+ * `settlePluginConvergence` is never stored: a completed plugins step carrying it settles an owed
+ * plugin-convergence step. Steps with reload targets carry it only after the serving Gateway
+ * confirmed loading every target (gateway-trial.ts).
+ */
+export type UpdateRunStepInput = UpdateRunStep & {
+  reason?: string;
+  settlePluginConvergence?: boolean;
+};
+
 export type UpdateRunWriteInput = {
   runId: string;
   redactionFacts: UpdateRunRedactionFacts;
   requireNoRecovery?: true;
+  pluginCohort?: PluginCohortRecoveryWriteBinding;
   busyTimeoutMs?: number;
   redactPaths?: readonly string[];
 };
@@ -63,7 +75,7 @@ export type UpdateRunWriteOperations = {
   };
   "updateRuns.recordStep": {
     input: UpdateRunWriteInput & {
-      step: UpdateRunStep & { reason?: string };
+      step: UpdateRunStepInput;
     };
     output: UpdateRunWriteResult;
   };

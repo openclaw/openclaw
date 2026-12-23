@@ -1,18 +1,180 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import type { SessionsDeleteParams } from "../../../../packages/gateway-protocol/src/index.js";
-import { SESSION_LIFECYCLE_CHANGED_ERROR_REASON } from "../../../config/sessions/lifecycle.js";
+import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
+import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/lifecycle.js";
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
+import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
+import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
+import { resolveSessionStoreKey } from "../../../gateway/session-store-key.js";
 import {
   getCanonicalGatewayContextResolver,
   getGatewayContextLifetime,
   withPluginRuntimeGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
+import type { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
-import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
+import { buildSubagentSessionListReadIndex } from "./subagent-registry-read.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
-// Shutdown preparation must retain this importer's promise before installed chunks can change.
+export type SubagentChildSessionCleanupSource = {
+  source?: CapturedSessionEntryReadSource;
+  agentId: string;
+  sessionKey: string;
+  sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+  deleted?: true;
+  undispatchedMarker?: number;
+};
+
+type ChildCleanupSelection =
+  | { status: "changed" }
+  | { status: "deleted" }
+  | {
+      status: "ready";
+      childAgentId: string;
+      childSessionKey: string;
+      sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+      expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
+      assertSourceCurrent(): void;
+      recordDeleted(): void;
+      readonly undispatchedMarker: number | undefined;
+      recordUndispatchedMarker(marker: number): void;
+      clearUndispatchedMarker(marker?: number): void;
+    };
+
+export function captureSubagentChildCleanupSource(
+  sources: Map<object, SubagentChildSessionCleanupSource>,
+  entry: SubagentRunRecord,
+  currentSession: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+): ChildCleanupSelection {
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  if (currentSession.agentId !== childAgentId) {
+    return { status: "changed" };
+  }
+  // The requester spelling can differ from the Gateway's canonical deletion target.
+  const canonicalKey = resolveSessionStoreKey({
+    cfg: currentSession.cfg,
+    sessionKey: entry.childSessionKey,
+    storeAgentId: childAgentId,
+  });
+  const key = getSubagentRunRuntimeKey(entry);
+  let captured = sources.get(key);
+  if (captured) {
+    if (captured.source && !currentSession.source) {
+      throw new Error("Cannot verify the captured child cleanup database.");
+    }
+    if (
+      captured.agentId !== childAgentId ||
+      captured.sessionKey !== canonicalKey ||
+      captured.source?.agentId !== currentSession.source?.agentId ||
+      captured.source?.databaseIdentity !== currentSession.source?.databaseIdentity ||
+      captured.source?.databaseBirthtime !== currentSession.source?.databaseBirthtime
+    ) {
+      return { status: "changed" };
+    }
+    if (
+      captured.deleted === true &&
+      !currentSession.entry &&
+      entry.childSessionIdentity &&
+      isSameSessionOccurrence(captured.sessionIdentity, entry.childSessionIdentity)
+    ) {
+      // Absence only settles a retry after this process deleted the same child incarnation.
+      if (captured.source) {
+        assertCapturedSessionEntryReadSource(captured.source);
+      }
+      return { status: "deleted" };
+    }
+  }
+  const authority = resolveSubagentChildAuthority(entry, currentSession.entry ?? null);
+  if (authority.status !== "verified") {
+    return { status: "changed" };
+  }
+  if (captured && !isSameSessionOccurrence(captured.sessionIdentity, authority.sessionIdentity)) {
+    return { status: "changed" };
+  }
+  if (!captured) {
+    captured = {
+      source: currentSession.source,
+      agentId: authority.childAgentId,
+      sessionKey: canonicalKey,
+      sessionIdentity: authority.sessionIdentity,
+    };
+    sources.set(key, captured);
+  }
+  const selected = captured;
+  return {
+    status: "ready",
+    childAgentId: authority.childAgentId,
+    childSessionKey: selected.sessionKey,
+    sessionIdentity: authority.sessionIdentity,
+    ...(selected.source
+      ? {
+          expectedSessionMutationTarget: {
+            agentId: authority.childAgentId,
+            sessionKey: selected.sessionKey,
+            storePath: selected.source.path,
+            sessionId: authority.sessionIdentity.sessionId,
+          },
+        }
+      : {}),
+    assertSourceCurrent() {
+      if (selected.source) {
+        assertCapturedSessionEntryReadSource(selected.source);
+      }
+    },
+    recordDeleted() {
+      if (sources.get(key) === selected) {
+        sources.set(key, { ...selected, deleted: true, undispatchedMarker: undefined });
+      }
+    },
+    get undispatchedMarker() {
+      return sources.get(key) === selected ? selected.undispatchedMarker : undefined;
+    },
+    recordUndispatchedMarker(marker) {
+      if (sources.get(key) === selected) {
+        selected.undispatchedMarker = marker;
+      }
+    },
+    clearUndispatchedMarker(marker) {
+      if (
+        sources.get(key) === selected &&
+        (marker === undefined || selected.undispatchedMarker === marker)
+      ) {
+        selected.undispatchedMarker = undefined;
+      }
+    },
+  };
+}
+
+export function isSubagentSessionIdleForCleanup(params: {
+  sessionId: string;
+  childSessionKey: string;
+  childAgentId: string;
+}): boolean {
+  return (
+    !isSessionRunActive(params.sessionId) &&
+    buildSubagentSessionListReadIndex(
+      Date.now(),
+      [params.childSessionKey],
+      undefined,
+      params.childAgentId,
+    ).countPendingDescendantRuns(params.childSessionKey, {
+      requesterAgentId: params.childAgentId,
+    }) === 0
+  );
+}
+
 export const loadSubagentSessionCleanupRuntime = createLazyRuntimeModule(
   () => import("../../../gateway/server-methods/sessions-delete.js"),
 );
@@ -23,44 +185,45 @@ type CallGateway = (options: {
   timeoutMs: number;
   prepareDispatchCurrent?: () => Promise<void>;
   assertDispatchCurrent?: () => void;
+  expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
+  onDispatch?: () => void;
 }) => Promise<unknown>;
-type SubagentSessionCleanupOutcome = "deleted" | "changed" | "failed";
+type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
+class SubagentSessionCleanupDeferredError extends Error {}
 
-function isSessionLifecycleChangedGatewayError(error: unknown): boolean {
-  if (!(error instanceof Error) || error.name !== "GatewayClientRequestError") {
-    return false;
-  }
-  const requestError = error as Error & { gatewayCode?: unknown; details?: unknown };
-  const details = requestError.details;
-  return (
-    requestError.gatewayCode === "INVALID_REQUEST" &&
-    typeof details === "object" &&
-    details !== null &&
-    (details as { reason?: unknown }).reason === SESSION_LIFECYCLE_CHANGED_ERROR_REASON
-  );
+export function subagentSessionDeleteTarget(
+  selected: Extract<ChildCleanupSelection, { status: "ready" }>,
+) {
+  const { childAgentId, sessionIdentity, expectedSessionMutationTarget } = selected;
+  return {
+    childAgentId,
+    expectedSessionId: sessionIdentity.sessionId,
+    expectedLifecycleRevision: sessionIdentity.lifecycleRevision,
+    ...(expectedSessionMutationTarget ? { expectedSessionMutationTarget } : {}),
+  };
 }
 
-export async function deleteSubagentSessionForCleanup(params: {
-  callGateway: CallGateway;
-  /** Transferred owner; omission keeps the caller scope, undefined resolver stays unbound. */
-  gatewayBinding?: { resolveGatewayContext: GatewayContextResolver | undefined };
-  prepareCurrent?: () => Promise<boolean>;
-  isCurrent?: () => boolean;
-  childSessionKey: string;
-  childAgentId?: string;
-  spawnMode?: SpawnSubagentMode;
-  emitLifecycleHooks?: boolean;
-  deleteTranscript?: boolean;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: string;
-  timeoutMs?: number;
-  onError?: (error: unknown) => void;
-}): Promise<SubagentSessionCleanupOutcome> {
+export async function deleteSubagentSessionForCleanup(
+  params: Partial<ReturnType<typeof subagentSessionDeleteTarget>> & {
+    callGateway: CallGateway;
+    gatewayBinding?: { resolveGatewayContext: GatewayContextResolver | undefined };
+    prepareCurrent?: () => Promise<boolean>;
+    isCurrent?: () => boolean;
+    childSessionKey: string;
+    spawnMode?: SpawnSubagentMode;
+    emitLifecycleHooks?: boolean;
+    deleteTranscript?: boolean;
+    timeoutMs?: number;
+    onError?: (error: unknown, requestDispatched: boolean) => void;
+    onDispatch?: () => void;
+  },
+): Promise<SubagentSessionCleanupOutcome> {
   const childAgentId = resolveSubagentChildAgentId(params);
   if (!childAgentId || !params.expectedSessionId || !params.expectedLifecycleRevision) {
     return "failed";
   }
   const { prepareCurrent, isCurrent } = params;
+  let dispatchStarted = false;
   const cleanupParams: SessionsDeleteParams = {
     key: params.childSessionKey,
     agentId: childAgentId,
@@ -71,18 +234,25 @@ export async function deleteSubagentSessionForCleanup(params: {
   };
   const assertCurrent = () => {
     if (isCurrent?.() === false) {
+      if (prepareCurrent && !dispatchStarted) {
+        throw new SubagentSessionCleanupDeferredError("subagent cleanup dispatch declined");
+      }
       throw new Error("subagent cleanup owner is no longer current");
     }
   };
   const prepareDispatchCurrent = prepareCurrent
     ? async () => {
         if (!(await prepareCurrent())) {
+          if (!dispatchStarted) {
+            throw new SubagentSessionCleanupDeferredError("subagent cleanup preparation declined");
+          }
           throw new Error("subagent cleanup owner is no longer current");
         }
       }
     : undefined;
   try {
     const run = async () => {
+      assertCurrent();
       const resolver = params.gatewayBinding?.resolveGatewayContext;
       if (resolver && isCurrent) {
         const owner = getCanonicalGatewayContextResolver(resolver);
@@ -99,17 +269,30 @@ export async function deleteSubagentSessionForCleanup(params: {
             }
             assertCurrent();
           };
-          // Join the captured Gateway before yielding; its closed ingress is not this cleanup's owner.
           return context.trackExecution(async () => {
             assertOwner();
-            await prepareDispatchCurrent?.();
-            const { deleteGatewaySession } = await loadSubagentSessionCleanupRuntime();
+            const {
+              value: { deleteGatewaySession },
+            } = await prepareGatewayLifecycleDispatch({
+              method: "sessions.delete",
+              timeoutMs: params.timeoutMs ?? 10_000,
+              signal: lifetime,
+              prepare: async () => {
+                await prepareDispatchCurrent?.();
+                return await loadSubagentSessionCleanupRuntime();
+              },
+            });
             assertOwner();
+            dispatchStarted = true;
+            params.onDispatch?.();
             const result = await deleteGatewaySession({
               params: cleanupParams,
               client: null,
               context,
               assertCurrent: assertOwner,
+              ...(params.expectedSessionMutationTarget
+                ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+                : {}),
             });
             if (!result.ok) {
               throw new GatewayClientRequestError(result.error);
@@ -122,22 +305,42 @@ export async function deleteSubagentSessionForCleanup(params: {
         params: cleanupParams,
         timeoutMs: params.timeoutMs ?? 10_000,
         ...(prepareDispatchCurrent ? { prepareDispatchCurrent } : {}),
+        onDispatch: () => {
+          dispatchStarted = true;
+          params.onDispatch?.();
+        },
         ...(isCurrent ? { assertDispatchCurrent: assertCurrent } : {}),
+        ...(params.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+          : {}),
       });
     };
-    // Provisional cleanup already carries its admitted Gateway in the request scope.
-    // Cleanup retains its captured Gateway and child authority, not the parent's cancelled turn.
-    await runWithSessionControllerCleanup(() =>
-      params.gatewayBinding
-        ? withPluginRuntimeGatewayContextResolver(params.gatewayBinding.resolveGatewayContext, run)
-        : run(),
+    await runOutsideAdmittedTurnScopes(() =>
+      runWithSessionControllerCleanup(() =>
+        params.gatewayBinding
+          ? withPluginRuntimeGatewayContextResolver(
+              params.gatewayBinding.resolveGatewayContext,
+              run,
+            )
+          : run(),
+      ),
     );
     return "deleted";
   } catch (error) {
-    if (isSessionLifecycleChangedGatewayError(error)) {
+    if (error instanceof SubagentSessionCleanupDeferredError) {
+      return "deferred";
+    }
+    if (
+      isSessionLifecycleChangedGatewayError(error) ||
+      (params.expectedSessionMutationTarget &&
+        error instanceof GatewayClientRequestError &&
+        error.gatewayCode === "INVALID_REQUEST" &&
+        isRecord(error.details) &&
+        error.details.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED")
+    ) {
       return "changed";
     }
-    params.onError?.(error);
+    params.onError?.(error, dispatchStarted);
     return "failed";
   }
 }

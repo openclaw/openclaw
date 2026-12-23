@@ -12,7 +12,6 @@ export type PluginServicesHandle = {
   reload: (config: OpenClawConfig, serviceIds: ReadonlySet<string>) => Promise<void>;
   stop: (options?: {
     strict: true;
-    /** Wall-clock epoch deadline, converted to elapsed time when stop starts. */
     deadlineAtMs?: number;
     pluginIds?: ReadonlySet<string>;
   }) => Promise<void | { errors: readonly unknown[] }>;
@@ -34,7 +33,14 @@ export type StartPluginServicesParams = {
   | { throwOnStartError?: false; onHandle?: (handle: PluginServicesHandle) => void }
 );
 
-/** An issued service attempt retains cleanup custody across registry handoffs. */
+export type PreparedPluginServicesParams = Omit<
+  StartPluginServicesParams,
+  "previous" | "onHandle"
+> & {
+  owner: PluginServicesOwner;
+  publication: { callback: ((handle: PluginServicesHandle) => void) | undefined };
+};
+
 export type OwnedPluginService = {
   owner: PluginServicesOwner;
   id: string;

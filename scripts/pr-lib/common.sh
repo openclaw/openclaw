@@ -273,6 +273,14 @@ read_pr_observation() {
   read_pr_view_json "$1" "number,url,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"
 }
 
+pr_identity_json() {
+  local projection="$1"
+  shift
+  # Profile names can differ across REST/GraphQL and retained observations.
+  # Ignore that display field without changing other identity facts or evidence.
+  jq "$@" "del(.headRepositoryOwner.name) | $projection"
+}
+
 use_pr_observation() {
   local pr="$1" observation="$2" repository_url
   repository_url=$(printf '%s\n' "$observation" | jq -er --argjson pr "$pr" '
@@ -366,7 +374,7 @@ resolve_contributor_coauthor_email() {
 common_repo_root() {
   if command -v repo_root >/dev/null 2>&1; then
     repo_root
-    return
+    return "$?"
   fi
 
   local base_dir
@@ -460,7 +468,8 @@ try {
   const inputParent = path.dirname(input);
   const resolvedParent = stat(inputParent) ? fs.realpathSync(inputParent) : inputParent;
   const leaf = path.basename(input);
-  if (!/^pr-[1-9][0-9]*$/.test(leaf) || resolvedParent !== parent) {
+  const selectedTask = purpose === "task-cleanup";
+  if (!(selectedTask ? /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(leaf) : /^pr-[1-9][0-9]*$/.test(leaf)) || resolvedParent !== parent) {
     throw new Error("non-canonical PR-worktree path");
   }
   const target = path.join(parent, leaf);
@@ -553,11 +562,23 @@ has_worktree_merge_output() {
 }
 
 require_worktree_cleanup_evidence() (
-  local path="$1" pr
+  local path="$1" pr="${2:-}"
+  # Retention survives missing captures and reaches GC, stale provisioning and removal.
+  if [ -n "$pr" ] || pr=$(pr_number_from_worktree_dir "$path"); then
+    merge_outcome_load_local "$pr" || {
+      echo "Preserving $path: invalid retained merge outcome; reconcile the earlier request manually before cleanup." >&2
+      return 1
+    }
+    if [ -n "$MERGE_OUTCOME_OID" ] &&
+      [ "$(printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -r .version)" = 2 ]; then
+      echo "Preserving $path: explicit merge resource retention; cleanup is not authorized." >&2
+      return 1
+    fi
+  fi
   has_worktree_merge_output "$path" || return 0
   # Keep loader state separate from an uninterrupted merge's live outcome owner.
   # Even an empty capture can be the only evidence of an earlier dispatch.
-  if pr=$(pr_number_from_worktree_dir "$path") &&
+  if { [ -n "$pr" ] || pr=$(pr_number_from_worktree_dir "$path"); } &&
     merge_outcome_load_local "$pr" && [ -n "$MERGE_OUTCOME_OID" ]; then
     return 0
   fi
@@ -567,12 +588,14 @@ require_worktree_cleanup_evidence() (
 
 remove_worktree_if_present() {
   local path="$1" state registered_path registration admin dirty failed_template template_admin
-  state=$(pr_worktree_state "$path") || return $?
+  local expected_head="${3:-}" selected_pr="${4:-}" purpose=cleanup
+  [ -z "$expected_head" ] || purpose=task-cleanup
+  state=$(pr_worktree_state "$path" "" "$purpose") || return $?
   registered_path=$(printf '%s\n' "$state" | jq -r '.path') || return $?
   admin=$(printf '%s\n' "$state" | jq -r '.admin') || return $?
   failed_template=$(printf '%s\n' "$state" | jq -r '.failedTemplateClone') || return $?
   registration=$(worktree_registration_state "$registered_path") || return $?
-  require_worktree_cleanup_evidence "$path" || return $?
+  require_worktree_cleanup_evidence "$path" "$selected_pr" || return $?
   if [ "$registration" = absent ] &&
     printf '%s\n' "$state" | jq -e '.present == false and .admin == ""' >/dev/null; then
     return 0
@@ -582,6 +605,20 @@ remove_worktree_if_present() {
     return 1
   fi
   if [ -d "$path" ]; then
+    if [ -n "$expected_head" ]; then
+      [ "$failed_template" = false ] && [ "$(pr_git -C "$path" rev-parse HEAD)" = "$expected_head" ] || {
+        echo "Preserving $path: expected worktree HEAD changed." >&2
+        return 1
+      }
+      # The finalized-task inventory has approved only selected contents and
+      # their empty ancestors. Recheck for file bytes, including ignored files,
+      # without Git collapsing those now-empty ancestors into directory entries.
+      dirty=$(pr_git -C "$path" ls-files --others) || return $?
+      [ -z "$dirty" ] || {
+        echo "Preserving $path: unselected ignored or untracked contents remain." >&2
+        return 1
+      }
+    fi
     if [ "$failed_template" = true ]; then
       template_admin=$(printf '%s\n' "$state" | jq -r '.templateAdmin') || return $?
       # Templates refresh in place. Compare against this PR's retained seed,
@@ -647,8 +684,11 @@ EOF_NODE
   fi
   # One native removal owns both the path and its exact admin entry. A partial
   # deletion still fails; neither repository-wide prune nor orphan trash is safe.
+  if [ -n "${PR_OPERATION_LOCK_REF:-}" ]; then
+    pr_operation_lock_owner_is_current "$(repo_root)" "$PR_OPERATION_LOCK_REF" "$PR_OPERATION_LOCK_OWNER_OID" || return 1
+  fi
   pr_git worktree remove -- "$registered_path" || return $?
-  state=$(pr_worktree_state "$path" "$admin") || return $?
+  state=$(pr_worktree_state "$path" "$admin" "$purpose") || return $?
   registration=$(worktree_registration_state "$registered_path") || return $?
   if [ "$registration" != absent ] ||
     ! printf '%s\n' "$state" | jq -e --arg path "$registered_path" \
@@ -700,6 +740,7 @@ delete_local_branch_if_safe() {
 }
 
 cleanup_pr_worktree() {
+  PR_WORKTREE_CLEANUP_REMOVED=false
   local path="$1" pr branch retained=""
   # Preserve the uninterrupted merge's live receipt while validating cleanup proof.
   local MERGE_OUTCOME_REF="" MERGE_OUTCOME_OID="" MERGE_OUTCOME_RECORD=""
@@ -712,6 +753,8 @@ cleanup_pr_worktree() {
   remove_worktree_if_present "$path" || return $?
   # Refusal or incomplete removal preserves the branches with the worktree.
   [ ! -e "$path" ] && [ ! -L "$path" ] || return 1
+  # Report this completed effect even if the following branch cleanup fails.
+  PR_WORKTREE_CLEANUP_REMOVED=true
   for branch in "temp/pr-$pr" "pr-$pr" "pr-$pr-prep"; do
     delete_local_branch_if_safe "$branch" "$retained" || return $?
   done

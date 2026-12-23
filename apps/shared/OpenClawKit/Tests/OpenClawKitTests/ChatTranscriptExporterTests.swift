@@ -61,11 +61,34 @@ struct ChatTranscriptExporterTests {
         #expect(!markdown.contains("private context"))
         #expect(markdown.contains("System · restart recovery"))
         #expect(markdown.contains("[System · gateway restarted] Gateway restarted after an update."))
+        #if os(iOS)
+        #expect(!markdown.contains("Context first line."))
+        #else
         #expect(markdown.contains("[System · injected context] Context first line.\nContext last line."))
+        #endif
         #expect(markdown.contains("[System · background task] Task first line.\nTask last line."))
         #expect(markdown.contains("[Compacted history · saved 12.5k tokens]"))
         #expect(markdown.contains("[Session reset — The earlier conversation was cleared.]"))
         #expect(!markdown.contains("Unknown marker body"))
+    }
+
+    @Test(arguments: ["\r\n", "\n"]) func `omits protected runtime context from exported text`(lineEnding: String) {
+        let text = [
+            "Before the runtime context.",
+            "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Synthetic internal text.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "After the runtime context.",
+        ].joined(separator: lineEnding)
+        let markdown = ChatTranscriptExporter.markdown(
+            sessionTitle: "Transcript",
+            sessionKey: "main",
+            messages: [self.message(role: "user", text: text, timestamp: 0)])
+
+        #expect(markdown.contains("Before the runtime context."))
+        #expect(markdown.contains("After the runtime context."))
+        #expect(!markdown.contains("Synthetic internal text."))
+        #expect(!markdown.contains("OPENCLAW_INTERNAL_CONTEXT"))
     }
 
     @Test func `formats visible messages and attachments`() {
@@ -89,12 +112,7 @@ struct ChatTranscriptExporterTests {
             OpenClawChatMessage(
                 role: "user",
                 content: [
-                    OpenClawChatMessageContent(
-                        type: "attachment",
-                        text: nil,
-                        mimeType: "text/plain",
-                        fileName: "résumé.txt",
-                        content: nil),
+                    OpenClawChatMessageContent(type: "attachment", mimeType: "text/plain", fileName: "résumé.txt"),
                 ],
                 timestamp: 2000),
             self.message(role: "assistant", text: "   ", timestamp: 3000),
@@ -134,35 +152,20 @@ struct ChatTranscriptExporterTests {
         "FILE", "ATTACHMENT", "IMAGE", "AuDiO", "ViDeO",
     ])
     func `classifies gateway media and historical file attachments consistently`(type: String) {
-        let content = OpenClawChatMessageContent(
-            type: type,
-            text: nil,
-            mimeType: nil,
-            fileName: nil,
-            content: nil)
+        let content = OpenClawChatMessageContent(type: type)
 
         #expect(content.isInlineAttachment)
     }
 
     @Test(arguments: ["text", "canvas", "toolCall", "tool_result"])
     func `does not classify unrelated content as an attachment`(type: String) {
-        let content = OpenClawChatMessageContent(
-            type: type,
-            text: nil,
-            mimeType: "image/png",
-            fileName: "not-an-attachment.png",
-            content: nil)
+        let content = OpenClawChatMessageContent(type: type, mimeType: "image/png", fileName: "not-an-attachment.png")
 
         #expect(!content.isInlineAttachment)
     }
 
     @Test func `does not classify content without a type as an attachment`() {
-        let content = OpenClawChatMessageContent(
-            type: nil,
-            text: nil,
-            mimeType: "image/png",
-            fileName: "not-an-attachment.png",
-            content: nil)
+        let content = OpenClawChatMessageContent(type: nil, mimeType: "image/png", fileName: "not-an-attachment.png")
 
         #expect(!content.isInlineAttachment)
     }
@@ -177,10 +180,8 @@ struct ChatTranscriptExporterTests {
             content: [
                 OpenClawChatMessageContent(
                     type: type,
-                    text: nil,
                     mimeType: isAudio ? "audio/mp4" : isVideo ? "video/mp4" : "image/png",
-                    fileName: filename,
-                    content: nil),
+                    fileName: filename),
             ],
             timestamp: 0)
 
@@ -206,18 +207,11 @@ struct ChatTranscriptExporterTests {
         let message = OpenClawChatMessage(
             role: "user",
             content: [
-                OpenClawChatMessageContent(
-                    type: "text",
-                    text: "Here is the attachment.",
-                    mimeType: nil,
-                    fileName: nil,
-                    content: nil),
+                OpenClawChatMessageContent(type: "text", text: "Here is the attachment."),
                 OpenClawChatMessageContent(
                     type: type,
-                    text: nil,
                     mimeType: isAudio ? "audio/mp4" : "image/png",
-                    fileName: filename,
-                    content: nil),
+                    fileName: filename),
             ],
             timestamp: 0)
 
@@ -243,12 +237,7 @@ struct ChatTranscriptExporterTests {
         let message = OpenClawChatMessage(
             role: "assistant",
             content: [
-                OpenClawChatMessageContent(
-                    type: type,
-                    text: nil,
-                    mimeType: "image/png",
-                    fileName: "not-an-attachment.png",
-                    content: nil),
+                OpenClawChatMessageContent(type: type, mimeType: "image/png", fileName: "not-an-attachment.png"),
             ],
             timestamp: 0)
 
@@ -256,6 +245,25 @@ struct ChatTranscriptExporterTests {
             sessionTitle: "Media chat",
             sessionKey: "agent:main",
             messages: [message]) == "# Media chat\n")
+    }
+
+    @MainActor
+    @Test func `exports the selected session title for the main alias`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: TestChatTransport(historyResponses: []))
+        defer { model.detachTransport() }
+        model.messages = [self.message(role: "user", text: "Keep this line.", timestamp: 0)]
+        let body = "\n\n### User — 1970-01-01T00:00:00Z\n\nKeep this line.\n"
+
+        model.sessions = [OpenClawChatSessionEntry(key: "agent:main:main", displayName: "A")]
+        #expect(model.exportTranscriptMarkdown() == "# A" + body)
+
+        model.sessions.append(OpenClawChatSessionEntry(key: "main", displayName: "Review / Friday"))
+        #expect(model.exportTranscriptMarkdown() == "# Review / Friday" + body)
+
+        model.sessions = [OpenClawChatSessionEntry(key: "agent:other:other", displayName: "Unrelated")]
+        #expect(model.exportTranscriptMarkdown() == "# main" + body)
     }
 
     @Test func `sanitizes filename`() {
@@ -275,6 +283,14 @@ struct ChatTranscriptExporterTests {
         #expect(emojiFilename.hasSuffix(".md"))
     }
 
+    @Test func `uses chat for untitled export fallbacks`() {
+        #expect(ChatTranscriptExporter.filename(sessionTitle: nil, sessionKey: "") == "chat.md")
+        #expect(ChatTranscriptExporter.markdown(
+            sessionTitle: nil,
+            sessionKey: "",
+            messages: []) == "# Chat\n")
+    }
+
     @Test func `empty transcript contains header only`() {
         #expect(
             ChatTranscriptExporter.markdown(
@@ -284,16 +300,6 @@ struct ChatTranscriptExporterTests {
     }
 
     private func message(role: String, text: String, timestamp: Double) -> OpenClawChatMessage {
-        OpenClawChatMessage(
-            role: role,
-            content: [
-                OpenClawChatMessageContent(
-                    type: "text",
-                    text: text,
-                    mimeType: nil,
-                    fileName: nil,
-                    content: nil),
-            ],
-            timestamp: timestamp)
+        testChatText(role: role, text: text, at: timestamp)
     }
 }

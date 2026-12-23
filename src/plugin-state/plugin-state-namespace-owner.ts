@@ -10,9 +10,11 @@ import {
   pluginStatePublication,
 } from "./plugin-state-publication.js";
 import {
+  assertPluginStateKey,
   PLUGIN_STATE_NAMESPACE_MAX_BYTES,
   PLUGIN_STATE_NAMESPACE_MAX_ROWS,
   pluginStateNamespaceRowBytes,
+  resolvePluginStateExpiresAtMs,
   rowToEntry,
   type PluginStateReadRow,
 } from "./plugin-state-store.kernel.js";
@@ -28,10 +30,6 @@ type View = {
 };
 export const PLUGIN_STATE_RESIDENT_NAMESPACES = 64;
 
-/**
- * The DB-wide owner lease admits one live writer. Offline writers run with the Gateway
- * stopped, and close/reopen retires views. Cross-host sharing of one store is unsupported.
- */
 const views = resolveGlobalSingleton(Symbol.for("openclaw.pluginStateNamespaceOwner"), () => {
   const entries = new LruCache<View>(PLUGIN_STATE_RESIDENT_NAMESPACES, {
     maxBytes: 16 * 1024 * 1024,
@@ -60,7 +58,6 @@ const views = resolveGlobalSingleton(Symbol.for("openclaw.pluginStateNamespaceOw
       return;
     }
     const identity = change.kind === "unknown" ? change.identity : change.receipt.source.identity;
-    // Snapshot keys so reinserted views are visited only once.
     const namespaceIds = [...entries.keys()];
     for (const id of namespaceIds) {
       const view = entries.peek(id);
@@ -76,7 +73,6 @@ const views = resolveGlobalSingleton(Symbol.for("openclaw.pluginStateNamespaceOw
         continue;
       }
       entries.delete(id);
-      // A partial postimage cannot establish completeness or salvage a load overtaken by a write.
       if (!view.rows || facts.some(([, fact]) => fact.kind === "unknown")) {
         continue;
       }
@@ -106,7 +102,6 @@ function namespaceId(identity: string, scope: Scope): string {
   return JSON.stringify([identity, scope.pluginId, scope.namespace]);
 }
 
-/** A live native lease may consume committed facts while its own write is pending. */
 export function readCommittedPluginStateNamespace(
   identity: string,
   scope: Scope,
@@ -120,7 +115,6 @@ export function readPluginStateNamespace(identity: string, scope: Scope) {
     : readCommittedPluginStateNamespace(identity, scope);
 }
 
-/** Cold reads join one bounded load. An intervening fact retires its placeholder, never retries. */
 export function ensurePluginStateNamespace(
   identity: string,
   scope: Scope,
@@ -164,6 +158,32 @@ export function livePluginStateRow(row: PluginStateReadRow | undefined, now = Da
   return row?.expires_at != null && row.expires_at <= now ? undefined : row;
 }
 
+export function canRejectResidentPluginStateClaim(
+  rows: ReadonlyMap<string, PluginStateReadRow>,
+  params: { key: string; namespace: string; ttlMs?: number },
+  path: string,
+  postgres: boolean,
+): boolean {
+  const now = Date.now();
+  if (!livePluginStateRow(rows.get(toUSVString(params.key)), now)) {
+    return false;
+  }
+  assertPluginStateKey(postgres, params.key, "register");
+  resolvePluginStateExpiresAtMs({
+    ...params,
+    ttlMs: params.ttlMs,
+    now,
+    operation: "register",
+    path,
+  });
+  for (const row of rows.values()) {
+    if (!livePluginStateRow(row, now)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function listResidentPluginStateEntries(
   rows: ReadonlyMap<string, PluginStateReadRow>,
   path: string,
@@ -173,10 +193,12 @@ export function listResidentPluginStateEntries(
   let selected = [...rows.values()].filter((row) => livePluginStateRow(row, now));
   const compareKeys = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
   if (range) {
+    const lowerBound = toUSVString(range.keyStartInclusive);
+    const upperBound = toUSVString(range.keyEndExclusive);
     selected = selected.filter(
       (row) =>
-        compareKeys(row.entry_key, toUSVString(range.keyStartInclusive)) >= 0 &&
-        compareKeys(row.entry_key, toUSVString(range.keyEndExclusive)) < 0,
+        compareKeys(row.entry_key, lowerBound) >= (range.exclusiveStart ? 1 : 0) &&
+        compareKeys(row.entry_key, upperBound) < 0,
     );
     selected.sort(
       (a, b) => compareKeys(a.entry_key, b.entry_key) * (range.order === "desc" ? -1 : 1),

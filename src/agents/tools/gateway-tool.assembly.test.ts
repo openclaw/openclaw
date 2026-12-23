@@ -4,6 +4,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOpenClawCodingTools } from "../agent-tools.js";
 import { expectOwnerGated } from "../agent-tools.turn-authority.test-support.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import "../test-helpers/fast-coding-tools.js";
 import type { AnyAgentTool } from "./common.js";
 
@@ -25,13 +26,7 @@ function createTools(config: OpenClawConfig, options: AssemblyOptions = {}) {
     modelId: "gpt-5.6-sol",
     disableMessageTool: true,
     wrapBeforeToolCallHook: false,
-    toolConstructionPlan: {
-      includeBaseCodingTools: false,
-      includeShellTools: false,
-      includeChannelTools: false,
-      includeOpenClawTools: true,
-      includePluginTools: false,
-    },
+    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     ...options,
   });
 }
@@ -73,6 +68,8 @@ describe("assembled Gateway update capability", () => {
       expect(gatewayActions(createTools({ tools: { profile } }))).toEqual([
         "config.get",
         "config.schema.lookup",
+        "users.getRole",
+        "users.setRole",
         ...updateActions,
       ]);
     },
@@ -176,9 +173,17 @@ describe("assembled Gateway update capability", () => {
     },
   ])("preserves the $name boundary", async ({ options }) => {
     const tools = createTools({ tools: { profile: "coding" } }, options);
-    // A non-owner turn keeps the stable definition and is gated when it calls the tool.
-    const nonOwner = "senderIsOwner" in options && options.senderIsOwner === false;
-    expect(tools.some((tool) => tool.name === "gateway")).toBe(nonOwner);
-    await expectOwnerGated(tools, "gateway");
+    const senderIsOwner = "senderIsOwner" in options ? options.senderIsOwner : undefined;
+    const gateway = tools.find((tool) => tool.name === "gateway");
+    expect(gateway !== undefined).toBe(senderIsOwner !== true);
+    if (senderIsOwner !== undefined) {
+      await expectOwnerGated(tools, "gateway");
+      return;
+    }
+    const refused = await gateway!.execute("gated-gateway", {});
+    expect(refused.details).toMatchObject({ gated: true });
+    expect(JSON.stringify(refused.content)).toContain(
+      "gateway is outside the tools this run allows",
+    );
   });
 });

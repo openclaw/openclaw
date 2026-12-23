@@ -72,6 +72,14 @@ const warnings = [
     'Workspace "default" was not found. Check the id, slug, or name, list available workspaces, and rerun setup.',
   ],
   [
+    () =>
+      mocks.workspaces.mockResolvedValue([
+        { id: "wsp_default", name: "Default", slug: "default" },
+        { id: "wsp_alias", name: "default", slug: "alias" },
+      ]),
+    'Connection check failed: Ambiguous ClickClack workspace "default" (wsp_default, wsp_alias): provide a unique name or an explicit id. Setup was saved; fix the connection and rerun setup.',
+  ],
+  [
     () => mocks.me.mockRejectedValue(new Error("network unavailable")),
     "Connection check failed: network unavailable. Setup was saved; fix the connection and rerun setup.",
   ],
@@ -258,7 +266,7 @@ async function prepare(input: ClickClackSetupInput, cfg: OpenClawConfig = {}) {
 
 describe("ClickClack setup adapter", () => {
   it("claims a full setup URL and prepares the token, workspace, and defaults", async () => {
-    claimClickClackSetupCode.mockResolvedValue({ ...claimedAccount, defaults });
+    claimClickClackSetupCode.mockResolvedValueOnce({ ...claimedAccount, defaults });
     await expect(
       prepare({ code: `${baseInput.baseUrl}/#abcd-efgh-jkmn`, name: "Primary" }),
     ).resolves.toEqual({
@@ -268,6 +276,7 @@ describe("ClickClack setup adapter", () => {
       workspace: "wsp_1",
       ...defaults,
     });
+    expect(claimClickClackSetupCode).toHaveBeenCalledOnce();
     expect(claimClickClackSetupCode).toHaveBeenCalledWith({
       claimUrl: `${baseInput.baseUrl}/api/bot-setup-codes/claim`,
       code: "ABCDEFGHJKMN",
@@ -285,7 +294,7 @@ describe("ClickClack setup adapter", () => {
   ] as const)(
     "claims an exact endpoint over %s transport and keeps its public API base",
     async (_transport, code, cfg, claimUrl) => {
-      claimClickClackSetupCode.mockResolvedValue({
+      claimClickClackSetupCode.mockResolvedValueOnce({
         ...claimedAccount,
         contract_version: 1,
         api_base_url: publicApiBase,
@@ -295,6 +304,7 @@ describe("ClickClack setup adapter", () => {
         "baseUrl",
         publicApiBase,
       );
+      expect(claimClickClackSetupCode).toHaveBeenCalledOnce();
       expect(claimClickClackSetupCode).toHaveBeenCalledWith({
         claimUrl,
         expectedClaimUrl: exactClaimUrl,

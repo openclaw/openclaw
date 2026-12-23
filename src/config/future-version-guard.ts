@@ -4,11 +4,9 @@ import { VERSION } from "../version.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { shouldWarnOnTouchedVersion } from "./version.js";
 
-/** Override env var for intentional older-binary destructive config actions. */
 export const ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV =
   "OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS";
 
-/** Block payload shown when an older binary would mutate newer-written config. */
 export type FutureConfigActionBlock = {
   action: string;
   currentVersion: string;
@@ -23,6 +21,7 @@ type FutureConfigGuardParams = {
   config?: OpenClawConfig | null;
   currentVersion?: string;
   env?: Record<string, string | undefined>;
+  serviceMode?: boolean;
 };
 
 function allowOlderBinaryDestructiveActions(env: Record<string, string | undefined>): boolean {
@@ -43,7 +42,6 @@ function resolveTouchedVersion(params: FutureConfigGuardParams): string | null {
   );
 }
 
-/** Resolves whether a destructive action should be blocked by future config metadata. */
 export function resolveFutureConfigActionBlock(
   params: FutureConfigGuardParams,
 ): FutureConfigActionBlock | null {
@@ -65,12 +63,13 @@ export function resolveFutureConfigActionBlock(
     message: `Refusing to ${params.action} because this OpenClaw binary (${currentVersion}) is older than the config last written by OpenClaw ${touchedVersion}.`,
     hints: [
       "Run the newer openclaw binary on PATH, or reinstall the intended gateway service from the newer install.",
-      `Set ${ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV}=1 only for an intentional downgrade or recovery action.`,
+      params.serviceMode
+        ? "For an intentional downgrade, restore a verified pre-update backup with its matching OpenClaw release. See https://docs.openclaw.ai/cli/update/repair-and-recovery#downgrade."
+        : `Set ${ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV}=1 only for an intentional downgrade or recovery action.`,
     ],
   };
 }
 
-/** Formats a future-config action block for CLI/service error output. */
 export function formatFutureConfigActionBlock(block: FutureConfigActionBlock): string {
   return [block.message, ...block.hints].join("\n");
 }

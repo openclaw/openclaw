@@ -9,7 +9,6 @@ import {
   createConfigRuntimeEnvBase,
   prepareConfigRuntimeEnvLoad,
 } from "./config-env-vars.js";
-import { resolveManagedUnsetPathsForWrite } from "./config-path-mutation.js";
 import { assertConfigWriteAllowedInCurrentMode } from "./config-write-guard.js";
 import { getDeferredPluginMigrationConfigFacts } from "./deferred-plugin-migration-config.js";
 import { resolveWriteEnvSnapshotForPath } from "./env-preserve.js";
@@ -53,9 +52,7 @@ import { captureConfigWriteLockGuard, withConfigWriteLock } from "./write-lock.j
 
 export { createConfigIO };
 
-export function clearConfigCache(): void {
-  // Compat shim: runtime snapshot is the only in-process cache now.
-}
+export function clearConfigCache(): void {}
 
 export function registerConfigWriteListener(
   listener: (event: ConfigWriteNotification) => void,
@@ -64,6 +61,7 @@ export function registerConfigWriteListener(
     preCommitRuntimePreflight?: (
       sourceConfig: OpenClawConfig,
       refreshOptions?: RuntimeConfigSnapshotRefreshOptions,
+      baseSnapshot?: ConfigFileSnapshot,
     ) => Promise<RuntimeConfigWritePreparedCandidate>;
   } = {},
 ): () => void {
@@ -113,25 +111,31 @@ export { readRuntimeConfig as getRuntimeConfig } from "./runtime-snapshot.js";
 
 type RuntimeConfigAsyncReader<T> = (() => Promise<T>) & { assertCurrent: () => void };
 
-/** Capture the config source before a task read, and load only if its owner needs config facts. */
 export function captureRuntimeConfigAsyncReader(options: {
   assertCurrent?: () => void;
   capture: true;
+  observe?: boolean;
   skipPluginValidation?: boolean;
 }): RuntimeConfigAsyncReader<CapturedRuntimeConfigRead>;
 export function captureRuntimeConfigAsyncReader(options?: {
   assertCurrent?: () => void;
   capture?: false;
+  observe?: boolean;
   skipPluginValidation?: boolean;
 }): RuntimeConfigAsyncReader<OpenClawConfig>;
 export function captureRuntimeConfigAsyncReader(
-  options: { assertCurrent?: () => void; capture?: boolean; skipPluginValidation?: boolean } = {},
+  options: {
+    assertCurrent?: () => void;
+    capture?: boolean;
+    observe?: boolean;
+    skipPluginValidation?: boolean;
+  } = {},
 ): RuntimeConfigAsyncReader<OpenClawConfig | CapturedRuntimeConfigRead> {
   const cwd = tryProcessCwd();
   const stage = prepareConfigRuntimeEnvLoad({ previousConfig: {} });
-  // Legacy cold IO chooses the root config path before dotenv changes the environment.
   const io = createConfigIO({
     env: stage.env,
+    ...(options.observe === false ? { observe: false } : {}),
     ...(options.skipPluginValidation ? { pluginValidation: "skip" as const } : {}),
   });
   const assertCurrent = () => options.assertCurrent?.();
@@ -181,7 +185,6 @@ function createCurrentConfigReader(params: {
   });
 }
 
-/** Inspection may degrade location selection; it never admits invalid config for state repairs. */
 export function readCurrentConfigForResolution(
   params: { config?: OpenClawConfig; configPath?: string; env?: NodeJS.ProcessEnv } = {},
 ): {
@@ -201,8 +204,6 @@ export function readCurrentConfigForResolution(
       config = loaded;
     }
   } catch (error) {
-    // Directory inspection preserves access even when the config cannot be loaded,
-    // but the degradation must not erase why the file was rejected.
     loadFailure = error;
   }
   const issues = config
@@ -227,16 +228,18 @@ export function readCurrentConfigForResolution(
   };
 }
 
-/** Revalidate disk policy at a synchronous effect boundary without observing or repairing state. */
 export function readCurrentConfigForPolicyCheck(params: {
   configPath: string;
   env: NodeJS.ProcessEnv;
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
+  projectInvalidConfig?: (snapshot: ConfigFileSnapshot) => OpenClawConfig | undefined;
 }): OpenClawConfig {
-  return createCurrentConfigReader(params).loadConfig({ skipSuspiciousRecovery: true });
+  return createCurrentConfigReader(params).loadConfig({
+    skipSuspiciousRecovery: true,
+    projectInvalidConfig: params.projectInvalidConfig,
+  });
 }
 
-/** Keep the Claw Add policy reader bound to its admitted plugin-state lease. */
 export async function withCurrentConfigPolicyReader<T>(
   params: {
     configPath: string;
@@ -261,7 +264,6 @@ export async function withCurrentConfigPolicyReader<T>(
   );
 }
 
-/** Read canonical disk policy asynchronously without inspecting migration state. */
 export async function readCurrentConfigForPolicyCheckAsync(params: {
   configPath: string;
   env: NodeJS.ProcessEnv;
@@ -375,18 +377,21 @@ export async function recoverConfigFromJsonRootSuffix(
   return await createConfigIO().recoverConfigFromJsonRootSuffix(snapshot, assertRecoveryCandidate);
 }
 
-export async function readSourceConfigSnapshot(): Promise<ConfigFileSnapshot> {
-  return await readConfigFileSnapshot();
+export async function readSourceConfigSnapshot(
+  options?: Pick<ConfigSnapshotReadOptions, "observe">,
+): Promise<ConfigFileSnapshot> {
+  return await readConfigFileSnapshot(options);
 }
 
 export async function readConfigFileSnapshotForRuntimeTransaction(
   activeSourceConfig: OpenClawConfig,
+  options?: Pick<ConfigSnapshotReadOptions, "allowCurrentPluginMetadata">,
 ): Promise<ConfigFileSnapshot> {
   return await createConfigIO({
     env: createConfigRuntimeEnvBase(activeSourceConfig, process.env, {
       preservedKeys: GATEWAY_CONFIG_SELECTION_ENV_KEYS,
     }),
-  }).readConfigFileSnapshot();
+  }).readConfigFileSnapshot(options);
 }
 
 export async function readConfigFileSnapshotForWrite(options?: {
@@ -463,7 +468,6 @@ export async function writeConfigFile(
       const runtimeConfigSourceSnapshot = getRuntimeConfigSourceSnapshot();
       const hadRuntimeSnapshot = Boolean(runtimeConfigSnapshot);
       const hadBothSnapshots = Boolean(runtimeConfigSnapshot && runtimeConfigSourceSnapshot);
-      // Snapshot-based inputs retain their own source/runtime basis in the file writer.
       let nextCfg =
         options.inputBase === undefined
           ? projectLegacyRuntimeConfigWrite(cfg, runtimeConfigSnapshot, runtimeConfigSourceSnapshot)
@@ -480,11 +484,8 @@ export async function writeConfigFile(
       }
       let runtimePreflightResult: unknown;
       let managedPreparedCandidates = new Map<symbol, RuntimeConfigWritePreparedCandidate>();
-      // Finalization outlives the nested factory lock. Its compensation keeps
-      // this original outer owner, never the closed factory scope or a later owner.
       const assertPostCommitCurrent = captureConfigWriteLockGuard(io.configPath);
       const writeResult = await io.writeConfigFile(nextCfg, {
-        // Preserve caller policy and provenance; runtime-owned fields take precedence below.
         ...options,
         baseSnapshot,
         basePluginMetadataSnapshot: baseSnapshotRead.pluginMetadataSnapshot,
@@ -493,19 +494,17 @@ export async function writeConfigFile(
           expectedConfigPath: options.expectedConfigPath,
           envSnapshotForRestore: options.envSnapshotForRestore,
         }),
-        unsetPaths: resolveManagedUnsetPathsForWrite(options.unsetPaths),
         explicitSetValueSource: options.explicitSetPaths
           ? (options.explicitSetValueSource ?? cfg)
           : undefined,
         preCommitRuntimePreflight: async (sourceConfig) => {
-          // A failed canonical reread must retain the actual resolved write payload,
-          // including writer metadata, rather than the caller's runtime-shaped input.
           nextCfg = sourceConfig;
           if (deferRuntimeActivation) {
             managedPreparedCandidates = await preflightManagedRuntimeConfigWrite(
               io.configPath,
               sourceConfig,
               options.runtimeRefresh,
+              baseSnapshot,
             );
           } else {
             runtimePreflightResult = await preflightRuntimeSnapshotWrite({

@@ -7,6 +7,7 @@ import {
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import type {
+  CronCompletionStatus,
   CronJob,
   CronDeliveryTrace,
   CronFailureNotificationDetail,
@@ -22,7 +23,6 @@ import {
 } from "./jobs-scheduling.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
 
-/** Default max retries for cron jobs on transient errors (#24355). */
 const DEFAULT_MAX_TRANSIENT_RETRIES = 3;
 
 type TransientCronRetryDecision = {
@@ -30,18 +30,19 @@ type TransientCronRetryDecision = {
   consecutiveErrors: number;
   retryCategory?: CronRetryOn;
   backoffMs?: number;
-  reason: "transient retry" | "max retries exhausted" | "permanent error" | "aborted";
+  reason:
+    | "transient retry"
+    | "max retries exhausted"
+    | "permanent error"
+    | "aborted"
+    | "possible side effects";
 };
 
-/** Persists non-busy trigger evaluation state without touching payload-run history. */
 export function applyTriggerEvaluationState(
   job: CronJob,
   triggerEval: CronTriggerEvalOutcome,
   evaluatedAtMs: number,
 ): void {
-  if (triggerEval.busy) {
-    return;
-  }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;
   if (triggerEval.stateChanged) {
@@ -52,29 +53,30 @@ export function applyTriggerEvaluationState(
   }
 }
 
-/** Persists fired/error trigger metadata and disarms successful once triggers. */
 export function applyTriggerRunResult(
   job: CronJob,
-  result: { status: CronRunStatus; endedAt: number; triggerEval?: CronTriggerEvalOutcome },
-  opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
+  result: {
+    completionStatus: CronCompletionStatus;
+    endedAt: number;
+    triggerEval?: CronTriggerEvalOutcome;
+  },
+  opts: { ownsOnceDisarm: boolean; triggerOwnership: "current" | "stale" },
 ): void {
-  if (!result.triggerEval || opts?.triggerOwnership === "stale") {
+  if (!result.triggerEval || opts.triggerOwnership === "stale") {
     return;
   }
-  // Failed payloads keep the old state so the next evaluation re-detects the event.
-  const persistedEval =
-    result.status === "ok"
-      ? result.triggerEval
-      : { ...result.triggerEval, stateChanged: false, state: undefined };
+  const once = job.trigger?.once === true;
+  const succeeded = result.completionStatus === "succeeded";
+  const persistedEval = succeeded
+    ? result.triggerEval
+    : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (
-    opts?.scheduleOwnership !== "stale" &&
-    result.triggerEval.fired &&
-    job.trigger?.once === true &&
-    result.status === "ok"
-  ) {
+  if (opts.ownsOnceDisarm && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
+    }
+    if (job.enabled) {
+      job.state.oneShotEnded = true;
     }
     job.enabled = false;
     job.state.nextRunAtMs = undefined;
@@ -106,17 +108,14 @@ export function resolveCronNextRunWithLowerBound(params: {
   });
 }
 
-/**
- * True when a scheduled quick re-run targets a provider outage, so the failure alert and
- * owner repair wait for it. Provider transport failures (DNS, refused connections, request
- * timeouts) classify as `timeout`. Failures the job owns are not held: its scripts, command
- * payloads, and cron's own execution watchdog usually need the owner repair promptly.
- */
 export function holdsFailureNotificationForRetry(
   job: CronJob,
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
 ): boolean {
+  if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
+    return result.failureNotificationDetail.catalogUnavailable;
+  }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
   }
@@ -131,6 +130,7 @@ export function resolveTransientCronRetryDecision(params: {
   errorClassification?: CronRunErrorClassification;
   lastErrorReason?: CronJob["state"]["lastErrorReason"];
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   consecutiveErrors: number | undefined;
 }): TransientCronRetryDecision {
   if (params.errorClassification?.kind === "aborted") {
@@ -147,15 +147,26 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "permanent error",
     };
   }
-  const retryHint = resolveCronExecutionRetryHint({
-    error: params.error,
-    retryOn: undefined,
-    classifiedReason:
-      params.errorClassification?.kind === "reason"
-        ? params.errorClassification.reason
-        : params.lastErrorReason,
-    executionStarted: params.executionStarted,
-  });
+  if (params.hadPotentialSideEffects) {
+    return {
+      retryable: false,
+      consecutiveErrors: params.consecutiveErrors ?? 0,
+      reason: "possible side effects",
+    };
+  }
+  const retryHint =
+    params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "transient-preflight"
+      ? { retryable: params.executionStarted !== true, category: undefined }
+      : resolveCronExecutionRetryHint({
+          error: params.error,
+          retryOn: undefined,
+          classifiedReason:
+            params.errorClassification?.kind === "reason"
+              ? params.errorClassification.reason
+              : params.lastErrorReason,
+          executionStarted: params.executionStarted,
+        });
   const consecutiveErrors = params.consecutiveErrors ?? 0;
   if (!retryHint.retryable) {
     return {
@@ -238,11 +249,7 @@ export function resolveDeliveryState(params: {
         failureNotification: noFailureNotification,
       };
     }
-    return {
-      status: "unknown",
-      error: params.error,
-      failureNotification: noFailureNotification,
-    };
+    return { status: "unknown", failureNotification: noFailureNotification };
   }
   if (params.delivered === false) {
     return {

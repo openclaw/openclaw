@@ -1,7 +1,17 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
+import {
+  AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION,
+  withoutAgentActiveEventFacts,
+} from "./openclaw-agent-active-event-facts-schema.js";
 import { withoutAgentColdArchiveChunks } from "./openclaw-agent-cold-archive-chunks-schema.js";
+import { withoutAgentColdNavigation } from "./openclaw-agent-cold-navigation-schema.js";
+import {
+  AGENT_CREATION_OPERATIONS_SCHEMA_VERSION,
+  withoutAgentCreationOperations,
+} from "./openclaw-agent-creation-operations-schema.js";
 import {
   AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION,
+  AGENT_COLD_NAVIGATION_SCHEMA_VERSION,
   AGENT_INDEX_RETIREMENT_SCHEMA_VERSION,
   AGENT_JSON_PREDICATE_SCHEMA_VERSION,
   AGENT_MEMORY_REVISION_SCHEMA_VERSION,
@@ -14,16 +24,36 @@ import {
   SESSION_PARTICIPANTS_TABLE,
 } from "./openclaw-agent-db-contract.js";
 import { withLegacyAgentIndexes } from "./openclaw-agent-index-retirement-migration.js";
+import {
+  AGENT_MEMBER_ACCESS_SCHEMA_VERSION,
+  withoutAgentMemberAccess,
+} from "./openclaw-agent-member-access-schema.js";
 import { withLegacyAgentMemoryRevisionTriggers } from "./openclaw-agent-memory-revision-migration.js";
+import {
+  AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION,
+  withoutAgentPendingInputEndings,
+} from "./openclaw-agent-pending-input-endings-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
-import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
+import { withoutAgentColdCleanupMarks } from "./openclaw-agent-session-transcript-archive-schema.js";
+import {
+  withLegacyAgentStorageSchema,
+  withoutAgentOptionalReferencesIndex,
+} from "./openclaw-agent-storage-schema.js";
+import {
+  AGENT_TOOL_USAGE_SCHEMA_VERSION,
+  withoutAgentToolUsage,
+} from "./openclaw-agent-tool-usage-schema.js";
+import { withoutAgentTrajectoryArchive } from "./openclaw-agent-trajectory-archive-schema.js";
 import { withoutTrajectoryPayloadColumns } from "./openclaw-agent-trajectory-storage-migration.js";
+import {
+  AGENT_ARCHIVE_UNDO_SCHEMA_VERSION,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+} from "./openclaw-schema-versions.js";
 
-// Schema 21–24 kept every raw writer observable through this required trigger group.
 export const LEGACY_ENTRY_VALIDITY_TRIGGERS_SQL = `
 CREATE TRIGGER IF NOT EXISTS session_nodes_entry_valid_after_insert
 AFTER INSERT ON session_nodes
@@ -154,7 +184,6 @@ BEGIN
 END;
 `;
 
-/** Historical preflight compares the trigger contract those releases actually wrote. */
 function withLegacyCanonicalSessionValidationTriggers(schema: string): string {
   return schema
     .replace(
@@ -175,7 +204,6 @@ export const LEGACY_CANONICAL_VALIDATION_TRIGGER_NAMES = Object.freeze(
   ].map((match) => match[1]!),
 );
 
-/** The schema owner installs the pending queue before seeding imported keys. */
 export function canonicalSessionValidationSchemaSql(schema = OPENCLAW_AGENT_SCHEMA_SQL): string {
   return extractSqliteTableSchema(schema, "session_canonical_validation_pending", {
     endMarker: "CREATE TABLE IF NOT EXISTS conversations (",
@@ -183,7 +211,6 @@ export function canonicalSessionValidationSchemaSql(schema = OPENCLAW_AGENT_SCHE
   });
 }
 
-/** Historical migration preflights cannot require the schema-21 validation projection. */
 function withoutCanonicalSessionValidationSchema(schema: string): string {
   if (!schema.includes("CREATE TABLE IF NOT EXISTS session_canonical_validation_pending (")) {
     return schema;
@@ -191,7 +218,6 @@ function withoutCanonicalSessionValidationSchema(schema: string): string {
   return schema.replace(canonicalSessionValidationSchemaSql(schema), "");
 }
 
-/** Derived fields introduced together by agent schema 26. JSON remains canonical. */
 export const AGENT_JSON_PREDICATE_COLUMNS = {
   session_nodes: ["session_started_at", "has_optional_references"],
   transcript_events: [
@@ -219,7 +245,6 @@ export const AGENT_JSON_PREDICATE_COLUMN_DECLARATIONS = {
   navigation_valid: "INTEGER NOT NULL DEFAULT 1",
 };
 
-/** Historical admission compares the schema before predicate columns existed. */
 function withoutAgentJsonPredicateColumns(schema: string): string {
   let historicalSchema = schema;
   for (const [column, declaration] of Object.entries(AGENT_JSON_PREDICATE_COLUMN_DECLARATIONS)) {
@@ -252,7 +277,6 @@ export function sessionParticipantsSchemaSql(): string {
   });
 }
 
-/** Historical structural/media validation must not require a future identity key. */
 function withLegacySessionParticipantsSchema(sql: string): string {
   return withoutCanonicalSessionValidationSchema(sql).replace(
     sessionParticipantsSchemaSql().trim(),
@@ -274,7 +298,6 @@ CREATE TABLE state_leases (
 ) STRICT;
 `;
 
-/** Historical admission and migration witnesses retain the pre-sequence contract. */
 export function withoutOutboxEnqueueSequence(schema: string): string {
   return schema.replace(
     "  enqueue_sequence INTEGER PRIMARY KEY,\n  advancement_key TEXT NOT NULL UNIQUE,",
@@ -288,7 +311,6 @@ const LEGACY_PARENT_INDEX = `CREATE INDEX IF NOT EXISTS idx_agent_transcript_eve
 
 `;
 
-/** Historical admission must compare the indexes installed by that release. */
 function withLegacyAgentWriteLayout(schema: string): string {
   return schema
     .replace(
@@ -305,20 +327,76 @@ function withLegacyAgentWriteLayout(schema: string): string {
     );
 }
 
-/** Compare historical migration targets against only the representation they support. */
+export const AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS =
+  withoutAgentColdCleanupMarks(OPENCLAW_AGENT_SCHEMA_SQL);
+export const AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX = withoutAgentOptionalReferencesIndex(
+  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
+);
+const AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO = AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX.replace(
+  ",\n  archive_undo_marker TEXT\n",
+  "\n",
+);
+const AGENT_SCHEMA_BEFORE_MEMBER_ACCESS = withoutAgentMemberAccess(
+  AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO,
+);
+const AGENT_SCHEMA_BEFORE_PENDING_INPUT_ENDINGS = withoutAgentPendingInputEndings(
+  AGENT_SCHEMA_BEFORE_MEMBER_ACCESS,
+);
+const AGENT_SCHEMA_BEFORE_TOOL_USAGE = withoutAgentToolUsage(
+  AGENT_SCHEMA_BEFORE_PENDING_INPUT_ENDINGS,
+);
+const AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS = withoutAgentActiveEventFacts(
+  AGENT_SCHEMA_BEFORE_TOOL_USAGE,
+);
+const AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS = withoutAgentCreationOperations(
+  AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS,
+);
+
+const AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES =
+  AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS.replace(
+    /\nCREATE INDEX IF NOT EXISTS idx_agent_(?:session_input_completions_session_key|conversation_deliveries_source_session)\b[^;]*;\n/gu,
+    "",
+  );
+
 export function getOpenClawAgentMigrationSchema(targetVersion: number): string {
+  const schemaSql =
+    targetVersion < 39
+      ? AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES
+      : targetVersion < AGENT_CREATION_OPERATIONS_SCHEMA_VERSION
+        ? AGENT_SCHEMA_BEFORE_CREATION_OPERATIONS
+        : targetVersion < AGENT_ACTIVE_EVENT_FACTS_SCHEMA_VERSION
+          ? AGENT_SCHEMA_BEFORE_ACTIVE_EVENT_FACTS
+          : targetVersion < AGENT_TOOL_USAGE_SCHEMA_VERSION
+            ? AGENT_SCHEMA_BEFORE_TOOL_USAGE
+            : targetVersion < AGENT_PENDING_INPUT_ENDINGS_SCHEMA_VERSION
+              ? AGENT_SCHEMA_BEFORE_PENDING_INPUT_ENDINGS
+              : targetVersion < AGENT_MEMBER_ACCESS_SCHEMA_VERSION
+                ? AGENT_SCHEMA_BEFORE_MEMBER_ACCESS
+                : targetVersion < AGENT_ARCHIVE_UNDO_SCHEMA_VERSION
+                  ? AGENT_SCHEMA_BEFORE_ARCHIVE_UNDO
+                  : targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
+                    ? AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX
+                    : OPENCLAW_AGENT_SCHEMA_SQL;
+  const navigationSchemaSql =
+    targetVersion < AGENT_COLD_NAVIGATION_SCHEMA_VERSION
+      ? withoutAgentColdNavigation(schemaSql)
+      : schemaSql;
   const coldArchiveSchemaSql =
     targetVersion < AGENT_COLD_ARCHIVE_CHUNKS_SCHEMA_VERSION
-      ? withoutAgentColdArchiveChunks(OPENCLAW_AGENT_SCHEMA_SQL)
-      : OPENCLAW_AGENT_SCHEMA_SQL;
+      ? withoutAgentColdArchiveChunks(navigationSchemaSql)
+      : navigationSchemaSql;
   const revisionSchemaSql =
     targetVersion < AGENT_MEMORY_REVISION_SCHEMA_VERSION
       ? withLegacyAgentMemoryRevisionTriggers(coldArchiveSchemaSql)
       : coldArchiveSchemaSql;
+  const archiveSchemaSql =
+    targetVersion < AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION
+      ? withoutAgentTrajectoryArchive(revisionSchemaSql)
+      : revisionSchemaSql;
   const trajectorySchemaSql =
     targetVersion < AGENT_TRAJECTORY_STORAGE_SCHEMA_VERSION
-      ? withoutTrajectoryPayloadColumns(revisionSchemaSql)
-      : revisionSchemaSql;
+      ? withoutTrajectoryPayloadColumns(archiveSchemaSql)
+      : archiveSchemaSql;
   const indexSchemaSql =
     targetVersion < AGENT_INDEX_RETIREMENT_SCHEMA_VERSION
       ? withLegacyAgentIndexes(trajectorySchemaSql)
@@ -366,7 +444,11 @@ export const OPENCLAW_AGENT_BOARD_SCHEMA_SQL = extractSqliteTableSchema(
 export const AGENT_V14_BOARD_SCHEMA_SQL = OPENCLAW_AGENT_BOARD_SCHEMA_SQL;
 const OPENCLAW_AGENT_SCHEMA_WITHOUT_BOARD_SQL = withLegacyAgentIndexes(
   withoutTrajectoryPayloadColumns(
-    withLegacyAgentMemoryRevisionTriggers(withoutAgentColdArchiveChunks(OPENCLAW_AGENT_SCHEMA_SQL)),
+    withLegacyAgentMemoryRevisionTriggers(
+      withoutAgentColdArchiveChunks(
+        withoutAgentTrajectoryArchive(AGENT_SCHEMA_BEFORE_SESSION_DELETION_INDEXES),
+      ),
+    ),
   ),
 ).replace(OPENCLAW_AGENT_BOARD_SCHEMA_SQL, "");
 

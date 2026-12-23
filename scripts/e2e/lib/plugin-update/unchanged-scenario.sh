@@ -11,6 +11,8 @@ entry="$(openclaw_e2e_package_entrypoint "$package_root")"
 probe="scripts/e2e/lib/plugin-update/probe.mjs"
 export PATH="/tmp/npm-prefix/bin:$PATH"
 
+
+node "$entry" config set plugins.enabled true
 node "$probe" seed
 
 registry_port_file=/tmp/openclaw-e2e-registry.port

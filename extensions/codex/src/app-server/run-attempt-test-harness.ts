@@ -6,7 +6,7 @@ import {
   queueAgentHarnessMessage,
   resetAgentEventsForTest,
   runBeforeToolCallHook,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
+  type EmbeddedRunAttemptParamsV2,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { clearRuntimeAuthProfileStoreSnapshots } from "openclaw/plugin-sdk/agent-runtime";
 import { setHostToolFactoryForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
@@ -33,6 +33,7 @@ import { drainSessionDiskBudgetWorkers } from "openclaw/plugin-sdk/sqlite-runtim
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { defaultCodexAppInventoryCache } from "./app-inventory-cache.js";
+import type { CodexRunAttemptParams as EmbeddedRunAttemptParams } from "./attempt-params.js";
 import { CodexAppServerClient } from "./client.js";
 import {
   createCodexRequestRecorder,
@@ -71,7 +72,10 @@ import {
   useAutoCleanupTempDirTracker,
   type CodexTestAppServerClientFactory,
 } from "./test-support.js";
-import { createCodexLifecycleTurnHarness } from "./thread-lifecycle.test-fixtures.js";
+import {
+  createCodexLifecycleTurnHarness,
+  createLeasedCodexLifecycleHarness,
+} from "./thread-lifecycle.test-fixtures.js";
 import { codexWorkspaceDirCache } from "./workspace-dir-cache.js";
 
 export {
@@ -159,8 +163,6 @@ export function setCodexAppServerClientFactoryForTest(
     const testClient = client as unknown as {
       addCloseHandler?: (handler: (client: CodexAppServerClient) => void) => () => void;
     };
-    // Narrow test doubles still need the client lifecycle hook installed by
-    // the keyed router, even when the test never simulates transport closure.
     testClient.addCloseHandler ??= () => () => undefined;
     if (!(client instanceof CodexAppServerClient)) {
       multiplexCodexTestClientHandlers(client);
@@ -169,8 +171,6 @@ export function setCodexAppServerClientFactoryForTest(
   });
 }
 
-// The keyed router, client runtime, and subagent monitor each register their
-// own handlers; single-slot test doubles would silently drop all but the last.
 export function multiplexCodexTestClientHandlers(client: CodexAppServerClient): void {
   if (multiplexedTestClients.has(client)) {
     return;
@@ -239,7 +239,6 @@ export function runCodexAppServerAttempt(
   trackedParams.onExecutionPhase = observeExecutionPhase;
   const { registeredHarness, ...attemptOptions } = options;
   const runAdmitted = async (admitted: EmbeddedRunAttemptParams) => {
-    // Steering callers retain the original params even when cancellation adds a copy.
     params.toolAuthorityFingerprint = admitted.toolAuthorityFingerprint;
     try {
       return await runCodexAppServerAttemptImpl(admitted, {
@@ -254,7 +253,6 @@ export function runCodexAppServerAttempt(
       }
     }
   };
-  // Gateway runs reach the harness inside an admitted session turn.
   const promise = runInHarnessToolAuthorityForTest(
     trackedParams,
     "codex",
@@ -270,7 +268,6 @@ export function runCodexAppServerAttempt(
   activeAppServerAttemptsForTest.add(entry);
   promise.catch(() => undefined);
   return Object.assign(promise, {
-    // Observing turn/start only proves dispatch; lifecycle actions need acceptance.
     waitForTurnAccepted: () =>
       Promise.race([
         turnAccepted.promise,
@@ -340,7 +337,7 @@ export function createParams(
     sessionId?: string;
     sessionKey?: string;
   } = {},
-): EmbeddedRunAttemptParams {
+): EmbeddedRunAttemptParamsV2 {
   const sessionId = identity.sessionId ?? "session-1";
   const sessionKey = identity.sessionKey ?? "agent:main:session-1";
   const provider = identity.provider ?? "codex";
@@ -372,12 +369,12 @@ export function createParams(
     authProfileStore: { version: 1, profiles: {} },
     modelRegistry: {} as never,
     observeToolTerminal: createCodexTestToolTerminalObserver(),
-  } as unknown as EmbeddedRunAttemptParams;
+  } as unknown as EmbeddedRunAttemptParamsV2;
   params.hostCapabilities = createHarnessHostCapabilities(params);
   return params;
 }
 
-export function createTestParams(): EmbeddedRunAttemptParams {
+export function createTestParams(): EmbeddedRunAttemptParamsV2 {
   return createParams(path.join(tempDir, "session.jsonl"), path.join(tempDir, "workspace"));
 }
 
@@ -385,7 +382,7 @@ export function createNativeRunParams(
   sessionFile: string,
   workspaceDir: string,
   sessionKey = "agent:main:session-1",
-): EmbeddedRunAttemptParams {
+): EmbeddedRunAttemptParamsV2 {
   const params = createParams(sessionFile, workspaceDir, { sessionKey });
   params.disableTools = true;
   params.config = undefined;
@@ -395,7 +392,6 @@ export function createNativeRunParams(
   return params;
 }
 
-/** Replaces the lightweight default with the admitted host boundary used in production. */
 export async function bindProductionHarnessHostCapabilitiesForTest(
   params: EmbeddedRunAttemptParams,
   operatorSource?: Parameters<
@@ -439,6 +435,12 @@ export {
   userMessage,
 } from "./codex-app-server.test-fixtures.js";
 
+export function createAgentLifecycleHarness(
+  options: Omit<Parameters<typeof createLeasedCodexLifecycleHarness>[0], "agentDir">,
+) {
+  return createLeasedCodexLifecycleHarness({ ...options, agentDir: path.join(tempDir, "agent") });
+}
+
 export function threadStartResult(threadId = "thread-1", options: { cwd?: string } = {}) {
   return createThreadStartResult(threadId, options.cwd ?? tempDir ?? "/tmp/openclaw-codex-test");
 }
@@ -476,16 +478,22 @@ export function createAppServerHarness(
   }
   const { requests, record, waitForMethod } = createCodexRequestRecorder();
   const fixture = createFakeCodexAppServerClient(async (method, params, requestOptions) => {
-    record(method, params);
-    const result = await requestImpl(
-      method,
-      params,
-      requestOptions as { signal?: AbortSignal } | undefined,
-    );
+    const response = Promise.withResolvers<unknown>();
+    const write = () => {
+      requestOptions?.signal?.throwIfAborted();
+      requestOptions?.assertCurrent?.();
+      record(method, params);
+      response.resolve(requestImpl(method, params, requestOptions));
+    };
+    if (requestOptions?.withCurrent) {
+      await requestOptions.withCurrent(write);
+    } else {
+      write();
+    }
+    const result = await response.promise;
     if (method === "turn/interrupt") {
       const { threadId, turnId } = params as { threadId?: string; turnId?: string };
       if (threadId && turnId) {
-        // Codex publishes this terminal after acknowledging interruption.
         queueMicrotask(() => {
           void fixture.notify({
             method: "turn/completed",
@@ -522,7 +530,6 @@ export function createAppServerHarness(
   };
 
   const sendNotification = async (notification: CodexServerNotification) => {
-    // Keep dispatch synchronous once attached: terminal-then-close order is observable.
     if (fixture.notifications.size === 0) {
       await fixture.notificationHandlerReady;
     }
@@ -567,7 +574,7 @@ function defaultAttemptHarnessResponse(method: string) {
   if (method === "turn/start") {
     return turnStartResult();
   }
-  if (method === "thread/backgroundTerminals/list") {
+  if (method === "thread/backgroundTerminals/list" || method === "mcpServerStatus/list") {
     return { data: [], nextCursor: null };
   }
   return {};
@@ -637,7 +644,6 @@ export function createRuntimeDynamicTool(name: string): RuntimeDynamicToolForTes
 export function setupRunAttemptTestHooks(
   options: { isolateNativeSkillHome?: boolean; sessionOwner?: null } = {},
 ): void {
-  // Keep unique test roots alive while the suite reuses native database workers.
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterAll(async () => {
       await cleanupRunSessionOwnersForTest();
@@ -652,16 +658,12 @@ export function setupRunAttemptTestHooks(
     if (!context.codexAttemptRuntime) {
       throw new Error("Codex run-attempt tests require the shared extension runtime fixture");
     }
-    // Direct runtime tests supply the plugin root normally owned by loader registration.
     setManagedCodexPluginRoot(fileURLToPath(new URL("../../", import.meta.url)));
-    // Protocol fixtures have no remote nodes; ambient discovery must not wait on fake timers.
     vi.spyOn(nodeSelectionRuntime, "loadNodeExecAvailability").mockResolvedValue({
       cacheKey: "[]",
       isAvailable: () => false,
     });
-    // Machine-managed sandbox requirements must not leak into policy fixtures.
     vi.spyOn(codexRequirements, "readCodexRequirementsToml").mockReturnValue(undefined);
-    // An uninitialized real host approvals store intentionally fails closed.
     execApprovalsRuntimeMocks.loadExecApprovalsReadOnlyAsync.mockReset();
     execApprovalsRuntimeMocks.loadExecApprovalsReadOnlyAsync.mockResolvedValue({
       version: 1,
@@ -688,8 +690,6 @@ export function setupRunAttemptTestHooks(
     }
     setRuntimeConfigSnapshot(createRunAttemptTestConfig());
     await context.codexAttemptRuntime.start();
-    // createParams models an ordinary durable session; seeded native bindings
-    // must have the same authoritative core owner as a real resumed conversation.
     if (options.sessionOwner !== null) {
       await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
     }
@@ -708,12 +708,10 @@ export function setupRunAttemptTestHooks(
     await nativeHookRelayTesting.clearNativeHookRelaysForTests();
     vi.restoreAllMocks();
     vi.useRealTimers();
-    // Registry retirement can access session storage, so join it before deleting test rows.
     const registry = getActivePluginRegistry();
     setActivePluginRegistry(createEmptyPluginRegistry());
     const pluginCleanup = registry ? await disposePluginRegistryInstances(registry) : undefined;
     await context.codexAttemptRuntime.stop();
-    // A run beyond the drain deadline still needs the original database revocation fence.
     await cleanupRunSessionOwnersForTest({ closeDatabases: !drained });
     clearRuntimeConfigSnapshot();
     resetCodexAppServerClientFactoryForTest();

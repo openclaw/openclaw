@@ -1,7 +1,7 @@
 import type { CDPSession, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { closeChatDetails, openChatTaskProgress } from "./chat-details.test-support.ts";
 import {
@@ -157,11 +157,20 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     .poll(() => chatThreadDistanceFromBottom(page))
     .toBeLessThanOrEqual(CHAT_TRANSCRIPT_END_THRESHOLD_PX);
   await waitForChatScrollIdle(page);
-  const boundary = await thread.evaluate((element) => ({
-    transcriptBottom: element.getBoundingClientRect().bottom,
-    footerTop: document.querySelector(".chat-footer")!.getBoundingClientRect().top,
-  }));
-  expect(boundary.transcriptBottom).toBeLessThanOrEqual(boundary.footerTop);
+  const boundary = await thread.evaluate((element) => {
+    const shell = document.querySelector(".chat-footer .agent-chat__composer-shell")!;
+    const input = shell.querySelector(".agent-chat__input")!;
+    const rows = element.querySelectorAll(".chat-virtual-row");
+    return {
+      overlap: element.getBoundingClientRect().bottom - shell.getBoundingClientRect().top,
+      radius: Number.parseFloat(getComputedStyle(input).borderTopLeftRadius),
+      clearance:
+        shell.getBoundingClientRect().top - rows[rows.length - 1]!.getBoundingClientRect().bottom,
+    };
+  });
+  expect(boundary.radius).toBeGreaterThan(0);
+  expect(boundary.overlap).toBeGreaterThanOrEqual(boundary.radius);
+  expect(boundary.clearance).toBeGreaterThanOrEqual(0);
 
   await gateway.setOnline(false);
   await gateway.closeLatest();
@@ -222,6 +231,19 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     await activate(latest, false);
     await waitForChatScrollIdle(page);
     await queue(["Review narrow footer", "Check short canvas"]);
+    const queueList = page.locator('.chat-queue__scroll[data-scrollable="true"]');
+    const queueOffset = () => queueList.evaluate((element) => element.scrollTop);
+    await queueList.hover();
+    await page.mouse.wheel(0, 160);
+    await expect.poll(queueOffset).toBeGreaterThan(0);
+    await waitForChatScrollIdle(page);
+    const beforeQueueScroll = await thread.evaluate((element) => element.scrollTop);
+    for (let step = 0; step < 3; step++) {
+      await page.mouse.wheel(0, -160);
+      await expect.poll(queueOffset).toBe(0);
+    }
+    await waitForChatScrollIdle(page);
+    expect(await thread.evaluate((element) => element.scrollTop)).toBe(beforeQueueScroll);
     await composer.fill(draft);
     for (const paneHeight of [248, 200]) {
       await page.setViewportSize({ width, height: paneHeight });

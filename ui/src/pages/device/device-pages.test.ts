@@ -1,14 +1,15 @@
 /* @vitest-environment jsdom */
 
+import { within } from "@solidjs/testing-library";
 import { createComponent } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../../app/context.ts";
 import type {
   NativeDeviceSettingsCapability,
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { i18n } from "../../i18n/index.ts";
-import { createChromeExtensionSetupResult } from "../../test-helpers/chrome-extension-setup.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -45,7 +46,7 @@ function createCapability(snapshot: Snapshot | null = createNativeDeviceSettings
     openSystemSettings: vi.fn(),
     openPanel: vi.fn(),
     checkForUpdates: vi.fn(),
-    setupChromeExtension: vi.fn().mockResolvedValue(createChromeExtensionSetupResult()),
+    setupChromeExtension: vi.fn<Capability["setupChromeExtension"]>(),
     installChromeExtension: vi.fn(),
     refresh: vi.fn(),
     dispose: vi.fn(),
@@ -177,10 +178,7 @@ function expectCookieWrite(
 }
 
 beforeEach(() => i18n.setLocale("en"));
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("displays desktop worker failures without unsupported controls", async () => {
   const snapshot = createTauriDeviceSettingsSnapshot("windows");
@@ -198,7 +196,7 @@ it("displays desktop worker failures without unsupported controls", async () => 
 });
 it("switches the advertised Mac experience and follows the native owner's saved value", async () => {
   const { page, set, render } = await setup();
-  const title = "Native experience (Experimental)";
+  const title = "Native experience (experimental)";
   const experience = row(page, title);
   expect(toggleInput(experience).checked).toBe(false);
   toggle(page, title, true);
@@ -212,6 +210,31 @@ it("switches the advertised Mac experience and follows the native owner's saved 
   delete saved.app.nativeExperienceEnabled;
   render(saved);
   expect(page.textContent).not.toContain(title);
+});
+
+it("reconciles failed Launch at Login changes and shows native recovery guidance", async () => {
+  const { page, set, settle } = await setup();
+  const title = "Launch at login";
+  const login = row(page, title);
+  toggle(page, title, true);
+  expect(set).toHaveBeenCalledExactlyOnceWith("app.launchAtLogin", true, expect.any(Function));
+  const unchanged = createNativeDeviceSettingsSnapshot();
+  settle(
+    0,
+    unchanged,
+    new Error("Check OpenClaw in System Settings → General → Login Items and try again."),
+  );
+  await waitForSolid(() =>
+    expect(login.querySelector('[role="alert"]')?.textContent).toContain("Login Items"),
+  );
+  expect(toggleInput(login).checked).toBe(false);
+  toggle(page, title, true);
+  const enabled = createNativeDeviceSettingsSnapshot();
+  enabled.app.launchAtLogin = true;
+  settle(1, enabled);
+  await waitForSolid(() => expect(login.querySelector('[role="alert"]')).toBeNull());
+  expect(toggleInput(login).checked).toBe(true);
+  expect(row(page, title)).toBe(login);
 });
 
 it("switches Gateway hosting only when available and follows the native owner's result", async () => {
@@ -233,8 +256,8 @@ it("switches Gateway hosting only when available and follows the native owner's 
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);
   await waitForSolid(() =>
-    expect(hosting.querySelector('[role="alert"]')?.textContent).toContain(
-      "Could not change Gateway hosting. Gateway did not become ready.",
+    expect(hosting.querySelector('[role="alert"]')?.textContent?.trim()).toBe(
+      "Gateway did not become ready.",
     ),
   );
   toggle(page, title, false);
@@ -242,7 +265,6 @@ it("switches Gateway hosting only when available and follows the native owner's 
   expect(hosting.querySelector('[role="alert"]')).toBeNull();
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(true));
   expect(row(page, title)).toBe(hosting);
-  // Native Cancel returns the accepted snapshot unchanged.
   settle(2, saved);
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);
@@ -299,7 +321,7 @@ it.each([deviceTag, permissionsTag] as const)(
   async (tag) => {
     const { capability } = createCapability(null);
     const waitingPage = await mount(tag, capability);
-    expect(waitingPage.textContent).toContain("Waiting for settings from the app");
+    expect(waitingPage.textContent).toContain("Loading app settings…");
     expect(waitingPage.querySelector("input.settings-toggle__input")).toBeNull();
   },
 );
@@ -310,19 +332,19 @@ it("gates unavailable native controls and delegates Mac panels", async () => {
   snapshot.app.quickChatShortcut = null;
   snapshot.app.launchAtLoginAvailable = false;
   const { capability, page } = await setup(snapshot);
-  expect(row(page, "Quick Chat shortcut").textContent).toContain("Not set");
+  expect(row(page, "Quick chat shortcut").textContent).toContain("Not set");
   expect(toggleInput(row(page, "Launch at login")).disabled).toBe(true);
   expect(row(page, "Launch at login").textContent).toContain("requires a bundled app");
   expect(
-    row(page, "Computer Control provider").querySelector<HTMLOptionElement>('option[value="cua"]')!
+    row(page, "Computer control provider").querySelector<HTMLOptionElement>('option[value="cua"]')!
       .disabled,
   ).toBe(true);
-  expect(row(page, "Allow Computer Control").textContent).toContain(
+  expect(row(page, "Allow computer control").textContent).toContain(
     "without per-action confirmation. High risk.",
   );
 
   for (const [title, panel] of [
-    ["Quick Chat shortcut", "quick-chat-shortcut"],
+    ["Quick chat shortcut", "quick-chat-shortcut"],
     ["Browser logins", "browser-import"],
     ["Debug window", "debug"],
   ] as const) {
@@ -347,12 +369,22 @@ it("renders new native snapshots and removes controls whose native capabilities 
   next.browser.cookieSync.available = false;
   render(next);
   expect(toggleInput(row(page, "Enable Peekaboo Bridge")).disabled).toBe(true);
-  expect(page.querySelector('[aria-label="Computer Control provider"]')).toBeNull();
+  expect(page.querySelector('[aria-label="Computer control provider"]')).toBeNull();
   expect(page.querySelector('[aria-label="Dock icon"]')).toBeNull();
   expect(page.textContent).not.toContain("Import browser logins…");
   expect(page.querySelector('[aria-label="Target profile"]')).toBeNull();
-  expect(page.textContent).toContain("Cookie sync requires remote mode");
+  expect(row(page, "Cookie sync").textContent).toContain(
+    "Cookie sync requires a remote Gateway connection and the OpenClaw CLI on this Mac.",
+  );
   expect(page.textContent).not.toContain("Open Debug window…");
+});
+
+it("names a cookie sync failure without replacing the native status detail", async () => {
+  const detail = "Cookie sync exited with status 12 (simulated).";
+  const { page } = await setup(cookieSnapshot({ enabled: true, state: "error", detail }));
+  const status = row(page, "Cookie sync status");
+  expect(status.querySelector(".settings-status--danger")?.textContent?.trim()).toBe("Sync failed");
+  expect(status.querySelector(".settings-row__desc")?.textContent?.trim()).toBe(detail);
 });
 
 it("delegates iOS toggles and device panels", async () => {
@@ -371,8 +403,10 @@ it("delegates iOS toggles and device panels", async () => {
     ["About", "about"],
     ["Apple Watch", "watch"],
   ] as const) {
-    clickRow(page, title);
-    expect(capability.openPanel).toHaveBeenCalledWith(panel);
+    within(page)
+      .getByRole("button", { name: `Open… ${title}` })
+      .click();
+    expect(capability.openPanel).toHaveBeenLastCalledWith(panel);
   }
 });
 

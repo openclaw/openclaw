@@ -1,24 +1,26 @@
-// Reconcile invocation projections before grouping so summaries and expanded
-// cards consume the same calls, regardless of history/live delivery order.
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { stripOpenClawMcpToolPrefix } from "../../../../src/agents/tool-display-call.js";
 import {
   isToolCallContentType,
   isToolResultContentType,
 } from "../../../../src/chat/tool-content.js";
 import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
+import { readPluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolBlockCardsCached, extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { omitRepeatedSubagentStops } from "./chat-subagent-completions.ts";
 import { resolveToolBlockId } from "./chat-thread-items.ts";
 import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 
 type MessageItem = Extract<ChatItem, { kind: "message" }>;
+type Activities = ReturnType<typeof readPreparedActivity>;
 type ProjectedItem = MessageItem & {
-  message: Record<string, unknown> & { content: unknown[] };
+  message: Record<string, unknown> & { content: unknown[]; activity?: Activities };
 };
 type Source = {
   item: MessageItem;
@@ -26,6 +28,7 @@ type Source = {
   message: Record<string, unknown>;
   index: number;
   remaining: unknown[];
+  proseById?: Map<string, number>;
   standalone: boolean;
 };
 type Projection = {
@@ -49,7 +52,6 @@ type Invocation = {
 type CachedBundle = { inputs: unknown[]; message: ProjectedItem["message"] };
 const messagesBySource = new WeakMap<object, Map<string, CachedBundle>>();
 type CachedTurn = { inputs: unknown[]; items: ChatItem[] };
-// Interleaved transcript builds share the cache without evicting other owners.
 const turnsByOwner = new WeakMap<object, CachedTurn>();
 
 function resultBlock(card: ToolCard): Record<string, unknown> {
@@ -61,6 +63,7 @@ function resultBlock(card: ToolCard): Record<string, unknown> {
     details: card.details,
     isError: card.isError,
     exitCode: card.exitCode,
+    subagentCollectionErrors: card.subagentCollectionErrors,
     __openclaw: {
       id: card.resultMessageId,
       toolOutput: card.toolOutput,
@@ -83,8 +86,6 @@ function readProjections(item: MessageItem, index: number): Projection[] {
   };
   let blocks = content.filter(isToolBlock);
   const prepared = new Map<unknown, ToolCard>();
-  // Resolve no-id fallback once through the card owner. Keep anonymous pairs
-  // in the source while identified siblings still join the invocation registry.
   if (blocks.some((block) => !resolveToolBlockId(asRecord(block)!, message!))) {
     const pending = [...extractToolCardsCached(message)];
     content = content.flatMap((block) => {
@@ -155,8 +156,6 @@ function readProjections(item: MessageItem, index: number): Projection[] {
         normalizeOptionalString(message.toolName) ??
         normalizeOptionalString(message.tool_name) ??
         "tool",
-      // Durable results outrank live terminal snapshots, which outrank partial
-      // updates. A late partial replay must not resurrect a completed call.
       rank: call
         ? live
           ? 1
@@ -173,7 +172,6 @@ function readProjections(item: MessageItem, index: number): Projection[] {
           ? { arguments: card?.args }
           : {
               text: card?.outputText,
-              // Preserve the result owner when the call becomes the grouped row.
               __openclaw: {
                 id: card?.resultMessageId,
                 toolOutput: card?.toolOutput,
@@ -184,6 +182,9 @@ function readProjections(item: MessageItem, index: number): Projection[] {
         ...(card?.details !== undefined ? { details: card.details } : {}),
         ...(!call && card?.isError !== undefined ? { isError: card.isError } : {}),
         ...(!call && card?.exitCode !== undefined ? { exitCode: card.exitCode } : {}),
+        ...(!call && card?.subagentCollectionErrors
+          ? { subagentCollectionErrors: card.subagentCollectionErrors }
+          : {}),
       },
     };
   });
@@ -207,7 +208,6 @@ function preferProjection(previous: Projection | undefined, next: Projection): P
         Object.entries(preferred.block).filter(([, value]) => value !== undefined),
       ),
       ...(details && preferredDetails ? { details: { ...details, ...preferredDetails } } : {}),
-      // Payload aliases must not let stale text outrank a newer content/input.
       ...(preferred.call
         ? { arguments: preferred.block.arguments ?? fallback.block.arguments }
         : { text: preferred.block.text }),
@@ -215,7 +215,28 @@ function preferProjection(previous: Projection | undefined, next: Projection): P
   };
 }
 
-function coalesceTurn(items: ChatItem[]): ChatItem[] {
+function proseBeforeCall({ source, id: callId }: Projection): number {
+  if (!source.remaining.length || !Array.isArray(source.message.content)) {
+    return 0;
+  }
+  if (!source.proseById) {
+    const remaining = new Set(source.remaining);
+    source.proseById = new Map();
+    let count = 0;
+    for (const block of source.message.content) {
+      const id = resolveToolBlockId(asRecord(block) ?? {}, source.message);
+      if (id && !source.proseById.has(id)) {
+        source.proseById.set(id, count);
+      }
+      if (remaining.has(block)) {
+        count++;
+      }
+    }
+  }
+  return source.proseById.get(callId) ?? 0;
+}
+
+function coalesceTurn(items: ChatItem[], turnKey: string | null): ChatItem[] {
   const projections = items.flatMap((item, index) =>
     item.kind === "message" ? readProjections(item, index) : [],
   );
@@ -223,8 +244,6 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     return items;
   }
   const runs = new Map<string, Set<string>>();
-  // Resolve missing-run ownership from the entire turn, not the prefix seen
-  // so far: a later sibling with a reused id makes unscoped history ambiguous.
   for (const item of items) {
     if (item.kind !== "message") {
       continue;
@@ -242,12 +261,14 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     projection.runId ??= owners?.size === 1 ? owners.values().next().value : undefined;
     return buildToolStreamIdentity(projection.runId ?? "", projection.id);
   };
+  const nameOf = (projection: Projection) =>
+    stripOpenClawMcpToolPrefix(projection.name).toLowerCase();
   const names = new Map<string, Set<string>>();
   for (const projection of projections) {
     const key = identity(projection);
     const known = names.get(key) ?? new Set<string>();
     if (projection.name !== "tool") {
-      known.add(projection.name.toLowerCase());
+      known.add(nameOf(projection));
     }
     names.set(key, known);
   }
@@ -260,7 +281,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     const name =
       projection.name === "tool" && knownNames.size === 1
         ? knownNames.values().next().value
-        : projection.name.toLowerCase();
+        : nameOf(projection);
     const invocationKey = JSON.stringify([key, name]);
     const invocation = invocations.get(invocationKey) ?? {
       first: projection.source.index,
@@ -274,8 +295,6 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       invocation.live = projection.source.message;
     }
     if (projection.source.standalone) {
-      // Attachment pixels follow the winning result too; a live omission must
-      // not survive beside its persisted image or return on a late tool event.
       if (invocation.result?.source === projection.source) {
         invocation.attachments = projection.source.remaining;
       }
@@ -286,7 +305,9 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   const rows = new Map<number, ProjectedItem[]>();
   const bundles = new Map<string, { item: ProjectedItem; index: number; inputs: unknown[] }>();
   const memoInputs = new Map<ProjectedItem, { owner: object; inputs: unknown[] }>();
-  const unchanged = new Set(sources.values());
+  const unchanged = new Set(
+    [...sources.values()].filter(({ remaining }) => remaining.length === 0),
+  );
   for (const invocation of invocations.values()) {
     const owners = new Set(invocation.projections.map((projection) => projection.source));
     if (
@@ -297,19 +318,32 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       owners.forEach((source) => unchanged.delete(source));
     }
   }
-  for (const invocation of invocations.values()) {
+  const activities = new Map<object, Map<string, Activities>>();
+  const unchangedKeys = new Map<Source, string>();
+  for (const [invocationKey, invocation] of invocations) {
     const owner = invocation.call ?? invocation.result!;
+    const scope = owner.runId ? turnKey : owner.source.item.key;
+    const itemKey = `invocation:${JSON.stringify(scope)}:${invocationKey}`;
     if (unchanged.has(owner.source)) {
+      if (!unchangedKeys.has(owner.source)) {
+        unchangedKeys.set(owner.source, itemKey);
+      }
       continue;
     }
     const message = owner.source.message;
     const metadata = asRecord(message["__openclaw"]);
-    // History already composed durable activity. An earlier live echo must not
-    // drag it across an intervening stream or above its parent call.
-    const index = readTranscriptDisplayPosition(metadata?.transcriptPosition)?.activity
-      ? owner.source.index
-      : invocation.first;
     const result = invocation.result;
+    const viewSource =
+      result &&
+      result.block.isError !== true &&
+      readPluginInlineViewBlock(asRecord(result.block.details)?.pluginView)
+        ? result.source
+        : undefined;
+    const index =
+      viewSource?.index ??
+      (readTranscriptDisplayPosition(metadata?.transcriptPosition)
+        ? owner.source.index
+        : invocation.first);
     const resultReceived = result !== undefined && result.rank > 1;
     const itemEnded = invocation.live?.["__openclawToolStreamItemEnded"] === true;
     const completed = resultReceived || itemEnded;
@@ -323,9 +357,8 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       ...(result ? [{ ...result.block, name: invocation.call?.name ?? result.name }] : []),
       ...invocation.attachments,
     ];
-    // Batch only calls with the same message-scoped rendering metadata. Separate
-    // result refs or completion states need separate rows, never sibling flags.
     const renderingKey = JSON.stringify([
+      proseBeforeCall(owner),
       owner.runId,
       Boolean(invocation.live),
       completed,
@@ -333,10 +366,11 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       itemEnded,
       transcript,
       invocation.live?.["__openclawToolStreamDiffStat"],
+      invocation.live?.["__openclawToolStreamLiveOutput"],
       invocation.live?.["__openclawToolStreamReceivedAt"],
       (names.get(identity(owner))?.size ?? 0) > 1 ? owner.name : undefined,
     ]);
-    const bundleKey = `${owner.source.index}:${renderingKey}`;
+    const bundleKey = `${owner.source.index}:${viewSource?.index ?? ""}:${renderingKey}`;
     const inputs = [
       renderingKey,
       identity(owner),
@@ -349,24 +383,27 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
       ]),
     ];
     const bundle = bundles.get(bundleKey);
-    const prepared = new Map<string, ReturnType<typeof readPreparedActivity>[number]>();
+    const prepared = new Map<string, Activities[number]>();
+    let ownsActivity = false;
     for (const source of [message, invocation.live, result?.source.message]) {
-      const activityItems = readPreparedActivity(source).filter(
-        (activity) =>
-          (activity.toolCallId ?? activity.itemId) === owner.id &&
-          !activity.suppressChannelProgress,
-      );
-      if (
-        source === result?.source.message &&
-        Array.isArray(asRecord(source)?.activity) &&
-        activityItems.length === 0
-      ) {
+      if (!source || !Array.isArray(source.activity)) {
+        continue;
+      }
+      ownsActivity = true;
+      let byCall = activities.get(source);
+      if (!byCall) {
+        byCall = Map.groupBy(
+          readPreparedActivity(source).filter((activity) => !activity.suppressChannelProgress),
+          (activity) => activity.toolCallId ?? activity.itemId,
+        );
+        activities.set(source, byCall);
+      }
+      const activityItems = byCall.get(owner.id) ?? [];
+      if (source === result?.source.message && activityItems.length === 0) {
         prepared.clear();
       }
       for (const activity of activityItems) {
         const previous = prepared.get(activity.itemId);
-        // Only an explicitly unpaired history call yields to live progress.
-        // A real terminal receipt stays terminal even when its outcome is unknown.
         if (previous?.phase !== "end" || previous.unpairedCall || activity.phase === "end") {
           prepared.set(activity.itemId, activity);
         }
@@ -375,28 +412,38 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
     if (bundle) {
       bundle.inputs.push(...inputs);
       bundle.item.message.content.push(...content);
-      bundle.item.message.activity = [
-        ...readPreparedActivity(bundle.item.message),
-        ...prepared.values(),
-      ];
+      if (invocation.attachments.length > 0) {
+        bundle.item.message.role = "toolResult";
+      }
+      if (ownsActivity) {
+        (bundle.item.message.activity ??= []).push(...prepared.values());
+      }
       bundle.index = Math.min(bundle.index, index);
       continue;
     }
     const item: ProjectedItem = {
       ...owner.source.item,
-      key: `${owner.source.item.key}:invocation:${identity(owner)}:${owner.name}`,
+      key: itemKey,
       message: {
         ...message,
-        role: invocation.call ? "assistant" : message.role,
+        role:
+          invocation.attachments.length > 0
+            ? "toolResult"
+            : invocation.call
+              ? "assistant"
+              : message.role,
         runId: owner.runId,
         content,
-        activity: [...prepared.values()],
+        activity: ownsActivity ? [...prepared.values()] : undefined,
         ...(transcript ? { messageId: transcript } : {}),
         ...(invocation.live
           ? {
               __openclawToolStreamLive: true,
               __openclawToolStreamResultReceived: resultReceived,
               __openclawToolStreamItemEnded: itemEnded,
+              __openclawToolStreamLiveOutput: completed
+                ? undefined
+                : invocation.live["__openclawToolStreamLiveOutput"],
               __openclawToolStreamDiffStat: completed
                 ? undefined
                 : invocation.live["__openclawToolStreamDiffStat"],
@@ -415,63 +462,71 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   }
   const result = items.flatMap((item, index) => {
     const source = sources.get(index);
-    if (!source || unchanged.has(source)) {
+    if (!source) {
       return [item];
     }
+    if (unchanged.has(source)) {
+      return [{ ...item, key: unchangedKeys.get(source)! }];
+    }
     const row = rows.get(index) ?? [];
-    if (source.remaining.length > 0) {
-      // Keep surrounding prose/media at its original position even when all
-      // tool blocks in this projection were already represented elsewhere.
-      if (row.length > 0) {
-        const pending = row.map((entry) => ({
-          message: entry.message,
-          blocks: entry.message.content,
-        }));
-        pending.forEach(({ message }) => {
-          message.content = [];
+    if (source.remaining.length === 0) {
+      return row;
+    }
+    const prose = (content: unknown[], segment: number): ProjectedItem => {
+      const projected: ProjectedItem = {
+        ...source.item,
+        key: segment === 0 ? source.item.key : `${source.item.key}:prose:${segment}`,
+        message: {
+          ...source.message,
+          content,
+          activity: undefined,
+          toolCallId: undefined,
+          tool_call_id: undefined,
+          toolUseId: undefined,
+          tool_use_id: undefined,
+          toolName: undefined,
+          tool_name: undefined,
+        },
+      };
+      memoInputs.set(projected, {
+        owner: source.originalMessage,
+        inputs: [source.originalMessage, source.originalMessage.content],
+      });
+      return projected;
+    };
+    const ordered: ProjectedItem[] = [];
+    let pendingProse: unknown[] = [];
+    const flushProse = () => {
+      if (pendingProse.length > 0) {
+        ordered.push(prose(pendingProse, ordered.length));
+        pendingProse = [];
+      }
+    };
+    const unplaced = new Set(row);
+    const remaining = new Set(source.remaining);
+    for (const block of Array.isArray(source.message.content) ? source.message.content : []) {
+      if (remaining.has(block)) {
+        pendingProse.push(block);
+        continue;
+      }
+      const raw = asRecord(block) ?? {};
+      const id = resolveToolBlockId(raw, source.message);
+      for (const entry of unplaced) {
+        const matches = entry.message.content.some((part) => {
+          const record = asRecord(part);
+          return record?.id === id && (!raw.name || raw.name === record?.name);
         });
-        let current = pending[0]!;
-        const blocks = Array.isArray(source.message.content) ? source.message.content : [];
-        for (const block of blocks) {
-          if (source.remaining.includes(block)) {
-            current.message.content.push(block);
-            continue;
-          }
-          const raw = asRecord(block) ?? {};
-          const id = resolveToolBlockId(raw, source.message);
-          for (const target of pending) {
-            const matches = target.blocks.filter((entry) => {
-              const record = asRecord(entry);
-              return record?.id === id && (!raw.name || raw.name === record?.name);
-            });
-            if (matches.length > 0) {
-              target.message.content.push(...matches);
-              target.blocks = target.blocks.filter((entry) => !matches.includes(entry));
-              current = target;
-            }
-          }
+        if (matches) {
+          flushProse();
+          ordered.push(entry);
+          unplaced.delete(entry);
+          break;
         }
-        pending.forEach((entry) => entry.message.content.push(...entry.blocks));
-      } else {
-        row.unshift({
-          ...source.item,
-          message: {
-            ...source.message,
-            content: source.remaining,
-            toolCallId: undefined,
-            tool_call_id: undefined,
-            toolUseId: undefined,
-            tool_use_id: undefined,
-            toolName: undefined,
-            tool_name: undefined,
-          },
-        });
       }
     }
-    return row;
+    flushProse();
+    return [...ordered, ...unplaced];
   });
-  // Assembly and prose/media interleaving are complete. Only messages are
-  // reused: duplicate grouping can still mutate the returned item wrappers.
   const nextBySource = new Map<object, Map<string, CachedBundle>>();
   for (const [item, { owner, inputs }] of memoInputs) {
     inputs.push(item.message.content.length);
@@ -497,7 +552,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   for (const [owner, next] of nextBySource) {
     messagesBySource.set(owner, next);
   }
-  return result;
+  return omitRepeatedSubagentStops(result);
 }
 
 export function coalesceToolActivityMessages(
@@ -505,22 +560,21 @@ export function coalesceToolActivityMessages(
   hiddenKeys?: ReadonlySet<string>,
 ): ChatItem[] {
   const result: ChatItem[] = [];
+  let turnKey: string | null = null;
   const appendTurn = (turn: ChatItem[]) => {
     if (turn.length === 0) {
       return;
     }
-    const inputs: unknown[] = [];
+    const inputs: unknown[] = [turnKey];
     let owner: object | undefined;
     for (const item of turn) {
       const message = item.kind === "message" ? asRecord(item.message) : null;
-      // Transient wrappers carry independently changing stream/attribution facts.
       if (item.kind !== "message" || !message || message["__openclawToolStreamLive"] === true) {
-        result.push(...coalesceTurn(turn));
+        result.push(...coalesceTurn(turn, turnKey));
         return;
       }
       owner ??= message;
-      inputs.push(item.kind, item.key, message, item.duplicateCount, item.startsTurn);
-      // Preserve the content-replacement contract of the tool-card owner too.
+      inputs.push(item.kind, item.key, message, item.startsTurn);
       inputs.push(message.content);
       if (Array.isArray(message.content)) {
         inputs.push(...message.content);
@@ -531,10 +585,8 @@ export function coalesceToolActivityMessages(
       cached?.inputs.length === inputs.length &&
       inputs.every((input, index) => input === cached.inputs[index])
         ? cached
-        : // coalesceTurn can return caller wrappers; store copies so later annotations stay out.
-          { inputs, items: coalesceTurn(turn).map((item) => Object.assign({}, item)) };
+        : { inputs, items: coalesceTurn(turn, turnKey).map((item) => Object.assign({}, item)) };
     turnsByOwner.set(owner!, entry);
-    // Grouping annotates wrappers, so stored wrappers are never returned.
     for (const item of entry.items) {
       result.push({ ...item });
     }
@@ -544,10 +596,9 @@ export function coalesceToolActivityMessages(
     const boundary = chatItemStartsDisplayTurn(item) || item.kind === "divider";
     if (boundary) {
       appendTurn(turn);
+      turnKey = item.key;
       turn = [];
     }
-    // Hidden rows still delimit turns: reused call ids must never pair across
-    // a prompt or forwarded input removed by transcript search.
     if (hiddenKeys?.has(item.key)) {
       continue;
     }
@@ -559,9 +610,41 @@ export function coalesceToolActivityMessages(
       result.push(item);
       continue;
     }
-    // A projected output starts the new turn and still owns its tool calls.
     turn.push(item);
   }
   appendTurn(turn);
   return result;
+}
+
+export function carryMovedDisclosures(
+  state: { expanded: Map<string, boolean>; explicit: ReadonlySet<string> },
+  previous: ReadonlyMap<string, string> | undefined,
+  current: ReadonlyMap<string, string>,
+  writeExpansion: (
+    values: Map<string, boolean>,
+    key: string,
+    open: boolean,
+    explicit: boolean,
+  ) => void,
+): void {
+  if (!previous) {
+    return;
+  }
+  const { expanded, explicit } = state;
+  const single = (calls: ReadonlyMap<string, string>) => {
+    const ids = new Map<string, string | null>();
+    for (const [id, call] of calls) {
+      ids.set(call, ids.has(call) ? null : id);
+    }
+    return ids;
+  };
+  const targets = single(current);
+  for (const [call, source] of single(previous)) {
+    const target = targets.get(call);
+    const open = source ? expanded.get(source) : undefined;
+    if (!source || !target || current.has(source) || explicit.has(target) || open === undefined) {
+      continue;
+    }
+    writeExpansion(expanded, target, open, explicit.has(source));
+  }
 }

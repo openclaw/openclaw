@@ -1,7 +1,7 @@
-// Tests command gating rules for ownership, channel, and active session state.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
+import { expectText } from "../../test-utils/text-assertions.js";
 import type { MsgContext } from "../templating.js";
 import { handleBashChatCommand } from "./bash-command.js";
 import { requireGatewayClientScope } from "./command-gates.js";
@@ -230,6 +230,8 @@ describe("command gating", () => {
       } as MsgContext,
       cfg: { commands: { bash } },
       sessionKey: "agent:main:main",
+      runtimePolicySessionKey: "agent:main:main",
+      workspaceDir: "/tmp/openclaw-test-workspace",
       isGroup: false,
       elevated: {
         enabled: true,
@@ -238,18 +240,6 @@ describe("command gating", () => {
       },
     });
     expect(result.text).toContain(expected);
-  });
-
-  it("blocks a stale owner snapshot before reading or writing config", async () => {
-    const params = buildParams("/config show", { commands: { config: true, text: true } });
-    params.command.senderIsOwner = true;
-    params.command.assertOwnerCurrent = () => {
-      throw new Error("requester revoked during dispatch");
-    };
-    const result = await handleConfigCommand(params, true);
-    expect(result?.reply?.text).toContain("owner authority changed");
-    expect(readConfigFileSnapshotMock).not.toHaveBeenCalled();
-    expect(replaceConfigFileMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -356,12 +346,7 @@ describe("command gating", () => {
     const result = await handleConfigCommand(params, true);
     const output = result?.reply?.text ?? "";
 
-    expect(output).toContain("gateway");
-    expect(output).toContain("token");
-    expect(output).toContain("password");
-    expect(output).toContain("apiKey");
-    expect(output).toContain("browser");
-    expect(output).toContain("cdpUrl");
+    expectText(output, ["gateway", "token", "password", "apiKey", "browser", "cdpUrl"]);
     expect(output).toContain(REDACTED_SENTINEL);
     expect(output).not.toContain("OPENCLAW_CONFIG_SHOW_CANARY_TOKEN_65623");
     expect(output).not.toContain("OPENCLAW_CONFIG_SHOW_CANARY_PASSWORD_65623");

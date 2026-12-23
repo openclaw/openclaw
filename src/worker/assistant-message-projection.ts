@@ -1,4 +1,10 @@
-import type { AssistantMessage, ImageContent, TextContent, Usage } from "../llm/types.js";
+import type {
+  AssistantMessage,
+  HistoryUsage,
+  ImageContent,
+  TextContent,
+  Usage,
+} from "../llm/types.js";
 
 function projectWorkerTextContent(part: TextContent) {
   return {
@@ -14,7 +20,6 @@ export function projectWorkerTextOrImageContent(part: TextContent | ImageContent
     : { type: "image" as const, data: part.data, mimeType: part.mimeType };
 }
 
-// Provider adapters retain scratch fields; outbound messages use the closed worker schema.
 export function projectWorkerAssistantContent(part: AssistantMessage["content"][number]) {
   if (part.type === "text") {
     return projectWorkerTextContent(part);
@@ -33,11 +38,14 @@ export function projectWorkerAssistantContent(part: AssistantMessage["content"][
     name: part.name,
     arguments: structuredClone(part.arguments),
     ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+    ...(part.thoughtSignatureFormat ? { thoughtSignatureFormat: part.thoughtSignatureFormat } : {}),
     ...(part.executionMode ? { executionMode: part.executionMode } : {}),
   };
 }
 
-export function projectWorkerTokenUsage(usage: Usage) {
+export function projectWorkerTokenUsage(usage: Usage): Omit<Usage, "contextUsage">;
+export function projectWorkerTokenUsage(usage: HistoryUsage): Omit<HistoryUsage, "contextUsage">;
+export function projectWorkerTokenUsage(usage: HistoryUsage) {
   return {
     input: usage.input,
     output: usage.output,
@@ -45,13 +53,17 @@ export function projectWorkerTokenUsage(usage: Usage) {
     cacheWrite: usage.cacheWrite,
     totalTokens: usage.totalTokens,
     ...(usage.usageReport ? { usageReport: { ...usage.usageReport } } : {}),
-    cost: {
-      input: usage.cost.input,
-      output: usage.cost.output,
-      cacheRead: usage.cost.cacheRead,
-      cacheWrite: usage.cost.cacheWrite,
-      total: usage.cost.total,
-      ...(usage.cost.totalOrigin ? { totalOrigin: usage.cost.totalOrigin } : {}),
-    },
+    ...(usage.cost
+      ? {
+          cost: {
+            input: usage.cost.input,
+            output: usage.cost.output,
+            cacheRead: usage.cost.cacheRead,
+            cacheWrite: usage.cost.cacheWrite,
+            total: usage.cost.total,
+            ...(usage.cost.totalOrigin ? { totalOrigin: usage.cost.totalOrigin } : {}),
+          },
+        }
+      : {}),
   };
 }

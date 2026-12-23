@@ -1,4 +1,3 @@
-// Telegram tests cover canonical thread-scope resolution and encoding.
 import type { Message } from "grammy/types";
 import { describe, expect, it } from "vitest";
 import { buildTelegramThreadParams, resolveTelegramMessageThreadSpec } from "./bot/helpers.js";

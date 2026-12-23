@@ -8,10 +8,9 @@ import {
   untrusted,
 } from "./service.test-helpers.js";
 
-vi.mock("openclaw/plugin-sdk/plugin-runtime", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    client: { connect: { scopes: ["operator.read"] } },
-  }),
+// mock-isolation: isolate request authority when scraping event loop metrics.
+vi.mock("openclaw/plugin-sdk/gateway-request-authority", () => ({
+  getGatewayRequestAuthorityV1: () => ({ scopes: ["operator.read"] }),
 }));
 
 const memoryDefaults = {
@@ -26,6 +25,56 @@ function memorySample(
 ) {
   return { type: "diagnostic.memory.sample" as const, memory: { ...memoryDefaults, ...memory } };
 }
+
+it("renders current main-isolate owner gauges and retires closed worker kinds", () => {
+  using metrics = createMetricsHarness();
+  const held = {
+    workerPoolAdmission: [{ kind: "sessionTranscript" as const, tasks: 2, inputBytes: 4096 }],
+    sessionActorReplica: { entries: 4, estimatedBytes: 2048 },
+    sqliteCachedStatements: 5,
+  };
+  metrics.record(memorySample(held));
+  expectMetrics(metrics.render())(
+    'openclaw_worker_pool_admitted_tasks{kind="sessionTranscript"} 2\nopenclaw_worker_pool_admitted_input_bytes{kind="sessionTranscript"} 4096\nopenclaw_session_actor_replica_entries 4\nopenclaw_session_actor_replica_estimated_bytes 2048\nopenclaw_sqlite_cached_statements 5',
+  );
+  metrics.record(
+    memorySample({
+      ...held,
+      workerPoolAdmission: [],
+      sessionActorReplica: { entries: 0, estimatedBytes: 0 },
+      sqliteCachedStatements: 0,
+    }),
+  );
+  const after = metrics.render();
+  expect(after).not.toContain("openclaw_worker_pool_admitted_");
+  expectMetrics(after)(
+    "openclaw_session_actor_replica_entries 0\nopenclaw_session_actor_replica_estimated_bytes 0\nopenclaw_sqlite_cached_statements 0",
+  );
+});
+
+it("keeps the latest major-GC heap and observation time through scavenges", () => {
+  using metrics = createMetricsHarness();
+  expect(metrics.render()).not.toContain("openclaw_heap_used_after_major_gc");
+  for (const thread of ["main", "sqlite-store.worker.js"]) {
+    const sample = {
+      type: "diagnostic.gc" as const,
+      thread,
+      durationMs: 1,
+      heapUsedAfterMajorGcBytes: 1024,
+      heapUsedAfterMajorGcTimestampSeconds: 1700000000,
+    };
+    metrics.record({ ...sample, kind: "mark_sweep_compact" });
+    metrics.record({ ...sample, kind: "mark_sweep_compact", heapUsedAfterMajorGcBytes: 512 });
+    metrics.record({
+      ...sample,
+      kind: "scavenge",
+      heapUsedAfterMajorGcBytes: 9999,
+      heapUsedAfterMajorGcTimestampSeconds: 1700000010,
+    });
+    expectMetrics(metrics.render())(`openclaw_heap_used_after_major_gc_bytes{thread="${thread}"} 512
+openclaw_heap_used_after_major_gc_timestamp_seconds{thread="${thread}"} 1700000000`);
+  }
+});
 
 it("exports worst-isolate headroom and retires missing baselines", () => {
   using metrics = createMetricsHarness();
@@ -141,7 +190,6 @@ it("separates Code Mode isolate GC and replaces live memory gauges at each sampl
           external: 50,
           arrayBuffers: 20,
         },
-        // Slot overflow still contributes to script totals; native-only samples lack buffers.
         { script: "code-mode-node.worker.js", heapUsed: 10, heapTotal: 20, external: 50 },
       ],
     }),
@@ -158,7 +206,6 @@ openclaw_worker_external_bytes{script="code-mode-node.worker.js"} 400
 openclaw_worker_array_buffers_bytes{script="code-mode-node.worker.js"} 120`);
   expectMetrics(before)(`openclaw_code_mode_worker_memory_bytes{kind="external",slot="1"} 300
 openclaw_code_mode_worker_memory_bytes{kind="array_buffers",slot="2"} 20`);
-  // Retirement or stale sampling removes gauges; slot reuse keeps cumulative GC counts.
   metrics.record(
     memorySample({
       workerHeaps: [
@@ -222,14 +269,50 @@ it("retains cumulative worker work, messages, selections and GC across retiremen
       : worker;
     const sample = memorySample({
       workerCount: retired ? 0 : 1,
-      workerTaskMetrics: [current],
+      workerTaskMetrics: [
+        current,
+        {
+          workerClass: "writer",
+          script: "sqlite-store.worker.js",
+          heapUsedHighWaterBytes: 6000,
+          gc: [{ kind: "mark_sweep_compact", count: 2, durationMs: 40, reclaimedBytes: 8000 }],
+        },
+      ],
+      sqliteReaderMetrics: [
+        {
+          operation: "sessions.usage.refresh",
+          count: retired ? 4 : 2,
+          readBytes: retired ? 8192 : 4096,
+        },
+      ],
       workerMessages: [
         {
           kind: "sqlite_reply" as const,
           direction: "from_worker" as const,
           messages: 4,
           payloadBytes: 1234,
+          payloadBytesByRequestClass: { "audit.writer.process": 1000, other: 234 },
           unmeasuredMessages: 2,
+        },
+        {
+          kind: "authority",
+          direction: "from_worker",
+          messages: 3,
+          payloadBytes: 567,
+          payloadBytesByRequestClass: { "session.actor.completeTurn": 500, other: 67 },
+          payloadComponents: {
+            "session.actor.appendTranscriptEvent": {
+              receipt_other: { bytes: 123, samples: 2, unmeasured: 1 },
+            },
+          },
+          unmeasuredMessages: 1,
+        },
+        {
+          kind: "authority",
+          direction: "to_worker",
+          messages: 1,
+          payloadBytes: 0,
+          unmeasuredMessages: 1,
         },
       ],
       sessionRowSelections: {
@@ -253,6 +336,7 @@ it("retains cumulative worker work, messages, selections and GC across retiremen
         metrics.render(),
         "openclaw_worker_messages_total",
         "openclaw_session_row_selections_total",
+        "openclaw_sqlite_reader_read_bytes_total",
       );
     }
     metrics.record(sample);
@@ -262,6 +346,12 @@ it("retains cumulative worker work, messages, selections and GC across retiremen
     }
     const labels = 'script="provider-prompt-state.worker.js",worker_class="compute"';
     const rendered = metrics.render();
+    const sqliteLabels = 'script="sqlite-store.worker.js",worker_class="writer"';
+    expect(rendered).not.toContain(`openclaw_worker_tasks_completed_total{${sqliteLabels}}`);
+    expectMetrics(rendered)(`openclaw_worker_heap_used_high_water_bytes{${sqliteLabels}} 6000
+openclaw_worker_gc_collections_total{kind="mark_sweep_compact",${sqliteLabels}} 2
+openclaw_worker_gc_duration_seconds_total{kind="mark_sweep_compact",${sqliteLabels}} 0.04
+openclaw_worker_gc_reclaimed_bytes_total{kind="mark_sweep_compact",${sqliteLabels}} 8000`);
     expectMetrics(
       rendered,
     )(`openclaw_worker_tasks_completed_total{${labels}} ${current.tasksCompleted}
@@ -272,14 +362,25 @@ openclaw_worker_gc_duration_seconds_total{kind="scavenge",${labels}} ${current.g
   }
   expectMetrics(metrics.render())(`openclaw_worker_count 0
 openclaw_worker_messages_total{direction="from_worker",kind="sqlite_reply"} 4
-openclaw_worker_message_payload_bytes_total{direction="from_worker",kind="sqlite_reply"} 1234
+openclaw_worker_message_payload_bytes_total{direction="from_worker",kind="sqlite_reply",request_class="audit.writer.process"} 1000
+openclaw_worker_message_payload_bytes_total{direction="from_worker",kind="sqlite_reply",request_class="other"} 234
 openclaw_worker_message_unmeasured_total{direction="from_worker",kind="sqlite_reply"} 2
+openclaw_worker_message_payload_bytes_total{direction="from_worker",kind="authority",request_class="session.actor.completeTurn"} 500
+openclaw_worker_message_payload_bytes_total{direction="from_worker",kind="authority",request_class="other"} 67
+openclaw_worker_message_payload_bytes_total{direction="to_worker",kind="authority",request_class="other"} 0
+openclaw_worker_messages_total{direction="from_worker",kind="authority"} 3
+openclaw_worker_message_unmeasured_total{direction="from_worker",kind="authority"} 1
+openclaw_worker_authority_component_sampled_bytes_total{component="receipt_other",request_class="session.actor.appendTranscriptEvent"} 123
+openclaw_worker_authority_component_samples_total{component="receipt_other",request_class="session.actor.appendTranscriptEvent",result="measured"} 2
+openclaw_worker_authority_component_samples_total{component="receipt_other",request_class="session.actor.appendTranscriptEvent",result="unmeasured"} 1
 openclaw_session_row_selections_total{kind="parent",task="control-ui-pr"} 4
 openclaw_session_row_selection_rows_total{kind="parent",task="control-ui-pr"} 12
 openclaw_session_row_selection_resets_total 2
 openclaw_session_row_partition_cache_total{outcome="hit",task="sessions.list"} 63
 openclaw_session_row_partition_cache_total{outcome="miss",task="sessions.list"} 1
-openclaw_session_row_partition_revisions_total{reason="metadata"} 3`);
+openclaw_session_row_partition_revisions_total{reason="metadata"} 3
+openclaw_sqlite_reader_operations_total{reader_operation="sessions.usage.refresh"} 4
+openclaw_sqlite_reader_read_bytes_total{reader_operation="sessions.usage.refresh"} 8192`);
 });
 
 it("exports native memory, missing workers, lifecycle totals and attributed spawns", () => {
@@ -336,10 +437,32 @@ openclaw_worker_heap_used_bytes{script="sqlite-store.worker.js"} 250
 openclaw_worker_heap_space_used_bytes{script="sqlite-store.worker.js",space="old_space"} 180
 openclaw_worker_heap_space_used_bytes{script="sqlite-store.worker.js",space="future_v8_space"} 0`);
   expect(rendered).not.toContain('openclaw_worker_heap_used_bytes{script="other"}');
+  expectMetrics(rendered)(`openclaw_memory_bytes{kind="worker_heap_used"} 250
+openclaw_memory_bytes{kind="worker_heap_total"} 400`);
+  metrics.record(
+    memorySample({
+      rssBytes: 1200,
+      workerCount: 1,
+      workerHeapSampledCount: 0,
+      workerHeaps: [],
+      workerMemoryMissing: [{ script, threadId: 3, reason: "stale" }],
+    }),
+  );
+  const unavailable = metrics.render();
+  expectMetrics(unavailable)(`openclaw_memory_bytes{kind="rss"} 1200
+openclaw_worker_count 1
+openclaw_worker_heap_sampled_count 0`);
+  expectExcludes(
+    unavailable,
+    'openclaw_memory_bytes{kind="worker_heap_used"}',
+    'openclaw_memory_bytes{kind="worker_heap_total"}',
+  );
   metrics.record(
     memorySample({
       workerCount: 0,
       workerHeapSampledCount: 0,
+      workerHeapUsedBytes: 0,
+      workerHeapTotalBytes: 0,
       workerHeaps: [],
       workerLifecycle: lifecycle,
     }),
@@ -353,7 +476,9 @@ openclaw_worker_heap_space_used_bytes{script="sqlite-store.worker.js",space="fut
     "openclaw_worker_count{",
     "openclaw_worker_heap_sampled_count{",
   );
-  expectMetrics(retired)(`openclaw_worker_count 0
+  expectMetrics(retired)(`openclaw_memory_bytes{kind="worker_heap_used"} 0
+openclaw_memory_bytes{kind="worker_heap_total"} 0
+openclaw_worker_count 0
 openclaw_worker_heap_sampled_count 0
 openclaw_worker_started_total{script="sqlite-store.worker.js"} 5
 openclaw_worker_retired_total{reason="idle_timeout",script="sqlite-store.worker.js"} 2`);
@@ -373,9 +498,23 @@ openclaw_worker_retired_total{reason="idle_timeout",script="sqlite-store.worker.
   }
   expectMetrics(
     metrics.render(),
-  )(`openclaw_child_process_spawn_total{family="node",operation="none"} 5
-openclaw_child_process_spawn_total{family="node",operation="sqlite.scoped-read.broker"} 1
-openclaw_child_process_spawn_total{family="git",operation="repository.identities"} 4`);
+  )(`openclaw_child_process_spawn_total{family="node",operation="none",thread="unknown",transport="unknown"} 5
+openclaw_child_process_spawn_total{family="node",operation="sqlite.scoped-read.broker",thread="unknown",transport="unknown"} 1
+openclaw_child_process_spawn_total{family="git",operation="repository.identities",thread="unknown",transport="unknown"} 4`);
+  for (const transport of ["native.descriptor", "native.no-broker", "broker"] as const) {
+    metrics.record({
+      type: "diagnostic.child_process.spawn",
+      family: "git",
+      operation: "workspace.inventory",
+      transport,
+      thread: "main",
+      count: 2,
+      intervalMs: 60_000,
+    });
+    expectMetrics(metrics.render())(
+      `openclaw_child_process_spawn_total{family="git",operation="workspace.inventory",thread="main",transport="${transport}"} 2`,
+    );
+  }
 });
 
 it("accumulates trusted and internal runtime windows without recounting scrapes", () => {
@@ -461,6 +600,12 @@ it("exports completed SQLite request phases without inventing missing or invalid
       posted: 2_000,
       postFinished: 9_000,
       received: 4_000,
+      backendLoadStarted: 4_000,
+      backendLoadFinished: 5_000,
+      openGrantStarted: 5_000,
+      openGrantFinished: 6_000,
+      factoryStarted: 6_000,
+      factoryFinished: 7_000,
       inputReady: 7_000,
       executeStarted: 11_000,
       executeFinished: 16_000,
@@ -501,6 +646,9 @@ it("exports completed SQLite request phases without inventing missing or invalid
   for (const [phase, seconds, count] of [
     ["dispatch", 1, 2],
     ["delivery", 2, 1],
+    ["backend-load", 1, 1],
+    ["open-grant", 1, 1],
+    ["factory", 1, 1],
     ["input", 3, 1],
     ["prepare", 4, 1],
     ["execute", 5, 1],
@@ -514,10 +662,10 @@ it("exports completed SQLite request phases without inventing missing or invalid
   expectMetrics(
     rendered,
   )(`openclaw_worker_request_seconds_sum{kind="sqlite_writer",request_class="transcripts"} 28
-openclaw_worker_request_phase_seconds_bucket{kind="sqlite_writer",le="0.005",phase="dispatch",request_class="transcripts"} 1`);
+openclaw_worker_request_seconds_count{kind="sqlite_writer",request_class="transcripts"} 1`);
   expect(
     rendered
       .split("\n")
-      .filter((line) => line.startsWith("openclaw_worker_request_phase_seconds_count")),
-  ).toHaveLength(7);
+      .filter((line) => /^openclaw_worker_request(?:_phase)?_seconds_bucket/.test(line)),
+  ).toEqual(Array.from({ length: 11 }, () => expect.stringContaining('le="+Inf"')));
 });

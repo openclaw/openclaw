@@ -8,7 +8,7 @@ title: "Session keys, ids, and transcript events"
 
 ## Session keys (`sessionKey`)
 
-A `sessionKey` identifies which conversation bucket you are in (routing + isolation). Routing rules: [/concepts/session](/concepts/session).
+A `sessionKey` identifies which conversation a message belongs to. Routing rules: [Session management](/concepts/session).
 
 | Pattern                      | Example                                                     |
 | ---------------------------- | ----------------------------------------------------------- |
@@ -20,91 +20,89 @@ A `sessionKey` identifies which conversation bucket you are in (routing + isolat
 
 ## Session ids (`sessionId`)
 
-Each `sessionKey` points at a current `sessionId` (the SQLite transcript identity that continues the conversation). Decision logic lives in `initSessionState()` in `src/auto-reply/reply/session.ts`.
+Each `sessionKey` points at a current `sessionId`, which identifies the transcript that continues the conversation.
 
-- **Gateway reset** (`/new`, `/reset`) records a reset boundary in an existing persisted session and keeps its `sessionId`. A session that does not exist yet receives a new id.
-- **No automatic reset** is the default. The current `sessionId` continues while compaction keeps the active model context bounded.
-- **Daily reset** (`session.reset.mode: "daily"`) creates a new `sessionId` on the next message after the configured local-hour boundary (`session.reset.atHour`, default `4`).
-- **Idle expiry** (`session.reset.mode: "idle"` with `session.reset.idleMinutes`, or legacy `session.idleMinutes`) creates a new `sessionId` when a message arrives after the idle window. If daily and idle are both configured, whichever expires first wins.
-- **Control UI reconnect resume** preserves the currently visible session for one reconnect send when the Gateway receives the matching `sessionId` from an operator UI client. This is a one-shot signal; ordinary stale sends still create a new `sessionId`.
-- **System events** (heartbeat, cron wakeups, exec notifications, gateway bookkeeping) may mutate the session row but never extend daily/idle reset freshness. A visible automation result newly committed to its destination conversation refreshes that conversation's idle timestamp; silent runs and replayed results do not. Reset rollover discards queued system-event notices for the previous session before the fresh prompt is built.
-- **Automatic parent fork policy** uses OpenClaw's active branch when creating a thread or subagent fork. If that branch is too large (over a fixed internal cap, currently 100K tokens), OpenClaw starts the child with isolated context instead of failing or inheriting unusable history. Sizing is automatic and not configurable; legacy `session.parentForkMaxTokens` config is removed by `openclaw doctor --fix`.
-- **Operator forks**: `sessions.create { parentSessionKey, fork: true }` branches from the parent's current state. Admission uses the selected child model's effective usable input capacity, falling back to the 100K safety cap when model capacity is unavailable. A normal fork is refused while the parent has an active run; adding `forkFrom: "last-completed"` copies only through the last completed assistant message in the current reset window, or through the reset boundary if no response has completed there, excluding the in-progress tail. Unlike automatic parent forks, an operator fork over its capacity limit is rejected rather than accepted with isolated context. The child inherits the parent's model selection unless one is passed explicitly. The response marks it `forkedFromParent`, and token counters start fresh.
-- **Message forks**: `sessions.fork { sessionKey, entryId }` creates a child from the active-path prefix before the selected user message and returns that message to the composer for editing. The parent remains unchanged. Incognito forks retain the parent's in-memory storage class; restarting the Gateway removes both sessions. Codex fork verification compares complete attested submitted prompts, including whitespace; the bounded display-import projection is not a substitute for that evidence. See [Control UI](/web/control-ui) for fork and rewind actions.
+| Event                                                       | Effect on `sessionId`                                                                                                   |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `/new`, `/reset`                                            | Keeps the id and records a reset boundary. A session that does not exist yet gets a new id.                             |
+| No automatic reset (default)                                | Keeps the id.                                                                                                           |
+| Daily reset (`session.reset.mode: "daily"`)                 | New id on the first message after `session.reset.atHour` (local hour, default `4`).                                     |
+| Idle reset (`session.reset.mode: "idle"` and `idleMinutes`) | New id on the first message after the idle window. With both limits set, the first to expire wins.                      |
+| Heartbeats, cron wakeups, exec notifications                | Keep the id and do not count as activity. A visible automation result delivered to the conversation counts as activity. |
+
+### Forks
+
+- **Automatic forks** for threads and subagents copy the active branch. If that branch is over 100K tokens, the child starts with isolated context instead. This limit is not configurable.
+- **Operator forks**: `sessions.create { parentSessionKey, fork: true }` branches from the parent's current state.
+  - It is refused while the parent has an active run. Add `forkFrom: "last-completed"` to copy only through the last completed assistant message.
+  - It is rejected when the history is too large for the child's model.
+  - The child inherits the parent's model unless you pass one. The response sets `forkedFromParent`, and token counters start fresh.
+- **Message forks**: `sessions.fork { sessionKey, entryId }` creates a child from the history before the selected user message and returns that message for editing. The parent is unchanged. A fork of an incognito session is also incognito, and a Gateway restart removes both. See [Rewind and fork](/web/control-ui/chat#rewind-fork-and-versions).
 
 ## Session store schema
 
-The runtime store keeps `SessionEntry` values in per-agent SQLite. The value type is `SessionEntry` in `src/config/sessions.ts`. Key fields (not exhaustive):
+Session rows are `SessionEntry` values in the agent's SQLite database. Key fields (not exhaustive):
 
-- `sessionId`: current transcript id used to address SQLite transcript rows
-- `sessionStartedAt`: start timestamp for the current `sessionId`; daily reset freshness uses this. Legacy rows may derive it from the JSONL session header.
-- `lastInteractionAt`: last user/channel interaction or newly committed visible automation result; idle reset freshness uses this so heartbeat, cron wakeups, and exec events do not keep sessions alive. Legacy rows without this field fall back to the recovered session start time.
-- `updatedAt`: last store-row mutation timestamp, used for listing/pruning/bookkeeping - not the daily/idle freshness authority.
-- `archivedAt`: optional archive timestamp. Archived sessions stay in the store with their transcript intact and are excluded from normal active listings.
-- `pinnedAt`: optional pin timestamp. Active pinned sessions sort ahead of unpinned sessions; archiving a session clears its pin.
-- Codex thread interop: both fields follow the Codex thread-management shape - the `archived`/`pinned` booleans on the wire are always derived from the timestamp and stamped server-side, matching Codex `threads.archived_at` semantics and camelCase serialization. OpenClaw timestamps are epoch milliseconds while Codex uses epoch seconds, so bridges convert at the `codex` plugin boundary. The Codex thread methods cover archiving only (`thread/archive`/`thread/unarchive`) and include no pin method, so pinned state stays OpenClaw-side. The shapes match, so a Codex pin method would let bound sessions round-trip pin state mechanically.
-- Codex supervision lists only non-archived native threads. A Gateway-local `idle` or `notLoaded` activity-unknown thread can be archived through native `thread/archive` only after the operator explicitly confirms that no other Codex process owns it; the plugin performs a fresh process-local status read first, and the thread then disappears from the catalog. That read cannot prove that another App Server process is not using the thread. OpenClaw refuses to archive active and error rows, and paired-node archive is unavailable until the node bridge can own the full streamed thread lifecycle. Unarchiving in a native Codex client makes the thread eligible to appear again.
-- `snoozedUntil` / `snoozedAt`: optional epoch-millisecond wake time and server-stamped snooze time, stored only in `session_nodes.entry_json`. `sessions.patch { snoozedUntil }` accepts a future positive integer or `null` to wake the session, with `expectedSessionId` required. Snooze hides eligible active root sessions from the Control UI's Active sidebar without changing lifecycle or work admission. Rows expose the timestamps; clients compare the wake time to their clock, with no derived `snoozed` boolean or server timer. Expired fields can remain until a later write clears them. User/channel interaction and completed runs that update user-facing activity clear both fields; system events and preserved-state runs keep them. Snoozing retains a pin, while pinning or archiving clears snooze.
-- `lastReadAt` / `markedUnreadAt`: read-state timestamps stamped server-side by `sessions.patch { unread }` - `unread: false` records a read (sets `lastReadAt`, clears `markedUnreadAt`); `unread: true` records `markedUnreadAt` and marks the session unread until the next activation or explicit read. Session rows expose the marker alongside a derived `unread` boolean so already-open clients preserve manual reminders while still acknowledging new activity. Automatic read patches from clients that support the advertised unread acknowledgement contract include `expectedMarkedUnreadAt` (`null` means no marker); a newer marker makes that acknowledgement a successful no-op instead of erasing newer intent. Bare `unread: false` requests retain the legacy clear behavior, so protection across several connected clients requires each active client to support the contract. Sessions never marked read stay `unread: false`, so existing installs do not light up on upgrade.
-- `lastActivityAt`: timestamp of the last completed agent run that counts as unread-worthy activity (user, channel, and cron runs). Heartbeat and internal-event turns, plus metadata patches, do not update it; `updatedAt` is not an activity signal.
-- `sessionFile`: legacy marker retained for migration/archive compatibility; active runtime uses SQLite identity
-- `chatType`: `direct | group | room`
-- `label`: explicit custom name; always takes precedence, including older records whose label resembles an automatic device name. Clearing it with `sessions.patch { label: null }` restores automatic naming.
-- `autoLabel`: optional automatic device label, separate from the custom name. Android writes it through `sessions.patch`; duplicate values are allowed, and `null` clears it. It is a display fallback below a saved `displayName`, not a unique session label.
-- `subject`, `groupChannel`, `space`, `displayName`: group/channel labeling metadata; `displayName` also stores generated conversation titles.
-- Toggles: `thinkingLevel`, `verboseLevel`, `reasoningLevel`, `elevatedLevel`, `sendPolicy` (per-session override)
-- Model selection: `providerOverride`, `modelOverride`, `authProfileOverride`
-- Token counters (best-effort/provider-dependent): `inputTokens`, `outputTokens`, `totalTokens`, `contextTokens`
-- `compactionCount`: total number of completed compactions for this session key
-- `memoryFlushAt` / `memoryFlushCompactionCount`: timestamp and compaction count of the last pre-compaction memory flush
+| Field                                                                            | Meaning                                                                                                                                                        |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionId`                                                                      | Current transcript id.                                                                                                                                         |
+| `sessionStartedAt`                                                               | When the current `sessionId` started. Used for daily reset.                                                                                                    |
+| `lastInteractionAt`                                                              | Last user or channel interaction, or visible automation result. Used for idle reset.                                                                           |
+| `lastActivityAt`                                                                 | Last completed run that counts as unread activity (user, channel, and cron runs).                                                                              |
+| `updatedAt`                                                                      | Last change to the row. Used for listing and pruning, not for reset or activity.                                                                               |
+| `archivedAt`                                                                     | Set when archived. The transcript stays intact and the session leaves normal lists.                                                                            |
+| `pinnedAt`                                                                       | Legacy shared pin. Archiving clears it. Personal pins live in [personal navigation storage](/web/control-ui/sessions-and-sidebar#personal-navigation-storage). |
+| `snoozedUntil`, `snoozedAt`                                                      | Snooze state. See below.                                                                                                                                       |
+| `lastReadAt`, `markedUnreadAt`                                                   | Read state. See below.                                                                                                                                         |
+| `chatType`                                                                       | `direct`, `group`, or `room`.                                                                                                                                  |
+| `label`                                                                          | Custom name. Always wins. Clear it with `sessions.patch { label: null }` to return to automatic naming.                                                        |
+| `autoLabel`                                                                      | Automatic device label, shown when there is no `label` or `displayName`. Duplicates are allowed; `null` clears it.                                             |
+| `subject`, `groupChannel`, `space`, `displayName`                                | Group and channel labels. `displayName` also holds generated titles.                                                                                           |
+| `thinkingLevel`, `verboseLevel`, `reasoningLevel`, `elevatedLevel`, `sendPolicy` | Per-session overrides.                                                                                                                                         |
+| `providerOverride`, `modelOverride`, `authProfileOverride`                       | Model selection.                                                                                                                                               |
+| `inputTokens`, `outputTokens`, `totalTokens`, `contextTokens`                    | Token counters. Best effort; they depend on the provider.                                                                                                      |
+| `compactionCount`                                                                | Completed compactions since the last reset on the current branch.                                                                                              |
+| `memoryFlushAt`, `memoryFlushCompactionCount`                                    | Time and compaction count of the last memory flush.                                                                                                            |
+| `sessionFile`                                                                    | Legacy marker for migration and archives.                                                                                                                      |
 
-Existing label-only records are preserved: the Gateway does not infer whether a
-saved `label` was automatic from its text. Clear or replace it explicitly to
-change its precedence. An older Gateway that does not support `autoLabel` rejects
-that patch field; Android does not retry the device name as `label`, which could
-overwrite a custom name. Android still uses its locally known device name as a
-display-only fallback for its own session, below server-provided names. This
-fallback is neither sent to the Gateway nor stored in the session cache.
+All timestamps are epoch milliseconds. The Gateway can rewrite rows while sessions run, so change them through RPC. For file-backed installs, [migrate](/reference/session-management-compaction/store#migrate-legacy-session-files) instead of editing `sessions.json`.
 
-The Gateway is the authority: it may rewrite or rehydrate entries as sessions
-run. For legacy file-backed installs, migrate with
-`openclaw doctor --session-sqlite import --session-sqlite-all-agents` instead of
-editing `sessions.json` and expecting runtime to keep reading that file.
+**Snooze.** `sessions.patch { snoozedUntil }` takes a future positive integer, or `null` to wake the session. It requires `expectedSessionId`. Snoozing hides the session from the Control UI's Active sidebar and does not stop its work. A user or channel message, or a completed run that counts as activity, clears it. Archiving also clears it. The fields can stay on the row after they expire, so compare the time yourself.
+
+**Unread.** `sessions.patch { unread: false }` records a read. `unread: true` marks the session unread until it is next opened or explicitly read. Rows also expose a derived `unread` boolean. Sessions that were never read report `unread: false`. When your client marks sessions read automatically, send `expectedMarkedUnreadAt` (`null` means no marker), so that it does not clear a newer unread mark set elsewhere.
+
+### Codex threads
+
+OpenClaw lists only Codex threads that are not archived. You can archive an `idle` or `notLoaded` thread on the Gateway host after confirming that no other Codex process uses it. OpenClaw cannot check that for you. Active threads, threads in error, and threads on paired nodes cannot be archived. Unarchive a thread in a Codex client.
 
 ## Transcript event structure
 
-Transcripts are managed by the OpenClaw session accessor and exposed to runtime code through identity-based helpers. The event stream is append-only:
+The event stream is append-only:
 
-- First entry: session header - `type: "session"`, `id`, `cwd`, `timestamp`, optional `parentSession`.
-- Then: entries with `id` + `parentId` (tree structure).
+- The first entry is the session header: `type: "session"`, `id`, `cwd`, `timestamp`, and optional `parentSession`.
+- Every later entry has an `id` and a `parentId`, which form a tree.
 
-Notable entry types:
+| Entry type       | Meaning                                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `message`        | User, assistant, or `toolResult` message.                                                      |
+| `custom_message` | Message added by an extension that enters model context. `display: false` hides it in the TUI. |
+| `custom`         | Extension state that does not enter model context.                                             |
+| `compaction`     | Compaction summary with `firstKeptEntryId` and `tokensBefore`.                                 |
+| `reset`          | Start of a fresh history window. Can keep messages from `firstKeptEntryId`.                    |
+| `branch_summary` | Summary written when navigating a tree branch.                                                 |
 
-- `message`: user/assistant/toolResult messages. A message that a transcript rewrite re-appended carries an optional `supersedesEntryId` with the id of the entry it replaced (see below).
-- `custom_message`: extension-injected message that _does_ enter model context (rendered in the TUI when `display: true`, hidden entirely when `display: false`)
-- `custom`: extension state that does _not_ enter model context (for persisting extension state across reloads)
-- `compaction`: persisted compaction summary with `firstKeptEntryId` and `tokensBefore`
-- `reset`: a fresh history window, optionally retaining messages from `firstKeptEntryId`
-- `branch_summary`: persisted summary when navigating a tree branch
+Rewrites, such as tool-result truncation, chat edits, and a context engine's `rewriteTranscriptEntries()`, append the changed messages again under new ids. Each copied `message` carries `supersedesEntryId`, the id of the entry it replaced. Follow the chain to find the original. Older rewrites can lack this field.
 
-Transcript rewrites, such as tool-result truncation, chat edits, and context-engine `rewriteTranscriptEntries()`, branch from the first replaced entry's parent and re-append the rest of the active suffix under new entry ids. Each re-appended `message` entry records `supersedesEntryId`: the id of the entry it immediately replaced. A message rewritten again points to the previous copy, so repeated rewrites form a chain back to the original. Other re-appended entry types, ordinary appends, and messages re-appended by rewrites made before this field existed have no marker.
+After a reset, history shows the retained messages and everything later. After a compaction, history still shows the full current window, while model context starts from the checkpoint.
 
-History readers keep the latest reset window across later compactions: explicitly retained reset messages and messages after that reset remain visible, but older messages and compaction summaries do not reappear. Model context follows the latest reset or compaction instead, so compaction can summarize the current conversation without reopening its earlier history.
+### Read model context from code
 
-Model-only callers should await `SessionManager.openModelContextAsync(target, { admission?, signal? })` to create a detached, non-persisting view without blocking the Gateway event loop on durable history scans. `openModelContext()` provides the same view for synchronous consumers. The reader selects payloads in SQLite and retains lightweight navigation outside the model window, without introducing a history size cutoff. Storage-only native prompt text and tool-result details stay out of that view; mirror identity, sender and media facts, tool content, and valid provider replay state remain available. Native fork verification, replay, exports, and doctor operations continue to use full-fidelity evidence readers.
+Use these `SessionManager` methods to read a stored session:
 
-`SessionManager.readSessionContext(target, read, { admission? })` lets a synchronous
-consumer process full-fidelity context messages inside one read-only snapshot.
-The callback receives `(messages, header)`: a lazy message iterable and the
-unvalidated stored header. Missing stores supply an empty iterable and no header
-without creating a database. An optional admission excludes the current admitted
-user row and later events. Callback errors propagate, and the iterator closes
-when the callback returns or throws; it cannot be retained for later reads.
-This lets replay consumers enforce their existing limits during acquisition
-without silently dropping earlier history. Navigation still scales with the
-transcript, and individual selected rows are decoded whole; this is not a fixed
-process-memory ceiling.
+| Method                                                   | Returns                                                                                                                                                                     |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openModelContextAsync(target, { admission?, signal? })` | A detached, read-only view of model context. Preferred, because it does not block the Gateway.                                                                              |
+| `openModelContext()`                                     | The same view for synchronous callers.                                                                                                                                      |
+| `readSessionContext(target, read, { admission? })`       | Calls `read(messages, header)` with a lazy iterable of full messages. Do not keep the iterable after `read` returns. A missing store gives an empty iterable and no header. |
 
-Durable model-context reads run in a worker. Codex native replay and settled-turn verification keep that lazy read and its consumer together in a worker. Worker reads are serialized per reader and reuse an idle worker. Admission receipts are validated inside the read snapshot and again before the result is accepted; reads without an admission instead check the session’s rewrite generation and last event sequence. Admitted reads retain their turn boundary, so later appends alone do not invalidate them. An invalidated read or canceled signal rejects the result. Callers carry their original cancellation signal through context acquisition and check that their owner remains active before invoking hooks, starting a model run, or applying a proposal. Incognito sessions use the same operation in the Gateway process because their SQLite database is held in memory.
-
-OpenClaw intentionally does not "fix up" transcripts; the Gateway uses `SessionManager` to read/write them.
+The model-context view leaves out storage-only prompt text and tool-result details. An `admission` excludes the current user message and later events. `openModelContextAsync` rejects when its signal is canceled or the history is rewritten during the read.

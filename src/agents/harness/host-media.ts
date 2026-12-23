@@ -1,13 +1,14 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
+import { resolveAttemptFsWorkspaceOnly } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { bindHarnessReplyMedia } from "./reply-media.js";
 
-/** Bind media capabilities to the same captured attempt policy and host lifetime. */
 export function bindHarnessMedia(params: {
   attempt: Partial<EmbeddedRunAttemptParams>;
+  inputAudio?: boolean;
   config?: OpenClawConfig;
   assertActive: () => void;
   signal: AbortSignal;
@@ -39,7 +40,6 @@ export function bindHarnessMedia(params: {
     attempt.promptMode !== "none" &&
     (!attempt.permissionMode || attempt.permissionMode === "full") &&
     !resolveEffectiveToolFsWorkspaceOnly({ cfg: config, agentId: attempt.agentId });
-  // Selection supplies its already-resolved policy before handing the capability to the plugin.
   let inputReadAllowed = false;
   const prepareInputAttachments: AgentHarnessHostCapabilities["prepareInputAttachments"] =
     inputWorkspaceDir && inputTimeoutMs !== undefined
@@ -71,6 +71,7 @@ export function bindHarnessMedia(params: {
           return result;
         }
       : undefined;
+  let prepareInputAudio: AgentHarnessHostCapabilities["prepareInputAudio"];
   let prepareContextMedia: AgentHarnessHostCapabilities["prepareContextMedia"];
   if (attempt.workspaceDir && attempt.model) {
     const contextMedia = {
@@ -79,8 +80,17 @@ export function bindHarnessMedia(params: {
       agentWorkspaceDir: attempt.workspaceDir,
       modelInput: attempt.model.input,
       agentId: attempt.agentId,
+      sessionKey: attempt.sessionKey,
+      sessionId: attempt.sessionId,
       channelId: attempt.messageChannel ?? attempt.messageProvider,
       accountId: attempt.agentAccountId,
+      workspaceOnly: resolveAttemptFsWorkspaceOnly({
+        config,
+        sessionAgentId: attempt.agentId,
+        requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+        admittedRunContext: attempt.admittedRunContext,
+      }),
+      permissionMode: attempt.permissionMode,
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
         ? {
             sandbox: {
@@ -94,6 +104,21 @@ export function bindHarnessMedia(params: {
       assertActive();
       attempt.abortSignal?.throwIfAborted();
     };
+    if (params.inputAudio && !attempt.skipPreparedUserTurnMessage) {
+      prepareInputAudio = async () => {
+        assertCurrent();
+        const { prepareHarnessInputAudio } = await import("./context-media-runtime.js");
+        const media = await resolveInputAttachmentMedia();
+        assertCurrent();
+        const clips = await prepareHarnessInputAudio({
+          ...contextMedia,
+          media,
+          signal: params.signal,
+        });
+        assertCurrent();
+        return clips;
+      };
+    }
     prepareContextMedia = async (request) => {
       assertCurrent();
       const { prepareHarnessContextMedia } = await import("./context-media-runtime.js");
@@ -102,16 +127,24 @@ export function bindHarnessMedia(params: {
         ...request,
         ...contextMedia,
         assertCurrent,
+        signal: attemptSignal,
       });
       assertCurrent();
       return result;
     };
   }
   const prepareReplyMedia = bindHarnessReplyMedia(params);
+  const fitCurrentInput: AgentHarnessHostCapabilities["fitCurrentInput"] = async (request) => {
+    assertActive();
+    const { fitOversizedCurrentInput } = await import("./current-input-budget.js");
+    return await fitOversizedCurrentInput(request);
+  };
   return {
     capabilities: {
       resolveInputAttachmentMedia,
+      fitCurrentInput,
       ...(prepareContextMedia ? { prepareContextMedia } : {}),
+      ...(prepareInputAudio ? { prepareInputAudio } : {}),
       ...(prepareInputAttachments ? { prepareInputAttachments } : {}),
       ...(prepareReplyMedia ? { prepareReplyMedia } : {}),
     },

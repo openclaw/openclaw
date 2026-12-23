@@ -3,19 +3,19 @@ import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import { isPackageVersionDowngrade } from "../infra/package-update-utils.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { CLAWHUB_INSTALL_ERROR_CODE, isUnavailableClawHubTarget } from "./clawhub-error-codes.js";
-import { installPluginFromClawHub } from "./clawhub.js";
-import { installPluginFromGitSpec } from "./git-install.js";
-import { installWithSourceFallback } from "./install-channel-specs.js";
+import type { installPluginFromClawHub } from "./clawhub.js";
+import type { installPluginFromGitSpec } from "./git-install.js";
+import { installWithChannelFallback, installWithSourceFallback } from "./install-channel-specs.js";
 import type { InstallSafetyOverrides } from "./install-security-scan.types.js";
 import { copyPluginInstallTransactionRequest } from "./install-transaction.js";
 import {
   PLUGIN_INSTALL_ERROR_CODE,
   type PluginInstallArtifactConsentHandler,
 } from "./install-types.js";
-import { installPluginFromNpmSpec } from "./install.js";
-import { installPluginFromMarketplace } from "./marketplace.js";
+import type { installPluginFromNpmSpec } from "./install.js";
+import type { installPluginFromMarketplace } from "./marketplace.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import {
-  formatBetaChannelFallbackOutcomeSuffix,
   resolveExactNpmSpecVersion,
   resolveNewerExactPinnedClawHubDefaultLine,
   resolveNewerExactPinnedNpmDefaultLine,
@@ -34,7 +34,9 @@ export function formatNewerExactPinnedNpmDefaultLineMessage(params: {
   return (
     `${params.pluginId} is pinned to ${params.recordedSpec} (installed ${params.currentVersion}); ` +
     `registry ${params.newer.registryLine} resolves to ${params.newer.version}. ` +
-    `Pass \`openclaw plugins update ${params.newer.packageName}@${params.newer.registryLine}\` to replace this version pin.`
+    formatOfflinePluginUpdateHint([`${params.newer.packageName}@${params.newer.registryLine}`], {
+      purpose: "to replace this version pin",
+    })
   );
 }
 
@@ -73,33 +75,23 @@ export function formatClawHubInstallFailure(params: {
   return `Failed to ${params.phase} ${params.pluginId}: ${params.error} (ClawHub ${params.spec}).`;
 }
 
-export function readClawHubTrustErrorCode(result: {
-  code?: string;
+export function resolveClawHubTrustSkipCode(params: {
+  result: { ok: false; code?: string; version?: string };
+  currentVersion: string | undefined;
 }): ClawHubTrustErrorCode | undefined {
+  const { result, currentVersion } = params;
+  if (!currentVersion) {
+    return undefined;
+  }
   if (
-    result.code === CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_DOWNLOAD_BLOCKED ||
-    result.code === CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_SECURITY_UNAVAILABLE
+    result.code === CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_SECURITY_UNAVAILABLE ||
+    (result.code === CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_DOWNLOAD_BLOCKED &&
+      result.version &&
+      result.version !== currentVersion)
   ) {
     return result.code;
   }
   return undefined;
-}
-
-export function shouldSkipClawHubTrustFailureForExistingInstall(params: {
-  result: { ok: false; code?: string; version?: string };
-  currentVersion: string | undefined;
-}): boolean {
-  if (params.result.code === CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_SECURITY_UNAVAILABLE) {
-    return Boolean(params.currentVersion);
-  }
-  if (params.result.code !== CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_DOWNLOAD_BLOCKED) {
-    return false;
-  }
-  return Boolean(
-    params.result.version &&
-    params.currentVersion &&
-    params.result.version !== params.currentVersion,
-  );
 }
 
 export function buildClawHubTrustSkippedOutcome(params: {
@@ -113,7 +105,7 @@ export function buildClawHubTrustSkippedOutcome(params: {
   return {
     pluginId: params.pluginId,
     status: "skipped",
-    ...(params.code ? { code: params.code } : {}),
+    code: params.code,
     ...(params.currentVersion ? { currentVersion: params.currentVersion } : {}),
     ...(params.warning ? { warning: params.warning } : {}),
     message: `Skipped ${params.pluginId} ClawHub ${params.phase}: ${params.error} Existing installed plugin left unchanged.`,
@@ -127,13 +119,6 @@ export function isClawHubTrustSkippedOutcome(outcome: { status: string; code?: s
       outcome.code === CLAWHUB_INSTALL_ERROR_CODE.CLAWHUB_SECURITY_UNAVAILABLE)
   );
 }
-
-type PluginUpdateSpecPlan = {
-  installSpec?: string;
-  recordSpec?: string;
-  fallbackSpec?: string;
-  fallbackLabel?: string;
-};
 
 type PluginUpdateInstallResult =
   | Awaited<ReturnType<typeof installPluginFromNpmSpec>>
@@ -162,12 +147,13 @@ type PluginUpdateSuccess = Extract<PluginUpdateInstallResult, { ok: true }>;
 type PluginUpdateAttemptState = {
   activeClawHubInstallSpec?: string;
   npmFallbackSpec?: string;
-  channelFallbackSuffix: string;
+  sourceFallbackSuffix: string;
 };
 
-type PluginUpdateAttemptResult =
-  | { kind: "exception"; message: string; error: unknown }
-  | ({ kind: "result"; result: PluginUpdateInstallResult } & PluginUpdateAttemptState);
+type PluginUpdateAttemptResult = {
+  kind: "result";
+  result: PluginUpdateInstallResult;
+} & PluginUpdateAttemptState;
 
 type PluginUpdateVersionOutcomeParams = {
   pluginId: string;
@@ -175,7 +161,7 @@ type PluginUpdateVersionOutcomeParams = {
   result: PluginUpdateSuccess;
   currentVersion?: string;
   nextVersion?: string;
-  channelFallbackSuffix: string;
+  sourceFallbackSuffix: string;
   checkNewerExactPinnedClawHubDefaultLine?: boolean;
   updateChannel?: UpdateChannel;
   timeoutMs?: number;
@@ -268,7 +254,7 @@ export async function buildPluginUpdateVersionOutcome(
     status: unchanged ? "unchanged" : "updated",
     currentVersion: params.currentVersion,
     nextVersion: newer?.version ?? params.nextVersion,
-    message: message + params.channelFallbackSuffix,
+    message: message + params.sourceFallbackSuffix,
   };
 }
 
@@ -283,9 +269,11 @@ export async function runPluginUpdateAttempt(params: {
   timeoutMs?: number;
   workTimeoutMs?: number | null;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
+  onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
   onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
   expectedIntegrity?: string;
-  clawhubSpecs?: PluginUpdateSpecPlan;
+  retainInstalled?: Parameters<typeof installPluginFromClawHub>[0]["retainInstalled"];
+  clawhubFallbackSpec?: string;
   officialNpmFallback?: { installSpec: string; recordSpec: string; expectedIntegrity?: string };
   trustedSourceLinkedOfficialInstall: boolean;
   expectedReplacementPluginId?: string;
@@ -294,7 +282,6 @@ export async function runPluginUpdateAttempt(params: {
   onIntegrityDrift?: (params: PluginUpdateIntegrityDriftParams) => boolean | Promise<boolean>;
 }): Promise<PluginUpdateAttemptResult> {
   const dryRunOption = params.dryRun ? { dryRun: true } : {};
-  const phase = params.dryRun ? "check" : "update";
   const commonInstallOptions = copyPluginInstallTransactionRequest(params, {
     config: params.config,
     mode: "update" as const,
@@ -303,102 +290,86 @@ export async function runPluginUpdateAttempt(params: {
     workTimeoutMs: params.workTimeoutMs,
     ...dryRunOption,
     onInstallPolicyWarning: params.onInstallPolicyWarning,
+    onPluginArtifactAccept: params.onPluginArtifactAccept,
     onBeforePluginArtifactCommit: params.onBeforePluginArtifactCommit,
     expectedPluginId: params.pluginId,
     logger: params.logger,
   });
-  let result: PluginUpdateInstallResult;
-  try {
-    if (params.record.source === "npm" && !params.dryRun) {
-      params.onNpmInstall();
-    }
-    result =
-      params.record.source === "npm"
-        ? await installPluginFromNpmSpec({
-            spec: params.effectiveSpec!,
-            npmMetadata: params.npmMetadata,
-            ...commonInstallOptions,
-            trustedSourceLinkedOfficialInstall: params.trustedSourceLinkedOfficialInstall,
-            expectedReplacementPluginId: params.expectedReplacementPluginId,
-            expectedIntegrity: params.expectedIntegrity,
-            onIntegrityDrift: async (drift) => {
-              const payload: PluginUpdateIntegrityDriftParams = {
-                pluginId: params.pluginId,
-                spec: drift.spec,
-                expectedIntegrity: drift.expectedIntegrity,
-                actualIntegrity: drift.actualIntegrity,
-                resolvedSpec: drift.resolution.resolvedSpec,
-                resolvedVersion: drift.resolution.version,
-                dryRun: params.dryRun,
-              };
-              if (params.onIntegrityDrift) {
-                return await params.onIntegrityDrift(payload);
-              }
-              params.logger.warn?.(
-                `Integrity drift for "${params.pluginId}" (${payload.resolvedSpec ?? payload.spec}): expected ${payload.expectedIntegrity}, got ${payload.actualIntegrity}`,
-              );
-              return false;
-            },
-          })
-        : params.record.source === "clawhub"
-          ? await installPluginFromClawHub({
-              spec: params.effectiveSpec ?? `clawhub:${params.record.clawhubPackage!}`,
-              baseUrl: params.record.clawhubUrl,
-              ...commonInstallOptions,
-            })
-          : params.record.source === "git"
-            ? await installPluginFromGitSpec({
-                spec: params.effectiveSpec!,
-                ...commonInstallOptions,
-              })
-            : await installPluginFromMarketplace({
-                marketplace: params.record.marketplaceSource!,
-                plugin: params.record.marketplacePlugin!,
-                ...commonInstallOptions,
-              });
-  } catch (error) {
-    return {
-      kind: "exception",
-      message: `Failed to ${phase} ${params.pluginId}: ${String(error)}`,
-      error,
-    };
+  if (params.record.source === "npm" && !params.dryRun) {
+    params.onNpmInstall();
   }
-
-  let activeClawHubInstallSpec = params.effectiveSpec;
-  let channelFallbackSuffix = "";
-
-  if (
-    !result.ok &&
-    params.record.source === "clawhub" &&
-    params.clawhubSpecs?.fallbackSpec &&
-    isUnavailableClawHubTarget(result)
-  ) {
-    channelFallbackSuffix = formatBetaChannelFallbackOutcomeSuffix({
-      fallbackLabel: params.clawhubSpecs.fallbackLabel ?? params.effectiveSpec,
-      fallbackSpec: params.clawhubSpecs.fallbackSpec,
-      verb: params.dryRun ? "would use" : "used",
+  let activeClawHubInstallSpec: string | undefined;
+  let result: PluginUpdateInstallResult;
+  if (params.record.source === "npm") {
+    const { installPluginFromNpmSpec } = await import("./install.js");
+    result = await installPluginFromNpmSpec({
+      spec: params.effectiveSpec!,
+      npmMetadata: params.npmMetadata,
+      ...commonInstallOptions,
+      trustedSourceLinkedOfficialInstall: params.trustedSourceLinkedOfficialInstall,
+      expectedReplacementPluginId: params.expectedReplacementPluginId,
+      expectedIntegrity: params.expectedIntegrity,
+      onIntegrityDrift: async (drift) => {
+        const payload: PluginUpdateIntegrityDriftParams = {
+          pluginId: params.pluginId,
+          spec: drift.spec,
+          expectedIntegrity: drift.expectedIntegrity,
+          actualIntegrity: drift.actualIntegrity,
+          resolvedSpec: drift.resolution.resolvedSpec,
+          resolvedVersion: drift.resolution.version,
+          dryRun: params.dryRun,
+        };
+        if (params.onIntegrityDrift) {
+          return await params.onIntegrityDrift(payload);
+        }
+        params.logger.warn?.(
+          `Integrity drift for "${params.pluginId}" (${payload.resolvedSpec ?? payload.spec}): expected ${payload.expectedIntegrity}, got ${payload.actualIntegrity}`,
+        );
+        return false;
+      },
     });
-    params.logger.info?.(
-      `Plugin "${params.pluginId}" has no beta ClawHub release for ${params.clawhubSpecs.fallbackLabel ?? params.effectiveSpec}; using ${params.clawhubSpecs.fallbackSpec} instead. Core update can still complete.`,
-    );
-    result = await installPluginFromClawHub({
-      spec: params.clawhubSpecs.fallbackSpec,
-      baseUrl: params.record.clawhubUrl,
+  } else if (params.record.source === "clawhub") {
+    const { installPluginFromClawHub } = await import("./clawhub.js");
+    result = await installWithChannelFallback({
+      installSpec: params.effectiveSpec ?? `clawhub:${params.record.clawhubPackage!}`,
+      fallbackSpec: params.clawhubFallbackSpec,
+      install: (spec) => {
+        activeClawHubInstallSpec = spec;
+        return installPluginFromClawHub({
+          spec,
+          baseUrl: params.record.clawhubUrl,
+          retainInstalled: params.retainInstalled,
+          ...commonInstallOptions,
+        });
+      },
+      isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
+    });
+  } else if (params.record.source === "git") {
+    const { installPluginFromGitSpec } = await import("./git-install.js");
+    result = await installPluginFromGitSpec({
+      spec: params.effectiveSpec!,
       ...commonInstallOptions,
     });
-    activeClawHubInstallSpec = params.clawhubSpecs.fallbackSpec;
+  } else {
+    const { installPluginFromMarketplace } = await import("./marketplace.js");
+    result = await installPluginFromMarketplace({
+      marketplace: params.record.marketplaceSource!,
+      plugin: params.record.marketplacePlugin!,
+      ...commonInstallOptions,
+    });
   }
 
   const attempt: PluginUpdateAttemptResult = {
     kind: "result",
     result,
     activeClawHubInstallSpec,
-    channelFallbackSuffix,
+    sourceFallbackSuffix: "",
   };
   const fallback = params.officialNpmFallback;
   if (params.record.source !== "clawhub" || !fallback || !activeClawHubInstallSpec) {
     return attempt;
   }
+  let sourceFallbackSuffix = "";
   const selected = await installWithSourceFallback<PluginUpdateAttemptResult>({
     sources: [
       { source: "clawhub", spec: activeClawHubInstallSpec },
@@ -419,13 +390,11 @@ export async function runPluginUpdateAttempt(params: {
           officialNpmFallback: undefined,
         }),
       );
-      return npmAttempt.kind === "result"
-        ? { ...npmAttempt, npmFallbackSpec: fallback.recordSpec, channelFallbackSuffix }
-        : npmAttempt;
+      return { ...npmAttempt, npmFallbackSpec: fallback.recordSpec, sourceFallbackSuffix };
     },
-    result: (entry) => (entry.kind === "result" ? entry.result : { ok: false }),
+    result: (entry) => entry.result,
     onFallback: (message) => {
-      channelFallbackSuffix += ` ${message}`;
+      sourceFallbackSuffix = ` ${message}`;
       params.logger.warn?.(message);
     },
   });

@@ -1,13 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { createRouter, definePage } from "@openclaw/uirouter";
-import { render } from "@solidjs/testing-library";
-import { createComponent, createRoot, flush, onSettled } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { ControlUiReplacement } from "../../../src/plugin-sdk/control-ui.js";
-import { GatewayBrowserClient } from "../api/gateway.ts";
+import { GatewayBrowserClient, type GatewayBrowserClientOptions } from "../api/gateway.ts";
+import { pathForRoute } from "../app-route-paths.ts";
 import * as settingsSidebar from "../components/settings-sidebar-shell.tsx";
-import { ApplicationProvider } from "../lib/reactive/context.ts";
+import { reserveRightDock } from "../lib/right-dock-width.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { ChatRouteData } from "../pages/chat/session-route-data.ts";
 import "../plugins/control-ui-view.solid.tsx";
@@ -17,17 +17,17 @@ import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { equalShellRouteState, selectShellRouteState } from "./app-host-route-state.ts";
-import { ShellOwner } from "./app-host.tsx";
 import { readShellView } from "./app-shell-view-state.ts";
-import { ApplicationShell } from "./app-shell-view.tsx";
-import { bootstrapApplication } from "./bootstrap.ts";
+import { mountShell } from "./app-shell-view.test-support.ts";
 import { createSolidControlUiReadiness } from "./control-ui-readiness-solid.ts";
+import { captureGatewayClients } from "./gateway-store.test-support.ts";
 import { NATIVE_HISTORY_STATE_EVENT } from "./native-web-chrome.ts";
 import { registerRouteElement } from "./route-elements.ts";
+import { loadSettings } from "./settings.ts";
 
-const sidebarImport = vi.hoisted(() => Promise.withResolvers<void>());
+const sidebarImport = vi.hoisted((): { delay?: Promise<void> } => ({}));
 vi.mock("../components/app-sidebar.tsx", async (importOriginal) => {
-  await sidebarImport.promise;
+  await sidebarImport.delay;
   return importOriginal();
 });
 
@@ -36,72 +36,24 @@ setupSidebarTest();
 function mockMobile(read: () => boolean) {
   vi.stubGlobal(
     "matchMedia",
-    vi.fn(() => Object.assign(new EventTarget(), { matches: read() })),
+    vi.fn((query: string) =>
+      Object.assign(new EventTarget(), {
+        matches: read() && !query.includes("600px") && !query.includes("640px"),
+      }),
+    ),
   );
 }
 
-async function mountShell(waitForSidebar = true) {
-  const runtime = bootstrapApplication();
-  const { owner, dispose } = createRoot((disposeRoot) => ({
-    owner: new ShellOwner(document.createElement("openclaw-app-shell"), runtime),
-    dispose: disposeRoot,
-  }));
-  owner.routeState = { routeId: "chat" };
-  document.body.append(owner.element);
-  const view = render(
-    () => {
-      onSettled(() => owner.mountPresentation());
-      return createComponent(ApplicationProvider, {
-        host: owner.element,
-        value: runtime.context,
-        get children() {
-          return createComponent(ApplicationShell, { host: owner });
-        },
-      });
-    },
-    {
-      container: owner.element,
-    },
+function mockPhone() {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn(() => Object.assign(new EventTarget(), { matches: true })),
   );
-  onTestFinished(() => {
-    view.unmount();
-    owner.disconnect();
-    dispose();
-    runtime.stop();
-  });
-  await Promise.resolve();
-  if (waitForSidebar) {
-    await vi.dynamicImportSettled();
-  }
-  flush();
-  const refresh = () => {
-    owner.invalidate();
-    flush();
-  };
-  const query: typeof view.container.querySelector = view.container.querySelector.bind(
-    view.container,
-  );
-  const settle = async (withTopbar = false) => {
-    refresh();
-    await owner.navigationSidebar.updateComplete;
-    if (withTopbar) {
-      await query<SolidBridgeElement<object>>("openclaw-app-topbar")!.updateComplete;
-    }
-    flush();
-  };
-  const route = (routeId: NonNullable<ShellOwner["routeState"]["routeId"]>) => {
-    owner.routeState = { routeId };
-    refresh();
-  };
-  const gateway = () => {
-    const initial = runtime.context.gateway.snapshot;
-    const snapshot = vi.spyOn(runtime.context.gateway, "snapshot", "get");
-    return (patch: Partial<typeof initial>) => snapshot.mockReturnValue({ ...initial, ...patch });
-  };
-  return { owner, runtime, view, query, refresh, settle, route, gateway };
 }
 
 it("publishes readiness when the retained sidebar's delayed module commits", async () => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  sidebarImport.delay = promise;
   try {
     const { owner, runtime, view, query, refresh } = await mountShell(false);
     const sidebar = owner.navigationSidebar;
@@ -115,7 +67,6 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
     for (const source of [runtime.context.gateway, runtime.context.sessions, runtime.router]) {
       vi.spyOn(source, "subscribe").mockImplementation(() => () => {});
     }
-    // The fixture's boot router has no committed route; present workspace chrome explicitly.
     owner.routeState = { routeId: "chat" };
     refresh();
     expect(owner.routeOutlet).toBeDefined();
@@ -138,7 +89,7 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
       expect(readiness.hook.snapshot()).toMatchObject({ booted: true, routeReady: false });
     });
     expect(sidebar.isConnected).toBe(false);
-    sidebarImport.resolve();
+    resolve();
     await vi.dynamicImportSettled();
     await customElements.whenDefined("openclaw-app-sidebar");
     await waitForSolid(() => {
@@ -147,20 +98,77 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
       expect(readiness.hook.snapshot()).toMatchObject({ routeReady: true });
     });
   } finally {
-    sidebarImport.resolve();
+    resolve();
+    delete sidebarImport.delay;
   }
 });
 
-it("exposes the Claws navigation entry only while its Labs toggle is enabled", async () => {
+it("shows the read-only banner only for the serving Gateway while its configuration is read-only", async () => {
+  const { runtime, query, refresh, route } = await mountShell();
+  const { config, gateway } = runtime.context;
+  const fetch = vi.spyOn(globalThis, "fetch");
+  const loadConfig = async (configReadOnly: boolean, configReadOnlyNotice?: string) => {
+    fetch.mockResolvedValueOnce(Response.json({ configReadOnly, configReadOnlyNotice }));
+    await config.refresh();
+    refresh();
+  };
+  const getBanner = () => query(".shell-config-read-only");
+  await loadConfig(true);
+  const banner = getBanner();
+  expect(banner?.textContent?.trim()).toBe(
+    "Gateway configuration is read-only. To make changes, update the configuration file or deployment settings for this Gateway.",
+  );
+  expect(banner?.querySelector("a")).toBeNull();
+  route("settings");
+  expect(getBanner()).toBe(banner);
+
+  banner?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click();
+  refresh();
+  expect(getBanner()).toBeNull();
+  expect(runtime.readOnlyConfig).toBeDefined();
+  route("chat");
+  await loadConfig(true);
+  expect(getBanner()).toBeNull();
+  const saved = loadSettings(gateway.connection.gatewayUrl);
+  expect(saved.dismissedReadOnlyConfigNotice).toBeDefined();
+  expect(
+    loadSettings("ws://another-gateway.example").dismissedReadOnlyConfigNotice,
+  ).toBeUndefined();
+
+  const docsUrl = "https://docs.example.org/gateway";
+  const notice = `Use the <admin> console. ${docsUrl}`;
+  await loadConfig(true, notice);
+  const custom = getBanner();
+  expect(custom?.textContent?.trim()).toBe(
+    "Gateway configuration is read-only. Use the <admin> console. Learn more",
+  );
+  expect(custom?.querySelector("a")?.href).toBe(docsUrl);
+
+  const serving = gateway.connection;
+  const connection = vi.spyOn(gateway, "connection", "get");
+  connection.mockReturnValue({ ...serving, gatewayUrl: serving.gatewayUrl + "/another-gateway" });
+  refresh();
+  expect(getBanner()).toBeNull();
+  connection.mockRestore();
+  refresh();
+  expect(getBanner()).not.toBeNull();
+
+  await loadConfig(false, notice);
+  expect(getBanner()).toBeNull();
+});
+
+it("exposes Templates by default and honors its advanced opt-out", async () => {
   const { owner, runtime } = await mountShell();
   const initial = runtime.context.runtimeConfig.state;
   const config = vi.spyOn(runtime.context.runtimeConfig, "state", "get");
-  for (const enabled of [false, true, false]) {
+  for (const enabled of [undefined, false, true, false]) {
     config.mockReturnValue({
       ...initial,
-      bootstrapConfig: { gateway: { controlUi: { experimental: { claws: enabled } } } },
+      bootstrapConfig: { gateway: { controlUi: { experimental: { templates: enabled } } } },
     });
-    expect(readShellView(owner).sidebarProperties.enabledRouteIds.includes("claws")).toBe(enabled);
+    expect(readShellView(owner).sidebarProperties.enabledRouteIds.includes("templates")).toBe(
+      enabled !== false,
+    );
     expect(readShellView(owner).sidebarProperties.enabledRouteIds).toContain("agents");
   }
 });
@@ -176,7 +184,6 @@ it("updates native history buttons only while connected and refreshes them on re
   });
   const { owner, query } = await mountShell();
   owner.connect();
-  // This view fixture leaves the router stopped; restore its selected route after connection.
   owner.routeState = { routeId: "chat" };
   await vi.dynamicImportSettled();
   await waitForSolid(() => {
@@ -353,7 +360,7 @@ it("keeps one sidebar through drawer and settings takeover transitions", async (
 
   owner.routeState = { routeId: "appearance" };
   refresh();
-  expect(query("openclaw-app-sidebar")).toBeNull();
+  expect(query("openclaw-app-sidebar")).toBe(sidebar);
   expect(owner.navigationSidebar).toBe(sidebar);
 
   owner.routeState = { routeId: "chat" };
@@ -365,8 +372,53 @@ it("keeps one sidebar through drawer and settings takeover transitions", async (
   expect(query("openclaw-router-outlet")).toBe(outlet);
 });
 
+it("commits mobile drawer changes without republishing the full shell", async () => {
+  mockMobile(() => true);
+  const { owner, query } = await mountShell();
+  const fullCommit = vi.spyOn(owner, "afterCommit");
+  const revision = owner.shellRevision();
+  const sidebar = owner.navigationSidebar;
+  const outlet = query("openclaw-router-outlet");
+  for (const open of [true, false]) {
+    owner.navDrawerOpen = open;
+    expect(owner.navDrawerOpen).toBe(open);
+    const committed = vi.fn();
+    void owner.updateComplete.then(committed);
+    expect(committed).not.toHaveBeenCalled();
+    flush();
+    await owner.updateComplete;
+    expect(owner.shellRevision()).toBe(revision);
+    expect(fullCommit).not.toHaveBeenCalled();
+    expect(query(".shell")?.classList.contains("shell--nav-drawer-open")).toBe(open);
+    expect(query("#control-ui-main")?.hasAttribute("inert")).toBe(open);
+    expect(query(".shell-nav")?.getAttribute("aria-hidden")).toBe(open ? null : "true");
+    expect(sidebar.navigationVisible).toBe(open);
+    expect(query("openclaw-app-sidebar")).toBe(sidebar);
+    expect(query("openclaw-router-outlet")).toBe(outlet);
+  }
+
+  owner.navDrawerOpen = true;
+  owner.invalidate();
+  flush();
+  await owner.updateComplete;
+  expect(fullCommit).toHaveBeenCalledOnce();
+  expect(sidebar.navigationVisible).toBe(true);
+});
+
 it("keeps the mobile New Session action live across selection and access changes", async () => {
   mockMobile(() => true);
+  const connections: GatewayBrowserClientOptions[] = [];
+  vi.spyOn(GatewayBrowserClient.prototype, "start").mockImplementation(() => {});
+  vi.spyOn(GatewayBrowserClient.prototype, "request").mockImplementation(async (method) => {
+    if (method === "sessions.list") {
+      return { sessions: [] };
+    }
+    if (method === "users.self") {
+      return { profile: null };
+    }
+    throw new Error(`Unexpected Gateway request: ${method}`);
+  });
+  captureGatewayClients((_client, options) => connections.push(options));
   const { owner, runtime, query, refresh } = await mountShell();
   owner.routeState = { routeId: "sessions" };
   const context = runtime.context;
@@ -374,18 +426,16 @@ it("keeps the mobile New Session action live across selection and access changes
     ...context.theme.settings,
     sidebarAgentsMode: "chip",
   });
-  const connected = {
-    ...context.gateway.snapshot,
-    phase: "connected" as const,
-    client: new GatewayBrowserClient({ url: "ws://gateway.example.test" }),
-    hello: {
-      type: "hello-ok" as const,
+  const connect = () => {
+    context.gateway.connect();
+    connections.at(-1)!.onHello?.({
+      type: "hello-ok",
       protocol: 3,
       auth: { role: "operator", scopes: ["operator.sessions.write"] },
       features: { methods: ["sessions.create"] },
-    },
+    });
   };
-  const snapshot = vi.spyOn(context.gateway, "snapshot", "get").mockReturnValue(connected);
+  connect();
   const selection = vi.spyOn(context.agentSelection, "state", "get");
   selection.mockReturnValue({ ...context.agentSelection.state, selectedId: "writer" });
   const navigate = vi.spyOn(context, "navigate").mockImplementation(() => undefined);
@@ -406,8 +456,7 @@ it("keeps the mobile New Session action live across selection and access changes
   expect(navigate).toHaveBeenCalledExactlyOnceWith("new-session", { search: "?agent=reviewer" });
   navigate.mockClear();
 
-  // The synchronous permission owner wins even before the next render commits.
-  snapshot.mockReturnValue({ ...connected, phase: "stopped" });
+  context.gateway.stop();
   action.click();
   expect(navigate).not.toHaveBeenCalled();
   refresh();
@@ -415,12 +464,33 @@ it("keeps the mobile New Session action live across selection and access changes
   expect(action.hasAttribute("href")).toBe(false);
   expect(action.getAttribute("aria-disabled")).toBe("true");
 
-  snapshot.mockReturnValue(connected);
+  connect();
   refresh();
   await topbar.updateComplete;
   expect(query(".header-new-session")).toBe(action);
   expect(action.getAttribute("href")).toBe("/new?agent=reviewer");
   expect(action.hasAttribute("aria-disabled")).toBe(false);
+});
+
+it("floats the phone header on pages, with chat's notice carrying connection state", async () => {
+  mockPhone();
+  const { owner, gateway, query, settle } = await mountShell();
+  owner.routeState = { routeId: "sessions" };
+  await vi.dynamicImportSettled();
+  await settle(true);
+  expect(query(".shell--floating-header")).not.toBeNull();
+  expect(query(".topbar-page-title")?.textContent).toBe("Sessions");
+  expect(query(".topbar-brand")).toBeNull();
+
+  gateway()({ phase: "offline", offlineStable: true, lastError: "Gateway unavailable" });
+  await settle(true);
+  expect(query(".topbar .mobile-header__retry")).not.toBeNull();
+  expect(query(".mobile-connection-status")).toBeNull();
+  expect(query(".topbar .gateway-status-dot")).toBeNull();
+
+  owner.routeState = { routeId: "chat" };
+  await settle(true);
+  expect(query(".shell--floating-header")).toBeNull();
 });
 
 it("clears navigation resize feedback when the drag ends or its divider disconnects", async () => {
@@ -429,7 +499,6 @@ it("clears navigation resize feedback when the drag ends or its divider disconne
   const divider = query<HTMLElementTagNameMap["resizable-divider"]>(".sidebar-resizer")!;
   divider.measureSize = () => 1000;
   await divider.updateComplete;
-  // The separator keeps its accessible name without a hover tooltip over the drag handle.
   expect(divider.getAttribute("aria-label")).toBe("Resize sidebar");
   expect(divider.hasAttribute("title")).toBe(false);
   const start = () =>
@@ -448,7 +517,6 @@ it("clears navigation resize feedback when the drag ends or its divider disconne
   flush();
   expect(shell.classList.contains("shell--nav-resizing")).toBe(true);
   divider.remove();
-  // The bridge retains a root through same-turn relocation, then ends the drag.
   await Promise.resolve();
   flush();
   expect(shell.classList.contains("shell--nav-resizing")).toBe(false);
@@ -501,6 +569,7 @@ it.each([false, true])(
         sessions: [],
         attentionCountForSession: () => 0,
         hasSessionDraft: () => false,
+        retainSessions: () => undefined,
       }),
       subscribe: () => () => {},
       invalidate: () => {},
@@ -521,7 +590,7 @@ it.each([false, true])(
 
     publish({ ...disconnected, phase: "connecting" });
     await settle();
-    expect(presentation().textContent).toContain("Connecting…");
+    expect(presentation().textContent).toContain("Connecting");
     expect(presentation().querySelector("button")).toBeNull();
   },
 );
@@ -642,7 +711,16 @@ it("briefly reveals collapsed status transitions without reserving footer space"
   const flag = () => query(".sidebar-connection-flag");
   const footer = () => query(".sidebar-shell__footer .gateway-status");
   await settle();
+  const anchor = query<HTMLElement>(".sidebar-identity-anchor")!;
+  const card = query<HTMLButtonElement>(".sidebar-identity-card")!;
+  anchor.dispatchEvent(new Event("pointerenter"));
+  card.focus();
+  await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(false);
+  expect(card.title).toBe("");
+  expect(card.getAttribute("aria-label")).toContain("Connected");
+  anchor.dispatchEvent(new Event("pointerleave"));
+  card.blur();
   expect(footer()).toBeNull();
   publish({ ...connected, phase: "offline", offlineStable: true });
   await settle();
@@ -662,7 +740,8 @@ it("briefly reveals collapsed status transitions without reserving footer space"
   publish({ ...connected, phase: "reconnecting", offlineStable: true });
   await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(true);
-  expect(flag()?.textContent).toContain("Reconnecting…");
+  expect(flag()?.textContent).toContain("Reconnecting");
+  anchor.dispatchEvent(new Event("pointerenter"));
   publish(connected);
   await settle();
   expect(flag()?.hasAttribute("data-open")).toBe(true);
@@ -705,7 +784,8 @@ it("checks writing-surface clearance only when the avatar flag would open", asyn
   publish({ phase: "offline", offlineStable: true });
   await settle();
   expect(flag.hasAttribute("data-open")).toBe(false);
-  expect(card.title).toBe(card.getAttribute("aria-label"));
+  expect(card.title).toBe("Disconnected");
+  expect(card.getAttribute("aria-label")).toBe("Identity and app menu for Owner: Disconnected");
   expect(measure).toHaveBeenCalledOnce();
   publish({
     phase: "offline",
@@ -720,7 +800,7 @@ it("checks writing-surface clearance only when the avatar flag would open", asyn
   anchor.dispatchEvent(new Event("pointerenter"));
   flush();
   expect(flag.hasAttribute("data-open")).toBe(false);
-  expect(card.title).toBe(card.getAttribute("aria-label"));
+  expect(card.title).toBe("Disconnected");
   anchor.dispatchEvent(new Event("pointerleave"));
   flush();
   visible = false;
@@ -745,11 +825,11 @@ it("checks writing-surface clearance only when the avatar flag would open", asyn
   card.focus();
   flush();
   expect(flag.hasAttribute("data-open")).toBe(false);
-  expect(card.title).toBe(card.getAttribute("aria-label"));
+  expect(card.title).toBe("Disconnected");
 });
 
 it("restores the delegated shell after a pending update and can select another workspace", async () => {
-  const { runtime, view, query, refresh, route } = await mountShell();
+  const { owner, runtime, view, query, refresh, route } = await mountShell();
   const shell = query(".shell");
   const sidebar = query("openclaw-app-sidebar");
   const expectShell = () => {
@@ -772,7 +852,6 @@ it("restores the delegated shell after a pending update and can select another w
     refresh();
   };
   const abort = new AbortController();
-  // This fixture delegates the built-in view without calling plugin services.
   const host = createInertViewHost(abort.signal);
   const replacement: ControlUiRegistration<ControlUiReplacement> = {
     key: "fixture/workspace",
@@ -802,7 +881,6 @@ it("restores the delegated shell after a pending update and can select another w
   expect(target?.querySelector(".shell")).toBe(shell);
   expect(target?.querySelector("openclaw-app-sidebar")).toBe(sidebar);
 
-  // A pending plugin update cannot remove the shell restored directly on Dashboard.
   plugin.props = { sessionKey: "agent:main:updated", routeId: "dashboard" };
   selectWorkspace();
   expectBuiltIn();
@@ -814,7 +892,6 @@ it("restores the delegated shell after a pending update and can select another w
   plugin = await delegatedWorkspace();
   expect(plugin.querySelector(".shell")).toBe(shell);
 
-  // Plugins restores the built-in shell while the delegated workspace remains selected.
   plugin.props = { sessionKey: "agent:main:updated", routeId: "dashboard" };
   route("plugins");
   expectBuiltIn();
@@ -854,6 +931,23 @@ it("restores the delegated shell after a pending update and can select another w
   await settleLitElement(customPlugin);
   expectBuiltIn();
 
+  for (const [routeId, search] of [
+    ["model-providers", "?firstRun=1"],
+    ["model-providers", "?firstRun=explicit"],
+    ["custodian", "?onboarding=true"],
+  ] as const) {
+    owner.routeState = {
+      routeId,
+      location: { pathname: pathForRoute(routeId), search, hash: "" },
+    };
+    refresh();
+    expect(query("openclaw-plugin-view")).toBeNull();
+    expect(query(".shell")).toBe(shell);
+    route(routeId);
+    await delegatedWorkspace();
+    expect(view.getByRole("heading", { name: "Custom workspace" })).toBeTruthy();
+  }
+
   selectWorkspace();
   route("dashboard");
   expectShell();
@@ -863,8 +957,145 @@ it("restores the delegated shell after a pending update and can select another w
 it("does not discover a fallback Home while the route shows a session recovery notice", async () => {
   const { owner } = await mountShell();
   owner.activeSessionKey = "agent:main:main";
-  owner.routeState = { routeId: "chat", sessionRouteNotice: true };
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).workbenchRoute).toBe(true);
+  owner.routeState = { routeId: "chat", renderedSessionKey: null };
+  expect(readShellView(owner).workbenchRoute).toBe(false);
   expect(readShellView(owner).sidebarProperties.sessionKey).toBe("");
-  owner.routeState = { routeId: "chat", committedSessionKey: "agent:main:main" };
-  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:main");
+  owner.routeState = { routeId: "chat", renderedSessionKey: "agent:main:peer" };
+  expect(readShellView(owner).sidebarProperties.sessionKey).toBe("agent:main:peer");
+});
+
+it("fits a restored Browser before its lazy mount without overriding manual navigation", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 1280);
+  const { owner } = await mountShell();
+  owner.routeState = { routeId: "new-session" };
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1024 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+  expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: 1024, navCollapsed: true });
+  owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+  expect(readShellView(owner).navCollapsed).toBe(false);
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+  owner.routeState = { routeId: "new-session" };
+  owner.finishBrowserRestore();
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
+});
+
+it.each([
+  ["assistant", 600],
+  ["terminal", 598],
+] as const)(
+  "fits expanded navigation around %s before the restored Browser mounts",
+  async (prefix, width) => {
+    mockMobile(() => false);
+    vi.stubGlobal("innerWidth", 1540);
+    const key = "openclaw.browser.panel.v1";
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width }));
+    onTestFinished(() => localStorage.removeItem(key));
+    const { owner } = await mountShell();
+    owner.routeState = { routeId: "new-session" };
+    vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+    const peer = {
+      prefix,
+      minimum: prefix === "assistant" ? 360 : 320,
+      preferred: 400,
+      limit: Infinity,
+      update: vi.fn(),
+    };
+    onTestFinished(() => reserveRightDock(peer, false));
+    expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: width, navCollapsed: false });
+    reserveRightDock(peer, true);
+    expect(readShellView(owner).navCollapsed).toBe(true);
+    owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+    expect(readShellView(owner).navCollapsed).toBe(false);
+    owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+    expect(readShellView(owner).navCollapsed).toBe(true);
+    reserveRightDock(peer, false);
+    expect(readShellView(owner).navCollapsed).toBe(width === 600);
+  },
+);
+
+it("refits a pending Browser from the saved preference after widening before mount", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 400);
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  const { owner } = await mountShell();
+  owner.routeState = { routeId: "new-session" };
+  vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+  expect(readShellView(owner).browserRestoreWidth).toBe(380);
+  vi.stubGlobal("innerWidth", 1540);
+  expect(readShellView(owner).browserRestoreWidth).toBe(1230);
+});
+
+it.each([
+  { open: false, dock: "right", expected: 0 },
+  { open: true, dock: "bottom", expected: 0 },
+  { open: true, dock: "right", expected: 560 },
+])(
+  "uses the current Browser preference on leaving Chat ($open, $dock)",
+  async ({ open, dock, expected }) => {
+    mockMobile(() => false);
+    vi.stubGlobal("innerWidth", 1540);
+    const key = "openclaw.browser.panel.v1";
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+    onTestFinished(() => localStorage.removeItem(key));
+    const { owner } = await mountShell();
+    vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
+    expect(readShellView(owner).browserRestoreWidth).toBe(0);
+    localStorage.setItem(key, JSON.stringify({ open, dock, width: 560 }));
+    owner.routeState = { routeId: "new-session" };
+    expect(readShellView(owner).browserRestoreWidth).toBe(expected);
+    owner.afterCommit();
+    expect(owner.isShellComponentRequested("browser")).toBe(open);
+    localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 780 }));
+    expect(readShellView(owner).browserRestoreWidth).toBe(expected);
+  },
+);
+
+it("releases auto-collapse on entry to Chat only when no right dock stays", async () => {
+  mockMobile(() => false);
+  vi.stubGlobal("innerWidth", 1280);
+  const { owner } = await mountShell();
+  const browser = {
+    prefix: "browser",
+    minimum: 380,
+    preferred: 1230,
+    limit: Infinity,
+    update: vi.fn(),
+  };
+  const terminal = { ...browser, prefix: "terminal", preferred: 520 };
+  onTestFinished(() => {
+    reserveRightDock(terminal, false);
+    reserveRightDock(browser, false);
+  });
+  reserveRightDock(browser, true);
+  owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+  owner.routeState = { routeId: "new-session" };
+  expect(readShellView(owner).navCollapsed).toBe(true);
+  owner.routeState = { routeId: "chat" };
+  expect(readShellView(owner).navCollapsed).toBe(false);
+  reserveRightDock(terminal, true);
+  expect(readShellView(owner).navCollapsed).toBe(true);
+});
+
+it("reserves Browser on a new shell while reconnecting a previously ready Gateway", async () => {
+  vi.stubGlobal("innerWidth", 1540);
+  const { owner, gateway } = await mountShell();
+  const publish = gateway();
+  publish({ phase: "connected" });
+  expect(readShellView(owner).presentationScope.readyOnce).toBe(true);
+  owner.routeState = { routeId: "new-session" };
+  const key = "openclaw.browser.panel.v1";
+  localStorage.setItem(key, JSON.stringify({ open: true, dock: "right", width: 1230 }));
+  onTestFinished(() => localStorage.removeItem(key));
+  publish({ phase: "connecting", offlineStable: false });
+  expect(readShellView(owner).browserRestoreWidth).toBe(1230);
+  publish({ phase: "offline", offlineStable: true });
+  expect(readShellView(owner).browserRestoreWidth).toBe(0);
 });

@@ -29,7 +29,6 @@ export type ClientCredentialReceipt = {
   legacyImports: Partial<Record<ClientCredentialLegacyKey, { sha256: string | null }>>;
 };
 
-/** File replacement fences a completed orphan without opening the selected database. */
 export function readClientCredentialFileIdentity(
   pathname: string,
 ): ClientCredentialFileIdentity | null {
@@ -48,6 +47,20 @@ export function readClientCredentialFileIdentity(
   return { path: fs.realpathSync.native(pathname), dev: String(stat.dev), ino: String(stat.ino) };
 }
 
+export function isSameClientCredentialFile(
+  recorded: ClientCredentialFileIdentity | null | undefined,
+  current: ClientCredentialFileIdentity,
+): boolean {
+  return recorded?.path === current.path && recorded.ino === current.ino;
+}
+
+export function isSameIndependentClientCredentialIdentity(
+  identity: string,
+  current: ClientCredentialFileIdentity,
+): boolean {
+  return /^\d+:(\d+)$/u.exec(identity)?.[1] === current.ino;
+}
+
 export function emptyClientCredentialReceipt(
   sharedFile: ClientCredentialFileIdentity | null = null,
 ): ClientCredentialReceipt {
@@ -58,7 +71,6 @@ function digest(value: unknown): value is string {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
 }
 
-/** The private receipt is shared with Swift; reject unsupported formats rather than discarding claims. */
 export function parseClientCredentialReceipt(
   serialized: string,
   rootPath?: string,
@@ -108,9 +120,9 @@ export function parseClientCredentialReceipt(
       !isRecord(candidate) ||
       typeof candidate.path !== "string" ||
       typeof candidate.dev !== "string" ||
-      !/^\d+$/u.test(candidate.dev) ||
+      !/^-?\d+$/u.test(candidate.dev) ||
       typeof candidate.ino !== "string" ||
-      !/^\d+$/u.test(candidate.ino)
+      !/^-?\d+$/u.test(candidate.ino)
     ) {
       throw invalid();
     }

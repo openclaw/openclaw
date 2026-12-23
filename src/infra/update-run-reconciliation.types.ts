@@ -5,11 +5,12 @@ type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
 export type UpdateRunReconciliationInput = {
   explicit?: boolean;
+  exclusiveRepair?: true;
   runIds?: readonly string[];
   excludeRunId?: string;
   requireAllActive?: boolean;
   legacyOnly?: boolean;
-  /** Lightweight repair must still exclude unfinished post-core work at commit. */
+  statusOnly?: boolean;
   repairHistorySinceMs?: number;
 };
 export type UpdateRunReconciliationCandidate = {

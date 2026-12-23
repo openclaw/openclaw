@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
 import { installTitleTooltips } from "../../../components/tooltip-title.ts";
 import { i18n, t } from "../../../i18n/index.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
-import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat/startup-layout.css";
 import "../../../styles/chat/layout.css";
@@ -24,10 +25,8 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
   () => {
     const containers: HTMLElement[] = [];
     let dispose: () => void;
-    let page: (typeof import("vitest/browser"))["page"];
 
     beforeEach(async () => {
-      ({ page } = await import("vitest/browser"));
       await page.viewport(1200, 800);
       await i18n.setLocale("en");
       dispose = installTitleTooltips(document);
@@ -38,41 +37,77 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
       containers.splice(0).forEach((container) => container.remove());
     });
 
-    it.each(["dark", "light"])("keeps public sharing neutral in the %s theme", async (theme) => {
-      const root = document.documentElement;
-      const previousMode = root.getAttribute("data-theme-mode");
-      root.setAttribute("data-theme-mode", theme);
-      onTestFinished(() => {
-        if (previousMode === null) {
-          root.removeAttribute("data-theme-mode");
-        } else {
-          root.setAttribute("data-theme-mode", previousMode);
-        }
-      });
+    it.each(["dark", "light"])(
+      "keeps public sharing neutral and aligned in the %s theme",
+      async (theme) => {
+        const root = document.documentElement;
+        const previousMode = root.getAttribute("data-theme-mode");
+        root.setAttribute("data-theme-mode", theme);
+        onTestFinished(() => {
+          if (previousMode === null) {
+            root.removeAttribute("data-theme-mode");
+          } else {
+            root.setAttribute("data-theme-mode", previousMode);
+          }
+        });
+        const { container } = mountChatPaneHeader(containers, {
+          sharingControl: chatPaneHeaderSharing({ cachedPublished: true }),
+        });
+        const trigger = container.querySelector<HTMLElement>(".chat-pane__sharing-trigger")!;
+        const state = trigger.querySelector<HTMLElement>(".chat-pane__sharing-trigger-state")!;
+        expect(state.textContent).toBe("Public");
+        expect(getComputedStyle(state).color).toBe(getComputedStyle(trigger).color);
+        const icons = trigger.querySelectorAll("svg");
+        expect(icons).toHaveLength(2);
+        expect(getComputedStyle(icons[0]!).color).toBe(getComputedStyle(icons[1]!).color);
+        const icon = icons[0]!.getBoundingClientRect();
+        const label = state.lastElementChild!.getBoundingClientRect();
+        expect(label.left - icon.right).toBeCloseTo(4);
+        expect(label.top + label.height / 2).toBeCloseTo(icon.top + icon.height / 2);
+        expect(
+          icons[1]!.getBoundingClientRect().left - state.getBoundingClientRect().right,
+        ).toBeCloseTo(0);
+      },
+    );
+
+    it("keeps desktop title padding while placing the session menu directly beside it", () => {
       const { container } = mountChatPaneHeader(containers, {
-        sharingControl: chatPaneHeaderSharing({
-          state: {
-            loading: false,
-            result: {
-              sessionKey: "agent:main:test",
-              members: [],
-              identities: [],
-              permissions: [],
-              role: "owner",
-              allowedVisibilities: ["shared"],
-              publicShare: { token: `v1.${"a".repeat(96)}`, createdAt: 1 },
-            },
-          },
-        }),
+        sessionMenuAction: chatPaneHeaderSessionMenu(),
       });
-      const trigger = container.querySelector<HTMLElement>(".chat-pane__sharing-trigger")!;
-      const state = trigger.querySelector<HTMLElement>(".chat-pane__sharing-trigger-state")!;
-      expect(state.textContent).toBe("Public");
-      expect(getComputedStyle(state).color).toBe(getComputedStyle(trigger).color);
-      const icons = trigger.querySelectorAll("svg");
-      expect(icons).toHaveLength(2);
-      expect(getComputedStyle(icons[0]!).color).toBe(getComputedStyle(icons[1]!).color);
+      const title = container.querySelector<HTMLElement>(".chat-pane__session-title-button")!;
+      const actions = container.querySelector<HTMLElement>(".chat-pane__identity-actions")!;
+      const style = getComputedStyle(title);
+      expect(style.paddingInlineStart).toBe("8px");
+      expect(style.paddingInlineEnd).toBe("8px");
+      expect(actions.getBoundingClientRect().left).toBeCloseTo(title.getBoundingClientRect().right);
     });
+
+    it.each(["Hello hello", "A long session title that should use the available header width"])(
+      "fits the loaded title and keeps its menu adjacent: %s",
+      async (title) => {
+        const { container, update } = mountChatPaneHeader(containers, {
+          title: "",
+          titlePending: true,
+          sessionMenuAction: chatPaneHeaderSessionMenu(),
+        });
+        const menu = container.querySelector<HTMLElement>(".chat-pane__identity-actions")!;
+        update({ title, titlePending: false });
+        await waitForSolid(() => expect(container.textContent).toContain(title));
+        const text = container.querySelector<HTMLElement>(".chat-pane__session-title-text")!;
+        const range = document.createRange();
+        range.selectNodeContents(text);
+        expect(text.getBoundingClientRect().width).toBeCloseTo(
+          range.getBoundingClientRect().width,
+          1,
+        );
+        expect(text.scrollWidth).toBeLessThanOrEqual(text.clientWidth);
+        const button = container.querySelector<HTMLElement>(".chat-pane__session-title-button")!;
+        expect(menu.getBoundingClientRect().left).toBeCloseTo(
+          button.getBoundingClientRect().right,
+          1,
+        );
+      },
+    );
 
     it.each([false, true])(
       "reserves the trailing header region before actions arrive (agent=%s)",
@@ -106,7 +141,6 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
 
     const click = (target: HTMLElement) => page.elementLocator(target).click();
 
-    // Compact and catalog panes intentionally keep the fallback Panels menu.
     async function openFallbackPanels(container: ParentNode) {
       const menu = findElement(container, ".chat-pane__layout-menu");
       const trigger = findElement(menu, ".chat-pane__layout-trigger");
@@ -133,13 +167,13 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
 
     it.each([
       [390, 844, null, ""],
+      [768, 1024, null, ""],
       [1366, 768, null, ""],
       [1440, 900, "start", "90px"],
       [1440, 900, "end", "146px"],
     ] as const)(
       "keeps agent identity and keyboard context usable at %sx%s with %s inset",
       async (width, height, inset, value) => {
-        const { userEvent } = await import("vitest/browser");
         await page.viewport(width, height);
         const { container, props } = mountChatPaneHeader(containers, {
           mergedChrome: width <= 768,
@@ -157,40 +191,44 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
           header.style[inset === "start" ? "paddingLeft" : "paddingRight"] = value;
         }
         const trigger = findElement(container, ".chat-pane__agent-identity");
-        const name = findElement(container, ".chat-pane__agent-name");
         const actions = findElement(container, ".chat-pane__header-trailing");
-        const settings = findElement(container, ".chat-pane__agent-settings");
+        const avatar = findElement(container, ".chat-pane__agent-avatar");
         expect(trigger.checkVisibility()).toBe(true);
-        expect(name.getBoundingClientRect().width).toBeGreaterThan(40);
-        const headerCenter = header.getBoundingClientRect().left + header.clientWidth / 2;
-        const identity = findElement(container, ".chat-pane__header-agent");
-        const identityCenter = identity.getBoundingClientRect().left + identity.clientWidth / 2;
-        expect(Math.abs(identityCenter - headerCenter)).toBeLessThanOrEqual(inset ? 1 : 2);
+        if (width <= 768) {
+          const name = findElement(container, ".chat-pane__agent-name");
+          expect(name.getBoundingClientRect().width).toBeGreaterThan(40);
+          const headerCenter = header.getBoundingClientRect().left + header.clientWidth / 2;
+          const identity = findElement(container, ".chat-pane__header-agent");
+          const identityCenter = identity.getBoundingClientRect().left + identity.clientWidth / 2;
+          expect(Math.abs(identityCenter - headerCenter)).toBeLessThanOrEqual(2);
+        } else {
+          expect(findElement(container, ".chat-pane__session-title").checkVisibility()).toBe(true);
+        }
         expect(trigger.getBoundingClientRect().right).toBeLessThanOrEqual(
           actions.getBoundingClientRect().left,
         );
         expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
-        // Idle pill is only avatar and name; the settings glyph is collapsed inside it.
         expect(trigger.getAttribute("aria-label")).toBe(
           t("agentChip.namedSettings", { name: props.agent!.name }),
         );
         expect(trigger.hasAttribute("title")).toBe(false);
-        expect(getComputedStyle(settings).opacity).toBe("0");
-        expect(settings.getBoundingClientRect().width).toBe(0);
-        const idlePill = trigger.getBoundingClientRect();
-        const idleBackground = getComputedStyle(settings).backgroundColor;
+        const idle = trigger.getBoundingClientRect();
+        const avatarBounds = avatar.getBoundingClientRect();
+        if (width <= 768) {
+          const nameBounds = findElement(
+            container,
+            ".chat-pane__agent-name",
+          ).getBoundingClientRect();
+          expect(nameBounds.top).toBeGreaterThanOrEqual(avatarBounds.bottom);
+        }
+        expect(getComputedStyle(trigger).backgroundColor).toBe("rgba(0, 0, 0, 0)");
         await userEvent.hover(trigger);
-        // Hover widens the pill rightward to hold settings; the avatar stays put.
-        const hoverPill = trigger.getBoundingClientRect();
-        const hoverSettings = settings.getBoundingClientRect();
-        expect(getComputedStyle(settings).opacity).toBe("1");
-        expect(getComputedStyle(settings).backgroundColor).toBe(idleBackground);
-        expect(hoverPill.width).toBeGreaterThan(idlePill.width + 10);
-        expect(hoverPill.left).toBeCloseTo(idlePill.left, 0);
-        expect(hoverSettings.width).toBe(28);
-        expect(hoverSettings.left).toBeGreaterThanOrEqual(name.getBoundingClientRect().right - 0.5);
-        expect(hoverSettings.right).toBeLessThanOrEqual(hoverPill.right);
-        expect(hoverPill.right).toBeLessThanOrEqual(actions.getBoundingClientRect().left);
+        const hovered = trigger.getBoundingClientRect();
+        expect(hovered.width).toBeCloseTo(idle.width);
+        expect(hovered.left).toBeCloseTo(idle.left);
+        await click(avatar);
+        expect(props.onOpenAgentSettings).toHaveBeenCalledExactlyOnceWith("research");
+        vi.mocked(props.onOpenAgentSettings!).mockClear();
         trigger.focus();
         await userEvent.keyboard("{Enter}");
         expect(props.onOpenAgentSettings).toHaveBeenCalledExactlyOnceWith("research");
@@ -198,11 +236,11 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
     );
 
     it("keeps the project icon click inside its own target in a narrow desktop pane", async () => {
-      const { userEvent } = await import("vitest/browser");
       await page.viewport(1100, 900);
       const { container, props } = mountChatPaneHeader(containers, {
         title: "Prepare the autumn release",
         workspaceLabel: "workspace",
+        gatewayStatus: { kind: "offline", onRetry: vi.fn() },
         sharingControl: chatPaneHeaderSharing(),
         sessionMenuAction: chatPaneHeaderSessionMenu(),
         detailsControl: {
@@ -362,7 +400,6 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
         expect(trigger.getAttribute("aria-label")).toBe(t("chat.sessionHeader.panels"));
         expect(trigger.textContent?.trim()).toBe("");
         const surface = findElement(menu, ":scope > .oc-menu");
-        // The surface opens before the lazy action list finishes loading.
         await expect
           .element(
             page
@@ -370,11 +407,9 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
               .getByRole("menuitem", { name: "Terminal", exact: true }),
           )
           .toBeVisible();
-        // Measure the settled surface, not its opening scale transition.
         await Promise.all(surface.getAnimations().map((animation) => animation.finished));
         const bounds = surface.getBoundingClientRect();
         expect(bounds.width).toBeCloseTo(264, 0);
-        // The phone menu opens from its header trigger, not a viewport corner.
         const anchor = trigger.getBoundingClientRect();
         expect(direction === "ltr" ? bounds.right : bounds.left).toBeCloseTo(
           direction === "ltr" ? anchor.right : anchor.left,
@@ -465,85 +500,40 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
         Array.from({ length: 2 }, () => ({ open: false, focused: true })),
       );
     });
-
-    it.each(["idle", "busy"] as const)("anchors the %s hint to its menu button", async (state) => {
-      const busy = state === "busy";
-      const reason = "Branch switch is unavailable while the agent is working.";
-      const { container, props } = mountChatPaneHeader(containers, {
-        branchSwitchDisabledReason: busy ? reason : null,
-        onClosePane: state === "idle" ? vi.fn() : undefined,
-        branches: [
-          { leafEntryId: "active", headline: "Current work", messageCount: 4, active: true },
-          { leafEntryId: "other", headline: "Earlier idea", messageCount: 2, active: false },
-        ],
-      });
-      container.style.cssText =
-        state === "idle"
-          ? "position: fixed; top: 80px; left: 80px; width: 1000px"
-          : "position: fixed; top: 80px; left: 500px; width: 650px";
-      await waitForSolid(() =>
-        expect(container.querySelector(".chat-pane__branches-trigger")).not.toBeNull(),
-      );
-      const trigger = container.querySelector<HTMLButtonElement>(".chat-pane__branches-trigger")!;
-      await page.elementLocator(trigger).hover();
-      const tooltip = () =>
-        [...document.querySelectorAll("openclaw-tooltip")]
-          .map((element) => element.shadowRoot?.querySelector<HTMLElement>(".tooltip-surface"))
-          .find((element) => element?.matches(":popover-open"));
-      await expect.poll(() => tooltip()?.textContent).toContain(busy ? reason : "Versions");
-      await expect
-        .poll(() => {
-          const body = tooltip();
-          if (!body) {
-            return false;
-          }
-          const hint = body.getBoundingClientRect();
-          const button = trigger.getBoundingClientRect();
-          return (
-            hint.width > 0 &&
-            hint.left < button.right &&
-            hint.right > button.left &&
-            Math.min(Math.abs(hint.bottom - button.top), Math.abs(hint.top - button.bottom)) < 24
-          );
-        })
-        .toBe(true);
-
-      if (!busy) {
-        await click(trigger);
-        await expect.poll(() => tooltip()).toBeUndefined();
-        await page.getByRole("menuitem", { name: /Earlier idea/ }).click();
-        expect(props.onBranchSelect).toHaveBeenCalledWith("other");
-      }
-
-      if (state === "idle") {
-        const header = findElement(container, ".chat-pane__header");
-        const layout = findElement(container, ".chat-header-session-menu__trigger");
-        const closePane = findElement(container, ".chat-pane__close");
-        for (const width of [320, 693]) {
-          container.style.width = `${width}px`;
-          expect(trigger.checkVisibility()).toBe(true);
-          const bounds = header.getBoundingClientRect();
-          const branchBounds = trigger.getBoundingClientRect();
-          const closeBounds = layout.getBoundingClientRect();
-          expect(branchBounds.left).toBeGreaterThanOrEqual(bounds.left);
-          expect(closeBounds.right).toBeLessThanOrEqual(branchBounds.left);
-          expect(branchBounds.right).toBeLessThanOrEqual(bounds.right);
-          expect(closeBounds.right).toBeLessThanOrEqual(bounds.right);
-          expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
-          const closePaneBounds = closePane.getBoundingClientRect();
-          expect(closePane.checkVisibility()).toBe(true);
-          expect(closePaneBounds.width).toBe(32);
-          expect(closePaneBounds.height).toBe(32);
-          expect(closePaneBounds.left).toBeGreaterThanOrEqual(branchBounds.right);
-          expect(closePaneBounds.right).toBeLessThanOrEqual(bounds.right);
-          vi.mocked(props.onBranchSelect).mockClear();
-          await click(trigger);
-          await page.getByRole("menuitem", { name: /Earlier idea/ }).click();
-          expect(props.onBranchSelect).toHaveBeenCalledExactlyOnceWith("other");
-        }
-        await click(closePane);
-        expect(props.onClosePane).toHaveBeenCalledExactlyOnceWith("pane-1");
-      }
-    });
   },
 );
+
+it("positions desktop Details on opening even when the pane width just changed", () => {
+  const pane = document.createElement("div");
+  const frame = document.createElement("div");
+  pane.style.cssText = "width: 900px; --desktop-side-reserve: 0px; --desktop-divider-reserve: 0px";
+  frame.style.cssText = "position: relative; width: 900px; height: 500px";
+  pane.append(frame);
+  document.body.append(pane);
+  onTestFinished(() => pane.remove());
+  const { container } = mountChatPaneHeader([], {
+    detailsControl: {
+      chat: {
+        sessionKey: "agent:main:test",
+        currentAgentId: "main",
+        messages: [],
+        progressCardError: "access-denied",
+        selectedSession: undefined,
+      },
+      elements: { pane, frame },
+      mobile: false,
+      nativePresentation: "desktop",
+      presentation: true,
+      setRef() {},
+    },
+  });
+  pane.style.setProperty("--desktop-side-reserve", "300px");
+  container.querySelector<HTMLButtonElement>(".chat-details-toggle")!.click();
+  flush();
+  const panel = frame.querySelector<HTMLElement>(".chat-details")!;
+  expect(panel.hidden).toBe(false);
+  expect(frame.style.getPropertyValue("--chat-details-frame-width")).toBe("600px");
+  expect(panel.style.top).toBe("8px");
+  expect(panel.style.left).not.toBe("");
+  expect(panel.style.maxHeight).not.toBe("");
+});

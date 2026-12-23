@@ -10,34 +10,29 @@ title: "Install"
 
 ## System requirements
 
-- **Node 24.22.1+ or 26.12.1+** - Node 26 is recommended; the installer provisions Node 26 on macOS and Node 24 LTS on Linux when Node is missing (see [Node.js compatibility](/install/node-compatibility)).
+- **Node 24.16.0+ on 24.x, or 26.1.0+** (24.24.0+/26.15.1+ strongly recommended for security) - Node 26 is recommended; the installer provisions Node 26 on macOS and Node 24 LTS on Linux when Node is missing (see [Node.js compatibility](/install/node-compatibility)).
 - **macOS, Linux, or Windows** - Windows users can start with the native Windows Hub app, the PowerShell CLI installer, or a WSL2 Gateway. See [Windows](/platforms/windows).
 - `pnpm` is only needed if you build from source.
 
+<Note>
+Git installs (`--install-method git`) build from source and need more than 4 GB of memory.
+On a smaller machine or container, use the default npm install below, which needs no build.
+</Note>
+
 ## Download the desktop app
 
-Prefer a normal app download over the CLI? OpenClaw ships desktop companions:
-
-- **Windows (recommended)**: the native [Windows Hub](/platforms/windows#recommended-windows-hub) companion app — a signed installer you download and run like any Windows app, with setup, tray status, chat, and node mode:
+- **Windows (recommended)**: the native [Windows Hub](/platforms/windows#recommended-windows-hub) app, with setup, tray status, chat, and node mode:
   - [OpenClawCompanion-Setup-x64.exe](https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-x64.exe)
   - [OpenClawCompanion-Setup-arm64.exe](https://github.com/openclaw/openclaw-windows-node/releases/latest/download/OpenClawCompanion-Setup-arm64.exe)
   - All Hub releases: [Windows Hub releases page](https://github.com/openclaw/openclaw-windows-node/releases/latest)
 - **macOS**: the [macOS menu bar app](/platforms/macos) — download the `OpenClaw-<version>.dmg` (preferred) or `.zip` asset from [OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases), then install and launch **OpenClaw.app**. See the [macOS app page](/platforms/macos) for details, including what to do when the newest release ships no macOS asset.
 
-On Windows, the cross-platform [Tauri desktop app](/platforms/windows#backup-tauri-desktop-app)
-is the backup option. Its `OpenClaw-<version>-windows-x86_64.exe` installer ships
-in regular [OpenClaw releases](https://github.com/openclaw/openclaw/releases)
-and can set up a local Windows Gateway with bundled Bun or connect remotely.
-
-Both native desktop apps can provision a local Gateway during first-run setup, or connect to an existing remote Gateway.
+Both apps can set up a local Gateway or connect to a remote one. Windows downloads of the
+[Tauri desktop app](/platforms/windows#backup-tauri-desktop-app) are **paused**.
 
 ## Recommended: installer script
 
 The fastest way to install. It detects your OS, installs Node if needed, installs OpenClaw, and launches onboarding.
-
-<Note>
-For Windows desktop setup, we recommend the native [Windows Hub](/platforms/windows#recommended-windows-hub) companion app, which includes setup, tray status, chat, node mode, and local MCP mode.
-</Note>
 
 <Tabs>
   <Tab title="macOS / Linux / WSL2">
@@ -67,7 +62,7 @@ To install without running onboarding:
   </Tab>
 </Tabs>
 
-For all flags and CI/automation options, see [Installer internals](/install/installer).
+For all flags and automation options, see [Installer scripts](/install/installer).
 
 ## Alternative install methods
 
@@ -80,8 +75,7 @@ Use this when you want OpenClaw and Node kept under a local prefix such as
 curl -fsSL https://openclaw.ai/install-cli.sh | bash
 ```
 
-It supports npm installs by default, plus git-checkout installs under the same
-prefix flow. Full reference: [Installer internals](/install/installer#install-clish).
+See [install-cli.sh](/install/installer#install-clish).
 
 Already installed? Switch between package and git installs with
 `openclaw update --channel dev` and `openclaw update --channel stable`. See
@@ -104,23 +98,10 @@ If you already manage Node yourself:
     `--allow-scripts=openclaw`.
 
     <Note>
-    npm 12 blocks unapproved package lifecycle scripts by default. The
-    `--allow-scripts=openclaw` option explicitly allows OpenClaw's `preinstall`
-    and `postinstall` steps; without it, npm reports them as `blocked because
-    they are not covered by allowScripts`.
-
-    npm 11.16 accepts the option but otherwise only warns that the scripts are
-    `not yet covered by allowScripts` and still runs them. npm 11.15 and earlier
-    have neither the policy nor the option, so their command must be unflagged.
-    The `npm approve-scripts openclaw`
-    command suggested by npm 11.16 does not work for a global install — it fails
-    with `ENOMATCH  No installed packages match: openclaw`.
-    </Note>
-
-    <Note>
-    The hosted installer clears npm freshness filters such as `min-release-age`
-    for the OpenClaw package install. If you install manually with npm, your own
-    npm policy still applies.
+    If npm says the scripts are `blocked because they are not covered by
+    allowScripts`, add the option. `npm approve-scripts openclaw` does not work
+    for a global install. A `min-release-age` setting in your npm config can hold
+    back the newest version.
     </Note>
 
   </Tab>
@@ -130,9 +111,16 @@ If you already manage Node yourself:
     openclaw onboard --install-daemon
     ```
 
-    <Note>
-    pnpm requires explicit approval for packages with build scripts. `approve-builds -g` is not supported for global installs, so pass `--allow-build=openclaw` on the `pnpm add -g` command instead.
-    </Note>
+    `--allow-build=openclaw` is required; `approve-builds -g` does not work for global installs.
+
+    If pnpm reports that its global bin directory is not on `PATH`, run
+    `pnpm setup`, open a new terminal, and retry.
+
+    For about a day after a release, pnpm's default
+    [`minimumReleaseAge`](https://pnpm.io/settings/dependency-resolution#minimumreleaseage)
+    can make `openclaw@latest` install the previous release. Wait, or replace
+    `latest` with the version you want. If you set `minimumReleaseAge` yourself,
+    pnpm is strict by default and rejects an explicit version that is too new.
 
   </Tab>
   <Tab title="bun">
@@ -141,13 +129,9 @@ If you already manage Node yourself:
     bun run --bun openclaw onboard --install-daemon --daemon-runtime bun
     ```
 
-    <Note>
-    `--trust` allows OpenClaw's package lifecycle scripts for this install. Bun
-    1.4.4 or newer can also run OpenClaw's CLI, local agent, and Gateway. Node
-    remains the primary runtime, so the plain `openclaw` executable keeps its
-    Node shebang. `bun run --bun` forces the Bun runtime, while
-    `--daemon-runtime bun` installs the managed Gateway under Bun.
-    </Note>
+    Needs Bun 1.4.4 or newer. Plain `openclaw` still runs on Node; `bun run --bun`
+    runs it on Bun, and `--daemon-runtime bun` runs the Gateway on Bun. See
+    [Bun](/install/bun).
 
   </Tab>
 </Tabs>
@@ -165,32 +149,24 @@ pnpm add --global "openclaw@link:$PWD"
 openclaw onboard --install-daemon
 ```
 
-`pnpm add --global "openclaw@link:$PWD"` links the CLI to this checkout without changing its package files. If pnpm reports that its global bin directory is not on `PATH`, run `pnpm setup`, reopen your shell, and retry.
+The `link:` install makes `openclaw` run from this checkout. If pnpm reports that its global bin directory is not on `PATH`, run `pnpm setup`, reopen your shell, and retry.
 
-For a server checkout that only runs OpenClaw, use `pnpm build:runtime` to build
-the JavaScript, plugins, Control UI, and metadata without TypeScript declarations.
-Use `pnpm build` for development or packaging that needs declarations and their
-validation; CI typechecks still apply to runtime-only builds.
+On a server that only runs OpenClaw, use the faster `pnpm build:runtime` instead of
+`pnpm build`.
 
-Corepack selects the exact pnpm version from `package.json` (currently pnpm 12).
-If Corepack is unavailable, read that version from the checkout and install it explicitly:
+If you do not have Corepack, install the pnpm version from `package.json`:
 
 ```bash
 pnpm_spec=$(node -p "require('./package.json').packageManager.split('+')[0]")
 npm install -g "$pnpm_spec" --allow-scripts="$pnpm_spec"
 ```
 
-The `+` suffix records Corepack's integrity hash and is not part of the npm package specifier.
-Keep npm install scripts and optional dependencies enabled so pnpm can provision its native executable.
-
 Or skip the global install and use `pnpm openclaw ...` from inside the repo. See [Setup](/start/setup) for full development workflows.
 
 ### Standalone builds
 
-For application packaging or a deployment without a separate Node or Bun
-installation, build an executable and companion runtime directory from source.
-See [Standalone builds](/install/standalone) for modes, output files, signing,
-and the update boundary.
+To run OpenClaw without a separate Node or Bun, build an executable from source. See
+[Standalone builds](/install/standalone).
 
 ### Install from the GitHub main checkout
 
@@ -221,16 +197,21 @@ curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -
 ## Verify the install
 
 ```bash
-openclaw --version      # confirm the CLI is available
+openclaw --version
+```
+
+If you skipped onboarding, run `openclaw onboard` first. Once the Gateway is
+running, check your setup. Doctor may offer to repair your configuration.
+
+```bash
 openclaw doctor         # check for config issues
 openclaw gateway status # verify the Gateway is running
 ```
 
-If you want managed startup after install:
-
-- macOS: LaunchAgent via `openclaw onboard --install-daemon` or `openclaw gateway install`
-- Linux/WSL2: systemd user service via the same commands
-- Native Windows: Scheduled Task first, with a per-user Startup-folder login item fallback if task creation is denied
+To start the Gateway automatically, run `openclaw onboard --install-daemon` or
+`openclaw gateway install`. This creates a LaunchAgent on macOS, a systemd user service on
+Linux and WSL2, or a Scheduled Task on Windows. If Windows denies the task, OpenClaw uses a
+login item in the Startup folder.
 
 ## Next: run onboarding and connect a channel
 
@@ -246,8 +227,7 @@ If you want managed startup after install:
 ## Hosting and deployment
 
 Deploy OpenClaw on a cloud server or VPS. See [Linux server](/vps) for the full
-provider picker (DigitalOcean, Hetzner, Hostinger, Fly.io, GCP, Azure, Railway,
-Northflank, Oracle Cloud, Raspberry Pi, and more), deploy declaratively on
+list of providers, deploy declaratively on
 [Render](/install/render), or try the experimental [Cloudflare Containers](/install/cloudflare)
 template.
 
@@ -291,7 +271,7 @@ template.
 
 ## Troubleshooting: `openclaw` not found
 
-Almost always a PATH issue: npm's global bin directory isn't on your shell's `PATH`. See [Node.js troubleshooting](/install/node#troubleshooting) for the full fix, including the Windows path.
+npm's global bin directory is probably not on your shell's `PATH`. See [Node.js troubleshooting](/install/node#troubleshooting) for the fix.
 
 ```bash
 node -v           # Node installed?

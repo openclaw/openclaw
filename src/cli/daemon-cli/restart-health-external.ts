@@ -22,15 +22,21 @@ export async function waitForGatewayHealthyListener(params: {
   delayMs?: number;
   previousLockIdentity?: GatewayLockIdentity;
   waitIndefinitelyForPreviousOwner?: boolean;
+  signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   const attempts = params.attempts ?? DEFAULT_RESTART_HEALTH_ATTEMPTS;
   const delayMs = params.delayMs ?? DEFAULT_RESTART_HEALTH_DELAY_MS;
   const previousLockIdentity = params.previousLockIdentity;
 
-  const probeContext = await resolveGatewayRestartProbeContext(params.env).catch(() => ({
+  const probeContext = await resolveGatewayRestartProbeContext(
+    params.env,
+    undefined,
+    params.signal,
+  ).catch(() => ({
     auth: undefined,
     config: {},
   }));
+  params.signal?.throwIfAborted();
   const configuredProbe = createConfiguredGatewayLocalProbe(probeContext.config);
 
   let attempt = 0;
@@ -40,10 +46,11 @@ export async function waitForGatewayHealthyListener(params: {
     let attemptsUsed = 0;
     let previousOwnerReleased = false;
     for (;;) {
-      // A failed inspection is not evidence that the previous owner released its lock.
+      params.signal?.throwIfAborted();
       const currentLockIdentity = await readActiveGatewayLockIdentity({ env: params.env }).catch(
         () => null,
       );
+      params.signal?.throwIfAborted();
       if (
         !previousOwnerReleased &&
         currentLockIdentity !== null &&
@@ -81,21 +88,24 @@ export async function waitForGatewayHealthyListener(params: {
         }
         attemptsUsed += 1;
       }
-      await sleep(delayMs);
+      await sleep(delayMs, params.signal);
     }
   }
 
   for (;;) {
+    params.signal?.throwIfAborted();
     const snapshot = await inspectGatewayPortHealth({
       port: params.port,
       auth: probeContext.auth,
       config: probeContext.config,
       configuredProbe,
       expectedListenerPid,
+      signal: params.signal,
     });
+    params.signal?.throwIfAborted();
     if (!snapshot.healthy && attempt < attempts) {
       attempt += 1;
-      await sleep(delayMs);
+      await sleep(delayMs, params.signal);
       continue;
     }
     return snapshot;

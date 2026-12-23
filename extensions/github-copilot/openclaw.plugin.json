@@ -1,11 +1,17 @@
 {
   "id": "github-copilot",
   "categories": ["models"],
+  "homepage": "https://github.com/features/copilot",
+  "privacyPolicyUrl": "https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement",
+  "termsOfServiceUrl": "https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providers": ["github-copilot"],
+  "providerNames": {
+    "github-copilot": "GitHub Copilot"
+  },
   "providerEndpoints": [
     {
       "endpointClass": "github-copilot-native",
@@ -327,6 +333,7 @@
       "choiceLabel": "GitHub Copilot",
       "choiceHint": "Device login with your GitHub account",
       "assistantPriority": 1,
+      "onboardingFeatured": true,
       "groupId": "copilot",
       "groupLabel": "Copilot",
       "groupHint": "GitHub, GitHub Enterprise + Local Proxy",

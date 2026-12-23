@@ -1,4 +1,3 @@
-// Register closed mocks before runtime imports; keep the shared row fixtures real.
 import "./sessions-list.mocks.test-support.js";
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,12 +9,27 @@ const SESSION_LINK_RULE = describeSessionLinkRule(SESSION_LINK_BASE);
 
 const { mocks } = await import("./sessions-list.mocks.test-support.js");
 
-import { VALID_CONFIG, getSessionsListDetails } from "./sessions-list.test-support.js";
+import { VALID_CONFIG, getSessionsListDetails, sessionRow } from "./sessions-list.test-support.js";
 
 describe("sessions-list inventory projection", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getSessionStateVersions.mockReturnValue({});
+  });
+
+  it("keeps a paused child unfinished when its last turn is done with no wait reason", async () => {
+    const child = {
+      ...sessionRow("agent:main:subagent:child", "subagent"),
+      status: "done",
+      subagentRunState: "paused",
+    };
+    mocks.gatewayCall.mockResolvedValue({ sessions: [child] });
+    const tool = createSessionsListTool({ config: VALID_CONFIG });
+    const result = await tool.execute("paused", {});
+    expect(result.details).toMatchObject({
+      sessions: [{ status: "done", subagentRunState: "paused" }],
+    });
+    expect(Value.Check(tool.outputSchema!, result.details)).toBe(true);
   });
 
   it("projects the public inventory contract without leaking private Gateway metadata", async () => {
@@ -35,6 +49,10 @@ describe("sessions-list inventory projection", () => {
       contextTokens: 1_000_000,
       totalTokens: 1_200,
       status: "queued",
+      backgroundProcessCount: 1,
+      waitingForBackgroundProcess: true,
+      yieldWaitReasons: ["children", "background-command"],
+      hasBoard: true,
       abortedLastRun: false,
       childSessions: ["agent:main:subagent:grandchild"],
       createdActor: {

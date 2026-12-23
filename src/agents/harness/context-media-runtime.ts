@@ -3,20 +3,61 @@ import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js"
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ImageContent } from "../../llm/types.js";
 import { prepareFileContextFromMedia } from "../../media-understanding/file-context.js";
-import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
-import { isImageMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
-import { detectAndLoadPromptImages } from "../embedded-agent-runner/run/images.js";
+import {
+  isImageMediaFact,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../media/session-media-local-roots.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  detectAndLoadPromptImages,
+  materializeCurrentInputAudio,
+} from "../embedded-agent-runner/run/images.js";
 import {
   readPersistedImageBlockFactIndexes,
   readPersistedMediaImageLayout,
 } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import type { AgentMessage } from "../runtime/index.js";
 import type { SandboxFsBridge } from "../sandbox/fs-bridge.js";
-import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { resolveSessionPermissionCoreToolPolicy } from "../session-permission-exec-mode.js";
 import { sanitizeImageBlocks } from "../tool-images.js";
+import type { AgentHarnessContextMedia } from "./host-capability-types.js";
 
-/** Restores model input without changing the canonical source row or invoking channel delivery. */
+type HarnessMediaScope = Omit<
+  Parameters<typeof prepareHarnessContextMedia>[0],
+  "maxChars" | "message" | "assertCurrent"
+>;
+
+function harnessMediaRoots(params: HarnessMediaScope) {
+  return params.workspaceOnly
+    ? undefined
+    : sessionMediaLocalRoots({
+        cfg: params.config,
+        agentId: params.agentId,
+        sessionWorkspaceDir: params.workspaceDir,
+        sessionOnly:
+          params.permissionMode !== undefined &&
+          resolveSessionPermissionCoreToolPolicy({ mode: params.permissionMode }).workspaceOnly,
+      });
+}
+
+export function prepareHarnessInputAudio(
+  params: HarnessMediaScope & { media: readonly MediaFact[] },
+) {
+  return materializeCurrentInputAudio(params.media, {
+    workspaceDir: params.workspaceDir,
+    agentWorkspaceDir: params.agentWorkspaceDir,
+    localRoots: harnessMediaRoots(params),
+    workspaceOnly: params.workspaceOnly,
+    sandbox: params.sandbox,
+    signal: params.signal,
+  });
+}
+
 export async function prepareHarnessContextMedia(params: {
   message: AgentMessage;
   maxChars: number;
@@ -25,17 +66,29 @@ export async function prepareHarnessContextMedia(params: {
   agentWorkspaceDir?: string;
   modelInput: string[];
   agentId?: string;
+  sessionKey?: string;
+  sessionId?: string;
   channelId?: string;
   accountId?: string;
+  workspaceOnly: boolean;
+  permissionMode?: EmbeddedRunAttemptParams["permissionMode"];
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
-}): Promise<{ text?: string; images: ImageContent[] }> {
+  signal?: AbortSignal;
+}): Promise<AgentHarnessContextMedia> {
   params.assertCurrent();
-  if (params.message.role !== "user" || params.maxChars <= 0) {
+  if (
+    (params.message.role !== "user" && params.message.role !== "assistant") ||
+    isTranscriptOnlyOpenClawAssistantMessage(params.message) ||
+    params.maxChars < 0
+  ) {
     return { images: [] };
   }
   if (!Number.isFinite(params.maxChars)) {
     throw new Error("Context media requires a finite character budget");
+  }
+  if (params.message.role === "assistant") {
+    return params.maxChars === 0 ? { images: [] } : prepareAssistantContextImages(params);
   }
   const message = params.message;
   const media = readPersistedMediaFacts(message) ?? [];
@@ -45,6 +98,12 @@ export async function prepareHarnessContextMedia(params: {
   if (!media.length && !inlineImages.length) {
     return { images: [] };
   }
+  const imageFacts = media.filter(isImageMediaFact);
+  const hasImageAttachments = imageFacts.length > 0 || inlineImages.length > 0;
+  const imageOnly = hasImageAttachments && imageFacts.length === media.length;
+  if (params.maxChars === 0) {
+    return { images: [], hasImageAttachments, imageOnly };
+  }
   const files = await prepareFileContextFromMedia({
     media,
     config: params.config ?? {},
@@ -53,10 +112,9 @@ export async function prepareHarnessContextMedia(params: {
     accountId: params.accountId,
     maxChars: params.maxChars,
     assertCurrent: params.assertCurrent,
+    signal: params.signal,
   });
   params.assertCurrent();
-  const imageFacts = media.filter(isImageMediaFact);
-  const hasImageAttachments = imageFacts.length > 0 || inlineImages.length > 0;
   const text = [files.text];
   if (hasImageAttachments) {
     text.push(buildInboundMediaNoteProjection({ media: imageFacts }).text ?? "[Image attachment]");
@@ -65,13 +123,10 @@ export async function prepareHarnessContextMedia(params: {
     if (hasImageAttachments || files.images.length) {
       text.push("[Attachment images omitted: this model does not support image input]");
     }
-    return { text: text.filter(Boolean).join("\n\n"), images: [] };
+    return { text: text.filter(Boolean).join("\n\n"), images: [], hasImageAttachments, imageOnly };
   }
   const limits = { ...resolveImageSanitizationLimits(params.config), maxBytes: MAX_IMAGE_BYTES };
-  const workspaceOnly = resolveEffectiveToolFsWorkspaceOnly({
-    cfg: params.config,
-    agentId: params.agentId,
-  });
+  const { workspaceOnly } = params;
   const inlineFactIndexes = readPersistedImageBlockFactIndexes(message);
   const rawImages = await detectAndLoadPromptImages({
     prompt: "",
@@ -83,9 +138,7 @@ export async function prepareHarnessContextMedia(params: {
     existingImages: inlineImages,
     existingImageFactIndexes: inlineFactIndexes,
     workspaceOnly,
-    localRoots: workspaceOnly
-      ? undefined
-      : getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId, params.workspaceDir),
+    localRoots: harnessMediaRoots(params),
     sandbox: params.sandbox,
     ...limits,
   });
@@ -94,8 +147,6 @@ export async function prepareHarnessContextMedia(params: {
     image,
     sourceIndex: rawImages.imageFactIndexes[index] ?? media.length + index,
   }));
-  // The loader counts failed media facts; inline-only blocks have no fact to
-  // charge, so include their sanitation drops in the visible disposition too.
   const unownedInlineCount = inlineImages.filter(
     (_, index) => inlineFactIndexes?.[index] == null,
   ).length;
@@ -111,7 +162,6 @@ export async function prepareHarnessContextMedia(params: {
       entries.push({ image, sourceIndex: page.attachmentIndex });
     }
   }
-  // A historical reload failure does not invalidate an earlier image answer.
   if (failedImages) {
     text.push(
       `[${failedImages} referenced image${failedImages === 1 ? "" : "s"} not included in this context]`,
@@ -121,10 +171,71 @@ export async function prepareHarnessContextMedia(params: {
     text.push("[Referenced image contents are not included in this context]");
   }
   return {
+    hasImageAttachments,
+    imageOnly,
     text: text.filter(Boolean).join("\n\n"),
     images: entries
-      // Stable sorting retains page order within each attachment.
       .toSorted((left, right) => left.sourceIndex - right.sourceIndex)
       .map(({ image }) => image),
+  };
+}
+
+async function prepareAssistantContextImages(
+  params: Parameters<typeof prepareHarnessContextMedia>[0],
+): Promise<{ text?: string; images: ImageContent[] }> {
+  const blocks = readAssistantDisplayContent(params.message).filter(
+    (block) => block.type === "image",
+  );
+  if (!blocks.length) {
+    return { images: [] };
+  }
+  if (!params.modelInput.includes("image")) {
+    return {
+      text: "[Attachment images omitted: this model does not support image input]",
+      images: [],
+    };
+  }
+  const idempotencyKey = Reflect.get(params.message, "idempotencyKey");
+  if (
+    !params.agentId ||
+    !params.sessionKey ||
+    !params.sessionId ||
+    typeof idempotencyKey !== "string" ||
+    !idempotencyKey.trim()
+  ) {
+    return { text: "[Referenced image contents are not included in this context]", images: [] };
+  }
+  const { readManagedOutgoingContextImages } =
+    await import("../../gateway/managed-image-attachments.js");
+  params.assertCurrent();
+  const originals = readManagedOutgoingContextImages({
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionId: params.sessionId,
+    idempotencyKey,
+    artifactIds: blocks.flatMap((block) =>
+      typeof block.artifactId === "string" ? [block.artifactId] : [],
+    ),
+    maxBytes: MAX_IMAGE_BYTES,
+    assertCurrent: params.assertCurrent,
+  });
+  const images: ImageContent[] = [];
+  for await (const { buffer, mimeType } of originals) {
+    params.assertCurrent();
+    images.push({ type: "image", data: buffer.toString("base64"), mimeType });
+  }
+  const sanitized = await sanitizeImageBlocks(images, "context:assistant", {
+    ...resolveImageSanitizationLimits(params.config),
+    maxBytes: MAX_IMAGE_BYTES,
+  });
+  params.assertCurrent();
+  const failed = blocks.length - sanitized.images.length;
+  return {
+    ...(failed
+      ? {
+          text: `[${failed} referenced image${failed === 1 ? "" : "s"} not included in this context]`,
+        }
+      : {}),
+    images: sanitized.images,
   };
 }

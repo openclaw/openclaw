@@ -2,38 +2,34 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { ModelRequestHeaders } from "openclaw/plugin-sdk/llm";
 import { getEnvApiKey, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
+import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  resolveProviderEndpoint,
-  supportsClaude1MContext,
-} from "openclaw/plugin-sdk/provider-model-shared";
-import {
+  applyAnthropicFastModePricing,
   applyAnthropicPayloadPolicyToParams,
+  resolveAnthropicFastMode,
   composeProviderStreamWrappers,
+  createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createPayloadPatchStreamWrapper,
   isAnthropicOAuthApiKey,
   resolveAnthropicPayloadPolicy,
-  resolveAnthropicServerCompactionPlan,
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
-import {
-  normalizeFastMode,
-  normalizeLowercaseStringOrEmpty,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeAnthropicServiceTier,
+  recordFastModeUnsupported,
   resolveAnthropicFastModePlan,
   supportsAnthropicPriorityTier,
   type AnthropicServiceTier,
 } from "./fast-mode-policy.js";
+import { resolveNativeWebSearch } from "./native-web-search-policy.js";
 
 const log = createSubsystemLogger("anthropic-stream");
 
 const ANTHROPIC_CONTEXT_1M_BETA_LEGACY = "context-1m-2025-08-07";
-const ANTHROPIC_COMPACTION_BETA = "compact-2026-01-12";
 const ANTHROPIC_FAST_MODE_BETA = "fast-mode-2026-02-01";
-const ANTHROPIC_FAST_MODE_COST_MULTIPLIER = 2;
 const OPENCLAW_DEFAULT_ANTHROPIC_BETAS = [
   "fine-grained-tool-streaming-2025-05-14",
   "interleaved-thinking-2025-05-14",
@@ -46,10 +42,12 @@ const OPENCLAW_OAUTH_ANTHROPIC_BETAS = [
 
 type DynamicFastMode = boolean | (() => boolean | undefined);
 
-/** Publish installed-version evidence; the transport owns the floor and billing snapshot. */
 export function createAnthropicClaudeCodeIdentityWrapper(
   baseStreamFn: StreamFn | undefined,
-  resolveVersion: () => Promise<string | undefined>,
+  identity: {
+    resolveVersion: () => Promise<string | undefined>;
+    record: (version: string) => void;
+  },
   sourceApi?: ProviderWrapStreamFnContext["sourceApi"],
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
@@ -61,15 +59,16 @@ export function createAnthropicClaudeCodeIdentityWrapper(
     ) {
       return underlying(model, context, options);
     }
-    return resolveVersion().then((version) =>
-      underlying(
-        model,
-        context,
-        version
-          ? { ...options, headers: { ...options?.headers, "user-agent": `claude-cli/${version}` } }
-          : options,
-      ),
-    );
+    return identity.resolveVersion().then((version) => {
+      const requestOptions = {
+        ...options,
+        ...(version
+          ? { headers: { ...options?.headers, "user-agent": `claude-cli/${version}` } }
+          : {}),
+        onClaudeCodeVersionRequired: identity.record,
+      };
+      return underlying(model, context, requestOptions);
+    });
   };
 }
 
@@ -98,29 +97,6 @@ function mergeAnthropicBetaHeader(
   return merged;
 }
 
-function applyAnthropicFastModePricing(model: Parameters<StreamFn>[0]): Parameters<StreamFn>[0] {
-  const scaleRates = (rates: Parameters<StreamFn>[0]["cost"]) => ({
-    input: rates.input * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-    output: rates.output * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-    cacheRead: rates.cacheRead * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-    cacheWrite: rates.cacheWrite * ANTHROPIC_FAST_MODE_COST_MULTIPLIER,
-  });
-  return {
-    ...model,
-    cost: {
-      ...scaleRates(model.cost),
-      ...(model.cost.tieredPricing
-        ? {
-            tieredPricing: model.cost.tieredPricing.map((tier) => ({
-              ...tier,
-              ...scaleRates(tier),
-            })),
-          }
-        : {}),
-    },
-  };
-}
-
 function hasConfiguredAnthropicBeta(extraParams: Record<string, unknown> | undefined): boolean {
   const configured = extraParams?.anthropicBeta;
   if (typeof configured === "string") {
@@ -141,8 +117,6 @@ export function resolveAnthropicBetas(
     typeof configured === "string" ? [configured] : Array.isArray(configured) ? configured : [];
   const betas = new Set(values.flatMap(parseHeaderList));
 
-  // Newer Claude 4.x 1M context is GA. Keep context1m as a context-sizing
-  // opt-in, but do not send the retired beta even if it remains in older config.
   betas.delete(ANTHROPIC_CONTEXT_1M_BETA_LEGACY);
 
   return betas.size > 0 ? [...betas] : undefined;
@@ -183,6 +157,14 @@ export function createAnthropicFastModeWrapper(
     if (resolved === undefined) {
       return underlying(model, context, options);
     }
+    return withPlan(model, context, options, resolved);
+  };
+  function withPlan(
+    model: Parameters<StreamFn>[0],
+    context: Parameters<StreamFn>[1],
+    options: Parameters<StreamFn>[2],
+    resolved: boolean,
+  ): ReturnType<StreamFn> {
     const plan = resolveAnthropicFastModePlan({
       provider: model.provider,
       modelId: model.id,
@@ -204,10 +186,12 @@ export function createAnthropicFastModeWrapper(
       if (!resolved) {
         return underlying(model, context, options);
       }
-      return fastPayloadWrapper(applyAnthropicFastModePricing(model), context, {
+      const fastOptions = {
         ...options,
         headers: mergeAnthropicBetaHeader(options?.headers, [ANTHROPIC_FAST_MODE_BETA]),
-      });
+        onFastModeUnsupported: recordFastModeUnsupported,
+      };
+      return fastPayloadWrapper(applyAnthropicFastModePricing(model), context, fastOptions);
     }
     return plan === "service-tier"
       ? createAnthropicServiceTierWrapper(underlying, resolved ? "auto" : "standard_only")(
@@ -216,31 +200,7 @@ export function createAnthropicFastModeWrapper(
           options,
         )
       : underlying(model, context, options);
-  };
-}
-
-function createAnthropicCompactionWrapper(
-  baseStreamFn: StreamFn | undefined,
-  extraParams: Record<string, unknown> | undefined,
-): StreamFn {
-  const underlying = baseStreamFn ?? streamSimple;
-  return (model, context, options) => {
-    const compaction = resolveAnthropicServerCompactionPlan(
-      model,
-      extraParams,
-      options?.apiKey ?? getEnvApiKey(model.provider),
-    );
-    if (!compaction.enabled) {
-      return underlying(model, context, options);
-    }
-    const requestOptions = {
-      ...options,
-      anthropicServerCompaction: true,
-      anthropicCompactThreshold: compaction.threshold,
-      headers: mergeAnthropicBetaHeader(options?.headers, [ANTHROPIC_COMPACTION_BETA]),
-    };
-    return underlying(model, context, requestOptions);
-  };
+  }
 }
 
 export function createAnthropicServiceTierWrapper(
@@ -274,13 +234,7 @@ function createAnthropicThinkingPrefillWrapper(baseStreamFn: StreamFn | undefine
   });
 }
 
-export function resolveAnthropicFastMode(
-  extraParams: Record<string, unknown> | undefined,
-): boolean | undefined {
-  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
-  const fastMode = normalizeFastMode(typeof raw === "function" ? (raw as () => unknown)() : raw);
-  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
-}
+export { resolveAnthropicFastMode };
 
 export function resolveAnthropicServiceTier(
   extraParams: Record<string, unknown> | undefined,
@@ -297,9 +251,7 @@ export function resolveAnthropicServiceTier(
 export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
   const anthropicBetas = resolveAnthropicBetas(ctx.extraParams, ctx.modelId);
   const needsAnthropicBetaWrapper =
-    anthropicBetas !== undefined ||
-    hasConfiguredAnthropicBeta(ctx.extraParams) ||
-    (ctx.extraParams?.context1m === true && supportsClaude1MContext({ id: ctx.modelId }));
+    anthropicBetas !== undefined || hasConfiguredAnthropicBeta(ctx.extraParams);
   const serviceTier = resolveAnthropicServiceTier(ctx.extraParams);
   const hasFastModeParam =
     ctx.extraParams !== undefined &&
@@ -320,8 +272,16 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
             ctx.extraParams,
           )
       : undefined,
-    // The shared plan owns the default, opt-out, and per-request auth/route gates.
-    (streamFn) => createAnthropicCompactionWrapper(streamFn, ctx.extraParams),
   );
-  return createAnthropicThinkingPrefillWrapper(wrapped);
+  return createAnthropicHostedWebSearchWrapper(
+    createAnthropicThinkingPrefillWrapper(wrapped),
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    ({ model }) =>
+      resolveNativeWebSearch({
+        config: ctx.config,
+        provider: model.provider,
+        api: ctx.sourceApi ?? model.api,
+        baseUrl: model.baseUrl,
+      }),
+  );
 }
