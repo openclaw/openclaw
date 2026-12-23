@@ -214,7 +214,7 @@ describe("executeAgentTurn: authentication failures", () => {
     }
   });
 
-  it("settles an expired Claude login with a sign-in title and Models action in webchat", async () => {
+  it("settles an expired Claude Code login with host sign-in guidance in webchat", async () => {
     const diagnostic = "Failed to authenticate: OAuth session expired and could not be refreshed";
     const followupRun = createCliFollowupRun("claude-cli", "claude-sonnet-4-6");
     followupRun.run.messageProvider = "webchat";
@@ -224,17 +224,18 @@ describe("executeAgentTurn: authentication failures", () => {
     );
     const executeAgentTurn = await getExecuteAgentTurnForTest();
     const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
-    const title = "Claude needs you to sign in again before it can reply.";
-    expect(result).toMatchObject({ kind: "final", payload: { isError: true, text: title } });
+    const notice =
+      "Claude Code needs you to sign in again. On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.";
+    expect(result).toMatchObject({ kind: "final", payload: { isError: true, text: notice } });
     const { emitAgentEvent } = await import("../../infra/agent-events.js");
     expect(emitAgentEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         stream: "lifecycle",
         data: expect.objectContaining({
           phase: "error",
-          errorNotice: title,
+          errorNotice: notice,
           summaryAsTitle: true,
-          errorObservation: { provider: "anthropic", failoverReason: "auth" },
+          errorObservation: { provider: "claude-cli", failoverReason: "auth" },
         }),
       }),
     );

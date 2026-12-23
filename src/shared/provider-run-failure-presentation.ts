@@ -95,6 +95,12 @@ export const HARNESS_UPDATE_PRESENTATION = {
   recoveries: ["start_new_session"],
 } satisfies RunFailurePresentation;
 
+export const CLAUDE_CODE_HOST_LOGIN_PRESENTATION = {
+  title: "Claude Code needs you to sign in again.",
+  description:
+    "On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.",
+} satisfies RunFailurePresentation;
+
 export function describeRunFailureRecovery(presentation: RunFailurePresentation | undefined) {
   return (
     presentation?.description || "An unexpected error stopped the reply before it was complete."

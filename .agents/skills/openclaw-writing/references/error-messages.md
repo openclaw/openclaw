@@ -36,6 +36,16 @@ A provider-side cause may also have a usable OpenClaw alternative, such as switc
 
 Render settings destinations using the three forms in [product text](product-text.md#settings-and-recovery-links): a linked phrase, a phrase followed by an address, or the place in words when no reachable address exists. Verify the actual destination. A link to the wrong page is not a recovery step.
 
+## Model sign-in and API keys
+
+Name the sign-in or key the failed request actually used. A provider can have several accounts, and even a CLI can use an API key. A working Anthropic key doesn't mean Claude Code is signed in. If the account is unknown, don't guess or send the reader to an unrelated key editor.
+
+- Say **Sign in** only if the action starts sign-in. If another app owns the login, name the app and the computer where the reader needs to sign in.
+- For a rejected key, take the reader to that key. Verify the right account comes into view and receives focus, including after reload.
+- Don't describe a temporary refresh problem, missing permission, or unavailable account as an expired login. Say what the service confirmed.
+
+Show the failure once in the transcript, not again above the composer. Keep the next step visible even if the saved message never arrives. Leave copying to the original message.
+
 ## Two tiers of detail
 
 The page or message shows the plain sentence. For [ordinary chat notices](product-text.md#system-messages-and-notifications), keep diagnostics out of the row. On surfaces that support disclosure, put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.

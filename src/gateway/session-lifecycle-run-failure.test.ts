@@ -146,6 +146,77 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  const claudeLogin = {
+    title: "Claude Code needs you to sign in again.",
+    description:
+      "On the computer running OpenClaw, run claude auth login as the same user who runs OpenClaw. Then try again.",
+  };
+
+  it("publishes and persists Claude Code host sign-in guidance without a Models action", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({
+        messages: { providerErrorDetails: { direct: false, history: false } },
+      });
+      await seed();
+      const cause = { provider: "claude-cli", failoverReason: "auth" };
+      const notice = claudeLogin.title + " " + claudeLogin.description;
+      const { h, deliver, persisted } = terminalHarness(runId);
+      deliver({
+        stream: "lifecycle",
+        data: {
+          ...event.data,
+          error: "Synthetic private CLI diagnostic",
+          errorNotice: notice,
+          summaryAsTitle: true,
+          errorObservation: cause,
+        },
+      });
+      await persisted();
+      expect(h.chat().at(-1)?.[1]).toMatchObject({
+        runId,
+        state: "error",
+        errorMessage: notice,
+        errorDetail: cause,
+      });
+      expect(await reports()).toMatchObject([{ content: notice, details: { cause } }]);
+      const history = projectChatDisplayMessages(
+        await readSessionMessagesAsync(target, { mode: "full", reason: "Claude Code sign-in" }),
+      );
+      expect(history.at(-1)?.openclawRunError).toEqual({
+        runId,
+        cause,
+        summary: notice,
+        summaryAsTitle: true,
+        presentation: claudeLogin,
+      });
+    });
+  });
+
+  it("replaces the obsolete Models action on the old Claude Code notice, not API auth notices", () => {
+    const cause = { provider: "anthropic", failoverReason: "auth" };
+    const messages = [
+      "Claude needs you to sign in again before it can reply.",
+      "Couldn't sign in to Anthropic.",
+    ].map((title, index) => ({
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: title,
+      display: true,
+      details: {
+        runId: runId + index,
+        summaryAsTitle: true,
+        cause,
+        presentation: { title, recoveries: ["open_models"] },
+      },
+    }));
+    const projected = projectChatDisplayMessages(messages);
+    expect(projected.map((message) => message.openclawRunError)).toMatchObject([
+      { presentation: claudeLogin },
+      { presentation: { title: "Couldn't sign in to Anthropic.", recoveries: ["open_models"] } },
+    ]);
+    expect(projected[0]?.openclawRunError).not.toHaveProperty("presentation.recoveries");
+  });
+
   it("keeps a suppressed failure diagnostic without a live or saved chat notice", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});

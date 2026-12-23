@@ -5,6 +5,7 @@ import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { plainTextProviderRejection } from "../shared/provider-rejection-text.js";
 import {
+  CLAUDE_CODE_HOST_LOGIN_PRESENTATION,
   HARNESS_UPDATE_PRESENTATION,
   readProviderRunFailurePresentation,
   refusedProviderRoutePresentation,
@@ -94,6 +95,17 @@ export function projectSessionRunFailurePresentation(params: {
 }): RunFailurePresentation | undefined {
   const stored = params.storedPresentation;
   const observation = asOptionalRecord(params.observation);
+  if (
+    params.summaryAsTitle &&
+    observation?.failoverReason === "auth" &&
+    ((observation.provider === "claude-cli" &&
+      params.summary === formatRunFailurePresentationText(CLAUDE_CODE_HOST_LOGIN_PRESENTATION)) ||
+      // Older receipts used the API provider ID for this one host-auth notice.
+      (observation.provider === "anthropic" &&
+        params.summary === "Claude needs you to sign in again before it can reply."))
+  ) {
+    return CLAUDE_CODE_HOST_LOGIN_PRESENTATION;
+  }
   if (params.summaryAsTitle && observation?.failoverReason === "route_unavailable") {
     const refused = refusedProviderRoutePresentation(observation.provider);
     if (refused && params.summary === formatRunFailurePresentationText(refused)) {
