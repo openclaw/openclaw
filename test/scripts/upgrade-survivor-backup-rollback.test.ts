@@ -1,9 +1,18 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { embedTrajectoryLogsInSnapshot } from "../../src/trajectory/runtime-log-source.worker.js";
+import { copyTrajectoryLogForRepair, encodeLogRecord } from "../../src/trajectory/runtime-log.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { readJson, runProcess, writeJson } from "./upgrade-survivor-shard.test-support.js";
 
@@ -158,6 +167,9 @@ if (isCreate) {
   const snapshot = path.join(path.dirname(archive), "snapshot");
   fs.mkdirSync(path.join(snapshot, stateAsset), { recursive: true });
   fs.cpSync(controls.source, path.join(snapshot, stateAsset), { recursive: true });
+  if (controls.mode?.startsWith("trajectory-")) {
+    fs.copyFileSync(path.join(controls.source, "..", "embedded.sqlite"), path.join(snapshot, stateAsset, controls.agentRelative));
+  }
   if (controls.transcriptRelative && controls.mode !== "retained-transcript") {
     fs.unlinkSync(path.join(snapshot, stateAsset, controls.transcriptRelative));
   }
@@ -175,6 +187,9 @@ if (isCreate) {
   execFileSync("tar", ["-xzf", archive, "-C", target]);
   if (controls.mode === "lost-transcript") fs.unlinkSync(path.join(state, controls.transcriptRelative));
   using db = new DatabaseSync(path.join(state, controls.agentRelative));
+  if (controls.mode === "trajectory-missing") db.exec("DELETE FROM trajectory_runtime_events WHERE seq = 6");
+  if (controls.mode === "trajectory-extra") db.exec("INSERT INTO trajectory_runtime_events(session_id, seq, event_json) VALUES ('session-one', 7, '{}')");
+  if (controls.mode === "trajectory-changed") db.exec("UPDATE trajectory_runtime_events SET event_json = '{}' WHERE seq = 0");
   if (controls.mode === "changed-session") db.exec("UPDATE session_nodes SET current_session_id = 'different-session'");
   if (controls.mode === "missing-legacy") fs.unlinkSync(path.join(state, controls.legacyRelative));
   result = { ok: true, archivePath: archive, targetPath: target, archiveRoot };
@@ -324,6 +339,67 @@ function fixture(withTranscript = false) {
     run,
   };
 }
+
+it.each(["exact", "extra", "changed", "missing", "sqlite-only"])(
+  "checks %s trajectory replay against pre-update logs",
+  async (mode) => {
+    const f = fixture();
+    const source = join(f.state, agentRelative);
+    const snapshot = join(f.state, "..", "embedded.sqlite");
+    const sessionId = "session-one";
+    {
+      using db = new DatabaseSync(source);
+      db.exec(`
+      CREATE TABLE session_windows (session_id TEXT PRIMARY KEY);
+      INSERT INTO session_windows VALUES ('session-one');
+      CREATE TABLE trajectory_runtime_events (session_id TEXT, seq INTEGER, run_id TEXT, event_json TEXT, created_at INTEGER, event_utf8_bytes INTEGER, event_payload BLOB, event_codec TEXT, PRIMARY KEY(session_id, seq));
+      CREATE TABLE trajectory_archive_runs (session_id TEXT, run_id TEXT, tail_seq INTEGER, completed_at INTEGER, ready_at INTEGER, archive_cursor INTEGER);
+      CREATE TABLE trajectory_archive_state (singleton INTEGER PRIMARY KEY);
+    `);
+    }
+    const records = await Promise.all(
+      Array.from({ length: 7 }, (_, seq) =>
+        encodeLogRecord(
+          {
+            runId: "run",
+            ts: new Date(1000 + seq).toISOString(),
+            line: JSON.stringify({ seq, text: "é".repeat(seq === 6 ? 5000 : 1) }),
+          },
+          seq,
+          1000 + seq,
+        ),
+      ),
+    );
+    expect(records[6].compressed).toBe("br");
+    copyTrajectoryLogForRepair(source, { sessionId, records });
+    copyFileSync(source, snapshot);
+    {
+      using db = new DatabaseSync(snapshot);
+      await embedTrajectoryLogsInSnapshot(db, source);
+      expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(7);
+    }
+    if (mode === "sqlite-only") {
+      copyFileSync(snapshot, source);
+      renameSync(`${source}.trajectories`, `${source}.unused`);
+    }
+    f.mode(`trajectory-${mode}`);
+    f.captured();
+    using original = new DatabaseSync(source, { readOnly: true });
+    expect(original.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(
+      mode === "sqlite-only" ? 7 : 0,
+    );
+    if (mode !== "sqlite-only") {
+      renameSync(`${source}.trajectories`, `${source}.after`);
+    }
+    const result = f.verify();
+    if (mode === "exact" || mode === "sqlite-only") {
+      expectSuccess(result);
+    } else {
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("restored baseline inventory differs");
+    }
+  },
+);
 
 it.each([false, true])("restores history/schema (raw omitted=%s)", (withTranscript) => {
   const f = fixture(withTranscript);
