@@ -142,7 +142,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         f.service.memory_import_progress({ operation: "check" }, f.tool),
       );
     try {
-      await expect(run()).rejects.toThrow("History learning did not complete");
+      await expect(run()).resolves.toMatchObject({ historyComplete: false });
       expect(complete).toHaveBeenCalledTimes(2);
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(5);
       await live.stop();

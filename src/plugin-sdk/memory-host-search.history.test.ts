@@ -233,18 +233,18 @@ it("keeps failed and disappeared partial history pending through the scribe bind
       f.complete
         .mockImplementationOnce(f.complete.getMockImplementation()!)
         .mockRejectedValueOnce(new Error("extraction unavailable"));
-      await expect(f.run()).rejects.toThrow("extraction unavailable");
+      await expect(f.run()).resolves.toMatchObject({ historyComplete: false });
       expect(work.report()).toMatch(/^Scribe status: failed/);
       const hidden = path.join(tempDirs.make("history-unavailable-"), "partial.jsonl");
       await fs.rename(archive, hidden);
-      await expect(f.run()).rejects.toThrow("unavailable");
+      await expect(f.run()).resolves.toMatchObject({ historyComplete: false });
       const workspaceDir = tempDirs.make("history-note-");
       const noteWork = new MemoryScribeWork(["sessions", "memory-md"]);
       await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "Keep the blue notebook.\n");
       await expect(
         withMemoryOperatorRequest(cfg, () =>
           f.service.memory_import_progress(
-            { operation: "check", files: [{ path: "MEMORY.md" }] },
+            { operation: "check" },
             {
               ...f.tool,
               tool: {
@@ -258,7 +258,7 @@ it("keeps failed and disappeared partial history pending through the scribe bind
             },
           ),
         ),
-      ).resolves.toMatchObject({ files: [{ path: "MEMORY.md" }] });
+      ).resolves.toMatchObject({ historyComplete: false, files: [{ path: "MEMORY.md" }] });
       expect(noteWork.report()).toMatch(/^Scribe status: failed.*past conversations/u);
       expect(work.report()).toMatch(/^Scribe status: failed/);
       await fs.rename(hidden, archive);
@@ -298,7 +298,7 @@ it("keeps failed and disappeared partial history pending through the scribe bind
     }
   }));
 
-it("imports both independent configured histories under self visibility without changing originals", () =>
+it("continues independent configured history after a source failure without changing originals (fake model control flow)", () =>
   withChildAudience(true, async ({ root, child, write, storePath }) => {
     const otherKey = "agent:main:independent";
     const other = {
@@ -362,8 +362,21 @@ it("imports both independent configured histories under self visibility without 
       knowledge_memory_import_progress: completion.observe,
     };
     try {
+      const extract = f.complete.getMockImplementation()!;
+      f.complete.mockImplementation((input) => {
+        if (input.messages.some((message) => message.content.includes("Synthetic alpha root"))) {
+          return Promise.reject(new Error("source extraction unavailable"));
+        }
+        return extract(input);
+      });
+      await expect(f.run()).resolves.toMatchObject({ historyComplete: false });
+      expect(completion.report()).toMatch(/^Scribe status: failed/u);
+      expect((await f.claims()).records).toMatchObject([
+        { title: expect.stringContaining("Synthetic beta root") },
+      ]);
+      f.complete.mockImplementation(extract);
       const progress = await f.run();
-      expect(progress).toMatchObject({ files: [], completed: [] });
+      expect(progress).toMatchObject({ historyComplete: true, files: [], completed: [] });
       const claims = await f.claims();
       expect(claims.total).toBe(2);
       const text = claims.records.map((record: { title: string }) => record.title).join("\n");
