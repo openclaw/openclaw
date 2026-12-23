@@ -1107,7 +1107,7 @@ function retryFixture(requested = true) {
   const { input } = fixture;
   input.resolveActiveContextEnginePluginId = () => "probe-plugin";
   Object.assign(input.attempt, {
-    resumeAfterEngineCompaction: requested ? true : undefined,
+    preserveActiveTurn: requested ? true : undefined,
     replayCurrentTranscript: true,
     onContextEngineTurnCandidate: vi.fn(),
     userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "turn" }) },

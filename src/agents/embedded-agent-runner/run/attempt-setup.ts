@@ -349,7 +349,7 @@ export function installEmbeddedAttemptContextGuards(input: {
           }
         : {}),
       getPrePromptMessageCount: input.getPrePromptMessageCount,
-      retryAdmission: attempt.resumeAfterEngineCompaction
+      retryAdmission: attempt.preserveActiveTurn
         ? attempt.userTurnTranscriptRecorder?.getAdmissionReceipt()
         : undefined,
       getCurrentUserIdempotencyKey: () =>

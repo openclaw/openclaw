@@ -98,8 +98,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   params.assertModelInput?.(effectiveModel);
-  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
@@ -428,7 +428,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : undefined;
   const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
-    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
+    ...(preserveActiveTurn && { preserveActiveTurn }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     projectMemoryBudget: runInput.projectMemoryBudget,
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
