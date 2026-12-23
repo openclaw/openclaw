@@ -40,6 +40,7 @@ import { resolveCliToolTerminalReason } from "../run-termination.js";
 import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
+import { createCliSteeredReplies } from "./execute-steered-replies.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
@@ -581,6 +582,16 @@ export function createCliEventHandlers(params: {
       assistantSource,
     );
   };
+  const prepareCompletedReplyText = (text: string) => {
+    const prepared = prepareAgentRunTerminalReply({ rawText: text });
+    return applyPluginTextReplacements(
+      prepared.text,
+      context.backendResolved.textTransforms?.output,
+    );
+  };
+  const steeredReplies = createCliSteeredReplies((text) =>
+    params.toolTracking.shouldSuppressAssistantOutput() ? "" : prepareCompletedReplyText(text),
+  );
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
@@ -590,11 +601,7 @@ export function createCliEventHandlers(params: {
       observedCliActivity = true;
     }
     assistantVisibleText = "";
-    const prepared = prepareAgentRunTerminalReply({ rawText: text });
-    const visibleText = applyPluginTextReplacements(
-      prepared.text,
-      context.backendResolved.textTransforms?.output,
-    );
+    const visibleText = prepareCompletedReplyText(text);
     if (!visibleText) {
       return;
     }
@@ -661,6 +668,7 @@ export function createCliEventHandlers(params: {
     emitCliCommentaryText,
     emitCliAssistantDelta,
     emitCliCompletedReply,
+    steeredReplies,
     emitCliThinkingDelta,
     emitCliThinkingProgress,
     hasObservedCliActivity: () => observedCliActivity,

@@ -112,7 +112,7 @@ export class MessageInjectionPolicyMismatchError extends Error {
 
 export type ReplyMessageInjectionOutcome =
   | { status: "indeterminate"; errorMessage: string }
-  | { status: "accepted" }
+  | { status: "accepted"; reply?: Promise<string> }
   | { status: "failed"; error: Error }
   | {
       status: "rejected";

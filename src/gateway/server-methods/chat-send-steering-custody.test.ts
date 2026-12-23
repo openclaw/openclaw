@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Context } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
@@ -55,6 +56,7 @@ import {
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../../state/user-profiles.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { dispatchProfile } from "../server/client-fixtures.test-support.js";
@@ -64,7 +66,8 @@ import {
 } from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
 import { prepareGatewayConnectOperatorAccess } from "../server/ws-connection/connect-operator-access.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
-import { handleChatSend } from "./chat-send-handler.js";
+import { bindSteeringTools } from "./chat-send-authority.test-support.js";
+import { handleChatSend, handleTrustedInternalChatSend } from "./chat-send-handler.js";
 import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-support.js";
 import { registerChatSteeringCommitCases } from "./chat-send-steering-commit.test-support.js";
 import { resolveChatSendCallerContext } from "./gateway-client-identity.js";
@@ -73,6 +76,78 @@ registerAgentSessionLoopTestLifecycle();
 const createBrowserFollowupFixture = useBrowserFollowupFixture();
 
 describe("steering input custody", () => {
+  it("returns a steered Talk answer without finishing the original run or changing typed acknowledgments", async ({
+    signal,
+  }) => {
+    await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
+    const operation = expectDefined(fixture.activeRun, "original reply operation");
+    const reply = createDeferred<string>();
+    const accepted = createDeferred();
+    const spokenFinal = createDeferred<Record<string, unknown>>();
+    const typedFinal = createDeferred<Record<string, unknown>>();
+    const finals: string[] = [];
+    const fingerprint = "steered-voice-tools";
+    bindSteeringTools(operation, fingerprint);
+    operation.setPhase("running");
+    operation.attachBackend({
+      kind: "embedded",
+      runId: "original-reply-run",
+      toolAuthorityFingerprint: fingerprint,
+      supportsTranscriptCommitWait: true,
+      cancel: vi.fn(),
+      messageInjectionV2: {
+        version: 2,
+        isAvailable: () => true,
+        queueMessage: async (_text, options, assertCurrent) => {
+          assertCurrent();
+          await options?.userTurnTranscriptRecorder?.persistApproved();
+          accepted.resolve();
+          return options?.waitForReply ? { reply: reply.promise } : undefined;
+        },
+      },
+    });
+    vi.mocked(fixture.context.broadcast).mockImplementation((event, payload) => {
+      if (event !== "chat" || !isRecord(payload) || payload.state !== "final") {
+        return;
+      }
+      if (payload.runId === "spoken-question") {
+        finals.push(payload.runId);
+        spokenFinal.resolve(payload);
+      } else if (payload.runId === "typed-question") {
+        finals.push(payload.runId);
+        typedFinal.resolve(payload);
+      }
+    });
+    try {
+      const talkParams = {
+        ...fixture.params,
+        idempotencyKey: "spoken-question",
+        systemInputProvenance: {
+          kind: "internal_system" as const,
+          sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+        },
+      };
+      await fixture.send(undefined, undefined, talkParams, (request) =>
+        handleTrustedInternalChatSend(request),
+      );
+      await withinTest(accepted.promise, signal);
+      reply.resolve("The requested number is forty-two.");
+      expect(await withinTest(spokenFinal.promise, signal)).toMatchObject({
+        message: { content: [{ type: "text", text: "The requested number is forty-two." }] },
+      });
+      expect(operation.result).toBeNull();
+      await fixture.send(undefined, undefined, {
+        ...fixture.params,
+        idempotencyKey: "typed-question",
+      });
+      expect(await withinTest(typedFinal.promise, signal)).not.toHaveProperty("message");
+      expect(operation.result).toBeNull();
+      expect(finals).toEqual(["spoken-question", "typed-question"]);
+    } finally {
+      reply.resolve("The requested number is forty-two.");
+    }
+  });
+
   it.each([true, false])(
     "attributes pre-ACK persistence waits with an active run=%s",
     async (active) => {

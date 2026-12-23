@@ -56,6 +56,7 @@ export type ReplyBackendQueueMessageOptions = {
   media?: MediaFact[];
   deliveryTimeoutMs?: number;
   waitForTranscriptCommit?: boolean;
+  waitForReply?: true;
   queueIdentity?: string;
   abortSignal?: AbortSignal;
   onQueueAccepted?: (accepted: boolean) => void;
@@ -184,10 +185,17 @@ export type ReplyTurnParticipants = {
   close(): void;
 };
 
-export type ReplyBackendQueueMessageResult = {
-  transcriptCommit: "unconfirmed";
-  errorMessage: string;
-};
+export type ReplyBackendQueueMessageResult =
+  | {
+      reply: Promise<string>;
+      transcriptCommit?: undefined;
+      errorMessage?: undefined;
+    }
+  | {
+      transcriptCommit: "unconfirmed";
+      errorMessage: string;
+      reply?: Promise<string>;
+    };
 
 export type ReplyBackendMessageInjection = {
   isAvailable(): boolean;

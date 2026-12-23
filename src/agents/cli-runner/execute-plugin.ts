@@ -38,6 +38,7 @@ import { closePluginIterator, waitForIteratorValue } from "./execute-plugin-iter
 import { bindCliTurnStatus } from "./execute-plugin-status.js";
 import { createCliPluginWatchdog } from "./execute-plugin-watchdog.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
+import type { CliSteeredReplies } from "./execute-steered-replies.js";
 import { resolveCliExecutionInvocation } from "./execution-command.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
@@ -299,6 +300,7 @@ export async function executePluginOwnedProcess(params: {
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
   parsedTerminalCount?: () => number;
+  steeredReplies?: CliSteeredReplies;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -378,6 +380,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
+        steeredReplies: params.steeredReplies,
         onInputSubmitted: (recorder) => {
           if (run.senderIsOwner) {
             recordCliSubmittedInput(

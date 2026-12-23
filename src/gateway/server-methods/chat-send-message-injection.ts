@@ -32,6 +32,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
@@ -40,7 +41,10 @@ import { hasStagedMediaFacts } from "../../media/media-facts.js";
 import { finalizeRuntimePromptImages } from "../../media/runtime-prompt-image-provenance.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import {
+  replyMessageInjectionTargetOwner,
+  type SessionControllerInput,
+} from "../../sessions/session-controller.contracts.js";
 import { captureReplySessionExecutionSelection } from "../../sessions/session-controller.execution-selection.js";
 import {
   finalizeReplyMessageInjectionAttempt,
@@ -61,9 +65,12 @@ import {
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../talk/agent-consult-tool.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
+import { prepareTalkAgentConsultTranscript } from "../talk/agent-consult-transcript.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { buildChatSendReplyInjectionText } from "./chat-send-reply-context.js";
@@ -75,6 +82,48 @@ import type { GatewayRequestContext } from "./types.js";
 const mediaDocumentContextLoader = createLazyImportLoader(
   () => import("../../media-understanding/file-context.js"),
 );
+
+function isTalkAgentConsultInput(ctx: RuntimeMsgContext): boolean {
+  return (
+    ctx.InputProvenance?.kind === "internal_system" &&
+    ctx.InputProvenance.sourceTool === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME
+  );
+}
+
+async function waitForSteeredTalkReply(
+  reply: Promise<string>,
+  target: ReplyMessageInjectionTarget,
+  sourceRef: RpcSourceRef | undefined,
+): Promise<string> {
+  const expiresAt = sourceRef?.adapter.timing?.expiresAtMs;
+  const timeoutMs = expiresAt === undefined ? undefined : expiresAt - Date.now();
+  if (timeoutMs !== undefined && timeoutMs <= 0) {
+    throw new Error("The voice request timed out before an answer was available.");
+  }
+  const deadline = buildTimeoutAbortSignal({
+    timeoutMs,
+    signal: sourceRef?.input.abortSignal,
+    logTimeout: false,
+  });
+  try {
+    const text = await racePromiseWithAbortSignal(
+      Promise.race([
+        reply,
+        target[replyMessageInjectionTargetOwner].ownerSettlement.then(() => {
+          throw new Error("The agent finished before returning an answer to this voice request.");
+        }),
+      ]),
+      deadline.signal,
+    );
+    deadline.signal?.throwIfAborted();
+    if (!text.trim()) {
+      throw new Error("No answer was returned for this voice request.");
+    }
+    return text;
+  } finally {
+    deadline.cleanup();
+  }
+}
 
 export async function prepareChatSendSteerDocumentContext(input: {
   steering: boolean;
@@ -408,6 +457,7 @@ export function createChatSendMessageInjectionStarter(params: {
           steeringMode: "all",
           steeringTiming: input.steer?.timing,
           isInboundUserMessage: true,
+          ...(isTalkAgentConsultInput(ctx) ? { waitForReply: true as const } : {}),
           waitForAutomation,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
@@ -628,6 +678,19 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
     context.logGateway.warn(`failed to touch session after accepted steering: ${String(error)}`);
   });
   if (!context.chatRunState.hasAbortMarker(clientRunId)) {
+    const pendingReply =
+      finalization.status === "accepted" && isTalkAgentConsultInput(ctx)
+        ? finalization.outcome.reply
+        : undefined;
+    const replyText = pendingReply
+      ? await waitForSteeredTalkReply(pendingReply, params.target, params.sourceRef)
+      : undefined;
+    if (
+      params.sourceRef?.input.abortSignal.aborted ||
+      context.chatRunState.hasAbortMarker(clientRunId)
+    ) {
+      return true;
+    }
     setGatewayDedupeEntry({
       dedupe: context.dedupe,
       key: `chat:${clientRunId}`,
@@ -645,6 +708,9 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         payload: {
           runId: clientRunId,
           status: progressRefresh ? "accepted" : indeterminate ? "error" : "ok",
+          ...(replyText
+            ? { terminalReply: { disposition: "visible" as const, text: replyText } }
+            : {}),
           ...(indeterminate ? { summary: indeterminate } : {}),
         },
         ...(!progressRefresh && indeterminate
@@ -668,6 +734,19 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         sessionKey,
         agentId,
         terminalEntry: params.sourceRef,
+        ...(replyText
+          ? {
+              message: prepareTalkAgentConsultTranscript(
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: replyText }],
+                  timestamp: Date.now(),
+                  stopReason: "stop",
+                },
+                replyText,
+              ),
+            }
+          : {}),
       });
     }
   }

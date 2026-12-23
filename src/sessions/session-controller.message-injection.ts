@@ -717,7 +717,7 @@ async function beginPreparedReplyMessageInjectionTarget(
             nativeInputIdentity,
           );
         }
-        return { status: "accepted" };
+        return { status: "accepted", ...(result?.reply ? { reply: result.reply } : {}) };
       })
       .catch(failed);
   } catch (error) {
