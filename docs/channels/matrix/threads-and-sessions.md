@@ -50,7 +50,7 @@ sender restrictions, and `allowBots: "mentions"` still apply.
 
 - Inbound threaded messages include the thread root message as extra agent context.
 - Thread sessions start isolated: the room transcript is not copied into a new thread's first prompt.
-- Message-tool sends auto-inherit the current Matrix thread when targeting the same room (or the same DM user target), unless an explicit `threadId` is provided.
+- Message-tool sends auto-inherit the current Matrix thread when targeting the same room (or the same DM user target), unless an explicit `threadId` is provided. To post a new room message instead, set `topLevel: true` on `send` and leave out `threadId`.
 - `/session unbind`, `/agents`, `/session idle`, `/session max-age`, and thread-bound `/acp spawn` all work in Matrix rooms and DMs.
 - `/acp spawn --thread auto` creates a new Matrix thread when `threadBindings.spawnSessions` is enabled.
 - Running `/acp spawn --thread here` inside an existing Matrix thread binds that thread in place.
