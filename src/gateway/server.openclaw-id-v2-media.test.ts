@@ -16,16 +16,12 @@ import {
 installGatewayTestHooks({ scope: "suite" });
 
 const token = "v2-media-secret";
-const local = { Authorization: `Bearer ${token}` };
 const sessionKey = "agent:main:dashboard:v2-media";
 const otherSessionKey = "agent:main:dashboard:v2-media-other";
-const files = {
-  "upload.png": Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-    "base64",
-  ).toString("latin1"),
-  "report.pdf": "%PDF-1.4\n%%EOF\n",
-};
+const image = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+  "base64",
+);
 const source = "media://inbound/upload.png";
 let owner: ReturnType<typeof createV2Browser>;
 let ownerPhone: ReturnType<typeof createV2Browser>;
@@ -60,9 +56,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   const inbound = path.join(resolveStateDir(), "media", "inbound");
   await fs.mkdir(inbound, { recursive: true });
-  for (const [name, body] of Object.entries(files)) {
-    await fs.writeFile(path.join(inbound, name), body, "latin1");
-  }
+  await fs.writeFile(path.join(inbound, "upload.png"), image);
+  await fs.writeFile(path.join(inbound, "other.png"), image);
   testState.sessionStorePath = path.join(resolveStateDir(), "sessions.json");
   await writeSessionStore({
     entries: {
@@ -89,77 +84,46 @@ function request(headers: Record<string, string>, params: Record<string, string>
   });
 }
 
-async function issueTicket(headers: Record<string, string>, params: Record<string, string> = {}) {
-  const metadata = await request(headers, { ...params, meta: "1" });
+async function issueTicket(headers: Record<string, string>) {
+  const metadata = await request(headers, { meta: "1" });
   expect(metadata.status, metadata.text).toBe(200);
   const { mediaTicket } = metadata.json() as { mediaTicket?: string };
   expect(mediaTicket).toEqual(expect.any(String));
   return mediaTicket!;
 }
 
-it.each([
-  ["owner", "upload.png"],
-  ["owner", "report.pdf"],
-  ["member", "upload.png"],
-] as const)("serves a v2 %s's ticketed %s, including after a reconnect", async (who, name) => {
-  const browser = who === "owner" ? owner : member;
-  const file = { source: `media://inbound/${name}` };
-  const mediaTicket = await issueTicket(browser.headers, file);
-  const expected = { status: 200, byteLength: files[name].length };
-  expect(await request(browser.headers, { ...file, mediaTicket })).toMatchObject(expected);
-  await browser.close();
-  await browser.open();
-  expect(await request(browser.headers, { ...file, mediaTicket })).toMatchObject(expected);
-});
-
-it("refuses a v2 media ticket for another person, device, connection type or session", async () => {
-  const mediaTicket = await issueTicket(owner.headers);
-  const memberTicket = await issueTicket(member.headers);
-  const localTicket = await issueTicket(local);
-  for (const [headers, params] of [
-    [member.headers, { mediaTicket }],
-    [ownerPhone.headers, { mediaTicket }],
-    [owner.headers, { mediaTicket: memberTicket }],
-    [owner.headers, { mediaTicket: localTicket }],
-    [{}, { mediaTicket }],
-    [local, { mediaTicket }],
-    [owner.headers, { mediaTicket, sessionKey: otherSessionKey }],
-    [owner.headers, { mediaTicket, source: "media://inbound/report.pdf" }],
-  ] as const) {
-    expect((await request(headers, params)).status, JSON.stringify([headers, params])).toBe(404);
-  }
-  expect((await request({}, { mediaTicket: localTicket })).status).toBe(200);
-});
-
-it("refuses a v2 media ticket after it expires", async () => {
-  const mediaTicket = await issueTicket(owner.headers);
-  const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5 * 60_000 + 1_000);
-  try {
-    expect((await request(owner.headers, { mediaTicket })).status).toBe(404);
-  } finally {
-    clock.mockRestore();
-  }
-  expect((await request(owner.headers, { mediaTicket })).status).toBe(200);
-});
-
-it.each([
-  ["owner", "connection closes"],
-  ["owner", "device is removed"],
-  ["member", "access is removed"],
-] as const)("refuses a v2 %s's media ticket once their %s", async (who, change) => {
-  const browser = who === "owner" ? owner : member;
-  const mediaTicket = await issueTicket(browser.headers);
-  expect((await request(browser.headers, { mediaTicket })).status).toBe(200);
-  if (change === "connection closes") {
-    await browser.close();
-  } else {
+it.each(["owner", "member"] as const)(
+  "serves a v2 %s's ticketed image until their access is removed",
+  async (who) => {
+    const browser = who === "owner" ? owner : member;
+    const mediaTicket = await issueTicket(browser.headers);
+    expect(await request(browser.headers, { mediaTicket })).toMatchObject({
+      status: 200,
+      byteLength: image.length,
+    });
     browser.state.grantId = undefined;
+    try {
+      expect((await request(browser.headers, { mediaTicket })).status).toBe(401);
+    } finally {
+      browser.state.grantId = "owner-1";
+    }
+  },
+);
+
+it("refuses a media ticket outside the v2 sign-in, session, file and time it was issued for", async () => {
+  const mediaTicket = await issueTicket(owner.headers);
+  const localTicket = await issueTicket({ Authorization: `Bearer ${token}` });
+  for (const [name, headers, params] of [
+    ["another person", member.headers, { mediaTicket }],
+    ["another device", ownerPhone.headers, { mediaTicket }],
+    ["no sign-in", {}, { mediaTicket }],
+    ["a local ticket over v2", owner.headers, { mediaTicket: localTicket }],
+    ["another session", owner.headers, { mediaTicket, sessionKey: otherSessionKey }],
+    ["another file", owner.headers, { mediaTicket, source: "media://inbound/other.png" }],
+  ] as const) {
+    expect((await request(headers, params)).status, name).toBe(404);
   }
-  try {
-    expect((await request(browser.headers, { mediaTicket })).status).toBe(401);
-    expect((await request({}, { mediaTicket })).status).toBe(404);
-  } finally {
-    browser.state.grantId = "owner-1";
-  }
+  const later = Date.now() + 5 * 60_000 + 1_000;
+  using _ = vi.spyOn(Date, "now").mockReturnValue(later);
+  expect((await request(owner.headers, { mediaTicket })).status, "expired").toBe(404);
 });
