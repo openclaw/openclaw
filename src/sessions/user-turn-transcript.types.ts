@@ -1,6 +1,5 @@
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
-import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.types.js";
 import type { SessionInputLifecycleAdmission } from "../config/sessions/session-input-lifecycle.js";
 import type { SessionMessageRewriteResult } from "../config/sessions/session-message-rewrite.types.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -88,7 +87,7 @@ export type UserTurnTranscriptTargetResolver =
 
 export type UserTurnCommittedEntry = {
   entryId: string;
-  target: SessionTranscriptRuntimeTarget;
+  target: Pick<TranscriptEntryAnchor, "agentId" | "sessionId" | "sessionKey" | "storePath">;
 };
 
 export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
