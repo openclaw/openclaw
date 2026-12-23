@@ -74,6 +74,10 @@ function isForegroundStart(context: PreparedCliRunContext): boolean {
   );
 }
 
+function occupiedSlots(): number {
+  return liveSessions.size + starting.size + retiredSessionCleanup.size;
+}
+
 function hasFreeSlot(foreground: boolean): boolean {
   const host = getGatewayResourceProfile();
   const total = host
@@ -84,7 +88,7 @@ function hasFreeSlot(foreground: boolean): boolean {
       )
     : BASE_LIVE_SESSIONS;
   const limit = Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
-  return liveSessions.size + starting.size + retiredSessionCleanup.size < limit;
+  return occupiedSlots() < limit;
 }
 
 function admitWaitingStarts(): void {
@@ -296,7 +300,8 @@ export function createSessionLimitError(context: PreparedCliRunContext) {
 
 function availableCliMemoryBytes(): number {
   const free = readHostFreeMemoryBytes();
-  return getGatewayResourceProfile()?.memoryLimitSource === "cgroup-v2"
+  return occupiedSlots() > BASE_LIVE_SESSIONS &&
+    getGatewayResourceProfile()?.memoryLimitSource === "cgroup-v2"
     ? Math.min(free, readProcessMemory().availableBytes ?? 0)
     : free;
 }

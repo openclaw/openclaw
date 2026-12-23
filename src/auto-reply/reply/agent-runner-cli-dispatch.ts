@@ -521,7 +521,7 @@ async function runCliAgentWithLifecycleInternal(
               } else if (!deferClaudeStart && info.phase === "before_agent_reply") {
                 startLifecycle();
               }
-              if (lifecycleStarted) {
+              if (lifecycleStarted || info.phase === "before_agent_reply") {
                 params.runParams.onExecutionPhase?.(info);
               }
             },

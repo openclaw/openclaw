@@ -316,6 +316,15 @@ describe("plugin-owned CLI execution host boundary", () => {
     });
   }
 
+  it("preserves the first CLI launch in a 768 MiB container with ample host memory", async () => {
+    setCapacity(768 / 1024, 2);
+    hostMemory.availableBytes.mockReturnValue(LOW_MEMORY);
+    const { context } = await createExecution();
+    const launched = vi.fn();
+    await runTurn(context, launched, { liveSession: true });
+    expect(launched).toHaveBeenCalledOnce();
+  });
+
   it("checks container headroom before the seventeenth launch even if the host has free memory", async () => {
     setCapacity(64, 16);
     const { context: owner } = await createExecution();
