@@ -6,7 +6,7 @@ import { listSessionEntriesReadOnly } from "../../../../src/config/sessions/sess
 import { readTranscriptStatsBatchReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import type { CanonicalSessionReaderContinuation } from "../../../../src/config/sessions/session-canonical-key.js";
 import {
-  listSessionTranscriptArchivesReadOnly,
+  listSessionTranscriptArchiveIdentitiesReadOnly,
   listSessionTranscriptInstances,
 } from "../../../../src/config/sessions/session-history-read.js";
 import type { SessionEntry } from "../../../../src/config/sessions/types.js";
@@ -120,7 +120,7 @@ function projectSessionTranscriptCorpusEntries(
     }
   }
   const archivedIdentitiesByName = new Map(
-    listSessionTranscriptArchivesReadOnly({
+    listSessionTranscriptArchiveIdentitiesReadOnly({
       agentId: normalizedAgentId,
       env,
       archiveNames: artifacts.map((artifact) => path.basename(artifact.path)),

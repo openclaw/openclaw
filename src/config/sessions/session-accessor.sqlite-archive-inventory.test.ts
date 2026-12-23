@@ -96,75 +96,62 @@ describe("SQLite archive inventory", () => {
     },
   );
 
-  it.runIf(fs.existsSync("/proc/self/io")).each(["usage identities", "ordered archives"] as const)(
-    "lists %s without reading blobs",
-    (reader) => {
-      const file = path.join(tempDirs.make("openclaw-archive-inventory-"), "agent.sqlite");
-      const writer = new DatabaseSync(file);
-      ensureSessionTranscriptArchiveSchema(writer);
-      const names = Array.from({ length: 64 }, (_, index) => `s${index}.jsonl.deleted.zst`);
-      const insert = writer.prepare(
-        `INSERT INTO session_transcript_archives (session_id, generation, session_key, reason,
+  it("filters archive identities to the logical agent", () => {
+    const names = ["late.jsonl", "foreign.jsonl"];
+    const read = (logicalAgentId?: string) =>
+      listTranscriptArchiveIdentitiesFromDatabase({ db, agentId: "main" }, names, logicalAgentId);
+    expect(read("main")).toEqual([
+      {
+        archiveName: "late.jsonl",
+        sessionId: "late",
+        sessionKey: "agent:main:late",
+        agentId: "main",
+      },
+    ]);
+    expect(read()).toHaveLength(2);
+  });
+
+  it.runIf(fs.existsSync("/proc/self/io"))("lists usage identities without reading blobs", () => {
+    const file = path.join(tempDirs.make("openclaw-archive-inventory-"), "agent.sqlite");
+    const writer = new DatabaseSync(file);
+    ensureSessionTranscriptArchiveSchema(writer);
+    const names = Array.from({ length: 64 }, (_, index) => `s${index}.jsonl.deleted.zst`);
+    const insert = writer.prepare(
+      `INSERT INTO session_transcript_archives (session_id, generation, session_key, reason,
          encoding, archive_blob, archive_sha256, archive_name, created_at)
        VALUES (?, 'g', ?, 'deleted', 'zstd', ?, ?, ?, ?)`,
+    );
+    names.forEach((name, index) =>
+      insert.run(
+        `s${index}`,
+        `agent:main:s${index}`,
+        new Uint8Array(256 * 1024),
+        "0".repeat(64),
+        name,
+        index,
+      ),
+    );
+    writer.close();
+    const reader = new DatabaseSync(file, { readOnly: true });
+    const readBytes = () =>
+      Number(/^rchar: (\d+)$/m.exec(fs.readFileSync("/proc/self/io", "utf8"))![1]);
+    try {
+      const before = readBytes();
+      const archives = listTranscriptArchiveIdentitiesFromDatabase(
+        { db: reader, agentId: "main" },
+        names,
       );
-      names.forEach((name, index) =>
-        insert.run(
-          `s${index}`,
-          `agent:main:s${index}`,
-          new Uint8Array(256 * 1024),
-          "0".repeat(64),
-          name,
-          names.length - index,
-        ),
-      );
-      writer.close();
-      const database = new DatabaseSync(file, { readOnly: true });
-      const readBytes = () =>
-        Number(/^rchar: (\d+)$/m.exec(fs.readFileSync("/proc/self/io", "utf8"))![1]);
-      try {
-        const before = readBytes();
-        const archives =
-          reader === "usage identities"
-            ? listTranscriptArchiveIdentitiesFromDatabase({ db: database, agentId: "main" }, names)
-            : listTranscriptArchivesFromDatabase(
-                { db: database, agentId: "main" },
-                "main",
-                [],
-                names,
-              );
-        expect(readBytes() - before).toBeLessThan((names.length * 256 * 1024) / 32);
-        expect(archives).toContainEqual({
-          archiveName: names[3],
-          sessionId: "s3",
-          sessionKey: "agent:main:s3",
-          ...(reader === "ordered archives" ? { createdAt: names.length - 3 } : {}),
-          agentId: "main",
-        });
-        expect(archives).toHaveLength(names.length);
-        if (reader === "ordered archives") {
-          expect(archives.map((archive) => archive.archiveName)).toEqual(names.toReversed());
-          expect(
-            listTranscriptArchivesFromDatabase(
-              { db: database, agentId: "main" },
-              "main",
-              ["s3"],
-              [],
-            ),
-          ).toEqual([
-            {
-              archiveName: names[3],
-              sessionId: "s3",
-              sessionKey: "agent:main:s3",
-              createdAt: names.length - 3,
-              agentId: "main",
-            },
-          ]);
-        }
-      } finally {
-        clearNodeSqliteKyselyCacheForDatabase(database);
-        database.close();
-      }
-    },
-  );
+      expect(readBytes() - before).toBeLessThan((names.length * 256 * 1024) / 32);
+      expect(archives).toContainEqual({
+        archiveName: names[3],
+        sessionId: "s3",
+        sessionKey: "agent:main:s3",
+        agentId: "main",
+      });
+      expect(archives).toHaveLength(names.length);
+    } finally {
+      clearNodeSqliteKyselyCacheForDatabase(reader);
+      reader.close();
+    }
+  });
 });

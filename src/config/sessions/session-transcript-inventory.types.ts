@@ -30,6 +30,8 @@ export type SessionArchiveInventoryScope = Pick<
   includeAllAgents?: boolean;
 };
 
+export type SessionArchiveIdentityScope = Omit<SessionArchiveInventoryScope, "sessionIds">;
+
 type SessionArchiveInventoryEntry = {
   archiveName: string;
   sessionId: string;
@@ -40,6 +42,11 @@ type SessionArchiveInventoryEntry = {
 
 type SessionArchiveInventoryWorkerInput = SessionArchiveInventoryScope & {
   kind: "session-archive-inventory";
+  database: { agentId: string; path: string };
+};
+
+type SessionArchiveIdentitiesWorkerInput = SessionArchiveIdentityScope & {
+  kind: "session-archive-identities";
   database: { agentId: string; path: string };
 };
 
@@ -102,6 +109,7 @@ export type SessionTranscriptInventoryWorkerInput =
   | SessionTranscriptInstancesWorkerInput
   | MemorySessionTargetsWorkerInput
   | SessionArchiveInventoryWorkerInput
+  | SessionArchiveIdentitiesWorkerInput
   | SessionCorpusInventoryWorkerInput
   | SessionArchivePresenceWorkerInput;
 export type SessionTranscriptInventoryWorkerValues = {
@@ -117,6 +125,10 @@ export type SessionTranscriptInventoryWorkerValues = {
   "session-archive-inventory": {
     kind: "session-archive-inventory";
     archives: SessionArchiveInventoryEntry[];
+  };
+  "session-archive-identities": {
+    kind: "session-archive-identities";
+    archives: Omit<SessionArchiveInventoryEntry, "createdAt">[];
   };
   "session-corpus-inventory": {
     kind: "session-corpus-inventory";
@@ -137,6 +149,9 @@ export type SessionTranscriptInventoryReaders = {
   readArchiveInventory: (
     input: Omit<SessionArchiveInventoryWorkerInput, "kind" | "database">,
   ) => Promise<SessionArchiveInventoryEntry[]>;
+  readArchiveIdentities: (
+    input: Omit<SessionArchiveIdentitiesWorkerInput, "kind" | "database">,
+  ) => Promise<Omit<SessionArchiveInventoryEntry, "createdAt">[]>;
   readCorpusInventory: (
     input: Omit<SessionCorpusInventoryWorkerInput, "kind" | "database">,
   ) => Promise<SessionTranscriptCorpusEntry[]>;
