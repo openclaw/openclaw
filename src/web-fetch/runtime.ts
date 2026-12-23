@@ -12,7 +12,8 @@ import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types
 import { resolveWebProviderConfig } from "../web/provider-runtime-shared.js";
 import {
   describeAmbiguousLegacyFetchProviders,
-  listLegacyWebFetchProviderIds,
+  describeUncheckedLegacyFetchProviders,
+  legacyWebFetchCredentials,
   isWebFetchProviderConfigured,
   shouldCheckLegacyWebFetchProvider,
 } from "./provider-selection.js";
@@ -51,14 +52,17 @@ export function resolveWebFetchDefinition(
   const explicit = normalizeLowercaseStringOrEmpty(fetch?.provider);
   if (!explicit) {
     if (!warnedAboutUnselectedProvider && shouldCheckLegacyWebFetchProvider(config)) {
-      const candidates = listLegacyWebFetchProviderIds(config, listWebFetchProviders(options));
+      const credentials = legacyWebFetchCredentials(config, listWebFetchProviders(options));
+      const candidates = [...credentials.keys()];
       const [previous] = candidates;
       if (previous) {
         warnedAboutUnselectedProvider = true;
         logWarn(
-          candidates.length > 1
-            ? `[web-fetch] ${describeAmbiguousLegacyFetchProviders(candidates)}`
-            : `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}`,
+          [...credentials.values()].some((value) => value !== true)
+            ? `[web-fetch] Run openclaw doctor --fix to check available fetch credentials. ${describeUncheckedLegacyFetchProviders(candidates)}`
+            : candidates.length > 1
+              ? `[web-fetch] ${describeAmbiguousLegacyFetchProviders(candidates)}`
+              : `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}`,
         );
       }
     }

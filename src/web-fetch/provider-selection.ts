@@ -1,8 +1,16 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  coerceSecretRef,
+  isLegacySecretRefEnvMarker,
+  type SecretRef,
+} from "../config/types.secrets.js";
 import { compareOpenClawVersions } from "../config/version.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
+import { secretRefKey } from "../secrets/ref-contract.js";
+import { readObjectPath } from "../shared/dot-path.js";
+import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import { VERSION } from "../version.js";
 import {
   hasWebProviderEntryCredential,
@@ -18,32 +26,23 @@ type FetchCredentialProvider = Pick<
   | "requiresCredential"
 >;
 
-function hasFetchCredential(params: {
-  requireCredential?: boolean;
+export function isWebFetchProviderConfigured(params: {
   provider: FetchCredentialProvider;
   config?: OpenClawConfig;
-  env?: NodeJS.ProcessEnv;
 }): boolean {
-  const { provider, config, env } = params;
+  const { provider, config } = params;
   return hasWebProviderEntryCredential({
     provider: {
       envVars: provider.envVars,
-      requiresCredential: params.requireCredential ?? provider.requiresCredential,
+      requiresCredential: provider.requiresCredential,
       getConfiguredCredentialFallback: provider.getConfiguredCredentialFallback,
       getConfiguredCredentialValue: () =>
         provider.getConfiguredCredentialValue?.(config) ??
         provider.getCredentialValue(config?.tools?.web?.fetch),
     },
     config,
-    resolveEnvValue: () => readWebProviderEnvValue(provider.envVars, env),
+    resolveEnvValue: () => readWebProviderEnvValue(provider.envVars),
   });
-}
-
-export function isWebFetchProviderConfigured(params: {
-  provider: FetchCredentialProvider;
-  config?: OpenClawConfig;
-}): boolean {
-  return hasFetchCredential(params);
 }
 
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.21-beta.1";
@@ -72,25 +71,69 @@ export function shouldCheckLegacyWebFetchProvider(
   );
 }
 
-export function listLegacyWebFetchProviderIds(
+export function legacyWebFetchCredentials(
   config: OpenClawConfig | undefined,
   providers: readonly PluginWebFetchProviderEntry[],
   env?: NodeJS.ProcessEnv,
-): string[] {
-  return [
-    ...new Set(
-      providers
-        .filter((provider) =>
-          hasFetchCredential({ provider, config, env, requireCredential: true }),
-        )
-        .map((provider) => provider.id),
-    ),
-  ];
+): Map<string, true | SecretRef> {
+  const credentials = new Map<string, true | SecretRef>();
+  const defaults = config?.secrets?.defaults;
+  for (const provider of providers) {
+    const primary =
+      provider.getConfiguredCredentialValue?.(config) ??
+      provider.getCredentialValue(config?.tools?.web?.fetch);
+    let value = primary;
+    const legacyPath = `tools.web.fetch.${provider.id}.apiKey`;
+    let paths = [provider.credentialPath, legacyPath];
+    if (!coerceSecretRef(primary, defaults) && !normalizeOptionalSecretInput(primary)) {
+      if (readWebProviderEnvValue(provider.envVars, env)) {
+        credentials.set(provider.id, true);
+        continue;
+      }
+      const fallback = provider.getConfiguredCredentialFallback?.(config);
+      value = fallback?.value;
+      paths = fallback ? [fallback.path] : [];
+    }
+    if (isLegacySecretRefEnvMarker(value)) {
+      continue;
+    }
+    const ref = coerceSecretRef(value, defaults);
+    if (!ref) {
+      if (normalizeOptionalSecretInput(value)) {
+        credentials.set(provider.id, true);
+      }
+      continue;
+    }
+    if (ref.source === "env" && !provider.envVars.includes(ref.id)) {
+      continue;
+    }
+    if (
+      paths.some((path) => {
+        if (
+          !(path.startsWith(`plugins.entries.${provider.pluginId}.config.`) || path === legacyPath)
+        ) {
+          return false;
+        }
+        const authored = coerceSecretRef(
+          readObjectPath(config, path.split("."), "canonical"),
+          defaults,
+        );
+        return authored && secretRefKey(authored) === secretRefKey(ref);
+      })
+    ) {
+      credentials.set(provider.id, ref);
+    }
+  }
+  return credentials;
 }
 
-export function describeAmbiguousLegacyFetchProviders(ids: readonly string[]): string {
+export function describeUncheckedLegacyFetchProviders(ids: readonly string[]): string {
   const commands = ids.map(
     (id) => `openclaw config set tools.web.fetch.provider ${quoteCliArg(id)}`,
   );
-  return `Several fetch providers have credentials (${ids.join(", ")}); the previous fallback was not saved. No provider was selected. To choose one, run one of: ${commands.join(" or ")}.`;
+  return `No provider was selected. To choose one, run one of: ${commands.join(" or ")}.`;
+}
+
+export function describeAmbiguousLegacyFetchProviders(ids: readonly string[]): string {
+  return `Several fetch providers have credentials (${ids.join(", ")}); the previous fallback was not saved. ${describeUncheckedLegacyFetchProviders(ids)}`;
 }

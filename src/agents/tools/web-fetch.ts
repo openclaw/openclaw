@@ -34,8 +34,10 @@ import {
 } from "../../infra/net/ssrf.js";
 import { logDebug, logWarn } from "../../logger.js";
 import {
-  assertSecretOwnerAvailable,
+  findActiveDegradedSecretOwner,
   isSecretOwnerAvailable,
+  redactSecretDegradationReason,
+  SecretSurfaceUnavailableError,
 } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebFetchMetadata } from "../../secrets/runtime-web-tools.types.js";
@@ -254,13 +256,21 @@ function webFetchFailureStatus(error: unknown): string {
   return `: HTTP ${status}${status === 429 ? " (rate limit or quota)" : ""}`;
 }
 
+type FetchRecovery = "direct" | "setup" | "credential";
+
 function unreadablePageNextStep(
   config: OpenClawConfig | undefined,
-  canSuggestProvider: boolean,
+  recovery: FetchRecovery,
 ): string {
   const action =
     "If the browser tool is available this turn, use it to open the page first. If it is unavailable or cannot read the page, tell the user the page could not be read";
-  if (!canSuggestProvider) {
+  if (recovery === "credential") {
+    return (
+      action +
+      "; ask them to repair the selected fetch provider's credential and run openclaw secrets reload."
+    );
+  }
+  if (recovery === "direct") {
     return action + ".";
   }
   const base = resolveControlUiSessionLinkBase(config);
@@ -638,8 +648,8 @@ export function createWebFetchTool(options?: {
             : lookupFn;
           let finalUrl = url;
           let unavailableFallbackHint = "";
-          let canSuggestProvider = false;
-          const nextStep = () => unreadablePageNextStep(config, canSuggestProvider);
+          let recovery: FetchRecovery = "direct";
+          const nextStep = () => unreadablePageNextStep(config, recovery);
           async function fetchProviderPayload(
             urlToFetch: string,
             accept?: (providerText: string) => boolean,
@@ -693,28 +703,28 @@ export function createWebFetchTool(options?: {
             }
             const tookMs = Date.now() - start;
             if (explicitProvider) {
-              try {
-                assertSecretOwnerAvailable(
-                  "capability",
-                  runtimeWebSecretOwnerId("fetch", explicitProvider),
-                );
-              } catch (error) {
-                canSuggestProvider = await hasPublicTargets(false);
-                if (error instanceof Error) {
-                  error.message += `\n${nextStep()}`;
+              const owner = findActiveDegradedSecretOwner(
+                "capability",
+                runtimeWebSecretOwnerId("fetch", explicitProvider),
+              );
+              if (owner) {
+                const reason = redactSecretDegradationReason(owner.reason);
+                if (await hasPublicTargets(false)) {
+                  recovery = "credential";
+                  unavailableFallbackHint = ` Fetch provider ${explicitProvider} credential is unavailable (${reason}).`;
                 }
+                const error = new SecretSurfaceUnavailableError({ ...owner, reason });
+                error.message += `\n${nextStep()}`;
                 throw error;
               }
             }
             const { resolveWebFetchDefinition } = await loadWebFetchRuntime();
             const providerFallback = resolveWebFetchDefinition({ config, runtimeWebFetch });
             throwIfFetchAborted(signal);
-            canSuggestProvider = await hasPublicTargets(
-              Boolean(explicitProvider && providerFallback),
-            );
-            if (!canSuggestProvider) {
+            if (!(await hasPublicTargets(Boolean(explicitProvider && providerFallback)))) {
               return null;
             }
+            recovery = "setup";
             if (!explicitProvider || !providerFallback) {
               unavailableFallbackHint = explicitProvider
                 ? ` Fetch provider ${explicitProvider} is unavailable.`
@@ -753,7 +763,7 @@ export function createWebFetchTool(options?: {
               reportedFinalUrl &&
               isDirectOnlyHostname(normalizeHostname(reportedFinalUrl.hostname), ssrfPolicy)
             ) {
-              canSuggestProvider = false;
+              recovery = "direct";
               unavailableFallbackHint = "";
               throw new SsrFBlockedError(
                 "Fetch provider returned a private/internal/special-use final URL.",
@@ -1016,7 +1026,7 @@ export function createWebFetchTool(options?: {
               tookMs: Date.now() - start,
               output: fetchOutput,
             });
-            return extractionWarning ? { ...result, canSuggestProvider } : result;
+            return extractionWarning ? { ...result, recovery } : result;
           } finally {
             if (!res.bodyUsed) {
               void res.body?.cancel().catch(() => undefined);
@@ -1079,9 +1089,9 @@ export function createWebFetchTool(options?: {
           }
           return payload;
         };
-        const { canSuggestProvider, ...result } = await runWebFetch();
-        if (typeof canSuggestProvider === "boolean") {
-          result.nextStep = unreadablePageNextStep(config, canSuggestProvider);
+        const { recovery, ...result } = await runWebFetch();
+        if (recovery === "direct" || recovery === "setup" || recovery === "credential") {
+          result.nextStep = unreadablePageNextStep(config, recovery);
         }
         const {
           extractor: _extractor,

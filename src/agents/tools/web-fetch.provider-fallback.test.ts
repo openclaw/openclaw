@@ -213,6 +213,16 @@ describe("web_fetch", () => {
     expect((await execute(tool, "healthy-isolated-provider")).details).toMatchObject({
       text: expect.stringContaining("healthy direct text"),
     });
+    global.fetch = withFetchPreconnect(
+      vi.fn(
+        async () => new Response("<html></html>", { headers: { "content-type": "text/html" } }),
+      ),
+    );
+    const emptyHtml = execute(tool, "empty-isolated-provider");
+    await expect(emptyHtml).rejects.toThrow(
+      /firecrawl credential is unavailable.*secret resolution failed.*browser tool.*repair.*secrets reload/is,
+    );
+    await expect(emptyHtml).rejects.not.toThrow(/missing test ref|set up a fetch provider/i);
     failDirectFetch();
     await expect(
       tool!.execute("call-provider-fallback", { url: "https://example.com" }),

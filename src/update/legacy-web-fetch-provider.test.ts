@@ -1,7 +1,10 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stampConfigWriteMetadata } from "../config/io.meta.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
+import { withTempDir } from "../test-utils/temp-dir.js";
 import { VERSION } from "../version.js";
 import { preserveLegacyWebFetchProvider } from "./legacy-web-fetch-provider.js";
 
@@ -68,6 +71,70 @@ describe("legacy credential-ordered fetch provider migration", () => {
       );
     },
   );
+
+  it("pins the only usable file credential without overwriting an unresolved sibling", async () => {
+    await withTempDir("openclaw-fetch-upgrade-", async (dir) => {
+      const file = path.join(dir, "refs.json");
+      await writeFile(file, JSON.stringify({ usable: "fixture" }), { mode: 0o600 });
+      const ref = (id: string) => ({ source: "file" as const, provider: "fixture", id });
+      const config = {
+        ...legacy,
+        plugins: {
+          entries: {
+            working: { config: { apiKey: ref("/usable") } },
+            broken: { config: { apiKey: ref("/missing") } },
+          },
+        },
+        secrets: { providers: { fixture: { source: "file" as const, path: file } } },
+      };
+      resolveProviders.mockResolvedValue([
+        ...["broken", "working"].map((id) =>
+          Object.assign(entry(id), {
+            credentialPath: "plugins.entries." + id + ".config.apiKey",
+            getConfiguredCredentialValue: (cfg: OpenClawConfig | undefined) =>
+              cfg?.plugins?.entries?.[id]?.config?.apiKey,
+          }),
+        ),
+        {
+          ...entry("unconfigured"),
+          credentialPath: "plugins.entries.unconfigured.config.apiKey",
+          getConfiguredCredentialValue: () => ref("/usable"),
+        },
+      ]);
+      const pinned = await preserveLegacyWebFetchProvider(config, {
+        BROKEN: "not-the-configured-ref",
+      });
+      expect(pinned.config.tools?.web?.fetch?.provider).toBe("working");
+      expect(pinned.config.plugins).toBe(config.plugins);
+      expect((await preserveLegacyWebFetchProvider(pinned.config, {})).config).toBe(pinned.config);
+    });
+  });
+
+  it("leaves executable references unchecked instead of pinning a competing provider", async () => {
+    const config = {
+      ...legacy,
+      plugins: {
+        entries: {
+          external: { config: { apiKey: { source: "exec", provider: "external", id: "ref" } } },
+        },
+      },
+    };
+    resolveProviders.mockResolvedValue([
+      entry("working"),
+      {
+        ...entry("external"),
+        credentialPath: "plugins.entries.external.config.apiKey",
+        getConfiguredCredentialValue: (cfg) => cfg?.plugins?.entries?.external?.config?.apiKey,
+      },
+    ]);
+    const result = await preserveLegacyWebFetchProvider(config, { WORKING: "fixture" });
+    expect(result.config).toBe(config);
+    expect(result.warnings).toEqual([
+      expect.stringMatching(
+        /did not run executable credentials for external.*provider working.*provider external/,
+      ),
+    ]);
+  });
 
   it("does not replay plugin priorities or invent a previous winner when several providers were eligible", async () => {
     const first = entry("firecrawl", 50),
