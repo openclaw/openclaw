@@ -572,7 +572,11 @@ async function migrateLegacyMainSessionKeysInternal(
       warnings,
     };
   }
-  const { legacy: allLegacy, canonical: allCanonical } = readClaimsFromStores(scanParams);
+  const {
+    legacy: allLegacy,
+    canonical: allCanonical,
+    reservedRecoveryKeys,
+  } = readClaimsFromStores(scanParams);
   const destinationArchiveDirectory =
     params.mode !== "doctor-fix"
       ? undefined
@@ -604,6 +608,7 @@ async function migrateLegacyMainSessionKeysInternal(
       const outcome = describeDivergentClaims(divergence, canonicalKey, divergentClaims);
       if (params.mode === "doctor-fix") {
         const repaired = await repairDivergentClaims({
+          reservedRecoveryKeys,
           beforePersistentApply: params.beforePersistentApply,
           canonicalKey,
           claims: divergentClaims,

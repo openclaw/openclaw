@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
+import { canonicalizeSessionKeyForAgent } from "../../gateway/session-store-key.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
@@ -96,8 +97,10 @@ export function readClaimsFromStores(params: {
   stores: PhysicalStore[];
   env: NodeJS.ProcessEnv;
   onUnreadable: (store: PhysicalStore, error: unknown) => void;
-}): { canonical: SessionClaim[]; legacy: SessionClaim[] } {
+}): { canonical: SessionClaim[]; legacy: SessionClaim[]; reservedRecoveryKeys: Set<string> } {
   const targets = new Set<string>();
+  const reservedRecoveryKeys = new Set<string>();
+  const recoveryPrefix = `agent:${params.ownerAgentId}:legacy-main-conflict-`;
   const candidates = new Map<PhysicalStore, Array<{ key: string; canonicalKey: string }>>();
   const readStore = <T>(
     store: PhysicalStore,
@@ -132,6 +135,15 @@ export function readClaimsFromStores(params: {
         store,
         keys.map(({ session_key: key }) => {
           const canonicalKey = canonicalKeyFor(key, params.legacyAgentId, params.ownerAgentId);
+          // Canonical repair consolidates every admitted store after quarantine.
+          // Reserve both existing recovery keys and aliases about to take those keys.
+          const spelling = canonicalKey ?? key;
+          if (spelling.toLowerCase().includes("legacy-main-conflict-")) {
+            const destinationKey = canonicalizeSessionKeyForAgent(store.databaseAgentId, spelling);
+            if (destinationKey.startsWith(recoveryPrefix)) {
+              reservedRecoveryKeys.add(destinationKey);
+            }
+          }
           if (canonicalKey) {
             targets.add(canonicalKey);
           }
@@ -157,7 +169,7 @@ export function readClaimsFromStores(params: {
       (claim.key === claim.canonicalKey ? canonical : legacy).push(claim);
     }
   }
-  return { canonical, legacy };
+  return { canonical, legacy, reservedRecoveryKeys };
 }
 
 export function prepareComparisonClaimsFromStores(params: {

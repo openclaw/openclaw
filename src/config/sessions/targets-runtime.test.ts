@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { repairCanonicalSessionKeys } from "../../commands/doctor-session-canonical-keys.js";
 import { listExistingAgentDatabaseTargets } from "../../infra/session-sqlite-migration-readers.js";
 import * as worker from "../../infra/sqlite-worker-store.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -18,6 +19,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { migrateLegacyMainSessionKeys } from "./legacy-main-session-migration.js";
 import { loadSessionEntryReadOnly, replaceSessionEntry } from "./session-accessor.js";
 import { replaceSessionEntryInDatabase } from "./session-accessor.sqlite-entry-mutation.js";
+import { writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { runSessionStartupMigration } from "./startup-migration-runtime.js";
@@ -189,6 +191,50 @@ it("reads and migrates a historical main claim once under its verified owner", a
       expect(
         loadSessionEntryReadOnly({ ...scope, storePath: active, sessionKey: "agent:scribe:main" }),
       ).toMatchObject({ sessionId: entry.sessionId });
+    }
+  });
+});
+
+it("keeps historical conflicts separate from a recovery key already in the active store", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { scribe: {} } } };
+    const env = state.env;
+    const agentId = "scribe";
+    const active = state.statePath("agents", "scribe", "agent", "openclaw-agent.sqlite");
+    const retained = state.statePath("agents", "former", "agent", "openclaw-agent.sqlite");
+    const seed = (path: string, key: string, sessionId: string) => {
+      openOpenClawAgentDatabase({ agentId, env, path });
+      runOpenClawAgentWriteTransaction(
+        (db) =>
+          writeSessionEntry(
+            db,
+            key,
+            { sessionId, updatedAt: 1 },
+            { allowStoredAliases: true, previousEntry: null },
+          ),
+        { agentId, env, path },
+      );
+    };
+    seed(active, "agent:scribe:chat", "current");
+    seed(active, "agent:scribe:legacy-main-conflict-1", "prior");
+    seed(active, "agent:scribe:legacy-main-conflict-2 ", "prior-alias");
+    seed(retained, "agent:main:chat", "historical");
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await migrateLegacyMainSessionKeys({ cfg, env, mode: "doctor-fix" });
+      await repairCanonicalSessionKeys({ cfg, env, apply: true });
+      const read = (suffix: string) =>
+        loadSessionEntryReadOnly({
+          agentId,
+          env,
+          storePath: active,
+          sessionKey: `agent:scribe:${suffix}`,
+        })?.sessionId;
+      expect(
+        ["chat", "legacy-main-conflict-1", "legacy-main-conflict-2", "legacy-main-conflict-3"].map(
+          read,
+        ),
+      ).toEqual(["current", "prior", "prior-alias", "historical"]);
     }
   });
 });
