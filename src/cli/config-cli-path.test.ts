@@ -61,6 +61,92 @@ describe("parseConfigSetValue", () => {
   });
 });
 
+describe("protected entry maps", () => {
+  it.each([
+    {
+      label: "agents.entries.<id>.models",
+      path: ["agents", "entries", "main", "models"],
+      root: {
+        agents: { entries: { main: { models: { keep: {}, drop: {} } } } },
+      },
+    },
+    {
+      label: "agents.list[<index>].models",
+      path: ["agents", "list", "0", "models"],
+      root: {
+        agents: { list: [{ id: "main", models: { keep: {}, drop: {} } }] },
+      },
+    },
+    {
+      label: "channels.<id>.accounts",
+      path: ["channels", "matrix", "accounts"],
+      root: { channels: { matrix: { accounts: { keep: {}, drop: {} } } } },
+    },
+    {
+      label: "mcp.servers",
+      path: ["mcp", "servers"],
+      root: { mcp: { servers: { keep: {}, drop: {} } } },
+    },
+    {
+      label: "secrets.providers",
+      path: ["secrets", "providers"],
+      root: { secrets: { providers: { keep: {}, drop: {} } } },
+    },
+  ])("refuses a $label replacement that would drop a sibling entry", ({ path, root }) => {
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root: root as Record<string, unknown>,
+        path,
+        value: { keep: {} },
+        command: "set",
+      }),
+    ).toThrow(
+      `Refusing to replace ${path.join(".")}; it would remove existing entries: drop. Use --merge to merge object values or --replace to replace intentionally.`,
+    );
+  });
+
+  it("allows intentional replacement and replacements that keep every entry", () => {
+    const root = { mcp: { servers: { keep: {}, drop: {} } } };
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root,
+        path: ["mcp", "servers"],
+        value: { keep: {} },
+        allowReplace: true,
+        command: "set",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root,
+        path: ["mcp", "servers"],
+        value: { keep: {}, drop: {}, added: {} },
+        command: "set",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNonDestructiveReplacement({
+        root: {},
+        path: ["mcp", "servers"],
+        value: { keep: {} },
+        command: "set",
+      }),
+    ).not.toThrow();
+  });
+
+  it("merging preserves sibling entries", () => {
+    const root: Record<string, unknown> = {
+      mcp: { servers: { keep: { url: "https://example.com/keep" }, drop: {} } },
+    };
+    mergeAtPath(root, ["mcp", "servers"], { added: {} });
+    expect(root).toEqual({
+      mcp: {
+        servers: { keep: { url: "https://example.com/keep" }, drop: {}, added: {} },
+      },
+    });
+  });
+});
+
 describe("replacement guard advice", () => {
   const root = {
     models: {

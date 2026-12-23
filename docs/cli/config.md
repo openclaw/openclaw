@@ -197,7 +197,7 @@ When a model uses string shorthand, setting its `fallbacks` or a supported tool-
 Writes that change `agents.defaults.model` or `agents.entries.*.model` resolve each changed primary or fallback through the configured catalogs and provider before saving. Exact `provider/model` pins the provider supports are accepted even when absent from the picker. Unknown references are rejected without changing the config; refusals for newly authored per-agent references include the entered value and resolver reason, while inherited values and environment-expanded details stay redacted. Run `openclaw models list` or check the provider docs for an exact ID. Validation does not prove your account can call the model. A provider option and its model can change together in one patch. [`openclaw models set`](/cli/models#common-commands) is more permissive: it saves a model the local catalog cannot confirm and prints a warning.
 
 <Note>
-Object assignment replaces the target path by default. Protected paths that commonly hold user-added entries refuse replacements that would remove existing entries unless you pass `--replace`: `agents.defaults.models`, `agents.entries`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, and `auth.profiles`.
+Object assignment replaces the target path by default. To drop entries here, use `--replace` or `config set` exits `1` without writing: `agents.defaults.models`, `agents.entries`, `agents.entries.<id>.models`, `agents.list[<index>].models`, `channels.<id>.accounts`, `mcp.servers`, `models.providers`, `models.providers.<id>`, `models.providers.<id>.models`, `plugins.entries`, `secrets.providers`, and `auth.profiles`.
 </Note>
 
 Use `--merge` when adding entries to those maps:
