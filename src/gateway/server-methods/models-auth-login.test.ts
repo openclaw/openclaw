@@ -263,6 +263,55 @@ describe("models.authLogin ownership", () => {
     expect(hooks.activate).not.toHaveBeenCalled();
   });
 
+  it.each(["choice", "origin"] as const)(
+    "stops native sign-in when its %s is withdrawn during approval",
+    async (loss) => {
+      hooks.choices.mockReturnValue([
+        {
+          pluginId: "fixture",
+          providerId: "fixture",
+          methodId: "cli",
+          choiceId: "native",
+          choiceLabel: "Native login",
+        },
+      ]);
+      const { h, withdraw } = browserHarness({ origin: publishedOrigin.origin });
+      let submitted = false;
+      let lifetime: AbortSignal | undefined;
+      const runNativeLogin = async (options: ModelsAuthLoginFlowOptions) => {
+        lifetime = options.signal;
+        await options.openUrl?.("https://provider.example/authorize");
+        await options.prompter.text({
+          message: "Enter the code",
+          sensitive: true,
+          signal: options.signal,
+        });
+        await options.beforePersistentEffect?.();
+        submitted = true;
+      };
+      hooks.resolveContext.mockResolvedValue({
+        providers: [{ id: "fixture", auth: [{ id: "cli", runNativeLogin }] }],
+      });
+      const params = { sessionId: "login", authChoice: "fixture/native" };
+      await h.invoke("models.authLogin", params);
+      const session = h.session();
+      const step = expectDefined((await h.next()).step, "private code");
+      if (loss === "origin") {
+        withdraw();
+        expect(lifetime?.aborted).toBe(true);
+      } else {
+        hooks.choices.mockReturnValue([]);
+        await h.invoke("wizard.next", {
+          sessionId: "login",
+          answer: { stepId: step.id, value: "synthetic-answer" },
+        });
+      }
+      await whenAdmittedWizardSessionSettled(session);
+      expect(submitted).toBe(false);
+      expect(session.getStatus()).not.toBe("done");
+    },
+  );
+
   it("requires an unset primary before selecting a regional key’s first model", async () => {
     const h = harness();
     const key = {

@@ -208,9 +208,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 - In Docker, Claude Code and its credentials must be inside the persisted container home. See [Claude CLI backend in Docker](/install/docker#claude-cli-backend-in-docker).
 - `cli session history refused across auth boundary: reason=auth-unknown` is about history, not a failed login. See [History account boundaries](#history-account-boundaries).
 
-If a Claude Code login expires, an administrator can select **Sign in to Claude Code** on the failed reply in Web Chat. On supported macOS and Linux Gateway hosts, OpenClaw starts Claude’s login in the background. Approve access in your browser. If Claude gives you a code, enter it in the private sign-in dialog, not in a chat message. If your browser blocks the new tab, select **Open sign-in page** in the dialog.
-
-After Claude verifies the login, choose **Try again** to retry the reply. Signing in does not resend the message or change your model. If Claude runs on a paired device, sign in on that device instead.
+On macOS and Linux Gateways, administrators can select **Sign in to Claude Code** in Web Chat. Approve in your browser. Enter any code in the private dialog, never in chat. **Try again** resends the request. For paired devices, sign in on the device.
 
 ## Sessions
 

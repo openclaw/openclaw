@@ -159,6 +159,8 @@ export type ProviderAuthMethod = {
   ) => boolean;
   /** Reconnect a CLI's own login without importing a profile or selecting a model. */
   runNativeLogin?: (ctx: {
+    /** Call synchronously before delivering the private answer to the credential owner. */
+    beforePersistentEffect: () => void;
     signal: AbortSignal;
     openUrl: ProviderAuthContext["openUrl"];
     prompter: Pick<WizardPrompter, "text">;

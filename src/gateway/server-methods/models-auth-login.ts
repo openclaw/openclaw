@@ -233,35 +233,6 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 await prompter.openUrl?.(url);
                 assertFlowCurrent();
               };
-              if (nativeLogin(choice.methodId)) {
-                const { resolveModelsAuthContext } =
-                  await import("../../commands/models/auth-context.js");
-                const { providers } = await resolveModelsAuthContext({
-                  config: context.getRuntimeConfig(),
-                  rawAgentId: params.agentId,
-                  requestedProvider: choice.providerId,
-                  ownerPluginId: choice.pluginId,
-                });
-                const method = providers
-                  .find((provider) => provider.id === choice.providerId)
-                  ?.auth.find((candidate) => candidate.id === choice.methodId);
-                if (!method?.runNativeLogin) {
-                  throw new Error(
-                    "This app cannot start sign-in here. Check the setup instructions.",
-                  );
-                }
-                assertCurrent();
-                await method.runNativeLogin({
-                  signal,
-                  prompter,
-                  openUrl: async (url) => {
-                    assertCurrent();
-                    await prompter.openUrl?.(url);
-                    assertCurrent();
-                  },
-                });
-                return;
-              }
               const browser = client.browserOrigin
                 ? createProviderBrowserAuthSession({
                     signal,
@@ -282,8 +253,39 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertCurrent();
                 browser?.assertCurrent();
               };
+              const beforePersistentEffect = () => {
+                assertFlowCurrent();
+                runner.lockCancellationForPreparation();
+              };
+              const flowSignal = browser?.signal ?? signal;
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
+                if (nativeLogin(choice.methodId)) {
+                  const { resolveModelsAuthContext } =
+                    await import("../../commands/models/auth-context.js");
+                  const { providers } = await resolveModelsAuthContext({
+                    config: context.getRuntimeConfig(),
+                    rawAgentId: params.agentId,
+                    requestedProvider: choice.providerId,
+                    ownerPluginId: choice.pluginId,
+                  });
+                  const method = providers
+                    .find((provider) => provider.id === choice.providerId)
+                    ?.auth.find((candidate) => candidate.id === choice.methodId);
+                  if (!method?.runNativeLogin) {
+                    throw new Error(
+                      "This app cannot start sign-in here. Check the setup instructions.",
+                    );
+                  }
+                  assertFlowCurrent();
+                  await method.runNativeLogin({
+                    signal: flowSignal,
+                    openUrl,
+                    prompter,
+                    beforePersistentEffect,
+                  });
+                  return;
+                }
                 result = await runModelsAuthLoginFlowForGateway(
                   {
                     provider: choice.providerId,
@@ -294,16 +296,13 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                     config: context.getRuntimeConfig(),
                     runtime,
                     prompter,
-                    signal: browser?.signal ?? signal,
+                    signal: flowSignal,
                     isRemote: !params.expectedOwnerId,
                     openUrl,
                     nodes: createProviderAuthNodes(),
                     browserAuthorization: browser?.available ? browser.authorize : undefined,
                     assertCurrent: assertFlowCurrent,
-                    beforePersistentEffect: () => {
-                      assertFlowCurrent();
-                      runner.lockCancellationForPreparation();
-                    },
+                    beforePersistentEffect,
                     refreshAfterLogin: (agentId) =>
                       refreshModelAuthStateAfterMutation(context.getRuntimeConfig, agentId),
                   },

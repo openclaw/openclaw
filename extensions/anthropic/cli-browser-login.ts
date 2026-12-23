@@ -22,6 +22,7 @@ export async function runClaudeCodeBrowserLogin(params: {
   signal: AbortSignal;
   openUrl: (url: string) => Promise<void>;
   promptCode: () => Promise<string>;
+  beforePersistentEffect: () => void;
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   if (process.platform === "win32") {
@@ -102,6 +103,7 @@ export async function runClaudeCodeBrowserLogin(params: {
         if (!code || code.length > 4096 || !/^[!-~]+$/u.test(code) || !child.stdin) {
           throw new Error("Invalid Claude Code input.");
         }
+        params.beforePersistentEffect();
         child.stdin.write(code + "\n", (error) => {
           if (error) {
             fail();

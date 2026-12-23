@@ -318,3 +318,9 @@ Bundled and official plugins can export these from `provider-policy-api`. Contex
 | `resolveServiceTiers(ctx)`    | Known model or route tier limits, or `undefined`. `"default"` means Standard. `["default"]` with `false` Fast support shows disabled Standard controls. Also register it on the provider. Context: `ProviderFastModePolicyContext`.                         |
 
 </Accordion>
+
+## Native CLI sign-in
+
+For a CLI that owns its login, the optional `runNativeLogin` method on the `cli` auth choice can reconnect that login without importing a profile or changing the default model. Existing methods and noninteractive setup still use their original paths. Without the hook, native browser sign-in is unavailable.
+
+Use `openUrl` for the provider’s approval page and `prompter.text` with `sensitive: true` for a private code. Never log either value. Pass the wizard’s `signal` to the process and prompt, and stop both on cancellation. Call `beforePersistentEffect()` immediately before submitting the code, without awaiting anything in between. If it throws, stop without submitting. Resolve only after the CLI confirms the intended login.

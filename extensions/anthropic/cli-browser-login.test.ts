@@ -66,6 +66,9 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
     await withClaude(async (env) => {
       const steps: string[] = [];
       await runClaudeCodeBrowserLogin({
+        beforePersistentEffect: () => {
+          steps.push("submit");
+        },
         env,
         signal,
         openUrl: async (url) => {
@@ -77,7 +80,7 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
           return CODE;
         },
       });
-      expect(steps).toEqual(["browser", "code"]);
+      expect(steps).toEqual(["browser", "code", "submit"]);
     });
   });
 
@@ -93,6 +96,7 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
         promptCode = vi.fn();
       await expect(
         runClaudeCodeBrowserLogin({
+          beforePersistentEffect: vi.fn(),
           env: { ...env, FIXTURE_LINK: url },
           signal,
           openUrl,
@@ -115,6 +119,7 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
           return CODE;
         });
         const login = runClaudeCodeBrowserLogin({
+          beforePersistentEffect: vi.fn(),
           env: { ...env, FIXTURE_ERROR: mode },
           signal,
           openUrl: async () => {},
@@ -132,6 +137,35 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
       });
     },
   );
+
+  it("never submits the code when the native login loses authorization at the last step", async ({
+    signal,
+  }) => {
+    await withClaude(async (env, dir) => {
+      const steps: string[] = [];
+      await expect(
+        runClaudeCodeBrowserLogin({
+          env,
+          signal,
+          openUrl: async () => {
+            steps.push("browser");
+          },
+          promptCode: async () => {
+            steps.push("answer");
+            return CODE;
+          },
+          beforePersistentEffect: () => {
+            steps.push("guard");
+            throw new Error("Provider disabled");
+          },
+        }),
+      ).rejects.toThrow("Claude Code sign-in did not complete");
+      expect(steps).toEqual(["browser", "answer", "guard"]);
+      await expect(readFile(path.join(dir, "submitted"), "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+  });
 
   it.for(["cancel browser", "timeout code"])(
     "%s reaps the child without waiting for the user",
@@ -155,6 +189,7 @@ describe.skipIf(process.platform === "win32")("private Claude Code browser login
         try {
           await expect(
             runClaudeCodeBrowserLogin({
+              beforePersistentEffect: vi.fn(),
               env,
               signal: AbortSignal.any([signal, stop.signal]),
               openUrl,
