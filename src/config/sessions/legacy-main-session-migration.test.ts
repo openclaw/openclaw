@@ -95,6 +95,36 @@ describe("legacy main session migration", () => {
     await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ warnings: [] });
   });
 
+  it.each(["absent", "identical", "divergent"] as const)(
+    "moves a legacy row out of a former agent directory with the canonical key %s",
+    async (canonical) => {
+      const fixture = createFixture({ agents: { entries: { scribe: {} } } });
+      const source = claim("scribe", databasePath(fixture.stateDir, "former"), "agent:main:chat");
+      const destination = claim("scribe", databasePath(fixture.stateDir, "scribe"));
+      const entry = seedClaim(source);
+      const original = readClaim(source);
+      if (canonical !== "absent") {
+        seedClaim({
+          ...destination,
+          entry: canonical === "identical" ? entry : { sessionId: "session-kept", updatedAt: 200 },
+        });
+      }
+      const kept = canonical === "divergent" ? readClaim(destination) : original;
+
+      await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({ complete: true });
+
+      expect(readClaim(source)).toBeUndefined();
+      expect(readClaim(destination)).toEqual(kept);
+      const recovery = { ...source, key: "agent:scribe:legacy-main-conflict-1" };
+      expect(readClaim(recovery)).toEqual(canonical === "divergent" ? original : undefined);
+      await expect(migrate(fixture, "doctor-fix")).resolves.toMatchObject({
+        changes: [],
+        complete: true,
+        warnings: [],
+      });
+    },
+  );
+
   it("migrates an in-place alias atomically to the owner key", async () => {
     const storePath = path.join(tempDirs.make("in-place-migration-"), "sessions.sqlite");
     const fixture = storeFixture(storePath);

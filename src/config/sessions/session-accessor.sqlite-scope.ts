@@ -51,7 +51,7 @@ import {
 import type { SqliteSessionWriteOperation } from "./session-accessor.sqlite-write-operation.js";
 import type { SessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
-import type { ResolvedSqliteStoreTarget } from "./session-sqlite-target.js";
+import { needsNativeOwnerCheck, type ResolvedSqliteStoreTarget } from "./session-sqlite-target.js";
 import { describeSessionWriteCaller } from "./session-write-caller.js";
 
 export {
@@ -350,11 +350,16 @@ export function withPreparedSqliteScope<T>(
   if (!isMainThread) {
     return run(resolveSqliteScope(captured), false);
   }
-  const { effectiveStorePath, explicitIncognito } = resolveSqliteDatabaseScopeIdentity(captured);
+  const { effectiveAgentId, effectiveStorePath, explicitIncognito } =
+    resolveSqliteDatabaseScopeIdentity(captured);
   const target: ResolvedSqliteStoreTarget | undefined = effectiveStorePath
     ? (explicitIncognito ?? resolveUnsuffixedSqliteTargetFromSessionStorePath(effectiveStorePath))
     : undefined;
-  if (!effectiveStorePath || target?.agentId) {
+  if (
+    !effectiveStorePath ||
+    (target?.agentId &&
+      !needsNativeOwnerCheck(effectiveStorePath, target.agentId, effectiveAgentId))
+  ) {
     return run(resolveSqliteScope(captured, undefined, target), false);
   }
   if (reserveSharedWrite && target?.shared) {

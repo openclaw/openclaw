@@ -69,7 +69,7 @@ export function readSessionStoreRegistryRows(
   return registry ?? listOpenClawRegisteredAgentDatabases({ env });
 }
 
-function needsNativeOwnerCheck(storePath: string, directoryId: string, agentId?: string) {
+export function needsNativeOwnerCheck(storePath: string, directoryId: string, agentId?: string) {
   return Boolean(
     agentId &&
     normalizeAgentId(agentId) !== directoryId &&

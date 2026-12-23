@@ -182,7 +182,7 @@ function resolvePhysicalStores(params: {
       const owner = resolveFormerDirectoryOwner(target, resolved.path);
       const physical: PhysicalStore = {
         databaseAgentId: normalizeAgentId(owner ?? resolved.agentId ?? target.agentId),
-        ownerStorePath: target.storePath,
+        ownerStorePath: owner ? resolved.path : target.storePath,
         path: resolved.path,
       };
       resolvePhysicalPathIdentity(physical.path);
