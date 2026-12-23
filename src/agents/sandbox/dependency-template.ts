@@ -139,6 +139,7 @@ export async function retireSandboxDependencyBuilder(
   remove = false,
   started?: StartedBuilder,
   stateGuard?: WorkspaceStateGuard,
+  expectedRuntimeId?: string,
 ): Promise<void> {
   using phases = observeDiagnosticsTimelinePhases(`${DEPENDENCY_PHASE}.retire.lock`);
   const context = captureOpenClawStateWorkerContext();
@@ -197,6 +198,9 @@ export async function retireSandboxDependencyBuilder(
         }
       }
       if (remove) {
+        if (expectedRuntimeId && id !== expectedRuntimeId) {
+          throw new Error("Dependency template builder identity changed before removal");
+        }
         phases.mark(`${DEPENDENCY_PHASE}.retire.remove`);
         const { removeSandboxRuntimeGeneration } = await import("./manage.js");
         await removeSandboxRuntimeGeneration({

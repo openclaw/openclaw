@@ -488,6 +488,9 @@ export async function createPodmanSandboxBackend(
 }
 
 const IDLE_STOP_TIMEOUT_MS = 30_000;
+type SandboxContainerRemovalGeneration = NonNullable<
+  Parameters<typeof removeSandboxContainerRuntime>[2]
+>;
 
 function createContainerSandboxBackendManager(
   engine: SandboxContainerEngine,
@@ -496,6 +499,11 @@ function createContainerSandboxBackendManager(
     entry: SandboxRegistryEntry,
     assertCurrent: () => void,
     prepareCurrent?: () => Promise<void>,
+    expectedRuntimeId?: string,
+  ): Promise<void>;
+  removeRuntime(
+    params: Parameters<SandboxBackendManager["removeRuntime"]>[0],
+    generation?: SandboxContainerRemovalGeneration,
   ): Promise<void>;
 } {
   const resolveTarget = (entry: SandboxRegistryEntry) => {
@@ -519,7 +527,7 @@ function createContainerSandboxBackendManager(
         : bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target))
       : engine;
   return {
-    async stopRuntime(entry, assertCurrent, prepareCurrent) {
+    async stopRuntime(entry, assertCurrent, prepareCurrent, expectedRuntimeId) {
       const target = resolveTarget(entry);
       await validateSandboxContainerEngineTarget(engine, target);
       assertCurrent();
@@ -527,11 +535,15 @@ function createContainerSandboxBackendManager(
       let step: "inspect" | "unpause" | "stop" = "inspect";
       let signal = AbortSignal.timeout(IDLE_STOP_TIMEOUT_MS);
       try {
-        const state = await containerState(runtimeEngine, entry.containerName, {
-          strict: true,
-          includePaused: true,
-          signal,
-        });
+        const state = await containerState(
+          runtimeEngine,
+          expectedRuntimeId ?? entry.containerName,
+          {
+            strict: true,
+            includePaused: true,
+            signal,
+          },
+        );
         assertCurrent();
         if (!state.exists || (!state.running && !state.paused)) {
           return;
@@ -609,11 +621,12 @@ function createContainerSandboxBackendManager(
         configLabelMatch,
       };
     },
-    async removeRuntime({ entry }) {
+    async removeRuntime({ entry }, generation?: SandboxContainerRemovalGeneration) {
       const target = resolveTarget(entry);
       await validateSandboxContainerEngineTarget(engine, target);
       const runtimeEngine = bindTarget(target);
-      await removeSandboxContainerRuntime(runtimeEngine, entry.containerName);
+      generation?.assertCurrent();
+      await removeSandboxContainerRuntime(runtimeEngine, entry.containerName, generation);
     },
   };
 }

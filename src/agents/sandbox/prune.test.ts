@@ -326,6 +326,7 @@ describe("maybePruneSandboxes", () => {
       if (candidate.containerName === uncertain.containerName) {
         throw new Error("original engine unavailable");
       }
+      return candidate.containerName === idle.containerName ? "b".repeat(64) : "a".repeat(64);
     });
     const prepare = vi
       .spyOn(layout, "createSharedSandboxWorkspacePruneAdmission")
@@ -342,6 +343,11 @@ describe("maybePruneSandboxes", () => {
     expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual([
       idle.containerName,
     ]);
+    expect(backendMocks.removeRuntime.mock.calls.map(([, generation]) => generation?.id)).toEqual([
+      "a".repeat(64),
+      "a".repeat(64),
+    ]);
+    expect(backendMocks.stopRuntime.mock.calls[0]?.[3]).toBe("b".repeat(64));
     expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalledWith(uncertain.containerName);
     expect(admit).toHaveBeenCalledWith({ kind: "browser", entry: browser });
   });

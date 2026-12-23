@@ -52,7 +52,7 @@ function isAdmittedPruneGeneration(current: SandboxRegistryEntry, expected: Sand
   return sameSandboxRegistryGeneration(currentGeneration, expectedGeneration);
 }
 
-type LegacyPruneAdmission = (runtime: SharedWorkspaceRuntime) => Promise<void>;
+type LegacyPruneAdmission = (runtime: SharedWorkspaceRuntime) => Promise<string>;
 
 function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): boolean {
   return (
@@ -68,7 +68,7 @@ function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): bool
 async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(params: {
   kind: "container" | "browser";
   legacyPruningReady: boolean;
-  admitLegacy?: (entry: TEntry) => Promise<void>;
+  admitLegacy?: (entry: TEntry) => Promise<string>;
   config: OpenClawConfig;
   assertCurrent?: () => void;
   entries: TEntry[];
@@ -77,11 +77,13 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     entry: TEntry,
     prune: SandboxRegistryPrune,
     assertPruneCurrent: () => void,
+    legacyRuntimeId?: string,
   ) => Promise<void>;
   stopIdle?: (
     entry: TEntry,
     prune: SandboxRegistryPrune,
     assertCurrent: () => void,
+    legacyRuntimeId?: string,
   ) => Promise<void>;
 }) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.registry_read");
@@ -115,9 +117,6 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
       continue;
     }
     try {
-      if (!params.legacyPruningReady && isLegacyContainerRuntime(entry)) {
-        await params.admitLegacy?.(entry);
-      }
       phases.mark("attempt.setup.sandbox.prune.retire");
       await withSandboxRuntimePrune(entry, async (assertPruneCurrent) => {
         if (
@@ -133,7 +132,12 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
         }
         params.assertCurrent?.();
         assertPruneCurrent();
-        await retire(entry, prune, assertPruneCurrent);
+        const legacyRuntimeId =
+          !params.legacyPruningReady && isLegacyContainerRuntime(entry)
+            ? await params.admitLegacy?.(entry)
+            : undefined;
+        assertPruneCurrent();
+        await retire(entry, prune, assertPruneCurrent, legacyRuntimeId);
       });
       params.assertCurrent?.();
     } catch (error) {
@@ -170,7 +174,7 @@ async function pruneSandboxContainers(
     assertCurrent,
     entries,
     startAfter: cursor.afterContainerName,
-    stopIdle: (entry, prune, assertPruneCurrent) => {
+    stopIdle: (entry, prune, assertPruneCurrent, legacyRuntimeId) => {
       if (idleStops >= MAX_IDLE_STOPS_PER_PASS) {
         return Promise.resolve();
       }
@@ -208,7 +212,7 @@ async function pruneSandboxContainers(
               : dockerSandboxBackendManager;
           idleStops++;
           cursor.afterContainerName = current.containerName;
-          await manager.stopRuntime(current, assertStopCurrent, guard.prepareHost);
+          await manager.stopRuntime(current, assertStopCurrent, guard.prepareHost, legacyRuntimeId);
           await updateRegistry(
             { ...current, idleStoppedAtLastUsedMs: current.lastUsedAtMs },
             {
@@ -219,14 +223,21 @@ async function pruneSandboxContainers(
         }),
       );
     },
-    remove: (entry, prune, assertPruneCurrent) => {
+    remove: (entry, prune, assertPruneCurrent, legacyRuntimeId) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
         assertPruneCurrent();
       };
       if (entry.sessionKey.startsWith("worktree-dependencies:")) {
         return import("./dependency-template.js").then(({ retireSandboxDependencyBuilder }) =>
-          retireSandboxDependencyBuilder(entry, assertRemovalCurrent, true, undefined, guard),
+          retireSandboxDependencyBuilder(
+            entry,
+            assertRemovalCurrent,
+            true,
+            undefined,
+            guard,
+            legacyRuntimeId,
+          ),
         );
       }
       return removeSandboxRegistryRuntime(
@@ -249,11 +260,21 @@ async function pruneSandboxContainers(
           }
           await guard.prepareHost?.();
           assertRemovalCurrent();
-          await manager.removeRuntime({
+          const removal = {
             entry: current,
             config,
             agentId: resolveSandboxAgentId(current.sessionKey),
-          });
+          };
+          if (legacyRuntimeId) {
+            const containerManager =
+              backendId === "podman" ? podmanSandboxBackendManager : dockerSandboxBackendManager;
+            await containerManager.removeRuntime(removal, {
+              id: legacyRuntimeId,
+              assertCurrent: assertRemovalCurrent,
+            });
+          } else {
+            await manager.removeRuntime(removal);
+          }
           assertRemovalCurrent();
         },
         {
@@ -295,7 +316,7 @@ async function pruneSandboxBrowsers(
     config,
     assertCurrent,
     entries: (await readBrowserRegistry()).entries,
-    remove: async (entry, prune, assertPruneCurrent) => {
+    remove: async (entry, prune, assertPruneCurrent, legacyRuntimeId) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
         assertPruneCurrent();
@@ -331,16 +352,21 @@ async function pruneSandboxBrowsers(
         phases.mark("attempt.setup.sandbox.prune.browser_remove");
         await guard?.prepareHost?.();
         assertRemovalCurrent();
-        await dockerSandboxBackendManager.removeRuntime({
-          entry: {
-            ...current,
-            backendId: "docker",
-            runtimeLabel: current.containerName,
-            configLabelKind: "Image",
+        await dockerSandboxBackendManager.removeRuntime(
+          {
+            entry: {
+              ...current,
+              backendId: "docker",
+              runtimeLabel: current.containerName,
+              configLabelKind: "Image",
+            },
+            config,
+            agentId: resolveSandboxAgentId(current.sessionKey),
           },
-          config,
-          agentId: resolveSandboxAgentId(current.sessionKey),
-        });
+          legacyRuntimeId
+            ? { id: legacyRuntimeId, assertCurrent: assertRemovalCurrent }
+            : undefined,
+        );
         assertRemovalCurrent();
         phases.mark("attempt.setup.sandbox.prune.browser_registry_remove");
         await removeSandboxRegistryGeneration("browser", current, assertRemovalCurrent, {}, guard);

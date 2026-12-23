@@ -466,14 +466,15 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
   guard?: WorkspaceStateGuard;
   assertCurrent: () => void;
 }) {
-  const inventory = createSharedWorkspaceMigrationInventory();
   return async (runtime: SharedWorkspaceRuntime) => {
+    const inventory = createSharedWorkspaceMigrationInventory();
+    let runtimeId: string | undefined;
     const cfg = resolveSandboxConfigForAgent(
       params.config,
       resolveSandboxAgentId(runtime.entry.sessionKey),
     );
     for (const rootDir of params.roots) {
-      await assertLegacySharedWorkspaceRetired(
+      const currentId = await assertLegacySharedWorkspaceRetired(
         {
           ...sharedWorkspaceRepair(cfg, rootDir),
           config: params.config,
@@ -484,7 +485,15 @@ export function createSharedSandboxWorkspacePruneAdmission(params: {
         },
         inventory,
       );
+      if (!currentId || (runtimeId && runtimeId !== currentId)) {
+        throw new Error("Legacy sandbox identity changed during prune admission");
+      }
+      runtimeId = currentId;
     }
+    if (!runtimeId) {
+      throw new Error("Legacy sandbox requires a verified runtime identity before pruning");
+    }
+    return runtimeId;
   };
 }
 

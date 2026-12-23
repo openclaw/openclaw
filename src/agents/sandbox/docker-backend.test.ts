@@ -824,6 +824,32 @@ it.each([false, true])("stops an idle Podman runtime (paused=%s)", async (paused
   ]);
 });
 
+it.each(["docker", "podman"] as const)(
+  "keeps %s maintenance on the admitted physical runtime",
+  async (backend) => {
+    const manager =
+      backend === "podman" ? podmanSandboxBackendManager : dockerSandboxBackendManager;
+    const entry = runtimeEntry(backend);
+    const admittedId = "b".repeat(64);
+    const assertCurrent = vi.fn();
+    mocks.containerState.mockImplementation(async (_engine, name) => ({
+      exists: true,
+      running: true,
+      paused: false,
+      id: name === admittedId ? admittedId : containerId,
+    }));
+    await manager.stopRuntime(entry, assertCurrent, undefined, admittedId);
+    await manager.removeRuntime(
+      { entry, config: createConfig() },
+      { id: admittedId, assertCurrent },
+    );
+    expect(mocks.execContainer.mock.calls.map(([, args]) => args)).toEqual([
+      ["stop", "--time", "0", admittedId],
+      ["rm", "-f", admittedId],
+    ]);
+  },
+);
+
 it.each(["inspect", "unpause", "stop"] as const)(
   "reports an idle %s timeout and leaves the runtime available for a later sweep",
   async (step) => {

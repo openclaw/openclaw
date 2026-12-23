@@ -876,6 +876,7 @@ async function registerLegacy(
 
 it.each([
   "disjoint",
+  "intentional",
   "overlap",
   "pending",
   "absent",
@@ -891,7 +892,13 @@ it.each([
     pinTarget: scenario !== "unrecorded",
   });
   mounts[0]!.Source =
-    scenario === "disjoint" || scenario === "unrecorded" ? privateWorkspace : root;
+    scenario === "disjoint" || scenario === "intentional" || scenario === "unrecorded"
+      ? privateWorkspace
+      : root;
+  if (scenario === "intentional") {
+    config.agents!.defaults!.sandbox!.docker = { binds: [`${root}:/intentional`] };
+    mounts.push({ Type: "bind", Source: root, Destination: "/intentional", RW: true });
+  }
   if (scenario === "pending") {
     await recordRecovery();
   }
@@ -917,8 +924,8 @@ it.each([
     assertCurrent: owner.assertCurrent,
   });
   const admission = admit({ kind: "container", entry: entry! });
-  if (scenario === "disjoint") {
-    await admission;
+  if (scenario === "disjoint" || scenario === "intentional") {
+    await expect(admission).resolves.toBe(runtimeId);
   } else {
     await expect(admission).rejects.toThrow("Select its original engine");
   }
@@ -928,6 +935,28 @@ it.each([
   expect(vi.mocked(execContainer).mock.calls.every(([engine]) => engine.id === "docker")).toBe(
     true,
   );
+});
+
+it("refreshes the physical runtime for each prune admission", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const privateWorkspace = path.join(root, "workspace-" + "c".repeat(32));
+  await fs.mkdir(privateWorkspace);
+  await registerLegacy("agent:private:main", "docker", false, { workspaceDir: privateWorkspace });
+  mounts[0]!.Source = privateWorkspace;
+  const [entry] = (await readRegistry()).entries;
+  const admit = createSharedSandboxWorkspacePruneAdmission({
+    config,
+    roots: [root],
+    assertCurrent: owner.assertCurrent,
+  });
+  const admittedId = await admit({ kind: "container", entry: entry! });
+  runtimeId = "2".repeat(64);
+  mounts[0]!.Source = root;
+  await expect(admit({ kind: "container", entry: entry! })).rejects.toThrow(
+    "Select its original engine",
+  );
+  expect(admittedId).toBe(legacyId);
+  expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
 });
 
 it("retires an unmarked read-only root regardless of its historical scope name", async () => {

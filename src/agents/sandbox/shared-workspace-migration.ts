@@ -224,7 +224,7 @@ export async function assertLegacySharedWorkspaceRetired(
     pruneRuntime?: SharedWorkspaceRuntime;
   },
   inventory = createSharedWorkspaceMigrationInventory(),
-): Promise<void> {
+): Promise<string | undefined> {
   const probeSignal = () => createSharedWorkspaceProbeSignal(params.signal);
   const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
   const requestedWorkspace = resolveSandboxHostPathViaExistingAncestor(
@@ -236,6 +236,7 @@ export async function assertLegacySharedWorkspaceRetired(
       ? undefined
       : resolveSandboxHostPathViaExistingAncestor(ownerWorkspaceDir);
   const selectedRuntime = params.pruneRuntime;
+  let selectedRuntimeId: string | undefined;
   const isSelectedMigration = (migration: SharedWorkspaceMigration) =>
     !selectedRuntime ||
     (migration.kind === selectedRuntime.kind &&
@@ -531,11 +532,9 @@ export async function assertLegacySharedWorkspaceRetired(
       { runtime: SharedWorkspaceRuntime; migration: SharedWorkspaceMigration }
     >();
     let listed: Awaited<ReturnType<typeof inventory.list>>;
-    let selectedInspectionIds: string[] | undefined;
     try {
       listed = await inventory.list(engine, probeSignal());
       if (selectedRuntime) {
-        selectedInspectionIds = listed.filter(({ cutover }) => !cutover).map(({ id }) => id);
         listed = listed.filter(({ name }) => name === selectedRuntime.entry.containerName);
         if (listed.some(({ cutover }) => cutover)) {
           throw recoveryError(
@@ -685,11 +684,9 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
     params.assertCurrent();
-    const legacyIds =
-      selectedInspectionIds ??
-      listed
-        .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
-        .map(({ id }) => id);
+    const legacyIds = listed
+      .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
+      .map(({ id }) => id);
     const states = await inventory.inspect(engine, target, store, legacyIds, params.signal);
     params.assertCurrent();
     for (const { id, name, cutover } of listed) {
@@ -866,6 +863,9 @@ export async function assertLegacySharedWorkspaceRetired(
           );
         })
       ) {
+        if (selectedRuntime) {
+          selectedRuntimeId = id;
+        }
         continue;
       }
       if (!runtime) {
@@ -919,4 +919,11 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
   }
+  if (selectedRuntime && !selectedRuntimeId) {
+    throw recoveryError(
+      selectedRuntime,
+      new Error("The original runtime identity is unconfirmed."),
+    );
+  }
+  return selectedRuntimeId;
 }
