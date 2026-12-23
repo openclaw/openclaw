@@ -24,7 +24,7 @@ function supportsCorrection(message: string, excerpt: string, followup: string) 
       part.replace(/n['’]t\b/giu, " not"),
     );
   const qualifiesPrevious = (part: string) =>
-    /^\s*(?:actually,?\s+)?(?:it|this|that|still|pending|awaiting|subject to|approval|tentative|no|not)\b/iu.test(
+    /^\s*(?:actually,?\s+)?(?:it|this|that|still|pending|awaiting|subject to|approval|tentative|no change|not)\b/iu.test(
       part,
     ) && uncertain(part);
   const start = message.indexOf(excerpt);

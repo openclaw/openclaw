@@ -1835,7 +1835,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
     "We picked iron. That’s a hypothetical example.",
     "Draft for review only. We chose glass for underwater legibility. We switched to steel.",
     "Rumour: the team chose oak. No change has been approved.",
-    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is tentative. Flights are pending approval. The delay is a rumour. Can you send a copy?`,
+    `We chose glass for underwater legibility. ${sent} Jo’s travel proposal to fly is tentative. Flights are pending approval. No travel budget has been approved. Can you send a copy?`,
     "No decision was made on flights.",
   ].map((content, i) => ({ role: "user", timestamp: 990 + i, content }));
   let listedAt = 1046;
