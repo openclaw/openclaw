@@ -832,12 +832,12 @@ openclaw-toast-host[data-toast-placement="shell"] .app-toast-lane--top-center {
     scale 140ms ease;
 }
 
-openclaw-toast-host .app-toast > .app-toast__dismiss {
-  position: relative;
-  inset: auto;
-  flex: none;
-  margin-block: -8px -12px;
-  margin-inline-end: -8px;
+openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
+  padding-right: var(--settings-touch-control-height, 22px);
+
+  .shell--embed-settings & {
+    padding-right: var(--settings-control-height);
+  }
 }
 
 .app-toast__dismiss::after {

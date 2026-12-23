@@ -43,6 +43,12 @@ export function resolveZaiReasoningEffort(
   return version && thinkingLevel ? ZAI_REASONING_EFFORT_MAPS[version][thinkingLevel] : undefined;
 }
 
+export function zaiReasoningEffortTiers(modelId: string): ZaiReasoningEffort[] {
+  return resolveGlmReasoningEffortVersion(modelId) === "5.3"
+    ? ["low", "high", "max"]
+    : ["high", "max"];
+}
+
 export function resolveThinkingProfile(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderThinkingProfile & { defaultLevel: ZaiThinkingLevel } {
