@@ -13,6 +13,7 @@ import {
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { waitForChatScrollIdle } from "./chat-flow.test-support.ts";
+import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
 import { selectTextAndReleasePointer } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { catalog, pluginModule } from "./native-plugin-ui.test-support.ts";
@@ -596,6 +597,41 @@ suite.define(() => {
       await page.goBack();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work-selection" });
       expect(await composer.inputValue()).toBe(draft);
+    });
+  });
+
+  it("attaches a quote to the selected agent’s Home in a saved global split", async () => {
+    await withPage(async ({ page, toolbar }) => {
+      await page.setViewportSize({ width: 820, height: 1090 });
+      const key = "agent:research:work";
+      const sessions = [{ key }, { key: "agent:research:main" }];
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(sessions, 0),
+      });
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions,
+        sessionScope: "global",
+        defaultAgentId: "ops",
+        assistantAgentId: "research",
+        methodResponses: {
+          "agents.list": {
+            agents: [{ id: "ops" }, { id: "research" }],
+            defaultId: "ops",
+            mainKey: "main",
+            scope: "global",
+          },
+        },
+        historyMessages: [{ role: "assistant", content: selectedText }],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      const active = page.locator(".chat-pane-cache__pane--active");
+      await selectText(active.locator(selectedSource(page)));
+      await button(toolbar, "Add to Home agent").click();
+      await active.locator(".chat-selection-annotations__chip").waitFor();
+      expect(await active.evaluate((pane) => Reflect.get(pane, "sessionKey"))).toBe(
+        "agent:research:main",
+      );
     });
   });
 

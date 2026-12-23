@@ -275,6 +275,11 @@ suite.define(() => {
       await sheet.getByRole("button", { name: "Home", exact: true }).click();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
       expect(await sheet.isVisible()).toBe(false);
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(width).toBe(360);
+      await panel.getByText("Channel repaired.").waitFor();
     });
   });
 

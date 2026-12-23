@@ -143,6 +143,9 @@ export function createAssistantPanel(
       if (props.firstUse && firstUseHold === "none") {
         firstUseHold = "held";
       }
+      if (destination === "home" && !homeAsPage()) {
+        destination = builtInDestination;
+      }
       dockLayout.setSuppressed(restoreSuppressed());
       if (
         props.minimizeRequestId > 0 &&
@@ -398,9 +401,6 @@ export function createAssistantPanel(
     params: Parameters<AssistantDockOwner["openSession"]>[0],
     activation: object,
   ): void {
-    if (typeof destination === "string") {
-      builtInDestination = destination;
-    }
     const { context, label } = params;
     openDestination({
       params: structuredClone({ ...params, context: context && { title: label, ...context } }),
@@ -436,9 +436,12 @@ export function createAssistantPanel(
   }
 
   function openDestination(nextDestination: AssistantDestination): void {
-    if (nextDestination === "home" && homeAsPage() && !dockLayout.open) {
+    if (nextDestination === "home" && homeAsPage()) {
       openHomePage();
       return;
+    }
+    if (typeof nextDestination === "string") {
+      builtInDestination = nextDestination;
     }
     destination = nextDestination;
     dockLayout.setSuppressed(restoreSuppressed());
@@ -483,26 +486,25 @@ export function createAssistantPanel(
     };
   }
 
-  function resolveHomePageSelection(source: Node | null) {
-    const context = getContext();
-    if (!context || !homeAsPage() || !props.homeAvailable || dockLayout.open) {
+  function resolveHomePageSelection(source: Node) {
+    if (!homeAsPage() || !props.homeAvailable || !primaryPane()?.contains(source)) {
       return undefined;
     }
     const target = homePage();
-    const pane = primaryPane();
-    if (!target || !pane?.contains(source) || primaryPane(target.sessionKey)) {
+    if (!target) {
       return undefined;
     }
     return {
-      context,
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
       session: target.row,
       sourceKey: props.pageSessionKey,
-      pane: () => primaryPane(target.sessionKey),
-      open: (navigate: ApplicationContext["navigate"]) => openHomePage(navigate, target),
+      pane: primaryPane,
+      open: (onNavigate: (ready: Promise<void>) => void) => openHomePage(onNavigate, target),
     };
   }
 
-  function openHomePage(navigate?: ApplicationContext["navigate"], target = homePage()): void {
+  function openHomePage(onNavigate?: (ready: Promise<void>) => void, target = homePage()): void {
     const context = getContext();
     if (!context || !target) {
       return;
@@ -527,8 +529,16 @@ export function createAssistantPanel(
         ) {
           return false;
         }
+        if (homeAsPage() && dockLayout.open) {
+          destination = "home";
+          refresh();
+        }
         prepareSessionNavigationHandoff(context.gateway, target.options.pathname, sessionKey);
-        (navigate ?? props.onNavigate ?? context.navigate)("chat", target.options);
+        if (onNavigate) {
+          onNavigate(context.navigateAndWait("chat", target.options));
+        } else {
+          (props.onNavigate ?? context.navigate)("chat", target.options);
+        }
         return true;
       },
     });

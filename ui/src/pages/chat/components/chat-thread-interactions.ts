@@ -517,7 +517,7 @@ export function handleTranscriptPointerUp(
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
     onAddToHomeAgent: dockedHome,
-    resolveHomePageSelection: props.applicationContext?.assistantDock?.resolveHomePageSelection,
+    applicationContext: props.applicationContext,
     onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });

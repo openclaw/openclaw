@@ -13,6 +13,7 @@ import {
 import { listen } from "../../../lib/reactive/listener.ts";
 import { readSessionMethodScopeAccess } from "../../../lib/session-method-access.ts";
 import { showToast } from "../../../lib/toast.ts";
+import { ownedChatPaneSessionKey } from "../chat-page-navigation.ts";
 import {
   type ChatSelectionPopupActions,
   registerChatSelectionPopup,
@@ -22,17 +23,22 @@ import {
 registerChatMessageMetadataEnglish();
 
 function homeQuoteAction(actions: ChatSelectionPopupActions, source: HTMLElement) {
-  const target = actions.resolveHomePageSelection?.(source);
-  if (!target) {
+  const context = actions.applicationContext;
+  const target = context?.assistantDock?.resolveHomePageSelection?.(source);
+  if (!context || !target) {
     return undefined;
   }
-  const { context, session, sourceKey } = target;
+  const { session, sourceKey, sessionKey, agentId } = target;
+  const key = ownedChatPaneSessionKey(context, sessionKey, agentId);
+  const homePane = () =>
+    target.pane(key) ?? (key !== sessionKey ? target.pane(sessionKey) : undefined);
   const access = readSessionMethodScopeAccess(context.gateway.snapshot.hello?.auth, {
     method: "chat.send",
     sessionScope: true,
     session,
   });
   if (
+    homePane() ||
     session?.archived ||
     session?.providerReview ||
     (session && sessionParticipationBlocked(session)) ||
@@ -43,18 +49,17 @@ function homeQuoteAction(actions: ChatSelectionPopupActions, source: HTMLElement
   }
   return (selection: ChatSelectionSource) => {
     const { client } = context.gateway.snapshot;
-    target.open((route, options) => {
-      void context
-        .navigateAndWait(route, options)
+    target.open((ready) => {
+      void ready
         .then(async () => {
           await context.routeOutlet?.settlePresentation();
-          const pane = target.pane();
+          const pane = homePane();
           await pane?.updateComplete;
           await pane?.composerRestored;
           if (
             pane?.composerElement?.disabled !== false ||
             context.gateway.snapshot.client !== client ||
-            target.pane() !== pane ||
+            homePane() !== pane ||
             !pane.stageSelectionComment?.({ ...selection, sessionKey: sourceKey, comment: "" })
           ) {
             throw new UserFacingError(t("chat.messages.homeQuoteFailed"));

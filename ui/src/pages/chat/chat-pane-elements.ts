@@ -1,6 +1,6 @@
+import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { BoardFace } from "../../lib/board/settings.ts";
 import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
-import type { ChatWorkContext } from "./chat-work-context.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
