@@ -41,8 +41,7 @@ export function createDiscordMessageHandler(
   handler.deactivate = async () => {
     accepting = false;
     await Promise.allSettled(activeAdmissions);
-    await dispatcher.deactivate();
-    await ingress.stop();
+    await Promise.all([ingress.stop(), dispatcher.deactivate()]);
   };
   return handler;
 }

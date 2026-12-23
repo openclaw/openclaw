@@ -199,7 +199,7 @@ export function createDiscordMessageDispatcher(
             const ctx = await racePromiseWithAbortSignal(
               () =>
                 preflightMessage(last.data, last.client, {
-                  abortSignal,
+                  abortSignal: ingress.lifecycle?.abortSignal ?? abortSignal,
                   batch: entries.map(
                     (entry) => entry.prepared?.source ?? { message: entry.data.message },
                   ),
@@ -243,49 +243,23 @@ export function createDiscordMessageDispatcher(
               skippedCleanup.delete(cleanupSkipped);
               try {
                 const processAbortSignal =
-                  ctx.abortSignal && lifecycleSignal
-                    ? AbortSignal.any([ctx.abortSignal, lifecycleSignal])
-                    : (ctx.abortSignal ?? lifecycleSignal);
-                const shutdown = new AbortController();
-                const abortTurn = () => shutdown.abort(processAbortSignal?.reason);
-                const detach = () => processAbortSignal?.removeEventListener("abort", abortTurn);
-                let adopted = false;
-                let processing: Promise<void> | undefined;
+                  abortSignal && lifecycleSignal
+                    ? AbortSignal.any([abortSignal, lifecycleSignal])
+                    : (abortSignal ?? lifecycleSignal);
+                const turn = ingress.lifecycle ? ctx : { ...ctx, abortSignal: processAbortSignal };
                 try {
                   await racePromiseWithAbortSignal(async () => {
-                    if (processAbortSignal?.aborted) {
-                      abortTurn();
-                    } else {
-                      processAbortSignal?.addEventListener("abort", abortTurn, { once: true });
-                    }
                     const { processDiscordMessage } = await loadMessageProcessRuntime();
-                    processing = processDiscordMessage(
-                      {
-                        ...ctx,
-                        abortSignal: AbortSignal.any([
-                          admissionLifecycle.abortSignal,
-                          shutdown.signal,
-                        ]),
-                        turnAdoptionLifecycle: {
-                          ...admissionLifecycle,
-                          onAdopted: async () => {
-                            adopted = true;
-                            detach();
-                            try {
-                              await admissionLifecycle.onAdopted();
-                            } catch (error) {
-                              adopted = false;
-                              if (processAbortSignal?.aborted) {
-                                abortTurn();
-                              }
-                              throw error;
-                            }
-                          },
-                        },
-                      },
-                      last.replyEdits?.window,
-                    );
-                    await processing;
+                    try {
+                      await processDiscordMessage(turn, last.replyEdits?.window);
+                    } catch (error) {
+                      if (processAbortSignal?.aborted && !turn.abortSignal?.aborted) {
+                        params.runtime.error(
+                          danger(`discord adopted message run failed: ${String(error)}`),
+                        );
+                      }
+                      throw error;
+                    }
                   }, processAbortSignal);
                   if (processAbortSignal?.aborted) {
                     await ingress.cancel();
@@ -294,22 +268,11 @@ export function createDiscordMessageDispatcher(
                   }
                 } catch (error) {
                   if (processAbortSignal?.aborted) {
-                    void processing?.catch((err: unknown) => {
-                      if (adopted) {
-                        try {
-                          params.runtime.error(
-                            danger(`discord adopted message run failed: ${String(err)}`),
-                          );
-                        } catch {}
-                      }
-                    });
                     await ingress.cancel();
                   } else {
                     await ingress.abandon(error);
                     throw error;
                   }
-                } finally {
-                  detach();
                 }
               } finally {
                 settlePending();
