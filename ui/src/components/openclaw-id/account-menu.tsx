@@ -266,16 +266,12 @@ export function openClawIdMenuEntries(
       : [];
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
-    const setup = status.accountSignIn ? [] : remoteSetupEntries(status);
-    if (setup.length) {
-      return [
-        {
-          kind: "group",
-          id: "openclaw-id-setup",
-          class: "sidebar-openclaw-id__card",
-          items: setup,
-        },
-      ];
+    const items = remoteSetupEntries(status);
+    const setup: MenuEntry[] = items.length
+      ? [{ kind: "group", id: "openclaw-id-setup", class: "sidebar-openclaw-id__card", items }]
+      : [];
+    if (setup.length && !status.accountSignIn) {
+      return setup;
     }
     const blocker = !status.accountSignIn
       ? t("openclawId.signInLocalOnly")
@@ -330,6 +326,7 @@ export function openClawIdMenuEntries(
           </button>
         ),
       },
+      ...setup,
       ...enrollment,
       ...membershipDevices,
       ...(reset ? [reset] : []),

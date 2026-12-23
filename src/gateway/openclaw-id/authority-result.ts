@@ -15,6 +15,9 @@ export type AuthorityAccepted = {
 const setupFailures = {
   linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
   profile_linked: "Your profile already uses a different OpenClaw ID. Sign in with that one.",
+  account_unconfirmed: "Confirm that this OpenClaw ID is yours before it becomes the owner.",
+  setup_account_mismatch:
+    "A different OpenClaw ID started this setup. Sign in with that one to finish.",
   profile_links_changed: "A profile on this Gateway changed during setup. Start setup again.",
   upgrade_members_changed:
     "Check the former members and their roles, then select who to invite again.",

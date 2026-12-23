@@ -79,7 +79,7 @@ export async function prepareRemoteSetup(
   expected: Pick<Target, "accountId" | "hostname" | "audience">,
   guard: () => void,
   started: () => void,
-  credential: () => { idToken?: string } = () => ({}),
+  credential: () => { idToken?: string; ownerAccountId?: string } = () => ({}),
 ) {
   const target = await client.request<Target>("openclawId.authority", {
     action: "setup_key",

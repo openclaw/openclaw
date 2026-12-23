@@ -858,6 +858,9 @@ describe("approved OpenClaw ID account menu", () => {
     const admin = menu(v2({ accountSignIn: "device", remoteAccessSetup: "personal_admin" }));
     expect(admin.text).not.toContain("Set up remote access");
     signOutOfOpenClawId();
+    const member = menu(v2({ accountSignIn: "device" }));
+    expect(member.labels).toContain("Sign in with OpenClaw ID");
+    expect(member.text).toContain("Only an admin can turn on remote access for this claw.");
     const unconfigured = menu(v2({ channel: "local_operator", status: { state: "unconfigured" } }));
     expect(unconfigured.text).toContain("Remote access is not set up for this claw");
     expect(unconfigured.text).not.toContain("ssh");

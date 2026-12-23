@@ -61,6 +61,8 @@ const config = {
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 let onConfirm = async () => {};
 let sub = "account-pat";
+let accountEmail = email;
+let publishStatus = 201;
 
 beforeEach(() => {
   vi.stubGlobal("fetch", network);
@@ -84,7 +86,14 @@ beforeEach(() => {
         });
       case "/token": {
         const exp = Math.floor(Date.now() / 1000) + 3600;
-        const claims = { iss: issuerUrl, aud: "control-ui", sub, exp, email, email_verified: true };
+        const claims = {
+          iss: issuerUrl,
+          aud: "control-ui",
+          sub,
+          exp,
+          email: accountEmail,
+          email_verified: true,
+        };
         return Response.json({ id_token: `${part({ alg: "ES256" })}.${part(claims)}.sig` });
       }
       case "/v1/sessions":
@@ -95,7 +104,7 @@ beforeEach(() => {
       case "/v2/claws": {
         expect(typeof init?.body).toBe("string");
         const delivery = (await readStoredClaw())?.client_trust?.delivery;
-        return Response.json(delivery?.pending?.target, { status: 201 });
+        return Response.json(delivery?.pending?.target, { status: publishStatus });
       }
       default:
         return new Response(null, { status: 503 });
@@ -153,20 +162,21 @@ async function start(stateDir: string) {
     const poll = { action: "device_poll", state: payload.state };
     return (await call(poll, "openclawId.account")).payload.idToken as string;
   };
-  const prepare = async (idToken: string) => {
-    const { payload: target } = await call({ action: "setup_key", hostname, idToken });
+  const prepare = async (idToken: string, owner: { ownerAccountId?: string } = {}) => {
+    const { payload: target } = await call({ action: "setup_key", hostname, idToken, ...owner });
     const issued = await issueOwnerKit(target, target.gatewayKeyId, nativeRecoveryMlDsa87);
     const keys = {
       ownerKey: issued.publicKey,
       rootPin: issued.context.rootPin,
       recoveryKey: await clientRecoveryPublicKey(issued.kit, issued.context, nativeRecoveryMlDsa87),
     };
-    const { payload } = await call({ action: "setup_prepare", keys, idToken });
+    const { payload } = await call({ action: "setup_prepare", keys, idToken, ...owner });
     const plan = await prepareClawBinding(payload.request);
     return {
       action: "setup_commit",
       confirmed: true,
       idToken,
+      ...owner,
       enrollmentCode: "code",
       ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
       bindingDigest: plan.bindingDigest,
@@ -183,6 +193,8 @@ afterEach(() => {
   network.mockReset();
   onConfirm = async () => {};
   sub = "account-pat";
+  accountEmail = email;
+  publishStatus = 201;
 });
 
 it("lets an admin on a personal sign-in set up v2 and links their own profile", async ({
@@ -198,6 +210,54 @@ it("lets an admin on a personal sign-in set up v2 and links their own profile", 
     expect(result).toMatchObject({ ok: true, payload: { published: true, profileLink: "linked" } });
     expect((await readStoredClaw())?.client_trust?.publicBinding?.accountId).toBe(sub);
     expect((await readOpenClawIdLinkedProfile(sub))?.profileId).toBe(profile.id);
+  } finally {
+    await service.stop();
+  }
+});
+
+it("needs the admin to confirm an OpenClaw ID it can't match to them", async ({ state }) => {
+  accountEmail = "someone@example.test";
+  const { service, call, signIn, prepare } = await start(state.stateDir);
+  try {
+    const idToken = await signIn();
+    for (const ownerAccountId of [undefined, "another-account"]) {
+      expect(await call({ action: "setup_key", hostname, idToken, ownerAccountId })).toMatchObject({
+        ok: false,
+        code: "account_unconfirmed",
+      });
+    }
+    const commit = await prepare(idToken, { ownerAccountId: sub });
+    const { ownerAccountId: _confirmed, ...unconfirmed } = commit;
+    expect(await call(unconfirmed)).toMatchObject({ ok: false, code: "account_unconfirmed" });
+    expect(await readStoredClaw()).toBeUndefined();
+    expect(await call(commit)).toMatchObject({
+      ok: true,
+      payload: { published: true, profileLink: "link_approval_required" },
+    });
+  } finally {
+    await service.stop();
+  }
+});
+
+it("tells another account that it can't finish an interrupted setup", async ({ state }) => {
+  publishStatus = 503;
+  const { service, call, signIn, prepare } = await start(state.stateDir);
+  try {
+    const commit = await prepare(await signIn());
+    expect((await call(commit)).ok).toBe(false);
+    const { pendingSetup } = (await call({}, "openclawId.status")).payload;
+    const { bindingDigest } = pendingSetup;
+    const resume = {
+      action: "setup_resume",
+      bindingDigest,
+      enrollmentCode: "code",
+      confirmed: true,
+    };
+    sub = "account-other";
+    expect(await call({ ...resume, idToken: await signIn() })).toMatchObject({
+      ok: false,
+      code: "setup_account_mismatch",
+    });
   } finally {
     await service.stop();
   }

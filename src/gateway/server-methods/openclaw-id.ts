@@ -29,7 +29,11 @@ import {
   hasCurrentPersonalGatewaySource,
   resolveAuthenticatedPersonalGatewayProfileId,
 } from "./gateway-personal-caller.js";
-import { existingProfileLink, resolveVerifiedProfileLink } from "./openclaw-id-profile-link.js";
+import {
+  existingProfileLink,
+  matchesConnectionEmail,
+  resolveVerifiedProfileLink,
+} from "./openclaw-id-profile-link.js";
 import {
   auditRemoteAccessSetup,
   prepareRemoteAccessSetup,
@@ -197,13 +201,17 @@ async function linkRunnerProfile(
   }
 }
 
-/** The held sign-in this admin obtained through this Gateway, if it can only be their own. */
+/**
+ * The held sign-in this admin obtained through this Gateway. An account that neither a profile link
+ * nor a verified email ties to them can become the owner only after they confirm it by ID.
+ */
 async function verifySetupAccount(
   opts: GatewayRequestHandlerOptions,
   setup: RemoteAccessSetup,
-  idToken: unknown,
+  action: SetupAction,
+  params: Record<string, unknown>,
 ): Promise<OpenClawIdAccount | OpenClawIdSignInRefusal> {
-  const held = verifyHeldOpenClawIdSignIn(opts, idToken);
+  const held = verifyHeldOpenClawIdSignIn(opts, params.idToken);
   if ("ok" in held) {
     return held;
   }
@@ -213,6 +221,14 @@ async function verifySetupAccount(
   const existing = await existingProfileLink(held.owner, held.account.sub);
   if (existing && existing !== "linked") {
     throw new OpenClawIdSetupError(existing);
+  }
+  if (
+    action !== "setup_resume" &&
+    !existing &&
+    !matchesConnectionEmail(opts.client, held.account) &&
+    params.ownerAccountId !== held.account.sub
+  ) {
+    throw new OpenClawIdSetupError("account_unconfirmed");
   }
   return held.account;
 }
@@ -224,11 +240,12 @@ const SETUP_ACTIONS = [
   "setup_resume",
   "setup_cancel",
 ] as const;
+type SetupAction = (typeof SETUP_ACTIONS)[number];
 
 async function handleSetup(
   opts: GatewayRequestHandlerOptions,
   service: OpenClawIdService,
-  action: (typeof SETUP_ACTIONS)[number],
+  action: SetupAction,
   params: Record<string, unknown>,
 ) {
   const connection = opts.client?.connectionSignal;
@@ -255,7 +272,7 @@ async function handleSetup(
         }
       } else {
         const linksUnchanged = captureResidentProfileLinks();
-        const account = await verifySetupAccount(opts, setup, params.idToken);
+        const account = await verifySetupAccount(opts, setup, action, params);
         if ("ok" in account) {
           fail(account.code);
           refuse(opts, account);
@@ -269,10 +286,8 @@ async function handleSetup(
         setup.assertCurrent();
         flow.signedIn(connection, account);
       }
-      if (!saves) {
-        const { idToken: _idToken, ...rest } = params;
-        input = rest;
-      }
+      const { idToken, ownerAccountId: _ownerAccountId, ...rest } = params;
+      input = saves ? { ...rest, idToken } : rest;
     }
     const request = readGatewayRequestMutationAuthority(opts);
     const result =

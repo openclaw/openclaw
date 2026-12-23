@@ -17,6 +17,7 @@ import { createSolidApplicationContextProvider } from "../../test-helpers/solid-
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as confirm from "../confirm-dialog.ts";
+import * as deviceSignIn from "./device-sign-in-dialog.tsx";
 import { OpenClawIdNotifications } from "./notifications.tsx";
 import { remoteSetupAction } from "./remote-setup-banner.tsx";
 import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
@@ -1082,6 +1083,47 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   expect(request.mock.calls.filter(([, params]) => params.action === "setup_cancel")).toHaveLength(
     2,
   );
+});
+
+it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", async () => {
+  const remote: OpenClawIdStatusResult = {
+    ...first,
+    channel: null,
+    owner: false,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  };
+  vi.spyOn(deviceSignIn, "showDeviceSignInDialog").mockResolvedValue({
+    signedIn: {
+      sub: "owner",
+      idToken: "held",
+      email: "pat@example.test",
+      name: null,
+      exp: Date.now() / 1000 + 360,
+    },
+  });
+  mockPrepared(Date.now() + 60_000);
+  const prepare = vi.mocked(setup.prepareRemoteSetup);
+  const refused = { details: { code: "account_unconfirmed" } };
+  prepare.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+  const ask = vi
+    .spyOn(confirm, "showConfirmDialog")
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  open(remote, remote);
+  await click("Continue");
+  for (const attempt of [1, 2]) {
+    await click("Sign in with OpenClaw ID");
+    if (attempt === 1) {
+      await click("Check name");
+    }
+    await click("Continue");
+    await waitForSolid(() => expect(ask).toHaveBeenCalledTimes(attempt));
+  }
+  expect(ask.mock.calls[0]?.[0].message).toContain("pat@example.test");
+  await shows("Save your recovery kit");
+  expect(prepare.mock.calls.map((call) => call[4]?.())).toHaveLength(3);
+  expect(prepare.mock.lastCall?.[4]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
 });
 
 it("says a profile changed when the Gateway refuses to save setup", async () => {

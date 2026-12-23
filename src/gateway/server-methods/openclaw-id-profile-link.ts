@@ -12,7 +12,7 @@ function connectionVerifiedEmail(client: GatewayRequestHandlerOptions["client"])
   return classified.kind === "email" ? normalizeProfileEmail(classified.email) : undefined;
 }
 
-function matchesConnectionEmail(
+export function matchesConnectionEmail(
   client: GatewayRequestHandlerOptions["client"],
   account: OpenClawIdAccount,
 ) {

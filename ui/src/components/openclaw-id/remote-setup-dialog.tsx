@@ -42,6 +42,8 @@ function upgradeFailure(error: unknown) {
       return "profilePage.openclawId.linkedElsewhere";
     case "profile_linked":
       return "profilePage.openclawId.profileLinked";
+    case "setup_account_mismatch":
+      return "openclawId.remoteResumeAccount";
     case "profile_links_changed":
       return "openclawId.remoteProfilesChanged";
     case "upgrade_requires_https":
@@ -218,6 +220,7 @@ export function showRemoteSetupDialog(options: Options) {
       const usesDeviceCode = options.status.accountSignIn === "device";
       const dialogLifetime = new AbortController();
       let account: OpenClawIdSignedIn;
+      let ownerAccountId: string | undefined;
       let enrollmentCode: string;
       let checkAccount: () => void;
       let attempt = false;
@@ -549,6 +552,7 @@ export function showRemoteSetupDialog(options: Options) {
               : {}),
             confirmed: true,
             idToken: account.idToken,
+            ...(setup && ownerAccountId ? { ownerAccountId } : {}),
             enrollmentCode,
           });
           attempt = false;
@@ -579,7 +583,21 @@ export function showRemoteSetupDialog(options: Options) {
           await refresh();
         }
       };
-      const prepare = async () => {
+      const credential = () =>
+        usesDeviceCode
+          ? { idToken: account.idToken, ...(ownerAccountId ? { ownerAccountId } : {}) }
+          : {};
+      const confirmOwner = async () => {
+        const confirmed = await showConfirmDialog({
+          title: t("openclawId.remoteOwnerTitle"),
+          message: t("openclawId.remoteOwnerBody", { account: account.email ?? account.sub }),
+          confirmLabel: t("openclawId.remoteOwnerConfirm"),
+        });
+        guard();
+        ownerAccountId = confirmed ? account.sub : undefined;
+        return confirmed;
+      };
+      const prepare = async (): Promise<void> => {
         guard();
         const address = hostname();
         if (!upgrade() && !checked()?.available) {
@@ -596,20 +614,33 @@ export function showRemoteSetupDialog(options: Options) {
           throw new Error("Missing address");
         }
         const upgrading = Boolean(upgrade());
-        const setup = await prepareRemoteSetup(
-          client,
-          {
-            hostname: address,
-            accountId: account.sub,
-            audience: new URL(status().services.discoveryUrl ?? "").origin,
-          },
-          guard,
-          () => {
-            attempt = true;
-            options.attempt(upgrading);
-          },
-          () => (usesDeviceCode ? { idToken: account.idToken } : {}),
-        );
+        let setup: Setup;
+        try {
+          setup = await prepareRemoteSetup(
+            client,
+            {
+              hostname: address,
+              accountId: account.sub,
+              audience: new URL(status().services.discoveryUrl ?? "").origin,
+            },
+            guard,
+            () => {
+              attempt = true;
+              options.attempt(upgrading);
+            },
+            credential,
+          );
+        } catch (error) {
+          if (openClawIdErrorCode(error) !== "account_unconfirmed" || ownerAccountId) {
+            throw error;
+          }
+          if (await confirmOwner()) {
+            await prepare();
+          } else {
+            setStep("sign");
+          }
+          return;
+        }
         attempt = true;
         setPrepared(setup);
         setStep("kit");
