@@ -1259,6 +1259,53 @@ class ChatControllerReconnectRestoreTest {
     }
 
   @Test
+  fun queuedHistoryTerminalsRetireOnlyTheirInputWithoutTranscriptResurrection() =
+    runTest {
+      for (terminalEvent in listOf("chat", "agent", "sessions.changed")) {
+        val gateway = ScriptedGateway(json)
+        val queuedHistory =
+          """{"sessionId":"session-1","sessionInfo":{"key":"main","agentId":"main","hasActiveRun":false,"activeRunIds":[]},"messages":[],"pendingInputs":{"items":[{"runId":"queued-a","state":"queued"},{"runId":"queued-b","state":"queued"}]}}"""
+        gateway.respondWith("chat.history", queuedHistory)
+        val controller = newScopedController(gateway)
+        controller.load("main")
+        runCurrent()
+        assertEquals(0, controller.pendingRunCount.value)
+        assertTrue(controller.selectedActiveRunPresentation.value.hasConfirmedRun)
+
+        controller.handleGatewayEvent("chat", chatTerminalPayload("agent:other:main", "queued-a", seq = 1))
+        assertTrue("Another owner cannot retire current queued work", controller.selectedActiveRunPresentation.value.hasConfirmedRun)
+
+        val delayedTranscript = CompletableDeferred<String>()
+        gateway.respond("chat.history") { delayedTranscript.await() }
+        try {
+          for ((index, runId) in listOf("queued-a", "queued-b").withIndex()) {
+            controller.handleGatewayEvent(
+              terminalEvent,
+              when (terminalEvent) {
+                "chat" -> chatTerminalPayload("main", runId, seq = 2)
+                "agent" -> """{"sessionKey":"main","runId":"$runId","seq":2,"stream":"lifecycle","data":{"phase":"end"}}"""
+                else -> """{"sessionKey":"main","agentId":"main","runId":"$runId","phase":"end","session":{"key":"main","agentId":"main","hasActiveRun":false,"activeRunIds":[]}}"""
+              },
+            )
+            controller.handleGatewayEvent(
+              "sessions.changed",
+              """{"session":{"key":"main","agentId":"main","hasActiveRun":false,"activeRunIds":[]}}""",
+            )
+            assertEquals("Only the unfinished sibling stays confirmed: $terminalEvent", index == 0, controller.selectedActiveRunPresentation.value.hasConfirmedRun)
+            assertEquals(0, controller.pendingRunCount.value)
+            controller.handleGatewayEvent("sessions.changed", """{"sessionKey":"main","agentId":"main","phase":"message"}""")
+            runCurrent()
+          }
+        } finally {
+          delayedTranscript.complete(queuedHistory)
+        }
+        runCurrent()
+        assertFalse("Transcript-only queued data cannot restore settled work", controller.selectedActiveRunPresentation.value.hasConfirmedRun)
+        assertEquals(0, controller.pendingRunCount.value)
+      }
+    }
+
+  @Test
   fun transcriptRefreshCannotConfirmWatchdogRunState() =
     runTest {
       val gateway = ScriptedGateway(json)

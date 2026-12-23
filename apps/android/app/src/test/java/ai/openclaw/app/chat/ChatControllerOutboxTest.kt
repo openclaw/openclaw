@@ -395,11 +395,12 @@ class ChatControllerOutboxTest {
     scope: CoroutineScope,
     gateway: FakeGateway,
     outbox: ChatCommandOutbox,
+    requestGateway: suspend (String, String?) -> String = gateway::request,
   ): ChatController =
     ChatController(
       scope = scope,
       json = json,
-      requestGateway = gateway::request,
+      requestGateway = requestGateway,
       gatewayAdvertisesCapability = { it == "session-scoped-model-catalog" },
       captureRequestLease = gateway::captureRequestLease,
       cacheScope = { ChatCacheScope(gatewayId = "gateway-test", connectionGeneration = 1L) },
@@ -625,9 +626,18 @@ class ChatControllerOutboxTest {
       for (status in listOf("started", "in_flight", "ok")) {
         val gateway = FakeGateway()
         val outbox = TestCommandOutbox(this)
-        val chat = controller(this, gateway, outbox)
+        val historyAfterAck = CompletableDeferred<Unit>()
+        val releaseHistory = CompletableDeferred<Unit>()
+        val chat =
+          controller(backgroundScope, gateway, outbox) { method, params ->
+            if (method == "chat.history" && gateway.sentMessages.isNotEmpty()) {
+              historyAfterAck.complete(Unit)
+              releaseHistory.await()
+            }
+            gateway.request(method, params)
+          }
         chat.load("main")
-        advanceUntilIdle()
+        runCurrent()
         chat.sendMessageAwaitAcceptance(
           message = status,
           thinkingLevel = "off",
@@ -636,9 +646,20 @@ class ChatControllerOutboxTest {
 
         gateway.online = true
         gateway.sendResponse = { key -> """{"runId":"$key","status":"$status"}""" }
-        chat.handleGatewayEvent("health", null)
-        advanceUntilIdle()
-
+        val beforeAckTime = testScheduler.currentTime
+        try {
+          chat.handleGatewayEvent("health", null)
+          runCurrent()
+          historyAfterAck.await()
+          assertEquals("ACK settlement must not wait for recovery", beforeAckTime, testScheduler.currentTime)
+          assertEquals("Terminal ACK is not active work: $status", status != "ok", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
+          assertEquals(if (status == "ok") 0 else 1, chat.pendingRunCount.value)
+          assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+        } finally {
+          releaseHistory.complete(Unit)
+        }
+        runCurrent()
+        chat.outboxItems.first { it.isEmpty() }
         assertEquals(listOf(status), gateway.sentMessages)
         assertTrue(chat.outboxItems.value.isEmpty())
       }
@@ -3496,10 +3517,19 @@ class ChatControllerOutboxTest {
     outboxTest {
       seed(id = "consumed", text = "delivered", createdAtMs = System.currentTimeMillis(), status = ChatOutboxStatus.Accepted)
       gateway.online = true
+      gateway.offPageRunId = "consumed"
+      val chat = controller()
+      chat.outboxItems.first { items -> items.any { it.id == "consumed" && it.status == ChatOutboxStatus.Accepted } }
+      chat.load("main")
+      runCurrent()
+      assertTrue(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
+
+      gateway.offPageRunId = null
       gateway.consumedRunId = "consumed"
-      controller().handleGatewayEvent("health", null)
-      advanceUntilIdle()
+      advanceTimeBy(121_000)
+      runCurrent()
       assertTrue(outbox.rows().isEmpty())
+      assertFalse("Consumed orphan retires confirmation without refresh", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 
@@ -3546,9 +3576,7 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
       assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, outbox.rows().getValue(queuedId).lastError)
-      chat.refresh()
-      runCurrent()
-      assertFalse(chat.selectedActiveRunPresentation.value.hasConfirmedRun)
+      assertFalse("Parked orphan retires confirmation without refresh", chat.selectedActiveRunPresentation.value.hasConfirmedRun)
       assertTrue(gateway.sentMessages.isEmpty())
     }
 }
