@@ -829,8 +829,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         ? await prepareRemoteAccessSetup(opts)
         : undefined;
     const setup = prepared && !("ok" in prepared) ? prepared : undefined;
-    const publication =
-      setup && link.linked ? (await service.linkStatus()).publication : undefined;
+    const publication = setup && link.linked ? (await service.linkStatus()).publication : undefined;
     const principal = opts.client?.internal?.openclawIdPrincipal;
     const owner =
       ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
