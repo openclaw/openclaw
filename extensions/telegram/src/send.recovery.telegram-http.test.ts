@@ -403,7 +403,9 @@ describe("Telegram send recovery conformance over HTTP", () => {
     "keeps album recovery and caption ordering under %s",
     async (outcome) => {
       rejections.push(
-        outcome === "photo-rejected" ? "Bad Request: PHOTO_INVALID_DIMENSIONS" : writeForbidden,
+        ...(outcome === "photo-rejected"
+          ? ["Bad Request: PHOTO_INVALID_DIMENSIONS"]
+          : Array<string>(4).fill(writeForbidden)),
       );
       if (outcome === "photo-rejected") {
         rejections.push("Bad Request: PHOTO_INVALID_DIMENSIONS");
@@ -411,7 +413,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
       const sending = deliver([{ text: "x".repeat(1100), mediaUrls: photos.slice(0, 2) }]);
       if (outcome === "unrelated-rejection") {
         await expect(sending).rejects.toThrow("CHAT_WRITE_FORBIDDEN");
-        expectMethods("sendMediaGroup");
+        expectMethods("sendMediaGroup", "sendPhoto", "sendPhoto", "sendMessage");
       } else {
         const result = await sending;
         expectMethods("sendMediaGroup", "sendPhoto", "sendDocument", "sendPhoto", "sendMessage");
@@ -469,12 +471,8 @@ describe("Telegram send recovery conformance over HTTP", () => {
     "settles a voice reply with %s provider outcome and mirrors only accepted content",
     async (outcome) => {
       const overlong = outcome === "caption-too-long";
-      const failure =
-        outcome === "unrelated"
-          ? "CHAT_WRITE_FORBIDDEN"
-          : outcome === "missing-fallback"
-            ? "VOICE_MESSAGES_FORBIDDEN"
-            : undefined;
+      const missingFallback = outcome === "missing-fallback";
+      const failure = outcome === "unrelated" ? "CHAT_WRITE_FORBIDDEN" : undefined;
       hooks({
         hookName: "message_sending",
         handler: (event: { content: string }) =>
@@ -483,7 +481,11 @@ describe("Telegram send recovery conformance over HTTP", () => {
       if (overlong) {
         rejections.push("Bad Request: caption is too long", "", emptyMessage, emptyMessage);
       } else if (outcome !== "accepted") {
-        rejections.push(outcome === "unrelated" ? writeForbidden : "VOICE_MESSAGES_FORBIDDEN");
+        rejections.push(
+          ...(outcome === "unrelated"
+            ? Array<string>(3).fill(writeForbidden)
+            : Array<string>(missingFallback ? 2 : 1).fill("VOICE_MESSAGES_FORBIDDEN")),
+        );
       }
       const mirror = vi.fn();
       const recordingAt: number[] = [];
@@ -515,17 +517,23 @@ describe("Telegram send recovery conformance over HTTP", () => {
           ...(overlong ? { receipt: { platformMessageIds: ["2"] } } : {}),
         });
         expect(mirror).toHaveBeenCalledExactlyOnceWith({
-          text: overlong ? undefined : "Allowed fallback",
-          mediaUrls: outcome === "forbidden" ? undefined : [voicePath],
+          text: missingFallback
+            ? expect.stringContaining("Delivery failed")
+            : overlong
+              ? undefined
+              : "Allowed fallback",
+          mediaUrls: outcome === "forbidden" || missingFallback ? undefined : [voicePath],
         });
       }
-      expect(recordingAt).toEqual([0]);
+      expect(recordingAt).toEqual(failure || missingFallback ? [0, 1] : [0]);
       expectMethods(
         ...(overlong
           ? ["sendVoice", "sendVoice", "sendMessage", "sendMessage"]
           : outcome === "forbidden"
             ? ["sendVoice", "sendMessage"]
-            : ["sendVoice"]),
+            : outcome === "accepted"
+              ? ["sendVoice"]
+              : ["sendVoice", "sendVoice", "sendMessage"]),
       );
       expect(requests[overlong ? 1 : 0]!.fields.caption).toBeUndefined();
       if (outcome === "forbidden") {
@@ -609,7 +617,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     },
   );
   it("keeps accepted media and voice fallback text receipts when later media is rejected", async () => {
-    rejections.push("", "VOICE_MESSAGES_FORBIDDEN", "", writeForbidden);
+    rejections.push("", "VOICE_MESSAGES_FORBIDDEN", "", ...Array<string>(3).fill(writeForbidden));
     const mirror = vi.fn();
     const sending = deliver(
       [
@@ -623,8 +631,7 @@ describe("Telegram send recovery conformance over HTTP", () => {
     );
     await expectPartial(sending, ["1", "3"]);
     expect(mirror).not.toHaveBeenCalled();
-    expect(requests[1]!.method).toBe("sendVoice");
-    expect(requests[2]!.method).toBe("sendMessage");
+    expectMethods("sendPhoto", "sendVoice", "sendMessage", "sendPhoto", "sendPhoto", "sendMessage");
   });
 
   it.each([false, true])(
