@@ -160,24 +160,24 @@ describe("Reef receipt read durability", () => {
 
 describe("ReefMessageFlow delivery receipts", () => {
   it("settles identical reviewed turns by their own IDs without resending", async () => {
-    const { flow, relay, stores, peerKeys } = await createFlow({
-      verdicts: [{ ...allow, decision: "review" }],
-    });
-    const ids = ["01JZ0000000000000000000131", "01JZ0000000000000000000132"];
+    const verdicts = [{ ...allow, decision: "review" as const }];
+    const { flow, relay, stores, peerKeys, trusted } = await createFlow({ verdicts });
+    const [sent, refused] = ["01JZ0000000000000000000131", "01JZ0000000000000000000132"] as const;
     const send = (messageId: string) => flow.send("alice", "expected body", { messageId });
-    for (const id of ids) {
+    for (const id of [sent, refused]) {
       await expect(send(id)).rejects.toMatchObject({ reviewOutcome: "pending" });
     }
     const reviews = await stores.reviews.list();
     await Promise.all(reviews.map((review) => flow.decideReview(review.approvalDigest, true)));
-    for (const id of ids) {
-      const receipt = signedReceipt(peerKeys, id, "expected body", { status: "accepted" });
-      await flow.processEntries([receiptEntry(receipt)]);
-      await expect(send(id)).resolves.toBe(id);
-    }
-    const { config } = flow.options;
-    flow.options.config = { ...config, guard: { ...config.guard!, policyVersion: "v2" } };
-    await expect(send(ids[0]!)).resolves.toBe(ids[0]);
+    const receipt = signedReceipt(peerKeys, sent, "expected body", { status: "accepted" });
+    const refusal = signedReceipt(peerKeys, refused);
+    const notices = await flow.processEntries([receiptEntry(receipt), receiptEntry(refusal, 2)]);
+    await expect.soft(send(refused)).rejects.toThrow("Reef rejected");
+    await createReceiptNotifier(async () => {}).notifyRejections(notices);
+    expect(await trusted.readOutboundDelivery("alice", refused)).toBeUndefined();
+    await expect(send(refused)).rejects.toThrow("Reef rejected");
+    flow.options.config.guard!.policyVersion = "v2";
+    await expect(send(sent)).resolves.toBe(sent);
     expect(relay.sendEnvelope).toHaveBeenCalledTimes(2);
   });
 

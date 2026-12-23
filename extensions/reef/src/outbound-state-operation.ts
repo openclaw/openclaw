@@ -40,7 +40,7 @@ import {
 
 export type ReefOutboundFailure =
   | { kind: "unapproved" | "review-expired" | "peer-changed" | "duplicate" }
-  | { kind: "awaiting-receipt" }
+  | { kind: "awaiting-receipt" | "rejected" }
   | { kind: "review-capacity" }
   | { kind: "composition-failed" }
   | {
@@ -94,7 +94,7 @@ export type ReefOutboundOperations = {
           resendDisabled?: true;
         }
       | { kind: "continue"; cursor: ReefAuditCursor }
-      | { kind: "confirmed" }
+      | { kind: "accepted" }
       | ReefOutboundFailure;
   };
   finish: {
@@ -259,13 +259,12 @@ export function runReefOutboundOperation(
       if (!input.resumeReview && resumed?.value.approved && !resumed.value.recipient) {
         const saved = ReefOutboundDeliverySchema.parse(delivery);
         if (
-          !saved.rejection &&
           saved.bodyHash === proposalHash &&
           matchesReefPeerIdentity(friend, saved.recipient) &&
           saved.sentAt &&
           now < saved.sentAt + REEF_ENVELOPE_MAX_AGE_SECONDS * 1000
         ) {
-          return { kind: "awaiting-receipt" };
+          return { kind: saved.rejection ? "rejected" : "awaiting-receipt" };
         }
       }
       return { kind: "duplicate" };
@@ -280,7 +279,7 @@ export function runReefOutboundOperation(
           ? { id: input.id, bodyHash: proposalHash, signingKey: friend.ed25519PublicKey }
           : undefined,
       );
-      if (saved?.kind === "continue" || saved?.kind === "confirmed") {
+      if (saved && saved.kind !== "found") {
         return saved;
       }
       if (!saved && !input.resumeReview) {

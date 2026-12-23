@@ -179,10 +179,9 @@ export function findReefProposal(
       isRecord(payload.receipt) &&
       payload.receipt.id === confirmation.id &&
       verifyReceipt(payload.receipt, confirmation.signingKey) &&
-      payload.receipt.bodyHash === confirmation.bodyHash &&
-      payload.receipt.status === "accepted"
+      payload.receipt.bodyHash === confirmation.bodyHash
     ) {
-      return { kind: "confirmed" as const };
+      return { kind: payload.receipt.status };
     }
     if (
       type === "proposal" &&

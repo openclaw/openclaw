@@ -85,6 +85,8 @@ function rejectOutcome(outcome: ReefOutboundFailure, peer: string, id: string): 
       throw new ReefPeerTrustChangedError(peer);
     case "awaiting-receipt":
       throw new ReefReviewPendingError("Reef is waiting for confirmation of this message.");
+    case "rejected":
+      throw new ReefOutboundRejectedError("Your friend’s Reef rejected this message.");
     case "duplicate":
       throw new Error(`Duplicate outbound Reef delivery id ${id}`);
     case "review-capacity":
@@ -339,7 +341,7 @@ export class ReefMessageFlow {
         preparation = await prepare(preparation.value.cursor);
       }
       preparation.assertCurrent();
-      if (preparation.value.kind === "confirmed") {
+      if (preparation.value.kind === "accepted") {
         return id;
       }
       if (preparation.value.kind !== "prepared") {
