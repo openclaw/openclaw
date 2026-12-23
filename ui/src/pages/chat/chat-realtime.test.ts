@@ -274,16 +274,81 @@ it.each([false, true])(
 it("retires the completed provider call and accepts a new Talk start on the next tap", async () => {
   const first = await start();
   first.callbacks.onStatus?.("listening");
+  transcript(first.callbacks, "Keep this caption");
   first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
   expect(read()).toMatchObject({
     realtimeTalkSession: null,
     realtimeTalkActive: false,
     realtimeTalkStatus: "idle",
+    realtimeTalkDetail: "The remote Talk session ended.",
   });
+  expect(entries().map((entry) => entry.text)).toEqual(["Keep this caption"]);
   await state.toggleRealtimeTalk();
   expect(startSpy).toHaveBeenCalledTimes(2);
   expect(read().realtimeTalkSession).not.toBeNull();
 });
+
+it("shows a late transcript error from the completed call without reactivating it", async () => {
+  const first = await start();
+  transcript(first.callbacks, "Saved locally");
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  first.callbacks.onStatus?.("error", "Voice transcript could not be saved");
+  expect(read()).toMatchObject({
+    realtimeTalkStatus: "error",
+    realtimeTalkDetail: "Voice transcript could not be saved",
+    realtimeTalkActive: false,
+    realtimeTalkSession: null,
+  });
+  expect(entries().map((entry) => entry.text)).toEqual(["Saved locally"]);
+  dismissRealtimeTalkError(state);
+  expect(read()).toMatchObject({ realtimeTalkStatus: "idle", realtimeTalkDetail: null });
+  expect(entries().map((entry) => entry.text)).toEqual(["Saved locally"]);
+});
+
+it("ignores an earlier call's save error after another call completes", async () => {
+  const first = await start();
+  first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  const second = await start();
+  second.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+  first.callbacks.onStatus?.("error", "Stale transcript failure");
+  expect(read()).toMatchObject({
+    realtimeTalkStatus: "idle",
+    realtimeTalkDetail: "The remote Talk session ended.",
+    realtimeTalkSession: null,
+  });
+});
+
+it.each(
+  ["same", "replacement", "replacement-ended", "navigation", "disconnect"].flatMap((owner) =>
+    [false, true].map((failed) => ({ owner, failed })),
+  ),
+)(
+  "scopes late status to the ended conversation ($owner, failed: $failed)",
+  async ({ owner, failed }) => {
+    const first = await start();
+    first.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+    if (owner === "replacement" || owner === "replacement-ended") {
+      const second = await start();
+      if (owner === "replacement-ended") {
+        second.callbacks.onTalkEvent?.({ type: "session.closed", outcome: "completed" });
+      }
+    } else if (owner === "navigation") {
+      state.sessionKey = "other";
+    } else if (owner === "disconnect") {
+      state.connected = false;
+    }
+    const previous = read();
+    first.callbacks.onStatus?.(failed ? "error" : "idle", failed ? "Save failed" : undefined);
+    if (owner === "same" && failed) {
+      expect(read()).toMatchObject({
+        realtimeTalkDetail: "Save failed",
+        realtimeTalkActive: false,
+      });
+    } else {
+      expect(read()).toBe(previous);
+    }
+  },
+);
 
 it("requires explicit one-shot consent and preserves the saved microphone for later calls", async () => {
   configure({ realtimeTalkInputDeviceId: "usb-mic" });

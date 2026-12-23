@@ -161,7 +161,9 @@ export function dismissRealtimeTalkError(state: ChatRealtimeState) {
   if (state.realtimeTalk.snapshot.realtimeTalkStatus !== "error") {
     return;
   }
-  stopChatRealtimeTalk(state);
+  stopChatRealtimeTalk(state, {
+    preserveConversation: !state.realtimeTalk.snapshot.realtimeTalkSession,
+  });
 }
 
 export function attachChatRealtimePageActions(
