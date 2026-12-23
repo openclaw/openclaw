@@ -1,3 +1,4 @@
+import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
@@ -19,7 +20,7 @@ function filterMoonshotEnvDiscovery(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
   pluginIds: string[],
-  selectedProviderPlugins?: string[],
+  selectedProviderIds?: ReadonlySet<string>,
 ): string[] {
   if (
     !env.KIMI_API_KEY?.trim() ||
@@ -30,14 +31,20 @@ function filterMoonshotEnvDiscovery(
   ) {
     return pluginIds;
   }
+  const providerIds = selectedProviderIds ?? collectConfiguredModelProviderSelectionIds(cfg);
   const kimiConfigured =
     cfg.plugins?.entries?.kimi !== undefined ||
-    (
-      selectedProviderPlugins ??
-      resolveOfficialExternalProviderPluginIds({
-        providerIds: collectConfiguredModelProviderSelectionIds(cfg),
-      })
-    ).includes("kimi");
+    ["kimi", "kimi-coding"].some((id) => {
+      if (!providerIds.has(id)) {
+        return false;
+      }
+      const baseUrl = findNormalizedProviderValue(cfg.models?.providers, id)?.baseUrl?.trim();
+      if (!baseUrl) {
+        return true;
+      }
+      const url = URL.parse(baseUrl);
+      return url?.origin === "https://api.kimi.com" && /^\/coding(?:\/v1)?\/?$/.test(url.pathname);
+    });
   return kimiConfigured ? pluginIds.filter((id) => id !== "moonshot") : pluginIds;
 }
 
@@ -48,14 +55,13 @@ export function collectConfiguredOfficialProviderPluginIds(params: {
   const configuredProviderIds = collectConfiguredModelProviderSelectionIds(params.cfg);
   const configuredMediaProviderIds = collectConfiguredMediaProviderSelectionIds(params.cfg);
   const env = params.env ?? process.env;
-  const selected = resolveOfficialExternalProviderPluginIds({ providerIds: configuredProviderIds });
   const pluginIds = new Set([
-    ...selected,
+    ...resolveOfficialExternalProviderPluginIds({ providerIds: configuredProviderIds }),
     ...filterMoonshotEnvDiscovery(
       params.cfg,
       env,
       resolveOfficialExternalProviderPluginIdsForEnv(env),
-      selected,
+      configuredProviderIds,
     ),
     ...resolveOfficialExternalProviderContractPluginIds({
       contract: "mediaUnderstandingProviders",
