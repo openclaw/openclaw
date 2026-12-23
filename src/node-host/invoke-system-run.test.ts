@@ -1855,6 +1855,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       'node -p 17; bash -c "command bash -c true"',
       "x=local; f() { node -p 17; }; export -f f; exec bash -c f",
       'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+      'x=local; set -e; trap "node -p 17" EXIT; unset UID; trap - EXIT',
       "x=local; f() { node -e 0; }; f",
       "x=local; f() { node -e 0; }; export -f f; bash -c f",
       "x=local; f() { node -e 0; }; trap f EXIT; function trap { :; }; trap - EXIT",
@@ -1869,6 +1870,19 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "keeps strict review when a child payload cannot be inspected",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const invoke = await runLocal({
+        command: ["/bin/bash", "-c", "node -p 17; exec bash -c $'echo a\\rb'"],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "retains an early strict hit before a long chain of command builtins",

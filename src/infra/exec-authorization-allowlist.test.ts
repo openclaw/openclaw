@@ -149,6 +149,16 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it("keeps a clustered sed file option eligible under the original grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const sed = makeExecutable(cwd, "sed");
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern: sed }] };
+    expect((await evaluate("sed -nf ./rules input", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sed -nf ./one -f ./two input", options)).allowlistSatisfied).toBe(
+      false,
+    );
+  });
+
   it("matches the original attached program option without widening an argument grant", async () => {
     const cwd = makeExecApprovalsTempDir();
     const env = makePathEnv(cwd);
@@ -161,6 +171,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
 
   it.each([
     ["setopt ALLEXPORT", false],
+    ['setopt -m "allexp*"', false],
+    ['setopt -m "allexp*"; unsetopt ALLEXPORT', true],
+    ['setopt -m "noun*"', true],
     ["setopt nounset all_export", false],
     ["unsetopt noallexport", false],
     ["setopt ALLEXPORT; unsetopt ALLEXPORT", true],

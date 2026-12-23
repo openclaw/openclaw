@@ -473,7 +473,14 @@ export function resolveProgramFile(
           break;
         }
         if (flag === "-e" || (awk && flag === "-E") || spec.exactValueFlags?.has(flag)) {
-          if (offset > 1 && (flag === "-f" || flag === "-E")) {
+          if (
+            offset > 1 &&
+            (flag === "-f" || flag === "-E") &&
+            (awk || !/^[EHabnrsuz]+$/u.test(token.slice(1, offset)))
+          ) {
+            return "ambiguous";
+          }
+          if (executable === "sed" && flag === "-l" && token.slice(offset + 1).includes("f")) {
             return "ambiguous";
           }
           value = token.slice(offset + 1) || undefined;

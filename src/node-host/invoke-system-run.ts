@@ -392,8 +392,8 @@ async function evaluateSystemRunPolicyPhase(
   const plan = allowlistEvaluation.authorizationPlan;
   const inlineEvalHit = !strictInlineEval
     ? null
-    : plan && !plan.ok && plan.inspection === "work-limit"
-      ? "a shell command exceeding the inspection limit"
+    : plan && !plan.ok && plan.inspection === "incomplete"
+      ? "a shell command that could not be fully inspected"
       : detectInlineEvalInSegments(segments);
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;

@@ -346,6 +346,14 @@ function isCommandLikeNode(node: TreeSitterNode): boolean {
   );
 }
 
+const BASH_READONLY_TARGETS = new Set([
+  "BASHOPTS",
+  "BASH_VERSINFO",
+  "EUID",
+  "PPID",
+  "SHELLOPTS",
+  "UID",
+]);
 const BASH_INTEGER_TARGETS = new Set([
   "BASHPID",
   "HISTCMD",
@@ -609,6 +617,7 @@ function shoptSetArguments(args: string[]) {
 }
 
 function zshSetArguments(args: string[], set: boolean) {
+  const patterns = args.some((arg) => /^[+-][^-]*m/u.test(arg));
   return args.flatMap((arg) => {
     if (/^[+-]/u.test(arg)) {
       return arg === "--" || arg === "-o"
@@ -616,6 +625,16 @@ function zshSetArguments(args: string[], set: boolean) {
         : [(arg.startsWith("-") === set ? "-" : "+") + arg.slice(1)];
     }
     const option = arg.replaceAll("_", "").toLowerCase();
+    if (patterns) {
+      if (!/^[a-z]*\*?$/u.test(option)) {
+        return ["-aeu"];
+      }
+      return ["allexport", "errexit", "unset"]
+        .filter((name) =>
+          option.endsWith("*") ? name.startsWith(option.slice(0, -1)) : name === option,
+        )
+        .map((name) => (set !== (name === "unset") ? "-" : "+") + name[0]);
+    }
     if (option === "unset") {
       return [set ? "+o" : "-o", "nounset"];
     }
@@ -1101,6 +1120,8 @@ function visitNode(
     !conditional &&
     node.namedChildren.every((child) => child.type === "variable_name" || child.text === "-v")
   ) {
+    const owner = normalizeExecutableToken(state.shellArgv[0] ?? "");
+    const bash = !owner || owner === "bash" || owner === "sh";
     for (const child of node.namedChildren) {
       if (child.type === "variable_name") {
         const name = child.text;
@@ -1108,7 +1129,7 @@ function visitNode(
           conditional,
           builtin: "unset",
           update(shell, uncertain) {
-            if (variableState(shell, name)?.readOnly) {
+            if ((bash && BASH_READONLY_TARGETS.has(name)) || variableState(shell, name)?.readOnly) {
               return true;
             }
             if (!uncertain && isHostExecutionEnvVarName(name)) {

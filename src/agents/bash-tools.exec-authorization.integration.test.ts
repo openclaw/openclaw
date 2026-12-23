@@ -403,6 +403,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "x=local; f() { node -e 0; }; export -f f; if false; then export -nf f; fi; bash -c f",
     "x=local; f() { node -p 17; }; export -f f; exec bash -c f",
     'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+    'x=local; set -e; trap "node -p 17" EXIT; unset UID; trap - EXIT',
     'x=local; trap "node -p 17" EXIT; exit 0; trap - EXIT',
     "x=local; f() { node -p 17; }; export -f f; command bash -c f",
     "x=local; f() { node -e 0; }; trap f EXIT",

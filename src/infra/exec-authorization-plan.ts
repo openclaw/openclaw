@@ -3,10 +3,7 @@ import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
-import {
-  CommandExplanationWorkLimitError,
-  explainShellCommand,
-} from "./command-explainer/extract.js";
+import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
   CommandOperator,
@@ -89,7 +86,7 @@ export type ExecAuthorizationPlan =
       dialect: ExecAuthorizationDialect;
       originalCommand: string;
       reason: string;
-      inspection?: ExecCommandSegment[] | "work-limit";
+      inspection?: ExecCommandSegment[] | "incomplete";
       groups: [];
       operators: [];
     };
@@ -685,7 +682,7 @@ function unanalyzablePlan(params: {
   dialect: ExecAuthorizationDialect;
   command: string;
   reason: string;
-  inspection?: ExecCommandSegment[] | "work-limit";
+  inspection?: ExecCommandSegment[] | "incomplete";
 }): ExecAuthorizationPlan {
   return {
     ok: false,
@@ -827,7 +824,7 @@ export async function planShellAuthorization(params: {
       dialect: "posix-shell",
       command: params.command,
       reason: error instanceof Error ? error.message : "unable to parse command",
-      inspection: error instanceof CommandExplanationWorkLimitError ? "work-limit" : undefined,
+      inspection: "incomplete",
     });
   }
 }
