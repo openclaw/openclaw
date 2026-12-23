@@ -3473,7 +3473,6 @@
 ["src/commands/sandbox.test.ts","../cli/local-state-owner.js","2bc9d6ee0f3d96e6e13bd856bae0de35125a06a40422ccc205cf36062bf00411",1]
 ["src/commands/sessions-cleanup.test.ts","./session-store-targets.js","a9f81b6997f6e4de38c7bff926c335223114bd67564183326b83aca9f6479da0",1]
 ["src/commands/sessions-cleanup.test.ts","./sessions-cleanup.runtime.js","3c47c904313053ce8d8bd8644a397a834cb9fe5f7f9d1a57046e2f9985a1f71f",1]
-["src/commands/sessions-lifecycle.test.ts","../cli/gateway-rpc.js","a3378aca893f3d661c920d39da072b7302a3174db6dbc65fdebd10b613f1d439",1]
 ["src/commands/sessions-lifecycle.test.ts","../wizard/clack-prompter.js","ffcad2e2a66b1633a65039f7eb1cb73c51578395392dfd8c762fb79eb31a7189",1]
 ["src/commands/sessions.default-agent-store.test.ts","../config/sessions/session-accessor.js","85f9333d416723f156a66f6619312058aa1ebf08494ef93eee15358c7893d30a",1]
 ["src/commands/startup-plugin-source-captures.test.ts","../infra/sqlite-readonly-worker.js","248ee5ba9b735eb109c9894586814d55073b3664ed689eea376e6f502b40cd2b",1]
