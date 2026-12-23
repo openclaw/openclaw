@@ -4,7 +4,11 @@ export { buildAssistantMessage } from "../agents/stream-message-shared.js";
 /** @deprecated Bundled provider option composition; not a third-party SDK contract. */
 export { applyAnthropicThinkingOptions } from "@openclaw/ai/internal/anthropic";
 /** @deprecated Bundled provider transport primitives; not a third-party SDK contract. */
-export { clampMaxTokensToModel, iterateSseFrames } from "@openclaw/ai/internal/shared";
+export {
+  clampMaxTokensToModel,
+  copyProviderStreamObservers,
+  iterateSseFrames,
+} from "@openclaw/ai/internal/shared";
 export {
   prepareSystemPrompt,
   sortPromptCacheToolsByName,

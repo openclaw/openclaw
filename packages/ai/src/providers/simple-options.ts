@@ -17,15 +17,22 @@ type FirstEventStreamOptions = {
   onFirstEventTimeout?: (reason: Error) => void;
 };
 
+export function copyProviderStreamObservers<T extends object>(
+  source: object | undefined,
+  target: T,
+): T {
+  providerToolResultObserver.copy(source, target);
+  return copyProviderAcceptanceObserver(source, target);
+}
+
 export function buildBaseOptions(
   model: Model,
   options?: SimpleStreamOptions & ProviderStreamOptions,
   apiKey?: string,
-  projected?: ProviderStreamOptions,
 ): ProviderStreamOptions & FirstEventStreamOptions & Pick<SimpleStreamOptions, "serviceTier"> {
   void model;
   const firstEventOptions = options as FirstEventStreamOptions | undefined;
-  const baseOptions = projected ?? {
+  const baseOptions = {
     [PROVIDER_CONTEXT_HANDOFF]: options?.[PROVIDER_CONTEXT_HANDOFF],
     [PROVIDER_MODEL_INPUT]: options?.[PROVIDER_MODEL_INPUT],
     [PROVIDER_DEFERRED_TOOL_NAMES]: options?.[PROVIDER_DEFERRED_TOOL_NAMES],
@@ -57,13 +64,10 @@ export function buildBaseOptions(
     maxRetryDelayMs: options?.maxRetryDelayMs,
     metadata: options?.metadata,
   };
-  providerToolResultObserver.copy(options, baseOptions);
-  if (!projected) {
-    reasoningTagTextPolicy.copy(options, baseOptions);
-    responsesServiceTierObserver.copy(options, baseOptions);
-    modelRequestBodyState(baseOptions, options);
-  }
-  return copyProviderAcceptanceObserver(options, baseOptions);
+  reasoningTagTextPolicy.copy(options, baseOptions);
+  responsesServiceTierObserver.copy(options, baseOptions);
+  modelRequestBodyState(baseOptions, options);
+  return copyProviderStreamObservers(options, baseOptions);
 }
 
 export function clampMaxTokensToModel(model: Model, requestedMaxTokens: number): number;

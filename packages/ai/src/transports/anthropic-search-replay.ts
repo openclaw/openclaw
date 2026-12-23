@@ -52,10 +52,7 @@ function publicResultRow(value: unknown): value is PublicSearchResult {
 function errorCode(value: unknown): value is WebSearchToolResultErrorCode {
   return typeof value === "string" && errors.has(value);
 }
-function readSearchBlock(
-  value: unknown,
-  onResult?: (id: string) => void,
-): SearchBlock | OmittedResult | undefined {
+function readSearchBlock(value: unknown): SearchBlock | OmittedResult | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -87,7 +84,6 @@ function readSearchBlock(
   }
   const { content } = value;
   if (Array.isArray(content) && content.every(publicResultRow)) {
-    onResult?.(value.tool_use_id);
     if (
       !content.every(
         (row): row is WebSearchResultBlockParam =>
@@ -388,7 +384,6 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
         isRecord(value) && value.type === "server_tool_use" && value.input === undefined
           ? { ...value, input: {} }
           : value,
-        reportResult,
       );
       if (block) {
         pending.set(wire, { index, block, json: "" });
@@ -416,6 +411,8 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
           }
           block.input = input;
         }
+      } else if (block.type === "omitted_web_search_tool_result" || Array.isArray(block.content)) {
+        reportResult(block.tool_use_id);
       }
       entries.push({ index, block });
     },

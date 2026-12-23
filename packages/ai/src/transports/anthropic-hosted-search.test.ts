@@ -281,6 +281,26 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])(
+  "does not report an interrupted result before content_block_stop (replayable=%s)",
+  async (replayable) => {
+    const row = replayable
+      ? result
+      : {
+          ...result,
+          content: [{ type: "web_search_result", title: "Docs", url: "https://example.test/docs" }],
+        };
+    fixture.guardedFetchMock.mockResolvedValueOnce(
+      createSseResponse([anthropicMessageStart({ id: "interrupted" }), start(0, row)]),
+    );
+    const observer = vi.fn();
+    const { message } = await call([question], observer);
+    expect(message.stopReason).toBe("error");
+    expect(observer).not.toHaveBeenCalled();
+    expect(message.usage.cost.status).not.toBe("partial");
+  },
+);
+
 it.each([false, true])(
   "omits only completed tokenless searches during a local-tool continuation (split=%s)",
   async (split) => {

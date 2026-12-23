@@ -43,24 +43,20 @@ it("sends the parent's request, then only the fork's own items, in the parent's 
   });
 });
 
-it("keeps prepared Vertex requests on a stable route without importing a revoked hosted tool", () => {
-  const local = { name: "lookup", input_schema: { type: "object" } };
-  const search = { name: "web_search", type: "web_search_20250305" };
+it("reuses the admitted Messages prefix for tool-free finalization without allowing another search", () => {
+  const tools = [{ name: "web_search", type: "web_search_20250305" }];
   const messages = [{ role: "user", content: "question" }];
-  for (const preparedTools of [[local], [local, search]]) {
-    const payload = { system: "Fresh", messages, tools: [local] };
-    applySettledTurnRequest(
-      payload,
-      { system: "Prepared", messages, tools: preparedTools },
-      "anthropic-messages",
-    );
-    expect(payload).toEqual({
-      system: preparedTools.includes(search) ? "Fresh" : "Prepared",
-      messages,
-      tools: [local],
-      tool_choice: { type: "none" },
-    });
-  }
+  const prepared = { system: "Prepared", messages, tools };
+  const payload = {
+    system: "Fresh",
+    messages: [...messages, { role: "user", content: "Give the final answer" }],
+  };
+  applySettledTurnRequest(payload, prepared, "anthropic-messages");
+  expect(payload).toEqual({
+    ...prepared,
+    messages: [...messages, { role: "user", content: "Give the final answer" }],
+    tool_choice: { type: "none" },
+  });
 });
 
 it("replays the parent's request when it lacks only optional fork tools", () => {

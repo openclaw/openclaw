@@ -15,6 +15,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
@@ -30,6 +31,7 @@ import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../internal-runtime-context.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import {
   prepareTextPressure,
   readPreparedTextPressure,
@@ -84,7 +86,14 @@ export function getProviderPromptState(runId: string): ProviderPromptState {
   return state;
 }
 
-const preparedRequests = new WeakMap<ProviderPromptState, PreparedProviderRequest>();
+type SettledRequestScope = {
+  instance: OperationalRunInstanceRef;
+  turnSignal?: AbortSignal;
+  config?: OpenClawConfig;
+  authProfileId?: string;
+};
+type ScopedPreparedRequest = PreparedProviderRequest & { settledScope?: SettledRequestScope };
+const preparedRequests = new WeakMap<ProviderPromptState, ScopedPreparedRequest>();
 
 export function readSessionForkContext(attempt: {
   modelId: string;
@@ -93,26 +102,41 @@ export function readSessionForkContext(attempt: {
   runId: string;
 }): SessionForkContextSnapshot {
   const state = providerPromptStates.get(attempt.runId);
+  const prepared = state && preparedRequests.get(state);
   return {
     modelId: attempt.modelId,
     model: attempt.model,
     promptCacheKey: attempt.promptCacheKey,
-    preparedRequest: state && preparedRequests.get(state),
+    preparedRequest: prepared && { model: prepared.model, body: prepared.body },
   };
 }
 
-export function readSettledTurnRequest(attempt: {
-  model: Model;
-  runId: string;
-}): Record<string, unknown> | undefined {
+export function captureSettledTurnRequest(
+  attempt: {
+    model: Model;
+    runId: string;
+  },
+  scope: SettledRequestScope,
+): ((payloadModel: Model) => Record<string, unknown> | undefined) | undefined {
   const state = providerPromptStates.get(attempt.runId);
   const prepared = state && preparedRequests.get(state);
-  return prepared &&
-    isToolChoiceCacheNeutral(attempt.model.api) &&
-    prepared.model.provider === attempt.model.provider &&
-    (prepared.model.wireModelId ?? prepared.model.id) ===
-      (attempt.model.wireModelId ?? attempt.model.id)
-    ? prepared.body
+  if (
+    !prepared ||
+    !isToolChoiceCacheNeutral(attempt.model.api) ||
+    prepared.settledScope?.instance !== scope.instance ||
+    prepared.settledScope.turnSignal !== scope.turnSignal ||
+    prepared.settledScope.config !== scope.config ||
+    prepared.settledScope.authProfileId !== scope.authProfileId
+  ) {
+    return undefined;
+  }
+  const matches = (model: Model) =>
+    prepared.model.provider === model.provider &&
+    prepared.model.api === model.api &&
+    prepared.model.baseUrl === model.baseUrl &&
+    (prepared.model.wireModelId ?? prepared.model.id) === (model.wireModelId ?? model.id);
+  return matches(attempt.model)
+    ? (payloadModel) => (matches(payloadModel) ? prepared.body : undefined)
     : undefined;
 }
 
@@ -305,7 +329,7 @@ async function recordProviderPrompt(params: {
   signal?: AbortSignal;
   effectiveContextTokenBudget: number;
   encode?: boolean;
-  preparedRequest?: PreparedProviderRequest;
+  preparedRequest?: ScopedPreparedRequest;
 }) {
   const scope = stableStringify({
     provider: params.model.provider,
@@ -368,6 +392,7 @@ export function markLastProviderPromptContextRejected(
 }
 
 export function wrapStreamFnWithProviderPromptState<T>(params: {
+  settledScope?: SettledRequestScope;
   streamFn: (...args: Parameters<StreamFn>) => T | Promise<T>;
   persistent?: boolean;
   readBranch?: () => readonly SessionEntry[];
@@ -380,14 +405,14 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
-  finalizePayload?: (payload: Record<string, unknown>) => void;
+  finalizePayload?: (payload: Record<string, unknown>, model: Model) => void;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = params.persistent && checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = summary ? {} : params.state;
     state.lastAttempt = undefined;
     preparedRequests.delete(state);
-    let preparedRequest: PreparedProviderRequest | undefined;
+    let preparedRequest: ScopedPreparedRequest | undefined;
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
     const readBranch = params.readBranch;
@@ -409,8 +434,12 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           !Array.isArray(preparedPayload)
         ) {
           // SAFETY: the guard admits a non-array request object. Replay before final policy.
-          params.finalizePayload?.(preparedPayload as Record<string, unknown>);
-          preparedRequest = { model: payloadModel, body: { ...preparedPayload } };
+          params.finalizePayload?.(preparedPayload as Record<string, unknown>, payloadModel);
+          preparedRequest = {
+            model: payloadModel,
+            body: { ...preparedPayload },
+            settledScope: params.settledScope,
+          };
         }
         if (modelRequestBodyState(observedOptions).enabled) {
           return preparedPayload;
