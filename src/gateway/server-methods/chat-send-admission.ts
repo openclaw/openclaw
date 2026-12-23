@@ -28,6 +28,7 @@ import {
   isProgressCardRefreshInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
+import { hasSessionControllerInputAhead } from "../../sessions/session-controller.contracts.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -472,7 +473,10 @@ export async function admitChatSend(
         ) {
           throw new Error(CHAT_SESSION_BUSY);
         }
-        localInputAdmission = localInput && idleForInput;
+        localInputAdmission =
+          localInput &&
+          idleForInput &&
+          !(reservedInput && hasSessionControllerInputAhead(reservedInput));
         commitInitialInput = params.sessionCreate === true && idleForInput;
         if (initialSessionEntry && !localInputAdmission) {
           throw new SessionGoalOperationError(

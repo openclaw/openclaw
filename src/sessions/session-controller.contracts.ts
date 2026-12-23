@@ -579,6 +579,15 @@ export function holdsSessionControllerTurnOrder(input: SessionControllerInput): 
   );
 }
 
+export function hasSessionControllerInputAhead(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (candidate) =>
+      candidate.sequence < input.sequence &&
+      candidate.phase !== "consumed" &&
+      holdsSessionControllerTurnOrder(candidate),
+  );
+}
+
 export type SessionControllerMailboxClaim = {
   readonly mailbox: SessionControllerMailbox;
   inputs: readonly SessionControllerInput[];

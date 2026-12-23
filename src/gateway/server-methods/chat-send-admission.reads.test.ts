@@ -513,6 +513,34 @@ it.for([
     }),
 );
 
+it("keeps a send pending behind an earlier admitted input that has not started its turn", () =>
+  withAdmissionTest("chat-admission-input-ahead", async (f) => {
+    f.seed();
+    const admitted: Array<{ admission: Admission; runId: string }> = [];
+    const admit = async (runId: string) => {
+      const respond = vi.fn();
+      const admission = await admitChatSend({
+        ...(await f.prepare({ params: { idempotencyKey: runId } })),
+        respond,
+      });
+      admitted.push({ admission, runId });
+      assert(admission.ok, JSON.stringify(respond.mock.calls));
+      return admission.value.localInputAdmission;
+    };
+    const release = () => {
+      for (const { admission, runId } of admitted.splice(0)) {
+        cleanupAdmission(admission, runId);
+      }
+    };
+    try {
+      expect([await admit("first"), await admit("second")]).toEqual([true, false]);
+      release();
+      expect(await admit("third")).toBe(true);
+    } finally {
+      release();
+    }
+  }));
+
 it("releases rejected upload reservations so corrected input can reuse its key", () =>
   withAdmissionTest(
     "chat-upload-reservation",
