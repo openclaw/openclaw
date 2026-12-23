@@ -12,7 +12,10 @@ import {
   type WatcherMatch,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  resolveCronJobConfigRevision,
+  resolveCronReplacementRevision,
+} from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronJobMutation, CronJobMutationSnapshot } from "../store/job-mutations.types.js";
 import { CRON_DEFERRED_NOTICE_OWNER, cronDeferredNoticeKey } from "../store/paths.js";
@@ -404,8 +407,8 @@ export async function persistUpdatedJob(params: {
       if (messageSourceAuthorityChanged) {
         noteActiveCronJobMessageSourceAuthorityMutation(nextJob.id);
       }
+      const committedJob = findJobOrThrow(state, nextJob.id);
       if (scheduleChanged || ownerChanged || runningOnce) {
-        const committedJob = findJobOrThrow(state, nextJob.id);
         const deliveryChanged = !isDeepStrictEqual(previousJob.delivery, committedJob.delivery);
         const match: WatcherMatch = runningOnce
           ? resolveTaskMatch(committedJob, deliveryChanged)
@@ -426,7 +429,13 @@ export async function persistUpdatedJob(params: {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
         } else if (disabling) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");
-        } else {
+        } else if (
+          runningAtMs !== undefined &&
+          (scheduleChanged ||
+            triggerStateChanged ||
+            resolveCronReplacementRevision(previousJob) !==
+              resolveCronReplacementRevision(committedJob))
+        ) {
           cancelEditedCronWait(nextJob.id, state.deps.storeKey);
         }
       } finally {

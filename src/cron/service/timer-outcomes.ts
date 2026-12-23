@@ -404,10 +404,7 @@ export function applyJobResult(
       } else if (result.status === "error") {
         const retryDecision = resolveTransientCronRetryDecision({
           error: result.error,
-          errorClassification:
-            result.errorClassification?.kind === "runtime-replacement"
-              ? { kind: "transient-preflight" }
-              : result.errorClassification,
+          errorClassification: result.errorClassification,
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
           hadPotentialSideEffects: result.hadPotentialSideEffects,

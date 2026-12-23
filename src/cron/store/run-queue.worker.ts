@@ -12,7 +12,10 @@ import { getFileLockProcessStartTime } from "../../shared/pid-alive.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  resolveCronJobConfigRevision,
+  resolveCronReplacementRevision,
+} from "../config-revision.js";
 import {
   getPluginCommandRunBudgetError,
   isPluginCommandCronJob,
@@ -663,7 +666,10 @@ export function reconcileCronRunSlotInWorker(
       if (!job || job.state.runningReceiptId !== input.receiptId) {
         return { runSlot: false, stale: true };
       }
-      if (input.expectedRevision && resolveCronJobConfigRevision(job) !== input.expectedRevision) {
+      if (
+        input.expectedRevision &&
+        resolveCronReplacementRevision(job) !== input.expectedRevision
+      ) {
         return { runSlot: false, stale: true };
       }
       if (waitsForCronRunSlot(job, input.receiptId)) {

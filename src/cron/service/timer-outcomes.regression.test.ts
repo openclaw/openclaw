@@ -740,22 +740,29 @@ it.each([
   expect(isRunnableJob({ job, nowMs: nextRunAtMs! })).toBe(true);
 });
 
-it("retries a one-shot after a pre-start replacement failure only without possible writes", () => {
-  for (const hadPotentialSideEffects of [false, true]) {
-    const { job, apply } = outcomeFixture(startedAt, {
-      schedule: { kind: "at", at: new Date(startedAt).toISOString() },
-    });
-    apply({
-      status: "error",
-      error: "cron: Gateway runtime replacement failed",
-      errorClassification: { kind: "runtime-replacement", timedOut: false },
-      executionStarted: false,
-      hadPotentialSideEffects,
-    });
-    expect(job.enabled).toBe(!hadPotentialSideEffects);
-    expect(job.state.nextRunAtMs).toBe(hadPotentialSideEffects ? undefined : startedAt + 30_010);
-  }
-});
+it.each([
+  { kind: "at", at: new Date(startedAt).toISOString() },
+  { kind: "every", everyMs: 3_600_000, anchorMs: startedAt },
+] as const)(
+  "retries $kind after a pre-start replacement failure only without possible writes",
+  (timing) => {
+    for (const hadPotentialSideEffects of [false, true]) {
+      const { job, apply } = outcomeFixture(startedAt, {
+        schedule: timing,
+      });
+      apply({
+        status: "error",
+        error: "cron: Gateway runtime replacement failed",
+        errorClassification: { kind: "runtime-replacement", timedOut: false },
+        executionStarted: false,
+        hadPotentialSideEffects,
+      });
+      expect(job.enabled).toBe(timing.kind === "every" || !hadPotentialSideEffects);
+      const normal = timing.kind === "every" ? startedAt + timing.everyMs : undefined;
+      expect(job.state.nextRunAtMs).toBe(hadPotentialSideEffects ? normal : startedAt + 30_010);
+    }
+  },
+);
 
 it.each([
   { resetMs: undefined, retryMs: 30_010, alert: false },

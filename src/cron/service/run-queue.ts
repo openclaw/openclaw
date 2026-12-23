@@ -72,6 +72,7 @@ type LaunchState = {
   contexts: Map<string, CronLaunchContext>;
   running: Set<Promise<unknown>>;
   drain?: Promise<void>;
+  drainRequested?: boolean;
 };
 const launchStates = new WeakMap<CronServiceState, LaunchState>();
 function launchState(state: CronServiceState): LaunchState {
@@ -368,8 +369,10 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
   ) {
     return;
   }
-  if (launchState(state).drain) {
-    return await launchState(state).drain;
+  const queue = launchState(state);
+  if (queue.drain) {
+    queue.drainRequested = true;
+    return await queue.drain;
   }
   let retryAfterGuardRefusal = false;
   launchState(state).drain = locked(state, async () => {
@@ -462,8 +465,9 @@ export async function drainCronRunQueue(state: CronServiceState): Promise<void> 
       await launchCronRunQueueResult(state, result, context, observedRevision);
     }
   }).finally(() => {
-    launchState(state).drain = undefined;
-    if (retryAfterGuardRefusal) {
+    queue.drain = undefined;
+    if (queue.drainRequested || retryAfterGuardRefusal) {
+      queue.drainRequested = false;
       pumpCronRunQueues(state);
     }
   });

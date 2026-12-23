@@ -20,6 +20,7 @@ import * as clocks from "../test-utils/gateway-scheduler-clock.js";
 import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
+import { remove, update } from "./service/ops-mutations.js";
 import {
   captureCronProviderBackoff,
   watchCronProviderPushback,
@@ -373,6 +374,47 @@ it("checks conditions while every run slot is busy and runs a fired payload when
     await waitForCronRunQueue(state);
     stop(state);
   }
+});
+
+it.each([
+  ["description", { description: "new label" }, 1],
+  ["no-op", { enabled: true }, 1],
+  ["changed work", { payload: { kind: "agentTurn", message: "different" } }, 0],
+  ["disabled", { enabled: false }, 0],
+  ["removed", undefined, 0],
+] as const)("settles a parked one-shot once after a %s edit", async (_, patch, calls) => {
+  const nowMs = Date.now();
+  const job = dueJob("once", nowMs);
+  const store = await seedJobs([job]);
+  const replacement = createDeferred();
+  const execute = vi.fn();
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    runIsolatedAgentJob: async ({ waitForReplacement }) => {
+      await waitForReplacement?.(replacement.promise);
+      execute();
+      return { status: "ok" };
+    },
+  });
+  try {
+    await start(state);
+    await vi.waitFor(async () =>
+      expect(
+        (await loadCronStore(store.storePath)).jobs[0]?.state.runSlotWaitReceiptId,
+      ).toBeTruthy(),
+    );
+    if (patch) {
+      await update(state, job.id, patch);
+    } else {
+      await remove(state, job.id);
+    }
+  } finally {
+    replacement.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+  expect(execute).toHaveBeenCalledTimes(calls);
 });
 
 it("lends replacement slots to a command and re-admits fired jobs without repeating conditions", async () => {

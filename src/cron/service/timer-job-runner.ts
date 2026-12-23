@@ -352,6 +352,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       }),
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
       ...(errorClassification.kind === "runtime-replacement" && {
+        executionStarted: false,
         failureNotificationDetail: errorClassification,
       }),
       ...(typeof interruption !== "string" && watchdog?.executionDeadlineExceeded()

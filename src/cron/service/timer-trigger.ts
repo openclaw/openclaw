@@ -140,10 +140,7 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "aborted",
     };
   }
-  if (
-    params.errorClassification?.kind === "permanent" ||
-    params.errorClassification?.kind === "runtime-replacement"
-  ) {
+  if (params.errorClassification?.kind === "permanent") {
     return {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,
@@ -159,6 +156,7 @@ export function resolveTransientCronRetryDecision(params: {
   }
   const retryHint =
     params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "runtime-replacement" ||
     params.errorClassification?.kind === "transient-preflight"
       ? { retryable: params.executionStarted !== true, category: undefined }
       : resolveCronExecutionRetryHint({

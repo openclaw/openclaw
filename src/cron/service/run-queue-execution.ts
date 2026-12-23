@@ -6,6 +6,7 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
+import { resolveCronReplacementRevision } from "../config-revision.js";
 import { cronEventPayload } from "../event-source.js";
 import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
 import { parseAbsoluteTimeMs } from "../parse.js";
@@ -69,6 +70,7 @@ async function takeRunSlot(
   const ended = () =>
     signal.aborted || (state.lifecycleGeneration !== pending.generation && !state.handedOver);
   let parkProvider = wait.parkProvider;
+  const expectedRevision = wait.replacement ? resolveCronReplacementRevision(run.job) : undefined;
   const settle = async (parkForReplacement = false) => {
     const { job, runSlot, stale } = await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({
@@ -79,7 +81,7 @@ async function takeRunSlot(
           receiptId: run.runReceipt.receiptId,
           parkProvider,
           parkForReplacement,
-          expectedRevision: wait.replacement ? run.runReceipt.configRevision : undefined,
+          expectedRevision,
         },
       }),
     );
@@ -94,13 +96,16 @@ async function takeRunSlot(
     return stale ? "stale" : runSlot;
   };
   if (wait.replacement) {
-    const [parked] = await Promise.all([settle(true), wait.replacement.pending]);
+    const { pending: replacement } = wait.replacement;
+    void replacement.catch(() => {});
+    const parked = await settle(true);
     signal.throwIfAborted();
     if (parked !== false || ended()) {
       return "stopped";
     }
+    await replacement;
+    signal.throwIfAborted();
     wait.replacement.marker.ready = true;
-    wakeCronRunQueues(state);
   }
   let next: ReturnType<typeof awaitCronRunQueueTurn> | undefined;
   let waited = false;
@@ -126,6 +131,9 @@ async function takeRunSlot(
       if (!waited) {
         waited = true;
         wait.onWait?.(true);
+        if (wait.replacement) {
+          wakeCronRunQueues(state);
+        }
       }
       await next.turn;
     }
