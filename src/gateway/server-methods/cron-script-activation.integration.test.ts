@@ -199,7 +199,11 @@ it("runs a script copy only with the cloner’s authority across another operato
           ] as const) {
             await rpc(caller, "cron.update", {
               id,
-              patch: { ...settings, name: "Renamed copy", schedule: { kind: "every", everyMs } },
+              patch: {
+                ...settings,
+                displayName: "Renamed copy",
+                schedule: { kind: "every", everyMs },
+              },
             });
             expectedSource = (await cron.readJob(id))?.operatorSource;
             expect(expectedSource?.source.snapshot.profileId).toBe(clonerId);

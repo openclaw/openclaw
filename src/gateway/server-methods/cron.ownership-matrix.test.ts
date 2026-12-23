@@ -33,6 +33,7 @@ import {
   revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { cronJobMatchesDeclarationScope, readCronCallerScope } from "./cron-caller-scope.js";
 import { createReadService } from "./cron-read.test-support.js";
 import {
@@ -401,7 +402,7 @@ describe("cron ownership access matrix", () => {
         .mockImplementation(async (method, _opts, params) => {
           const caller = getGatewayToolCallerIdentity()!;
           const client: GatewayClient = {
-            connect: {} as GatewayClient["connect"],
+            connect: gatewayConnect(undefined, { id: "test", mode: "test" }),
             internal: {
               agentRuntimeIdentity: {
                 ...identity,

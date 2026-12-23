@@ -11,6 +11,7 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   reconcileCronRuntimeRequesterAuthority,
+  reconcileRuntimeAuthority,
   reconcileToolsAllowAuthority,
   resolveCronOperatorExecutionRevision,
 } from "./jobs-tool-policy.js";
@@ -233,4 +234,62 @@ it("refuses executable state edits hidden in a stale-source pause", () => {
   expect(() => reconcileCronOperatorSource({ job, previousJob, defaultAgentId: "main" })).toThrow(
     "original requester",
   );
+});
+
+it("requires the original requester's fresh authority after the default agent changes", () => {
+  const previous: CronStoredJob = {
+    ...toolJob(["read"]),
+    enabled: true,
+    runtimeAuthority: {
+      version: 1,
+      runtimeId: "fixture-runtime",
+      namespace: "fixture-apps",
+      payload: { account: "original" },
+    },
+  };
+  const source = {
+    version: 1 as const,
+    kind: "gateway" as const,
+    agentId: "main",
+    sourceRunId: "capture",
+    snapshot: operatorRecoverySnapshotFixture("profile-a", "capture"),
+  };
+  previous.operatorSource = {
+    source,
+    executionRevision: resolveCronOperatorExecutionRevision(previous),
+  };
+  const paused = { ...previous, enabled: false };
+  reconcileCronOperatorSource({ job: paused, previousJob: previous, defaultAgentId: "ops" });
+  expect(paused.operatorSource).toEqual(previous.operatorSource);
+
+  const resumed = { ...paused, enabled: true };
+  const captured = { ...source, agentId: "ops", sourceRunId: "resume" };
+  const params = {
+    job: resumed,
+    previousJob: paused,
+    capturedExecutionRevision: resolveCronOperatorExecutionRevision(resumed),
+    capturedFresh: true,
+    defaultAgentId: "ops",
+  };
+  expect(() => reconcileCronOperatorSource(params)).toThrow("original requester");
+  expect(() =>
+    reconcileCronOperatorSource({
+      ...params,
+      captured: {
+        ...captured,
+        snapshot: operatorRecoverySnapshotFixture("profile-b", "resume"),
+      },
+    }),
+  ).toThrow("original requester");
+  reconcileCronOperatorSource({ ...params, captured });
+  expect(resumed.operatorSource?.source).toEqual(captured);
+  reconcileRuntimeAuthority({
+    job: resumed,
+    previousJob: paused,
+    captured: false,
+    explicitlyMutatesToolsAllow: false,
+    defaultAgentId: "ops",
+  });
+  expect(resumed.runtimeAuthority).toBeUndefined();
+  expect(resumed.runtimeAuthorityRecoveryRequired).toBe(true);
 });

@@ -275,6 +275,7 @@ export async function add(
         previousJob: existing,
         ...captured,
         explicitlyMutatesToolsAllow: normalizedInput.payload.toolsAllow !== undefined,
+        defaultAgentId: resolveCurrentDefaultAgentId(state),
       });
     }
     plan.updated =
@@ -476,6 +477,7 @@ async function updateLoadedJob(params: {
       ...captured,
       explicitlyMutatesToolsAllow:
         patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
+      defaultAgentId: resolveCurrentDefaultAgentId(state),
     });
   }
   source.assertCurrent();

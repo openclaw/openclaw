@@ -522,10 +522,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         runtimeAuthority,
         explicitlyMutatesToolsAllow:
           patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
+        defaultAgentId: context.cron.getDefaultAgentId(),
       });
       const { scriptExecutionChanged, executionChanged } = resolveCronExecutionChanges(
         currentJob,
         nextJob,
+        context.cron.getDefaultAgentId(),
       );
       const acceptingPendingOwner =
         currentJob.ownerTransferPending === true &&

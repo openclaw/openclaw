@@ -502,6 +502,7 @@ export function planCronJobMutation(
       captured: options.captured,
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
+      defaultAgentId,
     });
     if (nextJob.runtimeAuthority) {
       delete nextJob.inferenceBinding;

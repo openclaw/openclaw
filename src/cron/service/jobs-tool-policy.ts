@@ -227,8 +227,17 @@ function runtimeAuthoritiesEqual(
   return a !== undefined && b !== undefined && isDeepStrictEqual(a, b);
 }
 
-export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronStoredJob) {
+export function resolveCronExecutionChanges(
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  defaultAgentId?: string,
+) {
+  const nextAgentId = tryResolveCronJobEffectiveAgentId(next, defaultAgentId);
   const scriptExecutionChanged =
+    (next.enabled &&
+      previous.operatorSource !== undefined &&
+      nextAgentId !== undefined &&
+      nextAgentId !== previous.operatorSource.source.agentId) ||
     resolveCronScriptCopyEditRevision(previous, next) !==
       resolveCronOperatorExecutionRevision(previous) ||
     ((next.payload.kind === "script" || next.trigger !== undefined) &&
@@ -259,7 +268,7 @@ export function clearCronInferenceBinding(
       : undefined;
   const passiveFormEcho =
     modelSelection?.message !== undefined &&
-    !resolveCronExecutionChanges(previous, next).executionChanged;
+    !resolveCronExecutionChanges(previous, next, defaultAgentId).executionChanged;
   if (
     explicit ||
     (modelSelection && (modelSelection.model === null || !passiveFormEcho)) ||
@@ -297,7 +306,8 @@ export function reconcileCronOperatorSource(params: {
   let retainsPreviousSource = false;
   const previous = previousJob?.operatorSource;
   const executionChanged =
-    previousJob !== undefined && resolveCronExecutionChanges(previousJob, job).executionChanged;
+    previousJob !== undefined &&
+    resolveCronExecutionChanges(previousJob, job, params.defaultAgentId).executionChanged;
   if (executionChanged && params.capturedFresh !== true) {
     captured = undefined;
     acceptedCapture = false;
@@ -362,6 +372,10 @@ export function reconcileCronOperatorSource(params: {
       );
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
+      if (!job.enabled && previous && !executionChanged && retainsPreviousSource) {
+        job.operatorSource = previous;
+        return;
+      }
       throw new TypeError("The automation's authenticated source belongs to another agent.");
     }
     const directGatewayCapture =
@@ -649,6 +663,7 @@ export function reconcileRuntimeAuthority(params: {
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
   explicitlyMutatesToolsAllow: boolean;
+  defaultAgentId?: string;
 }): void {
   if (!cronJobUsesToolRuntime(params.job)) {
     delete params.job.runtimeAuthority;
@@ -672,7 +687,8 @@ export function reconcileRuntimeAuthority(params: {
   }
   if (
     (params.previousJob &&
-      resolveCronExecutionChanges(params.previousJob, params.job).executionChanged) ||
+      resolveCronExecutionChanges(params.previousJob, params.job, params.defaultAgentId)
+        .executionChanged) ||
     (params.explicitlyMutatesToolsAllow &&
       (!params.previousJob ||
         !isDeepStrictEqual(params.previousJob.payload.toolsAllow, params.job.payload.toolsAllow)))
