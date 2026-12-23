@@ -169,6 +169,8 @@ export function createNodeWorkspaceSkills(options: NodeWorkspaceWorkerOptions): 
         beforePersistentApply: _guard,
         logger: _logger,
         extractedRoot: _source,
+        sourceOriginPath: _sourceOriginPath,
+        sourceArchivePath: _sourceArchivePath,
         ...files
       } = params;
       return await interactive(
