@@ -380,6 +380,42 @@ extension OpenClawChatViewModel {
     /// queued or failed, never in flight, unconfirmed, or parked by a branch
     /// change (that park may follow an accepted attempt). It needs a bound
     /// durable draft to move into.
+    /// A waiting message the Gateway already holds can still leave before its turn: the Gateway withdraws an
+    /// input that has not started, and never stops one that has.
+    public func canWithdrawQueuedMessage(_ messageID: UUID) -> Bool {
+        self.healthOK && self.outboxStatesByMessageID[messageID] == .confirming && self.messageQueue.holds(messageID)
+    }
+
+    /// Delete, or Edit with `toComposer`, for a waiting message the Gateway holds. The bubble leaves once the
+    /// Gateway confirms it dropped the input; Edit then puts its text and photos back in the composer.
+    public func withdrawQueuedMessage(_ messageID: UUID, toComposer: Bool) {
+        guard self.canWithdrawQueuedMessage(messageID), let outbox,
+              let commandID = self.outboxCommandIDsByMessageID[messageID] else { return }
+        let sessionKey = self.sessionKey
+        let key = toComposer && self.replyTarget == nil ? self.composerDraftKey : nil
+        guard !toComposer || key != nil else { return }
+        self.removeOutboxMessage(messageID, commandID: commandID) { [weak self] in
+            guard let command = await outbox.loadCommandsIfAvailable()?.first(where: { $0.id == commandID }),
+                  let self else { return .unavailable }
+            let withdrawn: Bool
+            do {
+                withdrawn = try await self.transport.withdrawPendingInput(sessionKey: sessionKey, runId: commandID)
+            } catch {
+                self.errorText = String(localized: "Couldn’t delete the message. Try again.")
+                return .unavailable
+            }
+            guard withdrawn else {
+                self.errorText = String(localized: "This message is already being answered.")
+                return .unavailable
+            }
+            let result = await outbox.confirmCancellation(id: commandID, attemptVersion: command.attemptVersion)
+            if result == .updated, let key {
+                await self.appendWithdrawnMessageToComposer(command, key: key)
+            }
+            return result
+        }
+    }
+
     public func canEditOutboxMessage(_ messageID: UUID) -> Bool {
         // A reply pill in the composer would claim the moved text; cancel it to edit.
         guard self.composerDraftKey != nil, self.replyTarget == nil,

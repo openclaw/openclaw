@@ -615,6 +615,22 @@ extension OpenClawChatViewModel {
         self.restoreRejectedOutboxMessageIfProven()
     }
 
+    /// A waiting message the Gateway gave back: its text and photos join the composer below what is there.
+    func appendWithdrawnMessageToComposer(_ command: OpenClawChatOutboxCommand, key: String) async {
+        let previews = await Self.composerPreviews(for: command.attachments)
+        guard self.composerDraftKey == key, !self.isTransportDetached else { return }
+        var history = self.inputHistoriesBySession[key] ?? ChatInputHistory()
+        let base = history.draftForSessionSwitch(currentDraft: self.input)
+        history.resetNavigation()
+        self.inputHistoriesBySession[key] = history
+        let moved = zip(command.attachments, previews).map { Self.pendingAttachment($0, preview: $1) }
+        self.applyComposerDraft(
+            text: OpenClawChatComposerDraft.appending(command.text, to: base),
+            attachments: self.attachments + moved)
+        self.composerRevisionsBySession[key, default: 0] &+= 1
+        self.flushComposerDraftText()
+    }
+
     @concurrent
     private nonisolated static func composerPreviews(
         for attachments: [OpenClawChatOutboxAttachment]) async -> [OpenClawPlatformImage?]

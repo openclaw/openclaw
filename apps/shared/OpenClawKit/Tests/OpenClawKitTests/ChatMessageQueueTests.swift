@@ -23,13 +23,18 @@ struct ChatMessageQueueTests {
         }
     }
 
-    @Test func `the oldest message is the next turn once the reply ahead ends`() {
+    @Test func `the oldest message is the next turn once the reply ahead ends and it is on its way`() {
         let first = self.row("user", run: "q1", "Review the navigation changes.")
         let second = self.row("user", run: "q2", "Check the mobile layout.")
         let queue = ChatMessageQueue(waiting: [first, second], offline: false, replyAhead: false)
         #expect(queue.held.map(\.id) == [second.id])
         #expect(!queue.holds(first.id))
         #expect(ChatMessageQueue(waiting: [], offline: false, replyAhead: false) == .empty)
+        let reconnected = ChatMessageQueue(
+            waiting: [first, second], offline: false, replyAhead: false, unsent: [first.id, second.id])
+        #expect(reconnected.held.map(\.id) == [first.id, second.id])
+        let sending = ChatMessageQueue(waiting: [first, second], offline: false, replyAhead: false, unsent: [second.id])
+        #expect(sending.held.map(\.id) == [second.id])
     }
 
     @Test func `waiting messages stay out of the transcript`() {
@@ -123,6 +128,49 @@ struct ChatMessageQueueViewModelTests {
         #if os(iOS)
         #expect(ChatUserSendPresentation(message: message, viewModel: model)?.phase == .sending)
         #endif
+    }
+
+    @Test func `a waiting message the Gateway holds leaves only when the Gateway withdraws it`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var session = outboxSessionEntry(key: "agent:main:main", thinkingLevels: [])
+        session.effectiveQueueMode = "followup"
+        let transport = OutboxTestTransport(healthy: true, sessions: [session])
+        let model = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        await waitForObservedState { model.hasRestoredOutboxMessages }
+        model.updateActiveSessionRunWithoutChatSnapshot(true)
+        let gate = OutboxTestGate()
+        await transport.state.update {
+            $0.sendGate = gate
+            $0.staleHistoryRows = []
+            $0.withdrawsPendingInput = false
+        }
+        model.input = "Then draft the announcement."
+        try await #require(model.send(queueMode: nil)).value
+        try await finishOutboxFlush(model, at: gate)
+        let message = try #require(model.messages.last { $0.role == "user" })
+        #expect(model.outboxState(for: message.id) == .confirming)
+        #expect(model.canWithdrawQueuedMessage(message.id))
+
+        model.withdrawQueuedMessage(message.id, toComposer: true)
+        await waitForObservedState { model.errorText != nil }
+        #expect(model.errorText == String(localized: "This message is already being answered."))
+        #expect(model.messageQueue.holds(message.id))
+        #expect(model.input.isEmpty)
+
+        model.errorText = nil
+        await transport.state.update { $0.withdrawsPendingInput = true }
+        model.withdrawQueuedMessage(message.id, toComposer: true)
+        await waitForObservedState { !model.messages.contains { $0.id == message.id } }
+        #expect(model.input == "Then draft the announcement.")
+        #expect(model.messageQueue == .empty)
+        #expect(await transport.state.withdrawnRunIDs.count == 2)
     }
 
     @Test func `a steer send never waits in the queue`() async throws {

@@ -13,13 +13,13 @@ struct ChatMessageQueue: Equatable {
     init() {}
 
     /// `waiting` is in transcript order. Offline, or while another reply runs, every message waits. Once the reply
-    /// ahead ends, the oldest one is the next turn and the rest keep waiting behind it.
-    init(waiting: [OpenClawChatMessage], offline: Bool, replyAhead: Bool) {
-        guard !offline, !replyAhead else {
+    /// ahead ends, the oldest one is the next turn and the rest keep waiting behind it. A message that has not
+    /// started leaving the device (`unsent`) waits even then, so a reconnect alone never moves it.
+    init(waiting: [OpenClawChatMessage], offline: Bool, replyAhead: Bool, unsent: Set<UUID> = []) {
+        guard !offline, !replyAhead, let next = waiting.first, !unsent.contains(next.id) else {
             self.held = waiting
             return
         }
-        guard let next = waiting.first else { return }
         self.held = Array(waiting.dropFirst())
         self.released = [next.id]
     }
@@ -55,15 +55,21 @@ extension OpenClawChatViewModel {
     /// The open chat's queue: sends held behind a running reply or a closed connection.
     var messageQueue: ChatMessageQueue {
         var waiting = Set<UUID>()
+        var unsent = Set<UUID>()
         if let id = self.optimisticSendMessageID, self.optimisticSendWaitsForReply { waiting.insert(id) }
         for (id, state) in self.outboxStatesByMessageID where !state.isFailed {
-            if self.outboxSendContextByMessageID[id]?.waitsForReply == true || state == .queued && !self.healthOK {
+            if state == .queued { unsent.insert(id) }
+            if self.outboxSendContextByMessageID[id]?.waitsForReply == true || state == .queued {
                 waiting.insert(id)
             }
         }
         guard !waiting.isEmpty else { return .empty }
         let rows = self.messages.filter { waiting.contains($0.id) }
-        return ChatMessageQueue(waiting: rows, offline: !self.healthOK, replyAhead: self.hasReplyAhead(of: rows))
+        return ChatMessageQueue(
+            waiting: rows,
+            offline: !self.healthOK,
+            replyAhead: self.hasReplyAhead(of: rows),
+            unsent: unsent)
     }
 
     /// A run other than the queued messages' own, or session activity whose run is not named yet.
@@ -166,8 +172,8 @@ struct ChatQueuedMessagesStrip: View {
 }
 
 /// A waiting message drawn as its user bubble, dimmed, with its photos as small tiles above it. Stacked, a second
-/// bubble shows behind it to say more are waiting. Each piece dims over the chat canvas, not over whatever scrolls
-/// behind the composer, so it looks exactly as it did in the transcript.
+/// bubble shows behind it to say more are waiting, so a photo-only message keeps a bubble there. Each piece dims
+/// over the chat canvas, not over whatever scrolls behind the composer, so it looks as it did in the transcript.
 struct ChatQueuedBubble: View {
     let message: OpenClawChatMessage
     let lineLimit: Int
@@ -187,7 +193,7 @@ struct ChatQueuedBubble: View {
                     }
                 }
             }
-            if !text.isEmpty || photos.isEmpty {
+            if !text.isEmpty || photos.isEmpty || self.stacked {
                 self.bubble(text.isEmpty ? Self.attachmentSummary(self.message) : text)
             }
         }
@@ -325,14 +331,31 @@ struct ChatQueuedMessagesList: View {
     }
 }
 
-/// The long-press menu the message had in the transcript: Edit and Delete while it still waits.
+/// The long-press menu the message had in the transcript: Edit and Delete while it still waits. A message the
+/// Gateway already holds leaves through the Gateway instead.
 private struct ChatQueuedMessageMenu: ViewModifier {
     let viewModel: OpenClawChatViewModel
     let messageID: UUID
     let onEdit: () -> Void
 
     func body(content: Content) -> some View {
-        if let state = self.viewModel.outboxState(for: self.messageID) {
+        if self.viewModel.canWithdrawQueuedMessage(self.messageID) {
+            content.chatActionContextMenu {
+                if self.viewModel.composerDraftKey != nil, self.viewModel.replyTarget == nil {
+                    Button {
+                        self.viewModel.withdrawQueuedMessage(self.messageID, toComposer: true)
+                        self.onEdit()
+                    } label: {
+                        chatActionLabel("Edit", systemImage: "pencil")
+                    }
+                }
+                Button(role: .destructive) {
+                    self.viewModel.withdrawQueuedMessage(self.messageID, toComposer: false)
+                } label: {
+                    chatActionLabel("Delete", systemImage: "trash")
+                }
+            }
+        } else if let state = self.viewModel.outboxState(for: self.messageID) {
             content.chatActionContextMenu {
                 ChatOutboxMessageActions(
                     viewModel: self.viewModel,

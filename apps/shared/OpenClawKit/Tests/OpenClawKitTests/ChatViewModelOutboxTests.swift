@@ -101,6 +101,8 @@ actor OutboxTransportState {
 
     var sessionRoutingContract = "per-sender|main|main"
     var healthy: Bool
+    var withdrawsPendingInput = true
+    var withdrawnRunIDs: [String] = []
     var advertisedMethods: Set<String>?
     var branchListingBehavior: BranchListingBehavior = .unsupportedTransport
     var branchListGate: OutboxTestGate?
@@ -142,6 +144,11 @@ actor OutboxTransportState {
     private var stateWaiters: [(
         condition: @Sendable (isolated OutboxTransportState) -> Bool,
         continuation: CheckedContinuation<Void, Never>)] = []
+
+    func withdraw(_ runID: String) -> Bool {
+        self.withdrawnRunIDs.append(runID)
+        return self.withdrawsPendingInput
+    }
 
     func update(_ operation: @Sendable (isolated OutboxTransportState) -> Void) {
         operation(self)
@@ -281,6 +288,10 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func emit(_ event: OpenClawChatTransportEvent) {
         self.continuation.yield(event)
+    }
+
+    func withdrawPendingInput(sessionKey _: String, runId: String) async throws -> Bool {
+        await self.state.withdraw(runId)
     }
 
     func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
