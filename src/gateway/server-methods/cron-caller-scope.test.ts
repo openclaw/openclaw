@@ -43,7 +43,6 @@ it.each([
   (_label, profileId, manages, allowed) => {
     const job = createCronJob({
       ownerProfileId: "owner",
-      createdActor: { type: "human", source: "profile", id: "owner" },
       sessionTarget: "main",
       payload: { kind: "systemEvent", text: "private reminder" },
     });
