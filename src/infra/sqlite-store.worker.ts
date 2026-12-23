@@ -16,6 +16,7 @@ import {
 } from "./database-engine/context.js";
 import { captureSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { bindPostgresPool, postgresPoolWorkerFailure } from "./postgres-sync/pool-state.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import {
   installSqliteDatabaseAdmissions,
   withSqliteDatabaseAdmissionExchange,
@@ -188,7 +189,7 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
       ? continuation.timing
       : undefined);
   if (timing) {
-    timing.received ??= performance.now();
+    timing.received ??= readProcessTimeMs();
   }
   const transactions = currentSqliteOperationTiming()?.transactions;
   let loadedModules = false;
@@ -247,7 +248,7 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
       transferredInput = request.transferredInput,
     ) => {
       if (timing) {
-        timing.inputReady = performance.now();
+        timing.inputReady = readProcessTimeMs();
       }
       const actor = actors.get(request.actor);
       if (!actor) {
@@ -350,14 +351,14 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
                 assertSqliteWorkerDatabaseIdentity(operationAdmission.context);
               }
               if (timing) {
-                timing.executeStarted = performance.now();
+                timing.executeStarted = readProcessTimeMs();
               }
               const result = runInActorContext(request.actor, () => ({
                 // SAFETY: The typed host command is serialized once; framing validates complete reconstruction.
                 result: backend.execute(typedCommand),
               })).result;
               if (timing) {
-                timing.executeFinished = performance.now();
+                timing.executeFinished = readProcessTimeMs();
               }
               return result;
             };
@@ -473,11 +474,11 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
       let retained = false;
       try {
         if (timing) {
-          timing.backendLoadStarted = performance.now();
+          timing.backendLoadStarted = readProcessTimeMs();
         }
         const module = await loadBackendModule(request.moduleUrl, request.sourceLoaderUrl);
         if (timing) {
-          timing.backendLoadFinished = performance.now();
+          timing.backendLoadFinished = readProcessTimeMs();
         }
         loadedModules = true;
         const factoryName = request.existingIdentity
@@ -496,14 +497,14 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
           if (request.openAdmission) {
             try {
               if (timing) {
-                timing.openGrantStarted = performance.now();
+                timing.openGrantStarted = readProcessTimeMs();
               }
               requestSqliteWorkerOperationAdmission({
                 stage: "open",
                 facts: request.openAdmission === "input" ? input : undefined,
               });
               if (timing) {
-                timing.openGrantFinished = performance.now();
+                timing.openGrantFinished = readProcessTimeMs();
               }
             } catch (error) {
               openNotEntered = true;
@@ -515,7 +516,7 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
               assertSqliteWorkerDatabaseIdentity(operationAdmission.context);
             }
             if (timing) {
-              timing.factoryStarted = performance.now();
+              timing.factoryStarted = readProcessTimeMs();
             }
             return factory(input, {
               databasePath: request.databasePath,
@@ -526,7 +527,7 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
           return bridge ? bridge.run(open) : open();
         });
         if (timing) {
-          timing.factoryFinished = performance.now();
+          timing.factoryFinished = readProcessTimeMs();
         }
         if (
           !isRecord(backend) ||
@@ -595,7 +596,7 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
     }
     const serialized = serialize(value);
     if (timing && !inputNext && request.type !== "result-next") {
-      timing.serialized = performance.now();
+      timing.serialized = readProcessTimeMs();
     }
     if (serialized.byteLength > SQLITE_WORKER_MAX_RESULT_BYTES) {
       if (!completeResult) {
@@ -677,7 +678,7 @@ async function receive(request: SqliteWorkerRequest): Promise<void> {
     nativeCleanupFailure = undefined;
   }
   if (timing) {
-    timing.replied = performance.now();
+    timing.replied = readProcessTimeMs();
     reply.timing = timing;
   }
   reply.transactionCount = transactions?.count ?? 0;

@@ -20,6 +20,7 @@ import { runWithMainThreadTask } from "./main-thread-stall.js";
 import { installSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestor } from "./path-existence.js";
 import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgres-sync/pool.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import {
   captureSqliteDatabaseAdmissions,
   createSqliteDatabaseAdmissionCursor,
@@ -66,9 +67,8 @@ export async function dispatchSqliteWorkerJob(
   const actor = [...slot.actors].find((candidate) => candidate.id === job.request.actor);
   const assertCurrentJob = () => {
     if (!readSqliteWorkerRequestCustody(job.custody.descriptor)) {
-      throw (
-        slot.failed ?? new SqliteWorkerError("SQLite worker job is no longer current", "closed")
-      );
+      const message = "SQLite worker job is no longer current";
+      throw slot.failed ?? new SqliteWorkerError(message, "closed");
     }
   };
   const assertDispatchable = () => {
@@ -278,7 +278,7 @@ export async function dispatchSqliteWorkerJob(
     }
     job.custody.post();
     if (request.timing) {
-      request.timing.posted = performance.now();
+      request.timing.posted = readProcessTimeMs();
     }
     // Serialized commands are owned by this dispatch; custody keeps their byte charge until settlement.
     slot.worker.postMessage(request, [
@@ -295,7 +295,7 @@ export async function dispatchSqliteWorkerJob(
       actor.deliveredStateContext = deliveredStateContext;
     }
     if (request.timing) {
-      request.timing.postFinished = performance.now();
+      request.timing.postFinished = readProcessTimeMs();
     }
   } catch (error) {
     // A refused dispatch may have captured a publication without delivering it.
@@ -385,7 +385,7 @@ export function receiveSqliteWorkerReply(
     job.observation.recordTransactions?.(reply.transactionCount);
   }
   if (job.observation.timing && reply.timing) {
-    Object.assign(job.observation.timing, reply.timing, { replyReceived: performance.now() });
+    Object.assign(job.observation.timing, reply.timing, { replyReceived: readProcessTimeMs() });
   }
   if (!reply.ok) {
     const admission = job.operationAdmission?.admission;
