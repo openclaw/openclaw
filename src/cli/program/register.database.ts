@@ -328,7 +328,7 @@ export function registerDatabaseCommand(program: Command): void {
           for (const rebuild of result.memoryRebuilds) {
             if (rebuild.warning) {
               defaultRuntime.error(
-                `Memory rebuild WARNING (${rebuild.agentId}): ${rebuild.warning}`,
+                `Memory rebuild WARNING (${rebuild.ownershipUnresolved ? JSON.stringify(rebuild.path) : rebuild.agentId}): ${rebuild.warning}`,
               );
             }
           }
@@ -350,9 +350,14 @@ export function registerDatabaseCommand(program: Command): void {
           }
           if ("memoryRebuilds" in result) {
             for (const rebuild of result.memoryRebuilds) {
+              const label = rebuild.ownershipUnresolved
+                ? `unverified owner: ${JSON.stringify(rebuild.path)}`
+                : rebuild.retained
+                  ? `${rebuild.agentId}, retained store: ${JSON.stringify(rebuild.path)}`
+                  : rebuild.agentId;
               writeRuntimeStdout(
                 defaultRuntime,
-                `Memory index (${rebuild.agentId}): ${rebuild.status}${rebuild.elapsedMs === undefined ? "" : ` in ${(rebuild.elapsedMs / 1000).toFixed(1)}s`}.\n`,
+                `Memory index (${label}): ${rebuild.status}${rebuild.elapsedMs === undefined ? "" : ` in ${(rebuild.elapsedMs / 1000).toFixed(1)}s`}.\n`,
               );
             }
           }

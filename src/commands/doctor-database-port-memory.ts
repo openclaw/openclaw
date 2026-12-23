@@ -12,15 +12,21 @@ import { readMemorySearchManagerStatus } from "../memory-host-sdk/host/types.js"
 import { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { discoverConfigSecretTargetsByIds } from "../secrets/target-registry.js";
-import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
+import {
+  createAgentDatabaseOwnerLookup,
+  listDefaultAgentDatabasePaths,
+} from "../state/agent-database-path-discovery.js";
 import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { resolveMemoryRebuildConcurrency } from "./doctor-database-port-memory-concurrency.js";
 
 type MemoryRebuildTarget = { agentId: string; path: string };
 type MemoryRebuildResult = MemoryRebuildTarget & {
   status: "rebuilt" | "disabled" | "failed";
+  retained?: true;
+  ownershipUnresolved?: true;
   elapsedMs?: number;
   files?: number;
   chunks?: number;
@@ -60,25 +66,44 @@ export async function rebuildPortedAgentMemory(params: {
           pluginValidation: "skip",
         }).loadConfigAsync({ assertCurrent });
         const registered = await inspectOpenClawRegisteredAgentDatabases({ env });
-        const known = new Map(
-          [
-            ...registered,
-            ...targets,
-            ...resolveConfiguredAgentDatabaseTargets(config, {
-              env,
-              registeredDatabases: registered,
-            }),
-          ].map((target) => [
-            path.resolve(target.path),
-            { agentId: target.agentId, path: path.resolve(target.path) },
-          ]),
-        );
-        targets = [...known.values()].filter((target) => ported.has(path.resolve(target.path)));
+        const claims = [
+          ...registered,
+          ...resolveConfiguredAgentDatabaseTargets(config, {
+            env,
+            registeredDatabases: registered,
+          }),
+        ];
+        const ownerForPath = createAgentDatabaseOwnerLookup(claims);
+        const known = new Map<string, MemoryRebuildTarget>();
+        for (const target of [...targets, ...claims]) {
+          const file = path.resolve(target.path);
+          if (!ported.has(file) || known.has(file)) {
+            continue;
+          }
+          known.set(file, { agentId: target.agentId, path: file });
+        }
+        targets = [...known.values()];
         const configured = new Set(listAgentIds(config));
         const agents = listAgentEntriesWithSource(config);
         const targetIds = getMemoryEmbeddingCommandSecretTargetIds(config);
         const secretTargets = discoverConfigSecretTargetsByIds(config, targetIds);
-        const rebuild = async (target: MemoryRebuildTarget): Promise<MemoryRebuildResult> => {
+        const rebuild = async (candidate: MemoryRebuildTarget): Promise<MemoryRebuildResult> => {
+          let target: MemoryRebuildTarget;
+          try {
+            const agentId = ownerForPath(candidate.path) ?? candidate.agentId;
+            if (agentId !== candidate.agentId && isReservedSystemAgentId(candidate.agentId)) {
+              throw new Error("Cannot replace a reserved system database owner");
+            }
+            target = { agentId, path: candidate.path };
+          } catch {
+            return {
+              ...candidate,
+              ownershipUnresolved: true,
+              status: "failed",
+              warning:
+                "Cannot verify memory store ownership. Check database registrations and configured agent paths before rebuilding.",
+            };
+          }
           if (
             !configured.has(target.agentId) ||
             path.resolve(target.path) !==
@@ -87,10 +112,14 @@ export async function rebuildPortedAgentMemory(params: {
                 env,
               })
           ) {
-            return failed(
-              target,
-              "Retained store needs its original agent configuration before rebuilding.",
-            );
+            // An agent-only retry would target the active store, not this historical file.
+            return {
+              ...target,
+              status: "failed",
+              retained: true,
+              warning:
+                "Retained store was not indexed. Verify its original agent configuration before rebuilding.",
+            };
           }
           const started = performance.now();
           try {
@@ -180,8 +209,11 @@ export async function rebuildPortedAgentMemory(params: {
       },
     });
   } catch {
-    return targets.map((target) =>
-      failed(target, "Memory rebuild could not acquire or finish offline ownership."),
-    );
+    return targets.map((target) => ({
+      agentId: target.agentId,
+      path: target.path,
+      status: "failed",
+      warning: "Memory rebuild could not acquire or finish offline ownership.",
+    }));
   }
 }

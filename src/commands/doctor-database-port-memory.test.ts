@@ -7,6 +7,10 @@ import { getScopedDatabaseEngineSelection } from "../infra/database-engine/conte
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import type { getActiveMemorySearchManagerCore } from "../plugins/memory-runtime.js";
 import {
+  closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
@@ -180,6 +184,59 @@ it("reports one result per agent and continues after sync, dirty-state, and clos
   }
   expect(JSON.stringify(results)).not.toContain("private provider response");
   expect(JSON.stringify(results)).not.toContain("private close response");
+});
+
+it("reports the owner of a retained store without suggesting a rebuild of its active sibling", async () => {
+  await state.writeConfig({ agents: { ownership: "explicit", entries: { scribe: {} } } });
+  const active = path.join(state.agentDir("scribe"), "openclaw-agent.sqlite");
+  const retained = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+  for (const file of [active, retained]) {
+    openOpenClawAgentDatabase({ agentId: "scribe", path: file, env: state.env });
+  }
+  await closeOpenClawAgentDatabasesAsync(state.stateDir);
+
+  plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+  const results = await rebuildPortedAgentMemory({
+    stateDir: state.stateDir,
+    stores: [active, retained],
+  });
+  expect(results).toHaveLength(2);
+  expect(results.find((row) => row.path === active)).toMatchObject({
+    agentId: "scribe",
+    status: "rebuilt",
+  });
+  const historical = results.find((row) => row.path === retained);
+  expect(historical).toMatchObject({
+    agentId: "scribe",
+    retained: true,
+    status: "failed",
+    warning: expect.stringContaining("Retained store"),
+  });
+  expect(historical?.warning).not.toContain("memory index");
+  expect(plugin.open).toHaveBeenCalledTimes(1);
+});
+
+it("reports a conflicting custom path without blocking a healthy store", async () => {
+  const agentDir = state.path("archive");
+  const conflict = path.join(agentDir, "openclaw-agent.sqlite");
+  const active = path.join(state.agentDir("scribe"), "openclaw-agent.sqlite");
+  await state.writeConfig({
+    agents: { ownership: "explicit", entries: { scribe: {}, indexer: { agentDir } } },
+  });
+  openOpenClawAgentDatabase({ agentId: "scribe", path: conflict, env: state.env });
+  await closeOpenClawAgentDatabasesAsync(state.stateDir);
+  await fs.mkdir(state.agentDir("scribe"), { recursive: true });
+  plugin.open.mockResolvedValue({ manager: manager(), searchRuntimeRegistered: true });
+
+  const results = await rebuildPortedAgentMemory({
+    stateDir: state.stateDir,
+    stores: [active, conflict],
+  });
+  expect(results.find((row) => row.path === active)?.status).toBe("rebuilt");
+  const blocked = results.find((row) => row.path === conflict);
+  expect(blocked).toMatchObject({ status: "failed", ownershipUnresolved: true });
+  expect(blocked?.warning).not.toContain("memory index");
+  expect(plugin.open).toHaveBeenCalledTimes(1);
 });
 
 it("does not open unrelated, unconfigured, or retained custom-path memory stores", async () => {
