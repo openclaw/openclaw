@@ -235,7 +235,7 @@ export const isLocalBaseUrl = (baseUrl: string) => {
   if (!url) {
     return false;
   }
-  const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$/g, "");
+  const host = normalizeLowercaseStringOrEmpty(url.hostname).replace(/^\[|\]$|\.$/g, "");
   return (
     host === "localhost" ||
     (isCanonicalDottedDecimalIPv4(host) && isLoopbackIpAddress(host)) ||
