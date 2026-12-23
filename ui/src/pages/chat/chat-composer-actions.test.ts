@@ -409,7 +409,10 @@ describe("renderChatComposer controls", () => {
     expect(onQueueSteer).not.toHaveBeenCalled();
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(container.querySelector(".chat-queue__item")).not.toBeNull());
-    expect(container.querySelector(".chat-queue__action")).toBeNull();
+    const steer = container.querySelector<HTMLButtonElement>(".chat-queue__steer");
+    expect(steer?.getAttribute("aria-disabled")).toBe("true");
+    steer?.click();
+    expect(onQueueSteer).not.toHaveBeenCalled();
   });
 
   it.each([
