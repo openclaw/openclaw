@@ -4,6 +4,7 @@ import { loadChatPendingInputs } from "./chat-pending-inputs.ts";
 import type { ChatProps, ChatViewFrame } from "./chat-view-frame.ts";
 import { CompactAttachmentCard } from "./components/chat-attachment-card-solid.tsx";
 import { MessageImages } from "./components/chat-message-deferred.tsx";
+import { ChatNotice } from "./components/chat-notice-view.tsx";
 import { ChatThread } from "./components/chat-thread-view.tsx";
 
 export type ChatTranscriptInput = {
@@ -11,6 +12,27 @@ export type ChatTranscriptInput = {
   frame: ChatViewFrame;
   bindTranscriptViewport: (element: HTMLDivElement) => () => void;
 };
+
+export function ChatTranscriptCompanion(input: ChatTranscriptInput) {
+  return (
+    <Show when={input.frame.threadProps.fallbackRunError}>
+      {(error) => (
+        <div class="chat-conversation-notices">
+          <ChatNotice
+            item={{
+              kind: "notice",
+              key: `fallback-run-error:${error().runId ?? "local"}`,
+              timestamp: 0,
+              text: error().summary,
+              fallbackRunError: error(),
+            }}
+            recovery={input.frame.threadProps}
+          />
+        </div>
+      )}
+    </Show>
+  );
+}
 
 const SAVED_INPUT_HISTORY_HEIGHT_PX = 44;
 

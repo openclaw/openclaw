@@ -19,6 +19,7 @@ import type {
   ChatQueueItem,
   ChatQueueDisplayItem,
   ChatReplyTarget,
+  ChatRunError,
   HumanMention,
 } from "../../../lib/chat/chat-types.ts";
 import type { ComposerDraftSource } from "../../../lib/chat/composer-draft-changes.ts";
@@ -36,7 +37,7 @@ import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { ChatInputHistoryKeyInput } from "../input-history.ts";
-import type { ChatRunError, ChatRunUiStatus } from "../run-lifecycle.ts";
+import type { ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";

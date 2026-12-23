@@ -1,14 +1,11 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo } from "solid-js";
+import { For, Loading, Show, createMemo, lazy } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-text.js";
-import {
-  readRunFailureNotice,
-  SESSION_REFRESH_GUIDANCE,
-} from "../../../../src/shared/run-failure-notice.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
@@ -22,17 +19,18 @@ import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-sess
 import { formatBytes } from "../../lib/agents/display.ts";
 import { findChatSubmissionMessage } from "../../lib/chat/history-message-identity.ts";
 import { formatUiErrorDetails } from "../../lib/format-error.ts";
-import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
-import { openModelProviderSettings } from "../model-providers/navigation.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
-import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
-import { ChatGPTUsageLimit } from "./chatgpt-usage-limit.tsx";
+import type {
+  ChatComposerNoticesProps,
+  ChatConversationNoticesContentProps,
+  ChatViewNoticesProps,
+} from "./chat-view-notices.tsx";
+import { ChatComposerDisabledBanner } from "./components/chat-composer-disabled-banner.tsx";
 import { ChatSendStatus } from "./components/chat-message-send-status-view.tsx";
 import { RemainingConflictPaths } from "./components/chat-workspace-conflict.tsx";
-import type { ChatRunError } from "./run-lifecycle.ts";
-import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import { isProviderPolicyError, type ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import {
   visibleWorkspaceConflictPaths,
   workspaceConflictCount,
@@ -44,6 +42,14 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerNewSessionRuntimeEnglish();
+
+const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx"), {
+  export: "SessionApprovalNotice",
+});
+
+const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
+  export: "ChatProviderReviewNotice",
+});
 
 function workspaceConflictGitCommands(
   conflict: WorkspaceResultConflict,
@@ -368,73 +374,6 @@ function ChatErrorNotice(props: {
   );
 }
 
-function ChatReplyErrorNotice(props: {
-  error: ChatRunError;
-  connected?: boolean;
-  onRefresh?: () => void;
-  onDismiss?: () => void;
-}) {
-  const app = useOptionalApplication();
-  const busy = () => props.error.kind === "state_contention";
-  const signIn = () => props.error.kind === "auth_refresh";
-  const refreshHistory = () =>
-    (busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE)) && props.onRefresh;
-  const message = createMemo(() =>
-    formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
-  );
-  return (
-    <div
-      class={[
-        "chat-error chat-error--reply chat-composer-neighbor-card",
-        busy() ? "chat-composer-neighbor-card--warn" : "chat-composer-neighbor-card--danger",
-      ]}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && props.onDismiss) {
-          event.stopPropagation();
-          props.onDismiss();
-        }
-      }}
-    >
-      <span class="chat-composer-neighbor-card__icon" aria-hidden="true">
-        <Icon name={busy() ? "alertTriangle" : "circleAlert"} />
-      </span>
-      <div class="app-toast__message" role={busy() ? "status" : "alert"}>
-        {message()}
-      </div>
-      <div class="row chat-error__actions">
-        <Show when={signIn() ? app : refreshHistory()}>
-          <button
-            type="button"
-            class="btn btn--sm chat-error__refresh"
-            disabled={!signIn() && !props.connected}
-            onClick={() =>
-              signIn() ? openModelProviderSettings(app, props.error.provider) : props.onRefresh?.()
-            }
-          >
-            {t(
-              signIn()
-                ? "chat.recovery.openModels"
-                : busy()
-                  ? "chat.checkStatus"
-                  : "common.refresh",
-            )}
-          </button>
-        </Show>
-        <Show when={props.onDismiss}>
-          <button
-            type="button"
-            class="chat-error__dismiss app-toast__dismiss"
-            aria-label={t("chat.actions.dismissError")}
-            onClick={() => props.onDismiss?.()}
-          >
-            <Icon name="x" />
-          </button>
-        </Show>
-      </div>
-    </div>
-  );
-}
-
 export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
   return (
     <>
@@ -453,66 +392,41 @@ export function ChatTopbarNoticesContent(props: ChatViewNoticesProps) {
   );
 }
 
-export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
-  const hasTranscriptFailure = () =>
-    Boolean(
-      props.runError?.runId &&
-      props.messages.some(
-        (message) =>
-          readRunFailureNotice(message, { audience: "desktop" })?.runId === props.runError?.runId,
-      ),
-    );
-  const usageLimit = (): "business" | "consumer" | undefined =>
-    props.runError?.kind === "chatgpt_business_usage_limit"
-      ? "business"
-      : props.runError?.kind === "chatgpt_consumer_usage_limit"
-        ? "consumer"
-        : undefined;
-  const refresh = (
-    <Show when={props.onRefresh}>
-      <button
-        class="btn btn--sm chat-error__refresh"
-        type="button"
-        disabled={!props.connected}
-        onClick={() => props.onRefresh?.()}
-      >
-        {t("common.refresh")}
-      </button>
-    </Show>
-  );
+export function ChatConversationNoticesContent(props: ChatConversationNoticesContentProps) {
+  const policyError = () => {
+    const notice = props.providerPolicyNotice;
+    return notice &&
+      isProviderPolicyError(notice) &&
+      notice.runId !== props.runError?.runId &&
+      !props.messages?.some((message) => readRunFailureNotice(message)?.runId === notice.runId)
+      ? notice
+      : undefined;
+  };
   return (
     <>
-      <Show when={props.providerPolicyNotice}>
-        {(notice) => <ProviderPolicyNoticeView notice={notice()} />}
-      </Show>
-      <Show when={usageLimit()}>
-        {(kind) => (
-          <For each={[`${props.sessionKey}:${props.runError?.runId}:${kind()}`]}>
-            {() => <ChatGPTUsageLimit kind={kind()} presented={props.presented ?? true} />}
-          </For>
+      <Show when={props.readProviderReview?.()}>
+        {(owner) => (
+          <Loading>
+            <ChatProviderReviewNotice owner={owner()} />
+          </Loading>
         )}
       </Show>
-      <Show when={!hasTranscriptFailure() && !usageLimit() && props.runError}>
+      <Show when={policyError()}>{(notice) => <ChatProviderPolicyNotice notice={notice()} />}</Show>
+      <Show when={props.pendingInputError}>
         {(error) => (
-          <Show
-            when={error().kind !== "stop"}
-            fallback={
-              <ChatErrorNotice
-                class={COMPOSER_ERROR_CARD}
-                error={error().summary}
-                action={refresh}
-                onDismiss={props.onDismissRunError}
-              />
-            }
-          >
-            <ChatReplyErrorNotice
-              error={error()}
-              connected={props.connected}
-              onRefresh={props.onRefresh}
-              onDismiss={props.onDismissRunError}
-            />
-          </Show>
+          <div class="chat-pending-inputs" role="status">
+            <span>{error()}</span>
+          </div>
         )}
+      </Show>
+      <Show
+        when={
+          props.disabledBanner?.kind === "above-composer" &&
+          props.disabledBanner.presentation !== "hidden" &&
+          props.disabledBanner
+        }
+      >
+        {(banner) => <ChatComposerDisabledBanner banner={banner()} />}
       </Show>
       <Show when={props.workspaceConflict}>
         <WorkspaceConflictNotice
@@ -520,12 +434,47 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
           onDismiss={props.onDismissWorkspaceConflict}
         />
       </Show>
+      <Show when={props.placementStartup?.phase === "failed"}>
+        <ChatPlacementStartupNotice
+          status={props.placementStartup}
+          messages={props.messages ?? []}
+          connected={props.connected}
+          onRetry={props.onRetrySessionPlacementStartup}
+          onDiscard={props.onDiscardSessionPlacementStartup}
+        />
+      </Show>
     </>
   );
 }
 
-function ProviderPolicyNoticeView(props: { notice: ProviderPolicyNotice }) {
-  const blocked = () => props.notice.state === "blocked" || props.notice.state === "unavailable";
+export function ChatComposerProgressNotices(props: ChatComposerNoticesProps) {
+  return (
+    <>
+      <Show when={props.participantApproval}>
+        {(approval) => (
+          <Loading>
+            <SessionApprovalNotice approval={approval()} />
+          </Loading>
+        )}
+      </Show>
+      <Show when={!isProviderPolicyError(props.providerPolicyNotice) && props.providerPolicyNotice}>
+        {(notice) => <ChatProviderPolicyNotice notice={notice()} />}
+      </Show>
+      <Show when={props.placementStartup && props.placementStartup.phase !== "failed"}>
+        <ChatPlacementStartupNotice
+          status={props.placementStartup}
+          messages={props.messages}
+          connected={props.connected}
+          onRetry={props.onRetrySessionPlacementStartup}
+          onDiscard={props.onDiscardSessionPlacementStartup}
+        />
+      </Show>
+    </>
+  );
+}
+
+function ChatProviderPolicyNotice(props: { notice: ProviderPolicyNotice }) {
+  const blocked = () => isProviderPolicyError(props.notice);
   const model = () => props.notice.fallbackModel ?? props.notice.model;
   const namesModel = () => props.notice.state !== "buffering" && props.notice.state !== "blocked";
   const body = () =>

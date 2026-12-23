@@ -1331,6 +1331,7 @@ suite.define(() => {
   it.each([
     "automatic",
     "Claude automatic",
+    "Claude late receipt",
     "return",
     "continue",
     "expire",
@@ -1344,7 +1345,7 @@ suite.define(() => {
         const resetAt = now + 30 * 60_000;
         const knownReset = finish !== "no reset";
         await page.clock.install({ time: now });
-        const claude = finish === "Claude automatic";
+        const claude = finish === "Claude automatic" || finish === "Claude late receipt";
         const limited = {
           modelProvider: claude ? "anthropic" : "fixture",
           model: "example",
@@ -1417,7 +1418,7 @@ suite.define(() => {
             openclawRunError: { runId, summary, cause },
           }),
         ];
-        await gateway.setHistoryMessages(historyMessages);
+        await gateway.setHistoryMessages(claude ? historyMessages.slice(0, -1) : historyMessages);
         await chat(gateway, runId, "error", { errorMessage: summary, errorDetail: cause });
         const failure = page.locator(".chat-run-failure-row");
         const picker = failure.getByRole("button", { name: "Choose another model", exact: true });
@@ -1475,6 +1476,27 @@ suite.define(() => {
         if (knownReset) {
           await cancel.waitFor();
           expect(await actions.allTextContents()).toEqual(["Choose another model", "Cancel"]);
+          if (claude) {
+            await failure.getByText(/^Trying again at /).waitFor();
+            expect(await failure.count()).toBe(1);
+            expect(await page.locator(".chat-footer").getByRole("alert").count()).toBe(0);
+            if (finish === "Claude late receipt") {
+              await gateway.setHistoryMessages(historyMessages);
+              await gateway.emitGatewayEvent("session.message", {
+                sessionKey,
+                clientRunId: runId,
+                message: historyMessages.at(-1),
+                messageId: "failure",
+                messageSeq: 3,
+                hasActiveRun: false,
+              });
+              await page
+                .locator('.chat-run-failure-row:not([data-chat-row-key^="fallback-run-error"])')
+                .getByRole("button", { name: "Cancel", exact: true })
+                .waitFor();
+              expect(await failure.count()).toBe(1);
+            }
+          }
           if (finish === "automatic" || claude) {
             await page.clock.fastForward(29 * 60_000);
             expect(await gateway.getRequests("chat.send")).toHaveLength(1);

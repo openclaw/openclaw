@@ -7,8 +7,8 @@ import type { ChatComposerProps } from "./chat-composer-types.ts";
 
 export function ChatComposerDisabledBanner(props: {
   banner: NonNullable<ChatComposerProps["disabledBanner"]>;
-  showAbortableUi: boolean;
-  runControls: ReturnType<typeof createChatComposerContext>["runControlsProps"];
+  showAbortableUi?: boolean;
+  runControls?: ReturnType<typeof createChatComposerContext>["runControlsProps"];
 }) {
   const banner = () => props.banner;
   return (
@@ -82,7 +82,8 @@ export function ChatComposerDisabledBanner(props: {
       </Show>
       {banner().kind === "composer-replacement" &&
       banner().presentation !== "compact" &&
-      props.showAbortableUi
+      props.showAbortableUi &&
+      props.runControls
         ? renderChatAbortActionSolid(props.runControls)
         : undefined}
     </div>

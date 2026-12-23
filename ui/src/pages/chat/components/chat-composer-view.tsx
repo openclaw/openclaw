@@ -412,7 +412,6 @@ export function renderChatComposerView(
             </Show>
           </div>
           <ComposerQuestionDock panel={context().questionPanelProps} />
-          {props.disabledBanner?.kind === "above-composer" ? disabledBanner : undefined}
           <regions.ComposerProgress composer={props} shown={context().showComposerProgress} />{" "}
           <Show when={!props.mobileComposer}>
             <regions.ComposerQueue composer={props} showAbortableUi={context().showAbortableUi} />

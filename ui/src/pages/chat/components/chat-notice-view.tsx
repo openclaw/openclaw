@@ -13,6 +13,11 @@ export function ChatNotice(props: ChatNoticeProps) {
   };
   const retired = () => retirement() !== undefined;
   const fallbackTitle = createMemo(() => {
+    if (props.item.fallbackRunError) {
+      return props.item.fallbackRunError.failureCause
+        ? t("chat.recovery.failedTitle")
+        : props.item.text.trim().split(/\r?\n/u, 1)[0];
+    }
     if (props.item.failure) {
       return props.item.text;
     }
@@ -42,7 +47,9 @@ export function ChatNotice(props: ChatNoticeProps) {
   );
   return (
     <Show
-      when={props.item.runError?.runId || props.item.failure}
+      when={
+        props.item.runError?.runId || props.item.failure || Boolean(props.item.fallbackRunError)
+      }
       keyed
       fallback={<ChatNoticeDetails {...props} />}
     >

@@ -1,4 +1,4 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, Match, onSettled, Show, Switch } from "solid-js";
 import { readStandaloneClaudeLimitReset } from "../../../../../src/shared/claude-cli-usage-limit.js";
 import {
   describeRunFailureRecovery,
@@ -7,12 +7,19 @@ import {
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../../../../src/shared/provider-run-failure-shape.js";
 import {
   HARNESS_UPDATE_REQUIRED_CODE,
+  SESSION_REFRESH_GUIDANCE,
   requestedFailureRecoveries,
+  type RunFailureNotice,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
+import { formatWebUiIconErrorText } from "../../../components/error-presentation.ts";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
+import type { ChatRunError } from "../../../lib/chat/chat-types.ts";
+import { formatUiErrorDetails } from "../../../lib/format-error.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
@@ -29,26 +36,87 @@ export { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
+  const notice = createMemo(() => {
+    const error = props.item.fallbackRunError;
+    return (
+      props.item.runError ??
+      (error?.runId && error.failureCause
+        ? { runId: error.runId, summary: error.summary, cause: error.failureCause }
+        : undefined)
+    );
+  });
   return (
-    <Show when={props.item.failure} fallback={<RunFailure {...props} />}>
-      <div
-        class="chat-group chat-run-failure-row"
-        data-chat-row-key={props.item.key}
-        data-ts={String(props.item.timestamp)}
-      >
-        <ChatRunFailureNotice
-          title={props.item.text}
-          description={props.item.description}
-          files={props.item.files}
-          actions={[]}
-        />
-      </div>
-    </Show>
+    <Switch
+      fallback={
+        <div
+          class="chat-group chat-run-failure-row"
+          data-chat-row-key={props.item.key}
+          data-ts={String(props.item.timestamp)}
+        >
+          <ChatRunFailureNotice
+            title={props.item.text}
+            description={props.item.description}
+            files={props.item.files}
+            actions={[]}
+          />
+        </div>
+      }
+    >
+      <Match when={notice()}>{(failure) => <RunFailure {...props} failure={failure()} />}</Match>
+      <Match when={props.item.fallbackRunError}>
+        {(error) => <FallbackRunFailure {...props} error={error()} />}
+      </Match>
+    </Switch>
   );
 }
 
-function RunFailure(props: ChatNoticeProps) {
-  const failure = () => props.item.runError!;
+function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
+  const app = useOptionalApplication();
+  const message = createMemo(() =>
+    formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
+  );
+  const title = () => message().split(/\r?\n/u, 1)[0] ?? "";
+  const details = () => message().slice(title().length).trim() || undefined;
+  const stop = () => props.error.kind === "stop";
+  const busy = () => props.error.kind === "state_contention";
+  const actions = createMemo((): ChatRunFailureAction[] => {
+    if (props.error.kind === "auth_refresh" && app) {
+      return [
+        { id: "open_models", run: () => openModelProviderSettings(app, props.error.provider) },
+      ];
+    }
+    const refresh = props.recovery?.onRefresh;
+    return refresh && (stop() || busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE))
+      ? [
+          {
+            id: busy() ? "check_status" : "refresh",
+            disabled: !props.recovery?.connected,
+            run: () => void refresh(),
+          },
+        ]
+      : [];
+  });
+  return (
+    <div
+      class="chat-group assistant chat-run-failure-row"
+      data-chat-row-key={props.item.key}
+      data-ts={String(props.item.timestamp)}
+    >
+      <ChatRunFailureNotice
+        title={title() || props.error.summary}
+        card={actions().length > 0 || (stop() && Boolean(details()))}
+        alert={!busy()}
+        details={stop() ? undefined : details()}
+        files={stop() && details() ? message() : undefined}
+        actions={actions()}
+        usageDetails={props.recovery?.readUsageLimitDetails?.(props.error.runId)}
+      />
+    </div>
+  );
+}
+
+function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
+  const failure = () => props.failure;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
   const retiredTitle = createMemo(() =>
@@ -260,6 +328,7 @@ function RunFailure(props: ChatNoticeProps) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
+          usageDetails={props.recovery?.readUsageLimitDetails?.(failure().runId)}
           feedback={feedback()}
           title={
             retiredTitle() ??

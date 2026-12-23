@@ -318,15 +318,17 @@ suite.define(() => {
       state: "error",
       errorMessage: diagnostic,
     });
-    const failedAlert = page.locator(".chat-error--reply");
+    const failedAlert = page.locator(".chat-run-failure-row");
     await failedAlert.waitFor();
-    expect(await failedAlert.locator(".app-toast__message").textContent()).toBe(renderedDiagnostic);
-    expect(await failedAlert.locator(".app-toast__message").getAttribute("role")).toBe("alert");
-    expect(await failedAlert.locator(".app-toast__description").count()).toBe(0);
+    expect(await failedAlert.locator(".chat-run-failure__title").textContent()).toBe(
+      renderedDiagnostic,
+    );
+    await failedAlert.getByRole("alert").waitFor();
+    expect(await failedAlert.locator(".chat-run-failure__details").count()).toBe(0);
     expect(
       await failedAlert.getByRole("button", { name: "Show details", exact: true }).count(),
     ).toBe(0);
-    expect(await page.locator(".chat-group.assistant").count()).toBe(0);
+    expect(await page.locator(".chat-group.assistant:not(.chat-run-failure-row)").count()).toBe(0);
     expect(await stopButton(page).count()).toBe(0);
 
     await page.clock.setFixedTime(firstStartedAt + 981_000);

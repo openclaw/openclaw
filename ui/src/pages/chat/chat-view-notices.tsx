@@ -1,35 +1,33 @@
-import { lazy, Loading, Show } from "solid-js";
+import { lazy, Show } from "solid-js";
 import type {
   SessionPlacementDiskSpace,
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import type { GuestWelcomeHandle } from "../../app/guest-welcome-handle.ts";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
+import type { ChatRunError } from "../../lib/chat/chat-types.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { renderGuestWelcomeStatus } from "./components/chat-guest-welcome.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
-import type { ChatRunError } from "./run-lifecycle.ts";
 import type { ParticipantApprovalNotice } from "./session-approval-projection.ts";
-import type { ProviderPolicyNotice } from "./tool-stream-contract.ts";
+import { isProviderPolicyError, type ProviderPolicyNotice } from "./tool-stream-contract.ts";
 import type { WorkspaceResultConflict } from "./workspace-conflict.ts";
 import "../../styles/chat/conversation-notices.css";
 
-const SessionApprovalNotice = lazy(() => import("./session-approval-notice.tsx"), {
-  export: "SessionApprovalNotice",
-});
-const ChatProviderReviewNotice = lazy(() => import("./chat-provider-review-controller.tsx"), {
-  export: "ChatProviderReviewNotice",
-});
-const ChatTopbarNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
+const loadNotices = () => import("./chat-view-notices-content.tsx");
+const ChatTopbarNoticesContent = lazy(loadNotices, {
   export: "ChatTopbarNoticesContent",
 });
-const ChatComposerNoticesContent = lazy(() => import("./chat-view-notices-content.tsx"), {
-  export: "ChatComposerNoticesContent",
+const ChatConversationNoticesContent = lazy(loadNotices, {
+  export: "ChatConversationNoticesContent",
 });
-const ChatPlacementStartupNotice = lazy(() => import("./chat-view-notices-content.tsx"), {
-  export: "ChatPlacementStartupNotice",
+const ChatComposerProgressNotices = lazy(loadNotices, {
+  export: "ChatComposerProgressNotices",
 });
 
+export const ChatUsageLimitDialog = lazy(() => import("./chatgpt-usage-limit.tsx"), {
+  export: "ChatGPTUsageLimit",
+});
 export type ChatPlacementStartupNoticeProps = {
   placementStartup?: ApplicationPlacementStartupStatus | null;
   onRetrySessionPlacementStartup?: () => void;
@@ -46,19 +44,55 @@ export type ChatViewNoticesProps = {
 };
 
 export type ChatComposerNoticesProps = ChatPlacementStartupNoticeProps & {
-  sessionKey?: string;
-  presented?: boolean;
   connected?: boolean;
   messages: readonly unknown[];
   providerPolicyNotice?: ProviderPolicyNotice | null;
   participantApproval?: ParticipantApprovalNotice | null;
   readProviderReview?: () => ChatProviderReviewOwner | undefined;
-  runError?: ChatRunError | null;
-  onRefresh?: () => void;
   onDismissWorkspaceConflict?: () => void;
-  onDismissRunError?: () => void;
   workspaceConflict?: WorkspaceResultConflict | null;
 };
+
+export type ChatConversationNoticesContentProps = Partial<ChatComposerNoticesProps> & {
+  disabledBanner?: import("./components/chat-composer-types.ts").ChatComposerDisabledBanner;
+  pendingInputError?: string | null;
+  runError?: ChatRunError | null;
+};
+
+export function chatGptUsageLimitKind(error: ChatRunError | null | undefined) {
+  switch (error?.kind) {
+    case "chatgpt_business_usage_limit":
+      return "business";
+    case "chatgpt_consumer_usage_limit":
+      return "consumer";
+    default:
+      return undefined;
+  }
+}
+
+export function renderChatConversationNotices(
+  props: ChatComposerNoticesProps & ChatConversationNoticesContentProps,
+) {
+  return (
+    <Show
+      when={
+        props.readProviderReview?.() ||
+        isProviderPolicyError(props.providerPolicyNotice) ||
+        props.workspaceConflict ||
+        props.placementStartup?.phase === "failed" ||
+        props.pendingInputError ||
+        (props.disabledBanner?.kind === "above-composer" &&
+          props.disabledBanner.presentation !== "hidden")
+      }
+    >
+      <div class="chat-conversation-notices">
+        <ChatLazyBoundary>
+          <ChatConversationNoticesContent {...props} />
+        </ChatLazyBoundary>
+      </div>
+    </Show>
+  );
+}
 
 export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
   return (
@@ -81,38 +115,19 @@ export function renderChatTopbarNotices(props: ChatViewNoticesProps) {
 export function renderChatComposerNotices(props: ChatComposerNoticesProps) {
   return (
     <>
-      <Show when={props.readProviderReview?.()}>
-        {(owner) => (
-          <Loading>
-            <ChatProviderReviewNotice owner={owner()} />
-          </Loading>
-        )}
-      </Show>
-      <Show when={props.runError || props.providerPolicyNotice || props.workspaceConflict}>
+      <Show
+        when={
+          (props.providerPolicyNotice && !isProviderPolicyError(props.providerPolicyNotice)) ||
+          (props.placementStartup && props.placementStartup.phase !== "failed") ||
+          props.participantApproval
+        }
+      >
         <ChatLazyBoundary>
-          <ChatComposerNoticesContent {...props} />
-        </ChatLazyBoundary>
-      </Show>
-      <Show when={props.placementStartup}>
-        <ChatLazyBoundary>
-          <ChatPlacementStartupNotice
-            status={props.placementStartup}
-            messages={props.messages}
-            connected={props.connected}
-            onRetry={props.onRetrySessionPlacementStartup}
-            onDiscard={props.onDiscardSessionPlacementStartup}
-          />
+          <ChatComposerProgressNotices {...props} />
         </ChatLazyBoundary>
       </Show>
       <Show when={props.guestWelcome} keyed>
         {(owner) => renderGuestWelcomeStatus(owner)}
-      </Show>
-      <Show when={props.participantApproval}>
-        {(approval) => (
-          <ChatLazyBoundary>
-            <SessionApprovalNotice approval={approval()} />
-          </ChatLazyBoundary>
-        )}
       </Show>
     </>
   );

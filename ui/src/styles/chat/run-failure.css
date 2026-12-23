@@ -74,6 +74,10 @@
   text-wrap: pretty;
 }
 
+.chat-run-failure__details {
+  white-space: pre-wrap;
+}
+
 .chat-run-failure__actions {
   display: flex;
   flex-wrap: wrap;
