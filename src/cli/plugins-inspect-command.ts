@@ -14,6 +14,7 @@ import {
   tracePluginLifecyclePhaseAsync,
 } from "../plugins/plugin-lifecycle-trace.js";
 import { formatPluginTrustDiagnostic } from "../plugins/plugin-trust.js";
+import { resolvePluginRuntimeVersion } from "../plugins/reported-version.js";
 import type { PluginStatusReport } from "../plugins/status.js";
 import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString } from "../utils.js";
@@ -286,13 +287,16 @@ export async function runPluginsInspectCommand(
           `${theme.muted("Trust:")} ${terminalText`${formatPluginTrustDiagnostic(inspect.plugin.trust)}`}`,
         );
       }
-      if (inspect.plugin.version) {
-        lines.push(`${theme.muted("Version:")} ${terminalText`${inspect.plugin.version}`}`);
-      }
       const gatewayVersion = gatewayRuntime.get(inspect.plugin.id)?.version;
-      if (gatewayVersion && gatewayVersion !== inspect.plugin.version) {
+      const version = gatewayVersion
+        ? resolvePluginRuntimeVersion(inspect.plugin)
+        : inspect.plugin.version;
+      if (version) {
+        lines.push(`${theme.muted("Version:")} ${terminalText`${version}`}`);
+      }
+      if (gatewayVersion && gatewayVersion !== version) {
         lines.push(`${theme.muted("Gateway version:")} ${terminalText`${gatewayVersion}`}`);
-        if (inspect.plugin.version) {
+        if (version) {
           lines.push(theme.warn("Update not active"));
         }
       }

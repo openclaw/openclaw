@@ -39,6 +39,7 @@ import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
 import { getPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
+import { resolvePluginRuntimeVersion } from "../../plugins/reported-version.js";
 import {
   getPluginRegistryVersion,
   getRetiringPluginRegistries,
@@ -143,6 +144,10 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           generation: getPluginRegistryVersion(registry),
           plugins: catalog.plugins.map((plugin) => {
             const record = records.get(plugin.id);
+            const runtimeVersion =
+              params.runtimeVersion === true && record?.status === "loaded"
+                ? resolvePluginRuntimeVersion(record)
+                : undefined;
             const failure = failures.get(plugin.id);
             const error = failure ? `${failure.serviceId}: ${failure.error}` : record?.error;
             return Object.assign({}, plugin, {
@@ -157,9 +162,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
                     : record?.status === "disabled"
                       ? "disabled"
                       : "unloaded",
-                ...(params.runtimeVersion === true && record?.status === "loaded" && record.version
-                  ? { version: record.version }
-                  : {}),
+                ...(runtimeVersion ? { version: runtimeVersion } : {}),
                 ...(error ? { error: truncateUtf16Safe(error, 2000) } : {}),
               },
             });
