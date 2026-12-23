@@ -1,5 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import {
+  holdUserInterruption,
+  ToolInterruptedByUser,
+} from "../../packages/agent-core/src/tool-interruption.js";
 import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
@@ -28,6 +31,7 @@ import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { reportExecFileReads } from "./bash-tools.exec-file-reads.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
@@ -176,6 +180,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
+      const releaseUserInterruption = holdUserInterruption();
       const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       assertSupportedExecParams(args);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
@@ -806,6 +811,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         signal.addEventListener("abort", onAbortSignal, { once: true });
         registeredAbortSignal = signal;
       }
+      releaseUserInterruption();
 
       try {
         if (required && subagentSession) {
@@ -838,6 +844,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
                 session: run.session,
               })
             : buildExecRunningResult(run, requestedYieldMs, warnings);
+        await reportExecFileReads(
+          params.command,
+          toolResult.details,
+          sandbox ? containerWorkdir : run.session.cwd,
+          !sandbox && process.platform === "win32" ? "powershell" : "posix",
+        );
         if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
           toolResult.details.host = host;
           const output = toolResult.content[0];

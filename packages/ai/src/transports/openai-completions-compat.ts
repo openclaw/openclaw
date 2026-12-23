@@ -158,12 +158,20 @@ function isNativeOpenAICodexResponsesBaseUrl(baseUrl?: string): boolean {
   ].includes(pathname);
 }
 
+export function resolveCodexEndpointPolicy(baseUrl?: string) {
+  const native = isNativeOpenAICodexResponsesBaseUrl(baseUrl);
+  return {
+    native,
+    audioInput: native || !baseUrl?.trim() ? "audio_url" : "input_audio",
+  };
+}
+
 export function usesNativeOpenAICodexResponsesBackend(model: {
   provider?: string;
   api?: string;
   baseUrl?: string;
 }): boolean {
-  return isOpenAICodexResponsesModel(model) && isNativeOpenAICodexResponsesBaseUrl(model.baseUrl);
+  return isOpenAICodexResponsesModel(model) && resolveCodexEndpointPolicy(model.baseUrl).native;
 }
 
 export function resolveOpenAIPromptCacheKeySupport(model: {

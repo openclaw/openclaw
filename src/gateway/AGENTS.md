@@ -72,4 +72,4 @@ Bind account, profile, Gateway and session before effects. Report and reconcile 
 ## Verification
 
 - Creation publication or restart-delivery custody: call public `sessions.create` for an explicit non-main session on an isolated Gateway, then read or run a turn after publication.
-- Time tests only for cost changes. Lazy loading or bundled plugin artifacts: `pnpm build`.
+- For test cost changes, use the [timing budget](../../.agents/skills/openclaw-testing/SKILL.md#cost-budget). Lazy loading or bundled plugin artifacts: `pnpm build`.

@@ -705,5 +705,8 @@ export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream
 export { mapAssistantMessageStream };
 export { createToolStreamWrapper } from "../llm/providers/stream-wrappers/zai.js";
 
-export { applyCompletionsAnthropicCacheControl } from "@openclaw/ai/transports";
+export {
+  applyCompletionsAnthropicCacheControl,
+  inlineOpenAIResponsesAudio,
+} from "@openclaw/ai/transports";
 export { projectCopilotRequestFacts } from "@openclaw/ai/internal/shared";

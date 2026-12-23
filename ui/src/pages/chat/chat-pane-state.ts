@@ -1,6 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -153,16 +154,7 @@ export class SessionParticipationTracker {
       return false;
     }
     if (params.session) {
-      const blocked =
-        params.session.invitedAccess !== undefined &&
-        params.session.sharingRole !== "owner" &&
-        params.session.sharingRole !== "admin"
-          ? params.session.invitedAccess !== "send"
-          : params.session.visibility === "draft"
-            ? params.session.sharingRole !== "admin" && params.session.sharingRole !== "owner"
-            : params.session.visibility !== undefined &&
-              params.session.visibility !== "shared" &&
-              params.session.sharingRole === "viewer";
+      const blocked = sessionParticipationBlocked(params.session);
       this.lastBlocked.delete(params.sessionKey);
       this.lastBlocked.set(params.sessionKey, blocked);
       if (this.lastBlocked.size > MAX_TRACKED_SESSION_ROWS) {

@@ -26,6 +26,8 @@ Quota windows show as `X% left`. Providers without resettable windows show a sum
 | Control UI context ring             | **Plan usage** for subscription providers: 5-hour, weekly, and model-scoped windows with reset times, plan, and extra-usage credits. API-billed sessions show `Est. cost` instead. |
 | macOS menu bar                      | A "Usage" section below Context. See [Menu bar](/platforms/mac/menu-bar).                                                                                                          |
 
+In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at midnight 29 days ago in the Gateway's local time.
+
 ## Account-scoped quotas
 
 The chat composer shows quota only for the session's selected auth profile. When the
