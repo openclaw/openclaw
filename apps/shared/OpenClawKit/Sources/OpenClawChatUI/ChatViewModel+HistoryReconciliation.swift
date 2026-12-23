@@ -461,6 +461,10 @@ extension OpenClawChatViewModel {
     }
 
     func pruneProvisionalFinalMessages() {
+        if !self.sideQuestionIDsByReplyID.isEmpty {
+            let visible = Set(messages.map(\.id))
+            self.sideQuestionIDsByReplyID = self.sideQuestionIDsByReplyID.filter { visible.contains($0.key) }
+        }
         guard !self.provisionalFinalMessagesByID.isEmpty else { return }
         let visibleMessageIDs = Set(messages.map(\.id))
         self.provisionalFinalMessagesByID = self.provisionalFinalMessagesByID.filter { entry in
@@ -819,7 +823,7 @@ extension OpenClawChatViewModel {
            !refresh.hasInFlightRun
         {
             if refresh.sessionHasActiveRun,
-               Self.hasUnansweredLatestUser(in: self.messages)
+               Self.hasUnansweredLatestUser(in: self.conversationMessages)
             {
                 self.clearStreamingActivity()
                 // Keep a known run ID authoritative so its stream and terminal
@@ -906,7 +910,7 @@ extension OpenClawChatViewModel {
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
             runOwnershipGeneration: self.runOwnershipGeneration,
-            latestUserTurn: captureLatestUserTurn ? Self.latestUserTurn(in: self.messages) : nil)
+            latestUserTurn: captureLatestUserTurn ? Self.latestUserTurn(in: self.conversationMessages) : nil)
     }
 
     private func markHistoryRequestApplied(_ request: HistoryRequest) {
@@ -1021,7 +1025,7 @@ extension OpenClawChatViewModel {
         let canInvalidateOlderHistory = if let latestUserTurn = request.latestUserTurn {
             Self.hasAnsweredUser(latestUserTurn, in: self.messages)
         } else {
-            !Self.hasUnansweredLatestUser(in: self.messages)
+            !Self.hasUnansweredLatestUser(in: self.conversationMessages)
         }
         if canInvalidateOlderHistory {
             self.markHistoryRequestApplied(request)
@@ -1061,10 +1065,11 @@ extension OpenClawChatViewModel {
             // A stop or /btw answer the Gateway has not saved stays in the open chat only.
             persistTranscriptToCache(
                 session: request.session,
-                messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty
+                messages: self.provisionalOlderHistoryIDs.isEmpty && self.provisionalFinalMessagesByID.isEmpty &&
+                    self.sideQuestionIDsByReplyID.isEmpty
                     ? nextMessages : nextMessages.filter {
                         !self.isProvisionalHistoryRow($0.id) &&
-                            !self.isUnsavedOpenChatReply($0)
+                            !self.isUnsavedOpenChatRow($0)
                     },
                 canonicalMessageIdempotencyKeys: isDelta
                     ? self.canonicalDeltaKeys(in: nextMessages)
@@ -1078,9 +1083,9 @@ extension OpenClawChatViewModel {
         return true
     }
 
-    private func isUnsavedOpenChatReply(_ message: OpenClawChatMessage) -> Bool {
-        guard let provisional = self.provisionalFinalMessagesByID[message.id] else { return false }
-        return message.isInterruptedReply || provisional.sideQuestionID != nil
+    private func isUnsavedOpenChatRow(_ message: OpenClawChatMessage) -> Bool {
+        (message.isInterruptedReply && self.provisionalFinalMessagesByID[message.id] != nil) ||
+            self.sideExchangeMessageIDs.contains(message.id)
     }
 
     private func canonicalDeltaKeys(in messages: [OpenClawChatMessage]) -> Set<String> {
@@ -1102,9 +1107,8 @@ extension OpenClawChatViewModel {
         unmatchedProvisionalFinalIDs: Set<UUID>) -> [OpenClawChatMessage]
     {
         var retainedMessageIDs = unmatchedProvisionalFinalIDs
-        retainedMessageIDs.formUnion(unmatchedProvisionalFinalIDs.compactMap {
-            self.provisionalFinalMessagesByID[$0]?.sideQuestionID
-        })
+        let sideExchangeIDs = self.sideExchangeMessageIDs.union(self.recoveringSideQuestionIDs)
+        retainedMessageIDs.formUnion(sideExchangeIDs)
         if retainsAnsweredTurn {
             var start = max(
                 self.messages.startIndex,
@@ -1128,7 +1132,18 @@ extension OpenClawChatViewModel {
         retainedMessageIDs.formUnion(optimisticSendMessageID.map { [$0] } ?? [])
         guard !retainedMessageIDs.isEmpty else { return reconciled }
         var nextMessages = reconciled
-        let lastAnswerIndex = self.messages.lastIndex { unmatchedProvisionalFinalIDs.contains($0.id) }
+        // With no shared row left to anchor to, only time can keep a side exchange above newer turns.
+        let previousIDs = Set(self.messages.map(\.id))
+        let sideExchanges = self.messages.filter { sideExchangeIDs.contains($0.id) }
+        if let askedAt = sideExchanges.last(where: { $0.role.lowercased() == "user" })?.timestamp,
+           !reconciled.contains(where: { previousIDs.contains($0.id) }),
+           let newer = reconciled.firstIndex(where: { ($0.timestamp ?? 0) > askedAt })
+        {
+            nextMessages.insert(contentsOf: sideExchanges, at: newer)
+        }
+        let lastAnswerIndex = self.messages.lastIndex {
+            unmatchedProvisionalFinalIDs.contains($0.id) || sideExchangeIDs.contains($0.id)
+        }
         let placedRetainedIDs = lastAnswerIndex.map { index in
             Set(self.messages[...index].map(\.id)).intersection(retainedMessageIDs)
         } ?? []

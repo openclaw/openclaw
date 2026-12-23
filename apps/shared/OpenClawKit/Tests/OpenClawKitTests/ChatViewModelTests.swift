@@ -5304,6 +5304,55 @@ struct ChatViewModelTests {
         ])
     }
 
+    @Test @MainActor func `side reply missed before its run retires is recovered`() async throws {
+        // The live watch learns nothing. Only the wait started after the run retires (timeout 1) has the reply.
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload()],
+            sendMessageStatus: "pending",
+            waitForRunCompletionHook: { _, timeoutMs in
+                timeoutMs == 1 ? .sideReply("Side answer.") : .unavailable
+            }))
+        let send = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let runId = try await waitForLastSentRunId(transport)
+        await send.value
+        await transport.waitForState { $0.waitCompletionRunIds.contains(runId) }
+        vm.pendingRunWaitTimeoutMs = 1
+
+        await vm.handleTransportEvent(finalChatEvent(runId: runId, message: nil))?.value
+        for _ in 0..<500 where vm.messages.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(vm.messages.compactMap { $0.content.first?.text } == ["/btw what is left?", "Side answer."])
+        #expect(vm.pendingRunCount == 0)
+    }
+
+    @Test @MainActor func `side reply does not answer or complete the main run`() async throws {
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [historyPayload()],
+            sendMessageStatus: "pending"))
+        let mainSend = try #require(await sendUserMessage(vm, text: "main question"))
+        let mainRunId = try await waitForLastSentRunId(transport)
+        await mainSend.value
+        let sideSend = try #require(await sendUserMessage(vm, text: "/btw what is left?"))
+        let sideRunId = try await waitForSentRunId(after: 1, transport)
+        await sideSend.value
+
+        let frame = EventFrame(type: "event", event: "chat.side_result", payload: AnyCodable([
+            "kind": AnyCodable("btw"), "runId": AnyCodable(sideRunId), "sessionKey": AnyCodable("main"),
+            "question": AnyCodable("what is left?"), "text": AnyCodable("Side answer."),
+            "ts": AnyCodable(1), "seq": AnyCodable(1),
+        ]))
+        await vm.handleTransportEvent(try #require(OpenClawChatGatewayPayloadCodec.event(from: frame)))
+        #expect(vm.messages.compactMap { $0.content.first?.text } == [
+            "main question", "/btw what is left?", "Side answer.",
+        ])
+        // A side reply is not a final waiting for history, which would hold the main run's narration open.
+        #expect(vm.provisionalFinalMessagesByID.isEmpty)
+        #expect(OpenClawChatViewModel.hasUnansweredLatestUser(in: vm.conversationMessages))
+        #expect(!vm.clearPendingRunIfAssistantMessagePresent(runId: mainRunId, after: 0))
+        #expect(vm.pendingRuns.contains(mainRunId))
+    }
+
     @Test func `run wait returns a side reply the live event missed`() throws {
         let data = Data(#"""
         {"runId":"run-1","status":"ok","endedAt":2,

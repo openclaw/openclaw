@@ -118,6 +118,7 @@ extension OpenClawChatViewModel {
             self.gapReleasedRunIDs.removeAll()
         }
         self.clearPendingRuns()
+        self.recoverMissedSideReplies()
         self.invalidateIncompleteLiveRunUsage()
         self.clearStreamingActivity()
         let context = self.beginHistoryRequest()
@@ -317,6 +318,7 @@ extension OpenClawChatViewModel {
         self.narration = ChatNarration()
         self.runMessageScopesByRunID.removeAll()
         self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
         let context = self.beginHistoryRequest()
         if branchSwitch {
             let switchActivity = self.beginSessionBranchSwitchActivity(for: context.session)
@@ -918,11 +920,8 @@ extension OpenClawChatViewModel {
     /// Shows a `/btw` answer or refusal under its question. Only the client that asked holds that question.
     private func showSideReply(_ text: String, runID: String) {
         guard let text = ChatPayloadDecoding.trimmedNonEmptyString(text),
-              let questionIndex = self.messages.lastIndex(where: { message in
-                  message.role.lowercased() == "user" &&
-                      [runID, "\(runID):user"].contains(message.idempotencyKey)
-              }),
-              !self.provisionalFinalMessagesByID.values.contains(where: { $0.runId == runID })
+              let questionIndex = self.messages.lastIndex(where: { Self.sideQuestionRunID($0) == runID }),
+              !self.sideExchangeMessageIDs.contains(self.messages[questionIndex].id)
         else { return }
         var reply = OpenClawChatMessage(
             role: "assistant",
@@ -930,15 +929,71 @@ extension OpenClawChatViewModel {
             timestamp: Date().timeIntervalSince1970 * 1000,
             stopReason: "stop")
         reply.transcriptRunID = runID
-        let questionID = self.messages[questionIndex].id
+        self.sideQuestionIDsByReplyID[reply.id] = self.messages[questionIndex].id
         var updated = self.messages
         updated.insert(reply, at: questionIndex + 1)
         self.replaceMessages(updated)
-        self.provisionalFinalMessagesByID[reply.id] = ProvisionalFinalMessage(
-            reconciliationKey: "side:\(runID)",
-            runId: runID,
-            scope: self.runMessageScope(for: runID),
-            sideQuestionID: questionID)
+    }
+
+    var sideExchangeMessageIDs: Set<UUID> {
+        Set(self.sideQuestionIDsByReplyID.keys).union(self.sideQuestionIDsByReplyID.values)
+    }
+
+    /// Questions whose missed reply is still being fetched. History must not drop them first.
+    var recoveringSideQuestionIDs: [UUID] {
+        guard !self.sideReplyRecoveryRunIDs.isEmpty else { return [] }
+        return self.messages.lazy
+            .filter { Self.sideQuestionRunID($0).map(self.sideReplyRecoveryRunIDs.contains) == true }
+            .map(\.id)
+    }
+
+    /// The main conversation's rows. A side exchange must not answer or complete its turns.
+    var conversationMessages: [OpenClawChatMessage] {
+        guard !self.sideQuestionIDsByReplyID.isEmpty else { return self.messages }
+        let sideIDs = self.sideExchangeMessageIDs
+        return self.messages.filter { !sideIDs.contains($0.id) }
+    }
+
+    private static func sideQuestionRunID(_ message: OpenClawChatMessage) -> String? {
+        guard message.role.lowercased() == "user",
+              let key = ChatPayloadDecoding.trimmedNonEmptyString(message.idempotencyKey),
+              let text = message.content.lazy.compactMap(\.text).first,
+              text.range(
+                  of: #"^\s*/(btw|side)(:|\s|$)"#,
+                  options: [.regularExpression, .caseInsensitive]) != nil
+        else { return nil }
+        return key.hasSuffix(":user") ? String(key.dropLast(":user".count)) : key
+    }
+
+    /// The live reply can be missed while the app is suspended or its connection drops, and history never holds
+    /// it. The Gateway keeps it on the finished run, so ask there for each question no longer being watched.
+    private func recoverMissedSideReplies() {
+        let answered = self.sideExchangeMessageIDs
+        for message in self.messages where !answered.contains(message.id) {
+            guard let runID = Self.sideQuestionRunID(message),
+                  !self.pendingRuns.contains(runID),
+                  self.sideReplyRecoveryRunIDs.insert(runID).inserted
+            else { continue }
+            Task { [weak self, transport = self.transport] in
+                defer { self?.sideReplyRecoveryRunIDs.remove(runID) }
+                for _ in 0..<20 {
+                    // Hold the model only between waits, so closing the chat ends this.
+                    guard let retryMs = self?.pendingRunUnavailableRetryMs,
+                          let waitMs = self?.pendingRunWaitTimeoutMs,
+                          self?.messages.contains(where: { Self.sideQuestionRunID($0) == runID }) == true
+                    else { return }
+                    switch await transport.waitForRunCompletion(runId: runID, timeoutMs: Int(waitMs)) {
+                    case let .sideReply(text):
+                        self?.showSideReply(text, runID: runID)
+                        return
+                    case .terminal:
+                        return
+                    case .checkAgain, .unavailable:
+                        try? await Task.sleep(nanoseconds: retryMs * 1_000_000)
+                    }
+                }
+            }
+        }
     }
 
     private func appendTerminalReply(_ terminal: OpenClawChatMessage, runId: String?) {
@@ -1381,7 +1436,7 @@ extension OpenClawChatViewModel {
                 return true
             }
             if refresh.sessionHasActiveRun,
-               Self.hasUnansweredLatestUser(in: self.messages)
+               Self.hasUnansweredLatestUser(in: self.conversationMessages)
             {
                 // A session-level active bit cannot identify a new chat run,
                 // but it is enough to retain the run ID this client already owns.
@@ -1518,13 +1573,14 @@ extension OpenClawChatViewModel {
     }
 
     func assistantHapticEventAfterLatestUser() -> OpenClawChatHaptics.Event? {
+        let messages = self.conversationMessages
         guard let userIndex = messages.lastIndex(where: { $0.role.lowercased() == "user" }) else { return nil }
-        let nextIndex = self.messages.index(after: userIndex)
-        return self.messages[nextIndex...].reversed().lazy.compactMap(Self.assistantHapticEvent).first
+        return messages[messages.index(after: userIndex)...].reversed().lazy
+            .compactMap(Self.assistantHapticEvent).first
     }
 
     private func assistantHapticEvent(after timestamp: Double) -> OpenClawChatHaptics.Event? {
-        self.messages.reversed().lazy.compactMap { message in
+        self.conversationMessages.reversed().lazy.compactMap { message in
             guard (message.timestamp ?? 0) >= timestamp else { return nil }
             return Self.assistantHapticEvent(for: message)
         }.first
@@ -1770,9 +1826,10 @@ extension OpenClawChatViewModel {
         case let .terminal(state):
             terminalState = state
         case let .sideReply(text):
-            // The live event was missed, for example while the app was suspended.
+            // The live event was missed. The reply settles this run; history has nothing to add.
             model.showSideReply(text, runID: runId)
-            terminalState = .completed
+            model.retirePendingRun(runId, hapticEvent: .runCompleted)
+            return nil
         case .checkAgain:
             terminalState = nil
         case .unavailable:
@@ -1885,6 +1942,7 @@ extension OpenClawChatViewModel {
             if self.pendingRuns.isEmpty, let hapticEvent {
                 self.haptics.perform(hapticEvent)
             }
+            self.recoverMissedSideReplies()
         }
     }
 
