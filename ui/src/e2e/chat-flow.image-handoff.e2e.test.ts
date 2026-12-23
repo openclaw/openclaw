@@ -32,6 +32,7 @@ suite.define(() => {
     const prompt = "Keep this image visible while the prompt is accepted.";
     const gates = { metadata: createDeferred(), image: createDeferred() };
     const requested = new Set<keyof typeof gates>();
+    let failThumbnail = order === "event-first";
     await page.route("**/__openclaw__/assistant-media?**", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -45,6 +46,10 @@ suite.define(() => {
         expect(url.searchParams.get("mediaTicket")).toBe("stable-image-ticket");
       }
       await gates[metadata ? "metadata" : "image"].promise;
+      if (!metadata && failThumbnail) {
+        failThumbnail = false;
+        return route.fulfill({ status: 503 });
+      }
       await route.fulfill(
         metadata
           ? {

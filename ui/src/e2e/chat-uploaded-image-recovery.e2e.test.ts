@@ -73,16 +73,18 @@ suite.define(() => {
           const card = row.locator(".chat-assistant-attachment-card");
           const image = row.locator("img.chat-message-image");
           await expect.poll(() => imageRequests).toBe(1);
-          await card.waitFor({ timeout: 5_000 });
-          expect(await card.textContent()).toContain("Couldn’t load this image. Try again.");
-          expect(await image.count()).toBe(0);
           retry = automatic && failure !== "503";
-          await page.clock.fastForward(5_000);
           if (automatic) {
+            await page.clock.fastForward(2_500);
+            expect(await row.locator(".chat-image-skeleton").isVisible()).toBe(true);
+            expect([metadataRequests, imageRequests]).toEqual([1, 1]);
+            await page.clock.fastForward(5_000);
             await expect.poll(() => imageRequests).toBe(2);
           }
           if (!retry) {
             await card.waitFor();
+            expect(await card.textContent()).toContain("Couldn’t load this image. Try again.");
+            expect(await image.count()).toBe(0);
             await page.clock.fastForward(15_000);
             const attempts = automatic ? 2 : 1;
             expect([metadataRequests, imageRequests]).toEqual([attempts, attempts]);

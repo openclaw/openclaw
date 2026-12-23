@@ -283,7 +283,8 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
     const availability = resolveAssistantAttachmentAvailability(source, subscriptionOptions);
     const decodeFailed = retainedImage?.status === "unavailable";
     const failure = availability.status === "unavailable" ? availability : undefined;
-    const keepLoaded = failure?.imageFailure ? failure.retryAt !== undefined : failure?.unconfirmed;
+    const retryingImage = failure?.imageFailure && failure.retryAt !== undefined;
+    const keepLoaded = retryingImage || (failure?.unconfirmed && !failure.imageFailure);
     const displayUrl =
       availability.status === "available"
         ? buildAssistantAttachmentUrl(
@@ -307,6 +308,9 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
       previewElement = undefined;
       if (!decodeFailed) {
         releaseRetainedImage();
+      }
+      if (retryingImage) {
+        return {};
       }
       const reason = failure
         ? failure.reason
@@ -501,10 +505,10 @@ export function createMessageImagePresentation(props: MessageImageProps, kind: "
   }
 
   function failImage(status?: number) {
-    if (!inbound || !pendingInbound) {
+    if (status === undefined) {
       loadedElement = undefined;
+      releaseRetainedImage();
     }
-    releaseRetainedImage();
     if (currentImage?.url && isLocalAssistantAttachmentSource(currentImage.url)) {
       reportAssistantImageFailure(currentImage.url, subscribedOptions(currentOptions), status);
     } else {
