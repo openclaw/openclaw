@@ -444,8 +444,8 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
     });
   } else if (
-    params.gatewayShutdown &&
-    patch.status === "done" &&
+    ((params.gatewayShutdown && patch.status === "done") ||
+      (patch.status === "killed" && terminal?.stopReason === "aborted")) &&
     eventRunId &&
     entry.lifecycleRunId === eventRunId &&
     entry.resumeAfterRestart?.sourceRunId === eventRunId

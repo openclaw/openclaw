@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
+import { isAgentRunResetAbortReason } from "../agents/run-termination.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveSessionYieldedRequesterRunId,
@@ -214,7 +215,11 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            if (!session.needsResume || isCompletedRestartResumeSelection(entry, session)) {
+            if (
+              !session.needsResume ||
+              isAgentRunResetAbortReason(session.interruptedOperation?.abortSignal.reason) ||
+              isCompletedRestartResumeSelection(entry, session)
+            ) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,

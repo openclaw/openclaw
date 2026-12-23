@@ -156,6 +156,29 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       },
       { name: "reset" },
       { name: "stop", shutdown: true, stopReason: "aborted" },
+      {
+        name: "cancelled-after-direct-close-marker",
+        stopReason: "aborted",
+        entry: { resumeAfterRestart: sameRun },
+      },
+      {
+        name: "direct-close-restart",
+        entry: { resumeAfterRestart: sameRun },
+        marker: sameRun,
+      },
+      {
+        name: "cancelled-after-marker-save",
+        shutdown: true,
+        stopReason: "aborted",
+        entry: { resumeAfterRestart: sameRun },
+      },
+      {
+        name: "cancelled-with-another-marker",
+        shutdown: true,
+        stopReason: "aborted",
+        entry: { resumeAfterRestart: retained },
+        marker: retained,
+      },
       { name: "stale", shutdown: true, stale: true },
       { name: "unstarted", shutdown: true, unstarted: true },
       {

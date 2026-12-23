@@ -53,6 +53,7 @@ import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import * as restartSelection from "./session-restart-resume-selection.js";
 import {
   persistRunningSessionsForRestart,
   prepareAgentRestartRecovery,
@@ -616,9 +617,9 @@ it.each([false, true])(
     }),
 );
 
-it.each([false, true])(
-  "does not resume a reset backend while preserving other work (independent run: %s)",
-  (independent) =>
+it.each(["before", "during", "independent"] as const)(
+  "does not resume a reset backend while preserving other work (%s)",
+  (timing) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       const target = {
@@ -628,6 +629,7 @@ it.each([false, true])(
       };
       const runId = "reset-backend";
       const otherId = "independent-backend";
+      const independent = timing === "independent";
       const writer = independent ? otherId : runId;
       replaceSessionEntrySync(target, {
         sessionId: target.sessionId,
@@ -646,11 +648,27 @@ it.each([false, true])(
         : undefined;
       let queued: Awaited<ReturnType<typeof stageSessionPendingInput>> | undefined;
       try {
-        expect(
-          operation.abort(
-            Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
-          ),
-        ).toBe(true);
+        const reset = () => {
+          expect(
+            operation.abort(
+              Object.assign(createAgentRunRestartAbortError(), { abortCause: "reset" }),
+            ),
+          ).toBe(true);
+        };
+        const select = restartSelection.selectLiveRestartResumeSessions;
+        using selection = vi.spyOn(restartSelection, "selectLiveRestartResumeSessions");
+        if (timing === "during") {
+          selection.mockImplementationOnce(async (...args) => {
+            const selected = await select(...args);
+            expect([...selected.values()]).toContainEqual(
+              expect.objectContaining({ sourceRunId: runId, needsResume: true }),
+            );
+            reset();
+            return selected;
+          });
+        } else {
+          reset();
+        }
         queued = await stageSessionPendingInput(target, {
           runId: "waiting-message",
           message: {
