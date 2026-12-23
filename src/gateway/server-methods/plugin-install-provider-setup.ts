@@ -37,9 +37,7 @@ function planInstalledSearch(
         "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
     };
   }
-  const allowed = known.filter((entry) => !entry.enabled || entry.route.kind !== "disabled");
-  const considered = allowed.length ? allowed : known;
-  const readyIds = considered.map((entry) =>
+  const readyIds = known.map((entry) =>
     entry.providers
       .filter(
         (provider) => provider.pluginId === pluginId && provider.available && provider.configured,
@@ -47,7 +45,7 @@ function planInstalledSearch(
       .map((provider) => provider.id),
   );
   const shared = (readyIds[0] ?? []).filter((id) => readyIds.every((ids) => ids.includes(id)));
-  const candidates = considered.map((entry) =>
+  const candidates = known.map((entry) =>
     planInstalledWebSearch(entry, pluginId, known.length > 1, shared),
   );
   const plan =
@@ -55,7 +53,8 @@ function planInstalledSearch(
     candidates.find((candidate) => candidate?.ready) ??
     candidates[0];
   const select = plan?.select;
-  if (!shared.length && readyIds.some((ids) => ids.length)) {
+  const searchable = known.some((entry) => entry.enabled && entry.route.kind !== "disabled");
+  if (searchable && !shared.length && readyIds.some((ids) => ids.length)) {
     return {
       slot: "search",
       guidance:

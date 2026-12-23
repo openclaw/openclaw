@@ -134,11 +134,6 @@ it.each([
   ["outside chat", undefined, {}],
   ["outside chat on a Gateway with several agents", undefined, { agents: twoAgents }],
   [
-    "outside chat when an agent that is not allowed to search lacks the provider",
-    undefined,
-    { agents: twoAgents, denied: "research" },
-  ],
-  [
     "outside chat when only one agent has the key for the plugin's keyed provider",
     undefined,
     { agents: twoAgents, keyedFor: "research" },
@@ -205,6 +200,11 @@ it.each([
   [
     "the plugin's search is not ready for every agent",
     { agents: twoAgents, notReady: "main" },
+    "Web search was not changed because this plugin's search is not ready for every agent. To use it, choose it in Settings → Search.",
+  ],
+  [
+    "an agent whose default model may not search lacks the provider",
+    { agents: twoAgents, denied: "research" },
     "Web search was not changed because this plugin's search is not ready for every agent. To use it, choose it in Settings → Search.",
   ],
   [
