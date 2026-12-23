@@ -106,6 +106,19 @@ function observeEvents(page: Page, gatewayUrl: string, sessionKey: string, activ
   return { events, finals: () => finals };
 }
 
+async function waitForPersistedReply(page: Page, history: unknown) {
+  const finalMessage = historyMessages(history).findLast(
+    (message) => isRecord(message) && message.role === "assistant",
+  );
+  const finalMeta = isRecord(finalMessage) ? finalMessage["__openclaw"] : undefined;
+  const finalEntryId = isRecord(finalMeta) ? finalMeta.id : undefined;
+  if (typeof finalEntryId !== "string") {
+    throw new Error("chat.history returned no persisted assistant entry id");
+  }
+  // History replaces the live final and its work-group key. Expand the persisted row.
+  await page.locator(`.chat-bubble[data-entry-id="${finalEntryId}"]`).waitFor();
+}
+
 async function expandResult(page: Page, onlyCollapsed: boolean) {
   const activities = page.locator(".chat-activity-group:not(.chat-work-group)");
   await activities.first().waitFor();
@@ -313,6 +326,7 @@ suite.define(() => {
         await composer.waitFor();
         await page.getByText(prompt, { exact: true }).waitFor();
         await expect.poll(() => approvalCard.count()).toBe(0);
+        await waitForPersistedReply(page, history);
         await expandResult(page, false);
         expectNoFallback(await page.locator("body").textContent());
         expect(await approvalFallbackWasObserved()).toBe(false);
@@ -412,16 +426,7 @@ fullAccessSuite.define(() => {
             expect(loggingLevel(savedConfig)).toBe("info");
             const configSnapshot = await gateway.call("config.get", {});
             expect(isRecord(configSnapshot) && loggingLevel(configSnapshot.config)).toBe("info");
-            const finalMessage = historyMessages(history).findLast(
-              (message) => isRecord(message) && message.role === "assistant",
-            );
-            const finalMeta = isRecord(finalMessage) ? finalMessage["__openclaw"] : undefined;
-            const finalEntryId = isRecord(finalMeta) ? finalMeta.id : undefined;
-            if (typeof finalEntryId !== "string") {
-              throw new Error("chat.history returned no persisted assistant entry id");
-            }
-            // History replaces the live final and its work-group key. Expand the persisted row.
-            await page.locator(`.chat-bubble[data-entry-id="${finalEntryId}"]`).waitFor();
+            await waitForPersistedReply(page, history);
             const appliedResult = await expandResult(page, true);
             await appliedResult.scrollIntoViewIfNeeded();
             expect(await page.locator(".chat-inline-approval [data-approval-id]").count()).toBe(0);
