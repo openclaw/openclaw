@@ -91,6 +91,10 @@ import { hasTranscriptMessage } from "./session-transcript-projection-append.js"
 import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reconcile.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
+import {
+  readTranscriptOwnerLineages,
+  restoreTranscriptOwnerLineagesInTransaction,
+} from "./transcript-owner-lineage.js";
 import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
 
 export {
@@ -570,6 +574,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
               .where("session_id", "=", resolved.sessionId),
           ).rows.map((row) => ({ id: row.event_id, seq: row.seq }))
         : [];
+      const ownerLineages = readTranscriptOwnerLineages(database, resolved.sessionId);
       const deleted = deleteTranscriptEventsInTransaction(database, resolved.sessionId);
       if (events.length === 0) {
         pruneTranscriptReactionsInTransaction(database, resolved);
@@ -685,6 +690,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
       } finally {
         appendToIndex.flush();
       }
+      restoreTranscriptOwnerLineagesInTransaction(database, resolved.sessionId, ownerLineages);
       pruneTranscriptReactionsInTransaction(database, resolved);
       priorWorkspace?.commit(generation ?? null, {
         previous: previousIdentities,
