@@ -172,8 +172,8 @@ esac`,
     const activeBin = join(root, "active", "bin");
     writeFakeNode(activeBin, "20.20.0");
     writeFakeNode(join(root, "toolcache", "node", "24.13.0", "x64", "bin"), "24.13.0");
-    const cachedBin = join(root, "cached", "node", "v24.22.1-linux-x64", "bin");
-    const cachedNode = writeFakeNode(cachedBin, "24.22.1");
+    const cachedBin = join(root, "cached", "node", "v24.24.0-linux-x64", "bin");
+    const cachedNode = writeFakeNode(cachedBin, "24.24.0");
     const result = runEnsureNode(root, "24.x", {
       PATH: `${activeBin}:${process.env.PATH ?? ""}`,
       RUNNER_TOOL_CACHE: join(root, "toolcache"),
@@ -181,20 +181,20 @@ esac`,
     });
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`Using Node 24.22.1 from ${cachedNode}`);
+    expect(result.stdout).toContain(`Using Node 24.24.0 from ${cachedNode}`);
     expect(result.stdout).not.toContain("Downloading Node");
-    expect(result.stdout.trim().endsWith("24.22.1")).toBe(true);
+    expect(result.stdout.trim().endsWith("24.24.0")).toBe(true);
   });
 
   it("enforces patched Node 24 and 26 wildcard minimums", () => {
     const match = (actual: string, requested: string) =>
       runShell([`openclaw_node_version_matches "${actual}" "${requested}"`]).status;
     expect(match("24.14.1", "24.x")).toBe(1);
-    expect(match("24.22.0", "24.x")).toBe(1);
-    expect(match("24.22.1", "24.x")).toBe(0);
+    expect(match("24.22.1", "24.x")).toBe(1);
+    expect(match("24.24.0", "24.x")).toBe(0);
     expect(match("26.0.0", "26.x")).toBe(1);
-    expect(match("26.12.0", "26.x")).toBe(1);
-    expect(match("26.12.1", "26.x")).toBe(0);
+    expect(match("26.15.0", "26.x")).toBe(1);
+    expect(match("26.15.1", "26.x")).toBe(0);
   });
 
   it("replaces a rejected payload in the cached toolchain root instead of accreting", () => {
