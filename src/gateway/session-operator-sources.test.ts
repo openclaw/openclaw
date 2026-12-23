@@ -318,9 +318,17 @@ it.each([
     }),
 );
 
-async function roleOnlyTurn(stateDir: string, profileId: string) {
+async function roleOnlyTurn(
+  stateDir: string,
+  profileId: string,
+  auth?: NonNullable<OpenClawConfig["gateway"]>["auth"],
+  channels?: OpenClawConfig["channels"],
+  trustedProxyUser?: string,
+) {
   const config: OpenClawConfig = {
+    channels,
     gateway: {
+      auth,
       openclawId: { enabled: true },
       roles: {
         default: "worker",
@@ -332,10 +340,19 @@ async function roleOnlyTurn(stateDir: string, profileId: string) {
   };
   setRuntimeConfigSnapshot(config);
   setUserProfileRole(profileId, "worker");
-  const { context, target } = await recoveryFixture(stateDir, profileId, {
-    config,
-    scopes: ["operator.write"],
-  });
+  const { context, target, sourceAuthority, setConfig } = await recoveryFixture(
+    stateDir,
+    profileId,
+    {
+      config: { ...config, gateway: { ...config.gateway, auth: undefined } },
+      scopes: ["operator.write"],
+      trustedProxyUser,
+    },
+  );
+  setConfig(config);
+  if (trustedProxyUser) {
+    await recordSessionOperatorSource({ ...target, authority: sourceAuthority, log });
+  }
   return async () => {
     const admitted = await prepareSessionPrincipalRunAuthority({
       context,
@@ -399,3 +416,36 @@ it.each([
     }
   }),
 );
+
+it("stops role-only session turns for a person removed from the proxy's allowed users", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const { id } = ensureProfileForEmail("Alice");
+    const allow = (
+      allowUsers: string[],
+      channels?: OpenClawConfig["channels"],
+      signedInAs?: string,
+    ) =>
+      roleOnlyTurn(
+        stateDir,
+        id,
+        {
+          mode: "trusted-proxy",
+          trustedProxy: { userHeader: "x-forwarded-user", allowUsers },
+        },
+        channels,
+        signedInAs,
+      );
+    expect(await (await allow(["Alice", "bob"]))()).toEqual(["operator.write"]);
+    expect(await (await allow([]))()).toEqual(["operator.write"]);
+    expect(await (await allow(["Alice"], undefined, "Alice"))()).toEqual(["operator.write"]);
+    const respelled = await allow(["alice"], undefined, "Alice");
+    await expect(respelled()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    const removed = await allow(["bob"]);
+    await expect(removed()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    linkUserChannelIdentity(id, { channelId: "telegram", accountId: "default", senderId: "42" });
+    expect(await removed()).toEqual(["operator.write"]);
+    for (const telegram of [{ enabled: false }, { accounts: { default: { enabled: false } } }]) {
+      const disabled = await allow(["bob"], { telegram });
+      await expect(disabled()).rejects.toMatchObject({ refusal: "requester-access-ended" });
+    }
+  }));

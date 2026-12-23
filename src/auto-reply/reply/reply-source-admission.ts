@@ -153,6 +153,9 @@ export async function prepareReplySystemPrincipalAuthority(params: {
   if (principal) {
     const { authority } = principal;
     const run = followupRun.run;
+    if (followupRun.controllerInput) {
+      (followupRun.controllerInput.sourceAdapter ??= {}).initiatingPersonalOperator = authority;
+    }
     run.senderIsOwner = authority.grant.owner;
     run.traceAuthorized = run.senderIsOwner;
     run.senderId = undefined;
