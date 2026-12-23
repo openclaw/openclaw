@@ -125,6 +125,14 @@ function show(value: unknown): string {
   return text.length > 160 ? `${text.slice(0, 157)}...` : text;
 }
 
+const rowDefaults = new Set([
+  "catalog.default",
+  "catalog.profileDefault",
+  "openclaw.default",
+  "openclaw.selectedDefault",
+  "codex.default",
+]);
+
 export function formatReport(
   releases: Array<{
     release: string;
@@ -150,12 +158,7 @@ export function formatReport(
     );
     for (const change of changes) {
       const row = rowChanges.get(change.model);
-      if (
-        row &&
-        change !== row &&
-        change.field !== "catalog.default" &&
-        change.field !== "catalog.profileDefault"
-      ) {
+      if (row && change !== row && !rowDefaults.has(change.field)) {
         continue;
       }
       const fields =

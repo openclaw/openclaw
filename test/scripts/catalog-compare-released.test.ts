@@ -56,8 +56,10 @@ describe("catalog compare released diff", () => {
     expect(diffRuns(run([kimiRow("high")]), run([kimiRow("high")]))).toEqual([]);
   });
 
-  it("shows a declared default even when a whole row is listed or dropped", () => {
-    const row = { ...kimiRow("low"), catalogDefault: "low" };
+  it("shows declared and runtime defaults when a whole row is listed or dropped", () => {
+    const row = { ...kimiRow("low"), catalogDefault: "low", catalogProfileDefault: "low" };
+    assert(row.profiles);
+    row.profiles.openclaw.selectedDefault = "low";
     const listed = run([row]);
     for (const [before, after, expected] of [
       [run([]), listed, '(absent) → "low"'],
@@ -66,6 +68,10 @@ describe("catalog compare released diff", () => {
       const changes = diffRuns(before, after);
       const report = formatReport([{ release: after.version, label: "latest", changes }]);
       expect(report).toContain(`catalog.default: ${expected}`);
+      expect(report).toContain(`catalog.profileDefault: ${expected}`);
+      expect(report).toContain(`openclaw.default: ${expected}`);
+      expect(report).toContain(`openclaw.selectedDefault: ${expected}`);
+      expect(report).toContain(`codex.default: ${expected}`);
       expect(report).toContain("row:");
       expect(report).not.toContain("request.body");
     }
@@ -114,6 +120,8 @@ describe("catalog compare released diff", () => {
     });
     expect(formatReport([{ release: "2026.10.8", label: "latest", changes }]).split("\n")).toEqual([
       `2026.10.8 (latest): ${changes.length} changed fields`,
+      '  moonshot/kimi-k2  -  codex.default: "low" → (absent)',
+      '  moonshot/kimi-k2  -  openclaw.default: "low" → (absent)',
       `  moonshot/kimi-k2  -  row: "listed" → (absent) (${changes.length - 2} fields)`,
       '  moonshot/kimi-k3  -  model.thinkingLevelMap.high: "high" → "max"',
       '  moonshot/kimi-k3  high  request.body.reasoning_effort: "high" → "max"',
