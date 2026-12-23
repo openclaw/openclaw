@@ -921,7 +921,11 @@ export function listRunningSessions() {
 
 export function hasRunningCommandFromRun(runId: string): boolean {
   for (const session of runningSessions.values()) {
-    if (session.backgrounded && !session.independentService && session.startedByRunId === runId) {
+    if (
+      session.backgrounded &&
+      !session.independentService &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId })
+    ) {
       return true;
     }
   }
