@@ -35,7 +35,7 @@ const settle = () =>
     setTimeout(resolve, 300);
   });
 
-async function openPicker() {
+async function openPicker(scopes = ["operator.write", "operator.pairing"]) {
   const device = (id: string, label: string): DraftEnvironment => ({
     id: `node:${id}`,
     label,
@@ -48,9 +48,9 @@ async function openPicker() {
   const [updating, setUpdating] = createSignal(device("alpha", "Alpha laptop"));
   const request = vi.fn(async () => ({}));
   const { params } = pickerParams(true);
-  const context = { gateway: { snapshot: { client: { request } } } } as unknown as NonNullable<
-    typeof params.context
-  >;
+  const context = {
+    gateway: { snapshot: { client: { request }, hello: { auth: { role: "operator", scopes } } } },
+  } as unknown as NonNullable<typeof params.context>;
   mountSolid(() =>
     createComponent(WhereChip, {
       params: { ...params, context },
@@ -88,7 +88,7 @@ async function openPicker() {
     expect(card.checkVisibility()).toBe(true);
     expect(card.contains(document.activeElement)).toBe(true);
   };
-  return { row, tooltip, card, button, report, expectOpen, request };
+  return { row, tooltip, card, button, report, expectOpen, request, setUpdating };
 }
 
 const restarting = {
@@ -111,6 +111,34 @@ it("keeps the card open from the click through the restart to the result", async
   await expectOpen("Updated to 2027.1.1");
   await page.elementLocator(outside).hover();
   await expect.poll(() => tooltip.hasAttribute("open")).toBe(false);
+});
+
+it.each([
+  { name: "the button with pairing access", scopes: ["operator.write", "operator.pairing"] },
+  { name: "the commands without pairing access", scopes: ["operator.write"] },
+])("offers $name when a device needs an update", async ({ scopes }) => {
+  const { card, setUpdating } = await openPicker(scopes);
+  setUpdating((device) => ({
+    ...device,
+    sessionHost: false,
+    issues: [
+      {
+        code: "update-required",
+        action: "update-and-reconnect",
+        updateCommand: "openclaw update",
+        headlessReconnectCommand: "openclaw node restart",
+      },
+    ],
+  }));
+  flush();
+  const canUpdate = scopes.includes("operator.pairing");
+  await expect.poll(() => card.textContent).toContain("This device needs an update.");
+  expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
+    canUpdate ? ["Update"] : [],
+  );
+  expect([...card.querySelectorAll("code")].map((code) => code.textContent)).toEqual(
+    canUpdate ? [] : ["openclaw update", "openclaw node restart"],
+  );
 });
 
 it("limits a long error to four lines and keeps its full text scrollable", async () => {

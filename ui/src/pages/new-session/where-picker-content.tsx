@@ -1,4 +1,5 @@
 import { action, createMemo, createOptimistic, For, Loading, Show, useContext } from "solid-js";
+import { hasOperatorPairingAccess } from "../../app/operator-access.ts";
 import { resolveCloudProfileIconData } from "../../components/cloud-profile-icon-data.ts";
 import { CloudProfileIcon } from "../../components/solid/cloud-profile-icon.tsx";
 import { HeaderSearch } from "../../components/solid/header-search.tsx";
@@ -323,9 +324,13 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
                   hideDetails: current.hideDetails,
                   remediation: current.remediation,
                   updateStatus: current.updateStatus,
-                  onUpdate: current.updateSupported
-                    ? () => requestDeviceUpdate(device().deviceId)
-                    : undefined,
+                  onUpdate:
+                    current.updateSupported &&
+                    hasOperatorPairingAccess(
+                      props.params.context?.gateway.snapshot.hello?.auth ?? null,
+                    )
+                      ? () => requestDeviceUpdate(device().deviceId)
+                      : undefined,
                   capacityLabel:
                     current.selectable && current.workerSlots
                       ? t("newSession.concurrentSessionsValue", {
