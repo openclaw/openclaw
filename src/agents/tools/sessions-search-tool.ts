@@ -273,6 +273,13 @@ function resolveRecoveryTopic(
     return undefined;
   }
   if (chatType === "direct" && messageProvider === "telegram") {
+    if (!messageThreadId && !suffix.threadId) {
+      return delivery?.accountId === accountId &&
+        delivery.peerKind === "direct" &&
+        delivery.peerId === conversationId
+        ? topic
+        : undefined;
+    }
     return messageThreadId &&
       suffix.threadId === `${conversationId}:${messageThreadId}` &&
       (!delivery || (delivery.peerKind === "direct" && delivery.peerId === conversationId))

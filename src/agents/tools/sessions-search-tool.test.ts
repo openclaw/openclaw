@@ -388,6 +388,33 @@ describe("sessions_search tool", () => {
     expectSearch(requests, "main", [sessionKey]);
   });
 
+  it("recovers an unthreaded Telegram DM only for the matching account and peer", async () => {
+    const sessionKey = buildAgentPeerSessionKey({
+      agentId: "main",
+      channel: "telegram",
+      accountId: "second",
+      peerKind: "direct",
+      peerId: "42001",
+      dmScope: "per-account-channel-peer",
+    });
+    const origin = { ...direct, sessionKey, accountId: "second", messageThreadId: undefined };
+    const requests: CallGatewayRequest[] = [];
+    const tool = createTool({ agentSessionKey: sessionKey, requests });
+    const run = () => search(tool, { recoverCurrent: true });
+    for (const conflict of [
+      { accountId: "first" },
+      { conversationId: "42002" },
+      { messageThreadId: 77 },
+    ]) {
+      expect((await asCaller(run, { ...origin, ...conflict })).details).toMatchObject({
+        status: "forbidden",
+      });
+    }
+    expect(requests).toEqual([]);
+    expect((await asCaller(run, origin)).details).toMatchObject({ results: [] });
+    expect(readSessionRecovery(requests[0]?.params)?.topic).toMatchObject(origin);
+  });
+
   it.each([
     direct,
     { ...direct, sessionKey: "agent:main:telegram:direct:42001:thread:42001:77" },
