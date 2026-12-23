@@ -156,15 +156,15 @@ export async function resolveMatrixIngressAccess(config: {
     senderNamePromise ??= getMemberDisplayName(roomId, senderId).catch(() => senderId);
     return await senderNamePromise;
   };
-  const storeAllowFrom =
-    isDirectMessage && dmPolicy !== "allowlist" && dmPolicy !== "open"
-      ? await readStoreAllowFrom()
-      : [];
+  if (isDirectMessage && (!dmEnabled || dmPolicy === "disabled")) {
+    discardReservedHistorySlot();
+    return undefined;
+  }
   const roomUsers = roomConfig?.users ?? [];
   const { liveCfg, liveDmAllowFrom, liveGroupAllowFrom } = await resolveLiveAccountAllowlists();
   const accessState = await resolveMatrixMonitorAccessState({
     allowFrom: liveDmAllowFrom,
-    storeAllowFrom,
+    readStoreAllowFrom,
     dmPolicy,
     groupPolicy,
     groupAllowFrom: liveGroupAllowFrom,
@@ -179,10 +179,6 @@ export async function resolveMatrixIngressAccess(config: {
   const ingressDecision = messageIngress.ingress;
 
   if (isDirectMessage) {
-    if (!dmEnabled || dmPolicy === "disabled") {
-      discardReservedHistorySlot();
-      return undefined;
-    }
     const senderReason = messageIngress.senderAccess.reasonCode;
     if (ingressDecision.decision !== "allow") {
       if (ingressDecision.admission === "pairing-required") {

@@ -81,6 +81,7 @@ export type CodexInitializeResponse = {
 };
 
 export type CodexUserInput =
+  | { type: "audio"; url: string }
   | {
       type: "text";
       text: string;

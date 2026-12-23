@@ -20,7 +20,7 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
-import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -109,6 +109,22 @@ export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): 
 
 type RecordingRoute = { api?: string; baseUrl?: string };
 
+export function supportsRecordingRuntime(runtime: string): boolean {
+  return runtime === OPENCLAW_AGENT_RUNTIME_ID || runtime === "codex";
+}
+
+export function nativeRuntimeRejectsAudio(
+  variant: ModelCatalogEntry | undefined,
+  route: RecordingRoute,
+): boolean {
+  return Boolean(
+    variant?.nativeRuntime &&
+    (variant.inference?.audioInput === false ||
+      (variant.input !== undefined && !variant.input.includes("audio"))) &&
+    modelTransportRoutesPhysicallyMatch(route, variant),
+  );
+}
+
 export function recordingDestinationRevision(
   target: RecordingRoute & {
     agentId: string;
@@ -133,7 +149,7 @@ export async function captureQueuedRecordingRevision(target: {
   profileId?: string;
 }) {
   const { config, agentId, provider, model, runtime, profileId } = target;
-  if (runtime && !isDefaultAgentRuntimeId(runtime) && runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
+  if (runtime && !isDefaultAgentRuntimeId(runtime) && !supportsRecordingRuntime(runtime)) {
     return undefined;
   }
   const { getPublishedPreparedModelCatalogOwnerSnapshot, materializePreparedModelCatalogOwner } =
@@ -149,7 +165,8 @@ export async function captureQueuedRecordingRevision(target: {
   if (!store) {
     return undefined;
   }
-  const { prepareModelCatalogDecisions } = await import("./model-catalog-decisions.js");
+  const { prepareModelCatalogDecisions, resolveCatalogDecisionRuntime } =
+    await import("./model-catalog-decisions.js");
   const decisions = await prepareModelCatalogDecisions({
     cfg: owner.config,
     agentId,
@@ -172,7 +189,21 @@ export async function captureQueuedRecordingRevision(target: {
   if (!row || !decisions.isCurrent()) {
     return undefined;
   }
-  const { entry, evaluation } = decisions.prepareRuntimeVariant(row, OPENCLAW_AGENT_RUNTIME_ID)();
+  const runtimeId =
+    runtime && !isDefaultAgentRuntimeId(runtime)
+      ? runtime
+      : (resolveCatalogDecisionRuntime({
+          cfg: owner.config,
+          agentId,
+          entry: row,
+          evaluation: decisions.evaluateNative(row, decisions.evaluateEntry(row)),
+          pluginRegistry: decisions.pluginRegistry,
+          resolveOpenAIProviderRoutes: decisions.resolveOpenAIProviderRoutes,
+        })?.id ?? OPENCLAW_AGENT_RUNTIME_ID);
+  if (!supportsRecordingRuntime(runtimeId)) {
+    return undefined;
+  }
+  const { entry, evaluation } = decisions.prepareRuntimeVariant(row, runtimeId)();
   const pin = decisions.pinnedProfileForEntry(entry);
   if (evaluation.availability === false || (pin && pin !== evaluation.selectedProfileId)) {
     return undefined;
@@ -181,7 +212,7 @@ export async function captureQueuedRecordingRevision(target: {
     agentId,
     provider,
     model,
-    runtime: OPENCLAW_AGENT_RUNTIME_ID,
+    runtime: runtimeId,
     profileId: evaluation.selectedProfileId,
     api: evaluation.selectedRoute?.api ?? entry.api,
     baseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
@@ -192,6 +223,7 @@ export async function recordingMatchesAttempt(
   recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
   attempt: Pick<EmbeddedRunAttemptParams, "provider" | "modelId" | "authProfileId" | "model">,
   agentId: string,
+  runtime: string = OPENCLAW_AGENT_RUNTIME_ID,
 ) {
   const { provider, modelId, authProfileId, model } = attempt;
   const revision = recording.queuedRevision ? await recording.queuedRevision : recording.revision;
@@ -201,7 +233,7 @@ export async function recordingMatchesAttempt(
       agentId,
       provider,
       model: modelId,
-      runtime: OPENCLAW_AGENT_RUNTIME_ID,
+      runtime,
       profileId: authProfileId,
       api: model.api,
       baseUrl: model.baseUrl,
@@ -331,6 +363,7 @@ export function resolveAttemptProviderInput(
   manifestRegistry?: { plugins: readonly PluginManifestRecord[] },
   profileId?: string,
   privateOutcomes?: ModelCatalogSnapshot["providerOutcomes"],
+  runtimeId: string = OPENCLAW_AGENT_RUNTIME_ID,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
@@ -344,19 +377,26 @@ export function resolveAttemptProviderInput(
       : routeMatches && endpoint.authoredInput === true;
     let modalities: readonly string[] | undefined = authoredInput ? endpoint.modalities : undefined;
     let inference = model.inference;
-    if (!dynamicEndpoint && model.baseUrl && admitted) {
+    const useCatalogRoute = !dynamicEndpoint && Boolean(model.baseUrl);
+    if (admitted && (useCatalogRoute || runtimeId !== OPENCLAW_AGENT_RUNTIME_ID)) {
       const entry = findSelectedCatalogEntry({
         catalog: admitted.entries,
         provider: model.provider,
         model: model.id,
       });
-      const row =
+      const selected =
         entry &&
         selectModelCatalogRuntimeEntry({
           entry,
           routeVariants: admitted.routeVariants,
-          runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
-        }).variants.find(
+          runtimeId,
+        });
+      if (nativeRuntimeRejectsAudio(selected?.entry, model)) {
+        return undefined;
+      }
+      const row =
+        useCatalogRoute &&
+        selected?.variants.find(
           (variant) =>
             variant.api && variant.baseUrl && modelTransportRoutesPhysicallyMatch(model, variant),
         );
