@@ -318,6 +318,11 @@ export function createOptimisticRowPatches<T>(
     },
     hasPending: (identity?: string) =>
       identity === undefined ? pending.size > 0 : pending.has(identity),
+    /** Identity and presented value of every current patch. */
+    current: () =>
+      [...pending].flatMap(([identity, patch]) =>
+        patch.isCurrent?.() === false ? [] : [[identity, patch.next] as const],
+      ),
     clear: () => pending.clear(),
   };
 }

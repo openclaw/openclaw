@@ -1,5 +1,9 @@
-import { hasMessageToolSourceConversation } from "../agents/tools/message-tool-discovery.js";
+import {
+  hasMessageToolSourceConversation,
+  resolveEffectiveCurrentChannelContext,
+} from "../agents/tools/message-tool-discovery.js";
 import { buildUiPresentationPrompt } from "../agents/ui-presentation-prompt.js";
+import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../utils/message-channel.js";
 
 export function messageToolOwnsVisibleReply(params: {
   forceMessageTool?: boolean;
@@ -12,6 +16,23 @@ export function buildMessageToolTargetGuidance(requireExplicitMessageTarget: boo
   return requireExplicitMessageTarget
     ? "`send`: `target` + `message`; target required this turn."
     : "`send`: `message`; current source is default target. Set `target` only elsewhere.";
+}
+
+function buildRoutelessMessageToolTargetGuidance(params: {
+  sourceReplyDeliveryMode?: string;
+  currentConversation: NonNullable<Parameters<typeof hasMessageToolSourceConversation>[0]>;
+  requireExplicitMessageTarget?: boolean;
+}): string {
+  const sessionChatAcceptsTargetlessSend =
+    !messageToolOwnsVisibleReply(params) &&
+    params.requireExplicitMessageTarget !== true &&
+    Boolean(params.currentConversation.agentSessionKey?.trim()) &&
+    normalizeMessageChannel(
+      resolveEffectiveCurrentChannelContext(params.currentConversation).currentChannelProvider,
+    ) === INTERNAL_MESSAGE_CHANNEL;
+  return sessionChatAcceptsTargetlessSend
+    ? "`send` without `target` posts to this session's chat; publish a finished local HTML file that way (`media=<path>`), since `MEDIA:` and targeted sends refuse HTML. Set `target` only elsewhere."
+    : buildMessageToolTargetGuidance(true);
 }
 
 export function buildMessageToolFinalityGuidance(
@@ -35,7 +56,7 @@ export function buildHarnessVisibleReplyGuidance(params: {
       messageToolOwnsVisibleReply(params)
         ? "This turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it."
         : "This turn has no current conversation. Reply normally in your final assistant message; OpenClaw delivers your final response automatically to the caller.",
-      params.messageToolAvailable ? buildMessageToolTargetGuidance(true) : undefined,
+      params.messageToolAvailable ? buildRoutelessMessageToolTargetGuidance(params) : undefined,
       "Commentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response.",
       params.uiPresentation ? buildUiPresentationPrompt(params.uiPresentation) : undefined,
     ]

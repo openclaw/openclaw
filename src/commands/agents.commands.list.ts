@@ -121,16 +121,8 @@ function recordProviderAccountStatus(
   }
 }
 
-function resolveProviderChannelId(
-  rawChannelId: string,
-  metadataByProvider: ReadonlyMap<ChannelId, ProviderSummaryMetadata>,
-): ChannelId | null {
-  const resolved = normalizeChannelId(rawChannelId);
-  if (resolved) {
-    return resolved;
-  }
-  const fallback = normalizeOptionalLowercaseString(rawChannelId);
-  return fallback && metadataByProvider.has(fallback) ? fallback : null;
+function resolveProviderChannelId(rawChannelId: string): ChannelId | undefined {
+  return normalizeChannelId(rawChannelId) ?? normalizeOptionalLowercaseString(rawChannelId);
 }
 
 function formatChannelAccountLabel(
@@ -325,7 +317,7 @@ export async function agentsListCommand(opts: {
       const bindings = bindingMap.get(summary.id) ?? [];
       const seen = new Map<string, string>();
       for (const binding of bindings) {
-        const channel = resolveProviderChannelId(binding.match.channel, metadataByProvider);
+        const channel = resolveProviderChannelId(binding.match.channel);
         if (!channel) {
           continue;
         }
@@ -350,7 +342,7 @@ export async function agentsListCommand(opts: {
       if (bindings.length > 0) {
         const linesByAccount = new Map<string, string>();
         for (const binding of bindings) {
-          const channel = resolveProviderChannelId(binding.match.channel, metadataByProvider);
+          const channel = resolveProviderChannelId(binding.match.channel);
           if (!channel) {
             continue;
           }

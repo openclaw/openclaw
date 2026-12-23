@@ -239,6 +239,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional filesystem root for web app assets (defaults to dist/control-ui).",
   "gateway.controlUi.experimental":
     "Web app experiments and retained advanced overrides. Experiments are disabled by default unless their setting documents otherwise.",
+  "gateway.controlUi.experimental.audioRecordings":
+    "Use the Chat and New Session microphone to record audio for the model instead of dictating text (default: false).",
   "gateway.controlUi.experimental.customPlugins":
     "Allow enabled user-installed plugins to execute native JavaScript in the web app (default: true). Retained as an advanced config-only opt-out; existing false values remain off. Bundled plugin views are unaffected. Native UI shares the signed-in operator's Gateway permissions; install only trusted plugins. Changes apply without a Gateway restart. After disabling, reload open web app pages to clear previously loaded plugin code.",
   "gateway.controlUi.experimental.templates":
@@ -510,6 +512,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Per-agent override for tool profile selection when one agent needs a different capability baseline. Use this sparingly so policy differences across agents stay intentional and reviewable.",
   "agents.entries.*.tools.alsoAllow":
     "Per-agent additive allowlist for tools on top of global and profile policy. Keep narrow to avoid accidental privilege expansion on specialized agents.",
+  "agents.entries.*.tools.toolSearch":
+    "Enable or disable Tool Search for this agent. Omit to inherit the global setting. Sending all allowed tool schemas directly can increase prompt size.",
   "agents.entries.*.tools.codeMode":
     "Per-agent Code Mode options. Explicit enabled overrides the shared model and global activation defaults; an agent-specific model codeMode override wins. Other options merge over tools.codeMode without changing activation.",
   "agents.entries.*.tools.swarm":

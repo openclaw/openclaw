@@ -130,6 +130,19 @@ export function formatMediaUnderstandingBody(params: {
   return sections.join("\n\n").trim();
 }
 
+export function formatAudioTranscriptForDisplay(params: {
+  caption?: string;
+  transcript: string;
+}): string {
+  const transcript = params.transcript.trim();
+  return [
+    transcript ? `Transcript:\n${transcript}` : undefined,
+    params.caption?.trim() ? params.caption : undefined,
+  ]
+    .filter((section) => section !== undefined)
+    .join("\n\n");
+}
+
 export function formatAudioTranscripts(outputs: MediaUnderstandingOutput[]): string {
   return outputs
     .map((output, index) =>

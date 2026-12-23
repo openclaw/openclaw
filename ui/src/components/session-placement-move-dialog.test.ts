@@ -178,7 +178,15 @@ it.each(["Device ID", ""])(
     expect(submit.disabled).toBe(true);
     retryCatalog.resolve({
       profiles: [],
-      devices: [{ deviceId: "device-a", label: "Desktop", facts: [], selectable: true }],
+      devices: [
+        {
+          deviceId: "device-a",
+          label: "Desktop",
+          facts: [],
+          selectable: true,
+          listedFirst: true,
+        },
+      ],
     });
     await waitForSolid(() =>
       expect(modal.querySelector(".session-move__origin")?.textContent).toBe("Desktop"),

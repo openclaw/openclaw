@@ -4,6 +4,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import {
   areDiagnosticsEnabledForProcess as diagnosticsEnabled,
   setDiagnosticsEnabledForProcess as setDiagnostics,
@@ -21,6 +22,7 @@ import {
   runSessionMutation as runMutation,
 } from "./session-controller.lifecycle.js";
 import {
+  claimSessionControllerInput,
   claimSessionControllerTask,
   holdSessionControllerSourceWithdrawal,
   releaseSessionControllerClaim,
@@ -404,6 +406,15 @@ describe("source claim diagnostics", () => {
     if (!releaseDuringStart) {
       releaseSessionControllerClaim(claim);
     }
+    await claim.settlement.promise;
+    expect(await statuses()).toEqual(["waiting", "selected"]);
+  });
+
+  it("does not report a failed claim when a selected follow-up retires", async () => {
+    const claim = await claimSessionControllerInput(
+      createQueueTestRun({ prompt: "follow up" }, { sessionKey: "agent:test:source-claim" }),
+    );
+    releaseSessionControllerClaim(claim);
     await claim.settlement.promise;
     expect(await statuses()).toEqual(["waiting", "selected"]);
   });

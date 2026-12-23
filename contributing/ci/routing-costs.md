@@ -299,8 +299,16 @@ Preflight took 89–120 seconds, including 48–83 seconds of manifest planning;
 these hybrid runs already skipped preflight's exact dependency restore.
 
 Same-repository hybrid PR first attempts, automatic main runs, and admitted qualification dispatches
-request `blacksmith-2vcpu-ubuntu-2404` for baseline ratchets. Historical
-Blacksmith 4-class runs `36208877388` and `36209067188` took 85 and 91 seconds
+request `blacksmith-4vcpu-ubuntu-2404` for baseline ratchets. The December 21
+[native compiler failure](https://github.com/openclaw/openclaw/actions/runs/50784859926/job/156721365676)
+ran on the 2-vCPU tier with 8,214,056,960 bytes of physical RAM. Blacksmith
+reported an OOM event at 11:00:03 UTC, immediately before the compiler channel
+closed. A 4-vCPU job in the same run reported 16,551,878,656 bytes of RAM.
+The larger tier changes only this job's Blacksmith allocation; full ratchet
+coverage, deadlines, Boat allocation, and hosted fallbacks remain unchanged.
+These observations do not establish a billing reduction.
+
+Historical Blacksmith 4-class runs `36208877388` and `36209067188` took 85 and 91 seconds
 for the previous job. Their setup
 took 12–15 seconds and checks 39–40 seconds. Those different-head observations
 projected 57–88 seconds less wall time for the previous job. They do not measure

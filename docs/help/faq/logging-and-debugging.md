@@ -10,21 +10,19 @@ read_when:
 
 <AccordionGroup>
   <Accordion title="Where are logs?">
-    File logs (structured): `logs/openclaw-YYYY-MM-DD.log` under the selected state directory, or `logs/openclaw-<profile>-YYYY-MM-DD.log` for a named profile. See [log locations](/gateway/logging#where-logs-live) for fallbacks. Set a stable path via `logging.file`; file log level via `logging.level`; console verbosity via `--verbose` and `logging.consoleLevel`.
-
-    Fastest tail:
+    The quickest way to read them:
 
     ```bash
     openclaw logs --follow
     ```
 
-    Service/supervisor logs (when the gateway runs via launchd/systemd):
+    The files are in `~/.openclaw/logs/`, named `openclaw-YYYY-MM-DD.log`. If the Gateway fails before it can write there, check the service log:
 
-    - macOS launchd stdout and stderr: `~/Library/Logs/openclaw/gateway.log` (profiles use `gateway-<profile>.log`; both streams share this file, so startup failures that happen before the logger starts are recorded here too).
+    - macOS: `~/Library/Logs/openclaw/gateway.log` (profiles use `gateway-<profile>.log`).
     - Linux: `journalctl --user -u openclaw-gateway[-<profile>].service -n 200 --no-pager`.
     - Windows: `schtasks /Query /TN "OpenClaw Gateway (<profile>)" /V /FO LIST`.
 
-    See [Troubleshooting](/gateway/troubleshooting) for more.
+    See [Logging](/gateway/logging) to change the location or level.
 
   </Accordion>
 
@@ -34,36 +32,23 @@ read_when:
     openclaw gateway restart
     ```
 
-    If you run the gateway manually, `openclaw gateway --force` can reclaim the port. See [Gateway](/gateway).
+    If you run the Gateway by hand, `openclaw gateway --force` stops whatever uses the port first. See [Gateway](/gateway).
 
   </Accordion>
 
   <Accordion title="I closed my terminal on Windows - how do I restart OpenClaw?">
-    Three Windows install modes:
+    It depends on how you installed it:
 
-    **1) Windows Hub local setup**: the native app manages a local app-owned WSL Gateway. Open **OpenClaw Companion** from the Start menu or tray, then use **Gateway Setup** or the Connections tab.
+    - **Windows Hub:** open **OpenClaw Companion** from the Start menu or tray, then use **Gateway Setup** or the Connections tab.
+    - **WSL2:** run `wsl`, then `openclaw gateway restart`.
+    - **Native Windows:** run `openclaw gateway restart` in PowerShell.
 
-    **2) Manual WSL2 Gateway**: the Gateway runs inside Linux.
-    ```powershell
-    wsl
-    openclaw gateway status
-    openclaw gateway restart
-    ```
-    If you never installed the service, start it in the foreground: `openclaw gateway run`.
-
-    **3) Native Windows CLI/Gateway**: runs directly in Windows.
-    ```powershell
-    openclaw gateway status
-    openclaw gateway restart
-    ```
-    If you run it manually (no service): `openclaw gateway run`.
-
-    Docs: [Windows](/platforms/windows), [Gateway service runbook](/gateway).
+    If you never installed the service, run `openclaw gateway run` instead. See [Windows](/platforms/windows).
 
   </Accordion>
 
   <Accordion title="The Gateway is up but replies never arrive. What should I check?">
-    Quick health sweep:
+    Run:
 
     ```bash
     openclaw status
@@ -72,22 +57,14 @@ read_when:
     openclaw logs --follow
     ```
 
-    Common causes: model auth not loaded on the **gateway host** (check `models status`), channel pairing/allowlist blocking replies (check channel config and logs), or WebChat/Dashboard open without the right token. If remote, confirm the tunnel/Tailscale connection is up and the Gateway WebSocket is reachable.
+    Common causes are missing model auth on the **Gateway host**, or a pairing or allowlist rule that blocks the sender. If the Gateway is remote, check that the tunnel or Tailscale connection is up.
 
-    Docs: [Channels](/channels), [Troubleshooting](/gateway/troubleshooting), [Remote access](/gateway/remote).
+    See [Troubleshooting](/gateway/troubleshooting#no-replies).
 
   </Accordion>
 
   <Accordion title='"Disconnected from gateway: no reason" - what now?'>
-    Usually means the UI lost the WebSocket connection. Check: is the Gateway running (`openclaw gateway status`)? Is it healthy (`openclaw status`)? Does the UI have the right token (`openclaw dashboard`)? If remote, is the tunnel/Tailscale link up?
-
-    Then tail logs:
-
-    ```bash
-    openclaw logs --follow
-    ```
-
-    Docs: [Dashboard](/web/dashboard), [Remote access](/gateway/remote), [Troubleshooting](/gateway/troubleshooting).
+    The UI lost its connection. Check that the Gateway runs (`openclaw gateway status`) and that the UI has the right token (`openclaw dashboard`). If it is remote, check the tunnel or Tailscale. Then look at `openclaw logs --follow`.
 
   </Accordion>
 
@@ -97,14 +74,10 @@ read_when:
     openclaw channels logs --channel telegram
     ```
 
-    Then match the error:
+    - `BOT_COMMANDS_TOO_MUCH`: the menu has too many entries, so some may be missing. Remove plugin, skill, or custom commands, or turn off `channels.telegram.commands.native`.
+    - `TypeError: fetch failed` or `Network request for 'setMyCommands' failed!`: check that the Gateway host can reach `api.telegram.org` over HTTPS.
 
-    - `BOT_COMMANDS_TOO_MUCH`: the Telegram menu has too many entries. OpenClaw already trims to the Telegram limit and retries with fewer commands, but some menu entries may still be dropped. Reduce plugin/skill/custom commands, or disable `channels.telegram.commands.native` if you do not need the menu.
-    - `TypeError: fetch failed`, `Network request for 'setMyCommands' failed!`, or similar network errors: on a VPS or behind a proxy, confirm outbound HTTPS is allowed and DNS works for `api.telegram.org`.
-
-    If the Gateway is remote, check logs on the Gateway host.
-
-    Docs: [Telegram](/channels/telegram), [Channel troubleshooting](/channels/troubleshooting).
+    See [Telegram](/channels/telegram).
 
   </Accordion>
 
@@ -115,31 +88,27 @@ read_when:
     openclaw logs --follow
     ```
 
-    In the TUI, use `/status` to see the current state. If you expect replies in a chat channel, confirm delivery is enabled (`/deliver on`).
-
-    Docs: [TUI](/web/tui), [Slash commands](/tools/slash-commands).
+    In the TUI, `/status` shows the current state. To also send replies to a chat channel, use `/deliver on`. See [TUI](/web/tui).
 
   </Accordion>
 
   <Accordion title="How do I completely stop then start the Gateway?">
-    If you installed the service (launchd on macOS, systemd on Linux):
+    If you installed the service:
 
     ```bash
     openclaw gateway stop
     openclaw gateway start
     ```
 
-    In the foreground, stop with Ctrl-C, then `openclaw gateway run`.
-
-    Docs: [Gateway service runbook](/gateway).
+    In the foreground, press Ctrl-C, then run `openclaw gateway run`.
 
   </Accordion>
 
   <Accordion title="ELI5: openclaw gateway restart vs openclaw gateway">
-    `openclaw gateway restart` restarts the **background service** (launchd/systemd). `openclaw gateway` runs the gateway **in the foreground** for this terminal session. Use the gateway subcommands if you installed the service; use the bare foreground run for a one-off.
+    `openclaw gateway restart` restarts the **background service**. `openclaw gateway` runs the Gateway **in this terminal** until you stop it.
   </Accordion>
 
   <Accordion title="Fastest way to get more details when something fails">
-    Start the Gateway with `--verbose` for more console detail, then inspect the log file for channel auth, model routing, and RPC errors.
+    Start the Gateway with `--verbose`, then check the log.
   </Accordion>
 </AccordionGroup>

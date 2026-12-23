@@ -50,7 +50,11 @@ import { listSystemPresence, updateSystemPresence } from "../../infra/system-pre
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
-import { acceptsPresenceDeltas, createPresenceReset } from "../presence-delivery.js";
+import {
+  acceptsPresenceDeltas,
+  createPresenceDeliverySnapshot,
+  createPresenceReset,
+} from "../presence-delivery.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { readPreparedCatalog } from "../server-model-catalog-auth.js";
@@ -261,8 +265,23 @@ export const systemHandlers: GatewayRequestHandlers = {
       projection,
     })(client);
     if (client && params.snapshot === true && acceptsPresenceDeltas(client)) {
+      const reset = createPresenceReset(source, presence, getPresenceVersion());
+      if (client.presenceDeferred) {
+        respond(true, reset, undefined, undefined, () => {
+          const snapshot = createPresenceDeliverySnapshot(reset.keys, presence, reset.version);
+          client.presenceSnapshot = snapshot;
+          client.presenceDeferred = false;
+          return (error) => {
+            if (error && client.presenceSnapshot === snapshot) {
+              client.presenceSnapshot = undefined;
+              client.presenceDeferred = true;
+            }
+          };
+        });
+        return;
+      }
       client.presenceSnapshot = undefined;
-      respond(true, createPresenceReset(source, presence, getPresenceVersion()), undefined);
+      respond(true, reset, undefined);
     } else {
       respond(true, presence, undefined);
     }

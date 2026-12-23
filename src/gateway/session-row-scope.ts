@@ -239,6 +239,9 @@ export function selectMatchingSessionRows<T extends SessionRowScopeTarget>(
   if (!candidates) {
     return [];
   }
+  if (candidates === rows) {
+    return Array.from(rows.values());
+  }
   const selected: T[] = [];
   for (const id of candidates.keys()) {
     const row = rows.get(id);

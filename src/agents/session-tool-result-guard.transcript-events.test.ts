@@ -637,6 +637,11 @@ describe("guardSessionManager transcript updates", () => {
       expect(updates).toStrictEqual([
         {
           agentId: "main",
+          anchor: expect.objectContaining({
+            entryId: updates[0]?.messageId,
+            sessionId: target.sessionId,
+            activeMessagePosition: 0,
+          }),
           lifecycleRevision: "original-lifecycle",
           ...(kind === "assistant" ? { runId: "owning-run" } : {}),
           message,

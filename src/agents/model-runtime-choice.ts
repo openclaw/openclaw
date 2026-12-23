@@ -18,6 +18,7 @@ import type { AgentHarnessImplementation } from "./harness/types.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { findModelInCatalog } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelFallbackCandidate } from "./model-fallback.types.js";
 import { modelKey, type ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelPolicyAllow } from "./model-selection-shared.js";
 import { resolveNativeOwnedRuntimeModel } from "./native-owned-model.js";
@@ -48,10 +49,11 @@ const loadCatalogDecisionRuntime = createLazyPromise(
   () => import("./model-catalog-decision-runtime.js"),
 );
 
+type ChoiceCandidate = ModelRef & Pick<ModelFallbackCandidate, "configuredFallbackProfileId">;
+
 type PreparedModelChoice =
-  | { kind: "resolved"; ref: ModelRef; model: ProviderRuntimeModel }
-  | { kind: "pending"; ref: ModelRef }
-  | { kind: "automatic"; ref: ModelRef }
+  | { kind: "resolved"; ref: ModelRef; model: ProviderRuntimeModel; fallbackProfileId?: string }
+  | { kind: "pending" | "automatic"; ref: ModelRef; fallbackProfileId?: string }
   | { kind: "unavailable"; error: string };
 
 export async function prepareModelChoice(params: {
@@ -126,6 +128,8 @@ export async function prepareModelChoice(params: {
           };
         }
         const requested = selected.ref;
+        const isRequestedModel = (ref: ModelRef) =>
+          ref.provider === requested.provider && ref.model === requested.model;
         const authOwner = (provider: string) =>
           resolveProviderIdForAuth(provider, {
             config: owner.config,
@@ -133,7 +137,7 @@ export async function prepareModelChoice(params: {
             metadataSnapshot: owner.metadataSnapshot,
           });
         const requestedAuthOwner = authOwner(requested.provider);
-        const resolveChoice = async (ref: ModelRef): Promise<PreparedModelChoice> => {
+        const resolveChoice = async (ref: ChoiceCandidate): Promise<PreparedModelChoice> => {
           const authStore = getPreparedModelRuntimeAuthStore(owner);
           if (!authStore) {
             return {
@@ -143,9 +147,10 @@ export async function prepareModelChoice(params: {
             };
           }
           const profileId =
-            authOwner(ref.provider) === requestedAuthOwner
+            (isRequestedModel(ref) ? ref.configuredFallbackProfileId : undefined) ??
+            (authOwner(ref.provider) === requestedAuthOwner
               ? splitTrailingAuthProfile(params.raw).profile
-              : undefined;
+              : undefined);
           const key = `${ref.provider}/${ref.model}`;
           const matches = (row: ModelCatalogEntry) =>
             row.provider === ref.provider && row.id === ref.model;
@@ -305,7 +310,7 @@ export async function prepareModelChoice(params: {
             ? { kind: "pending", ref }
             : { kind: "unavailable", error: resolution.error };
         };
-        const prepare = (ref: ModelRef) =>
+        const prepare = (ref: ChoiceCandidate) =>
           resolveChoice(ref).catch((error: unknown): PreparedModelChoice => {
             if (error instanceof FailoverError && error.code === "model_chat_unsupported") {
               return { kind: "unavailable", error: error.message };
@@ -333,9 +338,21 @@ export async function prepareModelChoice(params: {
             error: "Model configuration changed during selection. Retry the request.",
           };
         }
-        return choices.some((fallback) => fallback.kind !== "unavailable")
-          ? { kind: "automatic", ref: requested }
-          : choice;
+        for (const [index, prepared] of choices.entries()) {
+          if (prepared.kind === "unavailable") {
+            continue;
+          }
+          const fallback = fallbacks[index];
+          if (fallback && isRequestedModel(fallback)) {
+            return {
+              ...prepared,
+              ref: requested,
+              fallbackProfileId: fallback.configuredFallbackProfileId,
+            };
+          }
+          return { kind: "automatic", ref: requested };
+        }
+        return choice;
       });
     },
   );

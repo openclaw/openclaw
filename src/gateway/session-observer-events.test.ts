@@ -120,6 +120,37 @@ it.each(["usage", "thinking"])(
   },
 );
 
+it("keeps another session's approval and failure visible while an answer streams", async () => {
+  const { observer, subscribers } = createHarness();
+  const other = { sessionKey: "agent:main:other", runId: "other" };
+  subscribers.subscribe("conn-1", other.sessionKey)?.commit();
+  const errors = vi.fn();
+  const overflow = vi.fn();
+  const send = createSessionObserverEventSink(observer, errors, overflow);
+  for (let i = 1; i <= 256; i++) {
+    send(event({ stream: "assistant", data: { text: "x".repeat(i), delta: "x" } }));
+  }
+  // Only the 64 excess snapshots should be skipped.
+  send(event({ stream: "assistant", data: { delta: "!" } }));
+  send(event({ stream: "assistant", data: { text: "corrected", delta: "new", replace: true } }));
+  send(event({ stream: "assistant", data: { text: "done" } }));
+  send(event({ ...other, stream: "approval", data: { status: "pending", title: "Deploy" } }));
+  send(
+    event({
+      ...other,
+      stream: "command_output",
+      data: { phase: "end", title: "Check", exitCode: 1 },
+    }),
+  );
+  const snapshot = await observer.getCompanionSnapshotAsync(other.sessionKey, "main");
+  expect(snapshot.notes.map((note) => note.text)).toEqual([
+    "Waiting for approval: Deploy",
+    "Check: failed (exit 1)",
+  ]);
+  expect(overflow).toHaveBeenCalledExactlyOnceWith(64);
+  expect(errors).not.toHaveBeenCalled();
+});
+
 it("keeps another session's approval and failure visible during streaming exec updates", async () => {
   const { observer, subscribers } = createHarness();
   const other = { sessionKey: "agent:main:other", runId: "other" };

@@ -1,19 +1,26 @@
 import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
-import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
-import { assert, beforeAll, expect, it } from "vitest";
-import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import {
-  resolveProviderThinkingLevel,
-  resolveThinkingSelectionForModel,
-} from "../auto-reply/thinking.js";
+  streamOpenAICompletions,
+  streamSimpleOpenAICompletions,
+} from "@openclaw/ai/internal/openai";
+import { createOpenAICompletionsTransportStreamFn } from "@openclaw/ai/transports";
+import { assert, beforeAll, expect, it } from "vitest";
+import { expectedProfileThinking } from "../../test/helpers/expected-thinking-selection.js";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
+import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
+import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import {
-  registerProviderPlugin,
+  registerProviderPlugins,
   requireRegisteredProvider,
 } from "../test-utils/plugin-registration.js";
+import "./ai-transport-runtime-host.js";
+import { prepareEmbeddedThinking } from "./embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
+import { resolveThinkingSelection } from "./model-thinking-default.js";
+import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -25,17 +32,582 @@ import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.
 const provider = "qwen-token-plan";
 const modelId = "deepseek-v4-pro";
 const wireModelId = "proxy/selected-deepseek";
+let providers: ProviderPlugin[];
 let tokenPlan: ProviderPlugin;
+let zai: ProviderPlugin;
 let providerPolicySource: ProviderThinkingRegistry;
 
 registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
-  const plugin = await loadBundledProviderPlugin("qwen");
-  const { providers } = await registerProviderPlugin({ plugin, id: "qwen", name: "Qwen" });
+  providers = await registerProviderPlugins(
+    await loadBundledProviderPlugin("kimi"),
+    await loadBundledProviderPlugin("qwen"),
+    await loadBundledProviderPlugin("xiaomi"),
+    await loadBundledProviderPlugin("zai"),
+  );
+  zai = requireRegisteredProvider(providers, "zai");
   tokenPlan = requireRegisteredProvider(providers, provider);
   providerPolicySource = { providers: providers.map((entry) => ({ provider: entry })) };
 });
+
+function captureHost(requests: Request[], id: string) {
+  return createAiTransportHost({
+    ...getAiTransportHost(),
+    buildModelFetch: () => async (input, init) => {
+      requests.push(new Request(input, init));
+      return new Response(completionChunk("ok", id), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    },
+  });
+}
+
+function captureRequests() {
+  const requests: Request[] = [];
+  streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
+    assert(wireModel.api === "openai-completions");
+    const model = { ...wireModel, api: "openai-completions" as const };
+    return runWithAiTransportHost(captureHost(requests, model.id), () =>
+      streamSimpleOpenAICompletions(model, context, options),
+    );
+  });
+  return requests;
+}
+
+it.each([
+  ["xiaomi", "mimo-v2.6-pro", "max", {}, "max", "max", "max"],
+  ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max"],
+  ["xiaomi", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "max", { max: "high" }],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "xhigh",
+    {},
+    "xhigh",
+    "high",
+    undefined,
+    { xhigh: "none" },
+    undefined,
+    "disabled",
+    ["high"],
+  ],
+  ["xiaomi", "mimo-v2.5", "max", {}, "max", "max", "high", { max: "high" }],
+  ["xiaomi-token-plan", "mimo-v2.5", "max", {}, "max", "max", "max", { xhigh: "high" }],
+  ["xiaomi-token-plan", "mimo-v2.5", "xhigh", {}, "xhigh", "xhigh", "high", { xhigh: "high" }],
+  ["xiaomi", "mimo-v2.6-pro-ultraspeed", "low", {}, "low", "low", "high"],
+  ["xiaomi", "mimo-v2.6-pro", undefined, { high: null }, "medium", "medium", undefined],
+  ["xiaomi-token-plan", "mimo-v2.6-flash", "low", { high: null }, "low", "low", undefined],
+  ["xiaomi", "mimo-v2.6-pro", "max", { max: null }, "xhigh", "xhigh", "high"],
+  ["xiaomi", "mimo-v2.6-pro", "max", { max: null, high: null }, "xhigh", "medium", undefined],
+  ["xiaomi-token-plan", "mimo-v2.5-pro", "off", {}, "off", "off", undefined],
+  ["xiaomi", "mimo-v2.5", "max", {}, "max", "max", "max", undefined, ["off", "high", "max"]],
+  [
+    "xiaomi-token-plan",
+    "mimo-v2.5",
+    "xhigh",
+    {},
+    "xhigh",
+    "xhigh",
+    "max",
+    undefined,
+    ["off", "high", "xhigh"],
+  ],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "high",
+    {},
+    "high",
+    "high",
+    undefined,
+    { high: "none" },
+    undefined,
+    "disabled",
+  ],
+] as const)(
+  "selects %s/%s preference %s with map %j as %s, projects %s and sends %s (#%#)",
+  async (
+    providerId,
+    id,
+    level,
+    thinkingLevelMap,
+    effective,
+    sessionLevel,
+    effort,
+    reasoningEffortMap?: Record<string, string>,
+    thinkingLevels?: readonly string[],
+    mode: "enabled" | "disabled" = effective === "off" ? "disabled" : "enabled",
+    supportedReasoningEfforts?: readonly string[],
+  ) => {
+    const plugin = requireRegisteredProvider(providers, providerId);
+    const route = { provider: providerId, modelId: id };
+    const row = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      baseUrl: "https://example.test/v1",
+      reasoning: true,
+      thinkingLevelMap,
+      compat: reasoningEffortMap
+        ? {
+            reasoningEffortMap,
+            ...(supportedReasoningEfforts
+              ? { supportedReasoningEfforts: [...supportedReasoningEfforts] }
+              : {}),
+          }
+        : undefined,
+    });
+    const configured = thinkingLevels
+      ? { ...row, compat: { ...row.compat, thinkingLevels: [...thinkingLevels] } }
+      : row;
+    const model = plugin.normalizeResolvedModel?.({ ...route, model: configured }) ?? configured;
+    const selection = resolveThinkingSelectionForModel({
+      provider: providerId,
+      model: id,
+      level,
+      agentRuntime: "openclaw",
+      providerPolicySource,
+      catalog: [model],
+      preparedModelProfile: prepareCandidateModelProfile({
+        ...route,
+        runtime: "openclaw",
+        wireModelId: id,
+      }),
+    });
+    expect(selection.level).toBe(effective);
+    const thinking = prepareEmbeddedThinking(selection.level, model);
+    const requests = captureRequests();
+    const { session } = await createTestSession({
+      model,
+      thinkingLevel: thinking.agentCoreThinkingLevel,
+    });
+    const wrapped = plugin.wrapStreamFn?.({
+      ...route,
+      model,
+      thinkingLevel: thinking.providerThinkingLevel,
+      streamFn: session.agent.streamFn,
+    });
+    assert(wrapped);
+    session.agent.streamFn = wrapped;
+    await session.prompt("hello");
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toMatchObject({
+      model: id,
+      thinking: { type: mode },
+    });
+    if (effort === undefined) {
+      expect(body).not.toHaveProperty("reasoning_effort");
+    } else {
+      expect(body).toHaveProperty("reasoning_effort", effort);
+    }
+    expect(session.thinkingLevel).toBe(sessionLevel);
+  },
+);
+
+const lowOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low"] };
+const offOrHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["none", "high"] };
+const explicitOff = { reasoning_effort: "none", thinking: { type: "disabled" } };
+const explicitHigh = { reasoning_effort: "high", thinking: { type: "enabled" } };
+const disabledDefault = { reasoningEffortMap: { xhigh: "none" } };
+const disabledWithoutScalar = { ...disabledDefault, supportedReasoningEfforts: [] };
+const explicitThinking = { type: "enabled", clear_thinking: false };
+const hiddenUpper = { xhigh: null };
+const qwenUpper = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "xhigh"] };
+const explicitUpper = { reasoning_effort: "xhigh" };
+const proxyMax = { supportsReasoningEffort: true, supportedReasoningEfforts: ["medium", "max"] };
+const explicitMax = { reasoning_effort: "max" };
+const highOnly = { supportsReasoningEffort: true, supportedReasoningEfforts: ["high"] };
+const maxOnly = { supportedReasoningEfforts: ["max"] };
+const disabledSwitch = { thinking: { type: "disabled" } };
+const binaryTemplate = {
+  thinkingFormat: "qwen-chat-template" as const,
+  supportsReasoningEffort: false,
+};
+const templateOff = { chat_template_kwargs: { enable_thinking: false } };
+const templateOn = { chat_template_kwargs: { enable_thinking: true } };
+const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
+const lowAndHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "high"] };
+const templateLow = { chat_template_kwargs: { reasoning_effort: "low" } };
+const clearTemplate = { chat_template_kwargs: null };
+const disabledTemplate = { ...binaryTemplate, ...disabledDefault };
+const offOrLow = { supportedReasoningEfforts: ["none", "low"] };
+const scalarOff = { reasoning_effort: "none" };
+const clearEffort = { reasoning_effort: null };
+const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
+const clearedOff = { ...disabledSwitch, ...clearEffort };
+const switchWithClear = { enable_thinking: false, ...clearEffort };
+const highAsOff = { reasoningEffortMap: { high: "none" } };
+const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
+const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it.each([
+  [
+    "kimi",
+    "kimi-k3",
+    "high",
+    lowAndHigh,
+    clearTemplate,
+    clearTemplate,
+    "high",
+    undefined,
+    templateLow,
+  ],
+  ["kimi", "kimi-k3", "high", lowAndHigh, {}, templateLow, undefined, undefined, templateLow],
+  ["zai", "glm-5.2", "high", binaryTemplate, clearTemplate, clearTemplate, undefined],
+  ["qwen", "qwen3.8-flash", "xhigh", disabledTemplate, clearTemplate, clearTemplate, undefined],
+  ["zai", "glm-5.2", "high", offOrLow, scalarOff, disabledSwitch, "none"],
+  ["zai", "glm-5.2", "high", highOnly, clearEffort, clearEffort, null],
+  ["zai", "glm-5.2", "off", offAsLow, clearEffort, clearedOff, null],
+  ["zai", "glm-5.2", "high", {}, switchWithClear, clearedOff, null],
+  ["zai", "glm-5.3", "high", highAsOff, clearEffort, clearEffort, null],
+  ["zai", "glm-5.3", "high", minimumTemplate, {}, templateOn, "low"],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    clearTemplateEffort,
+    { reasoning: { exclude: true } },
+    { ...templateOff, reasoning: { exclude: true } },
+    undefined,
+  ],
+  ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
+  ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
+  ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
+  ["zai", "glm-5.3", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
+  ["xiaomi", "mimo-v2.5", "off", binaryTemplate, clearTemplate, clearTemplate, undefined],
+  ["zai", "glm-5.2", "high", binaryTemplate, {}, templateOff, undefined, undefined, templateOff],
+  ["zai", "glm-5.2", "off", binaryTemplate, {}, templateOn, undefined, undefined, templateOnCamel],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    binaryTemplate,
+    templateOff,
+    templateOff,
+    undefined,
+    undefined,
+    templateOnCamel,
+  ],
+  ["zai", "glm-5.3", "off", maxOnly, {}, {}, "max"],
+  [
+    "zai",
+    "glm-5.4",
+    "off",
+    {},
+    { thinking: explicitThinking },
+    { thinking: explicitThinking },
+    undefined,
+  ],
+  ["zai", "glm-5.2", "high", lowOnly, { reasoning_effort: "low" }, {}, "low"],
+  ["zai", "glm-5.2", "high", offOrHigh, { reasoning_effort: "none" }, {}, "none"],
+  ["zai", "glm-5.2", "high", {}, { reasoning_effort: "none" }, {}, "none"],
+  ["zai", "glm-5.2", "high", lowOnly, explicitOff, { thinking: { type: "disabled" } }, undefined],
+  ["zai", "glm-5.3", "high", lowOnly, explicitOff, { thinking: { type: "disabled" } }, undefined],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    lowOnly,
+    { reasoning_effort: "max" },
+    { thinking: { type: "enabled" } },
+    undefined,
+  ],
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    { supportsReasoningEffort: false },
+    { reasoning_effort: "low" },
+    { thinking: { type: "enabled" } },
+    undefined,
+  ],
+  ["qwen", "qwen3.8-flash", "low", disabledDefault, {}, { enable_thinking: true }, "low"],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "xhigh",
+    disabledWithoutScalar,
+    { enable_thinking: true },
+    { enable_thinking: true },
+    undefined,
+  ],
+  ["qwen", "qwen3.8-flash", "medium", proxyMax, explicitMax, { enable_thinking: true }, "max"],
+  ["qwen", "qwen3.8-flash", "medium", {}, explicitMax, { enable_thinking: true }, "xhigh"],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "medium",
+    qwenUpper,
+    explicitUpper,
+    { enable_thinking: true },
+    "xhigh",
+    hiddenUpper,
+  ],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "medium",
+    lowOnly,
+    explicitUpper,
+    { enable_thinking: true },
+    "low",
+    hiddenUpper,
+  ],
+  [
+    "qwen-token-plan",
+    "qwen3.8-max",
+    "medium",
+    disabledDefault,
+    {},
+    { enable_thinking: true },
+    "medium",
+  ],
+  ["qwen", "qwen3.8-flash", undefined, disabledDefault, {}, { enable_thinking: false }, undefined],
+] as const)(
+  "resolves direct completion overrides for %s/%s at %s with %j and %j",
+  async (
+    providerId,
+    id,
+    reasoning,
+    compat,
+    extraBody,
+    expected,
+    effort,
+    thinkingLevelMap?: typeof hiddenUpper,
+    templateParams?: typeof templateOff | typeof templateOnCamel | typeof templateLow,
+  ) => {
+    const plugin = requireRegisteredProvider(providers, providerId);
+    const model = attachModelProviderRuntimePluginHandle(
+      makeProviderModelFixture<"openai-completions">({
+        id,
+        api: "openai-completions",
+        provider: providerId,
+        baseUrl: "https://example.invalid/v1",
+        reasoning: true,
+        compat,
+        thinkingLevelMap,
+      }),
+      { provider: providerId, modelId: id, plugin },
+    );
+    const config = {
+      agents: { entries: { worker: { params: { ...templateParams, extraBody } } } },
+    };
+    const requests: Request[] = [];
+    const host = captureHost(requests, id);
+    const send = host.plugin.wrapSimpleCompletionStream({
+      provider: providerId,
+      config,
+      context: {
+        config,
+        agentId: "worker",
+        provider: providerId,
+        modelId: id,
+        model,
+        streamFn: (_model, context, options) =>
+          streamSimpleOpenAICompletions(model, context, options),
+      },
+    });
+    assert(send);
+    const response = await runWithAiTransportHost(host, () =>
+      send(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const body: unknown = await requests[0]!.json();
+    expect(body).toMatchObject(expected);
+    if (effort === undefined) {
+      expect(body).not.toHaveProperty("reasoning_effort");
+    } else {
+      expect(body).toHaveProperty("reasoning_effort", effort);
+    }
+  },
+);
+
+it.each([
+  [
+    "zai",
+    "glm-5.2",
+    "high",
+    "chatTemplateKwargs",
+    binaryTemplate,
+    templateOff.chat_template_kwargs,
+    undefined,
+    templateOff,
+  ],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "off",
+    "chat_template_kwargs",
+    binaryTemplate,
+    templateOn.chat_template_kwargs,
+    undefined,
+    templateOn,
+  ],
+  ["zai", "glm-5.4", "off", "extra_body", {}, { thinking: explicitThinking }],
+  ["zai", "glm-5.2", "high", "extra_body", binaryTemplate, clearTemplate],
+  ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
+  ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
+  ["zai", "glm-5.2", "high", "extraBody", highOnly, clearEffort],
+  ["zai", "glm-5.2", "off", "extraBody", offAsLow, clearEffort, undefined, clearedOff],
+  ["zai", "glm-5.2", "high", "extra_body", {}, switchWithClear],
+  ["zai", "glm-5.3", "high", "extraBody", highAsOff, clearEffort],
+  [
+    "zai",
+    "glm-5.3",
+    "high",
+    "extraBody",
+    minimumTemplate,
+    {},
+    undefined,
+    {
+      ...templateOn,
+      reasoning_effort: "low",
+    },
+  ],
+  [
+    "qwen-token-plan",
+    "qwen3.8-max",
+    "high",
+    "extra_body",
+    clearTemplateEffort,
+    clearEffort,
+    undefined,
+    { ...templateOff, ...clearEffort },
+  ],
+  ["xiaomi", "mimo-v2.5", "off", "extra_body", highOnly, clearEffort, undefined, clearedOff],
+  ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
+  ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],
+  ["zai", "glm-5.3", "off", "extraBody", binaryTemplate, clearTemplate],
+  ["xiaomi", "mimo-v2.5", "off", "extra_body", binaryTemplate, clearTemplate],
+  ["zai", "glm-5.4", "off", "extraBody", {}, { thinking: explicitThinking }],
+  ["zai", "glm-5.2", "high", "extraBody", offOrHigh, { reasoning_effort: "none" }],
+  ["zai", "glm-5.2", "off", "extra_body", offOrHigh, explicitHigh],
+  ["xiaomi", "mimo-v2.5", "high", "extra_body", offOrHigh, explicitOff],
+  ["xiaomi", "mimo-v2.5", "off", "extraBody", offOrHigh, explicitHigh],
+  ["xiaomi-token-plan", "mimo-v2.5", "high", "extraBody", lowOnly, { reasoning_effort: "low" }],
+  ["qwen", "qwen3.8-flash", "medium", "extra_body", qwenUpper, explicitUpper, hiddenUpper],
+  ["qwen", "qwen3.8-flash", "medium", "extra_body", proxyMax, explicitMax],
+  ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, disabledSwitch],
+  [
+    "xiaomi",
+    "mimo-v2.5",
+    "high",
+    "extra_body",
+    highOnly,
+    { ...disabledSwitch, reasoning_effort: "max" },
+    undefined,
+    disabledSwitch,
+  ],
+] as const)(
+  "preserves configured effort on %s/%s at %s from %s with %j and %j",
+  async (
+    providerId,
+    id,
+    reasoning,
+    key,
+    compat,
+    body,
+    thinkingLevelMap?: typeof hiddenUpper,
+    expected: Record<string, unknown> = body,
+  ) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat,
+      thinkingLevelMap,
+    });
+    const extraParams = { [key]: body };
+    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: reasoning,
+      extraParams,
+      streamFn: createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const send = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const requests: Request[] = [];
+    const response = await runWithAiTransportHost(captureHost(requests, model.id), () =>
+      send(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const payload: unknown = await requests[0]!.json();
+    expect(payload).toMatchObject(expected);
+    if (!("reasoning_effort" in expected)) {
+      expect(payload).not.toHaveProperty("reasoning_effort");
+    }
+  },
+);
+
+it.each([
+  ["glm-5.2", true, "high", "enabled"],
+  ["glm-5.2", false, "high", "enabled"],
+  ["glm-5.2", false, "off", "disabled"],
+  ["glm-5.3", true, undefined, "enabled"],
+] as const)(
+  "sends a binary switch for %s with direct=%s, level=%s and no scalar effort",
+  async (id, direct, level, type) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      api: "openai-completions",
+      provider: "zai",
+      baseUrl: "https://api.z.ai/api/paas/v4",
+      reasoning: true,
+      compat: { supportsReasoningEffort: false },
+    });
+    const requests: Request[] = [];
+    const wrap = direct ? zai.wrapSimpleCompletionStreamFn : zai.wrapStreamFn;
+    const wrapped = wrap?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      streamFn: direct
+        ? (_model, context, options) =>
+            streamOpenAICompletions(model, context, {
+              ...options,
+              reasoningEffort: options?.reasoning,
+            })
+        : createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const response = await runWithAiTransportHost(captureHost(requests, id), () =>
+      wrapped(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning: level },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    assert(request);
+    const body: unknown = await request.json();
+    expect(body).toMatchObject({ thinking: { type } });
+    if (direct && level === "high") {
+      expect(body).toMatchObject({ thinking: { clear_thinking: false } });
+    }
+    expect(body).not.toHaveProperty("reasoning_effort");
+  },
+);
 
 it.each([
   { requested: "high", mapped: false, effective: "high" },
@@ -72,41 +644,20 @@ it.each([
       preparedModelProfile,
       catalogResolver: () => row,
     });
-    expect(selection).toStrictEqual({
-      requestedLevel: requested,
-      level: requested,
-      supported: true,
-      requestedProfileDefault: true,
-    });
-    const thinkingLevel = resolveProviderThinkingLevel({
-      provider,
-      model: modelId,
-      level: selection.level,
-    });
-    assert(thinkingLevel === requested);
+    expect(selection).toStrictEqual(expectedProfileThinking(requested, requested, true));
+    const thinking = prepareEmbeddedThinking(selection.level, model);
+    expect(thinking.providerThinkingLevel).toBe(requested);
 
-    const requests: Request[] = [];
-    streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
-      assert(wireModel.api === row.api);
-      const host = createAiTransportHost({
-        ...getAiTransportHost(),
-        buildModelFetch: () => async (input, init) => {
-          requests.push(new Request(input, init));
-          return new Response(completionChunk("ok", wireModel.id), {
-            headers: { "content-type": "text/event-stream" },
-          });
-        },
-      });
-      return runWithAiTransportHost(host, () =>
-        streamSimpleOpenAICompletions({ ...wireModel, api: row.api }, context, options),
-      );
+    const requests = captureRequests();
+    const { session, sessionManager } = await createTestSession({
+      model,
+      thinkingLevel: thinking.agentCoreThinkingLevel,
     });
-    const { session, sessionManager } = await createTestSession({ model, thinkingLevel });
     const wrapped = tokenPlan.wrapStreamFn?.({
       provider,
       modelId,
       model,
-      thinkingLevel,
+      thinkingLevel: thinking.providerThinkingLevel,
       streamFn: session.agent.streamFn,
     });
     assert(wrapped);
@@ -139,5 +690,106 @@ it.each([
       reasoning_effort: effective,
     });
     expect(body).not.toHaveProperty("thinking");
+  },
+);
+
+it.each([
+  { source: "automatic", cfg: {}, pin: undefined, expected: ["xhigh", "max", "xhigh"] },
+  { source: "explicit equal default", cfg: {}, pin: "xhigh", expected: ["xhigh", "high", "xhigh"] },
+  { source: "explicit off", cfg: {}, pin: "off", expected: ["off", "low", "off"] },
+  {
+    source: "global high",
+    cfg: { agents: { defaults: { thinkingDefault: "high" } } },
+    pin: undefined,
+    expected: ["medium", "high", "medium"],
+  },
+  {
+    source: "per-model low",
+    cfg: { agents: { defaults: { models: { "zai/glm-5.3": { params: { thinking: "low" } } } } } },
+    pin: undefined,
+    expected: ["xhigh", "low", "xhigh"],
+  },
+] as const)(
+  "serializes the same intent for Qwen, GLM and Qwen again ($source)",
+  async ({ source, cfg, pin, expected }) => {
+    const requests = captureRequests();
+    const qwen = { plugin: tokenPlan, id: "qwen3.8-max" };
+    const routes = [qwen, { plugin: zai, id: "glm-5.3" }, qwen];
+    const observed: string[] = [];
+    for (const { plugin, id } of routes) {
+      const model = makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: plugin.id,
+        api: "openai-completions",
+        baseUrl: "https://example.test/v1",
+        reasoning: true,
+      });
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider: plugin.id,
+        modelId: id,
+        wireModelId: id,
+        runtime: "openclaw",
+      });
+      const selection = resolveThinkingSelection({
+        cfg,
+        provider: plugin.id,
+        model: id,
+        agentRuntime: "openclaw",
+        catalog: [model],
+        providerPolicySource,
+        preparedModelProfile,
+        level: pin,
+      });
+      const automatic =
+        source === "automatic" || (source === "per-model low" && plugin === tokenPlan);
+      expect(selection.requestedProfileDefault).toBe(automatic ? true : undefined);
+      const thinking = prepareEmbeddedThinking(selection.level, model);
+      const { session } = await createTestSession({
+        model,
+        thinkingLevel: thinking.agentCoreThinkingLevel,
+      });
+      const wrapped = plugin.wrapStreamFn?.({
+        provider: plugin.id,
+        modelId: id,
+        model,
+        thinkingLevel: thinking.providerThinkingLevel,
+        streamFn: session.agent.streamFn,
+      });
+      assert(wrapped);
+      session.agent.streamFn = wrapped;
+      await session.prompt("hello");
+      expect(session.agent.state.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        stopReason: "stop",
+      });
+      expect(requests).toHaveLength(1);
+      const request = requests.pop();
+      assert(request);
+      const body: unknown = await request.json();
+      expect(body).toMatchObject({ model: id });
+      if (plugin === zai && source === "automatic") {
+        expect(selection.requestedLevel).toBe("max");
+        expect(selection.level).toBe("max");
+        expect(thinking.providerThinkingLevel).toBe("max");
+        expect(session.thinkingLevel).toBe("high");
+        expect(streamMocks.streamSimple.mock.calls.at(-1)?.[2]?.reasoning).toBe("high");
+        expect(body).toHaveProperty("reasoning_effort", "max");
+      }
+      expect(body).not.toHaveProperty("thinking");
+      if (plugin === tokenPlan) {
+        expect(body).toHaveProperty("enable_thinking", thinking.providerThinkingLevel !== "off");
+      } else {
+        expect(body).not.toHaveProperty("enable_thinking");
+      }
+      assert(body && typeof body === "object");
+      if ("enable_thinking" in body && body.enable_thinking === false) {
+        expect(body).not.toHaveProperty("reasoning_effort");
+        observed.push("off");
+      } else {
+        assert("reasoning_effort" in body && typeof body.reasoning_effort === "string");
+        observed.push(body.reasoning_effort);
+      }
+    }
+    expect(observed).toEqual(expected);
   },
 );

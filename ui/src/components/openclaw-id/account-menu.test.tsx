@@ -505,6 +505,7 @@ describe("approved OpenClaw ID account menu", () => {
     expect(text).toContain("Another copy of this claw is running");
     expect(text).toContain("studio-e61zr.crabd.xyz");
     expect(text).toContain("stop the Gateway on the old computer");
+    expect(text).toContain("up to 5 minutes");
     const ids = createRoot((dispose) => {
       const flat = (items: readonly MenuEntry[]): string[] =>
         items.flatMap((item) =>

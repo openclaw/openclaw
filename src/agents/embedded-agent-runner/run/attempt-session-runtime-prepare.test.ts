@@ -22,7 +22,9 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as processExec from "../../../process/exec.js";
 import {
@@ -58,6 +60,7 @@ import { ExtensionRunner, createExtensionRuntime } from "../../sessions/extensio
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
@@ -154,6 +157,7 @@ vi.mock("./attempt-transcript-helpers.js", () => ({
 
 import { listSessionForkTools } from "../session-fork-request.js";
 import {
+  buildSystemPromptRouteKey,
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,
@@ -164,6 +168,8 @@ import {
   readSessionToolSnapshot,
 } from "../session-prompt-state.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "../session-prompt-update.js";
+import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
+import { describeSessionToolDefinition } from "../session-tool-definition.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
@@ -233,6 +239,12 @@ function createFixture() {
     sessionManager: {
       [sessionManagerReadTranscriptBranch]: () => [activeMarker],
       getBoundaryCount: () => 0,
+      [sessionManagerReadPromptHistory]() {
+        return {
+          entries: this[sessionManagerReadTranscriptBranch](),
+          historyBoundaryCount: this.getBoundaryCount(),
+        };
+      },
       [sessionManagerReadToolResultProjectionEntries]: () => [activeMarker],
     },
     activeSession: {
@@ -333,6 +345,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolSurfaceRuntime: { plan: {} },
       toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
@@ -457,14 +470,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(systemPrompts).toEqual(Array<string>(4).fill(systemPrompts[0]!));
   });
 
-  it("retires a direct listing when the same model withdraws tool support", async () => {
+  it("keeps direct tools after a tool-free turn until the model loses support", async () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;
     const read = createStubTool("read");
     const turn = async (enabled: boolean) => {
       input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
       input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
-      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      const tools = input.toolBase.toolsEnabled && !input.attempt.disableTools ? [read] : [];
       input.toolCatalog.effectiveTools = tools;
       input.bundleTools.uncompactedEffectiveTools = tools;
       const current =
@@ -477,17 +490,39 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       expect(prompt.systemPrompt).toBe(current);
       expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
-      if (enabled) {
+      if (tools.length > 0) {
         expect(listed[0]?.execute).toBe(read.execute);
       }
       return runtime.state.systemPromptSeries;
     };
+    input.attempt.disableTools = true;
+    await turn(true);
+    input.attempt.disableTools = false;
     await turn(true);
     expect(await turn(true)).toBe("pinned");
     expect(await turn(false)).toBe("restarted:route:surface");
     expect(await turn(false)).toBe("pinned");
     expect(await turn(true)).toBe("restarted:route:surface");
     expect(await turn(true)).toBe("pinned");
+  });
+
+  it("drops the full tool list an older version saved for an exact grant", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const [read, write] = [createStubTool("read"), createStubTool("write")];
+    const turn = async (tools: AnyAgentTool[]) => {
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(tools) as AnyAgentTool[]).map((tool) => tool.name);
+      await fixture.persist(runtime);
+      return { series: runtime.state.systemPromptSeries, listed };
+    };
+    // Older versions saved the whole list without marking the run as narrowed.
+    expect((await turn([read, write])).listed).toEqual(["read", "write"]);
+    input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = true;
+    expect(await turn([read])).toEqual({ series: "restarted:route:surface", listed: ["read"] });
+    expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
@@ -534,6 +569,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         prompt: "pinned",
         listed: { execute: bob.execute },
       });
+    },
+  );
+
+  it.each(["weather__*", "bundle-mcp"])(
+    "omits a saved MCP tool after the agent denies %s",
+    async (rule) => {
+      const fixture = createHistoryFixture();
+      const { input } = fixture;
+      const read = createStubTool("read");
+      const probe = createMcpStubTool("weather", "probe");
+      const list = async (tools: AnyAgentTool[]) => {
+        const runtime = await fixture.prepare();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const listed: AnyAgentTool[] = pinTools(tools);
+        (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+        await fixture.persist(runtime);
+        return listed.map((tool) => tool.name);
+      };
+      expect(await list([read, probe])).toContain(probe.name);
+      const config = { agents: { entries: { main: { tools: { deny: [rule] } } } } };
+      input.attempt.config = config;
+      input.toolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+        config,
+        agentId: "main",
+      });
+      expect(await list([read])).toEqual(["read"]);
     },
   );
 
@@ -1780,6 +1841,43 @@ describe("saved MCP aliases", () => {
   }
 
   const both = [other, original];
+
+  it("refreshes coordinator fields without losing a verified MCP name", async () => {
+    const { build, fixture, calls } = weatherSession();
+    const { input, appendCustomEntryAsync, prepare } = fixture;
+    const probe = weatherTools(calls, [original])[0]!;
+    const send = createStubTool("sessions_send");
+    input.toolCatalog = await build([...weatherTools(calls, both), send], false);
+    await appendCustomEntryAsync("openclaw.system-prompt", {
+      prefix: "same chat",
+      historyId: null,
+      routeKey: buildSystemPromptRouteKey({
+        provider: input.attempt.provider,
+        model: input.attempt.modelId,
+        api: input.attempt.model.api,
+        harness: "openclaw",
+        surface: "direct:worker-owner",
+      }),
+      toolPolicy: resolveSessionToolPolicyDigest(input.attempt.config, "main"),
+      tools: [
+        describeSessionToolDefinition(probe),
+        describeSessionToolDefinition({
+          ...send,
+          parameters: Type.Object({ timeoutSeconds: Type.Number() }),
+        }),
+      ],
+    });
+    const gateway = createContext();
+    gateway.startupRequiredAgentId = "main";
+    await withPluginRuntimeGatewayContextResolver(() => gateway, prepare);
+    const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+    const listed: AnyAgentTool[] = pinTools(input.toolCatalog.effectiveTools);
+    await listed.find((tool) => tool.name === alias)!.execute("probe", {});
+    expect(calls).toEqual([original]);
+    const refreshed = listed.find((tool) => tool.name === send.name);
+    expect(refreshed).toBeDefined();
+    expect(refreshed?.parameters).not.toHaveProperty("properties.timeoutSeconds");
+  });
 
   it.each(["tools", "directory", "code-mode"] as const)(
     "keeps a newly available message tool callable through %s without advertising a direct schema",

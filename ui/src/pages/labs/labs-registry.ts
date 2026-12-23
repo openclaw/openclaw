@@ -30,6 +30,11 @@ export const LAB_FEATURES = (
     },
     {
       ...BOOLEAN_GATE,
+      id: "audioRecordings",
+      configPath: ["gateway", "controlUi", "experimental", "audioRecordings"],
+    },
+    {
+      ...BOOLEAN_GATE,
       id: "hostDesktop",
       configPath: ["desktop", "host", "enabled"],
       resetScope: null,

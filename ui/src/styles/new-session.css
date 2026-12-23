@@ -110,7 +110,7 @@ html:is(.openclaw-native-macos, .openclaw-native-desktop) .new-session-page__inc
   padding: clamp(44px, 5vh, 52px) clamp(6px, 1vw, 12px) 6px;
 }
 
-@media not ((max-width: 932px) and (max-height: 500px) and (orientation: landscape)) {
+@media (width > 768px) and (height > 500px), (width > 932px) {
   .new-session-page__scroll {
     contain: layout;
     anchor-scope: --draft-input;
@@ -624,11 +624,6 @@ span.new-session-page__select {
 
 .new-session-page__workspace .new-session-page__trigger-label {
   min-width: 0;
-}
-
-.new-session-page__workspace > .new-session-page__menu-field {
-  min-width: 0;
-  flex-wrap: wrap;
 }
 
 .new-session-page__hosted-workspace {
@@ -1414,6 +1409,10 @@ span.new-session-page__select {
   margin: var(--oc-overlay-distance, 4px) 0 0;
 }
 
+:root[data-shell-keyboard] .agent-arc[data-touch] .agent-arc__face:not([data-off="0"]) {
+  display: none;
+}
+
 :root[data-shell-keyboard] .new-session-page__scroll {
   --new-session-draft-height-limit: 25cqh;
 
@@ -1459,6 +1458,17 @@ span.new-session-page__select {
   .new-session-page .agent-chat__welcome-identity {
     flex-direction: row;
     justify-content: center;
+  }
+
+  :root[data-shell-keyboard] .agent-chat__welcome-identity {
+    gap: 0;
+  }
+
+  :root[data-shell-keyboard]
+    .agent-chat__welcome-name
+    .agent-select--compact
+    .agent-select__trigger {
+    display: flex;
   }
 
   .new-session-page .agent-chat__welcome-avatar {
@@ -1557,14 +1567,8 @@ span.new-session-page__select {
   }
 
   .new-session-page__catalog-unavailable,
-  .new-session-page__runtime,
-  .new-session-page__triggers > .new-session-page__menu-field {
+  .new-session-page__runtime {
     flex: 1 0 100%;
-  }
-
-  .new-session-page__triggers > .new-session-page__menu-field {
-    min-width: 0;
-    flex-wrap: wrap;
   }
 
   .new-session-page__trigger-label {
@@ -1621,11 +1625,29 @@ span.new-session-page__select {
 
 .new-session-page__environment-card {
   display: grid;
+  align-content: start;
   gap: 6px;
   min-width: 180px;
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
   color: var(--muted);
+}
+
+.new-session-page__hosted-reason {
+  display: block;
+  block-size: 2lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+.new-session-page__update-status {
+  max-block-size: 4lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
 }
 
 .new-session-page__environment-card strong {
@@ -1979,6 +2001,22 @@ span.new-session-page__select {
   gap: 2px;
 }
 
+.new-session-page__context-tray
+  .new-session-page__triggers:has(> .new-session-page__catalog-unavailable) {
+  flex-wrap: wrap;
+  height: auto;
+
+  > .new-session-page__workspace {
+    height: 36px;
+  }
+
+  > .new-session-page__catalog-unavailable {
+    order: 1;
+    flex: 1 0 100%;
+    padding: 0 10px 6px;
+  }
+}
+
 .new-session-page__context-tray span.new-session-page__select {
   display: flex;
   align-items: center;
@@ -2005,8 +2043,10 @@ span.new-session-page__select {
 .new-session-page__context-tray .new-session-page__trigger-label {
   min-inline-size: 8ch;
   max-width: 300px;
+  text-align: start;
 
-  &:where(#new-session-checkout-trigger > *) {
+  &:where(#new-session-checkout-trigger > *),
+  &:has(+ .new-session-page__trigger-summary) {
     min-inline-size: 0;
   }
 }
@@ -2387,6 +2427,13 @@ span.new-session-page__select {
 
   .new-session-page__context-tray .new-session-page__workspace {
     display: contents;
+  }
+
+  .new-session-page__context-tray
+    .new-session-page__triggers:has(> .new-session-page__catalog-unavailable)
+    > .new-session-page__catalog-unavailable {
+    flex: none;
+    padding: 4px calc(var(--chat-composer-editor-inset-inline, 14px) + 1px) 8px;
   }
 
   .new-session-page__context-tray span.new-session-page__select {

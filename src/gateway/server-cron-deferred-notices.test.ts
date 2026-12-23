@@ -4,6 +4,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
@@ -1244,10 +1245,7 @@ it("starts an unrelated due job while another notice inbox queue is blocked", as
       });
     restoreInboxRead = () => inboxRead.mockRestore();
     held = state.deps.planDeferredSessionEventEdit!(blocked);
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, held, "Notice inbox queue did not block"),
-      signal,
-    );
+    await waitForGate(entered.promise, held, "Notice inbox queue did not block", signal);
     setTimezone("America/New_York");
     now = at("14:15");
     ticking = wake(state);
@@ -1386,10 +1384,7 @@ it("keeps the reserved turn's webhook when its active window is edited", async (
     expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
     now = at("09:15");
     running = cron.run(job.id, "due");
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, running, "Run was not reserved"),
-      signal,
-    );
+    await waitForGate(entered.promise, running, "Run was not reserved", signal);
     await cron.update(job.id, { activeHours: { start: "10:00", end: "11:00", timezone: "user" } });
     release.resolve();
     await running;

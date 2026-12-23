@@ -27,7 +27,7 @@ import {
 } from "../config/sessions/session-restart-recovery.js";
 import {
   createLiveRestartResumeMarker,
-  isCompletedRequesterSettleTurn,
+  isCompletedRestartResumeSelection,
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
   restartResumeSelectionOwnsRetainedRun,
@@ -58,13 +58,13 @@ import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
   waitForAgentInputAdmission,
   withAgentInputRecovery,
 } from "../state/agent-database-preparation-context.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
-import { ADMIN_SCOPE } from "./operator-scopes.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
@@ -214,18 +214,7 @@ async function persistRunningSessions(
               continue;
             }
             const savedSession = { session, sessionKey, sessionId: entry.sessionId };
-            const completedSettleWait =
-              session.parked &&
-              !session.interruptedOperation &&
-              !session.sourceRunId &&
-              isCompletedRequesterSettleTurn(entry);
-            const completedSelectedRun =
-              session.sourceRunId &&
-              entry.status === "done" &&
-              entry.lastRunId === session.sourceRunId &&
-              !entry.lifecycleRunId &&
-              (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
-            if (!session.needsResume || completedSettleWait || completedSelectedRun) {
+            if (!session.needsResume || isCompletedRestartResumeSelection(entry, session)) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
@@ -318,11 +307,35 @@ function getRestartRecovery(context: GatewayRequestContext) {
   return recovery;
 }
 
+class DeferredRestartInputs extends Map<string, () => Promise<void>> {
+  readonly pending = new Set<Promise<void>>();
+  incomplete = false;
+  checkpoint?: () => Promise<void>;
+
+  async finishIfReady() {
+    if (this.size || this.pending.size || this.incomplete || !this.checkpoint) {
+      return;
+    }
+    const complete = this.checkpoint;
+    this.checkpoint = undefined;
+    await complete();
+  }
+
+  track(promise: Promise<void>) {
+    const work = promise
+      .finally(() => {
+        this.pending.delete(work);
+      })
+      .then(() => this.finishIfReady());
+    this.pending.add(work);
+  }
+}
+
 function resumePreparedRestartStores(
   params: RestartResumeParams,
   agentId: string,
   prepared: PreparedRestartStore[],
-  deferred: Map<string, () => Promise<void>>,
+  deferred: DeferredRestartInputs,
 ): Promise<void> {
   const recovery = getRestartRecovery(params.context);
   let work = recovery.agents.get(agentId);
@@ -351,12 +364,35 @@ function resumePreparedRestartStores(
         });
         const results = await Promise.allSettled(stores);
         throwIfSettledRejected(results, "Restart store recovery failed");
-        const completed = results.every((result) => result.status === "fulfilled" && result.value);
         const through = prepared[0]?.windows?.at(-1)?.endedAt;
-        if (completed && through !== undefined) {
-          params.signal.throwIfAborted();
-          await completeGatewayAgentRestartRecovery(agentId, through, prepared[0]?.target.env);
+        if (through === undefined || deferred.incomplete) {
+          return;
         }
+        params.signal.throwIfAborted();
+        const complete = () =>
+          completeGatewayAgentRestartRecovery(agentId, through, prepared[0]?.target.env);
+        if (!deferred.pending.size && !deferred.size) {
+          await complete();
+          return;
+        }
+        deferred.checkpoint = async () => {
+          if (params.signal.aborted) {
+            return;
+          }
+          try {
+            await runWithGatewayIndependentRootWorkAdmission(
+              complete,
+              "startup:agent-session-resume",
+              params.signal,
+            );
+          } catch (error) {
+            if (!params.signal.aborted) {
+              params.log.warn(
+                `Could not record completed restart recovery for ${agentId}: ${String(error)}`,
+              );
+            }
+          }
+        };
       }),
     );
     recovery.agents.set(agentId, work);
@@ -393,7 +429,7 @@ function createPreparedRestartRecovery(
   prepared: PreparedRestartStore[],
 ) {
   const sessions = new Map<string, Promise<void>>();
-  const deferred = new Map<string, () => Promise<void>>();
+  const deferred = new DeferredRestartInputs();
   for (const store of prepared) {
     for (const [key, { ready }] of store.sessions) {
       const earlier = sessions.get(key);
@@ -495,13 +531,12 @@ export async function resumeMarkedSessions(
 async function resumeRestartStore(
   { context, signal, log }: RestartResumeParams,
   store: PreparedRestartStore,
-  deferred: Map<string, () => Promise<void>>,
+  deferred: DeferredRestartInputs,
   admissions: RestartAdmissionQueue,
   predecessors: ReadonlyMap<string, PreparedRestartSession>,
   previousCustody: Map<string, RestartCustodyPreparation>,
-): Promise<boolean> {
+): Promise<void> {
   const { target, entries, orphaned, outOfScope, windows, sessions } = store;
-  let completed = true;
   const summary = createRestartResumeSummary("startup");
   const entriesByKey = new Map(entries.map((row) => [row.sessionKey, row.entry]));
   const queuedByKey = new Map(orphaned.map((row) => [row.sessionKey, row]));
@@ -776,7 +811,13 @@ async function resumeRestartStore(
           let failed = false;
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
+          let browser = false;
           try {
+            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
+            browser =
+              !childResume &&
+              operatorSource.kind === "gateway" &&
+              operatorSource.snapshot?.sourceIngress === "control-ui";
             const memoryImport = marker.memoryImport && {
               kind: marker.memoryImport.kind,
               sources: marker.memoryImport.sources.filter((source) => source !== "dreams"),
@@ -787,7 +828,6 @@ async function resumeRestartStore(
               );
             }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
-            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
               context,
               ...target,
@@ -821,6 +861,8 @@ async function resumeRestartStore(
               }
               const { prepareSessionWorkspaceForRun } =
                 await import("./server-methods/session-create-project.js");
+              const { sessionWorktreeSetupRequest } =
+                await import("./session-worktree-preparation.js");
               await prepareSessionWorkspaceForRun({
                 entry,
                 cfg: context.getRuntimeConfig(),
@@ -831,7 +873,13 @@ async function resumeRestartStore(
                 signal,
                 runId: randomUUID(),
                 assertCurrent: assertRecoveryCurrent,
-                runSetupScript: authority?.authority.scopes.includes(ADMIN_SCOPE) === true,
+                setup:
+                  marker.operatorSource?.kind === "gateway" &&
+                  sessionWorktreeSetupRequest({
+                    runId: marker.sourceRunId,
+                    authority: authority?.authority,
+                    getCurrentConfig: context.getRuntimeConfig,
+                  }),
               });
             }
             admissionStage = "shell-recovery";
@@ -879,6 +927,7 @@ async function resumeRestartStore(
                     expectedTarget: captured,
                     abortSignal: signal,
                     ...(unresolved &&
+                      !browser &&
                       !memoryImport &&
                       (originalRoute
                         ? {
@@ -891,7 +940,7 @@ async function resumeRestartStore(
                             },
                           }
                         : { deliver: false })),
-                    ...(memoryImport && {
+                    ...((memoryImport || browser) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -917,10 +966,15 @@ async function resumeRestartStore(
                   assertRecoveryCurrent();
                   requesterSignal?.throwIfAborted();
                 },
-                transcriptOnly: admissionStage !== "session-event",
+                transcriptOnly: browser || admissionStage !== "session-event",
               });
             }
             failed = true;
+            const shellNoticeSent =
+              pendingShell &&
+              pendingShellCalls &&
+              admissionStage === "session-event" &&
+              resolveInterruptedShellNoticeRoute(pendingShell, marker);
             await recordRestartResumeFailure({
               target: { ...target, agentId, sessionKey },
               entry,
@@ -932,6 +986,8 @@ async function resumeRestartStore(
               error,
               signal,
               log,
+              noteContext:
+                childResume || marker.memoryImport || shellNoticeSent ? undefined : context,
             });
             summary.record(agentId, sessionKey, "admission-failed", pendingShellCalls);
           }
@@ -958,7 +1014,7 @@ async function resumeRestartStore(
         }
       } catch (error) {
         signal.throwIfAborted();
-        completed = false;
+        deferred.incomplete = true;
         log.warn(`Skipped restart resume for ${sessionKey}: ${String(error)}`);
       } finally {
         authority?.release();
@@ -967,34 +1023,77 @@ async function resumeRestartStore(
     const replayQueuedInputs = async (
       session: PreparedRestartStore["orphaned"][number],
       { ownsInput }: RestartCompletionCustody,
+      isHuman: () => boolean,
     ) => {
       const agentId = parseAgentSessionKey(session.sessionKey)?.agentId ?? target.agentId;
       const endCause = ended.has(session.sessionKey) ? "restart-unrecoverable" : undefined;
-      try {
-        const remaining = await continueSessionQueuedInputs(
-          context,
-          { ...target, ...session, agentId },
-          {
-            signal,
-            assertCurrent: () => signal.throwIfAborted(),
-            endCause,
-            ownsInput: (row) => ownsInput(row, agentId),
-          },
-        );
-        if (remaining) {
-          completed = false;
-          deferred.set(session.sessionKey, async () => {
-            await withAgentInputRecovery(
-              context.agentDatabaseStartup,
-              target.physicalAgentId,
-              remaining.resume,
-            );
+      const defer = (remaining: Awaited<ReturnType<typeof continueSessionQueuedInputs>>) => {
+        if (!remaining) {
+          return;
+        }
+        const retry = async () => {
+          await remaining.resume();
+          if (deferred.get(session.sessionKey) === retry) {
             deferred.delete(session.sessionKey);
+            await deferred.finishIfReady();
+          }
+        };
+        deferred.set(session.sessionKey, retry);
+        const owner = context.agentDatabaseStartup;
+        if (remaining.retryScriptWake) {
+          void runInDetachedAsyncContext(async () => {
+            let delayMs = 250;
+            for (;;) {
+              await sleepWithAbort(delayMs, signal, { ref: false });
+              if (!remaining.retryScriptWake || deferred.get(session.sessionKey) !== retry) {
+                return;
+              }
+              try {
+                if (owner) {
+                  await owner.waitForAgentPreparation(target.physicalAgentId, {
+                    signal,
+                    forInput: true,
+                    sessionKey: session.sessionKey,
+                  });
+                } else {
+                  await retry();
+                }
+                return;
+              } catch (error) {
+                if (!remaining.shouldRetry(error)) {
+                  throw error;
+                }
+              }
+              delayMs = Math.min(delayMs * 2, 8_000);
+            }
+          }).catch((error: unknown) => {
+            if (!signal.aborted && remaining.retryScriptWake) {
+              log.warn(
+                `Script follow-up remains pending for ${session.sessionKey}: ${String(error)}`,
+              );
+            }
           });
         }
+      };
+      try {
+        defer(
+          await continueSessionQueuedInputs(
+            context,
+            { ...target, ...session, agentId },
+            {
+              signal,
+              assertCurrent: () => signal.throwIfAborted(),
+              endCause,
+              ownsInput: (row) => ownsInput(row, agentId),
+              physicalAgentId: target.physicalAgentId,
+              acquireAdmission: () => admissions.acquire(signal, isHuman),
+              onPending: (pending) => deferred.track(pending.then(defer)),
+            },
+          ),
+        );
       } catch (error) {
         signal.throwIfAborted();
-        completed = false;
+        deferred.incomplete = true;
         log.warn(`Skipped queued input recovery for ${session.sessionKey}: ${String(error)}`);
       }
     };
@@ -1031,7 +1130,7 @@ async function resumeRestartStore(
             }
             const queued = queuedByKey.get(sessionKey);
             if (queued) {
-              await replayQueuedInputs(queued, custody);
+              await replayQueuedInputs(queued, custody, isHuman);
             }
           } finally {
             release();
@@ -1050,5 +1149,4 @@ async function resumeRestartStore(
     }
     summary.publish();
   }
-  return completed;
 }
