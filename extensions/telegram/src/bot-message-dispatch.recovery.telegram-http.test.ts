@@ -805,7 +805,7 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
       const withText = sent.filter((fields) => fields.includes("Pick one."));
       expect(withText).toHaveLength(1);
       expect(withText[0]).toContain("https://example.com/retry");
-      expect(sent.join()).not.toContain("Choose an option.");
+      expect(sent.join("\n")).not.toContain("Choose an option.");
       expect((await uploadTexts()).map((text) => text.trim()).join("")).toBe("ABC");
     },
   );

@@ -21,6 +21,7 @@ import {
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   deliverFinalAnswerText,
   handlePreviewFinalizedResult,
@@ -334,9 +335,7 @@ async function deliverReplyWithNormalization(
   const reply = resolveSendableOutboundReplyParts(effectivePayload);
   const hasExecApproval = effectivePayload.channelData?.execApproval !== undefined;
   const hasMediaOrControls = reply.hasMedia || telegramButtons !== undefined || hasExecApproval;
-  const telegramData = effectivePayload.channelData?.telegram as
-    | { reaction?: { emoji?: unknown } }
-    | undefined;
+  const telegramData = asOptionalRecord(effectivePayload.channelData?.telegram);
   const hasContent =
     reply.text.length > 0 ||
     reply.hasMedia ||
@@ -344,7 +343,7 @@ async function deliverReplyWithNormalization(
       presentation: effectivePayload.presentation,
       interactive: effectivePayload.interactive,
     }) ||
-    Boolean(telegramButtons || telegramData?.reaction?.emoji);
+    Boolean(telegramButtons || asOptionalRecord(telegramData?.reaction)?.emoji);
   if (
     !hasMediaOrControls &&
     effectivePayload.interactive === undefined &&
