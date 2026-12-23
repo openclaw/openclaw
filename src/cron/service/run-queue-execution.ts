@@ -60,6 +60,7 @@ async function takeRunSlot(
   pending: CronLaunchContext,
   wait: ConditionFiredWait & {
     parkProvider?: string;
+    replacement?: { pending: Promise<void>; marker: { ready: boolean } };
     onGranted: (extra: boolean) => void;
   },
 ): Promise<ConditionFiredRunSlot> {
@@ -68,7 +69,7 @@ async function takeRunSlot(
   const ended = () =>
     signal.aborted || (state.lifecycleGeneration !== pending.generation && !state.handedOver);
   let parkProvider = wait.parkProvider;
-  const settle = async () => {
+  const settle = async (parkForReplacement = false) => {
     const { job, runSlot, stale } = await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({
         type: "cron.reconcileRunSlot",
@@ -77,12 +78,14 @@ async function takeRunSlot(
           jobId: run.job.id,
           receiptId: run.runReceipt.receiptId,
           parkProvider,
+          parkForReplacement,
+          expectedRevision: wait.replacement ? run.runReceipt.configRevision : undefined,
         },
       }),
     );
     parkProvider = undefined;
-    if (job && runSlot) {
-      wait.onGranted(job.state.extraRunSlotReceiptId === run.runReceipt.receiptId);
+    if (job && (runSlot || parkForReplacement)) {
+      wait.onGranted(runSlot && job.state.extraRunSlotReceiptId === run.runReceipt.receiptId);
     }
     if (job) {
       applyCronRuntimeRowsToState(state, [job]);
@@ -90,13 +93,22 @@ async function takeRunSlot(
     }
     return stale ? "stale" : runSlot;
   };
+  if (wait.replacement) {
+    const [parked] = await Promise.all([settle(true), wait.replacement.pending]);
+    signal.throwIfAborted();
+    if (parked !== false || ended()) {
+      return "stopped";
+    }
+    wait.replacement.marker.ready = true;
+    wakeCronRunQueues(state);
+  }
   let next: ReturnType<typeof awaitCronRunQueueTurn> | undefined;
   let waited = false;
   try {
     while (!ended()) {
       next = awaitCronRunQueueTurn(state, signal);
       const answer = await settle().catch((error: unknown) => {
-        if (pending.options.streamBatch !== undefined) {
+        if (wait.replacement || pending.options.streamBatch !== undefined) {
           throw error;
         }
         state.deps.log.warn(
@@ -109,7 +121,7 @@ async function takeRunSlot(
         return "taken";
       }
       if (answer === "stale") {
-        return waited || wait.parkProvider !== undefined ? "stopped" : "taken";
+        return waited || wait.replacement || wait.parkProvider !== undefined ? "stopped" : "taken";
       }
       if (!waited) {
         waited = true;
@@ -283,6 +295,27 @@ export async function launchCronRun(
       streamBatch: options.streamBatch,
       streamScheduleKey: options.streamScheduleKey,
       streamSourceIdentity: options.streamSourceIdentity,
+      withReleasedSlot: async (replacement, signal, onWait) => {
+        if (!activeJobMarker) {
+          return await replacement;
+        }
+        const parked = { receiptId: entry.runReceipt.receiptId, ready: false };
+        activeJobMarker.replacementWait = parked;
+        try {
+          const slot = await takeRunSlot(state, entry, pending, {
+            signal,
+            replacement: { pending: replacement, marker: parked },
+            onWait,
+            onGranted: charge.onGranted,
+          });
+          signal.throwIfAborted();
+          if (slot !== "taken") {
+            throw new Error("Automation changed during Gateway reload");
+          }
+        } finally {
+          delete activeJobMarker.replacementWait;
+        }
+      },
       onConditionFired: (wait) =>
         takeRunSlot(state, entry, pending, { ...wait, onGranted: charge.onGranted }),
       providerRunSlot: {

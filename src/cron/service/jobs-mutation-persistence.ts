@@ -3,6 +3,7 @@ import { areGatewayAuthGrantsEquivalent } from "../../gateway/auth-policy.js";
 import { prepareKeyedStoreOptions } from "../../plugin-state/plugin-state-store.validation.js";
 import { resolveMissingOperatorScope } from "../../shared/operator-scope-compat.js";
 import {
+  cancelEditedCronWait,
   noteActiveCronJobMessageSourceAuthorityMutation,
   noteActiveCronJobNonTimingEdit,
   noteActiveCronJobScheduleMutation,
@@ -425,6 +426,8 @@ export async function persistUpdatedJob(params: {
           requestActiveCronJobCancellation(nextJob.id, "Cron job ownership transferred.");
         } else if (disabling) {
           requestActiveCronJobCancellation(nextJob.id, "Cron job disabled by operator.");
+        } else {
+          cancelEditedCronWait(nextJob.id, state.deps.storeKey);
         }
       } finally {
         if (triggerStateChanged) {

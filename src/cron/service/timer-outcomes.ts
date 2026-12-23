@@ -127,6 +127,7 @@ export function applyJobResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
+  delete job.state.runSlotWaitReceiptId;
   if (result.status !== "error" || !isRecurringTimeSchedule(job.schedule)) {
     delete job.state.runningScheduleChangeId;
   }
@@ -403,7 +404,10 @@ export function applyJobResult(
       } else if (result.status === "error") {
         const retryDecision = resolveTransientCronRetryDecision({
           error: result.error,
-          errorClassification: result.errorClassification,
+          errorClassification:
+            result.errorClassification?.kind === "runtime-replacement"
+              ? { kind: "transient-preflight" }
+              : result.errorClassification,
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
           hadPotentialSideEffects: result.hadPotentialSideEffects,
@@ -672,6 +676,7 @@ export function applyTriggerNoFireResult(
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
+  delete job.state.runSlotWaitReceiptId;
   delete job.state.runningScheduleChangeId;
   delete job.state.admissionDeferred;
   job.updatedAtMs = result.endedAt;

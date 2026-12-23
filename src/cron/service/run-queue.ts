@@ -13,6 +13,7 @@ import { waitForAgentDatabasePreparation } from "../../state/agent-database-prep
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { parkedCronReceipts } from "../active-jobs.js";
 import { CronEventClaimInvalidatedError } from "../event-source.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { currentPluginCommandHostProcessId } from "../plugin-command-schedule.js";
@@ -350,7 +351,11 @@ export function getCronRunQueueRequests(
   state: CronServiceState,
   selection: { includePendingEvents?: boolean } = {},
 ): CronRunRequestContext[] {
-  return projectCronRunQueueRequests(launchState(state).contexts.values(), selection);
+  const requests = projectCronRunQueueRequests(launchState(state).contexts.values(), selection);
+  for (const receiptId of parkedCronReceipts(state.deps.storeKey)) {
+    requests.push({ receiptId, mode: "scheduled", waitingForReplacement: true });
+  }
+  return requests;
 }
 
 export async function drainCronRunQueue(state: CronServiceState): Promise<void> {

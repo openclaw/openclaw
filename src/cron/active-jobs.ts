@@ -98,6 +98,7 @@ export type CronActiveJobMarker = {
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
+  replacementWait?: { receiptId: string; ready: boolean };
   scheduleMutated?: true;
   deferredNoticeIds?: Set<string>;
   unreadNoticeThroughMs?: number;
@@ -367,6 +368,26 @@ export function captureActiveCronJobAgentDeletion(
       }
     }
   };
+}
+
+export function parkedCronReceipts(storeKey: string): string[] {
+  const receipts: string[] = [];
+  for (const marker of getCronActiveJobState().activeJobs.values()) {
+    if (marker.storeKey === storeKey && marker.replacementWait && !marker.replacementWait.ready) {
+      receipts.push(marker.replacementWait.receiptId);
+    }
+  }
+  return receipts;
+}
+
+export function cancelEditedCronWait(jobId: string, storeKey: string) {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker?.storeKey === storeKey && marker.replacementWait) {
+    requestCronActiveJobMarkerCancellation(
+      marker,
+      "Cron job edited while waiting for Gateway reload.",
+    );
+  }
 }
 
 export function isCronJobActive(jobId: string) {

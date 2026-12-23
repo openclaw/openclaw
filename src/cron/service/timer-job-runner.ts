@@ -59,6 +59,11 @@ type CronCoreRunOptions = {
   streamScheduleKey?: string;
   streamSourceIdentity?: string;
   onConditionFired?: ExecuteJobCoreOptions["onConditionFired"];
+  withReleasedSlot?: (
+    pending: Promise<void>,
+    signal: AbortSignal,
+    onWait?: (waiting: boolean) => void,
+  ) => Promise<void>;
   providerRunSlot?: ExecuteJobCoreOptions["providerRunSlot"];
   onProviderAttempt?: (provider: string) => void;
   executionIdentity?: import("./state.js").CronExecutionIdentityAdmission;
@@ -432,6 +437,14 @@ async function executeJobCoreWithTimeoutUnfinalized(
     const trackExecution = !watchdog || deferTimeoutUntilExecutionStart;
     const executionIdentity = opts?.executionIdentity;
     const providerRunSlot = opts?.providerRunSlot;
+    const waitForReplacement = createCronReplacementWait(watchdog, (timedOut) => {
+      if (!runAbortController.signal.aborted) {
+        interrupted.resolve(timedOut ? "replacement-timeout" : "replacement-failed");
+        runAbortController.abort(
+          new Error(`cron: Gateway runtime replacement ${timedOut ? "timed out" : "failed"}`),
+        );
+      }
+    });
     const coreOptions: ExecuteJobCoreOptions = {
       manualRun: opts?.manualRun,
       migrationPending: opts?.migrationPending,
@@ -449,14 +462,12 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
-      waitForReplacement: createCronReplacementWait(watchdog, (timedOut) => {
-        if (!runAbortController.signal.aborted) {
-          interrupted.resolve(timedOut ? "replacement-timeout" : "replacement-failed");
-          runAbortController.abort(
-            new Error(`cron: Gateway runtime replacement ${timedOut ? "timed out" : "failed"}`),
-          );
-        }
-      }),
+      waitForReplacement: (pending) => {
+        const waiting = waitForReplacement(pending);
+        return opts?.withReleasedSlot
+          ? opts.withReleasedSlot(waiting, runAbortController.signal, watchdog?.noteReplacementWait)
+          : waiting;
+      },
       onReplyCommitted:
         job.schedule.kind === "at" && job.payload.kind === "systemEvent"
           ? (result) => {

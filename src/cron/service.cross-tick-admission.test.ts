@@ -375,6 +375,61 @@ it("checks conditions while every run slot is busy and runs a fired payload when
   }
 });
 
+it("lends replacement slots to a command and re-admits fired jobs without repeating conditions", async () => {
+  let nowMs = Date.now();
+  const due = nowMs + 1_000;
+  const jobs = Array.from({ length: 8 }, (_, i) => ({
+    ...dueJob(`wait-${i}`, nowMs, due),
+    schedule: { kind: "every" as const, everyMs: 300_000, anchorMs: due },
+    trigger: { script: "return { fire: true }" },
+  }));
+  const command = dueJob("command", nowMs, due + 1_000);
+  command.payload = { kind: "command", argv: ["true"] };
+  const store = await seedJobs([...jobs, command]);
+  const replacement = createDeferred();
+  const finish = createDeferred();
+  const releaseCommand = createDeferred();
+  const resumed: string[] = [];
+  const evaluated = vi.fn(async () => ({ kind: "evaluated" as const, fire: true }));
+  const runCommandJob = vi.fn(async () => {
+    await releaseCommand.promise;
+    return { status: "ok" as const };
+  });
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    cronConfig: { triggers: { enabled: true } },
+    evaluateCronTrigger: evaluated,
+    runCommandJob,
+    runIsolatedAgentJob: async ({ job, waitForReplacement }) => {
+      await waitForReplacement?.(replacement.promise);
+      resumed.push(job.id);
+      await finish.promise;
+      return { status: "ok" };
+    },
+  });
+  const running = await captureCronSchedulerWakeForTest(() => start(state));
+  try {
+    nowMs = due;
+    await running.wake(state);
+    await vi.waitFor(() => expect(evaluated).toHaveBeenCalledTimes(8));
+    nowMs += 1_000;
+    await running.wake(state);
+    await vi.waitFor(() => expect(runCommandJob).toHaveBeenCalledOnce());
+    replacement.resolve();
+    await vi.waitFor(() => expect(resumed).toHaveLength(7));
+    releaseCommand.resolve();
+    await vi.waitFor(() => expect(resumed.toSorted()).toEqual(jobs.map((job) => job.id)));
+    expect(evaluated).toHaveBeenCalledTimes(8);
+  } finally {
+    replacement.resolve();
+    releaseCommand.resolve();
+    finish.resolve();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+});
+
 it("retries a timed condition after a transient run-slot error without evaluating it again", async () => {
   let nowMs = Date.parse("2026-02-06T10:08:00.000Z");
   const dueAtMs = nowMs + 1_000;

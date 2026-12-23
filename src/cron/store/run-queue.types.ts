@@ -5,6 +5,7 @@ import type { CronRunReceiptHandle } from "./run-receipt.types.js";
 
 export type CronRunRequestContext = {
   receiptId: string;
+  waitingForReplacement?: true;
   mode: "scheduled" | "force" | "if-enabled" | "on-exit";
   onExitSchedule?: { kind: "on-exit"; command: string; cwd?: string };
   event?: CronEventAdmission;
@@ -82,7 +83,14 @@ export type CronRunQueueOperations = {
     output: { skipped: CronSkippedRequest[] };
   };
   "cron.reconcileRunSlot": {
-    input: { storeKey: string; jobId: string; receiptId: string; parkProvider?: string };
+    input: {
+      storeKey: string;
+      jobId: string;
+      receiptId: string;
+      parkProvider?: string;
+      parkForReplacement?: boolean;
+      expectedRevision?: string;
+    };
     output: { job?: CronStoredJob; runSlot: boolean; stale?: true };
   };
 };

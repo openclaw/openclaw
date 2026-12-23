@@ -403,6 +403,9 @@ function drainCronQueueInDatabase(
     const handle = receiptHandle(receipt);
     const job = jobs.get(receipt.jobId)!;
     if (waitsForCronRunSlot(job, receipt.receiptId)) {
+      if (contexts.get(receipt.receiptId)?.waitingForReplacement) {
+        continue;
+      }
       if (!input.schedulingPaused && hasRunSlot(job.state.runSlotWaitProvider)) {
         delete job.state.runSlotWaitReceiptId;
         delete job.state.runSlotWaitProvider;
@@ -660,10 +663,16 @@ export function reconcileCronRunSlotInWorker(
       if (!job || job.state.runningReceiptId !== input.receiptId) {
         return { runSlot: false, stale: true };
       }
+      if (input.expectedRevision && resolveCronJobConfigRevision(job) !== input.expectedRevision) {
+        return { runSlot: false, stale: true };
+      }
       if (waitsForCronRunSlot(job, input.receiptId)) {
         return { runSlot: false };
       }
-      if (input.parkProvider !== undefined && job.state.extraRunSlotReceiptId === input.receiptId) {
+      if (
+        input.parkForReplacement ||
+        (input.parkProvider !== undefined && job.state.extraRunSlotReceiptId === input.receiptId)
+      ) {
         delete job.state.extraRunSlotReceiptId;
         job.state.runSlotWaitReceiptId = input.receiptId;
         job.state.runSlotWaitProvider = input.parkProvider;
