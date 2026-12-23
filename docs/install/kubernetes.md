@@ -121,9 +121,9 @@ OpenClaw restores a backup and the log says where it saved yours.
 
 The same applies to `/home/node/.openclaw/workspace/AGENTS.md`.
 
-If your saved `openclaw.json` defines an agent with the ID `default`, replacing it switches you to
-the built-in `main` agent. The workspace stays the same, but sessions and other agent state under
-`/home/node/.openclaw/agents/default` are not used by `main`.
+Older versions of this starter config defined an agent with the ID `default`. If you replace a
+config that has it with the current starter config, OpenClaw uses the built-in `main` agent instead.
+`main` does not use the sessions and other agent state in `/home/node/.openclaw/agents/default`.
 
 ### Temporary storage
 
