@@ -97,6 +97,21 @@ function withoutMatrixStateAfterSyncParam(rawUrl: string): string {
   return url.toString();
 }
 
+export function isMatrixClientOwnedBackupRequest(
+  resource: RequestInfo | URL,
+  init?: RequestInit,
+): boolean {
+  const { pathname } = new URL(toFetchUrl(resource));
+  switch ((init?.method ?? "GET").toUpperCase()) {
+    case "PUT":
+      return pathname.endsWith("/_matrix/client/v3/room_keys/keys");
+    case "GET":
+      return pathname.endsWith("/_matrix/client/v3/room_keys/version");
+    default:
+      return false;
+  }
+}
+
 async function consumeMatrixResponse<T>(
   response: Response,
   release: () => Promise<void>,

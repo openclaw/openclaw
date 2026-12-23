@@ -51,7 +51,7 @@ import { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import { MatrixRecoveryKeyStore } from "./recovery-key-store.js";
 import { captureMatrixSendCurrentness, withoutMatrixSendCurrentness } from "./send-currentness.js";
 import { MatrixSendScheduler } from "./send-scheduler.js";
-import { createMatrixGuardedFetch } from "./transport.js";
+import { createMatrixGuardedFetch, isMatrixClientOwnedBackupRequest } from "./transport.js";
 import type { MatrixClientEventMap, MatrixCryptoBootstrapApi, MatrixRawEvent } from "./types.js";
 
 type MatrixCryptoRuntime = typeof import("./crypto-runtime.js");
@@ -241,7 +241,10 @@ export abstract class MatrixClientBase {
       deviceId: opts.deviceId,
       logger: createMatrixJsSdkClientLogger("MatrixClient"),
       localTimeoutMs: this.localTimeoutMs,
-      fetchFn: guardedFetch,
+      fetchFn: async (resource, init) =>
+        isMatrixClientOwnedBackupRequest(resource, init)
+          ? await this.withClientCryptoWork(() => guardedFetch(resource, init))
+          : await guardedFetch(resource, init),
       scheduler: new MatrixSendScheduler((event) =>
         this.messageWireDispatchGuards.wasCurrentnessRejected(event.getTxnId()),
       ),
