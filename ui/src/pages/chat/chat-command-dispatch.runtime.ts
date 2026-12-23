@@ -18,6 +18,7 @@ import {
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
@@ -52,6 +53,7 @@ import {
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
+import { runUsageCostCardRefresh } from "./chat-usage-cost-refresh.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -197,8 +199,9 @@ export async function dispatchCapturedChatSlashCommand(
     request?.release();
   }
 
+  const usageCostCardMessageId = result.usageCostRefresh ? generateUUID() : undefined;
   if (result.content && targetIsCurrent()) {
-    injectCommandResult(host, result.content);
+    injectCommandResult(host, result.content, usageCostCardMessageId);
   }
   if (result.failed) {
     if (targetIsCurrent()) {
@@ -253,6 +256,17 @@ export async function dispatchCapturedChatSlashCommand(
     await host.refreshCurrentChat?.();
   }
 
+  if (usageCostCardMessageId && targetIsCurrent()) {
+    void runUsageCostCardRefresh({
+      host,
+      client: target.client,
+      sessionKey: target.sessionKey,
+      agentId: target.agentId,
+      cardMessageId: usageCostCardMessageId,
+      isCurrent: targetIsCurrent,
+    });
+  }
+
   if (targetIsCurrent()) {
     scheduleChatScroll(host, false, false, {
       contentChanged: Boolean(result.content || pendingRunId),
@@ -261,13 +275,14 @@ export async function dispatchCapturedChatSlashCommand(
   return "completed";
 }
 
-function injectCommandResult(host: ChatCommandHost, content: string) {
+function injectCommandResult(host: ChatCommandHost, content: string, trackMessageId?: string) {
   publishChatSessionProjectionMessages(host, [
     ...host.chatMessages,
     {
       role: "system",
       content,
       timestamp: Date.now(),
+      ...(trackMessageId ? { __openclaw: { id: trackMessageId } } : {}),
     },
   ]);
 }

@@ -8,6 +8,7 @@ import {
   normalizeUsageDisplay,
   normalizeVerboseLevel,
 } from "../../../../src/auto-reply/thinking.shared.js";
+import type { SessionsUsageResult } from "../../../../src/shared/usage-types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   AgentsListResult,
@@ -64,6 +65,8 @@ type SlashCommandResult = {
   trackRunId?: string;
   pendingInputRunId?: string;
   failed?: boolean;
+  /** True when the cost card was rendered from a non-fresh cache and a background refresh should converge it. */
+  usageCostRefresh?: boolean;
 };
 
 type SlashCommandContext = {
@@ -547,6 +550,86 @@ function formatUsageCostAmount(totalCost: number | undefined, missingCostEntries
   return `**${formatCost(totalCost)}**`;
 }
 
+function requestUsageCostReads(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  agentQuery: { agentId?: string },
+) {
+  return Promise.all([
+    requestSessionUsage(
+      client,
+      { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
+      { key: sessionKey },
+    ),
+    requestSessionUsage(
+      client,
+      { range: "30d", scope: "instance", timeZone: "local", ...agentQuery },
+      { projection: "overview" },
+    ),
+  ]);
+}
+
+export async function refreshUsageCostCard(
+  client: GatewayBrowserClient,
+  sessionKey: string,
+  agentId: string | undefined,
+): Promise<{ content: string; fresh: boolean }> {
+  const agentQuery = agentId ? { agentId } : {};
+  const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
+  const fresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
+  return { content: renderUsageCostCard(lifetime, usageWindow, sessionKey), fresh };
+}
+
+function renderUsageCostCard(
+  lifetime: SessionsUsageResult,
+  usageWindow: SessionsUsageResult,
+  sessionKey: string,
+): string {
+  const row = lifetime.sessions.find((item) => areUiSessionKeysEquivalent(item.key, sessionKey));
+  const usage = row?.usage ?? null;
+  const lines = [`**${t("chat.commandResults.usage.costTitle")}**`];
+  if (usage) {
+    const sessionStale = usage.staleSince !== undefined;
+    const sessionPartial =
+      !sessionStale && Boolean(lifetime.partial || row?.computing || usage.missingCostEntries > 0);
+    const tokens = usage.totalTokens
+      ? t("chat.commandResults.usage.costSessionTokens", {
+          count: formatCompactTokenCount(usage.totalTokens),
+        })
+      : "";
+    lines.push(
+      t("chat.commandResults.usage.costSession", {
+        cost: `${formatUsageCostAmount(usage.totalCost, usage.missingCostEntries)}${
+          sessionStale ? t("chat.commandResults.usage.costStale") : usageCostSuffix(sessionPartial)
+        }${tokens}`,
+      }),
+    );
+  } else {
+    lines.push(
+      t("chat.commandResults.usage.costSession", {
+        cost: formatUsageCostAmount(undefined),
+      }),
+    );
+  }
+  const todayKey = new Date().toLocaleDateString("en-CA");
+  const todayEntry = usageWindow.aggregates?.costDaily?.find((entry) => entry.date === todayKey);
+  lines.push(
+    t("chat.commandResults.usage.costToday", {
+      cost: `${formatUsageCostAmount(todayEntry?.totalCost, todayEntry?.missingCostEntries)}${usageCostSuffix(Boolean(todayEntry && todayEntry.missingCostEntries > 0))}`,
+    }),
+  );
+  lines.push(
+    t("chat.commandResults.usage.costLast30", {
+      cost: `${formatUsageCostAmount(usageWindow.totals?.totalCost, usageWindow.totals?.missingCostEntries)}${usageCostSuffix(usageWindow.totals.missingCostEntries > 0)}`,
+    }),
+  );
+  const cacheStatus = usageWindow.cacheStatus;
+  if (cacheStatus && cacheStatus.status !== "fresh") {
+    lines.push(t("chat.commandResults.usage.costCacheNote", { status: cacheStatus.status }));
+  }
+  return lines.join("\n");
+}
+
 async function executeUsageCost(
   client: GatewayBrowserClient,
   sessionKey: string,
@@ -560,70 +643,13 @@ async function executeUsageCost(
     assertCurrentSlashCommand(context);
     const agentId = resolveSelectedAgentId(sessionKey, context);
     const agentQuery = agentId ? { agentId } : {};
-    const [lifetime, window] = await Promise.all([
-      requestSessionUsage(
-        client,
-        { range: "all", scope: "instance", timeZone: "local", ...agentQuery },
-        { key: sessionKey },
-      ),
-      requestSessionUsage(
-        client,
-        {
-          range: "30d",
-          scope: "instance",
-          timeZone: "local",
-          ...agentQuery,
-        },
-        { projection: "overview" },
-      ),
-    ]);
+    const [lifetime, usageWindow] = await requestUsageCostReads(client, sessionKey, agentQuery);
     assertCurrentSlashCommand(context);
-    const row = lifetime.sessions.find((item) => areUiSessionKeysEquivalent(item.key, sessionKey));
-    const usage = row?.usage ?? null;
-    const lines = [`**${t("chat.commandResults.usage.costTitle")}**`];
-    if (usage) {
-      const sessionStale = usage.staleSince !== undefined;
-      const sessionPartial =
-        !sessionStale &&
-        Boolean(lifetime.partial || row?.computing || usage.missingCostEntries > 0);
-      const tokens = usage.totalTokens
-        ? t("chat.commandResults.usage.costSessionTokens", {
-            count: formatCompactTokenCount(usage.totalTokens),
-          })
-        : "";
-      lines.push(
-        t("chat.commandResults.usage.costSession", {
-          cost: `${formatUsageCostAmount(usage.totalCost, usage.missingCostEntries)}${
-            sessionStale
-              ? t("chat.commandResults.usage.costStale")
-              : usageCostSuffix(sessionPartial)
-          }${tokens}`,
-        }),
-      );
-    } else {
-      lines.push(
-        t("chat.commandResults.usage.costSession", {
-          cost: formatUsageCostAmount(undefined),
-        }),
-      );
-    }
-    const todayKey = new Date().toLocaleDateString("en-CA");
-    const todayEntry = window.aggregates?.costDaily?.find((entry) => entry.date === todayKey);
-    lines.push(
-      t("chat.commandResults.usage.costToday", {
-        cost: `${formatUsageCostAmount(todayEntry?.totalCost, todayEntry?.missingCostEntries)}${usageCostSuffix(Boolean(todayEntry && todayEntry.missingCostEntries > 0))}`,
-      }),
-    );
-    lines.push(
-      t("chat.commandResults.usage.costLast30", {
-        cost: `${formatUsageCostAmount(window.totals?.totalCost, window.totals?.missingCostEntries)}${usageCostSuffix(window.totals.missingCostEntries > 0)}`,
-      }),
-    );
-    const cacheStatus = window.cacheStatus;
-    if (cacheStatus && cacheStatus.status !== "fresh") {
-      lines.push(t("chat.commandResults.usage.costCacheNote", { status: cacheStatus.status }));
-    }
-    return { content: lines.join("\n") };
+    const cacheFresh = !usageWindow.cacheStatus || usageWindow.cacheStatus.status === "fresh";
+    return {
+      content: renderUsageCostCard(lifetime, usageWindow, sessionKey),
+      usageCostRefresh: !cacheFresh,
+    };
   } catch (err) {
     return commandFailure("chat.commandResults.usage.failed", err);
   }

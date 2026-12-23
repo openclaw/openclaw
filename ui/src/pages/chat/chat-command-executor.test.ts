@@ -521,12 +521,85 @@ describe("executeSlashCommand directives", () => {
     );
   });
 
-  it("notes incomplete usage aggregates when the cost cache is stale", async () => {
-    const request = usageCostRequest({}, "stale");
+  const defaultSessionUsage = {
+    input: 600,
+    output: 128,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 728,
+    totalCost: 0.0041,
+    inputCost: 0.0024,
+    outputCost: 0.0017,
+    cacheReadCost: 0,
+    cacheWriteCost: 0,
+    missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
+  };
+
+  function usageCostRequestPair(
+    lifetime: Record<string, unknown>,
+    window: Record<string, unknown>,
+  ) {
+    return vi.fn(async (method: string, params?: unknown) => {
+      if (method === "sessions.describe") {
+        return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+      }
+      if (method === "sessions.usage") {
+        const range = (params as { range?: unknown } | undefined)?.range;
+        return range === "all" ? lifetime : window;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+  }
+
+  function usageCostWindow(overrides: Record<string, unknown> = {}) {
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    return {
+      updatedAt: 1,
+      startDate: "",
+      endDate: "",
+      sessions: [],
+      totals: { totalCost: 0.05, missingCostEntries: 0 },
+      aggregates: { costDaily: [{ date: todayKey, totalCost: 0.0041, missingCostEntries: 0 }] },
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
+      ...overrides,
+    };
+  }
+
+  it("returns a partial card and a refresh signal when the cost cache is stale", async () => {
+    const request = usageCostRequestPair(
+      {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow({
+        cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+      }),
+    );
     const result = await runCommand(request, "usage", "cost");
-    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
+    expect(result.failed).toBeUndefined();
+    expect(result.usageCostRefresh).toBe(true);
+    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" }))).toBe(
       true,
     );
+    const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+    expect(usageCalls).toHaveLength(2);
+  });
+
+  it("returns the full card without a refresh signal when the cost cache is fresh", async () => {
+    const request = usageCostRequestPair(
+      {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      },
+      usageCostWindow(),
+    );
+    const result = await runCommand(request, "usage", "cost");
+    expect(result.failed).toBeUndefined();
+    expect(result.usageCostRefresh).toBe(false);
+    expect(result.content).not.toContain(resultText("usage.costCacheNote", { status: "partial" }));
   });
 
   it("sets the usage footer mode through the session owner", async () => {
