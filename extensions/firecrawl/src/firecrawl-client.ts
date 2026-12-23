@@ -112,22 +112,23 @@ function resolveFirecrawlConnection(
         : "webSearch"
       : scope;
   const connection = scopes[selectedScope];
-  const keyPath = `plugins.entries.firecrawl.config.${selectedScope}.apiKey`;
-  assertPluginCapabilitySecretAvailable(keyPath);
-  const resolved = resolveReadOnlyEnvSecretRef({
-    value: connection?.apiKey,
-    path: keyPath,
-    cfg,
-    expectedEnvId: FIRECRAWL_API_KEY_ENV_VAR,
-    normalizeValue: normalizeSecretInput,
-  });
   return {
-    apiKey:
-      resolved.status === "available"
+    resolveApiKey: () => {
+      const keyPath = `plugins.entries.firecrawl.config.${selectedScope}.apiKey`;
+      assertPluginCapabilitySecretAvailable(keyPath);
+      const resolved = resolveReadOnlyEnvSecretRef({
+        value: connection?.apiKey,
+        path: keyPath,
+        cfg,
+        expectedEnvId: FIRECRAWL_API_KEY_ENV_VAR,
+        normalizeValue: normalizeSecretInput,
+      });
+      return resolved.status === "available"
         ? resolved.value
         : resolved.status === "blocked"
           ? undefined
-          : normalizeSecretInput(process.env[FIRECRAWL_API_KEY_ENV_VAR]) || undefined,
+          : normalizeSecretInput(process.env[FIRECRAWL_API_KEY_ENV_VAR]) || undefined;
+    },
     baseUrl:
       normalizeOptionalString(connection?.baseUrl) ||
       normalizeSecretInput(process.env.FIRECRAWL_BASE_URL) ||
@@ -386,7 +387,7 @@ export async function runFirecrawlSearch(params: {
   const keyless = params.access === "keyless";
   const providerId = keyless ? "firecrawl-free" : "firecrawl";
   const connection = resolveFirecrawlConnection(params.cfg, "webSearch");
-  const apiKey = keyless ? undefined : connection.apiKey;
+  const apiKey = keyless ? undefined : connection.resolveApiKey();
   if (!apiKey && !keyless) {
     throw new Error(
       "web_search (firecrawl) needs a Firecrawl API key. Set FIRECRAWL_API_KEY in the Gateway environment, or configure plugins.entries.firecrawl.config.webSearch.apiKey.",
@@ -520,7 +521,8 @@ export async function runFirecrawlScrape(params: {
   params.signal?.throwIfAborted();
   assertFirecrawlScrapeTargetAllowed(params.url);
 
-  const { apiKey, baseUrl } = resolveFirecrawlConnection(params.cfg, "webFetch");
+  const { resolveApiKey, baseUrl } = resolveFirecrawlConnection(params.cfg, "webFetch");
+  const apiKey = resolveApiKey();
   if (!apiKey && params.access !== "keyless") {
     throw new Error(
       "firecrawl_scrape needs a Firecrawl API key. Set FIRECRAWL_API_KEY in the Gateway environment, or configure plugins.entries.firecrawl.config.webFetch.apiKey.",

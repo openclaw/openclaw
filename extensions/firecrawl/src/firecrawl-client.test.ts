@@ -1,3 +1,4 @@
+import * as secretInput from "openclaw/plugin-sdk/secret-input-runtime";
 import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import type { LookupFn } from "openclaw/plugin-sdk/ssrf-runtime";
 import { describe, expect, it, vi } from "vitest";
@@ -26,6 +27,47 @@ function scrape(payload: Record<string, unknown>, extractMode: "markdown" | "tex
 }
 
 describe("Firecrawl payloads", () => {
+  it("uses the fetch endpoint without touching its unavailable credential for free search", async () => {
+    const unavailable = vi
+      .spyOn(secretInput, "assertPluginCapabilitySecretAvailable")
+      .mockImplementation(() => {
+        throw new Error("unavailable scrape credential");
+      });
+    const searchConfig = {
+      ...cfg,
+      plugins: {
+        entries: {
+          firecrawl: {
+            config: {
+              webFetch: {
+                baseUrl: "http://127.0.0.1:3002",
+                apiKey: { source: "file", provider: "fixture", id: "/missing" },
+              },
+            },
+          },
+        },
+      },
+    };
+    respond({ data: [{ url }] });
+    const result = await runFirecrawlSearch({
+      cfg: searchConfig,
+      query: "without a credential",
+      access: "keyless",
+    });
+    expect(result.count).toBe(1);
+    expect(unavailable).not.toHaveBeenCalled();
+    const [[target, init]] = vi.mocked(globalThis.fetch).mock.calls;
+    expect(String(target)).toBe("http://127.0.0.1:3002/v2/search");
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    await expect(runFirecrawlSearch({ cfg: searchConfig, query: "keyed" })).rejects.toThrow(
+      "unavailable scrape credential",
+    );
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith(
+      "plugins.entries.firecrawl.config.webFetch.apiKey",
+    );
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
   it("bounds rows, normalizes fallback fields, and sanitizes hostile metadata", async () => {
     const result = await search(
       [
