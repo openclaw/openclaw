@@ -175,7 +175,7 @@ it.each(["config", "shared state"])(
   (evidence) =>
     withMigrationHome(
       async (home) => {
-        const { configPath, original } = await writeFixture(home, {
+        const { configPath } = await writeFixture(home, {
           ...(evidence === "config" ? { meta: { lastTouchedVersion: "2026.12.16" } } : {}),
           gateway: { mode: "local" },
           tools: { web: { fetch: { maxChars: 4321 } } },
@@ -190,10 +190,11 @@ it.each(["config", "shared state"])(
             const competing = vi
               .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
               .mockResolvedValue(
-                ["first", "second"].map((id) =>
+                ["other", "firecrawl"].map((id) =>
                   createWebFetchTestProvider({
                     id,
                     pluginId: id,
+                    autoDetectOrder: id === "firecrawl" ? 50 : 60,
                     credentialPath: "",
                     getConfiguredCredentialValue: () => "fixture",
                   }),
@@ -201,7 +202,10 @@ it.each(["config", "shared state"])(
               );
             try {
               await runDoctor(configPath, true);
-              expect(await fs.readFile(configPath, "utf8")).toBe(original);
+              const saved = await fs.readFile(configPath, "utf8");
+              expect(JSON.parse(saved).tools.web.fetch.provider).toBe("firecrawl");
+              await runDoctor(configPath, true);
+              expect(await fs.readFile(configPath, "utf8")).toBe(saved);
             } finally {
               competing.mockRestore();
             }

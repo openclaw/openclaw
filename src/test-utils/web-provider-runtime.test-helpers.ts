@@ -67,6 +67,15 @@ export function createWebSearchTestProvider(
   };
 }
 
+export function forbidWebFetchOrderRead<T extends PluginWebFetchProviderEntry>(provider: T): T {
+  Object.defineProperty(provider, "autoDetectOrder", {
+    get() {
+      throw new Error("Fetch order belongs to upgrade migration, not runtime selection.");
+    },
+  });
+  return provider;
+}
+
 export function createWebFetchTestProvider(
   params: WebFetchTestProviderParams,
 ): PluginWebFetchProviderEntry {

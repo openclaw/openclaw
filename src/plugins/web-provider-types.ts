@@ -109,7 +109,7 @@ export type PluginWebSearchProviderEntry = WebSearchProviderPlugin & {
 };
 
 export type WebFetchProviderPlugin = WebProviderPluginBase & {
-  /** @deprecated Ignored. Fetch requires explicit selection. */
+  /** @deprecated Used only to migrate credential-ordered installations. New fetch providers must omit this field. */
   autoDetectOrder?: number;
   resolveRuntimeMetadata?: (
     ctx: WebFetchProviderContext & {

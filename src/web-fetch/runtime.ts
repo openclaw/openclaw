@@ -1,7 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { logWarn } from "../logger.js";
 import type {
   PluginWebFetchProviderEntry,
   WebFetchProviderToolDefinition,
@@ -9,19 +7,39 @@ import type {
 import { resolvePluginWebFetchProviders } from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
-import { resolveWebProviderConfig } from "../web/provider-runtime-shared.js";
 import {
-  describeAmbiguousLegacyFetchProviders,
-  LEGACY_FETCH_OPT_OUT_HINT,
-  describeUncheckedLegacyFetchProviders,
-  legacyWebFetchCredentials,
-  isWebFetchProviderConfigured,
-  shouldCheckLegacyWebFetchProvider,
-} from "./provider-selection.js";
+  hasWebProviderEntryCredential,
+  readWebProviderEnvValue,
+  resolveWebProviderConfig,
+} from "../web/provider-runtime-shared.js";
 
-export { isWebFetchProviderConfigured };
+type FetchCredentialProvider = Pick<
+  PluginWebFetchProviderEntry,
+  | "envVars"
+  | "getConfiguredCredentialFallback"
+  | "getConfiguredCredentialValue"
+  | "getCredentialValue"
+  | "requiresCredential"
+>;
 
-let warnedAboutUnselectedProvider = false;
+export function isWebFetchProviderConfigured(params: {
+  provider: FetchCredentialProvider;
+  config?: OpenClawConfig;
+}): boolean {
+  const { provider, config } = params;
+  return hasWebProviderEntryCredential({
+    provider: {
+      envVars: provider.envVars,
+      requiresCredential: provider.requiresCredential,
+      getConfiguredCredentialFallback: provider.getConfiguredCredentialFallback,
+      getConfiguredCredentialValue: () =>
+        provider.getConfiguredCredentialValue?.(config) ??
+        provider.getCredentialValue(config?.tools?.web?.fetch),
+    },
+    config,
+    resolveEnvValue: () => readWebProviderEnvValue(provider.envVars),
+  });
+}
 
 type WebFetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
 
@@ -52,21 +70,6 @@ export function resolveWebFetchDefinition(
   }
   const explicit = normalizeLowercaseStringOrEmpty(fetch?.provider);
   if (!explicit) {
-    if (!warnedAboutUnselectedProvider && shouldCheckLegacyWebFetchProvider(config)) {
-      const credentials = legacyWebFetchCredentials(config, listWebFetchProviders(options));
-      const candidates = [...credentials.keys()];
-      const [previous] = candidates;
-      if (previous) {
-        warnedAboutUnselectedProvider = true;
-        logWarn(
-          [...credentials.values()].some((value) => value !== true)
-            ? `[web-fetch] Run openclaw doctor --fix to check available fetch credentials. ${describeUncheckedLegacyFetchProviders(candidates)}`
-            : candidates.length > 1
-              ? `[web-fetch] ${describeAmbiguousLegacyFetchProviders(candidates)}`
-              : `[web-fetch] No fetch provider is selected. Earlier releases would have used ${previous} if direct fetching failed. Run openclaw doctor --fix to keep that fallback, or choose it explicitly: openclaw config set tools.web.fetch.provider ${quoteCliArg(previous)}. ${LEGACY_FETCH_OPT_OUT_HINT}`,
-        );
-      }
-    }
     return null;
   }
   const provider = listWebFetchProviders(options).find((entry) => entry.id === explicit);

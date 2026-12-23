@@ -26,8 +26,11 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { isUpgradeRestorePath, preflightStateUpgrade } from "../state/state-upgrade-databases.js";
-import { shouldCheckLegacyWebFetchProvider } from "../web-fetch/provider-selection.js";
 import { restoreBundledFiles } from "./bundled-files.js";
+import {
+  preserveLegacyWebFetchProvider,
+  shouldCheckLegacyWebFetchProvider,
+} from "./legacy-web-fetch-provider.js";
 
 type ReleaseSurface = { plugin: string; surface: string; error?: string };
 export type CheckReleaseResult = {
@@ -138,7 +141,6 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
             resolveIsConfigReadOnly(env) ||
             configRepairMountRefusal(configPath))
         ) {
-          const { preserveLegacyWebFetchProvider } = await import("./legacy-web-fetch-provider.js");
           const repair = await preserveLegacyWebFetchProvider(config, env, stateAppVersion ?? null);
           const provider = repair.config.tools?.web?.fetch?.provider;
           if (repair.changes.length && provider) {

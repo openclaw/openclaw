@@ -42,7 +42,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
   beforeEach(() => {
     resolveProviders
       .mockReset()
-      .mockResolvedValue([entry("late", 55), entry("firecrawl"), entry("early", 45)]);
+      .mockResolvedValue([entry("late", 55), entry("firecrawl", 50), entry("early", 45)]);
   });
 
   it.each([
@@ -93,14 +93,14 @@ describe("legacy credential-ordered fetch provider migration", () => {
       };
       resolveProviders.mockResolvedValue([
         ...["broken", "working"].map((id) =>
-          Object.assign(entry(id), {
+          Object.assign(entry(id, 40), {
             credentialPath: "plugins.entries." + id + ".config.apiKey",
             getConfiguredCredentialValue: (cfg: OpenClawConfig | undefined) =>
               cfg?.plugins?.entries?.[id]?.config?.apiKey,
           }),
         ),
         {
-          ...entry("unconfigured"),
+          ...entry("unconfigured", 30),
           credentialPath: "plugins.entries.unconfigured.config.apiKey",
           getConfiguredCredentialValue: () => ref("/usable"),
         },
@@ -114,51 +114,91 @@ describe("legacy credential-ordered fetch provider migration", () => {
     });
   });
 
-  it("leaves executable references unchecked instead of pinning a competing provider", async () => {
-    const config = {
-      ...legacy,
-      plugins: {
-        entries: {
-          external: { config: { apiKey: { source: "exec", provider: "external", id: "ref" } } },
+  it.each([40, 80])(
+    "never runs an executable credential, and only stops if it could win (order %i)",
+    async (order) => {
+      const config = {
+        ...legacy,
+        plugins: {
+          entries: {
+            external: { config: { apiKey: { source: "exec", provider: "external", id: "ref" } } },
+          },
         },
-      },
-    };
-    resolveProviders.mockResolvedValue([
-      entry("working"),
-      {
-        ...entry("external"),
-        credentialPath: "plugins.entries.external.config.apiKey",
-        getConfiguredCredentialValue: (cfg) => cfg?.plugins?.entries?.external?.config?.apiKey,
-      },
-    ]);
-    const result = await preserveLegacyWebFetchProvider(config, { WORKING: "fixture" });
-    expect(result.config).toBe(config);
-    expect(result.warnings).toEqual([
-      expect.stringMatching(
-        /did not run executable credentials for external.*provider working.*provider external/,
-      ),
-    ]);
-  });
+      };
+      resolveProviders.mockResolvedValue([
+        entry("working", 60),
+        {
+          ...entry("external", order),
+          credentialPath: "plugins.entries.external.config.apiKey",
+          getConfiguredCredentialValue: (cfg) => cfg?.plugins?.entries?.external?.config?.apiKey,
+        },
+      ]);
+      const result = await preserveLegacyWebFetchProvider(config, { WORKING: "fixture" });
+      if (order < 60) {
+        expect(result.config).toBe(config);
+        expect(result.warnings).toEqual([
+          expect.stringMatching(
+            /external uses an executable credential.*did not run it.*provider external/,
+          ),
+        ]);
+      } else {
+        expect(result.config.tools?.web?.fetch?.provider).toBe("working");
+        expect(result.warnings).toBeUndefined();
+      }
+    },
+  );
 
-  it("does not replay plugin priorities or invent a previous winner when several providers were eligible", async () => {
-    const first = entry("firecrawl", 50),
-      second = entry("tinyfish", 60);
-    for (const provider of [first, second]) {
-      Object.defineProperty(provider, "autoDetectOrder", {
-        get() {
-          throw new Error("ignored fetch priority was read");
-        },
+  it.each([
+    [60, 50, "firecrawl"],
+    [40, 50, "tinyfish"],
+    [50, 50, "firecrawl"],
+  ] as const)(
+    "pins the old keyed winner by order then provider ID (%s, %s)",
+    async (tinyOrder, fireOrder, winner) => {
+      resolveProviders.mockResolvedValue([
+        entry("tinyfish", tinyOrder),
+        entry("firecrawl", fireOrder),
+      ]);
+      const pinned = await preserveLegacyWebFetchProvider(legacy, {
+        FIRECRAWL: "fixture",
+        TINYFISH: "fixture",
       });
-    }
-    resolveProviders.mockResolvedValue([second, first]);
-    const result = await preserveLegacyWebFetchProvider(legacy, {
-      FIRECRAWL: "first",
-      TINYFISH: "second",
-    });
-    expect(result.config).toBe(legacy);
-    expect(result.changes).toEqual([]);
-    expect(result.warnings).toEqual([expect.stringContaining("tinyfish, firecrawl")]);
-  });
+      expect(pinned.config.tools?.web?.fetch?.provider).toBe(winner);
+      expect(pinned.changes).toHaveLength(1);
+      expect(pinned.changes[0]).toContain("openclaw config unset tools.web.fetch.provider");
+      expect(await preserveLegacyWebFetchProvider(pinned.config, {})).toEqual({
+        config: pinned.config,
+        changes: [],
+      });
+    },
+  );
+
+  it.each([
+    [{}, undefined],
+    [{ FIRECRAWL: "fixture" }, "firecrawl"],
+  ] as const)(
+    "ignores an unranked provider reusing a search key alone or alongside a ranked provider (%j)",
+    async (keys, expected) => {
+      const config = {
+        ...legacy,
+        plugins: {
+          entries: { reader: { config: { webSearch: { apiKey: "search-only-fixture" } } } },
+        },
+      };
+      const getFallback = vi.fn(() => ({
+        path: "plugins.entries.reader.config.webSearch.apiKey",
+        value: config.plugins.entries.reader.config.webSearch.apiKey,
+      }));
+      resolveProviders.mockResolvedValue([
+        { ...entry("reader"), getConfiguredCredentialFallback: getFallback },
+        entry("firecrawl", 50),
+      ]);
+      const result = await preserveLegacyWebFetchProvider(config, keys);
+      expect(result.config.tools?.web?.fetch?.provider).toBe(expected);
+      expect(result.warnings).toBeUndefined();
+      expect(getFallback).not.toHaveBeenCalled();
+    },
+  );
 
   it("preserves a provider with a plugin-scoped fallback credential without writing the key", async () => {
     const config = {
@@ -167,7 +207,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
     };
     resolveProviders.mockResolvedValue([
       {
-        ...entry("third"),
+        ...entry("third", 40),
         getConfiguredCredentialFallback: (cfg) => ({
           path: "plugins.entries.third.config.apiKey",
           value: cfg?.plugins?.entries?.third?.config?.apiKey,
@@ -182,6 +222,7 @@ describe("legacy credential-ordered fetch provider migration", () => {
 
   it.each([
     {},
+    { meta: { lastTouchedVersion: "2026.12.19" } },
     { meta: { lastTouchedVersion: "2099.1.1" } },
     stampConfigWriteMetadata({}, VERSION, null),
     { ...legacy, tools: { web: { fetch: { enabled: false } } } },
@@ -205,7 +246,8 @@ describe("legacy credential-ordered fetch provider migration", () => {
     expect(edited.meta?.lastTouchedVersion).toBe(VERSION);
     expect(edited.meta?.migrations?.webFetchProvider).toBeUndefined();
     expect(
-      (await preserveLegacyWebFetchProvider(edited, env, "2026.12.18")).config.tools?.web?.fetch,
+      (await preserveLegacyWebFetchProvider(edited, { ...env, LATE: "fixture" }, "2026.12.18"))
+        .config.tools?.web?.fetch,
     ).toEqual({ maxChars: 7654, provider: "early" });
     expect((await preserveLegacyWebFetchProvider(edited, env, VERSION)).config).toBe(edited);
   });

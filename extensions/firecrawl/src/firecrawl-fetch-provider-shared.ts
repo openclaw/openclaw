@@ -11,6 +11,7 @@ export const FIRECRAWL_WEB_FETCH_PROVIDER_SHARED = {
   placeholder: "fc-...",
   signupUrl: "https://www.firecrawl.dev/",
   docsUrl: "https://docs.firecrawl.dev",
+  autoDetectOrder: 50,
   credentialPath: "plugins.entries.firecrawl.config.webFetch.apiKey",
   inactiveSecretPaths: ["plugins.entries.firecrawl.config.webFetch.apiKey"],
   getCredentialValue: (fetchConfig) => {

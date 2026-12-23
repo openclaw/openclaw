@@ -7,6 +7,7 @@ import type {
 } from "../plugins/types.js";
 import type { BundledExplicitWebProviderParams } from "../plugins/web-provider-public-artifacts.explicit.js";
 import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
+import { forbidWebFetchOrderRead } from "../test-utils/web-provider-runtime.test-helpers.js";
 import { listSecretResolutionErrorOwners } from "./runtime-degraded-state.js";
 import {
   activateSecretsRuntimeSnapshotState,
@@ -267,7 +268,15 @@ describe("runtime web tools resolution", () => {
     expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
   });
 
-  it("keeps active fetch provider SecretRefs on the discovery path", async () => {
+  it("prepares only the explicit fetch provider credential without reading migration order", async () => {
+    const providers = buildTestWebFetchProviders();
+    const [first] = providers;
+    if (!first) {
+      throw new Error("expected a fetch provider fixture");
+    }
+    explicitFetch.mockReturnValueOnce(
+      [{ ...first, id: "another-provider" }, ...providers].map(forbidWebFetchOrderRead),
+    );
     const manifestRegistry = {
       plugins: [
         createPluginManifestRecordFixture({

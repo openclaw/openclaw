@@ -12,6 +12,7 @@ import { withFetchPreconnect } from "../test-utils/fetch-mock.js";
 import {
   createWebFetchTestProvider,
   createWebSearchTestProvider,
+  forbidWebFetchOrderRead,
 } from "../test-utils/web-provider-runtime.test-helpers.js";
 import {
   interruptCapability,
@@ -2005,10 +2006,16 @@ describe("capability cli", () => {
       vi.mocked(search.listWebSearchProvidersAsync).mockResolvedValueOnce([
         createWebSearchTestProvider({ id: "alias", pluginId: "reader-plugin", credentialPath: "" }),
       ]);
-      vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce([
-        createWebFetchTestProvider({ id: "other", pluginId: "other-plugin", credentialPath: "" }),
-        createWebFetchTestProvider({ id: "reader", pluginId: "reader-plugin", credentialPath: "" }),
-      ]);
+      vi.mocked(fetch.listWebFetchProviders).mockReturnValueOnce(
+        [
+          createWebFetchTestProvider({ id: "other", pluginId: "other-plugin", credentialPath: "" }),
+          createWebFetchTestProvider({
+            id: "reader",
+            pluginId: "reader-plugin",
+            credentialPath: "",
+          }),
+        ].map(forbidWebFetchOrderRead),
+      );
       mocks.isWebFetchProviderConfigured.mockReturnValueOnce(true).mockReturnValueOnce(ready);
       await runCapability("web", "providers", "--json");
       expect(firstJsonOutput()).toMatchObject({

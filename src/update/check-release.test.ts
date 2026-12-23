@@ -108,6 +108,7 @@ it.each(["read-only", "include"])(
         createWebFetchTestProvider({
           id: "reader",
           pluginId: "reader",
+          autoDetectOrder: 50,
           credentialPath: "plugins.entries.reader.config.webFetch.apiKey",
           getConfiguredCredentialValue: () => "fixture",
         }),

@@ -1,12 +1,95 @@
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { secretRefKey } from "../secrets/ref-contract.js";
-import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import {
-  describeAmbiguousLegacyFetchProviders,
-  describeUncheckedLegacyFetchProviders,
-  legacyWebFetchCredentials,
-  shouldCheckLegacyWebFetchProvider,
-} from "../web-fetch/provider-selection.js";
+  coerceSecretRef,
+  isLegacySecretRefEnvMarker,
+  type SecretRef,
+} from "../config/types.secrets.js";
+import { compareOpenClawVersions } from "../config/version.js";
+import { sortPluginEntriesForAutoDetect } from "../plugins/plugin-entry-order.js";
+import type { PluginWebFetchProviderEntry } from "../plugins/web-provider-types.js";
+import { secretRefKey } from "../secrets/ref-contract.js";
+import type { SecretRefResolveCache } from "../secrets/resolve-types.js";
+import { readObjectPath } from "../shared/dot-path.js";
+import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
+import { VERSION } from "../version.js";
+import { readWebProviderEnvValue } from "../web/provider-runtime-shared.js";
+
+const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.18";
+
+function isLegacyWebFetchRepairCandidate(config: OpenClawConfig | undefined): boolean {
+  const fetch = config?.tools?.web?.fetch;
+  return Boolean(
+    config &&
+    !config.meta?.migrations?.webFetchProvider &&
+    config.plugins?.enabled !== false &&
+    fetch?.enabled !== false &&
+    !normalizeLowercaseStringOrEmpty(fetch?.provider),
+  );
+}
+
+export function shouldCheckLegacyWebFetchProvider(
+  config: OpenClawConfig | undefined,
+  stateAppVersion?: string | null,
+): boolean | undefined {
+  if (!isLegacyWebFetchRepairCandidate(config)) {
+    return false;
+  }
+  const configVersion = config?.meta?.lastTouchedVersion ?? config?.wizard?.lastRunVersion;
+  if (configVersion !== undefined) {
+    if ((compareOpenClawVersions(configVersion, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0) {
+      return true;
+    }
+    if ((compareOpenClawVersions(configVersion, VERSION) ?? 1) > 0) {
+      return false;
+    }
+  }
+  return stateAppVersion === undefined
+    ? undefined
+    : (compareOpenClawVersions(stateAppVersion, LAST_CREDENTIAL_ORDERED_FETCH_RELEASE) ?? 1) <= 0 &&
+        compareOpenClawVersions(stateAppVersion, VERSION) !== 0;
+}
+
+function legacyFetchCredential(
+  provider: PluginWebFetchProviderEntry,
+  config: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+): true | SecretRef | undefined {
+  const defaults = config.secrets?.defaults;
+  const primary =
+    provider.getConfiguredCredentialValue?.(config) ??
+    provider.getCredentialValue(config.tools?.web?.fetch);
+  let value = primary;
+  const legacyPath = `tools.web.fetch.${provider.id}.apiKey`;
+  let paths = [provider.credentialPath, legacyPath];
+  if (!coerceSecretRef(primary, defaults) && !normalizeOptionalSecretInput(primary)) {
+    if (readWebProviderEnvValue(provider.envVars, env)) {
+      return true;
+    }
+    const fallback = provider.getConfiguredCredentialFallback?.(config);
+    value = fallback?.value;
+    paths = fallback ? [fallback.path] : [];
+  }
+  if (isLegacySecretRefEnvMarker(value)) {
+    return undefined;
+  }
+  const ref = coerceSecretRef(value, defaults);
+  if (!ref) {
+    return normalizeOptionalSecretInput(value) ? true : undefined;
+  }
+  if (ref.source === "env" && !provider.envVars.includes(ref.id)) {
+    return undefined;
+  }
+  const authored = paths.some((path) => {
+    if (!(path.startsWith(`plugins.entries.${provider.pluginId}.config.`) || path === legacyPath)) {
+      return false;
+    }
+    const stored = coerceSecretRef(readObjectPath(config, path.split("."), "canonical"), defaults);
+    return stored && secretRefKey(stored) === secretRefKey(ref);
+  });
+  return authored ? ref : undefined;
+}
 
 export async function preserveLegacyWebFetchProvider(
   config: OpenClawConfig,
@@ -30,47 +113,48 @@ export async function preserveLegacyWebFetchProvider(
   const { resolvePluginWebFetchProvidersAsync } =
     await import("../plugins/web-fetch-providers.runtime.js");
   const entries = await resolvePluginWebFetchProvidersAsync({ config, env });
-  const credentials = legacyWebFetchCredentials(config, entries, env);
-  const refs = [...credentials.values()].flatMap((value) =>
-    value !== true && value.source !== "exec" ? [value] : [],
+  const ranked = sortPluginEntriesForAutoDetect(
+    entries.filter((entry) => Number.isFinite(entry.autoDetectOrder)),
   );
-  let resolved: Map<string, unknown> | undefined;
-  if (refs.length) {
-    const { resolveSecretRefValuesSettledByProvider } = await import("../secrets/resolve.js");
-    ({ resolved } = await resolveSecretRefValuesSettledByProvider(refs, { config, env }));
-  }
-  const candidates: string[] = [];
-  const unchecked: string[] = [];
-  for (const [id, value] of credentials) {
-    if (value !== true && value.source === "exec") {
-      unchecked.push(id);
-    } else if (value === true || normalizeOptionalSecretInput(resolved?.get(secretRefKey(value)))) {
-      candidates.push(id);
+  const cache: SecretRefResolveCache = {};
+  for (const entry of ranked) {
+    const credential = legacyFetchCredential(entry, config, env);
+    if (!credential) {
+      continue;
     }
-  }
-  if (unchecked.length) {
+    if (credential !== true) {
+      if (credential.source === "exec") {
+        return {
+          ...unchanged,
+          warnings: [
+            `The legacy fetch provider ${entry.id} uses an executable credential. OpenClaw did not run it or select a different provider. To keep ${entry.id}, run openclaw config set tools.web.fetch.provider ${quoteCliArg(entry.id)}; to clear it, run openclaw config unset tools.web.fetch.provider.`,
+          ],
+        };
+      }
+      const { resolveSecretRefValuesSettledByProvider } = await import("../secrets/resolve.js");
+      const { resolved } = await resolveSecretRefValuesSettledByProvider([credential], {
+        config,
+        env,
+        cache,
+      });
+      if (!normalizeOptionalSecretInput(resolved.get(secretRefKey(credential)))) {
+        continue;
+      }
+    }
+    const provider = entry.id;
     return {
-      ...unchanged,
-      warnings: [
-        `Doctor did not run executable credentials for ${unchecked.join(", ")}. ${describeUncheckedLegacyFetchProviders([...candidates, ...unchecked])}`,
+      config: {
+        ...config,
+        meta: {
+          ...config.meta,
+          migrations: { ...config.meta?.migrations, webFetchProvider: true },
+        },
+        tools: { ...config.tools, web: { ...web, fetch: { ...fetch, provider } } },
+      },
+      changes: [
+        `Set tools.web.fetch.provider to ${provider}. Earlier releases selected it automatically from the available keys. To change it, run openclaw config set tools.web.fetch.provider <id>; to clear it, run openclaw config unset tools.web.fetch.provider.`,
       ],
     };
   }
-  if (candidates.length > 1) {
-    return { ...unchanged, warnings: [describeAmbiguousLegacyFetchProviders(candidates)] };
-  }
-  const [provider] = candidates;
-  if (!provider) {
-    return unchanged;
-  }
-  return {
-    config: {
-      ...config,
-      meta: { ...config.meta, migrations: { ...config.meta?.migrations, webFetchProvider: true } },
-      tools: { ...config.tools, web: { ...web, fetch: { ...fetch, provider } } },
-    },
-    changes: [
-      `Set tools.web.fetch.provider to ${provider}, the fallback earlier releases selected from available credentials.`,
-    ],
-  };
+  return unchanged;
 }

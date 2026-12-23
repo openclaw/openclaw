@@ -70,49 +70,60 @@ const startupPrimaryConfig: OpenClawConfig = {
   },
 };
 
-it.each([{ providers: ["first"] }, { providers: ["first", "second"] }])(
-  "preserves or reports unstamped latest-stable fetch choices: $providers",
-  async ({ providers }) => {
-    await withOpenClawTestState({ label: "boot-ambiguous-fetch" }, async (state) => {
-      await state.writeConfig({ gateway: { mode: "local" } });
-      const database = openOpenClawStateDatabase({ env: state.env });
-      database.db
-        .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
-        .run("2026.12.18");
-      await closeOpenClawStateDatabaseAsync();
-      const input = JSON.stringify({ gateway: { mode: "local" } }, null, 2);
-      fs.writeFileSync(state.configPath, input);
-      vi.spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync").mockResolvedValue(
-        providers.map((id) =>
-          createWebFetchTestProvider({
-            id,
-            pluginId: id,
-            credentialPath: `plugins.entries.${id}.config.webFetch.apiKey`,
-            getConfiguredCredentialValue: () => "credential-fixture",
-          }),
-        ),
-      );
-      const warn = vi.fn();
-      await withUpgradeLock(state.env, async (lock) => {
-        const result = await lock.run(() =>
-          upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
-        );
+it("pins the old winner on first Gateway start and keeps it after a credential is removed", async () => {
+  await withOpenClawTestState({ label: "boot-ranked-fetch" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      tools: { web: { fetch: { maxChars: 4321 } } },
+    });
+    const database = openOpenClawStateDatabase({ env: state.env });
+    database.db
+      .prepare("UPDATE schema_meta SET app_version = ? WHERE meta_key = 'primary'")
+      .run("2026.12.18");
+    await closeOpenClawStateDatabaseAsync();
+    fs.writeFileSync(
+      state.configPath,
+      JSON.stringify({ gateway: { mode: "local" }, tools: { web: { fetch: { maxChars: 4321 } } } }),
+    );
+    const make = (id: string, order: number) =>
+      createWebFetchTestProvider({
+        id,
+        pluginId: id,
+        autoDetectOrder: order,
+        credentialPath: "",
+        getConfiguredCredentialValue: () => "fixture",
+      });
+    const first = make("first", 50),
+      second = make("second", 60);
+    const entries = vi
+      .spyOn(webFetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([second, first]);
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const start = () =>
+      withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() => upgradeStateDirectory({ env: state.env, log }));
         expect(result.status).not.toBe("refused");
       });
-      if (providers.length === 1) {
-        expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toMatchObject({
-          tools: { web: { fetch: { provider: "first" } } },
-          meta: { migrations: { webFetchProvider: true } },
-        });
-        return;
-      }
-      expect(warn).toHaveBeenCalledWith(
-        "config migration: Several fetch providers have credentials (first, second); the previous fallback was not saved. No provider was selected. To choose one, run one of: openclaw config set tools.web.fetch.provider first or openclaw config set tools.web.fetch.provider second. To choose none, run openclaw config unset tools.web.fetch.provider.",
-      );
-      expect(fs.readFileSync(state.configPath, "utf8")).toBe(input);
+    await start();
+    const raw = fs.readFileSync(state.configPath, "utf8");
+    expect(JSON.parse(raw)).toMatchObject({
+      tools: { web: { fetch: { provider: "first", maxChars: 4321 } } },
+      meta: { migrations: { webFetchProvider: true } },
     });
-  },
-);
+    expect(
+      log.info.mock.calls.filter(([line]) =>
+        String(line).includes("Set tools.web.fetch.provider to first"),
+      ),
+    ).toHaveLength(1);
+    entries.mockResolvedValue([second]);
+    log.info.mockClear();
+    await start();
+    expect(fs.readFileSync(state.configPath, "utf8")).toBe(raw);
+    expect(
+      log.info.mock.calls.filter(([line]) => String(line).includes("Set tools.web.fetch.provider")),
+    ).toHaveLength(0);
+  });
+});
 
 it("keeps unrelated legacy repair admissible without implicit-era evidence", async () => {
   await withOpenClawTestState({ label: "boot-primary-independent-repair" }, async (state) => {

@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import { logWarn } from "../logger.js";
 import type { PluginWebFetchProviderEntry } from "../plugins/types.js";
-import { createWebFetchTestProvider } from "../test-utils/web-provider-runtime.test-helpers.js";
+import {
+  createWebFetchTestProvider,
+  forbidWebFetchOrderRead,
+} from "../test-utils/web-provider-runtime.test-helpers.js";
 
 const { fetchProviders } = vi.hoisted(() => ({
   fetchProviders: vi.fn<() => PluginWebFetchProviderEntry[]>(),
@@ -40,35 +43,18 @@ describe("web fetch runtime", () => {
     vi.clearAllMocks();
     ({ resolveWebFetchDefinition } = await import("./runtime.js"));
   });
-  it("never selects a fallback from multiple ready providers or their obsolete priority fields", () => {
-    const entries = [provider("late", 55), provider("firecrawl"), provider("early", -100)];
-    const config = { ...oldConfig, tools: { web: { search: { provider: "late" } } } };
-    for (const entry of entries) {
-      Object.defineProperty(entry, "autoDetectOrder", {
-        get() {
-          throw new Error("ignored fetch priority was read");
-        },
-      });
-    }
+  it("never reads legacy order at runtime, with or without an explicit fetch slot", () => {
+    const entries = [provider("late", 55), provider("firecrawl", 50)].map(forbidWebFetchOrderRead);
     fetchProviders.mockReturnValue(entries);
-    expect(resolveWebFetchDefinition({ config, runtimeWebFetch })).toBeNull();
-    expect(resolveWebFetchDefinition({ config, runtimeWebFetch })).toBeNull();
-    expect(logWarn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("No provider was selected"),
-    );
-    for (const entry of entries) {
-      expect(entry.createTool).not.toHaveBeenCalled();
-    }
-  });
-  it("retries a missing credential without interpreting keyless support as a legacy choice", () => {
-    const keyless = { ...provider("keyless", 1, false), requiresCredential: false };
-    fetchProviders.mockReturnValueOnce([keyless]).mockReturnValueOnce([keyless, provider("late")]);
-    expect(resolveWebFetchDefinition({ config: oldConfig })).toBeNull();
+    expect(resolveWebFetchDefinition({ config: oldConfig, runtimeWebFetch })).toBeNull();
+    expect(fetchProviders).not.toHaveBeenCalled();
+    expect(
+      resolveWebFetchDefinition({
+        config: { ...oldConfig, tools: { web: { fetch: { provider: "late" } } } },
+        runtimeWebFetch,
+      })?.provider.id,
+    ).toBe("late");
     expect(logWarn).not.toHaveBeenCalled();
-    expect(resolveWebFetchDefinition({ config: oldConfig })).toBeNull();
-    expect(logWarn).toHaveBeenCalledWith(
-      expect.stringContaining("config set tools.web.fetch.provider late"),
-    );
   });
   it.each([
     { meta: { lastTouchedVersion: "2099.1.1" } },
