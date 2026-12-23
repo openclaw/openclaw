@@ -24,6 +24,22 @@ it("runs the twelve-hour watcher on its own managed Boat runner", () => {
   });
   expect(watch.needs).toEqual(["provision"]);
   expect(watch["timeout-minutes"]).toBe(720);
+  const collect = workflow.requiredWorkflowStep(watch.steps, "Evaluate release state");
+  const provisionResult = workflow.evaluateWorkflow(collect.env.PROVISION_RESULT, {
+    ...context,
+    inputs: { ...context.inputs, runner_label: "BOAT" },
+  });
+  const result = workflow.runWorkflowShellScript(collect.run, {
+    env: {
+      ...process.env,
+      PROVISION_RESULT: String(provisionResult),
+      HOSTED_DEADLINE: "",
+      RELEASE_STATE_SCRIPT: "--version",
+      FULL_RELEASE_STATE_MODE: "decision",
+    },
+  });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toMatch(/^v\d+\./u);
   expect(provision["runs-on"]).toBe("ubuntu-24.04");
   expect(cleanup["runs-on"]).toBe("ubuntu-24.04");
   expect(cleanup.needs).toEqual(["provision", "watch"]);
@@ -95,7 +111,7 @@ it("reserves hosted upload time even after a long setup and reports incomplete c
     {
       env: {
         ...process.env,
-        WATCH_RUNNER: "ubuntu-24.04",
+        PROVISION_RESULT: "skipped",
         RELEASE_STATE_SCRIPT: "collector.mjs",
         FULL_RELEASE_STATE_MODE: "drain",
       },

@@ -258,13 +258,13 @@ jobs:
           PLUGIN_NPM_PREPARATION_RESULT: ${{ inputs.plugin_npm_preparation_result }}
           DOCKER_PREPARATION_RESULT: ${{ inputs.docker_preparation_result }}
           HOSTED_DEADLINE: ${{ steps.budget.outputs.deadline }}
-          WATCH_RUNNER: ${{ inputs.runner_label }}
+          PROVISION_RESULT: ${{ needs.provision.result }}
           FULL_RELEASE_STATE_MODE: ${{ inputs.mode }}
           FULL_RELEASE_EXECUTION_PLAN_PATH: ${{ runner.temp }}/full-release-execution-plan/full-release-execution-plan.json
           FULL_RELEASE_STATE_PATH: ${{ runner.temp }}/full-release-${{ inputs.mode == 'decision' && 'decision/full-release-decision.json' || 'diagnostics/full-release-diagnostic-manifest.json' }}
         run: |
           set -euo pipefail
-          if [[ "$WATCH_RUNNER" == boat ]]; then
+          if [[ "$PROVISION_RESULT" == success ]]; then
             exec node "$RELEASE_STATE_SCRIPT" "$FULL_RELEASE_STATE_MODE"
           fi
           remaining=$(( HOSTED_DEADLINE - $(date +%s) ))
