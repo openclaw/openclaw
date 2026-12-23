@@ -1,4 +1,8 @@
-import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
+import {
+  onSessionIdentityMutation,
+  type SessionIdentityMutation,
+} from "../../sessions/session-lifecycle-events.js";
+import { resolveGlobalMap } from "../../shared/global-singleton.js";
 
 export const WORKTREE_RECREATED_NOTICE =
   "This session's workspace was recreated because its previous checkout was gone. Uncommitted files may be missing. Check the workspace before you continue, and tell the user if work is missing.";
@@ -13,24 +17,24 @@ type NoticeCarrier<T> = {
 };
 
 const MAX_OWED_NOTICES = 1_000;
-const owedNotices = new Map<string, { worktreeId: string; release: () => void }>();
+const owedNotices = resolveGlobalMap<string, string>(
+  Symbol.for("openclaw.owedRecreatedNotices"),
+  "close-and-restart",
+);
 
-function clearOwedNotice(sessionKey: string): void {
-  owedNotices.get(sessionKey)?.release();
-  owedNotices.delete(sessionKey);
+function clearMutatedSessions(mutation: SessionIdentityMutation): void {
+  if (mutation.kind !== "create") {
+    mutation.previous.sessionKeys.forEach((sessionKey) => owedNotices.delete(sessionKey));
+  }
 }
 
 export function oweRecreatedNotice(sessionKey: string, worktreeId: string): void {
-  clearOwedNotice(sessionKey);
-  const release = onSessionIdentityMutation((mutation) => {
-    if (mutation.kind !== "create" && mutation.previous.sessionKeys.includes(sessionKey)) {
-      clearOwedNotice(sessionKey);
-    }
-  });
-  owedNotices.set(sessionKey, { worktreeId, release });
+  onSessionIdentityMutation(clearMutatedSessions);
+  owedNotices.delete(sessionKey);
+  owedNotices.set(sessionKey, worktreeId);
   const oldest = owedNotices.keys().next().value;
   if (owedNotices.size > MAX_OWED_NOTICES && oldest !== undefined) {
-    clearOwedNotice(oldest);
+    owedNotices.delete(oldest);
   }
 }
 
@@ -38,9 +42,7 @@ export function readOwedRecreatedNotice(
   sessionKey: string,
   worktreeId: string,
 ): string | undefined {
-  return owedNotices.get(sessionKey)?.worktreeId === worktreeId
-    ? WORKTREE_RECREATED_NOTICE
-    : undefined;
+  return owedNotices.get(sessionKey) === worktreeId ? WORKTREE_RECREATED_NOTICE : undefined;
 }
 
 export function carriesRecreatedNotice(params: NoticeCarrier<{ text?: string }>): boolean {
@@ -69,6 +71,6 @@ export function settleRecreatedNotice(
   params: NoticeCarrier<{ text?: string }>,
 ): void {
   if (sessionKey && owedNotices.has(sessionKey) && carriesRecreatedNotice(params)) {
-    clearOwedNotice(sessionKey);
+    owedNotices.delete(sessionKey);
   }
 }
