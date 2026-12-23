@@ -707,27 +707,31 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
   expect(saved).toContain("LARGE_RESULT");
 });
 
+function mixedAnswer(text: string) {
+  return {
+    endTurn: true,
+    content: [
+      {
+        type: "text",
+        text: "STILL_ANALYZING",
+        textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
+      },
+      {
+        type: "text",
+        text,
+        textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+      },
+    ],
+  };
+}
+
 it("resumes when a finished answer contains both commentary and final text", async () => {
   const seed = hostSeedParams();
   const { params } = seed;
   const harness = selectedHarness();
   await runTurn(params, harness, "codex-first");
   await appendLargeToolExchange(seed, {
-    answerFields: {
-      endTurn: true,
-      content: [
-        {
-          type: "text",
-          text: "STILL_ANALYZING",
-          textSignature: JSON.stringify({ v: 1, id: "msg_progress", phase: "commentary" }),
-        },
-        {
-          type: "text",
-          text: "TOOL_HEAVY_ANSWER",
-          textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
-        },
-      ],
-    },
+    answerFields: mixedAnswer("TOOL_HEAVY_ANSWER"),
   });
   params.contextTokenBudget = 32_000;
   const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
@@ -739,6 +743,11 @@ it("resumes when a finished answer contains both commentary and final text", asy
 
 it.each([
   ["no visible answer after the result", { answer: false }],
+  [
+    "a silent unphased answer",
+    { answerFields: { content: [{ type: "text", text: "  no_reply  " }] } },
+  ],
+  ["commentary followed by a silent final answer", { answerFields: mixedAnswer("NO_REPLY") }],
   ["a call that never got its result", { unansweredCall: true }],
   [
     "only streamed commentary after the result",

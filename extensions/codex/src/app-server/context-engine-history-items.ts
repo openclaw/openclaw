@@ -4,6 +4,7 @@ import {
   estimateRenderedLlmBoundaryTokenPressure,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
+import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
@@ -124,21 +125,25 @@ function isTerminalAssistantAnswer(message: AgentMessage) {
   ) {
     return false;
   }
+  const unphased: string[] = [];
+  const finals: string[] = [];
   let hasExplicitPhase = false;
-  let hasText = false;
   for (const part of message.content) {
     if (part.type !== "text") {
       continue;
     }
     const phase = readTextSignaturePhase(part);
-    const visible = Boolean(part.text.trim());
-    if (phase === "final_answer" && visible) {
-      return true;
+    if (phase === "final_answer" || phase === "commentary") {
+      hasExplicitPhase = true;
+      if (phase === "final_answer") {
+        finals.push(part.text);
+      }
+    } else {
+      unphased.push(part.text);
     }
-    hasExplicitPhase ||= phase === "commentary" || phase === "final_answer";
-    hasText ||= visible;
   }
-  return !hasExplicitPhase && hasText;
+  const answer = (hasExplicitPhase ? finals : unphased).join("\n").trim();
+  return answer.length > 0 && !isSilentReplyText(answer);
 }
 
 export function omitCompletedCodexToolExchanges(
