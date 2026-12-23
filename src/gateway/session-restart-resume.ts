@@ -814,12 +814,13 @@ async function resumeRestartStore(
           let failed = false;
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
-          const operatorSource = selectRestartResumeOperatorSource(entry, marker);
-          const browser =
-            !childResume &&
-            operatorSource.kind === "gateway" &&
-            operatorSource.snapshot.sourceIngress === "control-ui";
+          let browser = false;
           try {
+            const operatorSource = selectRestartResumeOperatorSource(entry, marker);
+            browser =
+              !childResume &&
+              operatorSource.kind === "gateway" &&
+              operatorSource.snapshot?.sourceIngress === "control-ui";
             const memoryImport = marker.memoryImport && {
               kind: marker.memoryImport.kind,
               sources: marker.memoryImport.sources.filter((source) => source !== "dreams"),
