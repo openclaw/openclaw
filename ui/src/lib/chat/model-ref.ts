@@ -143,6 +143,38 @@ export function resolveChatModelIdentity(
   );
 }
 
+const CHAT_MODEL_RELEASE_DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/u;
+
+/**
+ * Removes a provider release-date suffix from a provider-qualified model
+ * identity. Providers can report a dated response model id while the saved
+ * choice uses the undated catalog id.
+ */
+export function stripChatModelReleaseDateSuffix(identity: string): string {
+  const separator = identity.indexOf("/");
+  if (separator <= 0) {
+    return identity;
+  }
+  const model = identity.slice(separator + 1);
+  const undatedModel = model.replace(CHAT_MODEL_RELEASE_DATE_SUFFIX, "");
+  return undatedModel === model ? identity : `${identity.slice(0, separator)}/${undatedModel}`;
+}
+
+/**
+ * True when the running reply model and the saved model are the same model.
+ * The running identity may carry a provider release-date suffix that the saved
+ * choice does not have.
+ */
+export function isChatModelIdentityMatch(activeIdentity: string, savedIdentity: string): boolean {
+  if (!activeIdentity || !savedIdentity) {
+    return false;
+  }
+  return (
+    activeIdentity === savedIdentity ||
+    stripChatModelReleaseDateSuffix(activeIdentity) === savedIdentity
+  );
+}
+
 function formatChatModelDisplay(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) {

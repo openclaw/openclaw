@@ -9,9 +9,11 @@ import {
   buildChatModelOptionFromLookup,
   buildQualifiedChatModelValue,
   formatCatalogChatModelDisplayFromLookup,
+  isChatModelIdentityMatch as matches,
   normalizeChatModelOverrideValue,
   resolveChatModelIdentity as identity,
   resolvePreferredServerChatModelValue as resolve,
+  stripChatModelReleaseDateSuffix as undated,
 } from "./model-ref.ts";
 
 const ambiguous = createAmbiguousModelCatalog("gpt-5-mini", "openai", "openrouter");
@@ -144,5 +146,33 @@ describe("chat-model-ref helpers", () => {
     expect(identity("google/gemma-4-26b-a4b-it", "openrouter", catalog)).toBe(
       "openrouter/google/gemma-4-26b-a4b-it",
     );
+  });
+
+  it.each([
+    ["anthropic/claude-sonnet-4-5-20250929", "anthropic/claude-sonnet-4-5"],
+    ["openai/gpt-5.1-2025-11-13", "openai/gpt-5.1"],
+    ["openai/gpt-5.1-20251113", "openai/gpt-5.1"],
+    ["openrouter/anthropic/claude-sonnet-4-5-20250929", "openrouter/anthropic/claude-sonnet-4-5"],
+  ])("removes the release date from %s", (value, expected) => {
+    expect(undated(value)).toBe(expected);
+  });
+
+  it.each(["anthropic/claude-sonnet-4-5", "claude-sonnet-4-5-20250929", "example/model-v1"])(
+    "keeps %s unchanged without a release date on a qualified id",
+    (value) => {
+      expect(undated(value)).toBe(value);
+    },
+  );
+
+  it.each([
+    ["anthropic/claude-sonnet-4-5-20250929", "anthropic/claude-sonnet-4-5", true],
+    ["openai/gpt-5.1-2025-11-13", "openai/gpt-5.1", true],
+    ["example/primary", "example/primary", true],
+    ["openai/gpt-5.1-2025-11-13", "openai/gpt-5.2", false],
+    ["openai/gpt-5.1-2025-11-13", "anthropic/gpt-5.1", false],
+    ["openai/gpt-5.1", "openai/gpt-5.1-2025-11-13", false],
+    ["", "openai/gpt-5.1", false],
+  ])("matches running model %s with saved model %s as %s", (active, saved, expected) => {
+    expect(matches(active, saved)).toBe(expected);
   });
 });

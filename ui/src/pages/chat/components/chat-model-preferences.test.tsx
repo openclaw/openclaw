@@ -336,6 +336,32 @@ it("names the running model when the active reply differs from the selection", a
   });
 });
 
+it("keeps the cue off when the running reply reports a dated provider model", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "primary-20251201" });
+  const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
+  await waitForSolid(() => {
+    expect(view.container.querySelector("[data-chat-model-timing-cue]")).toBeNull();
+    expect(view.container.querySelector("[data-chat-model-timing-note]")).toBeNull();
+  });
+});
+
+it("uses the catalog label for a dated fallback reply and still shows the cue", async () => {
+  const sessions = createSessionsListResult({ model: "primary", modelProvider: "example" });
+  const selectedSession = activeSessionRow(sessions, { activeModel: "other-2025-11-13" });
+  const view = await controls({ activeRunId: "run-1", selectedSession, sessionsResult: sessions });
+  await waitForSolid(() => {
+    expect(
+      view.container.querySelector('[data-chat-model-timing-cue="next-turn"]')?.textContent,
+    ).toBe("Next turn");
+    expect(
+      view.container.querySelector<HTMLElement>(
+        '.chat-controls__model-menu [data-chat-model-timing-note="next-turn"]',
+      )?.textContent,
+    ).toBe("This reply is using other. Applies from the next turn.");
+  });
+});
+
 it("keeps the cue when the running provider differs for the same bare model id", async () => {
   const sessions = createSessionsListResult({ model: "shared-id", modelProvider: "example" });
   const selectedSession = activeSessionRow(sessions, {

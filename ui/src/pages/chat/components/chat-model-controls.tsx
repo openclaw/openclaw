@@ -6,8 +6,10 @@ import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-con
 import { resolveDaybreakAccessProgram } from "../../../lib/chat/daybreak-access-program.ts";
 import {
   chatModelKey,
+  isChatModelIdentityMatch,
   resolveChatModelIdentity,
   resolvePreferredServerChatModelValue,
+  stripChatModelReleaseDateSuffix,
 } from "../../../lib/chat/model-ref.ts";
 import {
   hasNoConnectedChatModel,
@@ -586,9 +588,13 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
       props.selectedSession?.activeModelProvider,
       props.modelCatalog,
     );
+    const activeModelUndatedIdentity = stripChatModelReleaseDateSuffix(activeModelIdentity);
     const activeModelLabel =
       (activeModelIdentity
-        ? modelOptions.find((option) => chatModelKey(option.value) === activeModelIdentity)?.label
+        ? (
+            modelOptions.find((option) => chatModelKey(option.value) === activeModelIdentity) ??
+            modelOptions.find((option) => chatModelKey(option.value) === activeModelUndatedIdentity)
+          )?.label
         : undefined) ??
       (props.selectedSession?.activeModel?.trim() || activeModelIdentity);
     const savedModelIdentity = Object.hasOwn(props.modelOverrides ?? {}, props.sessionKey)
@@ -600,6 +606,8 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         ) || chatModelKey(defaultModel);
     const comparedModelIdentities =
       activeModelIdentity.includes("/") && savedModelIdentity.includes("/");
+    const replyModelDiffers =
+      comparedModelIdentities && !isChatModelIdentityMatch(activeModelIdentity, savedModelIdentity);
     const replyCue = !replyActive()
       ? undefined
       : props.modelSettingsPending
@@ -608,7 +616,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
             triggerLabel: t("chat.modelControls.savingModel"),
             description: t("chat.modelControls.savingModelDescription"),
           }
-        : comparedModelIdentities && activeModelIdentity !== savedModelIdentity
+        : replyModelDiffers
           ? {
               kind: "next-turn" as const,
               triggerLabel: t("chat.modelControls.nextTurnShort"),
