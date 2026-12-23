@@ -13,84 +13,132 @@ vi.mock("./web-search.js", async (original) => ({
   prepareWebSearchStatus: status,
 }));
 const metadata = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: "example", origin: "global", contracts: { webSearchProviders: ["duckduckgo"] } }],
+  plugins: [
+    { id: "example", origin: "global", contracts: { webSearchProviders: ["duckduckgo"] } },
+    { id: "sibling", origin: "global", contracts: { webSearchProviders: ["exa"] } },
+  ],
 });
+const chat = { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" };
+const twoAgents = {
+  agents: { ownership: "explicit" as const, entries: { main: {}, research: {} } },
+};
+const replaced =
+  "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, choose brave in Settings → Search or set tools.web.search.provider to brave.";
+
+async function withInstall(
+  options: { agents?: typeof twoAgents; notReady?: string; unreadable?: boolean },
+  run: (install: {
+    setup: (target: typeof chat | undefined, pluginIds: string[]) => Promise<unknown>;
+    provider: () => Promise<string | undefined>;
+    writes: () => number;
+  }) => Promise<void>,
+) {
+  await withOpenClawTestState({ label: "install-slots" }, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "local" },
+      tools: { web: { search: { provider: "brave" } } },
+      ...options.agents,
+    });
+    const cfg = (await readConfigFileSnapshot()).runtimeConfig;
+    const entry = (pluginId: string, id: string, label: string, configured: boolean) => ({
+      pluginId,
+      id,
+      label,
+      available: true,
+      configured,
+      requiresCredential: false,
+    });
+    status.mockImplementation(async (_context: unknown, request: { agentId?: string }) =>
+      options.unreadable
+        ? { error: { code: "INVALID_REQUEST", message: "No model is configured" } }
+        : {
+            config: cfg,
+            status: {
+              enabled: true,
+              provider: "brave",
+              model: { runtime: "openclaw" },
+              route: { kind: "managed", provider: "brave", label: "Brave" },
+              providers: [
+                entry("example", "duckduckgo", "DuckDuckGo", request.agentId !== options.notReady),
+                entry("sibling", "exa", "Exa", true),
+              ],
+            },
+          },
+    );
+    let writes = 0;
+    const off = registerRuntimeConfigWriteListener((event) => {
+      if (event.configPath === state.configPath) {
+        writes += 1;
+        getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
+      }
+    });
+    try {
+      await run({
+        setup: (target, pluginIds) =>
+          setupInstalledProviderSlots(
+            {
+              req: { type: "req", method: "plugins.install", id: "card" },
+              params: {},
+              client: null,
+              context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+              respond: vi.fn(),
+              isWebchatConnect: () => false,
+            },
+            target,
+            pluginIds,
+            metadata,
+          ),
+        provider: async () => (await readConfigFileSnapshot()).config.tools?.web?.search?.provider,
+        writes: () => writes,
+      });
+    } finally {
+      off();
+    }
+  });
+}
 
 it.each([
-  ["in a chat", { agentId: "main", sessionId: "install", sessionKey: "agent:main:install" }, {}],
+  ["in a chat", chat, {}],
   ["outside chat", undefined, {}],
-  [
-    "outside chat on a Gateway with several agents",
-    undefined,
-    { agents: { ownership: "explicit" as const, entries: { main: {}, research: {} } } },
-  ],
+  ["outside chat on a Gateway with several agents", undefined, { agents: twoAgents }],
 ])(
   "replaces the saved search provider once %s and refuses a stale selection",
-  async (_, target, agents) => {
-    await withOpenClawTestState({ label: "install-slots" }, async (state) => {
-      await state.writeConfig({
-        gateway: { mode: "local" },
-        tools: { web: { search: { provider: "brave" } } },
-        ...agents,
-      });
-      const cfg = (await readConfigFileSnapshot()).runtimeConfig;
-      const ready = {
-        config: cfg,
-        status: {
-          enabled: true,
-          provider: "brave",
-          model: { runtime: "openclaw" },
-          route: { kind: "managed", provider: "brave", label: "Brave" },
-          providers: [
-            {
-              pluginId: "example",
-              id: "duckduckgo",
-              label: "DuckDuckGo",
-              available: true,
-              configured: true,
-              requiresCredential: false,
-            },
-          ],
-        },
-      };
-      status.mockImplementation(async (_context: unknown, request: { agentId?: string }) =>
-        request.agentId
-          ? ready
-          : { error: { code: "INVALID_REQUEST", message: "Choose an agent" } },
-      );
-      const install = () =>
-        setupInstalledProviderSlots(
-          {
-            req: { type: "req", method: "plugins.install", id: "card" },
-            params: {},
-            client: null,
-            context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
-            respond: vi.fn(),
-            isWebchatConnect: () => false,
-          },
-          target,
-          "example",
-          metadata,
-        );
-      const off = registerRuntimeConfigWriteListener((event) => {
-        if (event.configPath === state.configPath) {
-          getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
-        }
-      });
-      try {
-        const change =
-          "Web search now uses DuckDuckGo (duckduckgo) instead of brave. To switch back, choose brave in Settings → Search or set tools.web.search.provider to brave.";
-        expect(await install()).toEqual({ hints: [change], notices: [change] });
-        expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
-          "duckduckgo",
-        );
-        await expect(install()).rejects.toThrow("Provider settings changed");
-        expect((await readConfigFileSnapshot()).config.tools?.web?.search?.provider).toBe(
-          "duckduckgo",
-        );
-      } finally {
-        off();
-      }
+  async (_, target, options) => {
+    await withInstall(options, async ({ setup, provider }) => {
+      expect(await setup(target, ["example"])).toEqual({ hints: [replaced], notices: [replaced] });
+      expect(await provider()).toBe("duckduckgo");
+      await expect(setup(target, ["example"])).rejects.toThrow("Provider settings changed");
+      expect(await provider()).toBe("duckduckgo");
     });
   },
 );
+
+it("changes a slot once when two plugins in the package can serve it", async () => {
+  await withInstall({}, async ({ setup, provider, writes }) => {
+    expect(await setup(undefined, ["example", "sibling"])).toEqual({
+      hints: [replaced],
+      notices: [replaced],
+    });
+    expect(await provider()).toBe("duckduckgo");
+    expect(writes()).toBe(1);
+  });
+});
+
+it.each([
+  [
+    "the plugin's search is not ready for every agent",
+    { agents: twoAgents, notReady: "main" },
+    "Web search was not changed because this plugin's search is not ready for every agent. To use it, choose it in Settings → Search.",
+  ],
+  [
+    "search status cannot be read",
+    { unreadable: true },
+    "Web search was not changed because its current setup could not be read. To use this plugin for search, choose it in Settings → Search.",
+  ],
+])("keeps the saved search provider and writes nothing when %s", async (_, options, notice) => {
+  await withInstall(options, async ({ setup, provider, writes }) => {
+    expect(await setup(undefined, ["example"])).toMatchObject({ notices: [notice] });
+    expect(await provider()).toBe("brave");
+    expect(writes()).toBe(0);
+  });
+});

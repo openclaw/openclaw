@@ -14,9 +14,10 @@ export async function setUpInstalledPlugins(
     const target = invocation.sessionMutationAuthorization?.admittedTarget;
     const config = invocation.context.getRuntimeConfig();
     const metadata = resolveManagedPluginMetadata(config, process.env);
-    const hints: string[] = [];
-    const notices: string[] = [];
+    let hints: string[] = [];
+    let notices: string[] = [];
     let continueChat = Boolean(target && chatPlugin);
+    const providers: string[] = [];
     for (const pluginId of pluginIds) {
       const forChat = continueChat && pluginId === chatPlugin?.id;
       const contracts = metadata.byPluginId.get(pluginId)?.contracts;
@@ -37,21 +38,24 @@ export async function setUpInstalledPlugins(
       const accounts = await readPluginMcpAuthStatus({ config, pluginId, metadata });
       if (accounts?.some((account) => account.state !== "authorized")) {
         continueChat &&= !forChat;
-        continue;
+      } else if (hasSlots) {
+        providers.push(pluginId);
       }
-      if (!hasSlots) {
-        continue;
-      }
+    }
+    if (providers.length) {
       try {
         const { setupInstalledProviderSlots } = await import("./plugin-install-provider-setup.js");
-        const setup = await setupInstalledProviderSlots(invocation, target, pluginId, metadata);
-        hints.push(...setup.hints);
-        notices.push(...setup.notices);
+        ({ hints, notices } = await setupInstalledProviderSlots(
+          invocation,
+          target,
+          providers,
+          metadata,
+        ));
       } catch {
-        hints.push(
+        hints = [
           "Could not confirm this plugin's provider setup. Tell the user to check Settings; do not claim a default changed.",
-        );
-        notices.push("Could not confirm this plugin's provider setup. Check Settings.");
+        ];
+        notices = ["Could not confirm this plugin's provider setup. Check Settings."];
       }
     }
     if (!continueChat) {

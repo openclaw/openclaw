@@ -142,9 +142,7 @@ export function planInstalledWebSearch(
       `Web search now uses ${next.label} (${next.id})${previous ? ` instead of ${previous}` : ""}.`,
       provider
         ? `To switch back, choose ${saved?.label ?? provider} in Settings → Search or set tools.web.search.provider to ${provider}.`
-        : previous || severalAgents
-          ? "To switch back, choose Automatic in Settings → Search or remove tools.web.search.provider."
-          : "",
+        : `To ${previous || severalAgents ? "switch back" : "undo this"}, choose Automatic in Settings → Search or remove tools.web.search.provider.`,
       others.length ? `This plugin also offers ${others.join(", ")}.` : "",
     ]
       .filter(Boolean)

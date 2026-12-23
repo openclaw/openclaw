@@ -383,7 +383,9 @@ describe("plugin install from a chat card", () => {
       { plugin, warnings: [change] },
       undefined,
     ]);
-    expect(providerSetup.mock.calls.map((call) => call.slice(1, 3))).toEqual([[undefined, child]]);
+    expect(providerSetup.mock.calls.map((call) => call.slice(1, 3))).toEqual([
+      [undefined, [child]],
+    ]);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     const receipt = await requestInstall(f, f.scope.sessionKey);
     await f.finishDispatch();

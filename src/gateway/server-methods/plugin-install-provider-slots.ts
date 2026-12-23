@@ -11,6 +11,7 @@ import { isTtsProviderConfiguredAsync, resolveTtsConfig } from "../../tts/tts.js
 import { isWebFetchProviderConfigured, listWebFetchProviders } from "../../web-fetch/runtime.js";
 
 export type ProviderSlotPlan = {
+  slot: string;
   guidance: string;
   notice?: string;
   apply?: (draft: OpenClawConfig) => void;
@@ -65,7 +66,7 @@ export async function planInstalledProviderSlots(params: {
     const path = `agents.defaults.mediaModels.${kind}`;
     const primary = resolveAgentModelPrimaryValue(config.agents?.defaults?.mediaModels?.[kind]);
     if (primary && ids.includes(parseProviderModelRef(primary)?.provider ?? "")) {
-      plans.push({ guidance: `${tool} already defaults to ${displayRef(primary)}.` });
+      plans.push({ slot: kind, guidance: `${tool} already defaults to ${displayRef(primary)}.` });
       continue;
     }
     const providers = listPluginProviders(key, config, ids);
@@ -78,12 +79,14 @@ export async function planInstalledProviderSlots(params: {
     });
     if (!ready) {
       plans.push({
+        slot: kind,
         guidance: `${tool} provider ${displayList(ids)} needs setup before it can be the default. ${path} is unchanged.`,
       });
       continue;
     }
     const ref = `${ready.provider}/${ready.model}`;
     plans.push({
+      slot: kind,
       guidance: primary
         ? `${tool} now defaults to ${displayRef(ref)} instead of ${displayRef(primary)}. To switch back, set the ${path} primary to ${displayRef(primary)}.`
         : `${tool} now defaults to ${displayRef(ref)} (${path}).`,
@@ -102,7 +105,10 @@ export async function planInstalledProviderSlots(params: {
     const overrides =
       "Preferences or personas can still override it; /tts status shows the effective setting.";
     if (current && ids.includes(current)) {
-      plans.push({ guidance: `Text-to-speech already uses ${displayRef(current)}.` });
+      plans.push({
+        slot: "speech",
+        guidance: `Text-to-speech already uses ${displayRef(current)}.`,
+      });
     } else {
       const tts = resolveTtsConfig(config);
       const providers = listPluginProviders("speechProviders", config, ids);
@@ -113,6 +119,7 @@ export async function planInstalledProviderSlots(params: {
       plans.push(
         next
           ? {
+              slot: "speech",
               guidance: current
                 ? `Text-to-speech now uses ${displayRef(next)} instead of ${displayRef(current)}. To switch back, set tts.provider to ${displayRef(current)}. ${overrides}`
                 : `Text-to-speech now uses ${displayRef(next)} (tts.provider). ${overrides}`,
@@ -123,6 +130,7 @@ export async function planInstalledProviderSlots(params: {
               },
             }
           : {
+              slot: "speech",
               guidance: `Text-to-speech provider ${displayList(ids)} needs setup before it can be the default. tts.provider is unchanged.`,
             },
       );
@@ -137,11 +145,15 @@ export async function planInstalledProviderSlots(params: {
         provider.pluginId === pluginId && isWebFetchProviderConfigured({ provider, config }),
     );
     if (fetch?.enabled === false) {
-      plans.push({ guidance: "web_fetch is disabled. Leave it off." });
+      plans.push({ slot: "fetch", guidance: "web_fetch is disabled. Leave it off." });
     } else if (current && ids.includes(current.trim().toLowerCase())) {
-      plans.push({ guidance: `web_fetch already falls back to ${displayRef(current)}.` });
+      plans.push({
+        slot: "fetch",
+        guidance: `web_fetch already falls back to ${displayRef(current)}.`,
+      });
     } else if (!ready) {
       plans.push({
+        slot: "fetch",
         guidance: `web_fetch provider ${displayList(ids)} needs setup before it can be the fallback. tools.web.fetch.provider is unchanged.`,
       });
     } else {
@@ -149,6 +161,7 @@ export async function planInstalledProviderSlots(params: {
       const detected =
         runtime?.providerSource === "auto-detect" ? runtime.selectedProvider : undefined;
       plans.push({
+        slot: "fetch",
         guidance: current
           ? `web_fetch now falls back to ${displayRef(ready.id)} instead of ${displayRef(current)}. To switch back, set tools.web.fetch.provider to ${displayRef(current)}.`
           : detected && detected !== ready.id

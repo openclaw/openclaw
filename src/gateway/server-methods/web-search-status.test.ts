@@ -278,7 +278,11 @@ it.each([false, true])(
 );
 
 it.each([
-  ["fresh", "example-free", "now uses Example Search (example-free)."],
+  [
+    "fresh",
+    "example-free",
+    "now uses Example Search (example-free). To undo this, choose Automatic in Settings → Search or remove",
+  ],
   [
     "explicit",
     "example-free",
