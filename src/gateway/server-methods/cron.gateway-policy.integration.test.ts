@@ -1423,26 +1423,37 @@ async function withSharedOwner(
 }
 
 it.each([
-  ["agent", "declaration"],
-  ["agent", "update"],
-  ["direct", "declaration"],
-  ["direct", "update"],
+  ["agent", "declaration", "ownerless"],
+  ["agent", "update", "ownerless"],
+  ["direct", "declaration", "ownerless"],
+  ["direct", "update", "ownerless"],
+  ["agent", "declaration", "recorded conversation"],
+  ["agent", "update", "recorded conversation"],
 ] as const)(
-  "isolates another profile's ownerless job from a personal %s %s",
-  async (surface, mutation) => {
+  "isolates another profile's job from a personal %s %s (%s)",
+  async (surface, mutation, ownerKind) => {
     await withSharedOwner(async ({ cron, source, invoke, call, readJobs }) => {
       const input: CronJobCreate = {
         ...jobInput,
         declarationKey: "private-main-reminder",
         sessionTarget: "main",
         payload: { kind: "systemEvent", text: "private reminder" },
+        ...(ownerKind === "recorded conversation"
+          ? {
+              owner: {
+                agentId: "main",
+                sessionKey: "agent:main:owner",
+                accountId: "default",
+              },
+            }
+          : {}),
       };
       const { id } = await cron.add(input, ownedBy("gateway-owner", source));
       const before = expectDefined(
         (await readJobs()).jobs.find((job) => job.id === id),
         "victim job",
       );
-      expect(before.owner).toBeUndefined();
+      expect(before.owner).toEqual(input.owner);
       expect(before.scheduledToolPolicy).toBeUndefined();
       const other = profileWriter("other");
       const profileId = expectDefined(other.authenticatedUserProfile, "other profile").profileId;

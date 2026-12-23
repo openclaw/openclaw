@@ -60,6 +60,34 @@ it.each([
   },
 );
 
+it.each([
+  ["recorded conversation", "agent:main:owner", "default", undefined, true],
+  ["another conversation", "agent:main:other", "default", undefined, false],
+  ["another account", "agent:main:owner", "work", undefined, false],
+  ["personal owner", "agent:main:other", "default", "owner", true],
+] as const)(
+  "checks an unsealed job's %s",
+  (_label, sessionKey, accountId, personalProfileId, allowed) => {
+    const job = createCronJob({
+      ownerProfileId: "owner",
+      owner: { agentId: "main", sessionKey: "agent:main:owner", accountId: "default" },
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "private reminder" },
+    });
+    const callerScope = {
+      kind: "agentTool" as const,
+      agentId: "main",
+      sessionKey,
+      accountId,
+      personalProfileId,
+    };
+    expect(cronJobMatchesCallerScope({ job, callerScope, defaultAgentId: "main" })).toBe(allowed);
+    expect(
+      cronJobMatchesDeclarationScope({ job, input: job, callerScope, defaultAgentId: "main" }),
+    ).toBe(allowed);
+  },
+);
+
 it.each(["before dispatch", "after commit"] as const)(
   "handles creator revocation %s without misreporting the stored update",
   async (revocation) => {
