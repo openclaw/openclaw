@@ -5,6 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import * as bundled from "../../plugins/bundled-sources.js";
 import * as catalog from "../../plugins/management-catalog.js";
 import { installableEntry } from "../../plugins/official-external-plugin-catalog.test-support.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
@@ -82,6 +83,34 @@ it.each([
     expect(callGateway).not.toHaveBeenCalled();
   },
 );
+
+it("offers manual ClawHub review without requiring a message tool", async () => {
+  const args = { action: "install", source: "clawhub", packageName: "@tiny-fish/openclaw-plugin" };
+  const failed = execute(args);
+  await expect(failed).rejects.toThrow("Plugins page");
+  await expect(failed).rejects.toThrow(
+    "openclaw plugins install clawhub:@tiny-fish/openclaw-plugin",
+  );
+  expect(callGateway).not.toHaveBeenCalled();
+});
+
+it("uses the Gateway's bundled source decision instead of offering a catalog release", async () => {
+  const read = vi.spyOn(catalog, "loadOfficialCatalog").mockResolvedValue({ entries: [] });
+  const source = vi
+    .spyOn(bundled, "findBundledPluginSource")
+    .mockReturnValue({ pluginId: "discord", localPath: `${process.cwd()}/extensions/discord` });
+  vi.stubEnv("OPENCLAW_DEV_SOURCE_ROOT", process.cwd());
+  try {
+    const failed = execute({ action: "install", source: "official", pluginId: "discord" });
+    await expect(failed).rejects.toThrow("bundled plugin discord");
+    await expect(failed).rejects.not.toThrow("@openclaw/discord");
+    expect(callGateway).not.toHaveBeenCalled();
+  } finally {
+    source.mockRestore();
+    read.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each([
   ["diffs", "npm", "@openclaw/diffs"],
