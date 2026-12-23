@@ -34,7 +34,12 @@ import {
   acquireGatewayStateOwner,
   GatewayStateOwnerContentionError,
 } from "../infra/gateway-state-owner.js";
-import { readStartupMigrationWarning } from "../infra/state-migrations.messages.js";
+import {
+  createLegacyStateMigrationStepReceipt,
+  DoctorStateMigrationRefusalError,
+  readStartupMigrationWarning,
+} from "../infra/state-migrations.messages.js";
+import { createStateSchemaMigrationStep } from "../infra/state-migrations.state-schema.js";
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -570,6 +575,28 @@ describe("automatic client credential preparation", () => {
       }
     },
   );
+
+  it("directs full Doctor to the restored state after a database replacement", async () => {
+    const fixture = await bootstrap();
+    const replacement = await bootstrap();
+    fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
+    fs.copyFileSync(replacement.shared, fixture.shared);
+    const bytes = fs.readFileSync(fixture.local);
+    const step = createStateSchemaMigrationStep({
+      stateDir: fixture.root,
+      env: fixture.env,
+      mode: "doctor",
+      requiredness: "required",
+    });
+    const result = await step.run();
+    const refusal = new DoctorStateMigrationRefusalError([
+      createLegacyStateMigrationStepReceipt(step, result),
+    ]);
+    expect(refusal.message).toContain("openclaw backup restore");
+    expect(refusal.message).toContain("OPENCLAW_STATE_DIR");
+    expect(refusal.message).not.toContain("against the same state/config");
+    expect(fs.readFileSync(fixture.local)).toEqual(bytes);
+  });
 
   it("preserves the local credentials when the source generation does not match", async () => {
     const fixture = await bootstrap();

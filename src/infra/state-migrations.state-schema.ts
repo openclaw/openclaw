@@ -7,6 +7,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
+import { ClientCredentialDatabaseMismatchError } from "./client-credential-readiness.js";
 import { SCHEMA_RECOVERY } from "./schema-migration-diagnostics.js";
 import type {
   LegacyStateMigrationEndpoint,
@@ -48,7 +49,11 @@ export function createStateSchemaMigrationStep(params: {
         clearPluginMetadataLifecycleCaches();
       }
       if (result.warnings.length > 0) {
-        return { ...result, notices: [SCHEMA_RECOVERY] };
+        const recovery =
+          result.failure instanceof ClientCredentialDatabaseMismatchError
+            ? `Stage the matching trusted full backup with ${ClientCredentialDatabaseMismatchError.restoreCommand}. Stop the Gateway and node hosts. Set OPENCLAW_STATE_DIR to the restored state directory and run openclaw doctor.`
+            : SCHEMA_RECOVERY;
+        return { ...result, notices: [recovery] };
       }
       const maintenance = getOpenClawDatabaseMaintenanceScope();
       if (
