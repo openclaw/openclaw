@@ -1096,6 +1096,7 @@
   "src/infra/plain-object.ts",
   "src/infra/prototype-keys.ts",
   "src/projects/project-git-url.ts",
+  "src/shared/session-title-opening.ts",
   "ui/src/app/route-transition.ts",
   "ui/src/components/agent-select.tsx",
   "ui/src/components/cloud-profile-icon-data.ts",

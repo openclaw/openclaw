@@ -5,11 +5,13 @@ read_when:
 title: "TypeBox"
 ---
 
-TypeBox is a TypeScript-first schema library. OpenClaw uses it to define the **Gateway WebSocket protocol** (handshake, request/response, server events). Those schemas drive **runtime validation** (TypeBox Compile), **JSON Schema export**, and **Swift codegen** for the macOS app. One source of truth; everything else is generated.
+[TypeBox](https://github.com/sinclairzx81/typebox) schemas define the **Gateway WebSocket protocol**: handshake, requests, responses, and events. Runtime validation, the JSON Schema export, and the Swift and Kotlin models are all generated from them. This page is for people who write clients or change the protocol.
 
-For the higher-level protocol context, start with [Gateway architecture](/concepts/architecture).
+For the protocol overview, start with [Gateway architecture](/concepts/architecture).
 
-## Mental model (30 seconds)
+<a id="mental-model-30-seconds" />
+
+## Frames
 
 Every Gateway WS message is one of three frames:
 
@@ -42,41 +44,9 @@ Common methods and events:
 | Nodes      | `node.list`, `node.invoke`, `node.pair.*`                  | Gateway WS plus node actions                 |
 | Events     | `tick`, `presence`, `agent`, `chat`, `health`, `shutdown`  | server push                                  |
 
-The authoritative advertised **discovery** inventory lives in `src/gateway/server-methods-list.ts` (`listGatewayMethods`) and `src/gateway/events.ts` (`GATEWAY_EVENTS`).
+`hello-ok` lists methods and events in `features.methods` and `features.events`. That list is conservative: some helper methods work without being advertised.
 
-## Where the schemas live
-
-- Source barrels: `packages/gateway-protocol/src/schema-modules.ts` owns the shared domain-module list, while the public `schema.ts` wrapper also exposes `ProtocolSchemas`.
-- Generator selection: `packages/gateway-protocol/src/schema/protocol-schema-selection.ts` derives registry names from the shared barrel's `*Schema` exports and explicit `skill-library.ts` imports, removing the `Schema` suffix. `EXCLUDED_SCHEMA_EXPORTS` keeps helpers and schemas with supplemental registry owners out of this derived selection.
-- Generator registry: `protocol-schemas.ts` composes the derived selection, `MigrationProtocolSchemas`, and `SessionPlacementProtocolSchemas`, rejecting duplicate keys and retaining the original TypeBox objects. `protocol-schema-types.ts` preserves each member's schema type and public readonly/writable modifiers.
-- Runtime validators: `packages/gateway-protocol/src/validator-registry.ts`, using the lazy TypeBox Compile owner in `protocol-validator.ts`
-- Advertised feature/discovery registries: `src/gateway/server-methods-list.ts` and `src/gateway/events.ts`
-- Server handshake and method dispatch: `src/gateway/server-core-runtime.ts`
-- Node client: `src/gateway/client.ts`
-- Generated JSON Schema: `dist/protocol.schema.json` (build output, not committed)
-- Generated Swift models: SwiftPM/Xcode plugin output, or `apps/shared/OpenClawKit/.build/protocol/GatewayModels.swift` for repository tooling
-
-The derived selection uses lexical order of the full source export names **before** removing the `Schema` suffix. The migration and session-placement maps follow it in their own insertion order. This replaces the former manually ordered registration fragments; JSON definition order and Swift declaration placement can change without changing schema data or native declaration bodies.
-
-Membership is now opt-out for eligible source exports: a new `*Schema` export in the shared barrel enters the generator registry unless explicitly excluded. Review each new export for intended generated-protocol membership, and add helper-only exports to `EXCLUDED_SCHEMA_EXPORTS`. The registry guard checks selection consistency, original objects, exclusions, and composition; it cannot independently determine whether a newly exported schema belongs in the public generated protocol.
-
-## Current pipeline
-
-- `pnpm protocol:gen` writes JSON Schema (draft-07) to `dist/protocol.schema.json`.
-- `pnpm install` and `pnpm build` prepare native protocol models automatically. SwiftPM/Xcode and Gradle also generate their own build-owned sources and skip unchanged generation. Fresh full-repository source archives use these same entry points.
-- `pnpm protocol:gen:swift` generates Swift models in the shared package's ignored `.build/protocol` directory.
-- `pnpm protocol:gen:kotlin` generates Android models and constants under `apps/android/app/build/generated/openclaw-protocol`.
-- `pnpm protocol:check:swift` and `pnpm protocol:check:kotlin` bypass the cache, check the schema/version contract, and generate twice to verify determinism.
-- `pnpm protocol:check` checks the registry structure and all generated artifacts. Outputs are ignored build artifacts, not committed baselines. JSON Schema validation checks required frame definitions, frame ordering, the `type` discriminator mapping, and non-empty method metadata. Native validation checks protocol versions and Swift model/enum membership against the schema registry; native compatibility tests protect decoding and initializer contracts.
-
-Commit schema and generator changes together; native outputs are never committed. `scripts/native-protocol-inputs.json` owns the source inputs shared by repository tooling and both native build systems. Generation checks its import graph against that manifest, so an undeclared dependency fails instead of leaving stale models. Stable decoding behavior belongs in the focused `GatewayModelsCompatibilityTests.swift` regressions rather than in handwritten model copies.
-
-## How the schemas are used at runtime
-
-- **Server side**: every inbound frame is validated with TypeBox Compile. The handshake only accepts a `connect` request whose params match `ConnectParams`.
-- **Client side**: the JS client validates event and response frames before using them.
-- **Feature discovery**: the Gateway sends a conservative `features.methods` and `features.events` list in `hello-ok`, from `listGatewayMethods()` and `GATEWAY_EVENTS`.
-- That discovery list is not a generated dump of every callable helper in `coreGatewayHandlers`; some helper RPCs are implemented in `src/gateway/server-methods/*.ts` without being enumerated in the advertised feature list.
+Every inbound frame is validated against its schema.
 
 ## Example frames
 
@@ -184,111 +154,109 @@ ws.on("message", (data) => {
 });
 ```
 
-## Worked example: add a method end-to-end
-
-Example: add a new `system.echo` request that returns `{ ok: true, text }`.
-
-1. **Schema (source of truth)**
-
-Add to `packages/gateway-protocol/src/schema/system-info.ts` (or the closest matching feature module):
-
-```ts
-export const SystemEchoParamsSchema = Type.Object(
-  { text: NonEmptyString },
-  { additionalProperties: false },
-);
-
-export const SystemEchoResultSchema = Type.Object(
-  { ok: Type.Boolean(), text: NonEmptyString },
-  { additionalProperties: false },
-);
-```
-
-`system-info.ts` is already exported by `packages/gateway-protocol/src/schema-modules.ts`, so both schemas enter `ProtocolSchemas` automatically as `SystemEchoParams` and `SystemEchoResult`. For a new owner module, add its export to that shared barrel. Review any other `*Schema` exports it introduces and exclude helper-only schemas in `protocol-schema-selection.ts`. Keep schemas owned by the migration or session-placement maps in those maps and excluded from the derived selection.
-
-Export the corresponding static types from the owner module:
-
-```ts
-export type SystemEchoParams = Static<typeof SystemEchoParamsSchema>;
-export type SystemEchoResult = Static<typeof SystemEchoResultSchema>;
-```
-
-2. **Validation**
-
-In `packages/gateway-protocol/src/validator-registry.ts`, export a validator using its existing lazy compiler:
-
-```ts
-export const validateSystemEchoParams = compile(S.SystemEchoParamsSchema);
-```
-
-3. **Server behavior**
-
-Add a handler in `src/gateway/server-methods/system.ts`:
-
-```ts
-export const systemHandlers: GatewayRequestHandlers = {
-  "system.echo": ({ params, respond }) => {
-    const text = String(params.text ?? "");
-    respond(true, { ok: true, text });
-  },
-};
-```
-
-Register it in `src/gateway/server-methods.ts` (already merges `systemHandlers`), then add `"system.echo"` to the `listGatewayMethods` input in `src/gateway/server-methods-list.ts`.
-
-If the method is callable by operator or node clients, also classify it in `src/gateway/method-scopes.ts` so scope enforcement and `hello-ok` feature advertising stay aligned.
-
-4. **Regenerate**
-
-```bash
-pnpm protocol:check
-```
-
-5. **Tests and docs**
-
-Add a server test in `src/gateway/server.*.test.ts` and note the method in docs.
-
-## Swift codegen behavior
-
-The Swift generator emits:
-
-- a `GatewayFrame` enum with `req`, `res`, `event`, and `unknown` cases
-- strongly typed payload structs/enums
-- `ErrorCode` values, `GATEWAY_PROTOCOL_VERSION`, and `GATEWAY_MIN_PROTOCOL_VERSION`
-
-Unknown frame types are preserved as raw payloads for forward compatibility.
-
-Some registry names alias the same underlying schema object. The explicit primary alias preferences in `scripts/protocol-gen-swift.ts` preserve the existing public Swift type names when registry enumeration changes. Review generated declaration bodies, including field types, initializers, and encoding/decoding behavior; moving declarations must not silently select different nominal types.
-
-The published JSON Schema's `oneOf` frame order is a separate contract: `req`, `res`, then `event`, with the matching `type` discriminator mapping. `scripts/lib/protocol-schema-document.mts` owns and checks that order independently of registry definition order.
-
 ## Versioning and compatibility
 
-- `PROTOCOL_VERSION` lives in `packages/gateway-protocol/src/version.ts` (current value: `4`).
-- Clients send `minProtocol` and `maxProtocol`; the server rejects ranges that do not include its current protocol.
-- The Swift models keep unknown frame types to avoid breaking older clients.
+- The current protocol version is `4` (`PROTOCOL_VERSION` in `packages/gateway-protocol/src/version.ts`).
+- Clients send `minProtocol` and `maxProtocol`. The server rejects ranges that do not include its version.
+- Clients should tolerate unknown frame types.
 
-## Schema patterns and conventions
+## Schema conventions
 
-- Most objects use `additionalProperties: false` for strict payloads.
-- `NonEmptyString` (`Type.String({ minLength: 1 })`) is the default for IDs and method/event names.
-- The top-level `GatewayFrame` uses a **discriminator** on `type`.
-- Methods with side effects usually require an `idempotencyKey` in params (example: `send`, `poll`, `agent`, `chat.send`).
-- `agent` accepts optional `internalEvents` for runtime-generated orchestration context (for example subagent/cron task completion handoff); treat this as internal API surface.
+<a id="schema-patterns-and-conventions" />
 
-## Live schema JSON
+- Most objects use `additionalProperties: false`, so unknown fields are rejected.
+- IDs and method or event names use `NonEmptyString`.
+- Methods with side effects usually require an `idempotencyKey` (for example `send`, `poll`, `agent`, and `chat.send`).
+- The `internalEvents` field on `agent` is internal. Do not use it from clients.
 
-Generated JSON Schema is a build artifact, not committed to the repo. During the package rollout, the current beta schema is available at:
+## JSON Schema
 
-- [`protocol.schema.json`](https://unpkg.com/@openclaw/gateway-protocol@beta/protocol.schema.json)
+<a id="live-schema-json" />
 
-## When you change schemas
+The export uses JSON Schema draft-07. The published beta schema is at [`protocol.schema.json`](https://unpkg.com/@openclaw/gateway-protocol@beta/protocol.schema.json). To build it from a checkout, run `pnpm protocol:gen`; the output is `dist/protocol.schema.json`.
 
-1. Update the TypeBox schemas in the owning `packages/gateway-protocol/src/schema/*.ts` module. Check that a new module is exported by `schema-modules.ts`, review its automatic `*Schema` membership, and update helper exclusions or existing supplemental owner maps as needed.
-2. Register the method in `src/gateway/server-methods-list.ts` or the event in `src/gateway/events.ts`.
-3. Update `src/gateway/method-scopes.ts` when the new RPC needs operator or node scope classification.
-4. Run `pnpm protocol:check`.
-5. Commit the schema and generator source changes together. Generated JSON, Swift, and Kotlin outputs stay in ignored build directories and are not committed.
+<a id="how-the-schemas-are-used-at-runtime" />
+
+## Where the schemas live
+
+| What                                         | Path                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------- |
+| Schemas                                      | `packages/gateway-protocol/src/schema/*.ts`                         |
+| Shared export list                           | `packages/gateway-protocol/src/schema-modules.ts`                   |
+| Schemas excluded from the generated protocol | `packages/gateway-protocol/src/schema/protocol-schema-selection.ts` |
+| Runtime validators                           | `packages/gateway-protocol/src/validator-registry.ts`               |
+| Advertised methods and events                | `src/gateway/server-methods-list.ts`, `src/gateway/events.ts`       |
+| Method scopes                                | `src/gateway/method-scopes.ts`                                      |
+| Node client                                  | `src/gateway/client.ts`                                             |
+
+## Add a method
+
+<a id="worked-example-add-a-method-end-to-end" />
+<a id="when-you-change-schemas" />
+
+This example adds a `system.echo` request that returns `{ ok: true, text }`.
+
+1. Add the schemas and their types to the closest module, here `packages/gateway-protocol/src/schema/system-info.ts`:
+
+   ```ts
+   export const SystemEchoParamsSchema = Type.Object(
+     { text: NonEmptyString },
+     { additionalProperties: false },
+   );
+
+   export const SystemEchoResultSchema = Type.Object(
+     { ok: Type.Boolean(), text: NonEmptyString },
+     { additionalProperties: false },
+   );
+
+   export type SystemEchoParams = Static<typeof SystemEchoParamsSchema>;
+   export type SystemEchoResult = Static<typeof SystemEchoResultSchema>;
+   ```
+
+   Every `*Schema` export in `schema-modules.ts` joins the generated protocol. Export new modules there, and add helper-only schemas to `EXCLUDED_SCHEMA_EXPORTS`.
+
+2. Export a validator from `packages/gateway-protocol/src/validator-registry.ts`:
+
+   ```ts
+   export const validateSystemEchoParams = compile(S.SystemEchoParamsSchema);
+   ```
+
+3. Add the handler in `src/gateway/server-methods/system.ts`:
+
+   ```ts
+   export const systemHandlers: GatewayRequestHandlers = {
+     "system.echo": ({ params, respond }) => {
+       const text = String(params.text ?? "");
+       respond(true, { ok: true, text });
+     },
+   };
+   ```
+
+   `src/gateway/server-methods.ts` already merges `systemHandlers`. Register a new handler group there.
+
+4. Add `"system.echo"` to `listGatewayMethods` in `src/gateway/server-methods-list.ts`. For an event, use `src/gateway/events.ts`.
+5. If operators or nodes can call the method, classify it in `src/gateway/method-scopes.ts`.
+6. Run `pnpm protocol:check`.
+7. Add a server test in `src/gateway/server.*.test.ts` and document the method.
+
+Commit the schema and generator changes together. Do not commit generated output.
+
+## Generate the models
+
+<a id="current-pipeline" />
+<a id="swift-codegen-behavior" />
+
+`pnpm install`, `pnpm build`, and the native app builds generate the models for you.
+
+| Command                                                   | Does                                                                             |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `pnpm protocol:gen`                                       | Writes the JSON Schema.                                                          |
+| `pnpm protocol:gen:swift`                                 | Writes Swift models under `apps/shared/OpenClawKit/.build/protocol`.             |
+| `pnpm protocol:gen:kotlin`                                | Writes Kotlin models under `apps/android/app/build/generated/openclaw-protocol`. |
+| `pnpm protocol:check`                                     | Checks the schemas and all generated output.                                     |
+| `pnpm protocol:check:swift`, `pnpm protocol:check:kotlin` | Checks one platform.                                                             |
+
+When you change schemas, review the generated Swift declarations for renamed types.
 
 ## Related
 

@@ -84,6 +84,7 @@ const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   ...Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
     "runtimeEntrypoint" in entry ? [runtimeProcessEntrypoints[entry.runtimeEntrypoint]] : [],
   ),
+  runtimeProcessEntrypoints.pluginBrowserCompiler,
   runtimeProcessEntrypoints.pluginGenerationPreparation,
   runtimeProcessEntrypoints.sqliteSourceRevision,
   ...privateChunkRuntimeProcessEntrypoints,

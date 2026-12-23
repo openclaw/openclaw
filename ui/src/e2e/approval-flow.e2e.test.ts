@@ -193,7 +193,13 @@ suite.define(() => {
 
     await approvalInboxButton(page).waitFor();
     expect(await page.locator("openclaw-modal-dialog").count()).toBe(0);
-    expect(await page.getByText("echo other", { exact: true }).count()).toBe(0);
+    const command = page.getByText("echo other", { exact: true });
+    const preview = page.locator(
+      'openclaw-app-sidebar [data-session-key="agent:main:other"] .sidebar-session-attention-tooltip__preview',
+    );
+    await expect.poll(() => command.and(preview).count()).toBe(1);
+    expect(await command.count()).toBe(1);
+    expect(await command.isVisible()).toBe(false);
 
     await approvalInboxButton(page).click();
     const inboxPanel = approvalInboxPanel(page);

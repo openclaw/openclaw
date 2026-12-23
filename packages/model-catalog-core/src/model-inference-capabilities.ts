@@ -4,6 +4,7 @@ import { DecisionRouteCapabilitiesSchema } from "./decision-route-capabilities.j
 export const ModelInferenceCapabilitiesSchema = z.object({
   chat: z.boolean(),
   chatEvidence: z.literal("unlikely").optional(),
+  audioInput: z.boolean().optional(),
   decision: DecisionRouteCapabilitiesSchema.optional(),
 });
 

@@ -8,7 +8,7 @@ title: "Configuration — tools and custom providers"
 sidebarTitle: "Tools and custom providers"
 ---
 
-`tools.*` config keys and custom provider / base-URL setup. For agents, channels, and other top-level config keys, see [Configuration reference](/gateway/configuration-reference).
+Which tools an agent can use, how they behave, and how to add your own model providers. For other keys, see [Configuration reference](/gateway/configuration-reference).
 
 ## What each page covers
 
@@ -20,10 +20,6 @@ sidebarTitle: "Tools and custom providers"
 - [Configuration — provider examples](/gateway/config-tools/provider-examples) — worked configurations for Cerebras, Kimi, llama.cpp, LM Studio, MiniMax, Moonshot, OpenCode, Synthetic, and Z.AI.
 
 ## Where each section moved
-
-Every heading this page used to publish keeps its anchor here, so an existing
-link such as `/gateway/config-tools#tools-agenttoagent` still resolves. Each
-entry points at the page that now holds the content.
 
 - <a id="tools" />[Tools](/gateway/config-tools/tool-policy)
 - <a id="tool-profiles" />[Tool profiles](/gateway/config-tools/tool-policy#tool-profiles)

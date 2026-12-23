@@ -33,6 +33,34 @@ const basePlanParams: AgentToolSurfacePlanParams = {
 };
 
 describe("resolveAgentToolSurfacePlan", () => {
+  it.each([
+    { global: true, local: false },
+    { global: false, local: true },
+    { global: false, local: undefined },
+  ])("resolves Tool Search per agent (global=$global, local=$local)", ({ global, local }) => {
+    const config: OpenClawConfig = {
+      tools: { toolSearch: global, codeMode: false },
+      agents: {
+        ownership: "explicit",
+        entries: { main: {}, desk: { tools: { toolSearch: local } } },
+      },
+    };
+    for (const agentId of ["desk", "main"]) {
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        config,
+        agentId,
+        modelToolsEnabled: true,
+      });
+      onTestFinished(() => runtime.cleanup());
+      const { tools } = runtime.compactTools([createStubTool("sessions_send")]);
+      expect(tools.map((tool) => tool.name)).toEqual(
+        (agentId === "desk" ? (local ?? global) : global)
+          ? ["tool_search", "tool_describe", "dispatch_action"]
+          : ["sessions_send"],
+      );
+    }
+  });
+
   it("keeps the participant pin separate when the selected profile enables Code Mode", () => {
     const base = modelProfiles.resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
     const codeMode = { defaults: { enabled: true }, origins: {} };
