@@ -29,10 +29,7 @@ import {
   requireCodexSupervisionModelSelection,
 } from "./binding-connection.js";
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
-import {
-  prepareCodexWorkspaceReferences,
-  readCodexAppServerAuthWorkspace,
-} from "./client-runtime.js";
+import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
 import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
@@ -45,6 +42,7 @@ import { assertCodexTurnStartResponse } from "./protocol-validators.js";
 import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
 import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
+import { verifyCodexRecordingAccount } from "./recording-account.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   emitCodexAppServerEvent,
@@ -229,7 +227,7 @@ export async function prepareCodexAttemptTurnRequest(
         (tool) => tool.name === "session_status",
       ),
     });
-    const selectedModel = turnStartParams.model ?? model;
+    const selectedModel = turnStartParams.model ?? model ?? params.modelId;
     const selectedProvider = nativeModel?.modelProvider ?? params.provider;
     const requestedAccessProgram =
       turnStartParams.cyberAccessProgram === "daybreakBlue"
@@ -242,7 +240,7 @@ export async function prepareCodexAttemptTurnRequest(
     cyberAccessProgram = resolveTurnCyberAccessProgram({
       program: requestedAccessProgram,
       provider: selectedProvider,
-      model: selectedModel ?? params.modelId,
+      model: selectedModel,
       noticeScope: `log:${params.sessionKey ?? params.sessionId}`,
       notify: (notice) => embeddedAgentLog.info(notice),
     });
@@ -252,66 +250,73 @@ export async function prepareCodexAttemptTurnRequest(
       (cyberAccessProgram !== "standard" || publishedCatalog)
         ? cyberAccessProgram
         : undefined;
-    const prepared = connection.startupPreparedAuth;
-    const recordingWorkspace =
-      turnStartParams.input.some((part) => part.type === "audio") &&
-      !connection.ownsLocalExecution(turnAppServer)
-        ? prepared?.kind === "profile"
-          ? prepared.snapshot?.chatgptAccountId
-          : readCodexAppServerAuthWorkspace(turnClient)
-        : undefined;
+    const recorder = params.userTurnTranscriptRecorder;
+    const retained = params.skipPreparedUserTurnMessage
+      ? (recorder?.getPersistedMessage?.() ??
+        recorder?.getPendingInputMessage?.() ??
+        recorder?.message)
+      : undefined;
+    const hasAudio =
+      turnStartParams.input.some((part) => part.type === "audio") ||
+      Boolean(retained?.["__openclaw"]?.chatSendRuntime?.recordingRevision);
+    const verifyRecording =
+      hasAudio &&
+      !connection.ownsLocalExecution(turnAppServer) &&
+      Boolean(connection.startupPreparedAuth || connection.startupClientAuthProfileId);
     let account: CodexGetAccountResponse | undefined;
-    if (selected || recordingWorkspace) {
-      const recordingRevision = recordingWorkspace
-        ? turnClient.getModelCatalogRevision()
-        : undefined;
-      account = await turnClient
-        .request<CodexGetAccountResponse>(
-          "account/read",
-          { refreshToken: false },
-          {
-            assertCurrent: assertTurnCurrent,
-            signal: runAbortController.signal,
-            timeoutMs: params.timeoutMs,
-          },
-        )
-        .catch((error: unknown) => {
-          assertTurnCurrent();
-          if (!recordingWorkspace && selected !== "standard") {
-            throw error;
-          }
-          return undefined;
+    if (selected || verifyRecording || (hasAudio && publishedCatalog)) {
+      const readAccount = () =>
+        turnClient
+          .request<CodexGetAccountResponse>(
+            "account/read",
+            { refreshToken: false },
+            {
+              assertCurrent: assertTurnCurrent,
+              signal: runAbortController.signal,
+              timeoutMs: params.timeoutMs,
+            },
+          )
+          .catch((error: unknown) => {
+            assertTurnCurrent();
+            if (!verifyRecording && selected && selected !== "standard") {
+              throw error;
+            }
+            return undefined;
+          });
+      if (verifyRecording) {
+        const verified = await verifyCodexRecordingAccount({
+          client: turnClient,
+          preparedAuth: connection.startupPreparedAuth,
+          readAccount,
         });
-      const accountRevision = recordingRevision ?? turnClient.getModelCatalogRevision();
-      const workspaceMatches =
-        !recordingWorkspace ||
-        (account?.requiresOpenaiAuth &&
-          account.account?.type === "chatgpt" &&
-          account.workspaceRouting?.chatgptAccountId === recordingWorkspace);
-      assertAccountCurrent = () => {
-        if (!workspaceMatches || turnClient.getModelCatalogRevision() !== accountRevision) {
-          throw new Error(
-            recordingWorkspace
-              ? "The recording destination changed or could not be verified. Check your Codex workspace and send the recording again."
-              : "Codex account changed while preparing the access program. Retry the turn.",
-          );
-        }
-      };
+        account = verified.account;
+        assertAccountCurrent = verified.assertCurrent;
+      } else {
+        account = await readAccount();
+        const revision = turnClient.getModelCatalogRevision();
+        assertAccountCurrent = () => {
+          if (turnClient.getModelCatalogRevision() !== revision) {
+            throw new Error(
+              "Codex account changed while preparing the access program. Retry the turn.",
+            );
+          }
+        };
+      }
       assertTurnCurrent();
     }
+    const authenticated =
+      account?.account?.type === "chatgpt" || account?.account?.type === "apiKey";
+    const accountKey = authenticated ? JSON.stringify(account) : "";
+    let catalog =
+      authenticated && publishedCatalog?.account === accountKey && publishedCatalog.isCurrent()
+        ? publishedCatalog
+        : undefined;
     if (selected) {
-      const authenticated =
-        account?.account?.type === "chatgpt" || account?.account?.type === "apiKey";
       if (!authenticated && selected !== "standard") {
         throw new CodexAccessProgramUnavailableError(
           "Explicit Daybreak access in the Codex runtime requires an authenticated OpenAI account. Sign in or select Standard Access.",
         );
       }
-      const accountKey = JSON.stringify(account);
-      let catalog =
-        authenticated && publishedCatalog?.account === accountKey && publishedCatalog.isCurrent()
-          ? publishedCatalog
-          : undefined;
       if (!catalog && selected !== "standard") {
         const isCurrent = captureSharedCodexAppServerCatalogLifetime(turnClient);
         const listedAt = performance.now();
@@ -350,6 +355,18 @@ export async function prepareCodexAttemptTurnRequest(
               : "This Daybreak program is not advertised for the current account and model. Turn Daybreak off for this chat or refresh account capabilities.",
           );
         }
+      }
+    }
+    if (hasAudio && catalog) {
+      const key = catalog.models.some((entry) => entry.model === selectedModel) ? "model" : "id";
+      if (
+        catalog.models.some(
+          (entry) => entry[key] === selectedModel && !entry.inputModalities.includes("audio"),
+        )
+      ) {
+        throw new Error(
+          "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.",
+        );
       }
     }
     if (cyberAccessProgram === undefined) {
@@ -492,7 +509,6 @@ export async function prepareCodexAttemptTurnRequest(
       .flatMap((item) => (item.type === "text" ? [item.text] : []))
       .join("\n");
     try {
-      const recorder = params.userTurnTranscriptRecorder;
       if (
         !params.skipPreparedUserTurnMessage &&
         !recorder?.isBlocked() &&

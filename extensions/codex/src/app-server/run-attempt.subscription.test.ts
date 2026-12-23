@@ -2,6 +2,7 @@ import path from "node:path";
 import type { HarnessContextEngine as ContextEngine } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
@@ -12,6 +13,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
 } from "./client-runtime.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
+import { createModelFixture } from "./model-fixture.test-support.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
@@ -570,86 +572,208 @@ describe("Codex attempt subscription recovery", () => {
   );
 });
 
-it.each(["approved", "switched", "missing", "changed-before-write", "text-only"])(
-  "only submits remote audio to its prepared ChatGPT workspace (%s)",
-  async (scenario) => {
-    const observed =
-      scenario === "switched" ? "other" : scenario === "missing" ? undefined : "approved";
-    const params = createTestParams();
-    const profileId = "openai:recording";
-    const api = "openai-chatgpt-responses";
-    params.provider = "openai";
-    params.model = { ...params.model, provider: params.provider, api };
+it.each([
+  "approved",
+  "resume-text-only",
+  "resume-approved",
+  "resume-switched",
+  "resume-different-user",
+  "catalog-text",
+  "catalog-audio",
+  "catalog-duplicate",
+  "switched",
+  "missing",
+  "different-user",
+  "missing-user",
+  "missing-claim",
+  "late-login",
+  "changed-again",
+  "changed-on-reread",
+  "changed-before-write",
+  "text-only",
+  "key-to-chatgpt",
+  "key-to-key",
+  "key-text-only",
+  "owned-key",
+])("only submits audio to a verified Codex destination (%s)", async (scenario) => {
+  const observed = scenario.endsWith("switched")
+    ? "other"
+    : scenario === "missing"
+      ? undefined
+      : "approved";
+  const params = createTestParams();
+  const profileId = "openai:recording";
+  const platform = scenario.startsWith("key-") || scenario === "owned-key";
+  const textOnly = scenario.endsWith("text-only");
+  const api = platform ? "openai-responses" : "openai-chatgpt-responses";
+  params.provider = "openai";
+  params.model = { ...params.model, provider: params.provider, api };
+  if (platform) {
+    params.resolvedApiKey = "synthetic-platform-key";
+  } else {
     params.authProfileId = profileId;
     params.authProfileStore.profiles[profileId] = {
       type: "token",
       provider: params.provider,
-      token: createCodexTestOAuthProfile("approved").access,
+      token: createCodexTestOAuthProfile(
+        "approved",
+        scenario === "missing-claim" ? undefined : "approved-user",
+      ).access,
     };
-    params.runtimePlan = createCodexRuntimePlanFixture();
-    params.runtimePlan.auth = {
-      providerForAuth: params.provider,
-      authProfileProviderForAuth: params.provider,
-      forwardedAuthProfileId: profileId,
-      modelRoute: {
-        provider: params.provider,
-        modelId: params.modelId,
-        api,
-        baseUrl: "https://chatgpt.com/backend-api/codex",
-        authRequirement: "subscription",
-        requestTransportOverrides: "none",
-      },
-    };
-    if (scenario !== "text-only") {
-      params.hostCapabilities = {
-        ...params.hostCapabilities,
-        prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
-      };
-    }
-    const harness = createStartedThreadHarness(async (method) =>
-      method === "account/read"
-        ? {
-            requiresOpenaiAuth: true,
-            account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
-            workspaceRouting: observed ? { chatgptAccountId: observed } : null,
-          }
-        : undefined,
-    );
-    if (scenario === "changed-before-write") {
-      params.onAgentEvent = (event) => {
-        if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "turn_starting") {
-          void harness.notify({
-            method: "account/updated",
-            params: { authMode: "chatgpt", planType: "plus" },
-          });
-        }
-      };
-    }
-    const run = runCodexAppServerAttempt(params, {
-      pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
-    });
-    await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
-    const turns = harness.requests.filter(({ method }) => method === "turn/start");
-    if (turns.length) {
-      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-    }
-    if (scenario === "text-only") {
-      await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
-      expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);
-    } else if (scenario === "approved") {
-      await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
-      expect(turns).toMatchObject([
-        {
-          params: {
-            input: expect.arrayContaining([
-              { type: "audio", url: "data:audio/wav;base64,UklGRg==" },
-            ]),
-          },
+  }
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  params.runtimePlan.auth = {
+    providerForAuth: params.provider,
+    authProfileProviderForAuth: params.provider,
+    ...(!platform ? { forwardedAuthProfileId: profileId } : {}),
+    modelRoute: {
+      provider: params.provider,
+      modelId: params.modelId,
+      api,
+      baseUrl: platform ? "https://api.openai.com/v1" : "https://chatgpt.com/backend-api/codex",
+      authRequirement: platform ? "api-key" : "subscription",
+      requestTransportOverrides: "none",
+    },
+  };
+  const catalog = scenario.startsWith("catalog-");
+  if (catalog) {
+    params.cyberAccessProgram = "daybreak_blue";
+  }
+  const resume = scenario.startsWith("resume-");
+  if (resume) {
+    params.skipPreparedUserTurnMessage = true;
+    if (scenario !== "resume-text-only") {
+      const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+      params.userTurnTranscriptRecorder = createRecorder({
+        target: () => undefined,
+        message: {
+          role: "user",
+          content: "listen",
+          timestamp: 1,
+          __openclaw: { chatSendRuntime: { recordingRevision: "approved" } },
         },
-      ]);
-    } else {
-      expect(turns).toHaveLength(0);
-      await expect(run).rejects.toThrow("recording destination");
+      });
+      params.userTurnTranscriptRecorder.markSentToProvider?.();
     }
-  },
-);
+    const native = threadStartResult("thread-1");
+    await writeCodexAppServerBinding(params.sessionFile, {
+      threadId: "thread-1",
+      cwd: params.workspaceDir,
+      dynamicToolsFingerprint: "[]",
+      webSearchThreadConfigFingerprint: DISABLED_CODEX_WEB_SEARCH_THREAD_CONFIG_FINGERPRINT,
+      authProfileId: profileId,
+      model: native.model,
+      modelProvider: native.modelProvider,
+    });
+  } else if (!textOnly) {
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
+    };
+  }
+  let reads = 0;
+  const harness = createStartedThreadHarness(
+    async (method) => {
+      if (method === "thread/resume") {
+        return threadStartResult("thread-1");
+      }
+      if (catalog && method === "model/list") {
+        const row = (audio: boolean) => ({
+          ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
+          availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
+        });
+        return {
+          data:
+            scenario === "catalog-duplicate"
+              ? [row(true), row(false)]
+              : [row(scenario === "catalog-audio")],
+          nextCursor: null,
+        };
+      }
+      if (method !== "account/read") {
+        return undefined;
+      }
+      reads++;
+      if (
+        scenario === "changed-again" ||
+        (reads === 1 && (scenario === "late-login" || scenario === "changed-on-reread"))
+      ) {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
+      if (scenario === "key-to-key") {
+        return {
+          requiresOpenaiAuth: true,
+          account: { type: "apiKey" },
+          userId: null,
+          workspaceRouting: null,
+        };
+      }
+      return {
+        requiresOpenaiAuth: true,
+        account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+        userId:
+          scenario === "missing-user"
+            ? null
+            : scenario.endsWith("different-user") || (scenario === "changed-on-reread" && reads > 1)
+              ? "other-user"
+              : "approved-user",
+        workspaceRouting: observed ? { chatgptAccountId: observed } : null,
+      };
+    },
+    resume ? { persistedThreads: ["thread-1"] } : undefined,
+  );
+  if (scenario === "changed-before-write") {
+    params.onAgentEvent = (event) => {
+      if (event.stream === "codex_app_server.lifecycle" && event.data.phase === "turn_starting") {
+        void harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
+    };
+  }
+  const run = runCodexAppServerAttempt(params, {
+    pluginConfig:
+      scenario === "owned-key"
+        ? {}
+        : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+  });
+  await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+  const turns = harness.requests.filter(({ method }) => method === "turn/start");
+  if (turns.length) {
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+  }
+  if (["late-login", "changed-again", "changed-on-reread"].includes(scenario)) {
+    expect(reads).toBe(2);
+  }
+  if (resume) {
+    expect(requestsFor(harness, "thread/resume")).toHaveLength(1);
+  }
+  if (scenario === "resume-approved") {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(turns).toMatchObject([{ params: { threadId: "thread-1", input: [{ type: "text" }] } }]);
+    expect(requestsFor(harness, "account/read")).toHaveLength(1);
+  } else if (catalog && scenario !== "catalog-audio") {
+    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(turns).toHaveLength(0);
+    await expect(run).rejects.toThrow("audio input");
+  } else if (textOnly) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);
+  } else if (["approved", "late-login", "owned-key", "catalog-audio"].includes(scenario)) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
+    expect(turns).toMatchObject([
+      {
+        params: {
+          input: expect.arrayContaining([{ type: "audio", url: "data:audio/wav;base64,UklGRg==" }]),
+        },
+      },
+    ]);
+  } else {
+    expect(turns).toHaveLength(0);
+    await expect(run).rejects.toThrow("recording destination");
+  }
+});

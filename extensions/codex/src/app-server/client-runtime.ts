@@ -78,8 +78,8 @@ export function recordCodexAppServerAuthHandoff(
   }
 }
 
-export function readCodexAppServerAuthWorkspace(client: CodexAppServerClient) {
-  return configuredClients.get(client)?.authHandoff?.chatgptAccountId;
+export function readCodexAppServerAuthHandoff(client: CodexAppServerClient) {
+  return configuredClients.get(client)?.authHandoff;
 }
 
 export function forgetCodexWorkspaceReferences(

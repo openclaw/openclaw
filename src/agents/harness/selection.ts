@@ -282,11 +282,16 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
-  const requestedAudio = selection.builtIn
+  const retained =
+    !selection.builtIn && params.skipPreparedUserTurnMessage
+      ? readRecordingDestination(params.userTurnTranscriptRecorder)
+      : undefined;
+  const promptAudio = selection.builtIn
     ? undefined
     : promptAudioInput(
         params.skipPreparedUserTurnMessage ? { replyOperation: params.replyOperation } : params,
       );
+  const requestedAudio = retained?.submitted ? "recording" : promptAudio;
   let inputAudio = false;
   if (requestedAudio && selection.ownerPluginId === harness.id) {
     const { supportsRecordingRuntime, resolveAttemptProviderInput, recordingMatchesAttempt } =
@@ -322,7 +327,9 @@ export async function runAgentHarnessAttempt(
           sessionKey: params.sessionKey,
         });
         const recorder = params.userTurnTranscriptRecorder;
-        const recording = !params.skipPreparedUserTurnMessage && readRecordingDestination(recorder);
+        const recording = params.skipPreparedUserTurnMessage
+          ? retained?.submitted && retained
+          : readRecordingDestination(recorder);
         if (
           !recording ||
           readUnsentTurnRecordings(params.replyOperation).some(

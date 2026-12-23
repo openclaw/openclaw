@@ -326,6 +326,17 @@ it("hands Codex a validated recording only on the approved model and profile", a
   await runAgentHarnessAttempt({ ...selected, skipPreparedUserTurnMessage: false });
   recorder.markSentToProvider?.();
   await expect(
+    runAgentHarnessAttempt({
+      ...selected,
+      authProfileId: "openai:other",
+      prompt: "continue from transcript",
+      skipPreparedUserTurnMessage: true,
+    }),
+  ).rejects.toMatchObject({
+    name: "AgentHarnessPreflightError",
+    userMessage: expect.stringContaining("destination changed"),
+  });
+  await expect(
     runAgentHarnessAttempt({ ...selected, authProfileId: "openai:other", fallbackActive: true }),
   ).rejects.toMatchObject({
     name: "AgentHarnessPreflightError",

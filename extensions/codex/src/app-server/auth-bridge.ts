@@ -13,9 +13,11 @@ import {
   type OAuthCredential,
 } from "openclaw/plugin-sdk/agent-runtime";
 import {
+  decodeOpenAICodexJwtPayload,
   hasUsableOAuthCredential,
   resolveOpenAICodexAuthIdentity,
 } from "openclaw/plugin-sdk/provider-auth";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   CODEX_APP_SERVER_API_KEY_ENV_VARS,
   fingerprintApiKeyAuthProfileCacheKey,
@@ -369,6 +371,17 @@ async function withCodexHomeEnvironment(
   return nextStartOptions;
 }
 
+export function resolveCodexChatgptLoginIdentity(
+  login: Extract<CodexLoginAccountParams, { type: "chatgptAuthTokens" }>,
+) {
+  const auth = decodeOpenAICodexJwtPayload(login.accessToken)?.["https://api.openai.com/auth"];
+  const userId = isRecord(auth) ? (auth.chatgpt_user_id ?? auth.user_id) : undefined;
+  return {
+    chatgptAccountId: login.chatgptAccountId,
+    ...(typeof userId === "string" && userId.trim() ? { chatgptUserId: userId } : {}),
+  };
+}
+
 export async function applyCodexAppServerAuthProfile(params: {
   client: CodexAppServerClient;
   agentDir?: string;
@@ -444,7 +457,7 @@ export async function applyCodexAppServerAuthProfile(params: {
       params.assertCurrent?.();
       return {
         accessFingerprint: fingerprintTokenAuthProfileCacheKey(loginParams.accessToken),
-        chatgptAccountId: loginParams.chatgptAccountId,
+        ...resolveCodexChatgptLoginIdentity(loginParams),
       };
     }
   }
