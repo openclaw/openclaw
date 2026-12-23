@@ -608,6 +608,71 @@ it("authorizes the final stored definition before clearing a saved account pin",
   );
 });
 
+it.each(["update", "declaration"] as const)(
+  "retires the channel requester after app authorization clears an account pin through %s",
+  (mutation) => {
+    const owner = {
+      agentId: "main",
+      sessionKey: "agent:main:discord:group:work",
+      accountId: "work",
+    };
+    const scheduledToolPolicy = {
+      version: 1 as const,
+      mode: "account" as const,
+      ownerSessionKey: owner.sessionKey,
+      ownerAccountId: owner.accountId,
+    };
+    const definition = agentInput({
+      declarationKey: "pinned-channel-report",
+      owner,
+      sessionKey: owner.sessionKey,
+      sessionTarget: "main",
+      payload: agentPayload({ toolsAllow: ["message"] }),
+      delivery: { mode: "none" },
+    });
+    const job: CronStoredJob = {
+      ...createTestJob(definition, { scheduledToolPolicy }),
+      inferenceBinding: { provider: "openai", profileId: "openai:work", source: "user" },
+      toolsAllowProvenance: {
+        version: 1,
+        source: "authenticated-requester",
+        channelRequester: {
+          version: 1,
+          channel: "discord",
+          accountId: owner.accountId,
+          senderId: "channel-owner",
+        },
+      },
+    };
+    const runtimeAuthority = {
+      version: 1 as const,
+      runtimeId: "codex",
+      namespace: "codex.apps",
+      payload: { account: "local-editor", apps: [{ id: "calendar" }] },
+    };
+    const options = {
+      captured: true,
+      runtimeAuthority,
+      toolsAllowProvenance: {
+        version: 1 as const,
+        source: "authenticated-requester" as const,
+        callerOrigin: { kind: "local" as const },
+      },
+    };
+    const plan = planCronJobMutation(
+      { version: 1, jobs: [job] },
+      mutation === "update"
+        ? { kind: "update", id: job.id, patch: { payload: definition.payload }, options }
+        : { kind: "add", input: definition, matchingJobIds: [job.id], options },
+      { nowMs: NOW, defaultAgentId: "main" },
+    );
+    expect(plan.job?.inferenceBinding).toBeUndefined();
+    expect(plan.job?.runtimeAuthority).toEqual(runtimeAuthority);
+    expect(plan.job?.toolsAllowProvenance?.channelRequester).toBeUndefined();
+    expect(plan.job?.toolsAllowProvenance?.callerOrigin).toEqual({ kind: "local" });
+  },
+);
+
 it("requires a fresh capture before changing execution under a saved source", () => {
   const job: CronStoredJob = createTestJob(
     agentInput({ agentId: "main", payload: { kind: "script", script: "return { wake: 'now' }" } }),

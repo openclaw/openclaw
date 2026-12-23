@@ -489,16 +489,6 @@ export function planCronJobMutation(
         ? mutation.input.payload.toolsAllow !== undefined
         : mutation.patch.payload !== undefined &&
           Object.hasOwn(mutation.patch.payload, "toolsAllow");
-    reconcileCronChannelRequesterAuthority({
-      job: nextJob,
-      previousJob:
-        previousJob && options.bindSourceConversation
-          ? { ...previousJob, sourceConversation: nextJob.sourceConversation }
-          : previousJob,
-      toolsAllowProvenance: options.toolsAllowProvenance,
-      reauthorize: mutation.kind === "add" || explicitlyMutatesToolsAllow,
-      reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
-    });
     reconcileRuntimeAuthority({
       job: nextJob,
       previousJob,
@@ -516,6 +506,16 @@ export function planCronJobMutation(
     ) {
       delete nextJob.systemEventAccount;
     }
+    reconcileCronChannelRequesterAuthority({
+      job: nextJob,
+      previousJob:
+        previousJob && options.bindSourceConversation
+          ? { ...previousJob, sourceConversation: nextJob.sourceConversation }
+          : previousJob,
+      toolsAllowProvenance: options.toolsAllowProvenance,
+      reauthorize: mutation.kind === "add" || explicitlyMutatesToolsAllow,
+      reauthorizeCallerOrigin: mutation.kind === "update" && explicitlyMutatesToolsAllow,
+    });
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
