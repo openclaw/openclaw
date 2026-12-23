@@ -71,6 +71,7 @@ it("refuses a shipped v2026.11.10 copy-and-swap plan with HOLD, zero renames, an
     prepareDoctorDatabaseMigrations({
       env,
       pendingDatabasePaths: [live],
+      databasePaths: [],
     }),
   ).rejects.toThrow(/HOLD:.*2026\.11\.10/u);
 
@@ -105,7 +106,7 @@ it("refuses with named HOLD on EIO or invalid JSON when reading plan.json (never
   );
 
   const origReadFileSync = fs.readFileSync;
-  vi.spyOn(fs, "readFileSync").mockImplementation(((target: fs.PathOrFileDescriptor, ...rest) => {
+  vi.spyOn(fs, "readFileSync").mockImplementation(((target: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
     if (typeof target === "string" && target === planPath) {
       const eio = Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
       throw eio;
@@ -121,6 +122,7 @@ it("refuses with named HOLD on EIO or invalid JSON when reading plan.json (never
     prepareDoctorDatabaseMigrations({
       env,
       pendingDatabasePaths: [],
+      databasePaths: [],
     }),
   ).rejects.toThrow(/HOLD:.*unreadable:.*EIO/u);
 });
