@@ -121,7 +121,13 @@ it.each([false, true])(
           "added-later": {},
         },
       },
-      memory: { search: { sources: ["memory"], experimental: { sessionMemory: false } } },
+      memory: {
+        search: {
+          sources: ["memory"],
+          rememberAcrossConversations: false,
+          experimental: { sessionMemory: false },
+        },
+      },
     });
     const on = vi.fn();
     const register = vi.fn();
