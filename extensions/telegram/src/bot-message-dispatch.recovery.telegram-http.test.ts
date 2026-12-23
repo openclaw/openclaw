@@ -763,6 +763,45 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     },
   );
 
+  it.each([
+    {
+      hookName: "message_sending" as const,
+      handler: (event: { metadata?: Record<string, unknown> }) =>
+        Array.isArray(event.metadata?.mediaUrls) && event.metadata.mediaUrls.length > 0
+          ? { content: "Redacted." }
+          : undefined,
+      shown: "I couldn't deliver my reply",
+    },
+    {
+      hookName: "reply_payload_sending" as const,
+      handler: (event: PluginHookReplyPayloadSendingEvent) => ({
+        payload: { ...event.payload, text: "Redacted." },
+      }),
+      shown: "Redacted.",
+    },
+  ])(
+    "never sends the text a plugin removed with $hookName when every file is rejected",
+    async ({ shown, ...hook }) => {
+      const { cfg, dispatch, files, rejectedCount } = await rejectedFilesCase(
+        "final-hook-redacted",
+        () => true,
+      );
+      installTelegramDispatchHook(hook, "redaction");
+      await dispatch(async () => undefined, {
+        cfg,
+        allowErrors: true,
+        finalReply: { text: "Private detail.", mediaUrls: files },
+      });
+      expect(rejectedCount()).toBe(6);
+      const captions = http.callsFor("sendDocument").map((call) => call.fields.caption);
+      expect(captions).toContain("Redacted.");
+      expect(captions).not.toContain("Private detail.");
+      const texts = http.texts().filter(Boolean);
+      expect(texts).toEqual([expect.stringContaining(shown)]);
+      expect(texts.join("")).not.toContain("Private detail.");
+    },
+  );
+
   it("moves the caption of a final reply to the next file when the first is rejected", async () => {
     const { cfg, dispatch, files, notices } = await rejectedFilesCase(
       "final-caption",

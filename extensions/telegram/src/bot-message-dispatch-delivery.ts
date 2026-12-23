@@ -18,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { resolveLegacyInteractiveTextFallback } from "openclaw/plugin-sdk/interactive-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
   copyReplyPayloadMetadata,
   hasReplyPayloadFinalDeliveryCapture,
@@ -288,9 +289,9 @@ export async function sendPayload(
       const rejection = collectErrorGraphCandidates(durable.error, (error) => [error.cause]).find(
         (error) => error instanceof MediaRejectedError,
       );
-      if (rejection) {
+      const partial = isChannelPartialDeliveryError(durable.error) ? durable.error : undefined;
+      if (rejection && (partial || !getGlobalHookRunner()?.hasHooks("message_sending"))) {
         rejection.rejected.forEach(({ mediaUrl }) => sourceTurn.failedMediaUrls.add(mediaUrl));
-        const partial = isChannelPartialDeliveryError(durable.error) ? durable.error : undefined;
         const source: ReplyPayload = partial
           ? {}
           : normalizePreparedDeliveryPayload({ ...turn, richMessages: false }, effectivePayload);
