@@ -135,3 +135,44 @@ it.each([
     }
   },
 );
+
+it("does not invent an empty edit when a cold offline hint resolves to a stored account", async () => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  const database = new IDBFactory();
+  vi.stubGlobal("indexedDB", database);
+  const client = createTestGatewayClient(async () => ({}));
+  const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("");
+  vi.spyOn(client, "offlineRecoveryScope", "get").mockReturnValue("account-a");
+  const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+  const htmlStyle = document.documentElement.style.cssText;
+  const { pane, state } = createTestChatPane({ client });
+  const owner = pane.chatState.composerPersistence;
+  try {
+    state.connected = false;
+    owner.start();
+    await owner.restoring;
+    const destination = { ...owner.durableScope!, recoveryScope: "account-b" };
+    await expect(
+      drafts.writeDurableComposerDraft(
+        destination,
+        { revision: 1, text: "saved account-b draft", attachments: [] },
+        { expectedRevision: 0, writeId: "saved-account-b" },
+      ),
+    ).resolves.toMatchObject({ status: "persisted" });
+    state.connected = true;
+    owner.persistChangedState();
+    account.mockReturnValue("account-b");
+    ready.mockReturnValue(true);
+    owner.persistChangedState();
+    await owner.restoring;
+    await expect.poll(() => state.chatMessage).toBe("saved account-b draft");
+    expect(await drafts.readDurableComposerDraft(destination)).toMatchObject({
+      status: "found",
+      draft: { text: "saved account-b draft" },
+    });
+  } finally {
+    owner.stop();
+    document.documentElement.style.cssText = htmlStyle;
+    await requestResult(database.deleteDatabase((await openControlUiDatabase()).name));
+  }
+});
