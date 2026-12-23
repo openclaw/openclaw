@@ -252,7 +252,7 @@ async function settleLostOrdinaryProcess(
     pendingOutputDropped: false,
     exited: false,
     truncated: false,
-    backgrounded: true,
+    backgrounded: false,
     cursorKeyMode: "normal",
   });
   const startedAt = new Date(record.startedAt).toISOString();
@@ -273,8 +273,10 @@ async function settleLostOrdinaryProcess(
   await waitForAgentDatabasePreparation(record.agentId);
   ordinaryRecords.set(session, record);
   // Registered before the lookup, so a reset can withdraw the notice while the lookup waits.
+  // The process tools show it only afterwards, because the lookup can still find the real result.
   addSession(session);
   await prepareAdoptedDurableProcessNotification(session);
+  session.backgrounded = true;
   await settleExecProcessExit({
     session,
     outcome: buildExecExitOutcome({

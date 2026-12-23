@@ -334,7 +334,7 @@ for (const [exitTick, expectedReads] of [
         await waitForExecSession(session);
         assert.equal(session.exitCode, 0);
         const wakes = peekSystemEventEntries(sessionKey).filter(
-          (event) => event.contextKey === `exec:${processSessionInstanceId(session)}`,
+          (event) => event.contextKey === execResultId(session),
         );
         assert.equal(wakes.length, 1);
         consumeSelectedSystemEventEntries(sessionKey, wakes);
@@ -1282,6 +1282,19 @@ void it("withdraws a lost command's notice when its chat is reset while reads st
         await initializeDurableProcesses();
         // A refused read waits two seconds, so the lookup has failed at least once.
         await delay(3_000);
+        assert.ok(getSession("lost-command"), "a reset must find the command while it waits");
+        const processTool = createProcessTool({ agentId: "main", scopeKey: sessionKey });
+        for (const action of ["list", "poll", "log"]) {
+          const shown = await processTool.execute(`early-${action}`, {
+            action,
+            sessionId: "lost-command",
+          });
+          assert.doesNotMatch(
+            JSON.stringify(shown),
+            /outcome is unknown|still running|"running"/,
+            `${action} must not report an outcome before the lookup ends`,
+          );
+        }
         await stopSessionExecProcesses([sessionKey], () => {});
         await reads.release();
         // Longer than the pause before the next lookup.
