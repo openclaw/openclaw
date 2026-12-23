@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
   isUserInitiatedAgentRunAbortReason,
@@ -13,6 +14,7 @@ import {
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { isGatewayRestartDrainError } from "../process/gateway-work-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export async function completeUserTurnProcessing(
@@ -36,6 +38,7 @@ export function resolvePendingInputEndCause(
   signal?: AbortSignal,
   failure?: unknown,
   defaultEndCause: SessionPendingInputEndCause = "failed",
+  awaitingChatAdmission = false,
 ): SessionPendingInputEndCause | undefined {
   const reason = resolveAgentRunErrorLifecycleFields(failure, signal).stopReason;
   if (isUserInitiatedAgentRunAbortReason(signal?.aborted ? signal.reason : failure)) {
@@ -55,6 +58,8 @@ export function resolvePendingInputEndCause(
     return "reset";
   }
   if (
+    (awaitingChatAdmission &&
+      (isGatewayRestartDrainError(failure) || isGatewayRestartUnavailableError(failure))) ||
     isOperatorAuthorityUnavailable(failure) ||
     (failure instanceof GatewayDispatchUnavailableError && failure.retryable)
   ) {

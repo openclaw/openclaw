@@ -24,6 +24,11 @@ import {
 } from "../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
@@ -41,12 +46,16 @@ import {
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
 import { continueSessionQueuedInputs } from "./queued-chat-inputs.js";
+import * as inProcess from "./server-in-process-dispatch.js";
+import * as attachments from "./server-methods/chat-send-attachments.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import {
   setClientProfile,
   useBrowserFollowupFixture,
 } from "./server-methods/chat-send-pending-inputs.test-support.js";
+import * as chatSession from "./server-methods/chat-send-session.js";
 import { GatewayRequestEntryLifetime } from "./server-request-entry.js";
+import { workAdmissionUnavailableError } from "./server-request-lifecycle.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
@@ -325,6 +334,57 @@ it("retains each accepted input's scope ceiling when the same person sends throu
   await continueSessionQueuedInputs(fixture.context, retained.target, retained);
   await fixture.finishDispatch();
   expect(dispatchedScopes).toEqual([["operator.read", "operator.write"], ["operator.admin"]]);
+});
+
+it.each([
+  "ownership",
+  "admission",
+  "closed entry",
+  "chat admission",
+  "before handler",
+  "after admission",
+] as const)("defers a second restart only before chat admission: %s", async (stage) => {
+  const created = await createFixture();
+  await using fixture = created.fixture;
+  expectStarted(await fixture.send());
+  const retained = await retireOriginalInputs(fixture);
+  const drain = () => {
+    markGatewayRestartDraining();
+    throw new GatewayDrainingError();
+  };
+  using restore = vi.spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery");
+  using qualify = vi.spyOn(chatSession, "qualifyChatSendSession");
+  using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
+  using prepare = vi.spyOn(attachments, "prepareChatSendAttachments");
+  if (stage === "admission") {
+    restore.mockImplementationOnce(drain);
+  } else if (stage === "chat admission") {
+    qualify.mockImplementationOnce(drain);
+  } else if (stage === "closed entry") {
+    const lifetime = new GatewayRequestEntryLifetime();
+    await lifetime.sealAndJoin();
+    fixture.context.requestEntryLifetime = lifetime;
+  } else if (stage === "before handler") {
+    dispatch.mockImplementationOnce(drain);
+  } else if (stage === "after admission") {
+    prepare.mockImplementationOnce(({ respond }) => {
+      markGatewayRestartDraining();
+      respond(false, undefined, workAdmissionUnavailableError("chat.send"));
+      return Promise.resolve({ ok: false as const });
+    });
+  }
+  try {
+    await continueSessionQueuedInputs(fixture.context, retained.target, {
+      ...retained,
+      ownsInput: stage === "ownership" ? drain : undefined,
+    });
+    expect(prepare).toHaveBeenCalledTimes(stage === "after admission" ? 1 : 0);
+    expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+      { state: stage === "after admission" ? "cancelled" : "queued" },
+    ]);
+  } finally {
+    resetGatewayWorkAdmission();
+  }
 });
 
 it.each([
