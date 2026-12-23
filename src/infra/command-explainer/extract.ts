@@ -1117,7 +1117,6 @@ function visitNode(
   } else if (
     node.type === "unset_command" &&
     node.firstChild?.text === "unset" &&
-    !conditional &&
     node.namedChildren.every((child) => child.type === "variable_name" || child.text === "-v")
   ) {
     const owner = normalizeExecutableToken(state.shellArgv[0] ?? "");

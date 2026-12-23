@@ -368,7 +368,7 @@ export function resolvePosixShellOptions(
   let errexit = initial?.errexit ?? false;
   let nounset = initial?.nounset ?? false;
   const apply = (flag: string, enabled: boolean, name?: string) => {
-    const option = name?.replaceAll("_", "").toLowerCase();
+    const option = shell === "zsh" ? name?.replaceAll("_", "").toLowerCase() : name;
     if (flag === "a" || option === "allexport") {
       autoExport = enabled;
     } else if (flag === "e" || option === "errexit") {

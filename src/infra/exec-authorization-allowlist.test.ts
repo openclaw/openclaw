@@ -178,6 +178,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["unsetopt noallexport", false],
     ["setopt ALLEXPORT; unsetopt ALLEXPORT", true],
     ["setopt ALLEXPORT; setopt NO_ALL_EXPORT", true],
+    ["set -a; set +o ALL_EXPORT", true],
   ] as const)("checks Zsh child startup after %s", async (options, allowed) => {
     const cwd = makeExecApprovalsTempDir();
     const zsh = makeExecutable(cwd, "zsh");

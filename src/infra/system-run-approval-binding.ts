@@ -304,7 +304,7 @@ const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
 function bindingCommand(segment: ExecCommandSegment): BindingCommand {
   const argv = segment.resolution?.effectiveArgv;
-  if (segment.shellBinding !== "program" || !argv) {
+  if ((segment.shellBinding !== "program" && segment.shellBinding !== "dispatch") || !argv) {
     return segment;
   }
   const offset = segment.argv.length - argv.length;

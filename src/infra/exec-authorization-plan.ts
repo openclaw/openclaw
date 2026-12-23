@@ -265,15 +265,19 @@ async function commandSegmentFromStep(
     assignment?.kind === "inert" &&
     !segment.shellBinding &&
     !segment.resolution?.policyBlocked &&
-    typeof programIndex === "number" &&
     !chain &&
     wrapperChain.length &&
     wrapperChain.every((name) => name === "command" || name === "exec" || name === "builtin")
   ) {
-    segment.shellBinding = "program";
+    if (typeof programIndex === "number") {
+      segment.shellBinding = "program";
+    } else if (programIndex === null && !shellWrapperExecutable && resolved && expansion < 0) {
+      segment.shellBinding = "dispatch";
+    }
   }
   if (assignment) {
-    const verifiedDispatch = chain || segment.shellBinding === "program";
+    const verifiedDispatch =
+      chain || segment.shellBinding === "program" || segment.shellBinding === "dispatch";
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (

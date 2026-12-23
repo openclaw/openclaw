@@ -1318,6 +1318,20 @@ const bindShell = (text: string, cwd?: string, env = { PATH: systemPath }) =>
   bind({ kind: "shell", text }, cwd, env);
 
 describe.runIf(process.platform !== "win32")("dispatch wrapper executable binding", () => {
+  it.each(["command", "exec"])(
+    "binds a fixed executable behind %s after a local",
+    async (prefix) => {
+      await withTempDir("openclaw-fixed-target-", async (cwd) => {
+        const target = path.join(cwd, "tool");
+        fs.writeFileSync(target, "#!/bin/sh\necho ready\n", { mode: 0o755 });
+        const binding = await bindShell(`x=local; ${prefix} ./tool`, cwd);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(target, "#!/bin/sh\necho changed\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
   it.each([
     { command: "ls *.txt", eligible: true },
     { command: "env FOO=bar ls *.txt", eligible: false },
