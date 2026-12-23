@@ -59,7 +59,7 @@ function patchBotToken(params: {
 
 async function resolveSavedToken(cfg: OpenClawConfig, accountId: string) {
   const account = inspectTelegramAccount({ cfg, accountId });
-  if (account.token || account.tokenSource !== "config") {
+  if (account.token || !account.enabled || account.tokenSource !== "config") {
     return account.token;
   }
   const { value } = await resolveConfiguredSecretInputString({
@@ -195,15 +195,16 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           }
           let owner: string | undefined;
           for (const id of listTelegramAccountIds(savedCfg)) {
-            if (
-              inspectTelegramAccount({ cfg: savedCfg, accountId: id }).enabled &&
-              (await resolveSavedToken(savedCfg, id)) === token
-            ) {
+            if ((await resolveSavedToken(savedCfg, id)) === token) {
               owner = id;
               break;
             }
           }
-          if (!savedCfg.channels?.telegram || owner !== accountId) {
+          if (
+            !savedCfg.channels?.telegram ||
+            owner !== accountId ||
+            !inspectTelegramAccount({ cfg: savedCfg, accountId }).enabled
+          ) {
             runtime.log(
               `Telegram privacy mode was not changed: ${botName} is not the active bot in the saved config.`,
             );
