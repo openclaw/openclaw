@@ -528,6 +528,38 @@ function generatedDirectory() {
   }).sandboxWorkspaceDir;
 }
 
+it("starts named private-runtime retention only after its exact replacement is ready", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  owner.assertCurrent();
+  config.agents!.defaults!.sandbox!.scope = "session";
+  const layout = resolveSandboxWorkspaceLayoutPaths({
+    cfg: resolveSandboxConfigForAgent(config, "private"),
+    rawSessionKey: "agent:private:main",
+    agentId: "private",
+    workspaceDir: agentWorkspace,
+  });
+  await fs.mkdir(layout.workspaceDir, { recursive: true });
+  await registerLegacy(layout.scopeKey, "docker", false, {
+    workspaceDir: layout.workspaceDir,
+  });
+  mounts = [{ Type: "bind", Source: layout.workspaceDir, Destination: "/workspace", RW: true }];
+
+  await confirmRecreation();
+  const retained = () => readSharedWorkspaceMigrations(layout.workspaceDir, true);
+  expect(await retained()).toMatchObject([{ rootDir: layout.workspaceDir, phase: "retained" }]);
+  expect((await retained())[0]!.replacementReadyAtMs).toBeUndefined();
+
+  await ensureSandboxWorkspaceForSession({
+    config,
+    sessionKey: "agent:private:sibling",
+    workspaceDir: agentWorkspace,
+  });
+  expect((await retained())[0]!.replacementReadyAtMs).toBeUndefined();
+
+  expect((await prepare())?.workspaceDir).toBe(layout.workspaceDir);
+  expect((await retained())[0]!.replacementReadyAtMs).toEqual(expect.any(Number));
+});
+
 it.each([
   ["browser", false],
   ["browser", true],

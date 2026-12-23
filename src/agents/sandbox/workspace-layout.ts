@@ -138,16 +138,25 @@ async function settleSandboxWorkspaceReplacement(
   params: Pick<
     WorkspacePreparation,
     "rootDir" | "retainedWorkspaceRoots" | "guard" | "assertCurrent" | "config"
-  >,
+  > & { workspaceDir?: string },
 ) {
-  const root = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
-  if (
-    params.retainedWorkspaceRoots?.some(
-      (candidate) => resolveSandboxHostPathViaExistingAncestor(candidate) === root,
-    )
-  ) {
+  if (!params.retainedWorkspaceRoots?.length) {
+    return;
+  }
+  const prepared = new Set(
+    [params.rootDir, params.workspaceDir ?? params.rootDir].map(
+      resolveSandboxHostPathViaExistingAncestor,
+    ),
+  );
+  const retained = new Set(
+    params.retainedWorkspaceRoots.map(resolveSandboxHostPathViaExistingAncestor),
+  );
+  for (const root of retained) {
+    if (!prepared.has(root)) {
+      continue;
+    }
     const ready = await markRetainedSharedWorkspaceReplaced(
-      params.rootDir,
+      root,
       params.guard,
       params.assertCurrent ?? (() => {}),
       params.config,
