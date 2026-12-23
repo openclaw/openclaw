@@ -50,6 +50,7 @@ import {
   UnverifiedForegroundUpdateOwnerError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
+import { reconcileNodeRuntimeSelection } from "./node-runtime-selection.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
 import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
@@ -452,6 +453,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
+  }
+  if (
+    record?.status === "succeeded" ||
+    (record?.status === "skipped" && record.reason === "already-current")
+  ) {
+    reconcileNodeRuntimeSelection(opts);
   }
   if (opts.json) {
     defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });

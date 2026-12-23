@@ -93,6 +93,13 @@ export async function expectMigratedPackageFinalization(
         : "doctor-failed";
   const { transaction, packageRoot } = await createRetainedPackageSwap(base);
   const env = { OPENCLAW_STATE_DIR: path.join(base, "state") };
+  const runtime = path.join(env.OPENCLAW_STATE_DIR, "node-runtime");
+  const selected = path.join(runtime, "current.previous");
+  const retained = path.join(runtime, "releases", "2026.12.2-beta.1");
+  if (completion) {
+    await fs.mkdir(retained, { recursive: true });
+    await fs.symlink(retained, selected, process.platform === "win32" ? "junction" : "dir");
+  }
   const run = {
     runId: createUpdateRun({ trigger: "cli" }, { env }).runId,
     env,
@@ -154,6 +161,7 @@ export async function expectMigratedPackageFinalization(
       }
       const input: MigratedUpdateFinalizationInput = JSON.parse(options.input);
       expect(input.params).not.toHaveProperty("databaseBackup");
+      expect(input.params.deferNodeRuntimeSelection).toBe(true);
       if (diagnostics) {
         expect(options.onOutputChunk?.(progress.subarray(0, 12), "stderr")).toBeUndefined();
         expect(options.onOutputChunk?.(progress.subarray(12), "stderr")).toBeUndefined();
@@ -236,7 +244,7 @@ export async function expectMigratedPackageFinalization(
         result: updateResult({ root: packageRoot }),
         root: packageRoot,
         configSnapshot,
-        opts: { json: true, run },
+        opts: { json: true, run, ...(completion ? { tag: "2.0.0" } : {}) },
         preManagedServiceStop: {
           stopped: true,
           inspected: true,
@@ -279,6 +287,7 @@ export async function expectMigratedPackageFinalization(
     expect.soft(oldRuntimeOpens).toEqual([]);
     expect(rollback).not.toHaveBeenCalled();
     if (completion === "failure") {
+      expect(await fs.realpath(selected)).toBe(await fs.realpath(retained));
       expect.soft(settled).toBeInstanceOf(UpdateCommandPendingRecoveryFailure);
       expect.soft(settled).toMatchObject({
         cause: { result: { reason: "package-backup-retention-failed" } },
@@ -286,6 +295,8 @@ export async function expectMigratedPackageFinalization(
       expectNoCalls(stdout, onResult);
       await expect(fs.access(transaction.backupRoot)).resolves.toBeUndefined();
     } else {
+      await expect(fs.lstat(selected)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await fs.stat(retained)).isDirectory()).toBe(true);
       expect(settled).toMatchObject({ exitCode: 0, result: { status: "ok" } });
       expectPublished("ok");
     }

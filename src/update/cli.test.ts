@@ -728,6 +728,16 @@ it.each(
   async ({ storedChannel, outcome }) => {
     install.kind = "package";
     await fs.rm(path.join(root, ".git"), { recursive: true });
+    const runtime = path.join(home.home, ".openclaw", "node-runtime");
+    const retained = path.join(runtime, "releases", "2026.12.2-beta.1");
+    await fs.mkdir(retained, { recursive: true });
+    for (const name of ["current", "current.previous"]) {
+      await fs.symlink(
+        retained,
+        path.join(runtime, name),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+    }
     const configPath = path.join(home.home, "openclaw.json");
     vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
     await fs.writeFile(
@@ -800,6 +810,14 @@ it.each(
       ...(restore ? storedChannel && { channel: storedChannel } : { channel: "beta" }),
       checkOnStart: false,
     });
+    for (const name of ["current", "current.previous"]) {
+      if (outcome === "succeeded") {
+        await expect(fs.lstat(path.join(runtime, name))).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect(await fs.realpath(path.join(runtime, name))).toBe(await fs.realpath(retained));
+      }
+    }
+    expect((await fs.stat(retained)).isDirectory()).toBe(true);
   },
 );
 

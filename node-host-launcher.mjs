@@ -249,7 +249,7 @@ function isAbandonedLock(lock) {
   }
 }
 
-function claimActivation(runtimeDirectory) {
+export function claimNodeHostRuntimeActivation(runtimeDirectory) {
   mkdirSync(runtimeDirectory, { recursive: true });
   const lock = path.join(runtimeDirectory, "activation.lock");
   const owner = `${process.pid}:${randomUUID()}`;
@@ -694,7 +694,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             if (typeof message.runtimeRoot !== "string" || typeof message.version !== "string") {
               throw new Error("The node restart request is missing its runtime identity.");
             }
-            claimed = claimActivation(runtimeDirectory);
+            claimed = claimNodeHostRuntimeActivation(runtimeDirectory);
             assertRestartInterval(runtimeDirectory, lastAcceptedRestartAt);
             const next = resolveManagedRuntime(
               message.runtimeRoot,
