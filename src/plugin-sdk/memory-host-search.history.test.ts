@@ -41,6 +41,7 @@ import { resolveRelativeBundledPluginPublicModuleId } from "../test-utils/bundle
 import * as memoryCore from "./memory-core-bundled-runtime.js";
 import {
   readSessionResetRecallCutoff,
+  sessionPathForFile,
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import {
@@ -281,6 +282,24 @@ it("keeps failed and disappeared partial history pending through the scribe bind
         }),
       ).join("\n");
       await fs.writeFile(archive, content);
+      {
+        const sourcePath = sessionPathForFile(archive);
+        const reader = await openHistoryReader({
+          cfg,
+          agentId: "main",
+          context: childMemoryContext(audience),
+        });
+        using _readerOwner = { [Symbol.dispose]: () => reader.close() };
+        const recovery = await withMemoryOperatorRequest(cfg, () =>
+          openMemoryHistoryRecovery({
+            agentId: "main",
+            context: { authority: { kind: "operator", scopes: [] }, assertCurrent() {} },
+          }),
+        );
+        using _recoveryOwner = { [Symbol.dispose]: () => recovery.close() };
+        await expect(reader.isEligible(sourcePath)).resolves.toBe(true);
+        await expect(recovery.isEligible(sourcePath)).resolves.toBe(true);
+      }
       f.complete
         .mockImplementationOnce(f.complete.getMockImplementation()!)
         .mockRejectedValueOnce(new Error("extraction unavailable"));
