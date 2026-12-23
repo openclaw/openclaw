@@ -1,4 +1,9 @@
 import { estimateTokens } from "openclaw/plugin-sdk/agent-core";
+import {
+  HISTORY_RECOVERY_CONTEXT,
+  HISTORY_RECOVERY_CONTEXT_BYTES,
+  HISTORY_RECOVERY_CONTEXT_TOKENS,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { GPT5_BEHAVIOR_CONTRACT as CODEX_GPT5_BEHAVIOR_CONTRACT } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -108,39 +113,42 @@ it("refreshes and clears presence without rewriting native turn input", async ()
     expect(turn.input).toEqual(textInput(params.prompt));
   }
 });
-it("fits scoped recovery in the inactive application slot without changing the input", async () => {
+it("charges the whole recovery application entry without changing delivery precedence", async () => {
   const params = paramsForTurn();
-  const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: "compact" }));
-  const inactive = await buildTurnStartParams(params, turnOptions());
-  const cue = active.additionalContext!.openclaw_history_recovery!;
-  expect(cue).toEqual(
-    application("Need context? sessions_search, sessions_history: sessionKey=current only."),
-  );
-  expect(active.input).toEqual(inactive.input);
-  const costs = (turn: typeof active) => {
-    const key = "openclaw_history_recovery";
-    const entry = turn.additionalContext![key]!;
-    const rendered = `<${key}>${entry.value}</${key}>`;
-    return [JSON.stringify({ [key]: entry }), rendered].flatMap((content) => [
-      Buffer.byteLength(content),
-      estimateTokens({ role: "user", content, timestamp: 0 }),
-    ]);
-  };
-  const allowance = costs(inactive);
-  costs(active).forEach((cost, i) => expect(cost).toBeLessThanOrEqual(allowance[i]!));
+  const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
+  const ordinary = await buildTurnStartParams(params, turnOptions());
+  expect(deliveryValue(active)).toEqual(deliveryValue(ordinary));
+  const key = "openclaw_history_recovery";
+  const entry = active.additionalContext?.[key];
+  expect(entry).toEqual(application(expect.stringContaining(HISTORY_RECOVERY_CONTEXT.value)));
+  const serialized = JSON.stringify({ [key]: entry });
+  const rendered = `<${key}>${entry?.value}</${key}>`;
+  expect(Buffer.byteLength(serialized)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_BYTES);
+  expect(Buffer.byteLength(rendered)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_BYTES);
+  const estimate = (content: string) => estimateTokens({ role: "user", content, timestamp: 0 });
+  expect(estimate(rendered)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_TOKENS);
+  expect(estimate(serialized)).toBeLessThanOrEqual(HISTORY_RECOVERY_CONTEXT_TOKENS);
 });
-
-it("withdraws recovery guidance on the next ordinary turn", async () => {
+it("refreshes eligible turns without adding a reset to ordinary turns", async () => {
   const params = paramsForTurn();
   const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
   const inactive = await buildTurnStartParams(params, turnOptions({ historyRecovery: false }));
   expect(active.additionalContext?.openclaw_history_recovery?.value).toContain(
-    'sessionKey: "current"',
+    "For this turn only",
   );
-  expect(inactive.additionalContext?.openclaw_history_recovery).toEqual(
-    application("Any earlier OpenClaw history-recovery guidance does not apply to this turn."),
-  );
+  expect(inactive.additionalContext).not.toHaveProperty("openclaw_history_recovery");
+  const next = (runId: string) =>
+    buildTurnStartParams({ ...params, runId }, turnOptions({ historyRecovery: true }));
+  const first = await next("first");
+  const again = await next("first");
+  const second = await next("second");
+  const resumed = await next("resumed");
+  const cue = (turn: typeof first) => turn.additionalContext?.openclaw_history_recovery?.value;
+  expect(cue(first)).toEqual(cue(again));
+  expect(cue(second)).not.toEqual(cue(first));
+  expect(cue(resumed)).not.toEqual(cue(second));
   expect(inactive.input).toEqual(active.input);
+  expect(deliveryValue(inactive)).toEqual(deliveryValue(active));
 });
 
 it("uses the configured user timezone on every turn without changing cron input", async () => {
@@ -159,9 +167,6 @@ it("uses the configured user timezone on every turn without changing cron input"
   expect(firstTurn.input).toEqual(textInput("run exactly"));
   expect(firstTurn.additionalContext).toEqual({
     openclaw_active_computer: activeComputer,
-    openclaw_history_recovery: application(
-      "Any earlier OpenClaw history-recovery guidance does not apply to this turn.",
-    ),
     openclaw_source_delivery: sourceDelivery,
     openclaw_temporal_context: application(
       "## Temporal Context\nCurrent date: 2026-09-01\nTime zone: America/Los_Angeles\nFor the exact current time, use `session_status`.",

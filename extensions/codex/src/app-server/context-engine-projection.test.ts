@@ -1,10 +1,13 @@
 import {
   buildSessionContext,
+  estimateTokens,
   IMAGE_BLOCK_TOKENS,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-core";
 import {
   HISTORY_RECOVERY_CONTEXT,
+  HISTORY_RECOVERY_CONTEXT_BYTES,
+  HISTORY_RECOVERY_CONTEXT_TOKENS,
   LEGACY_HISTORY_RECOVERY_GUIDANCE,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { describe, expect, it } from "vitest";
@@ -47,6 +50,56 @@ function summaryMessages(type: "compaction" | "branch_summary", summary: string)
 }
 
 describe("projectContextEngineAssemblyForCodex", () => {
+  it("only adds advice when its entire frame fits beside the projected checkpoint", async () => {
+    const params = {
+      assembledMessages: summaryMessages("compaction", "stored detail"),
+      prompt: "What's next?",
+    };
+    const original = await projectContextEngineAssemblyForCodex(params);
+    const content = original.promptText.slice(0, -params.prompt.length);
+    const exact = Math.max(
+      Buffer.byteLength(content) + HISTORY_RECOVERY_CONTEXT_BYTES,
+      4 *
+        (estimateTokens({ role: "user", content, timestamp: 0 }) + HISTORY_RECOVERY_CONTEXT_TOKENS),
+    );
+    const render = (maxRenderedContextChars: number) =>
+      projectContextEngineAssemblyForCodex({
+        ...params,
+        historyRecovery: true,
+        maxRenderedContextChars,
+      });
+    expect(await render(exact)).toEqual({ ...original, historyRecovery: true });
+    expect(await render(exact - 1)).toEqual(original);
+  });
+  it("does not add guidance when multibyte retained text consumes its byte allowance", async () => {
+    const params = {
+      assembledMessages: [
+        ...summaryMessages("compaction", "字".repeat(220)),
+        textMessage("user", "latest correction"),
+      ],
+      maxRenderedContextChars: 1024,
+      prompt: "What should I change?",
+    };
+    const original = await projectContextEngineAssemblyForCodex(params);
+    const guided = await projectContextEngineAssemblyForCodex({ ...params, historyRecovery: true });
+    expect(guided).toEqual(original);
+    expect(guided.promptText).toContain("latest correction");
+    expect(guided.promptText).toContain("字".repeat(220));
+  });
+  it("does not send an unbudgeted compact cue when omitted history fills the allowance", async () => {
+    const params = {
+      assembledMessages: [
+        textMessage("assistant", "old context ".repeat(500)),
+        textMessage("user", "latest correction"),
+      ],
+      maxRenderedContextChars: 1024,
+      prompt: "What should I change?",
+    };
+    const original = await projectContextEngineAssemblyForCodex(params);
+    const guided = await projectContextEngineAssemblyForCodex({ ...params, historyRecovery: true });
+    expect(guided).toEqual(original);
+    expect(guided.promptText).toContain("latest correction");
+  });
   it("guides same-topic recall only for missing context and keeps the current request intact", async () => {
     const recent = textMessage("user", "last visible turn");
     const render = (
@@ -62,7 +115,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
       });
     const history = [textMessage("assistant", "old ".repeat(500)), recent];
     const cut = await render(history);
-    expect(cut.historyRecovery).toBe("compact");
+    expect(cut.historyRecovery).toBeUndefined();
     expect(cut.promptText).not.toContain("sessions_search");
     expect(cut.promptText).toContain("last visible turn");
     expect(cut.promptText.endsWith("What should I change?")).toBe(true);
@@ -71,15 +124,16 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect((await render([recent])).historyRecovery).toBeUndefined();
     const tiny = await render(history, true, 100);
     expect(tiny.promptText).toContain("last visible turn");
-    expect(tiny.historyRecovery).toBe("compact");
+    expect(tiny.historyRecovery).toBeUndefined();
     const replay = await render([...summaryMessages("compaction", "Stored checkpoint"), recent]);
     expect(replay.promptText).toContain("Stored checkpoint");
     expect(replay.historyRecovery).toBe(true);
     for (const footer of [HISTORY_RECOVERY_CONTEXT.value, LEGACY_HISTORY_RECOVERY_GUIDANCE]) {
-      const existing = await render([
-        ...summaryMessages("compaction", `Stored checkpoint\n\n${footer}`),
-        recent,
-      ]);
+      const messages = [...summaryMessages("compaction", `Stored checkpoint\n\n${footer}`), recent];
+      const constrained = await render(messages, true, 768);
+      expect(constrained.historyRecovery).toBeUndefined();
+      expect(constrained.promptText).toContain(footer);
+      const existing = await render(messages, true, 2048);
       expect(existing.promptText).toContain("Stored checkpoint");
       expect(existing.promptText.indexOf(footer)).toBeLessThan(
         existing.promptText.indexOf("</conversation_context>"),
@@ -106,10 +160,10 @@ describe("projectContextEngineAssemblyForCodex", () => {
       historyRecovery: true,
     });
     expect(projected).toEqual(original);
-    expect(historyRecovery).toBe("compact");
+    expect(historyRecovery).toBeUndefined();
   });
 
-  it("does not shift or remove image spans for a compact recovery cue", async () => {
+  it("does not shift or remove image spans to fit recovery guidance", async () => {
     const image = { type: "image" as const, mimeType: "image/png", data: "image-bytes" };
     const params = {
       assembledMessages: [
@@ -125,7 +179,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
     const original = await projectContextEngineAssemblyForCodex(params);
     expect(original.imageGroups?.[0]?.images).toEqual([image]);
     const guided = await projectContextEngineAssemblyForCodex({ ...params, historyRecovery: true });
-    expect(guided).toEqual({ ...original, historyRecovery: "compact" });
+    expect(guided).toEqual(original);
   });
 
   it("keeps checkpoint images ahead of recovery advice when only the images fit", async () => {

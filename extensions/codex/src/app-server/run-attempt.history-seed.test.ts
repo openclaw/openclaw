@@ -107,7 +107,7 @@ function installHistoryTools(params: EmbeddedRunAttemptParams) {
   );
 }
 
-it("uses the compact slot only for a fresh truncated projection, not on reuse or withdrawal", async () => {
+it("does not displace a full truncated projection for recovery advice", async () => {
   const { params, assemble } = seedParams();
   delete params.authoredContextTokenCap;
   params.contextTokenBudget = 8_000;
@@ -130,20 +130,19 @@ it("uses the compact slot only for a fresh truncated projection, not on reuse or
     const turn = requests.find(({ method }) => method === "turn/start")?.params;
     expect(turn).toMatchObject({
       additionalContext: {
-        openclaw_history_recovery: {
+        openclaw_source_delivery: {
           kind: "application",
-          value: expect.stringContaining(
-            phase === "fresh" ? "sessionKey=current only" : "does not apply to this turn",
-          ),
+          value: expect.stringContaining("replaces earlier source-delivery guidance"),
         },
       },
     });
+    expect(JSON.stringify(turn)).not.toContain("openclaw_history_recovery");
     expect(JSON.stringify(turn)).toContain("chars from older context");
     expect(JSON.stringify(turn)).toContain("latest correction");
   }
 });
 
-it.each(["allowed", "denied", "withdrawn"] as const)(
+it.each(["allowed", "denied", "withdrawn", "framed-overflow"] as const)(
   "sends only current host-approved recovery advice (%s)",
   async (mode) => {
     let allowed = mode !== "denied";
@@ -158,7 +157,7 @@ it.each(["allowed", "denied", "withdrawn"] as const)(
         expect(availableTools?.has("sessions_search")).toBe(allowed);
         expect(availableTools?.has("sessions_history")).toBe(allowed);
         if (allowed) {
-          onRecoveryGuidance?.("bounded");
+          onRecoveryGuidance?.("bounded", mode === "framed-overflow" ? 1024 : 8192);
         }
         if (mode === "withdrawn") {
           allowed = false;
@@ -193,13 +192,11 @@ it.each(["allowed", "denied", "withdrawn"] as const)(
     expect(serialized).toContain("Older messages and tool output are archived");
     expect(serialized).toContain("Older history omitted.");
     const turn = JSON.stringify(requests.filter(({ method }) => method === "turn/start"));
-    expect(turn).toContain("openclaw_history_recovery");
+    expect(turn.includes("openclaw_history_recovery")).toBe(shouldDeliver);
     expect(turn.includes("If a material reference to this conversation is unresolved")).toBe(
       shouldDeliver,
     );
-    expect(
-      turn.includes("Any earlier OpenClaw history-recovery guidance does not apply to this turn."),
-    ).toBe(!shouldDeliver);
+    expect(turn).not.toContain("sessionKey=current only");
   },
 );
 

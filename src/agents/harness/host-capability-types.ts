@@ -62,7 +62,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
       signal?: AbortSignal;
       tokenBudget?: number;
       availableTools?: ReadonlySet<string>;
-      onRecoveryGuidance?: (source: "bounded" | "checkpoint") => void;
+      onRecoveryGuidance?: (source: "bounded" | "checkpoint", maxBytes: number) => void;
     }>,
   ) => Promise<readonly AgentMessage[]>;
   prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;

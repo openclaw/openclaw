@@ -23,7 +23,7 @@ import { attachCompactionAccountingRecorder } from "../embedded-agent-runner/run
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import {
   HISTORY_RECOVERY_CONTEXT_BYTES,
-  HISTORY_RECOVERY_GUIDANCE,
+  HISTORY_RECOVERY_CONTEXT_TOKENS,
   hasHistoryRecoveryTools,
 } from "../sessions/compaction/history-recovery.js";
 import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
@@ -73,8 +73,6 @@ export function bindBoundedSeed(
   };
   const prepareMedia = media?.capabilities.prepareContextMedia;
   const preparedMedia = new WeakMap<AgentMessage, AgentHarnessContextMedia>();
-  const guidanceTokens =
-    estimateTokens({ role: "user", content: HISTORY_RECOVERY_GUIDANCE, timestamp: 0 }) + 32;
   const assertSource = () => {
     assertActive();
     attempt.abortSignal?.throwIfAborted();
@@ -355,14 +353,14 @@ export function bindBoundedSeed(
       (cut || bounded.some((message) => message.role === "compactionSummary"))
     ) {
       let bytes = HISTORY_RECOVERY_CONTEXT_BYTES + Buffer.byteLength(JSON.stringify(bounded));
-      let tokens = guidanceTokens;
+      let tokens = HISTORY_RECOVERY_CONTEXT_TOKENS;
       for (const message of bounded) {
         const mediaBytes = additionalBytes.get(message) ?? 0;
         bytes += mediaBytes;
         tokens += estimateTokens(message) + Math.ceil(mediaBytes / 4);
       }
       if (bytes <= maxSeedBytes && tokens <= tokenBudget) {
-        onRecoveryGuidance(cut ? "bounded" : "checkpoint");
+        onRecoveryGuidance(cut ? "bounded" : "checkpoint", maxSeedBytes);
       }
     }
     return bounded;

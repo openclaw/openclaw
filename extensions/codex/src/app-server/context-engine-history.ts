@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import type {
   AgentMessage,
   ContextEngineProjection,
@@ -21,6 +22,7 @@ import { projectCodexModelHistory } from "./codex-model-history.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
+  fitsCodexHistoryRecovery,
   isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
 } from "./context-engine-projection.js";
@@ -195,14 +197,14 @@ export async function prepareCodexContextEngineHistory(params: {
             assertSeedCurrent();
             return switched;
           }
-          let recovery = false;
+          let recoveryBytes = 0;
           const seed = await prepareSeed({
             assertCurrent: assertSeedCurrent,
             signal: params.runtimeParams.abortSignal,
             tokenBudget: params.historyTokenBudget,
             availableTools: params.availableRecoveryTools,
-            onRecoveryGuidance: () => {
-              recovery = true;
+            onRecoveryGuidance: (_source, maxBytes) => {
+              recoveryBytes = Math.min(maxBytes, (params.historyTokenBudget ?? 0) * 4);
             },
           });
           const items = await buildSeed(
@@ -211,8 +213,18 @@ export async function prepareCodexContextEngineHistory(params: {
             ),
           );
           assertSeedCurrent();
-          if (recovery && hasHistoryRecoveryTools(params.availableRecoveryTools)) {
-            params.onRecoveryGuidance?.();
+          if (recoveryBytes && hasHistoryRecoveryTools(params.availableRecoveryTools)) {
+            let imageBytes = 0;
+            const rendered = JSON.stringify(items, (key, value: unknown) => {
+              if (key === "image_url" && typeof value === "string") {
+                imageBytes += Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(value));
+                return "";
+              }
+              return value;
+            });
+            if (fitsCodexHistoryRecovery(rendered, imageBytes, recoveryBytes)) {
+              params.onRecoveryGuidance?.();
+            }
           }
           return items;
         }

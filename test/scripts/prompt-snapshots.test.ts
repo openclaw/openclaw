@@ -245,7 +245,6 @@ describe("happy path prompt snapshots", () => {
     const keyOrder = [
       "openclaw_active_computer",
       "openclaw_current_sender",
-      "openclaw_history_recovery",
       "openclaw_source_delivery",
       "openclaw_temporal_context",
     ].filter((key) => Object.hasOwn(turn.additionalContext, key));

@@ -120,7 +120,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     );
   };
   const historyRecovery = () => hasHistoryRecoveryTools(availableRecoveryTools());
-  let turnHistoryRecovery: boolean | "compact" = false;
+  let turnHistoryRecovery = false;
   const nativeHistoryProvenancePrefix =
     params.trigger === "user" ? buildCodexHistoryProvenancePrefix(params) : undefined;
   const forkedSession =
@@ -767,15 +767,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return contextHandoff;
     },
     nativeHistoryProvenancePrefix,
-    historyRecoveryAvailable: () => {
-      if (
-        !turnHistoryRecovery ||
-        (turnHistoryRecovery === "compact" && nativeThreadAction !== "started")
-      ) {
-        return false;
-      }
-      return historyRecovery() && turnHistoryRecovery;
-    },
+    historyRecoveryAvailable: () => historyRecovery() && turnHistoryRecovery,
     turnState,
     refreshWorkspaceReferences: (include: boolean) => {
       turnState.codexTurnPromptText = decorateCodexTurnPromptText(turnState.promptBuild, include);

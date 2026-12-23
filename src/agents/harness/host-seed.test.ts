@@ -349,7 +349,7 @@ it("keeps the original compaction allowance when history tools are available", (
       availableTools: new Set(["sessions_search", "sessions_history"]),
       onRecoveryGuidance,
     });
-    expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("bounded");
+    expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("bounded", 1024);
     expect(guided).toEqual(ordinary);
     expect(windows).toHaveLength(2);
     expect(windows[1]).toBe(windows[0]);
@@ -388,7 +388,7 @@ it("guides only the model on bounded same-topic recovery without losing the summ
       message: expect.stringContaining("resend"),
     });
     expect(JSON.stringify(events)).not.toContain("sessions_search");
-    expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("bounded");
+    expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("bounded", 1024);
     const guidedEvents = [...events];
     events.length = 0;
     onRecoveryGuidance.mockClear();
@@ -456,7 +456,7 @@ it.each([false, true])("signals recovery for a saved checkpoint only (%s)", (che
     expect(JSON.stringify(seed)).toContain("recent request");
     if (checkpoint) {
       expect(JSON.stringify(seed)).toContain("older saved checkpoint");
-      expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("checkpoint");
+      expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("checkpoint", 8192);
     } else {
       expect(onRecoveryGuidance).not.toHaveBeenCalled();
     }

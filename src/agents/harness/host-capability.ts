@@ -163,6 +163,22 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     inheritedCaller?.operationalRunInstance === operationalRunInstance
       ? inheritedCaller
       : undefined;
+  const sessionReadPolicy = resolveSessionReadInvocationPolicy({
+    agentSessionKey: attempt.sessionKey,
+    runSessionKey: attempt.sessionKey,
+    runId: attempt.runId,
+    sessionReadScopeKey: attempt.sessionReadScopeKey,
+    toolBindings: attempt.toolBindings,
+    scheduledToolTargets: readScheduledToolTargets({ operationalRunInstance }),
+  });
+  const inheritedSessionReadPolicy = getSessionReadInvocationPolicy();
+  const canRecoverCurrentHistory =
+    (sessionReadPolicy.sessionReadScopeKey ?? sessionKey) === sessionKey &&
+    !sessionReadPolicy.sessionReadAgentOnly &&
+    (!inheritedSessionReadPolicy ||
+      (Boolean(sourceCaller) &&
+        (inheritedSessionReadPolicy.sessionReadScopeKey ?? sessionKey) === sessionKey &&
+        !inheritedSessionReadPolicy.sessionReadAgentOnly));
   let personalToolParticipants = sourceCaller?.personalToolParticipants;
   const inactiveError = (message: string) => {
     throwAgentRunRestartAbortReason(
@@ -632,22 +648,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     ...media.capabilities,
     canSearchCurrentSessionHistory: (requestedSessionKey) => {
       assertActive();
-      const policy = resolveSessionReadInvocationPolicy({
-        agentSessionKey: attempt.sessionKey,
-        runSessionKey: attempt.sessionKey,
-        runId: attempt.runId,
-        sessionReadScopeKey: attempt.sessionReadScopeKey,
-        toolBindings: attempt.toolBindings,
-        scheduledToolTargets: readScheduledToolTargets({ operationalRunInstance }),
-      });
-      const inherited = getSessionReadInvocationPolicy();
-      const current =
-        inherited?.sessionReadScopeKey ?? policy.sessionReadScopeKey ?? attempt.sessionKey;
       return Boolean(
-        requestedSessionKey &&
-        current === requestedSessionKey &&
-        !policy.sessionReadAgentOnly &&
-        !inherited?.sessionReadAgentOnly,
+        canRecoverCurrentHistory && requestedSessionKey && requestedSessionKey === sessionKey,
       );
     },
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
