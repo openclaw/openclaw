@@ -24,6 +24,7 @@ import type { InviteRegistration } from "./invite-profile.js";
 import { linkSummaryOf } from "./link-summary.js";
 import type { createLiveAuthority, LiveAuthorityInputs } from "./live-authority.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
+import type { OnMemberAccessReduced } from "./member-profiles.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
 import { createMemberRolePresetActivation } from "./member-role-presets.js";
 import { createOwnerAttentionAlerts, type OwnerAttention } from "./owner-attention.js";
@@ -55,7 +56,7 @@ export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
-  cancelProfileWork?: (profileId: string) => Promise<void>;
+  cancelProfileWork?: OnMemberAccessReduced;
   closeConnections: (
     connectionIds: readonly string[],
     cause?: OpenClawIdConnectionCloseCause,
@@ -260,8 +261,8 @@ export function createOpenClawIdService(params: {
     if (authority) {
       return authority;
     }
-    const onReduced = async (profileId: string) => {
-      await (await getEffects())?.cancelProfileWork?.(profileId);
+    const onReduced: OnMemberAccessReduced = async (...reduced) => {
+      await (await getEffects())?.cancelProfileWork?.(...reduced);
     };
     const active = () => !lifetime.aborted && enabled();
     const scheduler = () => (closed ? undefined : params.resetScheduler?.());

@@ -4,11 +4,9 @@ import {
   listRpcSourceEntries,
   resolveRpcSourceSessionProgressState,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
-import { roleChangeLosesAccess } from "../operator-role-policy.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
@@ -20,7 +18,6 @@ import {
   openclawIdTunnelConnectionsOf,
   setOpenClawIdRunOwnerConnections,
 } from "./tunnel-connections.js";
-import { isOpenClawIdProfileMember } from "./tunnel-principal.js";
 
 type EffectsLogger = { warn: (message: string) => void };
 
@@ -77,17 +74,11 @@ export function createOpenClawIdRemovalEffects(params: {
   return {
     stopPredecessorWork: (openclawIdLineage) =>
       stopWorkStartedBy(params.context(), { openclawIdLineage, stopReason: "access-removed" }),
-    async cancelProfileWork(profileId) {
-      const context = params.context();
-      const target = await prepareUserProfileRoleAuthority(profileId).catch(() => undefined);
-      const change = { profileId, previousRole: null, role: target?.role ?? null };
-      await stopWorkStartedBy(context, {
+    async cancelProfileWork(profileId, automationLosesAccess) {
+      await stopWorkStartedBy(params.context(), {
         profileId,
         stopReason: "access-reduced",
-        automationLosesAccess: isOpenClawIdProfileMember(target?.openclawIdAccountIds)
-          ? (started) =>
-              roleChangeLosesAccess(context.getRuntimeConfig(), change, target, undefined, started)
-          : undefined,
+        automationLosesAccess,
       });
     },
     async removeNodePairings(peerKeys) {

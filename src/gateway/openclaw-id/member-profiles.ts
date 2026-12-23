@@ -1,4 +1,5 @@
 import type { AuthorityState } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { runtimeConfigPublication } from "../../config/runtime-config-publication.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { linkCanonicalOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.js";
@@ -44,8 +45,13 @@ export type OpenClawIdMemberProfiles = {
   ) => ReturnType<typeof linkCanonicalOpenClawIdUserProfile>;
 };
 
+export type OnMemberAccessReduced = (
+  profileId: string,
+  automationLosesAccess?: (authority: AdmittedRunOperatorAuthority) => boolean,
+) => Promise<void>;
+
 export function createCanonicalMemberProfiles(
-  onAccessReduced?: (profileId: string) => Promise<void>,
+  onAccessReduced?: OnMemberAccessReduced,
 ): OpenClawIdMemberProfiles {
   return {
     async inviteProfiles() {
@@ -116,7 +122,7 @@ export function createCanonicalMemberProfiles(
           await migrateLegacyMemberSessionSources(input, config, assertCurrent);
           await migrateSharedOpenClawIdMemberSources(input, assertCurrent);
         }
-        let lostAccess: string | undefined;
+        let lostAccess: Parameters<OnMemberAccessReduced> | undefined;
         let changedProfile: string | undefined;
         const isMember = (members: AuthorityState["members"]) =>
           target.openclawIdAccountIds?.some((id) => Object.hasOwn(members, id)) ?? false;
@@ -137,19 +143,22 @@ export function createCanonicalMemberProfiles(
               changedProfile = change.profileId;
             }
             if (roleChangeLosesAccess(config, change, target, transition)) {
-              lostAccess = change.profileId;
+              lostAccess = [
+                change.profileId,
+                (started) => roleChangeLosesAccess(config, change, target, transition, started),
+              ];
             }
           },
           async settle(recoveredCommit) {
             if (recoveredCommit) {
               changedProfile = profile.id;
-              lostAccess = profile.id;
+              lostAccess = [profile.id];
             }
             if (changedProfile) {
               invalidateOperatorRolePolicy(changedProfile, { roleOnly: true });
             }
             if (lostAccess) {
-              await onAccessReduced?.(lostAccess);
+              await onAccessReduced?.(...lostAccess);
             }
           },
         };
