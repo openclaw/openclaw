@@ -88,7 +88,7 @@ it("keeps config mutation off the agent message surface and gates owner commands
     text: "Reef friend @peer autonomy set to extended.",
   });
   await expect(run(review, true)).resolves.toEqual({
-    text: "Reef review approved. Retry the identical message to re-run the guard.",
+    text: "Reef sent the message.",
   });
   expect(friends.setAutonomy).toHaveBeenCalledWith("peer", "extended", undefined);
   expect(decide).toHaveBeenCalledWith("a".repeat(64), true, undefined);

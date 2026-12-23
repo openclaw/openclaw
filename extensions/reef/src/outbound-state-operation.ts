@@ -12,6 +12,8 @@ import {
 } from "../protocol/pipeline.js";
 import {
   appendReefAuditEvents,
+  findReefProposal,
+  readReefAuditEntries,
   type ReefAuditAppendEvent,
   type ReefAuditOperationConfig,
 } from "./audit-state-operation.js";
@@ -21,11 +23,7 @@ import {
   type ReefPeerIdentity,
 } from "./friend-types.js";
 import { parseReefReviewRecord, type ReefReviewRecord } from "./state-format.js";
-import {
-  lookupReefReviewDecision,
-  requestReefReview,
-  ReefReviewCapacityError,
-} from "./state-operation.js";
+import { requestReefReview, ReefReviewCapacityError } from "./state-operation.js";
 import {
   ReefOutboundDeliverySchema,
   ReefPeerStateSchema,
@@ -56,7 +54,7 @@ type OutboundBinding = {
 type ReefPreparedOutbound = {
   binding: OutboundBinding;
   recipient: ReefPeerIdentity;
-  afterApproval: boolean;
+  afterApproval: false | "pending" | "approved";
   peerRevision: number;
 };
 type OperationInput = {
@@ -69,6 +67,8 @@ export type ReefOutboundOperations = {
     input: OperationInput & {
       id: string;
       resumeReview: boolean;
+      approveDigest?: string;
+      resendDisabled?: true;
       from: string;
       body: MessageBody;
       senderSigningKeyLength: number;
@@ -159,17 +159,32 @@ export function runReefOutboundOperation(
       return { kind: "pipeline", stage: error.stage, message: error.message };
     }
     const { checks, proposalHash } = proposal;
-    const approved =
-      input.resumeReview && checks.allowed
+    const matchesProposal = (review: ReefReviewRecord["review"], digest: string) =>
+      review.direction === "outbound" &&
+      review.from === input.from &&
+      review.to === to &&
+      review.bodyHash === proposalHash &&
+      review.approvalDigest === digest;
+    let entries: ReturnType<typeof readReefAuditEntries> | undefined;
+    const hasProposal = (digest: string) => {
+      entries ??= readReefAuditEntries(tx, input.audit);
+      return findReefProposal(entries, digest) !== undefined;
+    };
+    const resumed =
+      input.approveDigest === undefined && checks.allowed
         ? tx.entries<ReefReviewRecord>(5).find(({ key, value }) => {
             const { review } = value;
+            if (!input.resumeReview) {
+              return (
+                review.direction === "outbound" &&
+                review.id === input.id &&
+                review.to.startsWith(`${input.peer}#`)
+              );
+            }
             return (
-              value.approved === true &&
-              review.direction === "outbound" &&
-              review.from === input.from &&
-              review.to === to &&
-              review.bodyHash === proposalHash &&
-              review.approvalDigest === key &&
+              value.approved !== false &&
+              value.recipient !== undefined &&
+              matchesProposal(review, key) &&
               key ===
                 computeApprovalDigest(
                   review.id,
@@ -184,12 +199,21 @@ export function runReefOutboundOperation(
                 parseReefReviewRecord(value)!,
                 input.peerKey,
                 peerState.revision,
-              )
+              ) &&
+              hasProposal(key)
             );
           })
         : undefined;
-    const id = approved?.value.review.id ?? input.id;
-    const approvalDigest = approved?.key ?? proposal.approvalDigest;
+    if (
+      !input.resumeReview &&
+      resumed &&
+      (resumed.key !== proposal.approvalDigest ||
+        (resumed.value.approved === true && !hasProposal(resumed.key)))
+    ) {
+      return { kind: "review-expired" };
+    }
+    const id = resumed?.value.review.id ?? input.id;
+    const approvalDigest = resumed?.key ?? proposal.approvalDigest;
     const binding: OutboundBinding = {
       id,
       from: input.from,
@@ -198,14 +222,31 @@ export function runReefOutboundOperation(
       bodyHash: proposalHash,
       approvalDigest,
     };
-    event("proposal", {
-      id,
-      from: input.from,
-      to,
-      bodyHash: proposalHash,
-      approvalDigest,
-      body: input.body,
-    });
+    const review = parseReefReviewRecord(resumed?.value ?? tx.lookup(5, approvalDigest));
+    if (input.approveDigest !== undefined) {
+      if (
+        input.approveDigest !== approvalDigest ||
+        !review ||
+        review.approved !== undefined ||
+        review.review.id !== id ||
+        !matchesProposal(review.review, approvalDigest)
+      ) {
+        return { kind: "review-expired" };
+      }
+    } else {
+      if (review && !review.approved) {
+        return reviewFailure(approvalDigest, review.approved === false);
+      }
+      event("proposal", {
+        id,
+        from: input.from,
+        to,
+        bodyHash: proposalHash,
+        approvalDigest,
+        body: input.body,
+        resendDisabled: input.resendDisabled === true,
+      });
+    }
     if (!checks.allowed) {
       event("deterministic_verdict", {
         id,
@@ -219,12 +260,8 @@ export function runReefOutboundOperation(
         message: "deterministic checks denied message",
       });
     }
-    const review = parseReefReviewRecord(tx.lookup(5, approvalDigest));
-    if (review && !review.approved) {
-      return finish(reviewFailure(approvalDigest, review.approved === false));
-    }
     if (review) {
-      if (!approved && !matchesReviewedRecipient(review, input.peerKey, peerState.revision)) {
+      if (!matchesReviewedRecipient(review, input.peerKey, peerState.revision)) {
         return finish({ kind: "review-expired" as const });
       }
       event("review_approval", { ...binding, approved: true });
@@ -234,9 +271,9 @@ export function runReefOutboundOperation(
       prepared: {
         binding,
         recipient: reefPeerIdentity(friend),
-        afterApproval: review !== undefined,
+        afterApproval: review ? (review.approved ? "approved" : "pending") : false,
         peerRevision: peerState.revision,
-      },
+      } satisfies ReefPreparedOutbound,
     });
   }
 
@@ -257,18 +294,14 @@ export function runReefOutboundOperation(
       verdict,
     });
   }
-  const review = lookupReefReviewDecision(tx, 5, binding.approvalDigest);
+  const review = parseReefReviewRecord(tx.lookup(5, binding.approvalDigest));
   if (
-    (afterApproval && (review === "none" || review === "pending" || !review.approved)) ||
-    (!afterApproval && review !== "none")
+    (review && !matchesReviewedRecipient(review, scope.peerKey, prepared.peerRevision)) ||
+    (afterApproval === "pending" && (!review || review.approved !== undefined)) ||
+    (afterApproval === "approved" && review?.approved !== true) ||
+    (!afterApproval && review)
   ) {
-    return finish(
-      reviewFailure(
-        binding.approvalDigest,
-        review !== "none" && review !== "pending" && !review.approved,
-        verdict,
-      ),
-    );
+    return finish(reviewFailure(binding.approvalDigest, review?.approved === false, verdict));
   }
   const deliveryKey = `${scope.peerKey}:${binding.id}`;
   const [peerValue, delivery] = tx.lookupMany([
@@ -322,8 +355,8 @@ export function runReefOutboundOperation(
       ...(command.input.resendDisabled ? { resendDisabled: true } : {}),
     }),
   );
-  if (afterApproval) {
-    tx.delete(5, binding.approvalDigest);
+  if (review) {
+    tx.set(5, binding.approvalDigest, { review: review.review, approved: true });
   }
   return finish({ kind: "recorded" as const });
 }

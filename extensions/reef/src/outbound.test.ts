@@ -144,10 +144,14 @@ describe("reefOutboundAdapter", () => {
     const authority = createReefRuntimeAuthority();
     authority.activate({ flow, friends: {}, reviews: {} } as never);
     try {
-      await expect(reefMessageAdapter.send.text(message)).rejects.toMatchObject({
-        cause: { reviewOutcome: "pending" },
-        retryable: false,
-      });
+      for (const preparedMessageId of [undefined, messageId]) {
+        await expect(
+          reefMessageAdapter.send.text({ ...message, preparedMessageId }),
+        ).rejects.toMatchObject({
+          cause: { reviewOutcome: "pending" },
+          retryable: false,
+        });
+      }
     } finally {
       authority.release();
     }

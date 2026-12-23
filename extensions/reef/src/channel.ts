@@ -424,7 +424,15 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         if (ctx.abortSignal.aborted) {
           return;
         }
-        authority.activate({ flow, friends, reviews });
+        authority.activate({
+          flow,
+          friends,
+          reviews: {
+            list: reviews.list.bind(reviews),
+            observeDecision: reviews.observeDecision.bind(reviews),
+            decide: flow.decideReview.bind(flow),
+          },
+        });
         ctx.setStatus({ accountId: "default", running: true, connected: false });
       };
       const inbox = new ReefInboxConnection(

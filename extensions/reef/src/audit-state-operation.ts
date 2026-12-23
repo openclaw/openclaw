@@ -2,7 +2,9 @@ import type {
   PluginStateOperationCommand,
   PluginStateOperationTransaction,
 } from "openclaw/plugin-sdk/plugin-state-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createAuditEntry, type AuditEntry } from "../protocol/audit.js";
+import { REEF_ENVELOPE_MAX_AGE_SECONDS } from "../protocol/envelope.js";
 import {
   REEF_AUDIT_HEAD_KEY,
   REEF_AUDIT_MIGRATION_KEY,
@@ -141,7 +143,21 @@ export function appendReefAuditEvents(
   return appended;
 }
 
-function readReefAuditEntries(
+export function findReefProposal(entries: AuditEntry[], digest: string) {
+  const entry = entries.find(
+    ({ event }) =>
+      event.type === "proposal" &&
+      isRecord(event.payload) &&
+      event.payload.approvalDigest === digest,
+  );
+  if (!entry) {
+    return undefined;
+  }
+  const expiresAt = (entry.event.ts + REEF_ENVELOPE_MAX_AGE_SECONDS) * 1000;
+  return Date.now() < expiresAt ? { entry, expiresAt } : undefined;
+}
+
+export function readReefAuditEntries(
   tx: PluginStateOperationTransaction,
   config: ReefAuditOperationConfig,
 ): AuditEntry[] {

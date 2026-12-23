@@ -9,7 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/channel-send-result";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
-import { canonicalBytes, PipelineError, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
+import { canonicalBytes, REEF_MAX_PLAINTEXT_BYTES } from "../protocol/index.js";
 import { normalizeReefTarget } from "./config-schema.js";
 import { isPermanentReefOutboundRejection, prepareReefMessageId } from "./flow.js";
 import { getActiveReef } from "./runtime.js";
@@ -116,9 +116,7 @@ async function send({
     if (cause instanceof PlatformMessageNotDispatchedError) {
       throw cause;
     }
-    const permanent =
-      isPermanentReefOutboundRejection(cause) ||
-      (!preparedMessageId && cause instanceof PipelineError && cause.reviewOutcome === "pending");
+    const permanent = isPermanentReefOutboundRejection(cause);
     if (permanent || !platformDispatchMarked) {
       throw new PlatformMessageNotDispatchedError(
         cause instanceof Error ? cause.message : String(cause),
