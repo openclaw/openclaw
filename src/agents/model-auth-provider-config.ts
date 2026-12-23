@@ -146,6 +146,7 @@ export function resolveUsableCustomProviderApiKey(params: {
   env?: NodeJS.ProcessEnv;
   secretSentinels?: boolean;
   authStore?: AuthProfileStore;
+  allowRootDotLocalMarker?: boolean;
 }): {
   apiKey: string;
   source: string;
@@ -211,7 +212,7 @@ export function resolveUsableCustomProviderApiKey(params: {
     customProviderConfig &&
     (customProviderConfig.api === "openai-completions" || customProviderConfig.api === "ollama") &&
     customProviderConfig.baseUrl &&
-    !hasTrailingDnsDot(customProviderConfig.baseUrl) &&
+    (params.allowRootDotLocalMarker === true || !hasTrailingDnsDot(customProviderConfig.baseUrl)) &&
     isLocalProviderBaseUrl(customProviderConfig.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, customKey)
   ) {
     return {

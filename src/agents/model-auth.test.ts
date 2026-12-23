@@ -787,8 +787,8 @@ describe("resolveApiKeyForProviderCore – synthetic local auth for custom provi
     [1, "https://api.example.com/v1", "ollama-local", false],
     [1, "http://llama:8080/v1", "ollama-local", true],
     [1, "http://llama:8080/v1", undefined, false],
-    [1, "http://localhost.:11434/v1", "ollama-local", false],
-    [1, "http://inference.local.:11434/v1", "ollama-local", false],
+    [1, "http://localhost.:11434/v1", "ollama-local", true],
+    [1, "http://inference.local.:11434/v1", "ollama-local", true],
   ] as const)(
     "resolves local auth with %i saved rows at %s and key %s: %s",
     async (modelCount, baseUrl, apiKey, accepted) => {
@@ -809,6 +809,26 @@ describe("resolveApiKeyForProviderCore – synthetic local auth for custom provi
       }
     },
   );
+
+  it("prefers saved bearer profile over root-dotted local marker", async () => {
+    const auth = await configuredAuth(
+      "mylocal",
+      {
+        baseUrl: "http://localhost.:11434/v1",
+        api: "openai-completions",
+        apiKey: "ollama-local",
+        models: [createModelConfig()],
+      },
+      {
+        allowAuthProfileFallback: true,
+        store: authStore({
+          "mylocal:default": keyCredential("mylocal", "sk-saved-bearer"),
+        }),
+      },
+    );
+    expect(auth.apiKey).not.toBe(CUSTOM_LOCAL_AUTH_MARKER);
+    expect(auth.source).not.toBe("models.json (local marker)");
+  });
 
   it("uses implicit aws-sdk auth for built-in Bedrock Converse models", async () => {
     const auth = await resolveModelAuth({

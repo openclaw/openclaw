@@ -180,6 +180,28 @@ describe("preflightCronModelProvider", () => {
     expect(connectMock).not.toHaveBeenCalled();
   });
 
+  it("probes the model-level baseUrl override instead of the provider default", async () => {
+    mockReachableEndpoint();
+    const params = makeLocalPreflightParams("vllm", "http://localhost.:11434/v1");
+    const providerConfig = params.cfg.models.providers.vllm!;
+    const overrideParams = {
+      ...params,
+      cfg: {
+        models: {
+          providers: {
+            vllm: {
+              ...providerConfig,
+              models: [{ id: "llama", name: "Llama", baseUrl: "http://127.0.0.1:8080/v1" }],
+            },
+          },
+        },
+      },
+    };
+
+    expect(await preflightCronModelProvider(overrideParams)).toEqual({ status: "available" });
+    expect(connectMock).toHaveBeenCalledWith(expect.objectContaining({ port: 8080 }));
+  });
+
   it("shares connection failures across models until a manual run finds the endpoint reachable", async () => {
     mockUnavailableEndpoint(new Error("ECONNREFUSED"));
     const params = makeLocalPreflightParams("ollama");

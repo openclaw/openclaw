@@ -662,7 +662,10 @@ async function resolveApiKeyForProviderCoreInner(input: {
     return managedRuntimeAuth;
   }
 
-  const customKey = authConfig.resolveUsableCustomProviderApiKey(directAuthParams);
+  const customKey = authConfig.resolveUsableCustomProviderApiKey({
+    ...directAuthParams,
+    allowRootDotLocalMarker: true,
+  });
   if (customKey) {
     const mode = resolveDirectProviderCredentialMode({
       cfg,

@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { isLocalProviderBaseUrl } from "../../agents/model-provider-local.js";
+import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
@@ -182,7 +183,15 @@ export async function preflightCronModelProvider(params: {
   if (!providerConfig) {
     return { status: "available" };
   }
-  const baseUrl = normalizeOptionalString(providerConfig.baseUrl)?.replace(/\/+$/, "");
+  const modelBaseUrl = findConfiguredProviderModel(
+    providerConfig,
+    params.provider,
+    params.model,
+  )?.baseUrl?.trim();
+  const baseUrl = (modelBaseUrl || normalizeOptionalString(providerConfig.baseUrl) || "").replace(
+    /\/+$/,
+    "",
+  );
   const api = normalizeProbeApi(providerConfig);
   const { proxy, tls } = providerConfig.request ?? {};
   const supportsProviderProxy = api === "openai-completions";
