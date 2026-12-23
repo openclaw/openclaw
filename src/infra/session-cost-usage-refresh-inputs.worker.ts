@@ -285,25 +285,8 @@ export function createUsageCostCollectionAccess(params: {
       const currentHeader = header;
       const cold = currentHeader.coldCount !== null;
       let prefix: AppendPrefixCandidate | undefined;
-      if (attempt === 0 && !cold) {
-        const checkpointCandidate = checkpoint
-          ? {
-              eventCount: checkpoint.eventCount,
-              maxSeq: checkpoint.maxSeq,
-              sizeBytes: checkpoint.size,
-              generation: checkpoint.generation ?? null,
-              rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
-              appliedSeq: checkpoint.appliedSeq,
-            }
-          : undefined;
-        for (const candidate of [checkpointCandidate, cached]) {
-          if (
-            isValidAppendPrefix(currentHeader, candidate) &&
-            (!prefix || candidate.maxSeq > prefix.maxSeq)
-          ) {
-            prefix = candidate;
-          }
-        }
+      if (attempt === 0 && !cold && isValidAppendPrefix(currentHeader, cached)) {
+        prefix = cached;
       }
       let eventCount = cold ? header.coldCount! : (prefix?.eventCount ?? 0);
       let sizeBytes = cold ? header.coldBytes! : (prefix?.sizeBytes ?? 0);

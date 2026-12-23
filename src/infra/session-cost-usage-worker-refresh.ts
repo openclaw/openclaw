@@ -630,7 +630,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
     const continuation = appendCandidate
       ? selection.continuation(previousCheckpoint?.visibleLeafId)
       : undefined;
-    if (!continuation && afterSeq > 0) {
+    if (!continuation && appendCandidate && afterSeq >= 0) {
       await readRange(-1, afterSeq);
     }
     const finalEventCount =
