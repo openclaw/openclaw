@@ -1,5 +1,6 @@
 import { logInboundDrop, resolveInboundMentionDecision } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveBotThreadMentionPolicy } from "openclaw/plugin-sdk/channel-mention-gating";
+import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { mimeTypeFromFilePath } from "openclaw/plugin-sdk/media-mime";
 import { formatAudioTranscriptForAgent } from "openclaw/plugin-sdk/media-understanding-runtime";
@@ -35,6 +36,9 @@ import { createRoomHistoryTracker, type HistoryEntry } from "./room-history.js";
 import { resolveMatrixInboundRouteAsync } from "./route.js";
 import { resolveMatrixThreadRouting } from "./threads.js";
 import type { MatrixRawEvent } from "./types.js";
+
+// Side by side, so a slow homeserver does not push a full gallery past the ingress stall timeout.
+const MATRIX_MEDIA_DOWNLOAD_CONCURRENCY = 4;
 
 type DownloadedMatrixMedia = Awaited<ReturnType<typeof downloadMatrixMedia>>;
 
@@ -371,12 +375,11 @@ export async function resolveMatrixIngressContent(config: {
 
   const mediaList: DownloadedMatrixMedia[] = preflightMedia ? [preflightMedia] : [];
   if (!preflightAudioItem) {
-    for (const [index, item] of mediaContent.items.entries()) {
-      const saved = await downloadMedia(item, index);
-      if (saved) {
-        mediaList.push(saved);
-      }
-    }
+    const { results } = await runTasksWithConcurrency({
+      tasks: mediaContent.items.map((item, index) => () => downloadMedia(item, index)),
+      limit: MATRIX_MEDIA_DOWNLOAD_CONCURRENCY,
+    });
+    mediaList.push(...results.filter((saved) => saved !== null));
   }
 
   const rawBody = locationPayload?.text ?? mediaContent.body;

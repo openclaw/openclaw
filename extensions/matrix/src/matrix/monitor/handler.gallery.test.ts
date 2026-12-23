@@ -92,6 +92,21 @@ describe("createMatrixRoomMessageHandler gallery messages", () => {
     });
   });
 
+  it("downloads items side by side and keeps the order they were sent in", async () => {
+    const finished: string[] = [];
+    download.mockImplementation(async (params) => {
+      if (params.mxcUrl === "mxc://example/img-1") {
+        await vi.waitFor(() => expect(finished).toContain("mxc://example/img-2"));
+      }
+      finished.push(params.mxcUrl);
+      return downloaded(params);
+    });
+    const f = setup();
+    await f.send(gallery([item(1), item(2)]));
+
+    expect(f.context().MediaPaths).toEqual(["/tmp/inbound/img-1.jpg", "/tmp/inbound/img-2.jpg"]);
+  });
+
   it("does not drop a gallery without a caption", async () => {
     const f = setup();
     await f.send(gallery([item(1), item(2)]));
