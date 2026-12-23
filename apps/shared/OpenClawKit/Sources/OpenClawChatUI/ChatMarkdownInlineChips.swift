@@ -434,7 +434,7 @@ enum ChatMarkdownInlineChips {
                 switch block {
                 case let .disclosure(details):
                     if let summary = details.summary { collect(Document(parsing: summary)) }
-                    if details.isExpanded { collectBlocks(details.blocks) }
+                    collectBlocks(details.blocks)
                 case let .quote(nested): collectBlocks(nested)
                 case let .prose(text): collect(Document(parsing: text))
                 case let .heading(heading): collect(Document(parsing: heading.markdown))

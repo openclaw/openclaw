@@ -139,7 +139,7 @@ enum ChatMarkdownPreprocessor {
         return complete
     }
 
-    static func accessibleExcerpt(_ prefix: String, from candidate: String) -> String {
+    static func accessibleExcerpt(_ prefix: String, from candidate: String, labelOnly: Bool = false) -> String {
         guard prefix.contains("["), candidate.hasPrefix(prefix) else { return prefix }
         let boundary = candidate.index(candidate.startIndex, offsetBy: prefix.count)
         let source = MarkdownSourceMap(candidate)
@@ -167,7 +167,9 @@ enum ChatMarkdownPreprocessor {
             {
                 result += candidate[cursor..<range.lowerBound]
                 let raw = candidate[range]
-                if let destination = link.destination, raw.hasSuffix("]") || range.upperBound > boundary {
+                if labelOnly {
+                    result += self.markdownEscapedLiteral(visibleLabel(link))
+                } else if let destination = link.destination, raw.hasSuffix("]") || range.upperBound > boundary {
                     let label = visibleLabel(link)
                     let target = destination.replacingOccurrences(of: "\\", with: "\\\\")
                         .replacingOccurrences(of: "&", with: "&amp;")

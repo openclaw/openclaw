@@ -182,13 +182,26 @@ struct ChatUserMessageDisclosurePolicyTests {
         let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
         let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
         #expect(shown == label)
-        #expect(ChatUserMessageDisclosurePolicy.accessiblePreview(prefix, shown: shown) == String(label.prefix(699)))
+        #expect(ChatUserMessageDisclosurePolicy
+            .accessiblePreview(prefix, shown: shown, source: text) == String(label.prefix(699)))
     }
 
-    @Test func `only visible nested disclosure summaries provide favicon hosts`() {
+    @Test func `emphasis cannot move a hidden marker into an accessible label`() throws {
+        let label = String(repeating: "**Trail** ", count: 75) + String(repeating: "forecast ", count: 16) + "MARKER"
+        let text = "[\(label)](https://example.org/" + String(repeating: "z", count: 1000) + ")"
+        let prefix = try #require(ChatUserMessageDisclosurePolicy.prefix(text))
+        let shown = try #require(ChatUserMessageDisclosurePolicy.collapsedPreview(text))
+        let accessible = ChatUserMessageDisclosurePolicy.accessiblePreview(prefix, shown: shown, source: text)
+        #expect(shown.contains("MARKER"))
+        #expect(accessible.contains("Trail"))
+        #expect(!accessible.contains("forecast"))
+        #expect(!accessible.contains("MARKER"))
+    }
+
+    @Test func `nested disclosure hosts remain eligible when opened after initial layout`() {
         let body = "<summary>Guide</summary>\n<details>\n<summary>[Map](https://example.org/)</summary>\nHidden\n</details>"
         #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details open>\n\(body)\n</details>") == ["example.org"])
-        #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details>\n\(body)\n</details>").isEmpty)
+        #expect(ChatMarkdownInlineChips.faviconHosts(in: "<details>\n\(body)\n</details>") == ["example.org"])
     }
 
     @Test func `remote images rendered as links keep their favicon`() {

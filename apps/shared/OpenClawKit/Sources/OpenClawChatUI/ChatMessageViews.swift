@@ -791,11 +791,11 @@ enum ChatUserMessageDisclosurePolicy {
                 finishWord: true) ?? text
     }
 
-    static func accessiblePreview(_ prefix: String, shown: String) -> String {
+    static func accessiblePreview(_ prefix: String, shown: String, source: String) -> String {
         if shown.hasPrefix(prefix) { return ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: shown) }
         if prefix.hasPrefix(shown) { return shown }
-        let label = prefix.drop(while: { $0.isWhitespace }).dropFirst()
-        return self.prefix(shown, characters: label.utf16.count) ?? shown
+        let candidate = String(decoding: source.utf16.prefix(self.collapsedCharacterLimit * 2 + 4096), as: UTF16.self)
+        return ChatMarkdownPreprocessor.accessibleExcerpt(prefix, from: candidate, labelOnly: true)
     }
 
     static func hasPartialTail(_ preview: String, in text: String) -> Bool {
@@ -1213,7 +1213,10 @@ extension ChatMessageBubble {
                     ChatUserMessageDisclosurePolicy.hasPartialTail(shown, in: text),
                 fits: Binding(get: { fits }, set: { self.previewFits = $0 })))
         if collapsed, !self.isForwardedRun, let prefix = ChatUserMessageDisclosurePolicy.prefix(text) {
-            let accessible = fits ? text : ChatUserMessageDisclosurePolicy.accessiblePreview(prefix, shown: shown)
+            let accessible = fits ? text : ChatUserMessageDisclosurePolicy.accessiblePreview(
+                prefix,
+                shown: shown,
+                source: text)
             let excerpt = self.messageMarkdown(prefix, textColor: textColor, includeMentions: false)
             rendered
                 .background {
