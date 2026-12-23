@@ -8,6 +8,7 @@ import type {
 } from "../../../src/plugin-sdk/control-ui-components.js";
 import type { ApplicationContext } from "../app/context.ts";
 import { readGatewayOperatorAccess } from "../app/operator-access.ts";
+import "../components/image-lightbox.tsx";
 import type { ImageLightboxItem } from "../components/image-lightbox.types.ts";
 import { listen as listenTo } from "../lib/reactive/listener.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
@@ -142,7 +143,7 @@ export function createControlUiComponents(options: {
       }
       return component(
         "openclaw-image-lightbox",
-        () => import("../components/image-lightbox.tsx"),
+        () => customElements.whenDefined("openclaw-image-lightbox"),
         () => ({}),
         (element) => {
           const initial = load(selected);

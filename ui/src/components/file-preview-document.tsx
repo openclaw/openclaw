@@ -3,6 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import { extractMarkdownBody } from "../../../packages/markdown-core/src/frontmatter.js";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";
 import { SanitizedHtml } from "./solid/sanitized-html.tsx";
+import "../styles/sidebar-markdown.css";
 
 export function FilePreviewDocument(props: {
   path: string;

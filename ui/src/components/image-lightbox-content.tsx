@@ -1,11 +1,19 @@
 import Panzoom, { type PanzoomObject } from "@panzoom/panzoom";
-import { createEffect, createMemo, createSignal, onSettled, Show, useContext } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  lazy,
+  onSettled,
+  Show,
+  useContext,
+} from "solid-js";
 import { registerChatMediaEnglish } from "../i18n/locales/en-chat-media.ts";
 import { elementRef } from "../lib/reactive/element-ref.ts";
 import { t, registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
-import { FilePreviewDocument } from "./file-preview-document.tsx";
+import { activeElement } from "./focus-navigation.ts";
 import { ImageLightboxHost } from "./image-lightbox-context.ts";
 import {
   downloadLightboxImage,
@@ -27,12 +35,15 @@ import {
   lightboxImageStyle,
 } from "./image-lightbox-view.tsx";
 import type { ImageLightboxProps } from "./image-lightbox.types.ts";
-import "../styles/sidebar-markdown.css";
 import "./modal-dialog.tsx";
 import { Icon } from "./solid/icon.tsx";
 import imageLightboxStyles from "./image-lightbox.css?inline";
 
 registerEnglishCatalog(registerChatMediaEnglish);
+
+const FilePreviewDocument = lazy(() => import("./file-preview-document.tsx"), {
+  export: "FilePreviewDocument",
+});
 
 const MAX_SCALE = 4;
 const DOUBLE_TAP_SCALE = 2.5;
@@ -506,7 +517,7 @@ export function ImageLightboxContent(props: ImageLightboxProps) {
         items?.filePreview &&
         previous?.selected.current &&
         previous.selected.current !== item &&
-        !host.querySelector(":focus")
+        !host.contains(activeElement(host))
       ) {
         initialFocus()?.focus({ preventScroll: true });
       }
