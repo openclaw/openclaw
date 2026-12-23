@@ -5,6 +5,8 @@ import type { CodexAppServerClient } from "./client.js";
 import {
   CODEX_MODEL_CACHE_TTL_MS,
   newerCodexModelListing,
+  mergeCodexAudioInputs,
+  type CodexAudioInputs,
   type CodexModelListing,
   type CodexAppServerModel,
 } from "./models.js";
@@ -41,6 +43,7 @@ export function resolveCodexCyberAccessProgram(
 
 export type CodexAccessProgramCatalog = CodexModelListing & {
   account: string;
+  audioInputs?: CodexAudioInputs;
   models: readonly CodexAppServerModel[];
   isCurrent: () => boolean;
 };
@@ -54,10 +57,20 @@ export function rememberCodexAccessProgramCatalog(
   client: CodexAppServerClient,
   catalog: CodexAccessProgramCatalog,
 ): void {
-  const previous = readCodexAccessProgramCatalog(client);
-  if (catalog.isCurrent() && (!previous || newerCodexModelListing(catalog, previous))) {
-    accessProgramCatalogs.set(client, catalog);
+  if (!catalog.isCurrent() || performance.now() - catalog.listedAt >= CODEX_MODEL_CACHE_TTL_MS) {
+    return;
   }
+  const previous = readCodexAccessProgramCatalog(client);
+  const newest = !previous || newerCodexModelListing(catalog, previous);
+  if (!newest && previous.account !== catalog.account) {
+    return;
+  }
+  const audioInputs = mergeCodexAudioInputs(
+    catalog,
+    catalog.models,
+    previous?.account === catalog.account ? previous.audioInputs : undefined,
+  );
+  accessProgramCatalogs.set(client, { ...(newest ? catalog : previous), audioInputs });
 }
 
 export function readCodexAccessProgramCatalog(

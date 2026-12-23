@@ -215,6 +215,9 @@ export function nativeRuntimeRejectsAudio(
       variant[nativeCatalogProfile] === undefined || variant[nativeCatalogProfile] === profileId
     );
   }
+  if (account && profileId && auth?.authStore?.profiles[profileId]?.type === "api_key") {
+    return false;
+  }
   const selected = selectedRecordingIdentity(profileId, auth);
   return !account || !selected || sha256Hex(JSON.stringify(selected)) === account;
 }

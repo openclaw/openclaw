@@ -47,6 +47,7 @@ async function loadCodexMultiAgentVersions(
         signal,
         timeoutMs: DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS,
       }),
+    signal,
   );
   const versions = new Map<string, CodexMultiAgentVersion>();
   for (const model of models) {

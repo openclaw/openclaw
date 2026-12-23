@@ -40,6 +40,7 @@ import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import {
   codexModelExcludesAudio,
+  resolveCodexRecordingModel,
   listAllCodexAppServerModels,
   startCodexModelListing,
 } from "./models.js";
@@ -372,6 +373,22 @@ export async function prepareCodexAttemptTurnRequest(
         }
       }
     }
+    const recordingModel = verifyRecording
+      ? await resolveCodexRecordingModel({
+          client: turnClient,
+          model: selectedModel,
+          account: accountKey,
+          signal: runAbortController.signal,
+          published: currentCatalog()?.audioInputs,
+          request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+            turnClient.request<T>(method, requestParams, {
+              assertCurrent: assertTurnCurrent,
+              signal: runAbortController.signal,
+              timeoutMs: params.timeoutMs,
+            }),
+        })
+      : selectedModel;
+    assertTurnCurrent();
     if (cyberAccessProgram === undefined) {
       delete turnStartParams.cyberAccessProgram;
     } else {
@@ -540,7 +557,7 @@ export async function prepareCodexAttemptTurnRequest(
           hasAudio &&
           codexModelExcludesAudio(
             turnClient,
-            selectedModel,
+            recordingModel,
             turnCatalog,
             account === undefined ? readCodexAccessProgramCatalog(turnClient) : currentCatalog(),
           )

@@ -123,6 +123,9 @@ function codexAppServerModelsToCatalogEntries(
       ...(scope === "account" &&
         authProfileId && {
           [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: authProfileId,
+        }),
+      ...(scope === "account" &&
+        accountKey !== undefined && {
           [Symbol.for("openclaw.internal.native-catalog-account.v1")]: accountKey,
         }),
       reasoning: model.supportedReasoningEfforts.length > 0,
