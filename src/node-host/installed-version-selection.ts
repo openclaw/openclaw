@@ -76,7 +76,7 @@ async function selectInstalled(
         }
         if (packageRootReal !== (installedRoot && (await find(installedRoot)))) {
           return defaultRuntime.error(
-            `The node service on this machine has its own copy of OpenClaw, which this update did not change. It keeps running ${selected.version} until a newer version is installed.`,
+            `The node service on this machine has its own copy of OpenClaw, which this update did not change. It keeps running a version newer than ${installed.version}.`,
           );
         }
       }
