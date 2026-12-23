@@ -1,10 +1,11 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { isSettingsTakeover } from "../app-navigation.ts";
 import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
-import type { AssistantDockOwner } from "../app/assistant-dock.ts";
+import { homePaneSelection, type AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
+import { focusComposerInput } from "../lib/composer-input.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { MIN_PAGE_WIDTH } from "../lib/right-dock-width.ts";
 import {
@@ -22,15 +23,22 @@ import {
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
+  CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
+import { CHAT_SPLIT_NARROW_QUERY } from "../pages/chat/split-layout-persistence.ts";
 import type { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import { subscribePluginHelp } from "../pages/custodian/plugin-help-state.ts";
 import { ASSISTANT_SHEET_MAX_WIDTH, createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout } from "./dock-panel-layout.ts";
-import { CUSTODIAN_PANEL_TOGGLE_EVENT, HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
+import {
+  CUSTODIAN_PANEL_TOGGLE_EVENT,
+  HOME_PANEL_TOGGLE_EVENT,
+  UI_COMMAND_EVENT,
+  type UiCommandDetail,
+} from "./panel-toggle-contract.ts";
 import "../styles/rail-header.css";
 import "../styles/assistant-panel.css";
 
@@ -51,6 +59,7 @@ export type AssistantPanelProps = {
   pageSessionKey: string;
   onNavigate?: ApplicationContext["navigate"];
   getPrimaryChatPane?: (sessionKey: string) => ChatPaneElement | undefined;
+  getPresentedChatPanes?: () => ChatPaneElement[];
   pageAgentId: string;
   pageRouteId: RouteId;
   pageRouteFailed: boolean;
@@ -84,6 +93,7 @@ export function createAssistantPanel(
   const narrowDock = matchMedia(
     `(${ASSISTANT_SHEET_MAX_WIDTH}px < width < ${MIN_PAGE_WIDTH + sidebars.home.minWidth}px)`,
   );
+  const narrowSplit = matchMedia(CHAT_SPLIT_NARROW_QUERY);
   const homeAsPage = () => props.pageRouteId === "chat" && narrowDock.matches;
   let targetScope = "";
   let refreshing = false;
@@ -109,6 +119,7 @@ export function createAssistantPanel(
     refreshing = true;
     try {
       const wasOpen = dockLayout.open;
+      const hadFocus = wasOpen && element.contains(document.activeElement);
       const scope = getContext()?.gateway.connection.gatewayUrl ?? "";
       if (scope !== targetScope) {
         targetScope = scope;
@@ -166,6 +177,9 @@ export function createAssistantPanel(
       }
       if (wasOpen && !dockLayout.open) {
         claimInput("page");
+        if (hadFocus && suppressed()) {
+          moveFocusToTargetPane(destination);
+        }
       }
       startHomeAfterPrimaryChat();
       dockLayout.syncReservation();
@@ -229,6 +243,7 @@ export function createAssistantPanel(
         listen(narrowDock, "change", refresh),
         listen(document, CHAT_ROUTE_READY_EVENT, refresh),
         listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, refresh),
+        listen(document, CHAT_PANE_LIFECYCLE_CHANGED_EVENT, inputsChanged, { capture: true }),
         listen(window, CUSTODIAN_PANEL_TOGGLE_EVENT, handleToggleRequest),
         listen(window, HOME_PANEL_TOGGLE_EVENT, handleToggleRequest),
       ];
@@ -348,21 +363,16 @@ export function createAssistantPanel(
     if (destination === "home" && homeAsPage()) {
       return true;
     }
-    const context = getContext();
     const sessionPage =
       destination === "home" ? props.pageRouteId === "chat" : isSessionRouteId(props.pageRouteId);
-    if (!context || !sessionPage) {
-      return false;
-    }
-    return showingTargetSession(destination);
+    return (
+      (sessionPage && showingTargetSession(destination)) ||
+      Boolean(targetPane(destination)) ||
+      openingInSplit(destination)
+    );
   }
 
-  function showingTargetSession(panelDestination: AssistantDestination): boolean {
-    const page = resolveUiConversationIdentity(
-      homeDefaults,
-      props.pageSessionKey,
-      props.pageAgentId,
-    );
+  function targetMatcher(panelDestination: AssistantDestination) {
     const target =
       typeof panelDestination === "string"
         ? homeTarget()
@@ -371,10 +381,67 @@ export function createAssistantPanel(
             panelDestination.params.sessionKey,
             panelDestination.params.agentId,
           );
+    return (sessionKey: string, agentId: string) => {
+      const page = resolveUiConversationIdentity(homeDefaults, sessionKey, agentId);
+      return (
+        page.sessionKey === target.sessionKey &&
+        normalizeAgentId(page.agentId) === normalizeAgentId(target.agentId)
+      );
+    };
+  }
+
+  function showingTargetSession(panelDestination: AssistantDestination): boolean {
     return (
-      page.sessionKey === target.sessionKey &&
-      normalizeAgentId(page.agentId) === normalizeAgentId(target.agentId)
+      Boolean(getContext()) &&
+      targetMatcher(panelDestination)(props.pageSessionKey, props.pageAgentId)
     );
+  }
+
+  function targetPane(panelDestination: AssistantDestination): ChatPaneElement | undefined {
+    const panes = getContext() ? props.getPresentedChatPanes?.() : undefined;
+    if (!panes?.length) {
+      return undefined;
+    }
+    const matches = targetMatcher(panelDestination);
+    return panes.find(
+      (pane) =>
+        (panelDestination !== "home" ||
+          pane.conversationPresented ||
+          pane.navigationFace !== "dashboard") &&
+        matches(pane.sessionKey ?? "", pane.agentId ?? props.pageAgentId),
+    );
+  }
+
+  function openingInSplit(panelDestination: AssistantDestination): boolean {
+    const layout = getContext()?.theme?.settings.chatSplitLayout;
+    if (
+      !layout ||
+      narrowSplit.matches ||
+      !isSessionRouteId(props.pageRouteId) ||
+      props.pageRouteFailed ||
+      props.getPresentedChatPanes?.().length !== 0
+    ) {
+      return false;
+    }
+    const matches = targetMatcher(panelDestination);
+    return layout.columns.some((column) =>
+      column.panes.some(
+        (pane) => pane.id !== layout.activePaneId && matches(pane.sessionKey, props.pageAgentId),
+      ),
+    );
+  }
+
+  function moveFocusToTargetPane(panelDestination: AssistantDestination): void {
+    const pane = targetPane(panelDestination);
+    void pane?.composerRestored?.then(() => {
+      const focused = document.activeElement;
+      if (
+        targetPane(panelDestination) === pane &&
+        (!focused || focused === document.body || element.contains(focused))
+      ) {
+        focusComposerInput(pane.composerElement, { preventScroll: true });
+      }
+    });
   }
 
   function claimInput(region: "page" | "dock"): void {
@@ -458,7 +525,7 @@ export function createAssistantPanel(
         if (destination === "home") {
           openHomePage();
         } else if (typeof destination !== "string" && destination.params.context) {
-          const pane = primaryPane();
+          const pane = targetPane(destination) ?? primaryPane();
           if (pane) {
             pane.workContextAttachment = destination.params.context;
           }
@@ -509,9 +576,27 @@ export function createAssistantPanel(
     };
   }
 
+  function resolveHomePaneSelection(sourceNode?: Node | null) {
+    const context = getContext();
+    const pane =
+      context && destination === "home" && dockLayout.restorable ? targetPane("home") : undefined;
+    return context && pane
+      ? homePaneSelection({ context, host: pane, pane, region: "page", sourceNode })
+      : undefined;
+  }
+
   function openHomePage(onNavigate?: (ready: Promise<void>) => void, target = homePage()): void {
     const context = getContext();
     if (!context || !target) {
+      return;
+    }
+    const pane = onNavigate || showingTargetSession("home") ? undefined : targetPane("home");
+    if (pane) {
+      const detail: UiCommandDetail = {
+        command: { kind: "focus", sessionKey: pane.sessionKey ?? "" },
+      };
+      window.dispatchEvent(new CustomEvent(UI_COMMAND_EVENT, { detail, cancelable: true }));
+      focusComposerInput(pane.composerElement, { preventScroll: true });
       return;
     }
     const { sessionKey, agentId } = target;
@@ -621,6 +706,7 @@ export function createAssistantPanel(
     openDestination,
     homePage,
     resolveHomePageSelection,
+    resolveHomePaneSelection,
     openHomePage,
     setOpen,
     toggle,

@@ -409,7 +409,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       : undefined;
   }
 
-  captureNavigationFace(): "chat" | "dashboard" | undefined {
+  get navigationFace(): "chat" | "dashboard" | undefined {
     const state = this.state;
     if (!state) {
       return this.routeFace;
@@ -417,8 +417,14 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     if (!isSidebarSlotVisible(state.sidebarLayout, "dashboard")) {
       return this.readSavedDashboardLayout() !== undefined ? "chat" : this.routeFace;
     }
-    this.retainDashboardPresentation(this.routeFace !== "dashboard");
     return "dashboard";
+  }
+
+  captureNavigationFace(): "chat" | "dashboard" | undefined {
+    if (this.state && isSidebarSlotVisible(this.state.sidebarLayout, "dashboard")) {
+      this.retainDashboardPresentation(this.routeFace !== "dashboard");
+    }
+    return this.navigationFace;
   }
 
   private retainDashboardPresentation(pendingRoute = false): void {

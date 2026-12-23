@@ -23,6 +23,10 @@ export function createShellViewCallbacks(host: {
             pane.presented &&
             areUiSessionKeysEquivalent(pane.sessionKey, sessionKey),
         ),
+    getPresentedChatPanes: () =>
+      (host.routeOutlet?.renderedElements?.("openclaw-chat-pane") ?? []).filter(
+        (pane) => pane.presented,
+      ),
     retryGateway: () => {
       const gateway = host.context?.gateway;
       if (gateway && !isGatewayConnectionAttemptPending(gateway.snapshot)) {

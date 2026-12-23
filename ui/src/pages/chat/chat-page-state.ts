@@ -42,6 +42,7 @@ import { observeChatCache, type ChatMessageCache } from "./session-message-cache
 import { createSessionPrefetch } from "./session-prefetch.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 import type { SplitDropZone } from "./split-drop-zone.ts";
+import { CHAT_SPLIT_NARROW_QUERY } from "./split-layout-persistence.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import {
   applyUiCommandToSplitLayout,
@@ -77,7 +78,7 @@ export function createChatPageState(
     ];
   });
   const nativeConversation = nativeEmbedHost()?.surface === "conversation";
-  const mediaQuery = window.matchMedia("(max-width: 1099px)");
+  const mediaQuery = window.matchMedia(CHAT_SPLIT_NARROW_QUERY);
   const mobileNavMediaQuery = window.matchMedia(mobileNavLayoutMediaQuery());
   const state: {
     splitLayout: ChatSplitLayout | undefined;

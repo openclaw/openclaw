@@ -1,8 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 import { formatChatWorkContext } from "../../../src/chat/work-context.js";
-import type { HomeSelectionTarget } from "../app/assistant-dock.ts";
-import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
+import { homePaneSelection, type HomeSelectionTarget } from "../app/assistant-dock.ts";
 import { registerAssistantContextEnglish } from "../i18n/locales/en-assistant-context.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -190,26 +189,9 @@ export function HomeSession(input: Partial<Props>) {
         <Show when={available()} fallback={<HomeSessionUnavailable agentId={agentId()} />}>
           <Show when={input.homeDock}>
             <HomeSelectionTargetRegistration
-              resolveSelection={(sourceNode) => {
-                const target = pane;
-                if (
-                  target?.composerElement?.disabled !== false ||
-                  (sourceNode && host.contains(sourceNode))
-                ) {
-                  return undefined;
-                }
-                return (annotation) => {
-                  if (
-                    target.composerElement?.disabled !== false ||
-                    !target.stageSelectionComment(annotation)
-                  ) {
-                    return false;
-                  }
-                  chatInputOwnerForContext(app).claim("dock");
-                  target.focusComposerInput();
-                  return true;
-                };
-              }}
+              resolveSelection={(sourceNode) =>
+                homePaneSelection({ context: app, host, pane, region: "dock", sourceNode })
+              }
             />
           </Show>
           <Show when={owner()} keyed>

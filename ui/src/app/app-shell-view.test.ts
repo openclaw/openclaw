@@ -232,9 +232,11 @@ it("passes the assistant a live lookup of the selected registered chat pane", as
   }
   pane.presented = false;
   expect(panel.getPrimaryChatPane?.("main")).toBeUndefined();
+  expect(panel.getPresentedChatPanes?.()).toEqual([]);
   pane.presented = true;
   pane.classList.remove("chat-pane-cache__pane--active");
   expect(panel.getPrimaryChatPane?.("main")).toBeUndefined();
+  expect(panel.getPresentedChatPanes?.()).toEqual([pane]);
   pane.classList.add("chat-pane-cache__pane--active");
   expect(panel.getPrimaryChatPane?.("main")).toBe(pane);
   pane.remove();

@@ -168,6 +168,10 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       deps.notify();
     },
 
+    get restorable() {
+      return suppressed && persistedOpen;
+    },
+
     hideWithoutPersisting() {
       dock.setOpen(false, false);
     },

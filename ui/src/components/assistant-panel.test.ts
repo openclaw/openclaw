@@ -12,6 +12,7 @@ import {
   type SessionNavigationIntent,
 } from "../lib/sessions/navigation-handoff.ts";
 import {
+  CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_ROUTE_READY_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "../pages/chat/chat-history-events.ts";
@@ -305,6 +306,106 @@ describe("assistant panel", () => {
     expect(home(panel)?.agentId).toBe("research");
     panel.remove();
     expect(chatInputOwnerForContext(context).current).toBe("page");
+  });
+
+  it.each(["home", "session"] as const)(
+    "hides the %s dock while any split pane shows its conversation",
+    async (kind) => {
+      const agentId = kind === "home" ? "main" : "research";
+      const target = kind === "home" ? "agent:main:home" : "agent:research:review";
+      const chatPane = (sessionKey: string, fields: Partial<ChatPaneElement> = {}) =>
+        Object.assign(document.createElement("div"), { sessionKey, agentId, ...fields });
+      const work = chatPane("agent:main:task", { agentId: "main" });
+      let panes: ChatPaneElement[] = [work];
+      const { context, panel } = await mountPanel({
+        homeAvailable: true,
+        pageRouteId: "chat",
+        pageSessionKey: "agent:main:task",
+        pageAgentId: "main",
+        getPresentedChatPanes: () => panes,
+        getPrimaryChatPane: () => work,
+      });
+      const show = async (...next: ChatPaneElement[]) => {
+        panes = next;
+        document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
+        await panel.updateComplete;
+      };
+      if (kind === "home") {
+        await openHome(panel);
+      } else {
+        openReview(context.assistantDock);
+        await panel.updateComplete;
+      }
+      expect(home(panel)?.sessionKey).toBe(target);
+
+      const shown = chatPane(target, { conversationPresented: true });
+      await show(work, shown);
+      expect(home(panel)).toBeNull();
+      expect(reserveRight()).toBe("0px");
+      expect(chatInputOwnerForContext(context).current).toBe("page");
+      await update(panel, { pageSessionKey: target, pageAgentId: agentId });
+      expect(home(panel)).toBeNull();
+      await update(panel, { pageSessionKey: "agent:main:task", pageAgentId: "main" });
+      expect(home(panel)).toBeNull();
+
+      if (kind === "session") {
+        const hint = { page: "review:board" };
+        context.assistantDock.openSession(
+          { sessionKey: target, agentId, label: "Review", context: hint },
+          {},
+        );
+        expect(shown.workContextAttachment).toMatchObject(hint);
+        expect(work.workContextAttachment).toBeUndefined();
+      }
+
+      await show(work, chatPane("agent:care:home", { agentId: "care" }));
+      expect(home(panel)?.sessionKey).toBe(target);
+    },
+  );
+
+  it("keeps Home beside its expanded dashboard in another split pane", async () => {
+    const pane = Object.assign(document.createElement("div"), {
+      sessionKey: "agent:main:home",
+      conversationPresented: false,
+      navigationFace: "dashboard" as const,
+    });
+    const { panel } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: "agent:main:task",
+      pageAgentId: "main",
+      getPresentedChatPanes: () => [pane],
+    });
+    await openHome(panel);
+    expect(home(panel)).not.toBeNull();
+    pane.conversationPresented = true;
+    document.body.dispatchEvent(new Event(CHAT_PANE_LIFECYCLE_CHANGED_EVENT));
+    await panel.updateComplete;
+    expect(home(panel)).toBeNull();
+  });
+
+  it("does not flash Home on reload before its split pane mounts", async () => {
+    const { panel, context } = await mountPanel({
+      homeAvailable: true,
+      pageRouteId: "chat",
+      pageSessionKey: "agent:main:task",
+      pageAgentId: "main",
+    });
+    await openHome(panel);
+    expect(panel.assistantPanelOpen).toBe(true);
+    const chatSplitLayout = {
+      activePaneId: "p1",
+      columnWeights: [0.5, 0.5],
+      columns: [
+        { id: "c1", paneWeights: [1], panes: [{ id: "p1", sessionKey: "agent:main:task" }] },
+        { id: "c2", paneWeights: [1], panes: [{ id: "p2", sessionKey: "agent:main:home" }] },
+      ],
+    };
+    Object.assign(context, { theme: { settings: { chatSplitLayout } } });
+    await update(panel, { getPresentedChatPanes: () => [] });
+    expect(panel.assistantPanelOpen).toBe(false);
+    await update(panel, { pageRouteId: "appearance" });
+    expect(panel.assistantPanelOpen).toBe(true);
   });
 
   it("replaces the custodian with an activation-owned session and follows navigation without restoring closed docks", async () => {

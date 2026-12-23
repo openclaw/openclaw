@@ -45,6 +45,7 @@ defineSolidBridge<AssistantPanelProps, Methods>(
       pageSessionKey: { default: "" },
       onNavigate: { default: undefined, attribute: false },
       getPrimaryChatPane: { default: undefined, attribute: false },
+      getPresentedChatPanes: { default: undefined, attribute: false },
       pageAgentId: { default: "" },
       pageRouteId: { default: "chat" },
       pageRouteFailed: { default: false, type: Boolean },

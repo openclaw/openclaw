@@ -1,0 +1,126 @@
+import type { Page } from "playwright";
+import { expect, it } from "vitest";
+import { UI_COMMAND_EVENT } from "../components/panel-toggle-contract.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { seedChatSettings, splitColumns } from "./chat-layout-fixtures.test-support.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+
+const suite = createControlUiE2eSuite({ name: "Home sidebar beside split chats" });
+const home = { key: "agent:main:main", kind: "direct", label: "Main session", updatedAt: 1 };
+const work = { key: "agent:main:work", kind: "direct", label: "Release notes", updatedAt: 4 };
+const other = { key: "agent:main:other", kind: "direct", label: "Website", updatedAt: 3 };
+const third = { key: "agent:main:third", kind: "direct", label: "Support", updatedAt: 2 };
+const sessions = [work, other, third, home];
+const composerSelector = ".agent-chat__composer-combobox textarea";
+
+async function openWork(page: Page) {
+  await installMockGateway(page, {
+    sessionKey: work.key,
+    sessions,
+    sessionTranscripts: Object.fromEntries(
+      sessions.map(({ key, label }) => [
+        key,
+        {
+          messages: Array.from({ length: 40 }, (_, index) => ({
+            role: index % 2 ? "assistant" : "user",
+            content: `${label} ${index}. ${"Check the summary before publishing. ".repeat(6)}`,
+            timestamp: index + 1,
+          })),
+        },
+      ]),
+    ),
+  });
+  await page.goto(controlUiSessionUrl(suite.server.baseUrl, work.key));
+  const cells = page.locator("openclaw-chat-page .chat-split-view__cell");
+  const panel = page.locator("openclaw-assistant-panel");
+  const homeButton = page.locator(".sidebar-footer-bar__home");
+  await cells.first().locator(composerSelector).waitFor();
+  await homeButton.click();
+  await panel.locator(composerSelector).waitFor();
+  return {
+    cells,
+    panel,
+    homeButton,
+    sheet: panel.locator(".assistant-panel"),
+    select: async (index: number) => {
+      const box = (await cells.nth(index).boundingBox())!;
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await expect.poll(() => cells.nth(index).getAttribute("aria-current")).toBe("true");
+    },
+    command: (command: object) =>
+      page.evaluate(
+        ([type, detail]) => {
+          window.dispatchEvent(new CustomEvent(type, { detail, cancelable: true }));
+        },
+        [UI_COMMAND_EVENT, { command }] as const,
+      ),
+  };
+}
+
+suite.define(() => {
+  it.each([
+    { position: "left", rows: [other, work], main: 0 },
+    { position: "right", rows: [work, other], main: 1 },
+    { position: "middle", rows: [work, other, third], main: 1 },
+  ])("keeps split chats still while Main is on the $position", async ({ rows, main }) => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      await seedChatSettings(page, suite.server.baseUrl, {
+        chatSplitLayout: splitColumns(rows, rows.indexOf(work)),
+      });
+      const { cells, command, select, sheet } = await openWork(page);
+      await select(main);
+      await command({ kind: "navigate", sessionKey: home.key });
+      await sheet.waitFor({ state: "hidden" });
+      await cells.nth(main).getByText("Main session 39.").waitFor();
+
+      const widths = await cells.first().evaluateHandle((cell) => {
+        const seen: number[] = [];
+        new ResizeObserver(() => seen.push(cell.getBoundingClientRect().width)).observe(cell);
+        return seen;
+      });
+      for (const index of [...rows.keys(), ...rows.keys()]) {
+        await select(index);
+      }
+      expect(await sheet.isVisible()).toBe(false);
+      expect(await widths.jsonValue()).toHaveLength(1);
+
+      await select(main);
+      await command({ kind: "navigate", sessionKey: other.key });
+      await sheet.waitFor();
+    });
+  });
+
+  it("returns Home to the same place after its split chat closes", async () => {
+    await suite.withPage({ viewport: { width: 1720, height: 900 } }, async ({ page }) => {
+      const { cells, command, homeButton, panel, select, sheet } = await openWork(page);
+      const draft = panel.locator(composerSelector);
+      const thread = panel.locator(".chat-thread");
+      const scrollTop = () => thread.evaluate((element) => element.scrollTop);
+      await draft.fill("Home draft");
+      const latest = await scrollTop();
+      await thread.hover();
+      await page.mouse.wheel(0, -2000);
+      await expect.poll(scrollTop).toBe(latest - 2000);
+      await draft.focus();
+
+      await command({ kind: "split", direction: "right", sessionKey: home.key });
+      await sheet.waitFor({ state: "hidden" });
+      const mainDraft = cells.nth(1).locator(composerSelector);
+      const mainFocused = () => mainDraft.evaluate((el) => el === document.activeElement);
+      await expect.poll(mainFocused).toBe(true);
+      expect(await mainDraft.inputValue()).toBe("Home draft");
+
+      await select(0);
+      await homeButton.click();
+      await expect.poll(mainFocused).toBe(true);
+      expect(await cells.nth(1).getAttribute("aria-current")).toBe("true");
+      expect(await cells.first().getByText("Release notes 39.").isVisible()).toBe(true);
+
+      await select(0);
+      await cells.nth(1).getByRole("button", { name: "Close pane", exact: true }).click();
+      await sheet.waitFor();
+      await expect.poll(() => draft.inputValue()).toBe("Home draft");
+      await expect.poll(scrollTop).toBe(latest - 2000);
+    });
+  });
+});

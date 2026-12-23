@@ -4,6 +4,8 @@ import type { ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
+  agentId?: string;
+  readonly conversationPresented?: boolean;
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly composerRestored?: Promise<void>;
   readonly headerElement?: HTMLElement | null;
@@ -13,6 +15,7 @@ export type ChatPaneElement = HTMLElement & {
   hasQueuedMessageEdit?: boolean;
   presented?: boolean;
   captureNavigationFace?: () => BoardFace | undefined;
+  readonly navigationFace?: BoardFace;
   routeFace?: BoardFace;
   sessionKey?: string;
   transcriptLoading?: boolean;
