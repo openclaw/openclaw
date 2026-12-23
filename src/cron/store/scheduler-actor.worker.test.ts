@@ -669,6 +669,28 @@ it("preserves an interrupted one-shot retry while startup admission waits", () =
   expect(scheduler.job("interrupted-retry").enabled).toBe(false);
 });
 
+it("skips only offline recurring slots when a job comes due during startup", async () => {
+  const scheduler = storedScheduler("live-startup", [
+    job("offline", now - minute, {
+      schedule: { kind: "every", everyMs: 60 * minute, anchorMs: now - minute },
+    }),
+    job("live", now, {
+      schedule: { ...cronSchedule, expr: "0 12 * * *" },
+      payload: { kind: "agentTurn", message: "Daily report" },
+    }),
+  ]);
+  const options = {
+    deferAgentWork: true,
+    snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs: true } } },
+  };
+  const started = scheduler.start(now + 1_000, { ...options, liveSinceMs: now - 1_000 });
+  expect(jobIds(started.launches)).toEqual(["live"]);
+  expect(scheduler.job("offline").state.nextRunAtMs).toBe(now + 59 * minute);
+  finishRun(scheduler.storeKey, started.launches[0]!, now + 1_200);
+  expect((await scheduler.restart(now + 2_000, options)).launches).toEqual([]);
+  expect(scheduler.job("live").state.nextRunAtMs).toBe(now + 24 * 60 * minute);
+});
+
 it("defers missed isolated and main-session work for two minutes without blocking command work", () => {
   const scheduler = storedScheduler("agent-startup", [
     job("agent", now - 3 * minute, {
