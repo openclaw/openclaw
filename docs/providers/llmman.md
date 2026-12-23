@@ -81,7 +81,7 @@ In the Control UI, pick **llmman** under **Models** → **Add provider** and ent
 
     `llmman serve` requires no arguments (an optional model argument preloads that model): it listens on `127.0.0.1:17434` and loads any pulled model on the first request that names it, then unloads it after five idle minutes. GPU acceleration (CUDA, ROCm, Vulkan, Metal) is auto-detected and the matching `llama-server` is downloaded if none is on `PATH`. Everything else is tuned through the daemon's environment: `LLMMAN_HOST` for the bind address, `LLMMAN_CONTEXT_LENGTH` for the server context, `LLMMAN_KEEP_ALIVE` for the idle unload timer (see [Advanced configuration](#advanced-configuration)).
 
-    By default llmman uses up to 262,144 tokens, capped to the model's trained context (262,144 for `qwen3.8`) and, on out-of-memory, retries with the context halved down to a 16,384 floor. `llmman ps` shows the context a loaded model actually got; keep the OpenClaw model's `contextWindow` at or below that value.
+    By default llmman uses up to 262,144 tokens, capped to the model's trained context (262,144 for `qwen3.8`) and, on out-of-memory, retries with the context halved down to a 16,384 floor. `llmman ps` shows the context a loaded model actually got. Discovered models follow it; for a model you declare, keep `contextWindow` at or below it.
 
   </Step>
   <Step title="Verify the server">
@@ -170,7 +170,7 @@ If discovery fails, OpenClaw keeps the last successful model list and reports th
 | Default tag  | `:latest` when omitted                                                                                                                                                   |
 | Capabilities | `llmman show <model>` and `POST /api/show` report `completion` plus `vision` when a companion `mmproj` projector is present; mark such models `input: ["text", "image"]` |
 | Reasoning    | Set `reasoning: true` for thinking models such as Qwen3.8; llmman returns thinking as `reasoning_content`                                                                |
-| Context      | `llmman show <model>` prints the trained context length; `llmman ps` prints the context the running server was started with                                              |
+| Context      | Discovery reads the trained and served context from `/v1/models`; `llmman show <model>` and `llmman ps` print the same                                                   |
 | Costs        | All `0`; the hosted half of a hybrid ref is billed by that provider, not tracked by OpenClaw                                                                             |
 
 ```bash
