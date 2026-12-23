@@ -242,6 +242,7 @@ const clearedOff = { ...disabledSwitch, ...clearEffort };
 const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
+const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
 it.each([
   [
@@ -263,6 +264,7 @@ it.each([
   ["zai", "glm-5.2", "off", offAsLow, clearEffort, clearedOff, null],
   ["zai", "glm-5.2", "high", {}, switchWithClear, clearedOff, null],
   ["zai", "glm-5.3", "high", highAsOff, clearEffort, clearEffort, null],
+  ["zai", "glm-5.3", "high", minimumTemplate, {}, templateOn, "low"],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
@@ -449,6 +451,19 @@ it.each([
   ["zai", "glm-5.2", "off", "extraBody", offAsLow, clearEffort, undefined, clearedOff],
   ["zai", "glm-5.2", "high", "extra_body", {}, switchWithClear],
   ["zai", "glm-5.3", "high", "extraBody", highAsOff, clearEffort],
+  [
+    "zai",
+    "glm-5.3",
+    "high",
+    "extraBody",
+    minimumTemplate,
+    {},
+    undefined,
+    {
+      ...templateOn,
+      reasoning_effort: "low",
+    },
+  ],
   [
     "qwen-token-plan",
     "qwen3.8-max",

@@ -150,8 +150,10 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           const selected =
             applied ?? (keepDisabled || configuredSwitch === false ? undefined : effort);
           if (selected) {
-            if (configuredSwitch !== undefined) {
-              applySwitch(payload, configuredSwitch);
+            // A disabled alias can turn the template off before a mandatory
+            // model replaces it with the minimum allowed effort.
+            if (configuredSwitch !== undefined || (disabled && offTarget && !applied)) {
+              applySwitch(payload, configuredSwitch ?? true);
             } else {
               delete payload.enable_thinking;
             }
@@ -180,7 +182,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       (payload, restore) => {
         const scalar = payload.reasoning_effort;
         const admitted = acceptsEdit(scalar);
-        const cleared = clearsEffort(scalar);
+        const scalarOff = scalar === "off" || scalar === "none";
         // A hook can disable the generated switch directly or through a
         // scalar. Only optional routes can honor that edit.
         const switchOff =
@@ -189,9 +191,8 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           !effort &&
           configuredSwitch === undefined &&
           configuredThinking === undefined &&
-          (scalar === undefined || cleared
-            ? switchDisabled(payload)
-            : admitted && (scalar === "off" || scalar === "none"));
+          ((admitted && scalarOff) ||
+            ((scalar === undefined || admitted) && switchDisabled(payload)));
         if (switchOff && !offTarget) {
           applySwitch(payload, false);
           payload.thinking = { type: "disabled" };
@@ -205,9 +206,10 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           (reasoningEffort !== undefined && (scalar === undefined ? !effort : !admitted))
         ) {
           restore();
-          // Enforcing the switch must not undo an independent body clear.
-          if (cleared) {
-            payload.reasoning_effort = null;
+          // Repairing the switch must not undo an independent body clear
+          // or a proxy-specific effort admitted by the account.
+          if (clearsEffort(scalar) || (switchOff && admitted && !scalarOff)) {
+            payload.reasoning_effort = scalar;
           }
         } else if (configuredSwitch) {
           applySwitch(payload, true);
