@@ -3,12 +3,14 @@ import { expect, it, vi } from "vitest";
 import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
 import { VERSION } from "../../version.js";
 import { readNodeUpdateStatus } from "../node-registry-private.js";
+import { createClient } from "./devices.test-support.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { expectNodeFailure, invokeNodeRequest } from "./nodes.invoke.test-support.js";
 import { nodePairingHandlers } from "./nodes.pairing.js";
+import type { GatewayClient } from "./types.js";
 
-const requestUpdate = (h: NodeEventHarness) =>
-  invokeNodeRequest(nodePairingHandlers["node.update"]!, h.context, null, "node.update", {
+const requestUpdate = (h: NodeEventHarness, client: GatewayClient | null = null) =>
+  invokeNodeRequest(nodePairingHandlers["node.update"]!, h.context, client, "node.update", {
     nodeId: "node-1",
   });
 const connect = (h: NodeEventHarness, connId: string, version: string) =>
@@ -53,6 +55,18 @@ it("refuses a node that is offline or does not advertise updates", async () => {
     ),
   });
   expect(status(h)).toBeUndefined();
+});
+
+it("tells a caller who is not an admin how to update another device", async () => {
+  const h = new NodeEventHarness();
+  const send = vi.spyOn(connect(h, "old", "2026.1.1").socket, "send");
+  send.mockClear();
+  const client = createClient(["operator.pairing"], "other-device", { isDeviceTokenAuth: true });
+  expectNodeFailure(await requestUpdate(h, client), {
+    message:
+      "Only an admin can update another device from here. On the device, stop the node, run openclaw update, then start the node again.",
+  });
+  expect(send).not.toHaveBeenCalled();
 });
 
 it("refuses an update that Gateway policy denies without asking the node", async () => {
