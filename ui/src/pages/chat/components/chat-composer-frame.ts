@@ -1,4 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { EnvironmentsListResult } from "../../../../../packages/gateway-protocol/src/schema/environments.ts";
+import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import {
   normalizeChatSendShortcut,
   patchSettings,
@@ -95,7 +97,9 @@ export function createChatComposerContext(
     ? { phase: "in-progress" as const }
     : props.runStatus;
   const draftKey = composerDraftKey(props);
-  if (state.composerDraftScope !== null && state.composerDraftScope.key !== draftKey) {
+  const draftScopeChanged =
+    state.composerDraftScope !== null && state.composerDraftScope.key !== draftKey;
+  if (draftScopeChanged) {
     state.restoreComposerFocus ||= composerInput.composerInputHasFocus(state.composerTextarea);
     state.textareaRef?.();
     state.composerComposing = false;
@@ -139,13 +143,11 @@ export function createChatComposerContext(
   const assistantName = props.assistantName || "OpenClaw";
   const inProgressLabel = props.waitingApproval
     ? t("chat.waitingForApproval")
-    : submittedProgress?.sendState === "waiting-model"
-      ? t("chat.composer.preparingModel")
-      : streaming
-        ? t("chat.composer.responding", { name: assistantName })
-        : sendingForCurrentSession || submittedProgress
-          ? t("chat.composer.sendingMessage")
-          : t("chat.composer.working", { name: assistantName });
+    : streaming
+      ? t("chat.composer.responding", { name: assistantName })
+      : sendingForCurrentSession || submittedProgress
+        ? t("chat.composer.sendingMessage")
+        : t("chat.composer.working", { name: assistantName });
   const cancellationCaveat =
     composerRunStatus?.phase === "interrupted" && composerRunStatus.localModelMayStillBeFinishing
       ? t("chat.composer.localCancellationCaveat")
@@ -185,8 +187,30 @@ export function createChatComposerContext(
     refreshCommands: props.onSlashIntent,
     getSkillCommands: props.getSkillCommands,
   };
+  const client = props.gatewayClient;
+  const agentId = props.currentAgentId;
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments:
+      props.connected && client && agentId && hasOperatorAdminAccess(client.auth)
+        ? async () =>
+            (
+              await client.request<EnvironmentsListResult>("environments.list", {
+                agentId,
+                includeProfiles: false,
+              })
+            ).environments
+        : undefined,
+    commitDraft: (next) => {
+      const mentions = getMentions();
+      commitMenuDraft(
+        next,
+        mentions.length
+          ? updateHumanMentions(props.getDraft?.() ?? props.draft, next, mentions)
+          : undefined,
+      );
+    },
+    commandFilter: (command) => command.key !== "steer" || props.canSteerNow !== false,
     resolveArgOptions: (command) => resolveChatSlashCommandArgOptions(command, props),
     runCommand: () => submitDraft(props.getDraft?.() ?? props.draft),
     canRun: (inline, command, args = "") =>
@@ -224,6 +248,7 @@ export function createChatComposerContext(
     sendShortcut === "enter" &&
     showAbortableUi &&
     !props.suggestionComposer &&
+    props.canSteerNow !== false &&
     props.followUpMode !== undefined &&
     props.followUpMode !== "interrupt"
       ? props.followUpMode === "steer"
@@ -247,6 +272,7 @@ export function createChatComposerContext(
     !(getMentions().length > 0 && (mentionsUnsupported || draft.trimStart().startsWith("/"))) &&
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
+    !state.slashMenu.state.pendingSkillPick &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
     (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
     (props.connected ||
@@ -303,17 +329,11 @@ export function createChatComposerContext(
       void goalComposer.submit(submissionAction);
       return true;
     }
-    const audio = state.dictation?.takeClip(draft);
-    const completion = audio
-      ? props.onSend(followUpModeOverride, submissionAction, audio)
-      : props.onSend(followUpModeOverride, submissionAction);
+    const completion = props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
     if (completion) {
-      void completion
-        .then(settleSubmittedCommandMenus, () => undefined)
-        .finally(() => audio?.discard());
+      void completion.then(settleSubmittedCommandMenus, () => undefined);
     } else {
-      audio?.discard();
       settleSubmittedCommandMenus();
     }
     return true;
@@ -413,7 +433,6 @@ export function createChatComposerContext(
     if (target !== state.composerTextarea) {
       return;
     }
-    state.dictation?.discardClip();
     const hasInputIntent = consumeComposerInputIntent(state, draftKey);
     if (state.composerComposing || event.isComposing) {
       interaction.setComposition({ key: draftKey, value: target.value });
@@ -534,11 +553,6 @@ export function createChatComposerContext(
     state,
     devicePicker,
     interaction.setError,
-    !sendingForCurrentSession &&
-      !streaming &&
-      !showAbortableUi &&
-      !runWorking &&
-      !props.submitPending,
   );
   const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
   const handleDictationStart = () => {
@@ -596,7 +610,10 @@ export function createChatComposerContext(
     onDirectDictationStart: handleDictationStart,
   };
   const clearSlashMenu =
-    props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think";
+    draftScopeChanged ||
+    ((!props.connected || !canCompose) &&
+      (state.slashMenu.state.slashMenuOpen || state.slashMenu.state.pendingSkillPick !== null)) ||
+    (props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think");
   const emojiEnabled =
     canCompose &&
     !state.composerComposing &&

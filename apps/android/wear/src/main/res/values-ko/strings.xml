@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"제어"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"음성 대화"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"워치 오디오 실패"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"다른 앱이 오디오를 사용해 중단되었습니다. 다시 시도하려면 실시간을 탭하세요."</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"마이크 권한 필요"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"설정 열기"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"받아쓰기"</string>

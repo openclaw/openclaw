@@ -1,32 +1,21 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { plainTextProviderRejection } from "./provider-rejection-text.js";
+import { OVERRIDE_CODES } from "./provider-run-failure-shape.js";
 
 export const RUN_FAILURE_FALLBACK_SUMMARY = "Your request couldn't be completed.";
 
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
 
-const RUN_FAILURE_CAUSE_CODES = [
-  HARNESS_UPDATE_REQUIRED_CODE,
-  "api_key_rejected",
-  "api_key_expired",
-  "free_tier_client_restricted",
-  "item_conflict",
-] as const;
-
 export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
-  providerRuntimeFailureKind?:
-    | "connection"
-    | "dns"
-    | "dictation_too_large"
-    | "dictation_context_too_large";
+  providerRuntimeFailureKind?: "connection" | "dns";
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
-  code?: (typeof RUN_FAILURE_CAUSE_CODES)[number];
+  code?: typeof HARNESS_UPDATE_REQUIRED_CODE | (typeof OVERRIDE_CODES)[number];
 };
 
 const RUN_FAILURE_RECOVERIES = [
@@ -137,22 +126,25 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
     source.httpStatus <= 599
       ? source.httpStatus
       : undefined;
-  const kind = source?.providerRuntimeFailureKind;
-  const connectionFailure = kind === "connection" || kind === "dns";
   const providerRuntimeFailureKind =
-    connectionFailure || kind === "dictation_too_large" || kind === "dictation_context_too_large"
-      ? kind
+    source?.providerRuntimeFailureKind === "connection" ||
+    source?.providerRuntimeFailureKind === "dns"
+      ? source.providerRuntimeFailureKind
       : undefined;
-  const code = RUN_FAILURE_CAUSE_CODES.find(
-    (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
-  );
+  const code =
+    source?.code === HARNESS_UPDATE_REQUIRED_CODE ||
+    source?.providerErrorCode === HARNESS_UPDATE_REQUIRED_CODE
+      ? HARNESS_UPDATE_REQUIRED_CODE
+      : OVERRIDE_CODES.find(
+          (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
+        );
   return provider
     ? {
         provider,
         ...(model && { model }),
         ...(failoverReason && { failoverReason }),
         ...(providerRuntimeFailureKind && { providerRuntimeFailureKind }),
-        ...(connectionFailure && httpStatus !== undefined && { httpStatus }),
+        ...(providerRuntimeFailureKind && httpStatus !== undefined && { httpStatus }),
         ...(failoverReason === "rate_limit" &&
         rateLimitResetAt !== undefined &&
         rateLimitResetAt > 0

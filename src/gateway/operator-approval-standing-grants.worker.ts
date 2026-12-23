@@ -178,7 +178,11 @@ export function mintCronStandingGrantLocked(
   const jobRow = jobRows[0]!;
   const loaded = loadedCronStoreFromRows(jobRows);
   const job = loaded.store.jobs.find((entry) => entry.id === params.cronJobId);
-  if (!job || resolveCronJobConfigRevision(job) !== params.jobConfigRevision) {
+  if (
+    !job ||
+    job.openClawIdSuspension ||
+    resolveCronJobConfigRevision(job) !== params.jobConfigRevision
+  ) {
     return;
   }
   const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(job);
@@ -306,7 +310,10 @@ export function lookupCronStandingGrantInDatabase(
     if (!job) {
       return { outcome: "job-missing" };
     }
-    if (resolveCronJobConfigRevision(job) !== grant.job_config_revision) {
+    if (
+      job.openClawIdSuspension ||
+      resolveCronJobConfigRevision(job) !== grant.job_config_revision
+    ) {
       return { outcome: "job-revision-changed" };
     }
     const jobRow = jobRows[0]!;

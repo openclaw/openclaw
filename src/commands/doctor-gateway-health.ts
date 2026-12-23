@@ -36,6 +36,7 @@ import {
   readGatewayRecentCrashesAsync,
 } from "../infra/gateway-boot-lifecycle.js";
 import { formatGatewayCrash, type GatewayCrashRecord } from "../infra/gateway-crash.js";
+import { formatOpenClawPathLookupCommand } from "../infra/openclaw-path-lookup.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   formatSecretDegradationRetryHint,
@@ -459,7 +460,7 @@ export async function checkGatewayHealth(params: {
       note(
         [
           `This command is OpenClaw ${VERSION}; the running Gateway is OpenClaw ${gatewayVersion}.`,
-          "Check `openclaw --version`, `which openclaw`, and `openclaw gateway status --deep`.",
+          `Check \`openclaw --version\`, \`${formatOpenClawPathLookupCommand()}\`, and \`openclaw gateway status --deep\`.`,
           "If this mismatch is unexpected, update PATH so `openclaw` points to the version you want, or reinstall the Gateway service from that same OpenClaw install.",
         ].join("\n"),
         "OpenClaw version mismatch",

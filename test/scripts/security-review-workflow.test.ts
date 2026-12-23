@@ -855,7 +855,7 @@ describe("security review ownership", () => {
     ].map((path) => ({ path, owners: [] })),
     ...[
       ".github/workflows/openclaw-npm-release.yml",
-      "docs/reference/RELEASING.md",
+      "contributing/reference/RELEASING.md",
       "scripts/openclaw-npm-publish.sh",
       "scripts/openclaw-npm-release-check.ts",
       "scripts/release-check.ts",

@@ -3,7 +3,7 @@ import { t } from "../../i18n/index.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -14,6 +14,7 @@ import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
+import { snapshotChatAttachments } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
@@ -25,17 +26,14 @@ import {
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
+import { goalEditDrafts } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
-import {
-  activeChatInputRecall,
-  chatDraftForPersistence,
-  setChatInputDraft,
-} from "./input-history.ts";
+import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -44,11 +42,6 @@ import {
 } from "./render-lifecycle.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
-
-const goalEditRecalls = new WeakMap<
-  ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall">
->();
 
 type ChatRenderLifecycleScope = Set<() => void>;
 
@@ -70,7 +63,6 @@ export function createChatState<TState extends ChatPageHost>(
   },
   onStateChange?: () => void,
   onQueuedMessageDiscarded?: (item: ChatQueueItem) => void,
-  discardDraftRecording?: () => void,
 ) {
   let stateValue: TState | undefined;
   const emptyMentions: readonly HumanMention[] = [];
@@ -126,22 +118,30 @@ export function createChatState<TState extends ChatPageHost>(
       if (mode?.action === "edit") {
         const recall = activeChatInputRecall(state);
         const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
-        if (recall) {
-          goalEditRecalls.set(edit, {
-            ...mode.previousDraft,
-            chatInputRecall: { ...recall, pending: undefined },
-          });
-        }
+        goalEditDrafts.set(edit, {
+          ...mode.previousDraft,
+          chatAttachments: snapshotChatAttachments(state.chatAttachments),
+          ...(recall ? { chatInputRecall: { ...recall, pending: undefined } } : {}),
+        });
         state.chatGoalDraftMode = edit;
         state.chatMentions = emptyMentions;
         state.chatInputRecall = undefined;
       } else {
         state.chatGoalDraftMode = mode;
         if (current?.action === "edit") {
-          const recall = goalEditRecalls.get(current);
-          const draft = recall ?? current.previousDraft;
-          setChatInputDraft(state, draft.chatMessage, draft.chatMentions);
-          state.chatInputRecall = recall?.chatInputRecall;
+          const snapshot = goalEditDrafts.get(current);
+          const draft = snapshot ?? current.previousDraft;
+          state.chatMessage = draft.chatMessage;
+          state.chatMentions = draft.chatMentions;
+          state.chatInputRecall = snapshot?.chatInputRecall;
+          if (snapshot) {
+            const originalIds = new Set(snapshot.chatAttachments.map(({ id }) => id));
+            state.chatAttachments = [
+              ...snapshot.chatAttachments,
+              ...state.chatAttachments.filter(({ id }) => !originalIds.has(id)),
+            ];
+            goalEditDrafts.delete(current);
+          }
         }
       }
       composerPersistence.schedule();
@@ -319,14 +319,9 @@ export function createChatState<TState extends ChatPageHost>(
           },
         ),
       );
-      state.discardDraftRecording = () => {
-        if (!disposed && stateValue === state) {
-          discardDraftRecording?.();
-        }
-      };
       const commitDraftChange = state.handleChatDraftChange;
-      state.handleChatDraftChange = (...args) => {
-        commitDraftChange(...args);
+      state.handleChatDraftChange = (next, mentions) => {
+        commitDraftChange(next, mentions);
         composerPersistence.schedule();
         publishComposerDraft();
       };
@@ -411,7 +406,10 @@ export function createChatState<TState extends ChatPageHost>(
 
   function privateDraftSource(state: TState, draft = chatDraftForPersistence(state)) {
     if (
-      isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey)) &&
+      isIncognitoComposerScope(
+        state,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+      ) &&
       (draft.chatMessage ||
         state.chatAttachments.length ||
         state.chatGoalDraftMode ||

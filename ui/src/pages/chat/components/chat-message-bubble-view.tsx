@@ -136,6 +136,7 @@ export function GroupedMessage(props: {
                   <div
                     class={state().bubbleClasses}
                     ref={[bindEntry]}
+                    aria-busy={props.options.pendingDelivery ? "true" : undefined}
                     data-message-id={props.messageKey}
                     data-file-session-key={props.options.fileLinkSessionKey}
                     data-entry-id={props.options.entryId || undefined}
@@ -225,6 +226,11 @@ export function GroupedMessage(props: {
                     </Show>
                     {props.reactions}
                   </div>
+                  <Show when={props.options.pendingDelivery}>
+                    <span class="chat-pending-description sr-only">
+                      {t("chat.queue.states.waitingToSend")}
+                    </span>
+                  </Show>
                   <Show when={readMessageWorkContext(state().message)}>
                     <MessageWorkContext message={state().message} />
                   </Show>
@@ -511,25 +517,6 @@ function BubbleContents(props: ContentProps) {
           <SubmittedAppContext message={props.state().message} />
           <div class="chat-message-avatar-anchor">
             <MessageText {...props} />
-            <Show
-              when={
-                asNullableRecord(asNullableRecord(props.state().message)?.["__openclaw"])
-                  ?.dictationAudioSent === true
-              }
-            >
-              <openclaw-tooltip
-                prop:content={t("chat.messages.dictationAudioSent")}
-                prop:openOnClick={true}
-              >
-                <button
-                  class="chat-dictation-receipt"
-                  type="button"
-                  aria-label={t("chat.messages.dictationAudioSent")}
-                >
-                  <Icon name="audioLines" />
-                </button>
-              </openclaw-tooltip>
-            </Show>
             <MessageAvatar render={props.options.avatar} />
           </div>
         </Show>

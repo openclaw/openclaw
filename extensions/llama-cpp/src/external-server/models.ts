@@ -1,4 +1,8 @@
 import {
+  hasDefaultedInput,
+  readLiveModelAudioInputDecision,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
   type ModelProviderConfig,
@@ -9,7 +13,11 @@ import {
 } from "openclaw/plugin-sdk/provider-setup";
 import { asPositiveSafeInteger } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
-import { normalizeLlamaServerProviderConfig, resolveLlamaServerEndpoint } from "./endpoint.js";
+import {
+  matchesLlamaServerModelEndpoint,
+  normalizeLlamaServerProviderConfig,
+  resolveLlamaServerEndpoint,
+} from "./endpoint.js";
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -31,6 +39,13 @@ type LlamaServerModelWire = Record<string, unknown> & {
   architecture?: {
     input_modalities?: unknown;
   };
+  input_modalities?: unknown;
+  inputModalities?: unknown;
+  capabilities?: {
+    audio?: unknown;
+    audio_input?: unknown;
+    audioInput?: unknown;
+  };
 };
 
 type LlamaServerPropsWire = Record<string, unknown> & {
@@ -49,7 +64,7 @@ type LlamaServerPropsWire = Record<string, unknown> & {
 };
 
 export type LlamaServerDiscoveredModel = {
-  config: ModelDefinitionConfig & { input: Array<"text" | "image"> };
+  config: ModelDefinitionConfig;
   status: LlamaServerModelStatus;
   failed: boolean;
 };
@@ -73,15 +88,37 @@ function resolveMaxTokens(props: LlamaServerPropsWire | undefined, contextWindow
   return Math.min(advertised ?? resolveDefaultModelMaxTokens(contextWindow), contextWindow);
 }
 
+function resolveAudioDecision(
+  row: LlamaServerModelWire,
+  props: LlamaServerPropsWire | undefined,
+): boolean | undefined {
+  const audioDecision = readLiveModelAudioInputDecision(row);
+  const runtimeAudio = props?.modalities?.audio;
+  if (audioDecision === false || runtimeAudio === false) {
+    return false;
+  }
+  return audioDecision ?? (runtimeAudio === true ? true : undefined);
+}
+
 function resolveInput(
   row: LlamaServerModelWire,
   props: LlamaServerPropsWire | undefined,
-): Array<"text" | "image"> {
-  const advertised = row.architecture?.input_modalities;
-  const supportsImage =
-    (Array.isArray(advertised) && advertised.includes("image")) ||
-    props?.modalities?.vision === true;
-  return supportsImage ? ["text", "image"] : ["text"];
+): ModelDefinitionConfig["input"] {
+  const advertised = new Set(
+    [row.input_modalities, row.inputModalities, row.architecture?.input_modalities]
+      .filter(Array.isArray)
+      .flat(),
+  );
+  const supportsImage = advertised.has("image") || props?.modalities?.vision === true;
+  const supportsAudio = resolveAudioDecision(row, props) === true;
+  const input: ModelDefinitionConfig["input"] = ["text"];
+  if (supportsImage) {
+    input.push("image");
+  }
+  if (supportsAudio) {
+    input.push("audio");
+  }
+  return input;
 }
 
 function buildCompat(
@@ -108,6 +145,36 @@ function buildCompat(
   };
 }
 
+// A template can read enable_thinking but then overwrite an explicit
+// choice. Only recognize assignments that keep both true and false.
+function preservesThinkingChoice(statement: string): boolean {
+  const tail = /^set\s+enable_thinking\s*=\s*enable_thinking\b(.*)$/su.exec(statement)?.[1]?.trim();
+  if (tail === undefined) {
+    return false;
+  }
+  if (
+    !tail ||
+    /^if\s+enable_thinking\s+is\s+defined\s+else\s+.+$/su.test(tail) ||
+    /^(?:is\s+true|and\s+[Tt]rue|or\s+[Ff]alse)$/u.test(tail)
+  ) {
+    return true;
+  }
+  const args = /^\|\s*(?:default|d)\s*\((.*)\)$/su.exec(tail)?.[1];
+  if (args === undefined) {
+    return false;
+  }
+  const [fallback, mode, extra] = args.split(",", 3).map((arg) => arg.trim());
+  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse)$/u.exec(fallback ?? "")?.[1];
+  if (!value || extra !== undefined) {
+    return false;
+  }
+  // With boolean=true, default() replaces even an explicit false.
+  if (mode === undefined || /^(?:boolean\s*=\s*)?[Ff]alse$/u.test(mode)) {
+    return true;
+  }
+  return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
+}
+
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -131,8 +198,7 @@ function hasThinkingSwitch(template: unknown): boolean {
       raw = statement === "raw";
     } else if (!raw) {
       if (
-        (/^set\s+enable_thinking\b/u.test(statement) &&
-          !/^set\s+enable_thinking\s*=\s*enable_thinking\b/u.test(statement)) ||
+        (/^set\s+enable_thinking\b/u.test(statement) && !preservesThinkingChoice(statement)) ||
         (/^(?:macro|for|with)\s/u.test(statement) && /\benable_thinking\b/u.test(statement))
       ) {
         return false;
@@ -242,6 +308,7 @@ export function mapLlamaServerModel(
     compat.defaultThinkingLevel = "off";
     compat.thinkingFormat = "qwen-chat-template";
   }
+  const audioDecision = resolveAudioDecision(row, props);
   return {
     config: {
       id,
@@ -249,6 +316,7 @@ export function mapLlamaServerModel(
       ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: compat.supportsReasoningEffort === true || binaryThinking,
       input: resolveInput(row, props),
+      ...(audioDecision === false ? { inference: { chat: true, audioInput: false } } : {}),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
       contextWindow,
       contextTokens,
@@ -278,15 +346,48 @@ export function buildLlamaServerProviderConfig(params: {
     discoveredById.delete(configured.id);
     const matchesRoute =
       (!configured.api || configured.api === "openai-completions") &&
-      resolveLlamaServerEndpoint(configured.baseUrl?.trim() || baseUrl).inferenceBaseUrl ===
-        baseUrl;
-    return discovered && matchesRoute
-      ? Object.assign({}, discovered, configured, {
-          contextWindow: configured.contextWindow ?? discovered.contextWindow,
-          contextTokens: configured.contextTokens ?? discovered.contextTokens,
-          compat: { ...discovered.compat, ...configured.compat },
-        })
-      : configured;
+      matchesLlamaServerModelEndpoint(configured.baseUrl, baseUrl);
+    if (!discovered || !matchesRoute) {
+      return configured;
+    }
+    const deniedAudio =
+      discovered.inference?.chat === false || discovered.inference?.audioInput === false;
+    const baseInput = hasDefaultedInput(configured)
+      ? discovered.input
+      : (configured.input ?? discovered.input);
+    const filteredInput = baseInput.filter((modality) => modality !== "audio");
+    const mergedInput: ModelDefinitionConfig["input"] = deniedAudio
+      ? filteredInput.length > 0
+        ? filteredInput
+        : ["text"]
+      : baseInput;
+    const mergedInference: ModelDefinitionConfig["inference"] = deniedAudio
+      ? {
+          ...configured.inference,
+          ...discovered.inference,
+          chat: discovered.inference?.chat !== false && configured.inference?.chat !== false,
+          ...(discovered.inference?.chat === false ? {} : { audioInput: false }),
+        }
+      : discovered.input.includes("audio") && configured.inference?.audioInput === false
+        ? (() => {
+            const { audioInput: _staleAudioInput, ...rest } = configured.inference;
+            return rest.chat && rest.chatEvidence === undefined && rest.decision === undefined
+              ? undefined
+              : rest;
+          })()
+        : (configured.inference ?? discovered.inference);
+    const merged = Object.assign({}, discovered, configured, {
+      input: mergedInput,
+      contextWindow: configured.contextWindow ?? discovered.contextWindow,
+      contextTokens: configured.contextTokens ?? discovered.contextTokens,
+      compat: { ...discovered.compat, ...configured.compat },
+    });
+    if (mergedInference) {
+      merged.inference = mergedInference;
+    } else {
+      delete merged.inference;
+    }
+    return merged;
   });
   models.push(...discoveredById.values());
   return normalizeLlamaServerProviderConfig(

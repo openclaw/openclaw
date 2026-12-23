@@ -150,7 +150,7 @@ function parseCatalogRoute(value: unknown): CatalogRoute | undefined {
 
 function parseCatalogInput(
   value: unknown,
-  api?: ModelDefinitionConfig["api"],
+  endpointSpecific = false,
 ): ModelDefinitionConfig["input"] | undefined {
   if (value === undefined) {
     return undefined;
@@ -165,12 +165,7 @@ function parseCatalogInput(
   }
   const input = value.filter(
     (modality): modality is "text" | "image" | "audio" =>
-      modality === "text" ||
-      modality === "image" ||
-      (modality === "audio" &&
-        (api === "openai-responses" ||
-          api === "openai-completions" ||
-          api === "google-generative-ai")),
+      modality === "text" || modality === "image" || (endpointSpecific && modality === "audio"),
   );
   return input.length > 0 ? input : ["text"];
 }
@@ -541,7 +536,7 @@ function buildRoutedModel(
     ...(Object.keys(compat).length > 0 ? { compat } : {}),
     ...(nativeFacts?.mediaInput ? { mediaInput: nativeFacts.mediaInput } : {}),
     ...(identityFacts?.family ? { family: identityFacts.family } : {}),
-    input: parseCatalogInput(endpointFacts?.input, api) ??
+    input: parseCatalogInput(endpointFacts?.input, true) ??
       parseCatalogInput(row?.input) ??
       identityFacts?.input ?? ["text"],
     cost: pricing

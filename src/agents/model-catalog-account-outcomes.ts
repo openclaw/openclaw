@@ -17,6 +17,22 @@ function indexListing(ids: readonly string[]): ReadonlySet<string> {
   return indexed;
 }
 
+export function retainFailedAudioScope(
+  outcome: ProviderCatalogOutcome,
+  previous: readonly ProviderCatalogOutcome[] | undefined,
+): ProviderCatalogOutcome {
+  if (outcome.status === "ready" || outcome.modelAudioInput) {
+    return outcome;
+  }
+  const scope = previous?.find(
+    (prior) =>
+      prior.provider === outcome.provider &&
+      (outcome.profileId === undefined || prior.profileId === outcome.profileId) &&
+      prior.modelAudioInput,
+  )?.modelAudioInput;
+  return scope ? { ...outcome, modelAudioInput: { ...scope, byModel: {} } } : outcome;
+}
+
 export function createAccountCatalogOutcomes(initial: readonly ProviderCatalogOutcome[] = []) {
   const outcomes = [...initial];
   const accountListings = new Map<string, ReadonlySet<string>[]>();
@@ -54,7 +70,7 @@ export function createAccountCatalogOutcomes(initial: readonly ProviderCatalogOu
         0,
         outcomes.length,
         ...outcomes.filter((outcome) => !matches(outcome)),
-        ...next,
+        ...next.map((outcome) => retainFailedAudioScope(outcome, previous)),
       );
       accountListings.delete(keyOf(provider, profileId));
       return true;

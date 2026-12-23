@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
@@ -189,11 +190,7 @@ describe("Windows command execution", () => {
     vi.resetModules();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
 
   it("ignores ComSpec when selecting the Windows command wrapper", async () => {
     vi.stubEnv("ComSpec", "C:\\workspace\\evil\\cmd.exe");

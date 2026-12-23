@@ -18,6 +18,10 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
+import {
+  resolveSessionChannelModelRef,
+  shouldClearSessionModelPin,
+} from "../../gateway/session-utils-model-selection.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
@@ -60,6 +64,7 @@ import {
   withOptions,
 } from "./directive-handling.shared.js";
 import {
+  resolveFallbackThinkingPolicy,
   findSelectedCatalogEntry,
   prepareReplyThinkingProfile,
   prepareModelSelectionRuntime,
@@ -183,11 +188,25 @@ export async function handleDirectiveOnly(
   if (modelResolution.errorText) {
     return rejectModelTransaction(modelResolution.errorText);
   }
-  const { modelSelection, profileOverride } = modelResolution;
+  const { modelSelection: requested, profileOverride } = modelResolution;
+  const modelSelection = requested?.resetToDefault
+    ? {
+        ...requested,
+        ...resolveSessionChannelModelRef({
+          ...params,
+          entry: sessionEntry,
+          agentPolicy: params.modelPolicy,
+          operatorPolicy: params.operatorAuthority?.modelPolicy,
+        }),
+      }
+    : requested;
   if (modelSelection && isModelSelectionLocked(sessionEntry)) {
     return rejectModelTransaction(MODEL_SELECTION_LOCKED_MESSAGE);
   }
 
+  if (modelSelection) {
+    modelSelection.isDefault = shouldClearSessionModelPin(modelSelection, sessionEntry, params);
+  }
   const resolvedProvider = modelSelection?.provider ?? provider;
   const resolvedModel = modelSelection?.model ?? model;
   if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
@@ -245,6 +264,27 @@ export async function handleDirectiveOnly(
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
   };
+  const requestedLevel = directives.thinkLevel;
+  const needsThinkingPolicy =
+    directives.hasThinkDirective &&
+    !directives.clearThinkLevel &&
+    (!requestedLevel || !isThinkingLevelSupported({ ...thinkingPolicy, level: requestedLevel }));
+  const fallback =
+    !modelSelection && needsThinkingPolicy
+      ? await resolveFallbackThinkingPolicy({
+          selectedProvider: resolvedProvider,
+          selectedModel: resolvedModel,
+          config: params.cfg,
+          sessionEntry: prospectiveSessionEntry,
+          agentId: activeAgentId,
+          sessionKey: runtimePolicySessionKey,
+          catalog: thinkingCatalog,
+          resolveThinkingCatalog: params.resolveThinkingCatalog,
+        })
+      : undefined;
+  const active = fallback ?? thinkingPolicy;
+  const thinkingOptions = () =>
+    formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime);
   const speedModel = resolveSessionSpeedModelRef(params.cfg, sessionEntry, activeAgentId);
   const speedModelChanged =
     modelSelection && speedModel && !sameModelRoute(modelSelection, speedModel);
@@ -263,41 +303,38 @@ export async function handleDirectiveOnly(
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
     if (!directives.rawThinkLevel) {
-      // A combined /model and /think query hasn't committed the switch. The
-      // current default still describes the old route, but saved effort wins.
+      const targetModel = fallback ?? modelSelection;
+      const row = fallback ? fallback.row : selectedCatalogEntry;
       const target =
-        modelSelection && !sessionEntry.thinkingLevel && thinkingRuntime
+        targetModel && !sessionEntry.thinkingLevel && active.agentRuntime
           ? resolveThinkingDefault({
-              ...thinkingPolicy,
+              ...active,
               cfg: params.cfg,
               agentId: activeAgentId,
-              model: modelSelection.model,
-              catalogResolver: selectedCatalogEntry ? () => selectedCatalogEntry : undefined,
+              model: targetModel.model,
+              catalogResolver: row ? () => row : undefined,
               preparedModelProfile: prepareReplyThinkingProfile({
                 cfg: params.cfg,
                 agentId: activeAgentId,
                 sessionEntry: prospectiveSessionEntry,
-                provider: resolvedProvider,
-                model: modelSelection.model,
-                agentRuntime: thinkingRuntime,
-                row: selectedCatalogEntry,
+                provider: active.provider,
+                model: targetModel.model,
+                agentRuntime: active.agentRuntime,
+                row,
               }),
             })
           : currentThinkLevel;
       const level = resolveSupportedThinkingLevel({
-        ...thinkingPolicy,
+        ...active,
         level: target ?? "off",
       });
       return acknowledgeIgnoredDirective(
-        withOptions(
-          `Current thinking level: ${level}.`,
-          `default, ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}`,
-        ),
+        withOptions(`Current thinking level: ${level}.`, `default, ${thinkingOptions()}`),
         "hasThinkDirective",
       );
     }
     return acknowledgeIgnoredDirective(
-      `Unrecognized thinking level "${directives.rawThinkLevel}". Valid levels: default, ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}.`,
+      `Unrecognized thinking level "${directives.rawThinkLevel}". Valid levels: default, ${thinkingOptions()}.`,
       "hasThinkDirective",
     );
   }
@@ -415,15 +452,12 @@ export async function handleDirectiveOnly(
   }
 
   if (
-    directives.hasThinkDirective &&
-    directives.thinkLevel &&
-    !isThinkingLevelSupported({
-      ...thinkingPolicy,
-      level: directives.thinkLevel,
-    })
+    needsThinkingPolicy &&
+    requestedLevel &&
+    (!fallback || !isThinkingLevelSupported({ ...fallback, level: requestedLevel }))
   ) {
     return rejectModelTransaction(
-      `Thinking level "${directives.thinkLevel}" is not supported for ${resolvedProvider}/${resolvedModel}. Use one of: ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}.`,
+      `Thinking level "${directives.thinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${thinkingOptions()}.`,
     );
   }
 
@@ -521,7 +555,7 @@ export async function handleDirectiveOnly(
       }
     }
     if (
-      modelSelection &&
+      requested &&
       params.canPersistStickyModelSelection === true &&
       params.stickyModelSelectionTarget
     ) {
@@ -531,7 +565,7 @@ export async function handleDirectiveOnly(
       }
       configuredDefaultUpdate = persistStickyModelSelectionBestEffort({
         agentId: activeAgentId,
-        model: `${modelSelection.provider}/${modelSelection.model}`,
+        model: `${requested.provider}/${requested.model}`,
         target: params.stickyModelSelectionTarget,
       });
     }
@@ -567,6 +601,7 @@ export async function handleDirectiveOnly(
         ),
         ...(modelSelection && modelSelectionUpdated
           ? {
+              explicitModelSelection: true,
               nextProvider: modelSelection.provider,
               nextModel: modelSelection.model,
               nextRouteResolution: "resolved",

@@ -175,20 +175,6 @@ it("fingerprints input with the purpose-specific identity key", async () => {
   );
 });
 
-it("distinguishes different recordings of the same words without retaining audio in the normalized request", async () => {
-  const wav = Buffer.from(
-    "524946462800000057415645666d74201000000001000100401f0000803e000002001000646174610400000001000200",
-    "hex",
-  );
-  const normalizeRecording = () =>
-    normalizeValue({ dictationAudio: { wavBase64: wav.toString("base64") } }, null);
-  const first = await normalizeRecording();
-  expect(JSON.stringify(first)).not.toContain(wav.toString("base64"));
-  expect((await normalizeRecording()).requestIdentity).toBe(first.requestIdentity);
-  wav.writeInt16LE(42, 44);
-  expect((await normalizeRecording()).requestIdentity).not.toBe(first.requestIdentity);
-});
-
 it("normalizes a first-time send without a fingerprint when the Gateway identity is missing", async () => {
   vi.mocked(loadChatRequestIdentityKeyAsync).mockResolvedValueOnce(null);
   const value = await normalizeValue({}, null);
@@ -260,6 +246,83 @@ it("replays a goal-mode send whose identity was persisted by the stable release"
       source: "pending",
     }),
   ).toBe(false);
+});
+
+const idleSend = {
+  requireIdle: true,
+  sessionId: "physical",
+  expectedSessionId: "physical",
+  expectedLeafEntryId: "leaf",
+};
+
+it("accepts a stopped attempt only on guarded sends without changing the submission identity", async () => {
+  const intent = { retryAbortedAttempt: "stopped" };
+  const original = await normalize(idleSend);
+  const replay = await normalize({ ...idleSend, ...intent });
+  expect(original.ok && original.value.requestIdentity).toEqual(expect.any(String));
+  expect(replay.ok && replay.value.requestIdentity).toBe(
+    original.ok && original.value.requestIdentity,
+  );
+  const attachment = { type: "image", mimeType: "image/png", content: "YQ==" };
+  const withImage = await normalizeValue({ ...idleSend, attachments: [attachment] });
+  const changed = await normalizeValue({
+    ...idleSend,
+    ...intent,
+    attachments: [{ ...attachment, content: "Yg==" }],
+  });
+  expect(changed.requestIdentity).not.toBe(withImage.requestIdentity);
+  await expectRejected(intent);
+  await expectRejected({ ...idleSend, retryAbortedAttempt: true });
+});
+
+it.each([
+  { deliver: true },
+  { thinking: "high" },
+  { fastMode: true },
+  { fastAutoOnSeconds: 10 },
+  { timeoutMs: 0 },
+  { expectedLeafEntryId: "another-branch" },
+  { expectedSessionRoutingContract: "other" },
+  { expectedPermissionMode: null },
+  { expectedToolOverrides: null },
+])("binds guarded retry options without changing ordinary identity: %j", async (change) => {
+  const identity = async (overrides: Record<string, unknown>) =>
+    (await normalizeValue(overrides)).requestIdentity;
+  const original = { ...idleSend, deliver: false };
+  const confirmation = { ...original, retryAbortedAttempt: "stopped" };
+  const initial = await identity(original);
+  expect(await identity(confirmation)).toBe(initial);
+  expect(await identity({ ...confirmation, ...change })).not.toBe(initial);
+  expect(await identity(change)).toBe(await identity({}));
+});
+
+it("rejects idle admission on an active steer", async () => {
+  expect(
+    await normalizeChatSendRequest({
+      params: requestParams(idleSend),
+      client: humanClient(),
+      activeSteer: { runId: "active", profileId: "operator" },
+    }),
+  ).toMatchObject({ ok: false });
+});
+
+it.each([true, false, "true", null])("checks requireIdle=%j on the wire", (requireIdle) => {
+  const params = requestParams({ ...idleSend, requireIdle });
+  expect(Value.Check(ChatSendParamsSchema, params)).toBe(requireIdle === true);
+  expect(validateChatSendParams(params)).toBe(requireIdle === true);
+});
+
+it.each([
+  { sessionId: "different" },
+  { expectedSessionId: undefined },
+  { expectedLeafEntryId: null },
+  { expectedLeafEntryId: " " },
+  { queueMode: "followup" },
+  { message: " /stop" },
+  { message: "!echo" },
+  { intent: goalIntent() },
+])("requires anchored ordinary input for idle admission: %j", async (overrides) => {
+  await expectRejected({ ...idleSend, ...overrides });
 });
 
 it.each([

@@ -2230,6 +2230,20 @@ describe("ci workflow guards", () => {
     }
   });
 
+  it("compares release candidate docs with their checkout ancestor when planning uses a merge tree", () => {
+    const workflow = readCiWorkflow();
+    const context = {
+      ...planningContext("workflow_dispatch"),
+      preflightOutputs: {
+        diff_base_revision: "a".repeat(40),
+        checkout_base_revision: "b".repeat(40),
+      },
+    };
+    expect(
+      evaluateWorkflowExpression(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA, context),
+    ).toBe("b".repeat(40));
+  });
+
   it("runs all baseline ratchets against the exact tested tree", () => {
     const workflow = readCiWorkflow();
     const checksFastJob = workflow.jobs["checks-fast-core"];
@@ -2277,7 +2291,7 @@ describe("ci workflow guards", () => {
       'elif [[ "${{ needs.preflight.outputs.frozen_target }}" != "true" ]]; then',
     );
     expect(ratchetRun.run).toContain(
-      "for required_script in check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
+      "for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
     );
     expect(ratchetRun.run).toContain('has_package_script "$required_script"');
     expect(ratchetRun.env.RATCHET_PR_HEAD_SHA).toBe(
@@ -2330,6 +2344,7 @@ describe("ci workflow guards", () => {
     expect(ratchetRun.run).not.toContain("resolve_manual_merge_base");
     expect(ratchetRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-ratchet-base");
     expect(ratchetRun.run).toContain('prepare_ratchet_base_args "$base_ref"');
+    expect(ratchetRun.run).toContain('pnpm check:env-var-count "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain('pnpm check:assertion-safety "${ratchet_base_args[@]}"');
     expect(ratchetRun.run).toContain(
       'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',

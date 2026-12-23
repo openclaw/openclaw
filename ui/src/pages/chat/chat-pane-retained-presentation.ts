@@ -4,6 +4,7 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
+import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -123,9 +124,11 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     return {
       ...projectDetailsOutputs(binding, workspace, board),
-      retainOutputs: this.secondarySessionReadsReady(this.sessionPresentation === "mobile")
-        ? binding.retain
-        : undefined,
+      retainOutputs:
+        !this.sessionDetailsDeferred &&
+        this.secondarySessionReadsReady(this.sessionPresentation === "mobile")
+          ? binding.retain
+          : undefined,
     };
   }
 
@@ -139,6 +142,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     const { client, hello } = gateway.snapshot;
     const target = this.initialProgressCardTarget();
     return {
+      deferred: this.sessionDetailsDeferred,
       store: this.progressCards,
       target,
       client,
@@ -148,6 +152,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
           const current = this.initialProgressCardTarget();
           return (
             this.isConnected &&
+            !this.sessionDetailsDeferred &&
             this.context.gateway === gateway &&
             gateway.snapshot.client === client &&
             gateway.snapshot.hello === hello &&
@@ -558,7 +563,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         row?.hasActiveRun ||
         (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
     ) {
-      void loadChatHistory(state, { deferBranches: true });
+      void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend: true });
     }
   }
 
@@ -570,7 +575,6 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       this.dashboardPresentationActivation = undefined;
       this.retainedProgressCard = undefined;
       this.forgetMobilePresentation();
-      this.syncSessionCompanionPresentation(false);
       this.activeSessionResources.sync(null);
       if (this.state) {
         cancelChatModelRecovery(this.state);
@@ -679,6 +683,22 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     state.composerDraftChanged?.();
     if (handoff.editorAttachmentsIncomplete) {
       this.showIncompleteEditorRestore();
+    }
+    if (handoff.focus) {
+      void this.awaitDomCommit().then(() => {
+        if (
+          this.state !== state ||
+          state.sessionKey !== sessionKey ||
+          !this.active ||
+          !this.isConnected ||
+          state.chatMessage !== handoff.draft
+        ) {
+          return;
+        }
+        const input = getChatComposerState(this.presentationId).composerTextarea;
+        focusComposerInput(input, { preventScroll: true });
+        selectComposerInput(input, handoff.draft.length, handoff.draft.length);
+      });
     }
     if (handoff.send) {
       const composer = getChatComposerState(this.presentationId);

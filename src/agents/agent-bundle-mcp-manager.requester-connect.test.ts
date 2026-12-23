@@ -236,6 +236,22 @@ describe("requester MCP connect runtime", () => {
     const disconnected = await materializeBundleMcpToolsForRun({ runtime: disconnectedRuntime });
     expect(disconnected.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
     expect(startAuthorization).not.toHaveBeenCalled();
+    const { RegistrationRejectedError } = await import("@modelcontextprotocol/client");
+    startAuthorization.mockRejectedValueOnce(
+      new RegistrationRejectedError({
+        status: 400,
+        body: JSON.stringify({
+          error: "invalid_redirect_uri",
+          error_description: "private provider detail",
+        }),
+        submittedMetadata: { redirect_uris: ["https://private.example/callback"] },
+      }),
+    );
+    await expect(disconnected.tools[0]!.execute("failed-registration", {})).rejects.toThrow(
+      new Error(
+        "The service declined OpenClaw's registration (HTTP 400, invalid_redirect_uri). There is no sign-in link to open yet. Ask the provider to approve the callback address OpenClaw uses for this connection.",
+      ),
+    );
     startAuthorization
       .mockResolvedValueOnce({ status: "redirect", authorizationUrl })
       .mockResolvedValueOnce({ status: "authorized" });

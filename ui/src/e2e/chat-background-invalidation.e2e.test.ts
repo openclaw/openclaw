@@ -10,6 +10,7 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForChatMenuWarmup } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI idle conversation updates" });
 const selectedKey = "agent:main:dashboard:idle-conversation";
@@ -117,6 +118,7 @@ suite.define(() => {
         (pane) => pane?.state.modelAuthStatusResult?.providers.length === 0,
         mountedPane,
       );
+      await waitForChatMenuWarmup(page);
       await pauseVirtualClock(page);
       await page.clock.runFor(1_000);
       expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);

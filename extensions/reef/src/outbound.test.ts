@@ -139,6 +139,20 @@ describe("reefOutboundAdapter", () => {
     }
   });
 
+  it("leaves a held message for the owner instead of queuing automatic retries", async () => {
+    const { flow } = await createFlow({ verdicts: [{ ...allow, decision: "review" }] });
+    const authority = createReefRuntimeAuthority();
+    authority.activate({ flow, friends: {}, reviews: {} } as never);
+    try {
+      await expect(reefMessageAdapter.send.text(message)).rejects.toMatchObject({
+        cause: { reviewOutcome: "pending" },
+        retryable: false,
+      });
+    } finally {
+      authority.release();
+    }
+  });
+
   it("keeps guard availability failures retryable before dispatch", async () => {
     const cause = new PipelineError("guard", "guard unavailable", {
       ...allow,

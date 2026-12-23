@@ -504,7 +504,10 @@ export default defineSingleProviderPluginEntry({
           ...model,
           ...route,
           provider: PROVIDER_ID,
-          endpointCapabilities: { ...route, input: model.input },
+          [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+            ...route,
+            modalities: model.input,
+          },
           input: model.input.filter(
             (entry): entry is "text" | "image" => entry === "text" || entry === "image",
           ),

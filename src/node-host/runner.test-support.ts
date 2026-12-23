@@ -74,6 +74,7 @@ const mocks = vi.hoisted(() => {
       cancel: vi.fn(),
       cancelAll: vi.fn(async () => {}),
       tryPauseForUpdate: vi.fn(async () => true),
+      localAgentSessionConfig: () => undefined,
       resumeAfterUpdate: vi.fn(),
       updateGatewayConnection: vi.fn(),
       close: vi.fn(async () => {}),

@@ -258,6 +258,19 @@ describe("session activity semantics", () => {
     );
   });
 
+  it.each([
+    [
+      { personId: null, query: "", time: "7d" },
+      "No sessions in the last 7 days. Choose a longer period to see older sessions.",
+    ],
+    [{ personId: null, query: "", time: "90d" }, "No sessions in the last 90 days."],
+    [{ personId: null, query: "deploy", time: "7d" }, "No sessions match these filters."],
+    [{ personId: "online", query: "", time: "30d" }, "No sessions match these filters."],
+  ] as const)("names why the feed is empty for %o", (filters, expected) => {
+    show({ filters, presenceViewers: [profile("online")] });
+    expect(text(".activity-feed__empty")).toBe(expected);
+  });
+
   it("shows the list footer when matching sessions exceed the visible rows", () => {
     const input = props({ rows: [row("Visible session", { id: "owner" }, Date.now())] });
     input.result!.totalCount = 885;
@@ -319,14 +332,12 @@ describe("session activity semantics", () => {
           : "/control/chat/research";
         const search = stale
           ? `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(session.key)}`
-          : key.startsWith("catalog:")
-            ? "?catalog=native&host=gateway%3Alocal&thread=Thread-1"
-            : undefined;
-        expect(link.getAttribute("href")).toBe(`${pathname}${stale ? "" : (search ?? "")}`);
+          : "?catalog=native&host=gateway%3Alocal&thread=Thread-1";
+        expect(link.getAttribute("href")).toBe(`${pathname}${stale ? "" : search}`);
         link.click();
         expect(input.context.navigate).toHaveBeenLastCalledWith(
           stale ? session.boardFace : "chat",
-          search ? { pathname, search } : { pathname },
+          { pathname, search },
         );
       }
     },

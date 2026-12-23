@@ -12,6 +12,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import type { GatewayRequestHandlers, RespondFn } from "./types.js";
 
 const agentScopeState = vi.hoisted(() => ({
@@ -389,10 +390,7 @@ describe("skill upload gateway handlers", () => {
     });
 
     const install = await installArchive(uploadId, "uploaded-demo", { sha256: digest });
-    expect(install).toMatchObject({
-      ok: true,
-      payload: { ok: true, slug: "uploaded-demo", sha256: digest },
-    });
+    expectRpcSuccess(install, { ok: true, slug: "uploaded-demo", sha256: digest });
     await expect(
       fs.readFile(path.join(workspaceDir, "skills", "uploaded-demo", "SKILL.md"), "utf8"),
     ).resolves.toContain("Uploaded Demo");

@@ -12,6 +12,7 @@ import { listRunningSessions, listUnclaimedExecExits } from "./bash-process-regi
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import type {
   SessionsYieldClaimResult,
   SessionsYieldIntent,
@@ -61,6 +62,9 @@ export function createRequesterYieldCallback(params: {
   sessionId?: string;
   processScopeKey?: string;
   swarmCollector?: boolean;
+  oneShotCliRun?: boolean;
+  abortSignal?: AbortSignal;
+  modelContextWindowTokens?: number;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
@@ -112,6 +116,21 @@ export function createRequesterYieldCallback(params: {
     agentId: params.requesterAgentId,
   });
   const claimCompletion: YieldCompletionClaim = async (intent) => {
+    if (params.oneShotCliRun && processScopeKey) {
+      const jobs = await import("./embedded-agent-runner/run/attempt-run-jobs.js");
+      const sent: string[] = [];
+      const acknowledge = await jobs.deliverRunJobResults({
+        scopeKey: processScopeKey,
+        signal: params.abortSignal ?? new AbortController().signal,
+        watchdogAttempt: undefined,
+        contextWindowTokens: () => params.modelContextWindowTokens ?? DEFAULT_CONTEXT_TOKENS,
+        context: { ...requesterChat, sessionId: params.sessionId, runId },
+        send: async ({ content }) => void sent.push(content),
+      });
+      if (acknowledge) {
+        return { exitedExecs: [{ text: sent.join("\n"), details: {}, acknowledge }] };
+      }
+    }
     const runtimeClaim = participationCeiling
       ? false
       : ((await params.claimYieldCompletion?.()) ?? false);

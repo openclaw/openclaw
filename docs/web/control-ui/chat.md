@@ -10,24 +10,31 @@ title: "Chat"
 sidebarTitle: "Chat"
 ---
 
-How the chat pane behaves: session controls, the composer, and how the transcript renders.
+Use Chat to talk to your agent, follow its work, and open files, terminals, and other
+panels beside the conversation.
 
-Session sharing distinguishes owners, members, and viewers. A read-only session does not grant permission to send messages. Public sharing asks **Make this session public?** before publishing. Review the conversation and images for private information: disabling public access cannot recall downloaded copies.
+If your role or the session does not let you send messages, the composer is disabled and
+shows the reason. Your draft stays in place.
 
-When your role or session policy blocks messages (sandbox requirements, shared-session write restrictions, or read-only operator access), the composer is disabled and shows the reason. Your draft stays in place.
+<Warning>
+Making a session public asks **Make this session public?** first. Check the conversation
+and images for private information. Turning public access off later cannot recall copies
+that people already downloaded.
+</Warning>
 
 ## Goals, questions, and recovery
 
-- A goal belongs to a session. Saving an edited goal does not start a reply. Replacing its objective during a reply interrupts that reply, updates the objective, and resumes the goal. Starting a new goal after the current one is complete asks you to confirm; confirming starts a fresh goal with new usage accounting. A completed goal is read-only.
-- An answer that cannot be sent keeps its draft for retry. For an unconfirmed goal update, use **Check outcome** before changing it.
-- In an expanded optional question, the displayed number shortcuts select an answer.
-- When a direct child session (for example one started with `sessions_spawn`) asks with `ask_user`, its question also docks above this chat's composer, marked **Asked by** with a link to the child. Answering from either session resolves the same question.
-- When a command needs your approval, the session shows **Command approval needed**. Review the command and **Request details**, then choose **Allow once**, **Always allow** when offered, or **Deny**. Recording a decision requires approval access.
-- Chat shows a system notice when it switches to a fallback model or returns to the selected model, naming both models and the reason when recorded.
+- **Goals:** a goal belongs to a session. Saving an edited goal does not start a reply. Replacing its objective interrupts the current reply and resumes with the new one. If an update is unconfirmed, use **Check outcome** before you change it again.
+- **Questions:** number keys select an answer in an expanded question. If sending fails, your answer stays as a draft. Questions from a child session also appear above this chat's composer, marked **Asked by**.
+- **Approvals:** under **Command approval needed**, review the command and **Request details**, then choose **Allow once**, **Always allow** when offered, or **Deny**. This needs approval access.
+- **Model changes:** a system notice tells you when a fallback model takes over.
 
 ### Conversations stopped for review
 
-**Session paused as a precaution** means the provider stopped the conversation as a misalignment precaution. Chat holds sends, queued input, and Talk. **Review findings** opens the explanation; when continuation is supported, select **Acknowledge findings and continue**. Queued messages stay held: retry each one separately. Otherwise the conversation remains stopped. See [misalignment precautions](/concepts/model-failover#misalignment-precautions).
+**Session paused as a precaution** means the model provider stopped the conversation.
+Select **Review findings** to see why. If you can continue, select **Acknowledge findings
+and continue**, then retry each held message. See
+[misalignment precautions](/concepts/model-failover#misalignment-precautions).
 
 ## Composer
 
@@ -43,12 +50,10 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Enter**          | Enter                                           | Shift+Enter          |
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
-- With **Enter** selected and an active run, Cmd/Ctrl+Enter submits the opposite follow-up action for that message (see [Stop and abort](#stop-and-abort)).
-- With a Chinese, Japanese, or Korean input method, Enter that confirms a composition stays with the input method. Finish composing, then send. Choose **Cmd/Ctrl+Enter** if you prefer plain Enter to add a line.
-- On iPhone, iPad (including desktop mode), and Android, Return adds a line break; use the **Send**, **Start**, **Ask**, or queued-edit save button. Keyboard modifiers do not submit.
+- While the agent works, **Cmd/Ctrl+Enter** with **Enter** selected does the opposite follow-up action for that message. See [Follow-ups while the agent is working](#follow-ups-while-the-agent-is-working).
+- With a Chinese, Japanese, or Korean input method, the Enter that confirms your text does not send.
+- On phones and tablets, Return adds a line break. Use the **Send** button.
 - With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
-
-On phone-sized layouts only, an empty unfocused composer collapses to one line; focusing it expands it.
 
 ### Slash commands
 
@@ -56,8 +61,8 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 | Command                           | Effect                                                                                                                                                  |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. Shows **Steered.** when applied immediately; an idle session starts a normal turn. See [Steer](/tools/steer).                 |
-| `/redirect <message>`             | Restarts the reply with a new message. Shows **Redirecting…**, then **Redirected.**                                                                     |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                              |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                  |
 | `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                               |
 | `/clear`                          | Clears the conversation.                                                                                                                                |
 | `/new`                            | Creates and opens a fresh dashboard session. With `session.dmScope: "main"` and the agent's main session as parent, it resets the main session instead. |
@@ -66,96 +71,119 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 | `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                         |
 | `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                     |
 
-Command failures explain what failed and what to try next, for example “Couldn’t load model details. Try again.” for `/model`, followed by the diagnostic.
-
 ### Attachments and media
 
-Select **+** beside the composer for attachments and session capabilities. Chat accepts images, videos, and other files; non-image files appear in history as attachment links. Use **Remove attachment** to drop a staged file.
+Select **+** beside the composer to attach images, videos, and other files.
 
-- **Media** selects images and videos together where the browser supports it. iPhone and iPad Safari use one **Add attachment…** row with Safari's native source menu. Image-only composers reject video.
-- **Camera** on Android Chrome, Edge, Firefox, and Samsung Internet opens the device capture input directly. Desktop browsers show a preview, capture, and retake flow.
-- A paste longer than 1,000 characters into a draft that already has text becomes a pasted-text card. When you send, its exact text is appended to your message (no file upload). **Show in text field** returns it to the draft; **X** discards it.
+- **Camera** takes a photo, directly on Android or with a preview on desktop.
+- A paste longer than 1,000 characters into a draft that already has text becomes a card. Its text is added to your message when you send. **Show in text field** puts it back in the draft; **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
 
-When a video exceeds the attachment limit or remaining batch budget, select **Compress to fit** to prepare a smaller copy on your device. Nothing uploads until you send. The copy keeps the displayed orientation, limits the longest edge to 1920 pixels and the frame rate to 30 fps, and must fit the per-file and batch limits. The original file is never changed. On failure, the card offers **Retry compression**; removing the file cancels preparation. If it still fails, trim the video, choose a smaller file, or try another browser.
+If a video is too large, choose **Compress to fit**. Your browser makes a smaller local
+copy, at most 1920 pixels on the longest edge and 30 fps. Nothing uploads until you send.
+If compression fails, trim the video, choose a smaller file, or use another browser.
 
 #### Video preparation compatibility
 
-Compression is local pre-upload preparation, separate from the Gateway's [playback renditions](/nodes/media-playback#lazy-playback-renditions). A playable original does not prove that the browser can compress it.
-
-| Output | Video | Audio, when present | MIME         | Extension |
-| ------ | ----- | ------------------- | ------------ | --------- |
-| MP4    | H.264 | AAC                 | `video/mp4`  | `.mp4`    |
-| WebM   | VP9   | Opus                | `video/webm` | `.webm`   |
-
-The worker prefers MP4 when the browser's H.264 (and AAC, for audio) encoders are available, otherwise WebM. It requires exactly one video track, a finite duration, and a conversion that discards no tracks, so a recording with an extra unsupported audio track (such as APAC spatial audio) can be refused even when its video and AAC tracks decode. Conversion is not lossless; HDR and spatial audio are not guaranteed to survive. See [Mediabunny's format and codec guide](https://mediabunny.dev/guide/supported-formats-and-codecs).
+The browser creates MP4 (H.264 video, AAC audio) when it can, otherwise WebM (VP9, Opus).
+Some recordings cannot be converted even though they play, for example iPhone videos with
+an extra spatial audio track. HDR and spatial audio may be lost. See
+[Mediabunny's format and codec guide](https://mediabunny.dev/guide/supported-formats-and-codecs).
 
 ### Comments on selected text
 
 Highlight text in a message to attach it to a message:
 
-- **Add to chat** stages the passage with an optional comment in the main composer. Enter saves; Shift+Enter adds a line. Saving does not send.
-- **Ask in side chat** stages it in [Side chat](#side-chat). With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
-- **New session** opens the launcher with the passage attached; starting the session sends it as a quote with a link back to its source.
+- **Add to chat** adds the passage to your draft with an optional comment.
+- **Ask in side chat** opens [Side chat](#side-chat) with the passage quoted.
+- **New session** starts a session with the passage quoted and linked to its source.
 
-Click a saved comment's marker to edit or delete it; the comment count offers **Remove all comments** (not undoable). Sent passages appear as quotes followed by your comment.
+Click a comment's marker to edit or delete it. **Remove all comments** cannot be undone.
 
 ### Emoji shortcodes
 
-Type a colon and an emoji name, such as `:smi`, for suggestions; Enter or Tab inserts, Escape dismisses. A complete shortcode such as `:smile:` becomes the Unicode emoji. Code, URLs, escaped shortcodes, and unknown names stay literal.
+Type a colon and an emoji name, such as `:smi`, for suggestions. Enter or Tab inserts one,
+and Escape closes the list. Code and URLs are not changed.
 
 ### Composer predictions
 
-Enable **Settings → Labs → Composer predictions** (off by default) to show a suggested next message as muted text in an empty composer after a reply finishes. Press **Tab** to copy it into your draft; it is never sent automatically. **Escape** or typing dismisses it. Read-only, imported, and incognito conversations do not show predictions.
+Turn on **Settings → Labs → Composer predictions** (off by default) to see a suggested
+next message in the empty composer. Press **Tab** to copy it into your draft. It is never
+sent automatically.
 
-The Labs model selector offers **Utility model** (default), **Session model**, or **Default model**. Each prediction is one extra tool-free model request using up to 16 recent messages and the final reply, so it adds usage and cost. An unavailable model skips the suggestion.
+Each prediction is an extra model request, so it adds usage and cost. The Labs model
+selector chooses **Utility model** (default), **Session model**, or **Default model**.
 
 ### Composer capability menu
 
 The **+** menu lists attachment choices first, then session capability controls:
 
 - **Skills** enables or disables individual skills for this session.
-- **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to toggle individual tools once a run has discovered them. Sessions on the Codex harness keep MCP connections inside Codex, so their tools do not appear here.
+- **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to turn individual tools on or off. Tools in Codex sessions do not appear here.
 - **Web search** toggles managed web search plus native OpenAI and Codex search. When `tools.web.search.enabled` is `false`, it stays off.
 - **Plugins → Manage plugins** opens the Plugins page. Administrators can select **Add MCP server**: **This session** saves the definition globally but disabled, enabled only here; **Everywhere** saves it enabled globally. See [Connect MCP servers](/tools/mcp).
 
-These are sparse session overrides: anything without an override inherits agent or global configuration, applied when the next run starts. **+ → Tools for this session** shows your saved choices; **Restore tool defaults** clears them. Read-only operators cannot change them.
+Changes apply to this session from the next run. Everything else follows agent or global configuration. **+ → Tools for this session** shows your choices, and **Restore tool defaults** clears them.
 
 ### Model picker
 
-The model and thinking pickers patch the active session (`sessions.patch`) as persistent overrides. Changing them during a reply does not interrupt it; queued messages that have not started use the new choice.
+The model and thinking pickers change this session only. A change during a reply applies to the next message.
 
-- Hover a row to star it as a favorite. Reorder favorites, providers, and models by dragging or with **Alt+Arrow** keys. **/** focuses search; **1–9** selects an option.
-- Provider headings show **API**, a plan name, or **Subscription**. Expand **Account** to choose a saved account for the provider; in New session this applies only to that session. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
-- If `agents.defaults.modelPolicy.allow` is non-empty, it drives the picker (including `provider/*` entries). Otherwise the picker shows the selected primary, fallback, utility, and tool models plus providers with usable auth; `agents.defaults.models` neither restricts nor adds entries. The full catalog is available through `models.list` with `view: "all"`.
-- For catalog-backed OpenAI models, the effort picker offers **Off** only when the model supports disabled reasoning.
-- Chat and New session block sending when the Gateway reports missing provider credentials (pointing to **Models → Connect provider**) or a confirmed authentication failure. If a New session model lookup takes over 30 seconds, controls show **Models unavailable**; open the picker to retry.
+- Hover a row to star it. Drag to reorder, or use **Alt+Arrow**. **/** focuses search, and **1–9** selects an option.
+- Provider headings show **API**, a plan name, or **Subscription**. Expand **Account** to choose a saved account for the provider. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
+- To limit the picker, set `agents.defaults.modelPolicy.allow` (entries can be `provider/*`). Without it, the picker shows your configured models and providers with working credentials. `agents.defaults.models` does not limit it.
+- When a model can run in several runtimes, **Runs on** chooses one.
+- If sending is blocked because credentials are missing, go to **Models → Connect provider**. If the picker shows **Models unavailable**, open it to retry.
 
 ### Context breakdown
 
-The ring beside the model picker shows context usage, latest-run tokens, and the provider's plan quota or estimated cost. Select **View context** for a breakdown of messages, workspace memory, tool schemas, skills, and system prompt. Sizes are character-based estimates from the last matching run, not the provider's tokenizer. **Tools loaded on use** lists potential schema sizes for catalog tools without adding them to usage.
+The ring beside the model picker shows how full the context is, tokens used by the latest
+run, and your plan quota or estimated cost. Select **View context** for a breakdown by
+messages, workspace memory, tool schemas, skills, and system prompt. The sizes are
+estimates.
 
-The Context panel shows remaining space and reserve when a prompt budget is known (estimates, not an exact compaction point). **Compact** runs compaction when you have permission and no run is active; it keeps your draft.
+**Compact** frees space by summarizing older messages. It keeps your draft. You need
+permission, and no run can be active.
 
-When the provider reports a prompt cache lifetime, the Usage table shows **Prompt cache**: `warm for 2:30`, `warm until 2:31 PM` (over five minutes left), `expired`, or `—` during a run. `/usage` reports the same.
+If the provider reports how long its prompt cache lasts, the Usage table shows **Prompt
+cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
+
+### Send a recording
+
+Models marked **Audio input** in the model picker can listen to a recording. Drop a WAV or
+MP3 file into Chat or New session. If the model does not support audio, or the files total
+more than 16 MiB, they are sent as [ordinary files](/nodes/audio).
+
+To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
+default):
+
+- **Record audio** starts a clip. **Send** it while recording, stop to review it first, or press **Escape** to discard it.
+- If the model does not support audio, you get **Dictation** instead, which turns speech into text you can edit.
+
+The model gets the sound and your typed text, not the captions. Choose who creates captions
+in **Settings → Talk → Voice notes**. **Automatic** can use a local transcriber.
+
+Recordings in one message are limited to 16 MiB in total. Providers can have lower limits.
+Older clips may be left out of later requests. If a clip may not have been sent, it stays playable but is
+not included with later messages; send it again if you need it.
 
 ### Voice dictation
 
-Click the mic to dictate. **Stop and keep text** leaves a draft. **Escape** discards the recording. Select input under **+ → Microphone options** or the mic caret. Browsers may suspend background recording.
+With **Audio recordings** off, the microphone always dictates. Click it to start, click
+again to keep the text, or press **Escape** to discard it. Choose the input under
+**+ → Microphone options**. Mobile browsers may stop recording in the background.
 
-Your transcription service receives speech. Chat sends text by default. Enable **Settings → Labs → Transcript + audio** per browser, Gateway and profile. In an idle chat, start with an empty draft. **Send** shares the full recording, including background sounds, with supported models. [Final request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) and debug proxies keep dictation text-only.
-
-Edits, Rewind and Fork discard audio. Transcription sessions expire after 30 minutes. If audio won’t fit, choose **Keep draft** or **Send text only**. Hover, focus or tap the waveform for the delivery receipt. History never stores the recording.
-
-After disconnecting, reopen the chat in the same browser and account. The Gateway holds recovered text in memory for up to 30 minutes or until restart. Nothing sends automatically.
+If the connection drops while you dictate in an existing chat, reopen the chat in the same
+browser and account within 30 minutes to get the text back. It does not survive a Gateway
+restart.
 
 <a id="talk-mode-browser-realtime" />
 
 ### Talk mode
 
-In an idle, empty composer, the waveform replaces Send and starts Talk (realtime, or split STT/TTS). While the agent works, the microphone menu offers **Tap to talk**. Dictation and Talk are mutually exclusive. Stopping the agent stays a separate **Stop** control. If Talk is unavailable, the microphone menu shows what is missing, with **Configure** actions.
+In an empty composer, select the waveform to start a spoken conversation. While the agent works, use **Tap to talk** in the microphone menu. You cannot dictate at the same time. If Talk is unavailable, the microphone menu shows what is missing.
 
 | Config key                              | Purpose                                                                                |
 | --------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -163,11 +191,10 @@ In an idle, empty composer, the waveform replaces Send and starts Talk (realtime
 | `talk.realtime.providers.openai.apiKey` | OpenAI Platform key. Falls back to an `openai` API-key profile, then `OPENAI_API_KEY`. |
 | `talk.realtime.providers.google.apiKey` | Google Live API key.                                                                   |
 
-GPT-Live tries a ChatGPT OAuth subscription profile before Platform API-key access. The browser never receives a provider API key or OAuth token. Provider, model, voice, transport, and VAD defaults live in **Settings → Communications → Talk** (requires `operator.admin`). See [Talk mode](/nodes/talk).
+GPT-Live uses a ChatGPT sign-in before an OpenAI Platform API key. The browser never receives your provider key or token. Set the provider, model, and voice in **Settings → Communications → Talk** (requires `operator.admin`). See [Talk mode](/nodes/talk).
 
-- While Talk is live, the waveform shows the microphone level. Screen readers announce `Connecting voice input…`, `Listening…`, or `Asking OpenClaw…` while a realtime tool call consults the larger model.
-- If the selected microphone fails, **Use System default for this call** retries once with the system default without changing your preference.
-- Status chimes (**Listening**, **Call end**, **Ready for reply**) can be turned off under **Settings → Talk → Status chimes**.
+- If the selected microphone fails, **Use System default for this call** tries the system default without changing your preference.
+- You can turn status chimes off under **Settings → Talk → Status chimes**.
 - **Video Talk** works with OpenAI Platform Realtime WebRTC and Google Live (GPT-Live is audio-only). Camera frames go directly from the browser to the provider, never through the Gateway.
 
 <a id="chat-behavior" />
@@ -176,79 +203,91 @@ GPT-Live tries a ChatGPT OAuth subscription profile before Platform API-key acce
 
 ### History and loading
 
-Scroll up or select **Show earlier** to load older history. A short chat can load one older page automatically when the first page does not fill the pane. An existing session with no messages shows **No messages yet**; the welcome screen appears only on **New session**.
+Scroll up or select **Show earlier** to load older messages. You can type and send while
+history loads. Most slash commands wait for it; `/stop` and `/approve` do not.
 
-You can type and send while history loads: messages enter an outbox and deliver once the chat confirms its session. Goals and other slash commands wait for history; `/stop` and `/approve` do not. Queued messages stay tied to their original conversation.
-
-Gateway history is size-bounded: long text may be truncated, heavy metadata omitted, and oversized messages replaced with `[chat.history omitted: message too large]`. Long tool output previews 2,000 characters; choose **Show full output** to load the rest. Truncated assistant messages are fetched in full automatically.
+Very large messages may be replaced with `[chat.history omitted: message too large]`. Long
+tool output shows its first 2,000 characters; choose **Show full output** for the rest.
 
 ### Tool activity
 
-Tool calls group into activity rows that name the action and target, such as **Read files, ran commands**. Commentary written alongside tool calls stays as its own row. Expand a group or row to inspect inputs, outputs, and outcomes; errors and diagnostic paths stay inside the expandable details. While the agent works, the latest row shows the current operation's purpose.
+Tool calls are grouped into rows such as **Read files, ran commands**. Expand a row to see
+inputs, outputs, and errors.
 
-- A tool shows **Running** until its completion arrives, then its outcome, **Outcome unknown**, or **No result available** when no result was loaded.
-- Workflow and Code Mode calls show their children nested under the operation. Native Codex Code Mode calls show **run JavaScript** without a purpose; **Tool input** shows the source and **Raw details** the original response.
-- Retries stay in the working row (**Retrying…**, **Retrying in …s**, **Trying fallback model…**).
+A tool shows **Running**, then its outcome. **Outcome unknown** means OpenClaw could not
+confirm the result, so check before you repeat the action.
 
-In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Live turns, turns without an answer, and turns that handed off with `sessions_yield` stay expanded.
+After a reply from an OpenAI model, the work folds into one **Worked for…** line above the
+answer. Other models keep it in place.
 
 #### Inline command trail
 
-Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Each row previews its latest output; expand it for details. For running Codex commands, **View captured beginning** opens output retained before the 10,000-character capture limit. The preference stays in this browser. If the trail cannot load, turn it off and on to retry.
+Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Expand a row for details. If the trail does not load, turn it off and on.
 
 ### Subagents and handoffs
 
-- While subagents run, the working indicator shows their count, such as **3 subagents running**. Select it to open the **Subagents** panel. Under the reply, each unfinished subagent has a row with its current activity; select it to open the subagent.
-- Launch rows read **Launched Atlas**; later rows report **Atlas finished**, **timed out**, **failed**, or **stopped**. The count is unavailable when [Swarm is turned off](/tools/swarm) with `tools.swarm: false`.
-- When a turn hands off with `sessions_yield`, its acknowledgment appears as ordinary assistant text. Chat shows **Waiting for subagents**, **Waiting for a background command**, or **Waiting for a message**. When the parent resumes, a **Resumed · 9m 32s later · 3 sessions** rule marks the point; select it to see the children and their status. The resumed answer continues in the same block, and the closing **Done in…** line covers the whole request.
+While sub-agents run, the working indicator shows how many, such as **3 subagents
+running**. Select it to open the **Subagents** panel. Select a sub-agent's row under the
+reply to open its transcript.
+
+**Waiting for subagents**, **Waiting for a background command**, or **Waiting for a
+message** means the agent paused and continues by itself when the result arrives. A
+**Resumed** line marks that point.
 
 <a id="abort-partial-retention" />
 
 ### Failures and recovery
 
-- When a reply fails, the transcript shows a short notice where the reply would appear; partial replies are kept. Identical consecutive failures share one notice with a count.
-- A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
-- When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
-- Error banners offer **Copy error** and, when useful, **Details**.
-- If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
-- Retained partial replies from an aborted, timed-out, or canceled run show **Interrupted**. If a reply cannot be saved, stopping still succeeds with a save warning; copy any text you want to keep.
-- Archived sessions stay readable; unarchive to continue.
+When a reply fails, a card explains why and offers what you can do:
+
+| Action                   | Effect                                                                    |
+| ------------------------ | ------------------------------------------------------------------------- |
+| **Try again**            | Continues without sending your prompt again.                              |
+| **Choose another model** | Lets you pick another model.                                              |
+| **Open Models**          | Opens the provider's settings. It does not sign in or change credentials. |
+| **Check status**         | Looks up the current state of the reply.                                  |
+
+- After a usage limit, keep the chat open to retry your message once at the provider's reset time. **Cancel**, **Stop**, Escape, `/stop`, or switching models cancels the retry.
+- If the conversation changed before your message ran, select **Refresh**, then send again. Your draft is kept.
+- Partial replies are kept and marked **Interrupted**. If you see a save warning, copy any text you want to keep.
+- Unarchive a session to continue it.
 
 ### Chat transcript layout
 
-The transcript uses a centered reading frame aligned with the composer. Your messages are right-aligned; assistant and tool output are left-aligned. In multi-user sessions, other participants' messages show their avatar, name, and a stable color. A reply may show one **Replying to** line naming the original author; select it to jump to the original. Your name is hidden under your own messages unless another person is known in the session.
+Your messages are on the right, and assistant and tool output is on the left. In shared
+sessions, other people's messages show their avatar and name. **Replying to** and **From**
+rows link to the original message or session.
 
-- Messages forwarded by `sessions_send` render as speech bubbles with a **From** row linking the source session.
-- Scrolling near the end follows new content, including turns started elsewhere. Scrolling up pauses following; scroll back, select **Latest**, or send a message to resume.
-- On wide desktop panes, a position rail in the left gutter (right in right-to-left languages) marks each user message and assistant run. Hover for a preview; click or press Enter to jump. Tab enters the rail; ArrowUp/ArrowDown, Home, and End move; Escape returns to the transcript.
-- Enable **Settings → Labs → Speech bubbles** (off by default) to try bubble view. The session menu's **View → Speech bubbles** changes one conversation.
-- Press Ctrl+F (Cmd+F on Mac) to find text in the conversation. Find opens closed sections and scrolls tables, code, and JSON trees to show matches; Escape closes it.
+- The chat follows new content while you are near the end. Scroll up to stop following; select **Latest** to resume.
+- On wide desktop panes, marks in the left margin jump to each message.
+- **Ctrl+F** (**Cmd+F** on Mac) searches the conversation, including closed sections. Escape closes it.
+- **Settings → Labs → Speech bubbles** (off by default) turns on bubble view. **View → Speech bubbles** in the session menu changes one conversation.
 
 #### Chat message width
 
-Override the transcript width under **Settings → Appearance → Chat → Message width**. The value is stored in this browser. Accepted values include lengths and percentages such as `960px` or `82%`, and `min(...)`, `max(...)`, `clamp(...)`, `calc(...)`, and `fit-content(...)` expressions. Invalid input shows an error and keeps the last saved width. Select **Reset** or clear the field to restore the default.
+Set the width under **Settings → Appearance → Chat → Message width**, for example `960px`, `82%`, or a CSS expression such as `min(...)` or `clamp(...)`. It applies to this browser. **Reset** restores the default.
 
 ### Collaborator drafts
 
-In a shared session, another person's in-progress message appears as a temporary preview labeled **is typing…**, then **Draft** after 10 seconds idle, expiring after 30 seconds. Beyond two people, others appear in an overflow row.
+In a shared session, another person's in-progress message appears as a temporary preview, labeled **is typing…** and then **Draft**.
 
 ### Reactions
 
-Hover a saved message and select **Add reaction** for the quick palette (**👍**, **❤️**, **🎉**, **👀**, **🚀**, **😂**) or **…** for any emoji (including the system picker: **⌃⌘Space** on macOS, **Win+.** on Windows). Select a chip to toggle your reaction; hover it to see who reacted. Reacting requires permission to send or suggest. See [Multi-user reactions](/concepts/multi-user#reactions).
+Hover a message and select **Add reaction**. Choose **…** for any emoji. Select a reaction to add or remove yours; hover it to see who reacted. You need permission to send or suggest. See [Multi-user reactions](/concepts/multi-user#reactions).
 
 ## Rendering
 
 ### Math rendering
 
-Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. Code, escaped delimiters, currency, and URLs stay literal. Each message renders at most 200 expressions; unmatched or overly long ones stay as source. Wide equations scroll horizontally. Copy an equation as LaTeX by selecting it and copying.
+Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. In link labels, `\[text\]` shows literal brackets. Use `\(x^2\)` for math inside a link. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
 
 ### JSON in chat
 
-Completed JSON in assistant messages and code fences offers a **Tree** view and a **Raw** view. **Copy** copies the original source in either view. Unfinished, invalid, or oversized JSON stays as source.
+Valid JSON has a **Tree** view and a **Raw** view. **Copy** copies the original source in both.
 
 ### Markdown tables
 
-Tables wrap cell text to fit; dense tables scroll horizontally with faded edges. **Copy table** copies tab-separated cells; **Expand table** opens a larger view with a sticky header.
+**Copy table** copies tab-separated cells. **Expand table** opens a larger view.
 
 ### Mermaid diagrams
 
@@ -267,38 +306,44 @@ flowchart LR
 ```
 ````
 
-Include a short `accTitle` and a plain-language `accDescr` (one-line `accDescr: ...` also works); the Control UI uses them as the image's text alternative. For diagram types without accessibility metadata, explain the diagram in the message.
+Add a short `accTitle` and a plain `accDescr`. Screen readers use them to describe the
+diagram.
 
-Click the diagram, or press **Enter** or **Space**, to open the zoomable viewer. **Diagram options** switches to source or **Expand diagram**; the copy button copies the Mermaid source. Diagrams are rendered by Pele, so layout can differ from Mermaid.js. Rendering starts when the fence closes. Invalid or overly complex diagrams keep their source with an error. Diagram source cannot run scripts, load external images, or add CSS.
+Click a diagram, or press **Enter** or **Space**, to open the zoomable viewer. **Diagram
+options** switches to the source, and the copy button copies it. A diagram with an error
+shows its source. Layout can differ from Mermaid.js. Diagrams cannot run scripts, load
+external images, or add CSS.
 
-If the renderer fails to load or times out, reload the dashboard and check proxy authentication. The page fetches `assets/pele.min-*.js` and `assets/frame-*.js` with its normal cookies, including under `gateway.controlUi.basePath`; check the browser Network panel for those requests being blocked or redirected to a login page. With a custom `gateway.controlUi.root` or dev server whose `index.html` does not declare the renderer script hashes, the scripts load from an isolated frame without `SameSite=Lax` or `SameSite=Strict` cookies, so a cookie-authenticated proxy must allow those two static assets without cookies.
+If no diagrams render, reload the page. If you use a reverse proxy with sign-in, check the
+browser's Network panel for blocked or redirected requests to `assets/pele.min-*.js` and
+`assets/frame-*.js`. A custom `gateway.controlUi.root` may need cookie-free access to both.
 
 <a id="source-previews-and-copying-code" />
 
 ### Code, links, and sources
 
-- **Copy code** preserves leading whitespace and the final newline. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
-- Hover an external link to preview its title, description, and image, subject to **Automatically Fetch Link Favicons** (see [the privacy details](/web/control-ui/security-model#content-security-policy)).
-- Completed replies can show a **Sources** strip for links that match `web_search` or `web_fetch` results from the same run. Previews reuse retrieved content.
-- Hover a `SKILL.md` link to preview the installed skill's source.
+- **Copy code** copies the exact source.
+- Hover an external link for a preview. **Automatically Fetch Link Favicons** controls whether it loads; see [the privacy details](/web/control-ui/security-model#content-security-policy).
+- A **Sources** strip lists the pages the agent found or read with `web_search` or `web_fetch`.
 
 ### Session links in messages
 
-Session links open inside the Control UI: `agent:` keys, root-relative chat URLs, and URLs on the current or Gateway public origin. They show the session title with a hover card. Missing, inaccessible, or ambiguous references stay plain links.
+Links to sessions open in the Control UI and show the session title. A plain link means the
+session is missing or you cannot access it.
 
-File references such as `src/utils/foo.ts` open the workspace file. Unprefixed paths need a recognized extension; for others use `./assets/logo.ai` or a Markdown link. Markdown links support percent-encoded names, such as `[Read notes](notes/caf%C3%A9%20note.md)`. Local `file:` and `sandbox:/` URLs open the named file; on a line by themselves they become attachments. In a workspace Markdown **Preview**, relative links resolve from the document's folder.
+File references such as `src/utils/foo.ts` open the workspace file. For a file with an
+unusual extension, use `./assets/logo.ai` or a Markdown link. Percent-encoded names work
+in Markdown links, such as `[Read notes](notes/caf%C3%A9%20note.md)`.
 
 ### Image viewing
 
-Select an image to open the zoomable viewer. Use **Previous image** / **Next image**, arrow keys, or swipe to move through a message's images; pinch or the zoom controls to zoom; Escape or **Close image preview** to close. Hover or focus a managed image for **Copy image** and **Download image**, which saves the original file.
-
-Assistant-generated images resolve through authenticated `artifacts.download`.
+Select an image to open the zoomable viewer. Use the arrow keys or swipe to move between
+images, and Escape to close. Hover an image for **Copy image** and **Download image**,
+which saves the original file.
 
 ### Video and audio
 
-Select **Play** on a video attachment to watch it in chat. Compatible QuickTime recordings play from a streaming MP4 copy. Expand an assistant video to move through videos in the same turn with previous/next, Left/Right, or swipe. **Open in new tab** opens the playable version; download the original from the attachment card. Inline audio players seek five seconds with the arrow keys.
-
-In automatic visible-reply mode, standalone `MEDIA:` lines in committed commentary also render as media. Tools and plugins must use structured attachment fields; see [WebChat commentary compatibility](/reference/rich-output-protocol#webchat-commentary-compatibility).
+Select **Play** to watch a video in chat. **Open in new tab** opens the playable version. Download the original from the attachment card. In an audio player, the arrow keys move five seconds.
 
 ### Attachments and file previews
 
@@ -312,21 +357,27 @@ In automatic visible-reply mode, standalone `MEDIA:` lines in committed commenta
 | AVIF, GIF, JPEG, PNG, WebP files   | Inline image                                                                  | 256 KiB                     |
 | External PDF, Office, other binary | Download only                                                                 | —                           |
 
-**View raw text** shows the original source. Uploaded attachments keep their original filenames on download.
+**View raw text** shows the original source.
 
-HTML previews run on a separate-origin sandbox host with no access to agent prompts, tools, or dashboard APIs, governed by `gateway.controlUi.embedSandbox` (see [Hosted embeds](#hosted-embeds)). Session-file HTML loads relative images, media, stylesheets, and scripts from its folder: at most 64 references per request, 1 MiB per asset, 4 MiB total. Fonts and CSS `@import` are not loaded. Documents with an authored Content Security Policy are supported when they use one meta policy with these declarations (with `img-src` and `media-src` optionally `'none'`, `'self'`, or `'self' data:`):
+HTML previews run isolated from your agent and the dashboard. `gateway.controlUi.embedSandbox`
+controls whether scripts run (see [Hosted embeds](#hosted-embeds)). An HTML file can load
+images, media, stylesheets, and scripts from its own folder: at most 64 references, 1 MiB
+per file, and 4 MiB in total. Fonts, CSS `@import`, and JavaScript modules do not load.
+
+If the file has its own Content Security Policy, the preview works only with this one
+(`img-src` and `media-src` may be added as `'none'`, `'self'`, or `'self' data:`):
 
 ```text
 default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'
 ```
 
-Other policies, modules, `crossorigin` or integrity attributes, and authored base URLs keep a preview limitation with **Source** and **Download** available. In-page links such as `href="#section"` scroll within the preview.
+For files that cannot be previewed, use **Source** and **Download**.
 
 ## ClawHub recommendation cards
 
 Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
 
-Select a card to open its **Plugins** or **Skills** listing. Official plugins install in chat; install community plugins and skills from their overview. During plugin installation, the card shows the current step, such as **Downloading plugin…**. Acknowledge any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present, not necessarily enabled or configured. **Status unavailable · Retry** checks again. **Dismiss** hides the card.
+Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
 
 The agent requests cards through `message`:
 
@@ -343,23 +394,21 @@ The agent requests cards through `message`:
 | `kind`   | `app`, `plugin`, or `skill`. Omit to check plugins, then skills. `app` matches only official plugins whose title names the app (for example **Gmail for OpenClaw**).             |
 | `plugin` | Exact ClawHub package name, such as `@expediagroup/expedia-openclaw`. Cannot be combined with `query` or `kind`. Community plugins show **View details** instead of **Install**. |
 
-Omit `channel` and `target` to reply to the current conversation. ClawHub supplies the official badge and the Gateway checks installation status; the agent cannot set either. No match or an unavailable catalog returns an explanation in chat.
+Omit `channel` and `target` to reply to the current conversation.
 
 <a id="session-rail-and-side-chat" />
 
 ## Side chat
 
-Side chat answers questions about the selected session and its project without entering or interrupting the main run. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side` (optionally followed by a question) in the main composer.
+Side chat lets you ask a question beside the current conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in Side chat.
 
-- It uses read-only access to the session's history, search, and agent workspace, loading a bounded snapshot on the first question. It never enters `chat.history`.
-- Each person has a private thread per session; connections without a personal identity (such as a shared Gateway token) share one. Threads live in Gateway memory and are cleared by **Clear side chat**, closing the desktop tab, a Gateway restart, idle expiry, or resetting or deleting the session.
-- The Control UI keeps the latest 24 turns. Answers fit a 48 KiB text budget per thread. After a minute, it shows **Still waiting for an answer**; each question has a five-minute limit. **Stop side chat answer** stops just that question.
-- Its toolbar attaches images (image-capable model required), suggests emoji, dictates, and picks the model, effort, and speed for Side chat only. **Default** follows the utility chain.
-- When the session's primary model runs on a CLI runtime such as `claude-cli`, no utility model is set, and direct provider auth is unavailable, Side chat answers through that CLI runtime as a tool-free one-shot question without image support.
+Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and doesn't receive your question or the reply. Select **Show context** to read the earlier messages.
+
+Closing the pane leaves the side chat in the sidebar. Archive it when you're done.
 
 ### Session headline
 
-While a session runs, the Gateway shows the model's latest safe preamble as the session headline and sidebar subtitle, also shown in the iOS and Android session lists. A utility model can replace it with a richer status digest. Turn observation off or choose the utility model in **Settings → Appearance → Sidebar**.
+While a session runs, a short status line appears as its headline and in session lists, including iOS and Android. Turn it off or choose the model that writes it in **Settings → Appearance → Sidebar**.
 
 | Config key                          | Type             | Default   | Description                                                                                                                                |
 | ----------------------------------- | ---------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -370,70 +419,80 @@ While a session runs, the Gateway shows the model's latest safe preamble as the 
 
 ### Titles
 
-New dashboard sessions get a title generated from the first message by the utility model. Click a title to rename it. If naming fails, the next message retries. When New session creates a worktree without an explicit name, the title also names its branch ([managed worktrees](/concepts/managed-worktrees)).
+The utility model names chats from your first message. For a voice recording alone, it uses the first visible reply. Click to rename. Titles can name [worktree](/concepts/managed-worktrees) branches.
 
 ### Sidebar
 
-The sidebar lists active sessions by agent in Pinned, channel, work, custom, and Chats groups. Drag sessions onto Pinned or a custom group; custom groups are collapsible and reorderable. Each row has pin access and a context menu for unread state, rename, fork, grouping, archive, and delete. Cmd/Ctrl-click opens a new tab; Alt/Option-click and Shift-click multi-select for batch actions. Archive is unavailable for agent main sessions (including `global`) and stops and drains any active work first.
+The sidebar lists active sessions by agent and group. Drag a session onto **Pinned** or a custom group. Right-click it to rename, fork, group, archive, or delete it. Alt/Option-click or Shift-click selects several. Archiving stops active work first. You cannot archive an agent's main session. See [Sessions and sidebar](/web/control-ui/sessions-and-sidebar).
 
 ### Search
 
 - **⌘K** (Mac) or **Ctrl+K** opens the command palette, which searches sessions across configured agents.
-- The **Sessions** page (`/sessions`) quick filter searches session metadata. **Limit** sets the page size (50 by default). **Search transcripts** searches message content across the selected scope.
+- The **Sessions** page (`/sessions`) quick filter searches titles and other details. **Search transcripts** searches message content.
 
 ### Rewind, fork, and versions
 
-User messages offer a hover rewind button plus right-click **Rewind to here** and **Fork from here**:
+Right-click one of your messages for **Rewind to here** or **Fork from here**:
 
 - **Rewind** (`sessions.rewind`, `operator.admin`) returns the session to just before that message and puts its text back in the composer. Only chat context rewinds: files and other side effects are not reverted.
 - **Fork** (`sessions.fork`, `operator.write`) creates a new session from the history before that message and seeds its composer.
-- Both require a persisted user message, an idle agent, and a session not owned by an external agent harness.
+- Both need an idle agent. Neither works in sessions owned by an external agent harness.
 
 Earlier branches are preserved. Open **Versions** from the session **⋯** menu (or **Details → Versions** on mobile) to switch back (`sessions.branches.list`, `operator.read`; `sessions.branches.switch`, `operator.admin`).
 
 ### New session
 
-Submitting on the New session page opens the conversation. **Cmd/Ctrl+Shift+Enter** starts it in the background with a completion notice. The selected local, cloud-profile, or paired-device placement is kept.
+On the New session page, **Cmd/Ctrl+Shift+Enter** starts the session in the background, with a completion notice.
 
 ### Split view
 
-Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** (×) closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
+Open the session **⋯** menu and select **Open split view**, or drag a session from the sidebar into the chat. **View** splits a pane right or down. **Close pane** closes only that view, not the session.
 
 Agents with the `screen` tool can change panes and panels in the browser that requested the turn; see [Screen](/tools/screen).
 
 ## Panels and Details
 
-The header's **Panels** control opens session tools such as Files, Terminal, Browser, Processes, Subagents, and Side chat without clearing the conversation or draft. On desktop, the **Panel position** menu docks the side panel left, right, or below, with expand/restore. On mobile, panels open in a shared sheet you can drag between docked, expanded, and full heights.
+**Panels** in the header opens Files, Terminal, Browser, Processes, Subagents, and Side chat beside the conversation. On desktop, **Panel position** docks the panel left, right, or below. See [Panels and docks](/web/control-ui/panels).
 
 ### Session details
 
-**Details** groups environment, context, people, pull requests, subagents, automations, outputs, and task progress. On wide panes it docks automatically as a right column; on narrow ones select **Details** for an overlay, or on mobile tap the conversation title. Closing it explicitly keeps it closed for that conversation.
+**Details** shows the environment, context, people, pull requests, sub-agents, automations,
+outputs, and task progress. On wide panes it opens automatically. On mobile, tap the
+conversation title.
 
-Task progress cards show the current step. The options menu offers **Refresh task progress**, **Hide this card**, and **Don’t show task progress again**; toggle **Show task progress cards** in **Settings → Appearance → Chat**. Hiding a card does not stop work or delete saved progress. See [Task progress cards](/tools/progress-card#where-the-card-appears).
+In shared sessions, hover over or select the message bubble to see how many messages each
+person sent. Older sessions may have incomplete counts.
+
+Task progress cards show the current step. To turn them off, use **Settings → Appearance →
+Chat → Show task progress cards**. Hiding a card does not stop the work. See
+[Task progress cards](/tools/progress-card#where-the-card-appears).
 
 ### Files
 
-The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**.
+The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Select one to open
+it. Markdown, HTML, and desktop SVG files also have a **Preview**.
 
-When the Gateway advertises `sessions.files.set` to an `operator.admin` connection, **Edit file** enables editing with Cmd/Ctrl-S save. Saves compare against the content hash from `sessions.files.get`: if the file changed, choose **Reload** or **Overwrite**. Edits are limited to existing files up to 256 KiB UTF-8 inside the workspace. If an update blocks reloading, use **Review file drafts** to copy or download unsaved edits.
+With `operator.admin`, **Edit file** lets you change a workspace file of up to 256 KiB;
+save with Cmd/Ctrl-S. If the file changed meanwhile, choose **Reload** or **Overwrite**.
+**Overwrite** replaces the other change.
 
 ### Review
 
-**Changes** in **Details → Environment**, or **Code changes** on a pull request, opens a per-file diff viewer with unified or split layouts and syntax highlighting. Scope controls switch between all changes, uncommitted work, and individual commits. Diffs come from the `sessions.diff` Gateway method; the button appears only when the Gateway advertises it. Binary and oversized files show stats only. API clients can pass `poll: true` and retry responses marked `computing: true`. Inline diffs do not require the [Diffs plugin](/tools/diffs).
+**Changes** in **Details → Environment**, or **Code changes** on a pull request, shows a diff for each file. You can switch between all changes, uncommitted work, and single commits. Binary and very large files show statistics only. API clients use `sessions.diff`; pass `poll: true` and retry responses marked `computing: true`.
 
 ### Pull requests and CI monitoring
 
-For GitHub sessions, **Details → Pull requests** lists PRs for the session's working branch, with status, **Checks** (per-job steps for GitHub Actions), and **CI monitoring**. Changes are pushed through `controlUi.sessionPullRequests.changed`. When GitHub rate-limits, rows keep the last known status with a warning.
+For GitHub sessions, **Details → Pull requests** lists PRs for the session's working branch, with status, **Checks** (per-job steps for GitHub Actions), and **CI monitoring**. If GitHub limits requests, the last known status stays with a warning.
 
 **Environment** shows the branch, diff counts, and **Create PR**; its menu lists accounts under **Publish as**. Publication requires an explicit request, an idle workspace, and write access. See [Publish with your account](/concepts/user-model#publish-with-your-account).
 
-**CI monitoring** offers **Auto-fix CI & address comments**, **Auto-merge when ready**, and **Auto-archive on merge or close**. Each creates a durable automation for that PR, checked every five minutes while the Gateway runs, and consumes model usage. Auto-merge respects required reviews and checks. Changing a toggle requires automation administration permission; turning one off does not undo effects already accepted by GitHub.
+**CI monitoring** offers **Auto-fix CI & address comments**, **Auto-merge when ready**, and **Auto-archive on merge or close**. Each creates an automation that checks the PR every five minutes and uses model tokens. Auto-merge respects required reviews and checks. You need permission to manage automations.
 
 ### Subagents and Processes
 
-**Subagents** lists child sessions, including swarm workers. Selecting one opens its view-only transcript with **Stop**.
+**Subagents** lists child sessions, including swarm workers. See [Sub-agents](/tools/subagents#watch-progress).
 
-**Processes** lists the conversation's background exec commands with status, elapsed time, and exit codes. Select one to read its output tail; **Stop** terminates that process. **Details → Processes** previews running commands.
+**Processes** lists the conversation's background exec commands with status, elapsed time, and exit codes. Select one to read its output tail; **Stop** ends that process.
 
 ## Hosted embeds
 
@@ -467,7 +526,7 @@ Use `trusted` only when the embedded document genuinely needs same-origin behavi
 
 Absolute external `http(s)` embed URLs are blocked by default, except [YouTube videos](#youtube-videos). Set `gateway.controlUi.allowExternalEmbedUrls: true` to allow other third-party pages.
 
-The [`show_widget`](/tools/show-widget) tool renders self-contained SVG or HTML from a tool call through the authenticated Gateway connection. In `strict` mode, widget content stays visible but scripts are disabled.
+Widgets from the [`show_widget`](/tools/show-widget) tool follow the same setting. In `strict` mode they stay visible, but their scripts do not run.
 
 ### YouTube videos
 
@@ -475,31 +534,33 @@ The [`show_widget`](/tools/show-widget) tool renders self-contained SVG or HTML 
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
 ```
 
-The Control UI shows a thumbnail and **Play** button; the player loads only after you press **Play**. **Open on YouTube** stays available. Supported links include `youtube.com/watch?v=...`, `youtu.be/...`, `shorts`, `live`, and `embed` URLs, and `youtube-nocookie.com/embed/...`; a `start`, `t`, or `#t` start time is kept.
+The Control UI shows a thumbnail and **Play** button; the player loads only after you press **Play**. **Open on YouTube** stays available. Supported links include `youtube.com/watch?v=...`, `youtu.be/...`, `shorts`, `live`, and `embed` URLs, and `youtube-nocookie.com/embed/...`.
 
 YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. With `embedSandbox: "strict"`, the card offers only the watch link. Thumbnails load from `i.ytimg.com` and the player from `www.youtube-nocookie.com`, which receives only the Control UI origin as referrer. [Public conversation links](/web/urls#public-session-transcripts) show a plain link.
 
 ## Stop and abort
 
-- **Stop** keeps your draft. Like `/stop`, it stops the turn and its sub-agents but keeps accepted follow-ups. Older Gateways may clear the queue.
-- You can stop work you started from any browser or device while you can control the conversation. Owning or joining a conversation does not grant Stop over another person's work.
-- Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear paused**. Messages sent after stopping go out normally; when both kinds wait, each row shows **Paused** or **Queued**. **Clear paused** keeps failed messages and their **Retry** and **Discard** actions.
-- If Stop reports incomplete descendant cancellation, check `/subagents list` and ask the agent to retry. See [Sub-agent stopping](/tools/subagents#stopping).
-- Plain text such as `stop` is a normal message.
+- **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
+- You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
+- After a stop, **Queue paused** offers **Resume** and **Clear paused**.
+- If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working
 
-Follow-ups use the Gateway's `messages.queue` mode: `steer` injects into the running turn; other modes queue until the run ends. Override it per browser with **Settings → Appearance → Chat → Follow-ups while the agent is working** (**Steer into the active run** or **Queue until the run ends**), or **Reset to server default**. With the **Enter** send shortcut, **Cmd/Ctrl+Enter** sends the opposite action for one message.
+- **Queue** waits until the reply ends.
+- **Steer** gives the agent your message after its current step.
 
-Queued messages appear above the composer. Click **Steer** to inject one now, the pencil (or double-click) to edit it in place, or drag the handle (or use arrow keys) to reorder. Messages already handed to a run keep their place.
+Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
+working**. You can steer, edit, or reorder queued messages above the composer. With a **Can
+send** invitation, your messages always wait their turn.
 
 <a id="send-and-history-semantics" />
 
 ## Delivery and Gateway API
 
-- Messages show **Sending…** until acknowledged, **Waiting to send** while delivery starts or replays after reconnect, and **Waiting for reconnect** while offline. Rejected messages show **Not sent** with **Retry** and **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- A dimmed message has not reached the agent yet. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
-- `chat.history` is rebuilt from the durable transcript and strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
+- `chat.history` strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.
 - `chat.inject` appends an assistant note and broadcasts a `chat` event without an agent run or channel delivery.
 - `chat.abort` with `{ sessionKey }` (no `runId`) aborts authorized active runs for the session, including queued runs and active channel replies, and cancels their children.
@@ -507,8 +568,11 @@ Queued messages appear above the composer. Click **Steer** to inject one now, th
 
 ## Run transcripts
 
-Select **View transcript** under **Automations → Run history** to read an exact run's recorded messages and tool calls, even after its temporary session is removed. Core session transcripts cap text blocks at 8,000 characters; loading earlier messages does not recover capped text.
+Select **View transcript** under **Automations → Run history** to read an exact run's recorded messages and tool calls, even after its temporary session is removed. Text blocks are cut at 8,000 characters.
 
-## Desktop windows
+## Related
 
-In the macOS Web experience and Tauri desktop app on macOS, Linux, and Windows, the navigation and content headers share the 52px titlebar row, with back/forward before the conversation title. Drag an empty area of the row to move the window.
+- [Panels and docks](/web/control-ui/panels)
+- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar)
+- [Slash commands](/tools/slash-commands)
+- [WebChat](/web/webchat)

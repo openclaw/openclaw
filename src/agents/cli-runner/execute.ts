@@ -13,7 +13,12 @@ import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
-import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
+import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
+import {
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../admitted-run-context.js";
+import { rewrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import {
   fingerprintCliRuntimeArtifact,
   resolveCliRuntimeOwnerFingerprint,
@@ -30,6 +35,7 @@ import {
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.js";
 import { resolveFastModeForElapsed } from "../fast-mode.js";
+import { emitContextHandoff } from "../harness/context-handoff.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import { runCliCleanup } from "./cleanup.js";
@@ -47,6 +53,7 @@ import {
 import { createCliEventHandlers } from "./execute-events.js";
 import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
+import { buildCliToolHookContext } from "./execute-plugin.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import {
@@ -76,6 +83,7 @@ import {
 } from "./native-session-system-prompt.js";
 import { composeCliPromptContext } from "./prompt-context.js";
 import { resolveCliNoOutputTimeoutMs, resolveCliRunTimeoutOverrideMs } from "./reliability.js";
+import { loadCliSessionPromptContext } from "./session-history.js";
 import { recordCliModelCompleted, recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -107,6 +115,32 @@ export async function executePreparedCliRun(
   options?: ExecutePreparedCliRunOptions,
 ): Promise<CliOutput> {
   const { params, executionTarget, backendResolved } = context;
+  if (context.memoryScribe?.sources) {
+    const hookContext = buildCliToolHookContext(context);
+    const deadline = buildTimeoutAbortSignal({
+      timeoutMs: params.timeoutMs,
+      signal: params.abortSignal,
+      logTimeout: false,
+    });
+    const { text, usage } = await context.memoryScribe
+      .runSelected({
+        tools: (context.memoryImportTools ?? []).map((tool) =>
+          rewrapToolWithBeforeToolCallHook(tool, hookContext),
+        ),
+        instructions: params.userTurnTranscriptRecorder?.message?.content,
+        provider: params.provider,
+        model: context.modelId,
+        agentId: params.agentId,
+        config: params.config,
+        authProfileId: context.effectiveAuthProfileId,
+        operatorAuthority: readRunOperatorAuthority(params),
+        abortSignal: deadline.signal,
+        assertCurrent: params.assertCurrent,
+        timeoutMs: params.timeoutMs,
+      })
+      .finally(deadline.cleanup);
+    return { text, usage, diagnosticUsage: usage };
+  }
   const { backend } = context.preparedBackend;
   const cwd = context.cwd ?? context.workspaceDir;
   const isClaudeCli = isClaudeCliBackendId(backendResolved.id);
@@ -143,20 +177,38 @@ export async function executePreparedCliRun(
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
   const preparedSessionId = resolveCliSessionId(context.reusableCliSession);
+  const resumesPreparedSession = useResume && cliSessionIdToUse === preparedSessionId;
+  const binding = params.cliSessionBinding;
   const preparedResume =
-    useResume &&
-    cliSessionIdToUse === preparedSessionId &&
+    resumesPreparedSession &&
     (params.forkCliSessionOnResume
-      ? params.cliSessionBinding?.forkNextResume &&
-        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
-      : !params.cliSessionBinding?.forkNextResume);
+      ? binding?.forkNextResume && params.cliSessionResumeAt === binding.resumeCheckpointId
+      : !binding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !preparedSessionId;
   const historyImages = cliSessionIdToUse ? undefined : context.historyImages;
+  const retryResumeContext =
+    context.resumeContext &&
+    context.cliHistoryAdmission?.replaysHistory &&
+    resumesPreparedSession &&
+    params.forkCliSessionOnResume &&
+    binding &&
+    !binding.forkNextResume &&
+    params.cliSessionResumeAt === binding.resumeCheckpointId
+      ? (
+          await loadCliSessionPromptContext({
+            ...params,
+            nativeSessionId: cliSessionIdToUse,
+            cliSessionBinding: { ...binding, forkNextResume: true },
+            forkRequesterUserEntryId:
+              params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          })
+        ).resumeContext
+      : undefined;
   const handoff = historyImages
     ? "Screenshots refer to the numbered attachments in the recovered history."
     : preparedResume || preparedFresh
       ? context.resumeContext
-      : context.freshForkImageContext;
+      : (retryResumeContext ?? context.freshForkImageContext);
   const { contextEngineSystemPromptAddition, promptContext: privateContext } = context;
   let prompt = attemptPrompt;
   let prependContext = privateContext?.prependContext;
@@ -226,7 +278,10 @@ export async function executePreparedCliRun(
       });
   prompt = imagePayload.prompt;
   let sentImages: LiveCliForkRequester["sentImages"] =
-    preparedFresh && usePluginOwnedExecution && isClaudeCli ? [] : undefined;
+    preparedFresh &&
+    (context.forkImageSources || context.cliHistoryAdmission?.liveForkRequester?.sentImages)
+      ? []
+      : undefined;
   const forkImages = params.controlOperation === "fork" ? historyImages : options?.forkImages;
   if (sentForkHandoff && forkImages) {
     const current = imagePayload.images ?? options?.promptImages ?? [];
@@ -623,7 +678,21 @@ export async function executePreparedCliRun(
           imagesCount: inputImages.length || imagePayload.imagePaths?.length || 0,
         });
       }
+      const handoffRecord =
+        !cliSessionIdToUse && context.openClawHistoryPrompt !== undefined
+          ? context.contextHandoff
+          : undefined;
       runOutput = await executeCliProcess({
+        ...(handoffRecord && {
+          onPromptSubmitted: () =>
+            emitContextHandoff({
+              runId: params.runId,
+              sessionKey: params.sessionKey,
+              provider: params.provider,
+              model: context.modelId,
+              record: handoffRecord,
+            }),
+        }),
         context,
         backend,
         events,

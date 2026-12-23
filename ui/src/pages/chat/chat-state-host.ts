@@ -28,12 +28,13 @@ import type {
   SidebarOpenResult,
   SidebarSelection,
 } from "./components/chat-sidebar-content-types.ts";
-import type { ChatDraftChange, ChatInputHistoryKeyInput } from "./input-history.ts";
+import type { ChatInputHistoryKeyInput } from "./input-history.ts";
 import type { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SidebarLayout } from "./sidebar-layout.ts";
 import type {
   CompactionStatus,
+  ChatContextHandoff,
   FallbackStatus,
   WaitingApprovalStatus,
 } from "./tool-stream-contract.ts";
@@ -97,6 +98,7 @@ export type ChatPageHost = ChatHost &
     chatModelCatalogError: string | null;
     chatModelCatalogRefreshFailed?: boolean;
     chatModelCatalogPendingProviders?: readonly string[];
+    chatModelRecording?: ModelCatalogResult["recording"];
     chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
     chatModelCatalogRetired?: boolean;
     chatAccountSelection?: ChatAccountSelection | null;
@@ -116,6 +118,7 @@ export type ChatPageHost = ChatHost &
     chatSubmitGuards: Set<string>;
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
+    chatContextHandoff: ChatContextHandoff | null;
     observerDigest: SessionObserverDigest | null;
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
@@ -134,7 +137,7 @@ export type ChatPageHost = ChatHost &
     scrollToBottom: (opts?: { smooth?: boolean }) => void;
     loadAssistantIdentity: () => Promise<void>;
     handleChatScroll: (event: Event) => void;
-    handleChatDraftChange: ChatDraftChange;
+    handleChatDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
     handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
     handleSendChat: (
       messageOverride?: string,
@@ -164,5 +167,4 @@ export type ChatPageHost = ChatHost &
     beginImageOpen: () => number;
     handleOpenImage: (item: ImageLightboxItem, requestVersion?: number) => void;
     handleCloseImage: () => void;
-    retireSessionCompanion?: (sessionKey: string, agentId?: string | null) => void;
   };

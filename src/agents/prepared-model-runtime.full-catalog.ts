@@ -6,6 +6,7 @@ import { resolvePreparedProviderStaticConfigs } from "../plugins/provider-discov
 import { prepareModelCatalogThinkingPolicies } from "../plugins/provider-thinking.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
+import { resolveAgentCredentialMapFromStore } from "./agent-auth-credentials.js";
 import { discoverModelsAsync } from "./agent-model-discovery.js";
 import { getPreparedRuntimeAuthMaterializations } from "./auth-profiles/runtime-materializations.js";
 import {
@@ -14,6 +15,7 @@ import {
 } from "./embedded-agent-runner/model.inline-provider.js";
 import { loadBundledProviderStaticCatalogContextModels } from "./embedded-agent-runner/model.static-catalog.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./embedded-agent-runner/model.static-id.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import {
   enrichHarnessRows,
   modelCatalogRouteVariantKey,
@@ -52,13 +54,16 @@ import type {
   PreparedModelRuntimePluginGeneration,
   PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.types.js";
-import { AuthStorage } from "./sessions/auth-storage.core.js";
+import { AuthStorage, type AuthStorageData } from "./sessions/auth-storage.core.js";
 
 const fullModelCatalogSnapshots = new WeakSet<ModelCatalogSnapshot>();
 
 export async function prepareFullCatalogFacts(
   agentFacts: Parameters<typeof completeConfiguredRuntimeModels>[0] &
-    Pick<PreparedModelRuntimeAgentFacts, "templateAuthStorage" | "credentials">,
+    Pick<
+      PreparedModelRuntimeAgentFacts,
+      "templateAuthStorage" | "credentials" | "selectedProfileIds" | "authStore"
+    >,
   pluginGeneration: Pick<
     PreparedModelRuntimePluginGeneration,
     | "pluginMetadataSnapshot"
@@ -105,9 +110,34 @@ export async function prepareFullCatalogFacts(
       templateModelRegistry = templateModelRegistry.fork(templateAuthStorage, published);
     }
     const catalogModels = templateModelRegistry.getAll();
+    const catalogStore = scopeModelCatalogAuth({ ...input, store: agentFacts.authStore });
+    let authCredentials: AuthStorageData | undefined;
+    let selectedProfileIds: Map<string, string> | undefined;
+    if (catalogStore !== agentFacts.authStore && agentFacts.selectedProfileIds?.size) {
+      authCredentials = { ...agentFacts.credentials };
+      selectedProfileIds = new Map(agentFacts.selectedProfileIds);
+      const allowedProfileIds = new Map<string, string>();
+      const allowed = resolveAgentCredentialMapFromStore(catalogStore, {
+        config: input.config,
+        selectedProfileIds: allowedProfileIds,
+      });
+      for (const [provider, profileId] of selectedProfileIds) {
+        if (!catalogStore.profiles[profileId]) {
+          delete authCredentials[provider];
+          selectedProfileIds.delete(provider);
+          const replacement = allowedProfileIds.get(provider);
+          const credential = allowed[provider];
+          if (replacement && credential) {
+            authCredentials[provider] = credential;
+            selectedProfileIds.set(provider, replacement);
+          }
+        }
+      }
+    }
     const snapshot = await buildPreparedModelCatalogSnapshot({
       agentDir: input.agentDir,
-      authCredentials: agentFacts.credentials,
+      authCredentials: authCredentials ?? agentFacts.credentials,
+      selectedProfileIds: selectedProfileIds ?? agentFacts.selectedProfileIds,
       config: input.config,
       models: catalogModels,
       metadataSnapshot: pluginMetadataSnapshot,
