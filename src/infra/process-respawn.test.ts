@@ -325,6 +325,65 @@ describe("restartGatewayProcessWithFreshPid", () => {
 });
 
 describe("respawnGatewayProcessForUpdate", () => {
+  const execve = Object.getOwnPropertyDescriptor(process, "execve");
+  const setExecve = (value: typeof process.execve) =>
+    Object.defineProperty(process, "execve", { configurable: true, writable: true, value });
+
+  beforeEach(() => {
+    setExecve(undefined);
+  });
+
+  afterEach(() => {
+    if (execve) {
+      Object.defineProperty(process, "execve", execve);
+    }
+  });
+
+  it.each(["linux", "darwin"] as const)("keeps the process and its terminal on %s", (platform) => {
+    setupUpdate(platform, 4141, import.meta.filename);
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    expect(respawnGatewayProcessForUpdate({ env: { OPENCLAW_TEST_HANDOFF: "1" } })).toEqual({
+      mode: "failed",
+      detail: "process replaced",
+    });
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
+      process.execPath,
+      [process.execPath, import.meta.filename, "gateway", "run"],
+      expect.objectContaining({ OPENCLAW_TEST_HANDOFF: "1" }),
+    );
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("does not replace the process when the entry file is missing", () => {
+    setupUpdate("linux", 4242, path.join(tempDirs.make("openclaw-respawn-entry-"), "openclaw.mjs"));
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    expect(respawnGatewayProcessForUpdate()).toMatchObject({
+      mode: "failed",
+      detail: expect.stringContaining("ENOENT"),
+    });
+    expect(replace).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("spawns on Windows even when execve exists", () => {
+    setupUpdate("win32", 4343, import.meta.filename);
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
+
+    expect(respawnGatewayProcessForUpdate()).toMatchObject({ mode: "spawned", pid: 4343 });
+    expect(replace).not.toHaveBeenCalled();
+  });
+
   it("keeps OPENCLAW_NO_RESPAWN semantics for update restarts", () => {
     process.env.OPENCLAW_NO_RESPAWN = "1";
 
