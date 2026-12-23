@@ -58,6 +58,14 @@ it("preserves each caller's ref selection against a local repository", async () 
       );
     }
 
+    await expect(
+      acquire(path.join(root, "unrecorded"), {
+        ref: featureCommit.toUpperCase(),
+        refMode: "detached",
+        recordCommit: false,
+      }),
+    ).resolves.toEqual({ ok: true });
+
     const repoDir = path.join(root, "missing-ref");
     const failed = await acquire(repoDir, {
       ref: "missing",
