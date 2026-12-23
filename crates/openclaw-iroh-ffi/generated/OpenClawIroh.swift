@@ -435,6 +435,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
     typealias FfiType = Int64
     typealias SwiftType = Int64
@@ -691,6 +707,11 @@ public protocol ConnectionProtocol: AnyObject, Sendable {
      */
     func openBi(cancel: CancelToken?) async throws  -> BiStream
 
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */
+    func receivedDatagrams()  -> UInt64
+
     func remoteId()  -> String
 
     func setMaxConcurrentBiStreams(count: UInt32)
@@ -816,6 +837,17 @@ open func openBi(cancel: CancelToken? = nil)async throws  -> BiStream  {
             liftFunc: FfiConverterTypeBiStream_lift,
             errorHandler: FfiConverterTypeIrohError_lift
         )
+}
+
+    /**
+     * UDP datagrams received on this connection, including keep-alive acknowledgements.
+     */
+open func receivedDatagrams() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+    uniffi_openclaw_iroh_ffi_fn_method_connection_received_datagrams(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
 
 open func remoteId() -> String  {
@@ -2222,6 +2254,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_openclaw_iroh_ffi_checksum_method_connection_open_bi() != 13239) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_openclaw_iroh_ffi_checksum_method_connection_received_datagrams() != 10563) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_openclaw_iroh_ffi_checksum_method_connection_remote_id() != 34609) {

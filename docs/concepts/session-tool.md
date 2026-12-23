@@ -49,15 +49,16 @@ Selecting a person does not mean that they asked for or approved the action.
 someone asks for a new session or task. It does not report back to the session that
 created it.
 
-| Parameter | Meaning                                                                   |
-| --------- | ------------------------------------------------------------------------- |
-| `message` | First message. Omit it to create an idle session.                         |
-| `label`   | Session name.                                                             |
-| `agentId` | Agent to run. Defaults to the requesting agent.                           |
-| `cwd`     | Working directory.                                                        |
-| `group`   | Sidebar group.                                                            |
-| `model`   | Model for the session.                                                    |
-| `user`    | Person to act for. Ignored for a channel sender without a linked profile. |
+| Parameter   | Meaning                                                                   |
+| ----------- | ------------------------------------------------------------------------- |
+| `message`   | First message. Omit it to create an idle session.                         |
+| `label`     | Session name.                                                             |
+| `agentId`   | Agent to run. Defaults to the requesting agent.                           |
+| `cwd`       | Working directory.                                                        |
+| `projectId` | [Project](/tools/session-project) for a new worktree.                     |
+| `group`     | Sidebar group.                                                            |
+| `model`     | Model for the session.                                                    |
+| `user`      | Person to act for. Ignored for a channel sender without a linked profile. |
 
 The result has `sessionKey`, `sessionId`, and `runStarted`, plus `runId` when a turn
 started. If the session was created but the turn failed to start, `runError` explains
@@ -76,7 +77,8 @@ Related tools:
 ### Let one agent start sessions as you
 
 <Warning>
-With this option the agent can speak as you and start workers with tools you denied it.
+With this option the agent can speak as you and start workers with tools you denied it,
+even when another agent's message prompted it.
 Enable it only for an agent you trust to both start workers and message them as you.
 </Warning>
 
@@ -99,11 +101,14 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 ```
 
 - Workers start with their own tools, model, and [default permissions](/gateway/permission-modes#session-root-and-defaults). They see your profile but cannot pass on your authority.
-- If [visibility](#visibility) prevents later sends, include the `message` when you create the worker. A [narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session) also limits later sends.
-- A worker's answer stays in its own chat, unless the coordinator waits with a positive timeout.
+- The coordinator briefs workers by `sessionKey` with `sessions_send`. [Visibility](#visibility) can block delivery. [Coordinator limits](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session) may require command approval.
+- Without `sessions_send`, `sessions_create` offers `message` under the worker's permissions. Workers reply in their chats unless older calls wait for replies.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
-- Sandboxed, steered, and relayed requests create a child instead. Pass `asUser: true` to require a top-level chat, or `asUser: false` for a child.
+- The option is the authorization. The agent can create and message workers as you no matter what woke it.
+- For the named agent, `sessions_create` always starts a top-level worker as you. The agent cannot choose a child session instead.
+- `sessions_send` from that agent reaches the independent workers it started. OpenClaw refuses other targets, `notify` and `resume`.
+- Sandboxed turns and turns started by anyone but the Gateway owner cannot act as you.
 
 To turn this off, restart without the option.
 

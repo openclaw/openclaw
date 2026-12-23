@@ -137,13 +137,15 @@ function validatePreflightOptions(opts: OnboardOptions, runtime: RuntimeEnv): bo
       return reject(remoteUrlError);
     }
   }
-  if (
-    opts.nonInteractive &&
-    (opts.flow === "import" || opts.importSource || opts.importSecrets) &&
-    !opts.importFrom?.trim()
-  ) {
+  if (opts.importSource?.trim() === "") {
+    return reject("Provide a source directory for --import-source or omit the flag.");
+  }
+  const requiresProvider =
+    opts.importFrom !== undefined ||
+    (opts.nonInteractive && (opts.flow === "import" || opts.importSource || opts.importSecrets));
+  if (requiresProvider && !opts.importFrom?.trim()) {
     return reject(
-      `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
+      `--import-from is required for migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
     );
   }
   return true;
@@ -517,7 +519,10 @@ export async function setupWizardCommand(
     return;
   }
 
-  if (normalizedOpts.resetScope && !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)) {
+  if (
+    normalizedOpts.resetScope !== undefined &&
+    !VALID_RESET_SCOPES.has(normalizedOpts.resetScope)
+  ) {
     reject(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );

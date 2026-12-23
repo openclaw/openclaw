@@ -16,7 +16,7 @@ import {
   loadAgentIdentityFromWorkspaceAsync,
 } from "../agents/identity-file.js";
 import { DEFAULT_IDENTITY_FILENAME } from "../agents/workspace.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { replaceConfigFile } from "../config/config.js";
@@ -72,7 +72,7 @@ export async function agentsSetIdentityCommand(opts: {
     opts.agent === undefined ? null : normalizeAgentIdSelectorStrict(opts.agent);
   if (normalizedAgent && !normalizedAgent.ok) {
     throwExpectedCliError(
-      `Agent "${opts.agent}" not found. Create it with \`openclaw agents add\`.`,
+      `Agent "${opts.agent}" not found. Create it with \`${formatRecoveryCommand("openclaw agents add")}\`.`,
     );
   }
   let agentId = normalizedAgent?.value;
@@ -121,7 +121,7 @@ export async function agentsSetIdentityCommand(opts: {
   const resolvedAgentIds = listAgentIds(cfg).map((id) => normalizeAgentId(id));
   if (!resolvedAgentIds.includes(resolvedAgentId)) {
     throwExpectedCliError(
-      `Agent "${resolvedAgentId}" not found. Create it with \`openclaw agents add\`.`,
+      `Agent "${resolvedAgentId}" not found. Create it with \`${formatRecoveryCommand("openclaw agents add")}\`.`,
     );
   }
   let identityFromFile: AgentIdentityFile | null = null;

@@ -317,7 +317,9 @@ Approve the node pairing update when a node first offers these commands. On a
 [multi-user](/concepts/multi-user) Gateway, non-admins see only sessions adopted by
 their own profile. Discovery reads at most 64 MiB across 10,000 files, then reports
 `DISCOVERY_TRUNCATED`; search by exact session ID to find older sessions. API clients
-use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read`).
+use `sessions.catalog.list` and `sessions.catalog.read` (`operator.read` for
+Gateway-local sessions; paired-node Claude sessions invoke node commands and require
+`operator.write`).
 
 To continue a Gateway-local `claude-cli` session, type in its composer
 (`sessions.catalog.continue`, `operator.write`). OpenClaw copies up to 200 items or

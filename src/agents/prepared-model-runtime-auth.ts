@@ -131,6 +131,10 @@ export type PreparedAccountCatalogAccess = {
     includesProvider: (provider: string) => boolean,
     profileIds?: readonly string[],
   ) => void;
+  readPublishedOutcomes: (
+    profileId: string,
+    credential: AuthProfileCredential,
+  ) => readonly ProviderCatalogOutcome[] | undefined;
   readServiceTierObservations: (params: {
     identityKey: string;
     modelId: string;
