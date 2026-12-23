@@ -48,6 +48,7 @@ type AnthropicVertexClientFactory = (options: {
 type AnthropicVertexTransportOptions = ProviderStreamOptions &
   Parameters<typeof applyAnthropicThinkingOptions>[1] & {
     authProfileId?: string;
+    allowHostedSearchReplay: boolean;
     isHostedSearchDisabledError?: (error: unknown) => boolean;
     createClient: AnthropicVertexClientFactory;
   };
@@ -141,59 +142,54 @@ export function createAnthropicVertexStreamFn(
       ...(projectId ? { projectId } : {}),
     });
 
-  const dispatch: StreamFn = (
-    model,
-    context,
-    options?: NonNullable<Parameters<StreamFn>[2]> & { authProfileId?: string },
-  ) => {
-    const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
-    const opts: AnthropicVertexTransportOptions = {
-      createClient,
-      ...buildBaseOptions(model, options, undefined, {
-        ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
-        signal: options?.signal,
-        cacheRetention: options?.cacheRetention,
-        ...(options?.cacheRetentionDefault !== undefined
-          ? { cacheRetentionDefault: options.cacheRetentionDefault }
-          : {}),
-        sessionId: options?.sessionId,
-        headers: options?.headers,
-        onPayload: options?.onPayload,
-        onResponse: options?.onResponse,
-        maxRetryDelayMs: options?.maxRetryDelayMs,
-        metadata: options?.metadata,
-      }),
-      ...reply,
-      authProfileId: options?.authProfileId,
-      isHostedSearchDisabledError: isVertexSearchDisabledError,
-    };
+  const dispatch =
+    (allowHostedSearchReplay: boolean): StreamFn =>
+    (
+      model,
+      context,
+      options?: NonNullable<Parameters<StreamFn>[2]> & { authProfileId?: string },
+    ) => {
+      const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
+      const opts: AnthropicVertexTransportOptions = {
+        createClient,
+        ...buildBaseOptions(model, options, undefined, {
+          ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+          signal: options?.signal,
+          cacheRetention: options?.cacheRetention,
+          ...(options?.cacheRetentionDefault !== undefined
+            ? { cacheRetentionDefault: options.cacheRetentionDefault }
+            : {}),
+          sessionId: options?.sessionId,
+          headers: options?.headers,
+          onPayload: options?.onPayload,
+          onResponse: options?.onResponse,
+          maxRetryDelayMs: options?.maxRetryDelayMs,
+          metadata: options?.metadata,
+        }),
+        ...reply,
+        allowHostedSearchReplay,
+        authProfileId: options?.authProfileId,
+        isHostedSearchDisabledError: isVertexSearchDisabledError,
+      };
 
-    return deps.streamAnthropic(transportModel, context, opts);
-  };
-  const hosted = createAnthropicHostedWebSearchWrapper(dispatch, true, () => true);
+      return deps.streamAnthropic(transportModel, context, opts);
+    };
+  const ordinary = dispatch(false);
+  const hosted = createAnthropicHostedWebSearchWrapper(dispatch(true), true, () => true);
+  const canonicalSdkTarget =
+    baseURL?.replace(/\/+$/, "") === resolveGoogleVertexOrigin(region) + "/v1";
   return (
     model,
     context,
     options?: NonNullable<Parameters<StreamFn>[2]> & { [vertexSearchGrant]?: string },
   ) => {
     const grant = options?.[vertexSearchGrant];
-    if (
-      grant &&
-      projectId &&
-      grant === vertexModelResource(projectId, region, model.id) &&
-      baseURL?.replace(/\/+$/, "") === resolveGoogleVertexOrigin(region) + "/v1"
-    ) {
-      return hosted(
-        model.wireModelId === grant ? model : { ...model, wireModelId: grant },
-        context,
-        options,
-      );
-    }
-    return dispatch(
-      model.wireModelId ? { ...model, wireModelId: undefined } : model,
-      context,
-      options,
-    );
+    const target =
+      (grant || model.wireModelId) && canonicalSdkTarget && projectId
+        ? vertexModelResource(projectId, region, model.id)
+        : undefined;
+    const dispatchModel = model.wireModelId === target ? model : { ...model, wireModelId: target };
+    return (grant && grant === target ? hosted : ordinary)(dispatchModel, context, options);
   };
 }
 

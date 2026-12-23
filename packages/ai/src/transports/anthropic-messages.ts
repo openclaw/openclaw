@@ -605,6 +605,7 @@ export async function buildAnthropicRequest(
             baseKey,
             resolveAnthropicMessagesUrl(model.baseUrl),
             model.wireModelId,
+            options?.allowHostedSearchReplay !== false,
             options?.sessionId,
             options?.authProfileId,
           ])

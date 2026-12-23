@@ -50,17 +50,14 @@ export function vertexModelResource(project: string, region: string, modelId: st
   return `projects/${project}/locations/${region}/publishers/anthropic/models/${modelId}`;
 }
 
-export function resolveVertexSearchResource(
+export function resolveVertexTargetResource(
   ctx: ProviderNativeWebSearchPolicyContext,
 ): string | undefined {
   const project = ctx.modelParams?.vertexWebSearchProject;
-  const search = ctx.config?.tools?.web?.search;
   if (
     ctx.provider !== "anthropic-vertex" ||
     ctx.api !== "anthropic-messages" ||
     !ctx.modelId ||
-    search?.enabled === false ||
-    (search?.provider && search.provider !== "auto") ||
     typeof project !== "string" ||
     !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project) ||
     project !== process.env.ANTHROPIC_VERTEX_PROJECT_ID ||
@@ -83,6 +80,15 @@ export function resolveVertexSearchResource(
 
 export function resolveNativeWebSearch(ctx: ProviderNativeWebSearchPolicyContext): boolean {
   return resolveVertexSearchResource(ctx) !== undefined;
+}
+
+export function resolveVertexSearchResource(
+  ctx: ProviderNativeWebSearchPolicyContext,
+): string | undefined {
+  const search = ctx.config?.tools?.web?.search;
+  return search?.enabled === false || (search?.provider && search.provider !== "auto")
+    ? undefined
+    : resolveVertexTargetResource(ctx);
 }
 
 export function supportsVertexFastMode(model: {

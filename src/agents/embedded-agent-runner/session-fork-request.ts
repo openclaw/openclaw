@@ -424,11 +424,19 @@ export function applySettledTurnRequest(
   if (anchor < 0) {
     return;
   }
-  sendPreparedItems(
-    payload,
-    { prepared, key, sentItems },
-    ownItems.slice(anchor + 1).map((item) => serializeItem(item, keep)),
-  );
+  if (
+    key !== "messages" ||
+    sameToolParameters(
+      requestTools(prepared).filter(isMessagesWebSearchTool),
+      requestTools(payload).filter(isMessagesWebSearchTool),
+    )
+  ) {
+    sendPreparedItems(
+      payload,
+      { prepared, key, sentItems },
+      ownItems.slice(anchor + 1).map((item) => serializeItem(item, keep)),
+    );
+  }
   if (Array.isArray(payload.tools) && payload.tools.length > 0) {
     payload.tool_choice = shape === "object" ? { type: "none" } : "none";
   }

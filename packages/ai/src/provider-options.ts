@@ -157,6 +157,7 @@ export type AnthropicContextManagementOptions = {
 };
 
 export interface AnthropicOptions extends StreamOptions, AnthropicContextManagementOptions {
+  allowHostedSearchReplay?: boolean;
   isHostedSearchDisabledError?: (error: unknown) => boolean;
   onClaudeCodeVersionRequired?: (version: string) => void;
   onFastModeUnsupported?: (modelId: string) => void;

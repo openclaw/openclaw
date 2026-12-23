@@ -35,6 +35,14 @@ const citation = {
   cited_text: "Answer",
   encrypted_index: "index",
 };
+function freezeHistory(value: unknown): void {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const field of Object.values(value)) {
+      freezeHistory(field);
+    }
+    Object.freeze(value);
+  }
+}
 function response(search: boolean, replayable = true) {
   const searchResult = replayable
     ? result
@@ -88,6 +96,7 @@ function response(search: boolean, replayable = true) {
 async function fixture(responses: Response[]) {
   const provider = await registerSingleProviderPlugin(vertex);
   const requests: Request[] = [];
+  const payloadModels: string[] = [];
   const authClient = new OAuth2Client();
   authClient.setCredentials({ access_token: "in-memory-test-only" });
   const call = async (
@@ -152,11 +161,9 @@ async function fixture(responses: Response[]) {
       },
     };
     const target = provider.normalizeResolvedModel?.({ ...ctx, model });
-    if (!params.managed) {
-      expect(target?.wireModelId).toBe(
-        "projects/" + selectedProject + "/locations/global/publishers/anthropic/models/" + id,
-      );
-    }
+    expect(target?.wireModelId).toBe(
+      "projects/" + selectedProject + "/locations/global/publishers/anthropic/models/" + id,
+    );
     const wrapped = provider.wrapStreamFn?.({
       ...ctx,
       nativeWebSearchAllowedByToolPolicy: params.allowed ?? true,
@@ -169,16 +176,23 @@ async function fixture(responses: Response[]) {
       await wrapped(
         target ?? model,
         { messages: params.messages ?? [question] },
-        { sessionId: "vertex-session", cacheRetention: "none" },
+        {
+          sessionId: "vertex-session",
+          cacheRetention: "none",
+          onPayload: (_payload, payloadModel) => {
+            payloadModels.push(payloadModel.wireModelId ?? payloadModel.id);
+          },
+        },
       )
     ).result();
   };
-  return { call, requests };
+  return { call, requests, payloadModels };
 }
 afterEach(() => vi.unstubAllEnvs());
 it("sends only basic search on Google's publisher path and scopes opaque replay to the project", async () => {
-  const { call, requests } = await fixture([
+  const { call, requests, payloadModels } = await fixture([
     response(true),
+    response(false),
     response(false),
     response(false),
     response(false),
@@ -196,9 +210,13 @@ it("sends only basic search on Google's publisher path and scopes opaque replay 
     { type: "text", text: "Answer\n\n[Docs](https://example.org/docs)" },
   ]);
   expect(answer.usage.cost.status).toBe("partial");
+  freezeHistory(answer);
   const messages = [question, answer, question];
-  for (const params of [{}, { selectedProject: "other-project" }, { allowed: false }]) {
+  for (const params of [{}, { selectedProject: "other-project" }, { allowed: false }, {}]) {
     expect((await call({ messages, ...params })).stopReason).toBe("stop");
+    expect(payloadModels.at(-1)).toBe(
+      `projects/${params.selectedProject ?? project}/locations/global/publishers/anthropic/models/${id}`,
+    );
     const body = await requests.at(-1)?.json();
     expect(body.messages[1].content).toEqual(
       params.selectedProject || params.allowed === false
@@ -227,9 +245,14 @@ it.each([
   { targetUrl: "https://proxy.example.test/custom" },
   { managed: true },
 ])("does not send the hosted tool for %o", async (params) => {
-  const { call, requests } = await fixture([response(false)]);
+  const { call, requests, payloadModels } = await fixture([response(false)]);
   expect((await call(params)).stopReason).toBe("stop");
   expect(await requests[0]?.json()).not.toHaveProperty("tools");
+  expect(payloadModels).toEqual([
+    params.targetUrl
+      ? id
+      : `projects/${params.actualProject ?? project}/locations/global/publishers/anthropic/models/${id}`,
+  ]);
 });
 it.each([
   ["The requested model does not serve requests restricted by VPCSC", true],

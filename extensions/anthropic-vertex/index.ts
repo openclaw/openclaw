@@ -10,6 +10,7 @@ import { anthropicVertexProviderDiscovery } from "./provider-discovery.js";
 import {
   resolveFastModeSupport,
   resolveVertexSearchResource,
+  resolveVertexTargetResource,
   resolveThinkingProfile,
   supportsVertexFastMode,
   vertexSearchGrant,
@@ -34,7 +35,7 @@ export default definePluginEntry({
       ...buildProviderReplayFamilyHooks({ family: "native-anthropic-by-model" }),
       normalizeResolvedModel: ({ modelId, model, config }) => {
         const normalized = normalizeAnthropicVertexResolvedModel(modelId, model);
-        const wireModelId = resolveVertexSearchResource({
+        const wireModelId = resolveVertexTargetResource({
           config,
           provider: model.provider,
           api: model.api,

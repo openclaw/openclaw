@@ -219,7 +219,11 @@ export function pendingSearchUses(
   return pending;
 }
 
-type ReplayOptions = { sessionId?: string; authProfileId?: string };
+type ReplayOptions = {
+  sessionId?: string;
+  authProfileId?: string;
+  allowHostedSearchReplay?: boolean;
+};
 function scope(model: Model, options?: ReplayOptions) {
   return {
     ...buildProviderReplayContext(
@@ -301,6 +305,7 @@ export function restoreSearchReplay(
 ) {
   const state = message.providerReplay;
   if (
+    options?.allowHostedSearchReplay === false ||
     state?.type !== replayType ||
     (model.compat && "supportsTools" in model.compat && model.compat.supportsTools === false) ||
     state.v !== 1 ||
