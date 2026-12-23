@@ -107,7 +107,7 @@ export function assertApiKeyPasteAllowed(
   );
   throw new Error(
     [
-      `Provider ${JSON.stringify(params.provider)} uses a shared key from config; nothing was saved for agent ${JSON.stringify(params.agentId)}.`,
+      `Provider ${JSON.stringify(params.provider)}: shared key from config; nothing saved.${keepModel ? "" : " Choose <provider/model> from the list."}`,
       paste,
       ...(keepModel
         ? []

@@ -221,7 +221,6 @@ it.each(["scalar", "object", "inherited"] as const)(
         const primary = `synthetic/model-a@${profileId}`;
         const output = errors.mock.calls.flat().join("\n");
         expect(output).toContain('Provider "synthetic"');
-        expect(output).toContain('agent "work"');
         expect(output).toContain(
           `openclaw models auth paste-api-key --agent 'work' --provider 'synthetic' --profile-id '${profileId}'`,
         );
