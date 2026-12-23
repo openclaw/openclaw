@@ -4,7 +4,7 @@ import {
   type ChannelSetupInput,
 } from "openclaw/plugin-sdk/channel-setup";
 import { parseTcpPort } from "openclaw/plugin-sdk/number-runtime";
-import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import {
   applyAccountNameToChannelSection,
   createSetupInputPresenceValidator,
@@ -114,18 +114,22 @@ export const ircSetupAdapter: ChannelSetupAdapter = {
     });
     const portInput =
       typeof setupInput.port === "number" ? String(setupInput.port) : (setupInput.port ?? "");
-    const defaultPort = setupInput.tls === false ? 6667 : 6697;
     const host = setupInput.host?.trim();
-    const saved = mergeIrcAccountConfig(cfg, accountId);
-    const keepsHost = !setupInput.useEnv && Boolean(host) && host === saved.host?.trim();
-    const switchesTls = keepsHost && setupInput.tls !== undefined && setupInput.tls !== saved.tls;
+    const saved =
+      accountId === DEFAULT_ACCOUNT_ID ? cfg.channels?.irc : mergeIrcAccountConfig(cfg, accountId);
+    const keepsHost =
+      !setupInput.useEnv &&
+      Boolean(host) &&
+      host?.toLowerCase() === saved?.host?.trim().toLowerCase();
+    const savedTls = saved?.tls ?? saved?.port !== 6667;
+    const turnsOnTls = keepsHost && setupInput.tls && !savedTls;
     const patch: Partial<IrcAccountConfig> = {
       enabled: true,
       host,
       port: portInput
-        ? (parseTcpPort(portInput) ?? defaultPort)
-        : switchesTls
-          ? defaultPort
+        ? (parseTcpPort(portInput) ?? (setupInput.tls === false ? 6667 : 6697))
+        : turnsOnTls
+          ? 6697
           : undefined,
       tls: setupInput.tls,
       nick: setupInput.nick?.trim(),
