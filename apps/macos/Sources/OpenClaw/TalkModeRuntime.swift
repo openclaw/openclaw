@@ -103,13 +103,12 @@ actor TalkModeRuntime {
     private var lastTranscript: String = ""
     private var lastSpeechEnergyAt: Date?
 
-    private var currentVoiceId: String?
+    private var voiceOverride: String?
     private var modelOverride: String?
-    private var voiceOverrideActive = false
     private(set) var config: TalkModeGatewayConfigState? {
         didSet {
             if oldValue?.snapshot.activeProvider != self.config?.snapshot.activeProvider {
-                self.voiceOverrideActive = false
+                self.voiceOverride = nil
                 self.modelOverride = nil
             }
         }
@@ -989,6 +988,7 @@ extension TalkModeRuntime {
         let baseUrl: String?
         let voiceId: String?
         let voicePreset: String?
+        let voiceOverride: String?
         let language: String?
         let referenceAudioPath: String?
         let referenceText: String?
@@ -1014,9 +1014,10 @@ extension TalkModeRuntime {
         if let requestedVoice, !requestedVoice.isEmpty, resolvedVoice == nil {
             self.logger.warning("talk unknown voice alias")
         }
-        if let voice = resolvedVoice, directive?.once != true {
-            self.currentVoiceId = voice
-            self.voiceOverrideActive = true
+        let provider = self.config?.snapshot.activeProvider ?? Self.defaultTalkProvider
+        let voiceOverride = directive?.once == true ? nil : resolvedVoice
+        if provider != Self.defaultTalkProvider, let voiceOverride {
+            self.voiceOverride = voiceOverride
         }
 
         if let model = directive?.modelId, directive?.once != true {
@@ -1025,9 +1026,7 @@ extension TalkModeRuntime {
 
         let apiKey = self.config?.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseUrl = self.config?.snapshot.providerConfig?["baseUrl"]?.stringValue
-        let preferredVoice = resolvedVoice ?? self.currentVoiceId
-        let voicePreset = preferredVoice
-        let provider = self.config?.snapshot.activeProvider ?? Self.defaultTalkProvider
+        let preferredVoice = resolvedVoice ?? self.voiceOverride ?? self.config?.voiceId
 
         let language = ElevenLabsTTSClient.validatedLanguage(directive?.language)
 
@@ -1063,11 +1062,18 @@ extension TalkModeRuntime {
             apiKey: apiKey,
             baseUrl: baseUrl,
             voiceId: voiceId,
-            voicePreset: voicePreset,
+            voicePreset: preferredVoice,
+            voiceOverride: voiceOverride,
             language: language,
             referenceAudioPath: self.config?.referenceAudioPath,
             referenceText: self.config?.referenceText,
             synthTimeoutSeconds: synthTimeoutSeconds)
+    }
+
+    private func acceptElevenLabsVoice(_ input: TalkPlaybackInput) {
+        guard let voice = input.voiceOverride, self.isCurrent(input.generation),
+              self.config?.snapshot.activeProvider == Self.defaultTalkProvider else { return }
+        self.voiceOverride = voice
     }
 
     private func playElevenLabs(
@@ -1117,6 +1123,7 @@ extension TalkModeRuntime {
                 NSLocalizedDescriptionKey: "audio playback failed",
             ])
         }
+        self.acceptElevenLabsVoice(input)
         if result.finished { self.assistantSpeechCompleted = true }
         if !result.finished, let interruptedAt = result.interruptedAt, phase == .speaking {
             if self.config?.interruptOnSpeech ?? true {
@@ -1168,6 +1175,9 @@ extension TalkModeRuntime {
             throw NSError(domain: "TalkSpeak", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "gateway talk.speak returned no playable audio",
             ])
+        }
+        if result.provider == Self.defaultTalkProvider {
+            self.acceptElevenLabsVoice(input)
         }
         _ = await self.dependencies.stopPCM()
         _ = await self.dependencies.stopMP3()
@@ -1281,9 +1291,6 @@ extension TalkModeRuntime {
                 return nil
             }
             fallbackVoiceId = first.voiceId
-            if !self.voiceOverrideActive {
-                self.currentVoiceId = first.voiceId
-            }
             let name = first.name ?? "unknown"
             self.ttsLogger
                 .info("talk default voice selected \(name, privacy: .public) (\(first.voiceId, privacy: .public))")
@@ -1468,9 +1475,6 @@ extension TalkModeRuntime {
             self.fallbackVoiceId = nil
         }
         self.config = cfg
-        if !self.voiceOverrideActive {
-            self.currentVoiceId = cfg.voiceId
-        }
         self.silenceWindow = TimeInterval(cfg.snapshot.silenceTimeoutMs) / 1000
         let hasApiKey = (cfg.apiKey?.isEmpty == false)
         let voiceLabel = cfg.voiceId.flatMap { $0.isEmpty ? nil : $0 } ?? "none"
