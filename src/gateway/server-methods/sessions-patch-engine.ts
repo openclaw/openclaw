@@ -88,7 +88,7 @@ type ArchiveTransition = Awaited<ReturnType<typeof prepareSessionPatchArchiveTra
 async function readArchiveDeliveryBlockers(targets: PreparedPatchTarget[]) {
   const guarded = targets.filter((target) => target.archivePreparation?.drain.idleArchive);
   if (!guarded.length) {
-    return;
+    return undefined;
   }
   const blocked = new Set(
     guarded.filter(
