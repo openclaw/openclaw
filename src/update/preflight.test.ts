@@ -92,26 +92,6 @@ it("accepts a package without a known Node requirement, with no npm lookup", asy
   });
 });
 
-it.each(["update folder", "running version"])("explains a missing %s", async (missing) => {
-  await withOpenClawTestState({ label: "update-preflight-missing" }, async (state) => {
-    const prefix = path.join(state.root, "git-install");
-    const missingPath = missing === "update folder" ? prefix : path.join(prefix, "openclaw");
-    const result = await preflight({
-      runningRoot: missing === "update folder" ? state.root : missingPath,
-      target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
-      prefix,
-    });
-    expect(result).toMatchObject({ ok: false, reason: "interrupted" });
-    expect(result).toHaveProperty("message", expect.stringContaining(`'${missingPath}'`));
-    expect(result).toHaveProperty(
-      "message",
-      expect.stringContaining(
-        "Run `openclaw update` again. If that command is missing too, reinstall OpenClaw.",
-      ),
-    );
-  });
-});
-
 it("names the Node check, not the install folder, when the service's Node cannot start", async () => {
   await withOpenClawTestState({ label: "update-preflight-node" }, async (state) => {
     const result = await preflight({
@@ -134,6 +114,7 @@ it.each<{
   home?: "root" | "prefix" | "missing";
   unknown?: boolean;
   symlinks?: boolean;
+  missing?: boolean;
   inaccessible?: boolean;
   windows?: boolean;
   advice:
@@ -166,6 +147,7 @@ it.each<{
   { label: "root caller with another owner", owner: 2000, caller: 0, advice: "generic" },
   { label: "read-only mount", owner: 0, code: "EROFS", advice: "readonly" },
   { label: "symlinked home and prefix", owner: 0, symlinks: true, advice: "chown" },
+  { label: "missing prefix", owner: 0, missing: true, advice: "chown" },
   { label: "untraversable prefix", owner: 0, inaccessible: true, advice: "original" },
   { label: "Windows system prefix", owner: 0, outside: true, windows: true, advice: "generic" },
 ])("reports safe ownership guidance: $label", async (test) => {
@@ -174,7 +156,7 @@ it.each<{
     const directory = path.join(test.outside ? state.root : home, "user's install");
     await fs.mkdir(directory);
     const resolved = await fs.realpath(directory);
-    let prefix = directory;
+    let prefix = test.missing ? path.join(directory, "missing") : directory;
     let homedir = home;
     if (test.home === "root") {
       homedir = path.parse(home).root;
@@ -219,15 +201,6 @@ it.each<{
       }
       return access(file, mode);
     });
-    if (test.inaccessible) {
-      const realpath = fs.realpath.bind(fs);
-      vi.spyOn(fs, "realpath").mockImplementation(async (file) => {
-        if (file === prefix) {
-          throw error;
-        }
-        return realpath(file);
-      });
-    }
     vi.stubGlobal("process", { ...process, platform: test.windows ? "win32" : "linux" });
     const result = await preflight({
       runningRoot: state.root,
