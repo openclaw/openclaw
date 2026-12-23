@@ -1,7 +1,10 @@
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { normalizeOpenAIReasoningEffort } from "../../../packages/ai/src/providers/openai-reasoning-effort.js";
-import { resolveOpenAIRequestReasoning } from "../../../packages/ai/src/providers/openai-request-reasoning.js";
+import {
+  projectOpenAICompletionsEffort,
+  resolveOpenAIRequestReasoning,
+} from "../../../packages/ai/src/providers/openai-request-reasoning.js";
 import {
   ALL_THINKING_LEVELS,
   THINKING_LEVEL_RANKS,
@@ -9,6 +12,7 @@ import {
   normalizeThinkLevel,
   type ThinkLevel,
 } from "../../auto-reply/thinking.shared.js";
+import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import { isUnsupportedReasoningEffortParameterError } from "../failover/message-patterns.js";
 
@@ -18,7 +22,7 @@ export function pickFallbackThinkingLevel(params: {
   attempted: Set<ThinkLevel>;
   canRetry?: (level: ThinkLevel) => boolean;
 }): ThinkLevel | undefined {
-  const raw = params.message?.trim() ?? "";
+  const raw = parseApiErrorInfo(params.message)?.message ?? params.message?.trim() ?? "";
   if (isUnsupportedReasoningEffortParameterError(raw)) {
     return undefined;
   }
@@ -42,55 +46,68 @@ export function pickFallbackThinkingLevel(params: {
           .split(/,|\band\b/gi)
           .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
-  if (requiresReasoning) {
-    // A mandatory endpoint gets one try at its lowest mutually supported level.
-    // Never walk up the advertised list after that level has failed.
-    const model = resolveOpenAIThinkingApi(params.model?.api) ? params.model : undefined;
-    // A provider's identifier can be a chat alias such as "on" without
-    // meaning "low". Only fold names recognized by the request encoder.
-    const advertised = new Set(
-      supported.map((value) =>
-        model ? normalizeOpenAIReasoningEffort(value) : (normalizeThinkLevel(value) ?? value),
-      ),
-    );
-    const wireEffort = (level: ThinkLevel) => {
-      if (!model) {
-        return level;
-      }
-      const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
-      return thinkingEnabled ? normalizeOpenAIReasoningEffort(effort ?? level) : undefined;
-    };
-    // Two allowed levels can encode the same effort or reverse their order.
-    // Compare what the endpoint saw, keeping the logical rank for opaque names.
-    let minimum: { level: ThinkLevel; effort: string; rank: number } | undefined;
-    for (const level of ALL_THINKING_LEVELS) {
-      if (!isProviderThinkLevel(level) || level === "off" || params.canRetry?.(level) === false) {
-        continue;
-      }
-      const effort = wireEffort(level);
-      if (!effort || effort === "off" || (advertised.size && !advertised.has(effort))) {
-        continue;
-      }
-      const rank = THINKING_LEVEL_RANKS[ALL_THINKING_LEVELS.find((id) => id === effort) ?? level];
-      if (!minimum || rank < minimum.rank) {
-        minimum = { level, effort, rank };
-      }
+  const api = resolveOpenAIThinkingApi(params.model?.api);
+  const model = api ? params.model : undefined;
+  const wireEffort = (level: ThinkLevel) => {
+    if (!model || !isProviderThinkLevel(level)) {
+      return level;
     }
-    if (minimum && !Array.from(params.attempted, wireEffort).includes(minimum.effort)) {
-      return minimum.level;
+    const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, level);
+    if (!thinkingEnabled) {
+      return thinkingEnabled === false ? "off" : undefined;
+    }
+    const value = effort ?? level;
+    return normalizeOpenAIReasoningEffort(
+      api === "openai-completions" ? projectOpenAICompletionsEffort(model, value) : value,
+    );
+  };
+  // A provider may call an effort "on". Only the encoder knows whether that
+  // means low, another level, or a distinct identifier on this endpoint.
+  const advertised = new Set(
+    supported.map((value) =>
+      model ? normalizeOpenAIReasoningEffort(value) : (normalizeThinkLevel(value) ?? value),
+    ),
+  );
+  const attempted = new Set(Array.from(params.attempted, wireEffort));
+  if (!requiresReasoning && !advertised.size) {
+    return /not supported/i.test(raw) && !attempted.has("off") && params.canRetry?.("off") !== false
+      ? "off"
+      : undefined;
+  }
+  const candidates = ALL_THINKING_LEVELS.filter(
+    (level) => isProviderThinkLevel(level) && params.canRetry?.(level) !== false,
+  ).map((level) => ({ level, effort: wireEffort(level) }));
+  if (!requiresReasoning) {
+    // Keep provider order and prefer the named level over equivalent aliases.
+    for (const entry of advertised) {
+      const value = entry === "none" ? "off" : entry;
+      if (attempted.has(value)) {
+        continue;
+      }
+      const matches = candidates.filter(({ effort }) => effort === value);
+      const match = matches.find(({ level }) => level === value) ?? matches[0];
+      if (match) {
+        return match.level;
+      }
     }
     return undefined;
   }
-  const canRetry = (level: ThinkLevel) =>
-    !params.attempted.has(level) && params.canRetry?.(level) !== false;
-  if (supported.length === 0) {
-    return /not supported/i.test(raw) && canRetry("off") ? "off" : undefined;
-  }
-  for (const entry of supported) {
-    const normalized = normalizeThinkLevel(entry);
-    if (normalized && isProviderThinkLevel(normalized) && canRetry(normalized)) {
-      return normalized;
+  // Mandatory reasoning gets one try at the lowest eligible effort, even
+  // when two logical levels encode the same value or reverse their order.
+  let minimum: { level: ThinkLevel; effort: string; rank: number } | undefined;
+  for (const { level, effort } of candidates) {
+    if (
+      level === "off" ||
+      !effort ||
+      effort === "off" ||
+      (advertised.size && !advertised.has(effort))
+    ) {
+      continue;
+    }
+    const rank = THINKING_LEVEL_RANKS[ALL_THINKING_LEVELS.find((id) => id === effort) ?? level];
+    if (!minimum || rank < minimum.rank) {
+      minimum = { level, effort, rank };
     }
   }
-  return undefined;
+  return minimum && !attempted.has(minimum.effort) ? minimum.level : undefined;
 }

@@ -25,6 +25,60 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe("low");
   });
 
+  it("reads the supported efforts from a structured API error", () => {
+    const error = {
+      message: "Reasoning is mandatory for this endpoint. Supported values are: low.",
+      type: "invalid_request_error",
+      code: "bad_input",
+    };
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error })}`,
+        attempted: new Set(["high"]),
+        canRetry: (level) => level === "high" || level === "low",
+      }),
+    ).toBe("low");
+  });
+
+  it("matches an ordinary alternative to its permitted provider alias only once", () => {
+    const model = {
+      api: "openai-completions",
+      id: "test-model",
+      provider: "example",
+      reasoning: true,
+      thinkingLevelMap: { minimal: "on", low: "on" },
+    } as const;
+    const pick = (attempted: Set<"low" | "high">) =>
+      pickFallbackThinkingLevel({
+        message: "Unsupported reasoning_effort. Supported values are: on.",
+        model,
+        attempted,
+        canRetry: (level) => level === "minimal" || level === "high",
+      });
+    expect(pick(new Set(["high"]))).toBe("minimal");
+    expect(pick(new Set(["low"]))).toBeUndefined();
+  });
+
+  it("compares native Chat Completions attempts after the final effort projection", () => {
+    const pick = (baseUrl: string, api = "openai-completions") =>
+      pickFallbackThinkingLevel({
+        message: "Reasoning is mandatory for this endpoint. Supported values are: xhigh.",
+        model: {
+          api,
+          id: "gpt-6.2-astra",
+          provider: "openai",
+          baseUrl,
+          reasoning: true,
+          compat: { supportedReasoningEfforts: ["xhigh", "max"] },
+        },
+        attempted: new Set(["max"]),
+        canRetry: (level) => level === "xhigh" || level === "max",
+      });
+    expect(pick("https://api.openai.com/v1")).toBeUndefined();
+    expect(pick("https://proxy.example/v1")).toBe("xhigh");
+    expect(pick("https://api.openai.com/v1", "openai-responses")).toBe("xhigh");
+  });
+
   it("never retries a disallowed level, including implicit off and minimal", () => {
     const levels = ["minimal", "low", "medium", "high", "xhigh", "max", "off"] as const;
     for (let mask = 0; mask < 1 << levels.length; mask++) {
