@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend.types.js";
 import {
@@ -7,9 +8,10 @@ import {
   type BrowserBridgeKey,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
+import { withSandboxBrowserContainerLifecycle } from "./browser.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
-import { dockerSandboxBackendManager } from "./docker-backend.js";
+import { dockerSandboxBackendManager, podmanSandboxBackendManager } from "./docker-backend.js";
 import {
   execContainer,
   validateSandboxContainerEngineTarget,
@@ -26,6 +28,7 @@ import {
   type SandboxRegistryEntry,
 } from "./registry.js";
 import { resolveSandboxAgentId } from "./shared.js";
+import { sshSandboxBackendManager } from "./ssh-backend.js";
 
 type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
 export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
@@ -186,9 +189,40 @@ export async function removeSandboxRuntimeGeneration(params: {
   );
 }
 
-export async function removeSandboxContainer(containerName: string): Promise<void> {
-  const config = getRuntimeConfig();
+function resolveLiveSandboxRemovalRunner(
+  manager: SandboxBackendManager,
+):
+  | ((params: {
+      entry: SandboxRegistryEntry;
+      config: OpenClawConfig;
+      agentId?: string;
+      assertCurrent: () => void;
+      onBeforeEffect?: () => void;
+    }) => Promise<void>)
+  | null {
+  if (manager === dockerSandboxBackendManager) {
+    return ({ entry, assertCurrent, onBeforeEffect }) =>
+      dockerSandboxBackendManager.removeLiveRuntime({ entry, assertCurrent, onBeforeEffect });
+  }
+  if (manager === podmanSandboxBackendManager) {
+    return ({ entry, assertCurrent, onBeforeEffect }) =>
+      podmanSandboxBackendManager.removeLiveRuntime({ entry, assertCurrent, onBeforeEffect });
+  }
+  if (manager === sshSandboxBackendManager) {
+    return (params) => sshSandboxBackendManager.removeLiveRuntime(params);
+  }
+  return null;
+}
+
+export async function removeSandboxContainer(
+  containerName: string,
+  options?: { config?: OpenClawConfig; assertCurrent?: () => void },
+): Promise<void> {
+  const config = options?.config ?? getRuntimeConfig();
+  const assertCurrent = options?.assertCurrent;
+  assertCurrent?.();
   const registry = await readRegistry();
+  assertCurrent?.();
   const entry = registry.entries.find((item) => item.containerName === containerName);
   if (entry) {
     const backendId = entry.backendId ?? "docker";
@@ -198,6 +232,30 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
         `Sandbox backend "${backendId}" is unavailable; enable its plugin before removing this runtime.`,
       );
     }
+    if (assertCurrent) {
+      const liveRemove = resolveLiveSandboxRemovalRunner(manager);
+      if (!liveRemove) {
+        throw new Error(
+          `Sandbox backend "${backendId}" does not support live request-authority enforcement for sandbox.recreate; use offline \`openclaw sandbox recreate\` instead. Registry custody retained.`,
+        );
+      }
+      await removeSandboxRegistryRuntime(
+        entry,
+        (current, hooks) =>
+          liveRemove({
+            entry: current,
+            config,
+            agentId: resolveSandboxAgentId(current.sessionKey),
+            assertCurrent: hooks!.assertCurrent,
+            onBeforeEffect: hooks!.markEffectStarted,
+          }),
+        {
+          reserveRuntime: usesSandboxRuntimeReservations(backendId),
+          assertCurrent,
+        },
+      );
+      return;
+    }
     await removeSandboxRegistryRuntime(
       entry,
       (current) =>
@@ -206,23 +264,45 @@ export async function removeSandboxContainer(containerName: string): Promise<voi
           config,
           agentId: resolveSandboxAgentId(current.sessionKey),
         }),
-      { reserveRuntime: usesSandboxRuntimeReservations(backendId) },
+      {
+        reserveRuntime: usesSandboxRuntimeReservations(backendId),
+      },
     );
     return;
   }
-  await removeRegistryEntry(containerName);
+  await removeRegistryEntry(containerName, undefined, undefined, assertCurrent);
 }
 
-export async function removeSandboxBrowserContainer(containerName: string): Promise<void> {
-  const config = getRuntimeConfig();
-  const registry = await readBrowserRegistry();
-  const entry = registry.entries.find((item) => item.containerName === containerName);
-  await stopCachedBrowserBridgesForContainer(containerName);
-  if (entry) {
-    await dockerSandboxBackendManager.removeRuntime({
-      entry: toBrowserDockerRuntimeEntry(entry),
-      config,
-    });
-  }
-  await removeBrowserRegistryEntry(containerName);
+export async function removeSandboxBrowserContainer(
+  containerName: string,
+  options?: { assertCurrent?: () => void },
+): Promise<void> {
+  const assertCurrent = options?.assertCurrent;
+  assertCurrent?.();
+  await withSandboxBrowserContainerLifecycle(containerName, async () => {
+    assertCurrent?.();
+    const registry = await readBrowserRegistry();
+    assertCurrent?.();
+    const entry = registry.entries.find((item) => item.containerName === containerName);
+    await stopCachedBrowserBridgesForContainer(containerName, assertCurrent);
+    if (entry) {
+      assertCurrent?.();
+      const dockerEntry = toBrowserDockerRuntimeEntry(entry);
+      if (assertCurrent) {
+        await dockerSandboxBackendManager.removeLiveRuntime({
+          entry: dockerEntry,
+          assertCurrent,
+        });
+      } else {
+        await dockerSandboxBackendManager.removeRuntime({
+          entry: dockerEntry,
+          config: {},
+        });
+      }
+      // Container removal already completed; settle the browser registry entry without re-checking request authority.
+      await removeSandboxRegistryGeneration("browser", entry);
+      return;
+    }
+    await removeBrowserRegistryEntry(containerName, assertCurrent);
+  });
 }

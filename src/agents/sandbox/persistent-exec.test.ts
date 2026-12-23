@@ -59,7 +59,12 @@ import {
   type SandboxPersistentExecPreparation,
   type SandboxPersistentExecStopped,
 } from "./persistent-exec.types.js";
-import { removeRegistryEntry, updateRegistry } from "./registry.js";
+import {
+  readRegistryEntry,
+  removeRegistryEntry,
+  removeSandboxRegistryRuntime,
+  updateRegistry,
+} from "./registry.js";
 import { createSandboxTestContext } from "./test-fixtures.js";
 
 // mock-isolation: Docker removal is external I/O; durable custody transitions remain real.
@@ -700,4 +705,168 @@ it("joins an in-flight authority check and workspace finalization before releasi
   expect(withSettledLocalWorkspaceProjectionPath).toHaveBeenCalledOnce();
   expect(f.finalize).not.toHaveBeenCalled();
   expect(f.scheduler.nextWakeAtMs).toBeNull();
+});
+
+it("aborts live retirement pre-effect and restores ready state when authority ends during local stream wait", async () => {
+  await updateRegistry({ ...f.registry, runtimeState: "ready" });
+  const checking = createEnteredGate();
+  const createStore = persistentExecStore.createSandboxPersistentExecStore;
+  const storeFactory = vi
+    .spyOn(persistentExecStore, "createSandboxPersistentExecStore")
+    .mockImplementationOnce((options) => {
+      const store = createStore(options);
+      return {
+        ...store,
+        async checkExecutionCurrent(...args) {
+          const result = await store.checkExecutionCurrent(...args);
+          await checking.wait();
+          return result;
+        },
+      };
+    });
+  const run = await f.start();
+  const wake = f.clock.advanceBy(20_000);
+  await checking.entered;
+
+  let authorized = true;
+  const removeRuntime = vi.fn(async () => {});
+  const retirement = removeSandboxRegistryRuntime(f.registry, removeRuntime, {
+    assertCurrent: () => {
+      if (!authorized) {
+        throw new Error("operator access revoked");
+      }
+    },
+  });
+
+  try {
+    // Wait until beginRemoval has reserved the parent row as removing and entered owner.stop()
+    await vi.waitFor(async () => {
+      expect((await readRegistryEntry(f.registry.containerName))?.runtimeState).toBe("removing");
+    });
+    authorized = false;
+    checking.release();
+
+    await expect(retirement).rejects.toThrow("operator access revoked");
+    expect(f.preparation.stop).not.toHaveBeenCalled();
+    expect(removeRuntime).not.toHaveBeenCalled();
+    expect((await readRegistryEntry(f.registry.containerName))?.runtimeState).toBe("ready");
+    await f.expectCustody({ phase: "running" });
+  } finally {
+    checking.release();
+    await wake;
+    storeFactory.mockRestore();
+    run.cancel("manual-cancel");
+    await run.wait();
+  }
+});
+
+it("lets an already-started local stream stop settle cleanly and records post-effect state if authority ends mid-stop", async () => {
+  const stopping = createEnteredGate();
+  f.preparation.stop.mockImplementationOnce(async () => {
+    await stopping.wait();
+    return stopped(f.receipt);
+  });
+  const run = await f.start();
+
+  let authorized = true;
+  const removeRuntime = vi.fn(async () => {});
+  const retirement = removeSandboxRegistryRuntime(f.registry, removeRuntime, {
+    assertCurrent: () => {
+      if (!authorized) {
+        throw new Error("operator access revoked");
+      }
+    },
+  });
+
+  try {
+    await stopping.entered;
+    authorized = false;
+    stopping.release();
+
+    await expect(retirement).rejects.toThrow("operator access revoked");
+    expect(f.preparation.stop).toHaveBeenCalledTimes(1);
+    expect(removeRuntime).not.toHaveBeenCalled();
+    // Already-started stream stop settled completely under its own owner authority.
+    await f.expectReleased();
+    await expect(run.wait()).resolves.toMatchObject({ reason: "manual-cancel" });
+    // Because the stream stop effect started, parent teardown is NOT misclassified as pre-effect.
+    expect((await readRegistryEntry(f.registry.containerName))?.runtimeState).toBe("removing");
+  } finally {
+    stopping.release();
+  }
+});
+
+it("aborts live retirement pre-effect and restores ready state when authority ends during local stream initialization wait", async () => {
+  await updateRegistry({ ...f.registry, runtimeState: "ready" });
+  const initializing = createEnteredGate();
+  f.preparation.start.mockImplementationOnce(async (admit) => {
+    await admit();
+    await initializing.wait();
+  });
+  const starting = f.start();
+  await initializing.entered;
+
+  let authorized = true;
+  const removeRuntime = vi.fn(async () => {});
+  const retirement = removeSandboxRegistryRuntime(f.registry, removeRuntime, {
+    assertCurrent: () => {
+      if (!authorized) {
+        throw new Error("operator access revoked");
+      }
+    },
+  });
+
+  let run: Awaited<ReturnType<typeof f.start>> | undefined;
+  try {
+    await vi.waitFor(async () => {
+      expect((await readRegistryEntry(f.registry.containerName))?.runtimeState).toBe("removing");
+    });
+    authorized = false;
+    initializing.release();
+    run = await starting;
+
+    await expect(retirement).rejects.toThrow("operator access revoked");
+    expect(f.preparation.stop).not.toHaveBeenCalled();
+    expect(removeRuntime).not.toHaveBeenCalled();
+    expect((await readRegistryEntry(f.registry.containerName))?.runtimeState).toBe("ready");
+    await f.expectCustody({ phase: "running" });
+  } finally {
+    initializing.release();
+    const settledRun = run ?? (await starting.catch(() => undefined));
+    if (settledRun) {
+      settledRun.cancel("manual-cancel");
+      await settledRun.wait();
+    }
+  }
+});
+
+it("rolls back parent reservation to ready when authority ends during read-only Docker preflight of an unresolved stream", async () => {
+  await updateRegistry({ ...f.registry, runtimeState: "ready" });
+  replaceProcessOwner(await f.seedCustody("running"));
+  let authorized = true;
+  vi.mocked(stopDockerPersistentExec).mockImplementationOnce(
+    async (_target, assertCurrent, _options) => {
+      assertCurrent?.();
+      // Simulate authority loss during read-only daemon validation / child inspect
+      // BEFORE the destructive boundary calls options.onBeforeEffect().
+      authorized = false;
+      assertCurrent?.();
+      throw new Error("unreachable");
+    },
+  );
+
+  const removeRuntime = vi.fn(async () => {});
+  await expect(
+    removeSandboxRegistryRuntime(f.registry, removeRuntime, {
+      assertCurrent: () => {
+        if (!authorized) {
+          throw new Error("operator access revoked");
+        }
+      },
+    }),
+  ).rejects.toThrow("operator access revoked");
+
+  expect(removeRuntime).not.toHaveBeenCalled();
+  expect((await readRegistryEntry(f.registry.containerName))?.runtimeState).toBe("ready");
+  await f.expectCustody({ phase: "running", receipt: f.receipt });
 });

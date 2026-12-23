@@ -72,6 +72,13 @@ const SANDBOX_BROWSER_IMAGE_CONTRACT_LABEL = "org.openclaw.sandbox-browser.contr
 const browserContainerLifecycleQueue = new KeyedAsyncQueue();
 const browserNetworkLifecycleQueue = new KeyedAsyncQueue();
 
+export async function withSandboxBrowserContainerLifecycle<T>(
+  containerName: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  return await browserContainerLifecycleQueue.enqueue(containerName, operation);
+}
+
 function buildSandboxCdpAuthHeader(token: string): string {
   return `Basic ${Buffer.from(`openclaw:${token}`).toString("base64")}`;
 }

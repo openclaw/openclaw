@@ -168,6 +168,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "session-companion-rpc": () =>
     import("../session-companion-rpc.js").then((module) => module.sessionCompanionHandlers),
   "hooks-status": () => import("./hooks-status.js").then((module) => module.hooksStatusHandlers),
+  sandbox: () => import("./sandbox.js").then((module) => module.sandboxHandlers),
   skills: () => import("./skills.js").then((module) => module.skillsHandlers),
   system: () => import("./system.js").then((module) => module.systemHandlers),
   presence: () => import("./presence.js").then((module) => module.presenceHandlers),

@@ -59,6 +59,7 @@ export type RemoteShellSessionOptions = {
   buildCommand(params: { remoteCommand: string; tty?: boolean }): RemoteShellCommandSpec;
   prepareCurrent?: () => Promise<void>;
   assertCurrent?: () => void;
+  onBeforeSpawn?: () => void;
   dispose?: () => Promise<void>;
   formatFailure?: (stderr: string, exitCode: number) => string;
 };
@@ -82,6 +83,7 @@ export function createRemoteShellSandboxSession(
         options.assertCurrent?.();
       }
       params.signal?.throwIfAborted();
+      options.onBeforeSpawn?.();
       return spawnCommand(command.argv, {
         baseEnv: command.env,
         cwd: command.cwd,

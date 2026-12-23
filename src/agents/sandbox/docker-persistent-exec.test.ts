@@ -644,3 +644,56 @@ it.each(["current", "foreign"] as const)(
     expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
   },
 );
+
+it("keeps read-only daemon and child inspection pre-effect and invokes onBeforeEffect only immediately before rm", async () => {
+  const f = runtime();
+  let authorized = true;
+  const onBeforeEffect = vi.fn();
+  interceptOnce(
+    (args) => args[0] === "inspect",
+    async () => {
+      authorized = false;
+    },
+    true,
+  );
+  await expect(
+    stopDockerPersistentExec(
+      receipt,
+      () => {
+        if (!authorized) {
+          throw new Error("operator access revoked");
+        }
+      },
+      { onBeforeEffect },
+    ),
+  ).rejects.toThrow("operator access revoked");
+  expect(onBeforeEffect).not.toHaveBeenCalled();
+  expect(f.state.exists).toBe(true);
+  expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+
+  authorized = true;
+  const order: string[] = [];
+  interceptOnce(
+    (args) => args[0] === "rm",
+    async () => {
+      order.push("rm");
+    },
+  );
+  await stopDockerPersistentExec(
+    receipt,
+    () => {
+      if (!authorized) {
+        throw new Error("operator access revoked");
+      }
+    },
+    {
+      onBeforeEffect: () => {
+        order.push("onBeforeEffect");
+        onBeforeEffect();
+      },
+    },
+  );
+  expect(onBeforeEffect).toHaveBeenCalledOnce();
+  expect(order).toEqual(["onBeforeEffect", "rm"]);
+  expect(f.state.exists).toBe(false);
+});

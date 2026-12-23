@@ -81,9 +81,31 @@ describe("admin-http-rpc plugin handler", () => {
       "gateway.suspend.prepare",
       "gateway.suspend.status",
       "gateway.suspend.resume",
+      "sandbox.recreate",
     ]);
     expect(result.json).toEqual({ id: "1", ok: true, payload: { methods } });
     expect(dispatchGatewayMethod).not.toHaveBeenCalled();
+  });
+
+  it("allows and dispatches sandbox.recreate over admin HTTP RPC", async () => {
+    dispatchGatewayMethod.mockResolvedValueOnce({
+      ok: true,
+      payload: { ok: true, matched: 1, removed: ["runtime-1"], errors: [] },
+      meta: { requestId: "req-1" },
+    });
+    const result = await invoke({
+      id: "sandbox-1",
+      method: "sandbox.recreate",
+      params: { agent: "work" },
+    });
+    expect(dispatchGatewayMethod).toHaveBeenCalledWith("sandbox.recreate", { agent: "work" });
+    expect(result.res.statusCode).toBe(200);
+    expect(result.json).toEqual({
+      id: "sandbox-1",
+      ok: true,
+      payload: { ok: true, matched: 1, removed: ["runtime-1"], errors: [] },
+      meta: { requestId: "req-1" },
+    });
   });
 
   it.each([

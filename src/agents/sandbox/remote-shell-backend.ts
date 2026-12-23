@@ -40,6 +40,10 @@ type ResolvedRemoteRuntimePaths = {
 export type RemoteShellSandboxBackendOptions = {
   createSession: () => Promise<RemoteShellSandboxSession>;
   prepareCurrent?: () => Promise<void>;
+  onRuntimeVerified?: (binding: {
+    runtimeId: string;
+    remoteRuntimeRootDir: string;
+  }) => Promise<void> | void;
   backendId?: string;
   runtimeId?: string;
   configLabel?: string;
@@ -206,50 +210,49 @@ class RemoteShellSandboxBackendImpl {
           this.params.runtimePaths.runtimeRootDir,
         ]),
       });
-      if (exists.stdout.toString("utf8").trim() === "1") {
-        return;
-      }
-      const candidate = `${this.params.runtimePaths.runtimeRootDir}.bootstrap-${randomUUID()}`;
-      this.params.createParams.assertRuntimeCurrent?.();
-      await session.runCommand({
-        remoteCommand: buildRemoteCommand([
-          "/bin/sh",
-          "-c",
-          'umask 077; mkdir -- "$1"',
-          "openclaw-sandbox-stage",
-          candidate,
-        ]),
-      });
-      stagingRoot = candidate;
-      this.params.createParams.assertRuntimeCurrent?.();
-      await session.uploadDirectory({
-        localDir: this.params.createParams.workspaceDir,
-        remoteDir: path.posix.join(stagingRoot, "workspace"),
-        remoteRootDir: stagingRoot,
-      });
-      if (
-        this.params.createParams.cfg.workspaceAccess !== "none" &&
-        path.resolve(this.params.createParams.agentWorkspaceDir) !==
-          path.resolve(this.params.createParams.workspaceDir)
-      ) {
+      if (exists.stdout.toString("utf8").trim() !== "1") {
+        const candidate = `${this.params.runtimePaths.runtimeRootDir}.bootstrap-${randomUUID()}`;
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.runCommand({
+          remoteCommand: buildRemoteCommand([
+            "/bin/sh",
+            "-c",
+            'umask 077; mkdir -- "$1"',
+            "openclaw-sandbox-stage",
+            candidate,
+          ]),
+        });
+        stagingRoot = candidate;
         this.params.createParams.assertRuntimeCurrent?.();
         await session.uploadDirectory({
-          localDir: this.params.createParams.agentWorkspaceDir,
-          remoteDir: path.posix.join(stagingRoot, "agent"),
+          localDir: this.params.createParams.workspaceDir,
+          remoteDir: path.posix.join(stagingRoot, "workspace"),
           remoteRootDir: stagingRoot,
         });
+        if (
+          this.params.createParams.cfg.workspaceAccess !== "none" &&
+          path.resolve(this.params.createParams.agentWorkspaceDir) !==
+            path.resolve(this.params.createParams.workspaceDir)
+        ) {
+          this.params.createParams.assertRuntimeCurrent?.();
+          await session.uploadDirectory({
+            localDir: this.params.createParams.agentWorkspaceDir,
+            remoteDir: path.posix.join(stagingRoot, "agent"),
+            remoteRootDir: stagingRoot,
+          });
+        }
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.runCommand({
+          remoteCommand: buildRemoteCommand([
+            "python3",
+            "-c",
+            PUBLISH_REMOTE_WORKSPACE,
+            stagingRoot,
+            this.params.runtimePaths.runtimeRootDir,
+          ]),
+        });
+        stagingRoot = undefined;
       }
-      this.params.createParams.assertRuntimeCurrent?.();
-      await session.runCommand({
-        remoteCommand: buildRemoteCommand([
-          "python3",
-          "-c",
-          PUBLISH_REMOTE_WORKSPACE,
-          stagingRoot,
-          this.params.runtimePaths.runtimeRootDir,
-        ]),
-      });
-      stagingRoot = undefined;
     } finally {
       if (stagingRoot) {
         await session
@@ -266,6 +269,11 @@ class RemoteShellSandboxBackendImpl {
       }
       await session.dispose();
     }
+    this.params.createParams.assertRuntimeCurrent?.();
+    await this.params.onRuntimeVerified?.({
+      runtimeId: this.params.runtimeId ?? this.params.runtimePaths.runtimeId,
+      remoteRuntimeRootDir: this.params.runtimePaths.runtimeRootDir,
+    });
   }
 
   private async validateWorkdir(workdir: string): Promise<string | null> {

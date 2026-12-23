@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -12,8 +13,20 @@ import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
 export type SandboxRegistryInsert = Insertable<DB["sandbox_registry_entries"]>;
 export type SandboxRegistryPrune = { now: number; idleHours: number; maxAgeDays: number };
+export type SandboxRegistryRemovalBeginResult = {
+  entry: SandboxRegistryEntry;
+  claimed: boolean;
+  previousRuntimeState?: "pending" | "ready";
+};
 export type SandboxRegistryCleanupOperations = {
   "sandboxRegistry.finishRemoval": { input: SandboxRegistryEntry; output: void };
+  "sandboxRegistry.cancelRemoval": {
+    input: {
+      entry: SandboxRegistryEntry;
+      previousRuntimeState?: "pending" | "ready";
+    };
+    output: void;
+  };
   "sandboxRegistry.releaseLock": { input: SandboxRegistryLock; output: void };
 };
 export type SandboxRegistryLock = { containerName: string; owner: string };
@@ -33,11 +46,15 @@ export type SandboxRegistryOperations = {
       prune?: SandboxRegistryPrune;
       preservePersistentExecs?: boolean;
     } & SandboxStatePathGuard;
-    output: SandboxRegistryEntry | null;
+    output: SandboxRegistryRemovalBeginResult | null;
   };
 };
 export type SandboxRegistryWrite =
-  | { operation: "update"; entry: SandboxRegistryEntry }
+  | {
+      operation: "update";
+      entry: SandboxRegistryEntry;
+      replaceVerifiedRemoteBinding?: boolean;
+    }
   | { operation: "updateBrowser"; entry: SandboxBrowserRegistryEntry }
   | { operation: "removeBrowser"; containerName: string }
   | {
@@ -103,7 +120,7 @@ export function beginSandboxRegistryRemovalInDatabase(
     reserveRuntime,
     prune,
   }: SandboxRegistryOperations["sandboxRegistry.beginRemoval"]["input"],
-): SandboxRegistryEntry | null {
+): SandboxRegistryRemovalBeginResult | null {
   const current = readSandboxRegistryEntryInDatabase(db, entry.containerName);
   if (
     !current ||
@@ -115,8 +132,14 @@ export function beginSandboxRegistryRemovalInDatabase(
     return null;
   }
   if (!current.runtimeState && !reserveRuntime) {
-    return current;
+    return { entry: current, claimed: false };
   }
+  const alreadyRemoving =
+    current.runtimeState === "removing" || current.runtimeState === "removing-pending";
+  const previousRuntimeState =
+    current.runtimeState === "pending" || current.runtimeState === "ready"
+      ? current.runtimeState
+      : undefined;
   const next: SandboxRegistryEntry = {
     ...current,
     runtimeState:
@@ -125,7 +148,35 @@ export function beginSandboxRegistryRemovalInDatabase(
         : "removing",
   };
   insertSandboxRegistryRowInDatabase(db, containerEntryToRow(next, current));
-  return next;
+  return {
+    entry: next,
+    claimed: !alreadyRemoving,
+    ...(alreadyRemoving ? {} : { previousRuntimeState }),
+  };
+}
+
+export function cancelSandboxRegistryRemovalInDatabase(
+  db: EngineConnection,
+  {
+    entry,
+    previousRuntimeState,
+  }: SandboxRegistryCleanupOperations["sandboxRegistry.cancelRemoval"]["input"],
+): void {
+  const current = readSandboxRegistryEntryInDatabase(db, entry.containerName);
+  if (
+    !current ||
+    (current.runtimeState !== "removing" && current.runtimeState !== "removing-pending") ||
+    !sameSandboxRegistryGeneration(current, entry)
+  ) {
+    return;
+  }
+  const restored: SandboxRegistryEntry = { ...current };
+  if (previousRuntimeState === undefined) {
+    delete restored.runtimeState;
+  } else {
+    restored.runtimeState = previousRuntimeState;
+  }
+  insertSandboxRegistryRowInDatabase(db, registryEntryToRow({ kind: "container", next: restored }));
 }
 
 function insertSandboxRegistryRowInDatabase(
@@ -272,7 +323,25 @@ export function writeSandboxRegistryInDatabase(
     if (entry.runtimeState === "pending" && existing?.runtimeState !== undefined) {
       assertSandboxRegistryReservationCurrent(existing, entry);
     }
-    insertSandboxRegistryRowInDatabase(db, containerEntryToRow(entry, existing));
+    if (write.replaceVerifiedRemoteBinding) {
+      if (
+        !entry.image.trim() ||
+        !normalizeVerifiedRemoteRuntimeRootDir(entry.remoteRuntimeRootDir)
+      ) {
+        throw new Error(
+          "Verified remote sandbox binding requires a target and absolute workspace root.",
+        );
+      }
+      if (existing) {
+        assertSandboxRegistryReservationCurrent(existing, entry);
+      }
+    }
+    insertSandboxRegistryRowInDatabase(
+      db,
+      containerEntryToRow(entry, existing, {
+        replaceVerifiedRemoteBinding: write.replaceVerifiedRemoteBinding,
+      }),
+    );
     return;
   }
   assertSandboxRegistryGenerationCurrent(existing, entry);
@@ -301,19 +370,52 @@ export function sameSandboxRegistryGeneration(
   return isDeepStrictEqual(currentGeneration, expectedGeneration);
 }
 
-function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegistryEntry | null) {
+function normalizeVerifiedRemoteRuntimeRootDir(value: string | undefined): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed || !trimmed.startsWith("/") || trimmed.includes("\0")) {
+    return null;
+  }
+  const stripped = trimmed.replace(/\/+$/u, "");
+  if (!stripped) {
+    return null;
+  }
+  const normalized = path.posix.normalize(stripped);
+  if (normalized === "/" || normalized !== stripped) {
+    return null;
+  }
+  return normalized;
+}
+
+function containerEntryToRow(
+  entry: SandboxRegistryEntry,
+  existing?: SandboxRegistryEntry | null,
+  options?: { replaceVerifiedRemoteBinding?: boolean },
+) {
+  const verifiedRemoteRoot = normalizeVerifiedRemoteRuntimeRootDir(entry.remoteRuntimeRootDir);
+  const replaceBinding =
+    options?.replaceVerifiedRemoteBinding === true &&
+    Boolean(entry.image.trim()) &&
+    verifiedRemoteRoot !== null;
   const next: SandboxRegistryEntry = {
     ...entry,
     backendId: entry.backendId ?? existing?.backendId,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
-    image: existing?.image ?? entry.image,
+    image: replaceBinding ? entry.image : (existing?.image ?? entry.image),
     configLabelKind: entry.configLabelKind ?? existing?.configLabelKind,
     configHash: entry.configHash ?? existing?.configHash,
     runtimeState: entry.runtimeState ?? existing?.runtimeState,
     workspaceDir: existing?.workspaceDir ?? entry.workspaceDir,
     workspaceSource: existing?.workspaceSource ?? entry.workspaceSource,
+    remoteRuntimeRootDir: replaceBinding
+      ? verifiedRemoteRoot
+      : existing
+        ? existing.remoteRuntimeRootDir
+        : entry.remoteRuntimeRootDir,
   };
   return registryEntryToRow({ kind: "container", next });
 }
