@@ -410,7 +410,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     const payloadModel = job?.payload.kind === "agentTurn" ? job.payload.model : undefined;
     const payloadPin = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
     const jobPin = payloadPin === params.configuredProfileId ? payloadPin : undefined;
-    const legacyProfileId = jobPin ? undefined : resolveCronLegacyPinnedProfileId(job, provider);
+    const legacyProfileId = jobPin
+      ? undefined
+      : resolveCronLegacyPinnedProfileId(job, provider, params.configuredProfileId);
     const configuredProfileId = jobPin ?? legacyProfileId ?? params.configuredProfileId;
     if (
       useFastReplyRuntime &&

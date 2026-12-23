@@ -11,9 +11,14 @@ export function normalizeCronInferenceBinding(value: unknown): CronInferenceBind
 export function resolveCronLegacyPinnedProfileId(
   job: Pick<CronStoredJob, "inferenceBinding"> | undefined,
   provider: string,
+  configuredProfileId?: string,
 ): string | undefined {
   const binding = job?.inferenceBinding;
-  return binding?.source === "user" &&
+  const savedChatGPT =
+    binding?.source === "auto" &&
+    binding.provider === "openai" &&
+    binding.authRequirement === "subscription";
+  return (binding?.source === "user" || (savedChatGPT && !configuredProfileId)) &&
     binding.provider === provider &&
     typeof binding.profileId === "string" &&
     binding.profileId.trim()

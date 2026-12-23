@@ -150,7 +150,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
-  it("honors an explicit legacy account pin over changed defaults", async () => {
+  it.each(["user", "auto"])("keeps the legacy %s account over defaults", async (source) => {
+    const automatic = source === "auto";
+    const profileId = automatic ? subscriptionId : platformId;
     await saveProfiles({ [platformId]: apiKey(), [subscriptionId]: oauth() });
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
@@ -158,7 +160,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     h.resolveSessionAuthSelectionMock.mockImplementation(resolveSessionAuthSelection);
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       expect(request).toMatchObject({
-        authProfileId: platformId,
+        authProfileId: profileId,
         authProfileIdSource: "user",
         allowAuthProfileFallback: false,
       });
@@ -167,9 +169,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     });
 
     const result = await runWithConfig(
-      config(`openai/gpt-4.1@${subscriptionId}`),
+      config(automatic ? undefined : `openai/gpt-4.1@${subscriptionId}`),
       makeAuthJob({
-        inferenceBinding: { source: "user", provider: "openai", profileId: platformId },
+        inferenceBinding: {
+          source,
+          provider: "openai",
+          profileId,
+          authRequirement: automatic ? "subscription" : "api-key",
+        },
       }),
     );
     expect(result.status, result.error).toBe("ok");
