@@ -576,6 +576,14 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
   });
   expect(work.formatReport("Scribe status: on")).toContain("1 remaining");
   expect(work.check()).toContain(readable);
+  observe("sessions_history", {
+    sessionKey: readable,
+    offset: 0,
+    messages: [],
+    hasMore: true,
+    nextOffset: 1,
+  });
+  expect(work.check()).toContain("offset 1");
   const listing = { fullInventory: true, archived: false, sessions: [] };
   observe("sessions_list", { ...listing, listOffset: 0, hasMore: true, nextOffset: 200 });
   expect(work.check()).toContain("offset 200");
@@ -602,7 +610,7 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
 
   const replacement = "agent:main:replacement";
   const refill = (keys: string[]) => {
-    const sessions = keys.map((key) => ({ key, updatedAt: 4000 }));
+    const sessions = keys.map((key) => ({ key, updatedAt: 5000 }));
     observe("sessions_list", { ...listing, listOffset: 0, hasMore: false, sessions });
     const batch = work.inventory();
     observe("knowledge_plan_conversations", {
@@ -626,7 +634,7 @@ it.each([false, true])("keeps the batch reserved (empty refill: %s)", (emptyRefi
     hasMore: false,
   });
   if (emptyRefill) {
-    expect(work.check()).toContain(readable);
+    expect(work.check()).toContain(`"${readable}" with offset 0`);
     return;
   }
   observe("knowledge_finish_conversation", { ...receipt, sessionKey: replacement });

@@ -20,6 +20,7 @@ import { recordSessionParticipant } from "../config/sessions/session-accessor.sq
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -593,6 +594,30 @@ it("visits only the requested archive population and preserves viewer isolation 
     await read(undefined, [2], 2, bob);
     await read(true, [0], 2, bob);
     await read("all", [2, 0], 4, bob);
+    const scan = {};
+    const page = async (offset: number) => {
+      const request = { offset, limit: 1, archived: false };
+      sessionToolInventoryPages.set(request, { scan });
+      const result = await readList(context, alice, request, false);
+      return [
+        result.totalCount,
+        result.sessions.length,
+        sessionToolInventoryPages.get(request)?.verified,
+      ];
+    };
+    expect(await page(0)).toEqual([2, 1, true]);
+    entries[1]!.archivedAt = 1;
+    put(1);
+    expect(await page(1)).toEqual([1, 0, true]);
+    entries[1]!.archivedAt = undefined;
+    put(1);
+    await page(0);
+    entries[2]!.archivedAt = 1;
+    put(2);
+    expect(await page(1)).toEqual([1, 0, false]);
+    entries[0]!.archivedAt = undefined;
+    put(0);
+    expect(await page(1)).toEqual([2, 1, false]);
   }));
 
 it("shares encoded socket lists by identity and refreshes compact, published, and clock facts", async () => {

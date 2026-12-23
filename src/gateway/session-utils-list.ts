@@ -18,7 +18,10 @@ import {
   SESSIONS_LIST_TRANSCRIPT_LIMIT,
 } from "../shared/session-list-limits.js";
 import { isUnfinishedSubagent } from "../shared/session-run-state.js";
-import { sessionToolListPages } from "../shared/session-tool-list-page.js";
+import {
+  sessionToolInventoryPages,
+  sessionToolListPages,
+} from "../shared/session-tool-list-page.js";
 import type { SessionAgentActivity } from "../shared/session-types.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
@@ -658,6 +661,40 @@ export function filterAndSortSessionEntries(params: SessionListFilterParams): Se
   ).entries;
 }
 
+const inventoryPrefixes = new WeakMap<object, string[]>();
+
+function verifyInventoryPage(
+  filters: SessionListFilterParams,
+  selection: SessionEntrySelection,
+  count: number,
+) {
+  const page = sessionToolInventoryPages.get(filters.opts);
+  if (!page) {
+    return;
+  }
+  const { offset, entries, totalCount, hasMore } = selection;
+  const previous = offset ? inventoryPrefixes.get(page.scan) : [];
+  if (!previous || previous.length < offset || count !== entries.length) {
+    return;
+  }
+  previous.length = offset;
+  page.verified = hasMore || offset + count === totalCount;
+  if (page.verified && !hasMore && offset > 0) {
+    const prefix = filterAndSortSessionEntries({
+      ...filters,
+      opts: { ...filters.opts, offset: 0, limit: offset },
+    });
+    const seen = new Set(previous);
+    page.verified =
+      prefix.length === offset &&
+      prefix.every(([key, entry]) => seen.delete(JSON.stringify([key, entry.sessionId])));
+  }
+  for (const [key, entry] of entries) {
+    previous.push(JSON.stringify([key, entry.sessionId]));
+  }
+  inventoryPrefixes.set(page.scan, previous);
+}
+
 export async function prepareSessionSearchIdentityNames(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -1123,6 +1160,7 @@ export async function listProjectedSessions(params: {
             client,
           );
           if (!params.acceptsSerializedJson) {
+            verifyInventoryPage(page.filters, selection, sessions.length);
             result.owners = result.owners?.slice();
             if (result.ownerSessionCounts) {
               result.ownerSessionCounts = result.ownerSessionCounts.map((count) => ({

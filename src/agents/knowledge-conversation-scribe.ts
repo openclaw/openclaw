@@ -16,6 +16,10 @@ type ConversationWindow = {
   hasMessages?: boolean;
 };
 
+function validActivity(updatedAt: number | undefined): updatedAt is number {
+  return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
+}
+
 function outstanding(window: ConversationWindow) {
   return window.state === "pending" || (window.state === "incomplete" && !window.exhausted);
 }
@@ -37,7 +41,7 @@ export class ConversationScribeWork {
   private listOffset = 0;
   private readonly seen = new Map<string, boolean>();
   private uncertain = false;
-  private unresolved: string[] = [];
+  readonly inventoryScan = {};
   explicitPages = false;
   private visibility?: "self" | "tree";
   private unavailable = 0;
@@ -168,10 +172,6 @@ export class ConversationScribeWork {
         }
       }
       if (inventoryPage && data.hasMore === false) {
-        this.unresolved = Array.isArray(data.unconfirmed)
-          ? data.unconfirmed.filter((key): key is string => typeof key === "string")
-          : [];
-        this.uncertain ||= this.unresolved.length > 0;
         for (const key of this.listed.keys()) {
           if (!this.seen.get(key)) {
             this.invalidatePlan();
@@ -379,13 +379,24 @@ export class ConversationScribeWork {
       }
     }
     for (const [key, window] of this.windows) {
-      if (slots > 0 && window.released && this.listed.has(key)) {
-        delete window.released;
-        if (window.complete === undefined && window.state === "pending") {
-          window.updatedAt = this.listed.get(key);
-        }
-        slots--;
+      if (!window.released || slots <= 0) {
+        continue;
       }
+      const updatedAt = this.listed.get(key);
+      if (!validActivity(updatedAt)) {
+        continue;
+      }
+      if (!window.complete && window.updatedAt !== updatedAt) {
+        this.windows.set(key, {
+          updatedAt,
+          visits: window.visits,
+          state: "pending",
+          cursor: window.cursor,
+        });
+      } else {
+        delete window.released;
+      }
+      slots--;
     }
     if (!this.snapshot) {
       const sources = [];
@@ -393,6 +404,10 @@ export class ConversationScribeWork {
       let deferred = 0;
       for (const [sessionKey, updatedAt] of this.listed) {
         const window = this.windows.get(sessionKey);
+        if (!validActivity(updatedAt)) {
+          unavailable++;
+          continue;
+        }
         if (window) {
           if (window.released || window.updatedAt === updatedAt) {
             continue;
@@ -402,13 +417,7 @@ export class ConversationScribeWork {
             continue;
           }
         }
-        if (
-          sessionKey.length <= 512 &&
-          /^\S+$/.test(sessionKey) &&
-          updatedAt !== undefined &&
-          Number.isSafeInteger(updatedAt) &&
-          updatedAt >= 0
-        ) {
+        if (sessionKey.length <= 512 && /^\S+$/.test(sessionKey)) {
           const createdAt = this.created.get(sessionKey);
           sources.push({
             sessionKey,
@@ -441,14 +450,6 @@ export class ConversationScribeWork {
       offset: this.snapshot.offset,
       batchLimit: Math.max(0, slots),
     };
-  }
-
-  unseen(initialOffset: number) {
-    return this.batch
-      ? [...this.listed.keys(), ...this.unresolved].filter(
-          (key) => initialOffset === 0 || !this.seen.has(key),
-        )
-      : undefined;
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -502,7 +503,9 @@ export class ConversationScribeWork {
         continue;
       }
       if (window.released) {
-        released++;
+        if (validActivity(this.listed.get(key))) {
+          released++;
+        }
         continue;
       }
       if (window.state === "empty" || window.state === "missing") {
@@ -627,7 +630,10 @@ export function createConversationScribeToolBindings(
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
     knowledge_conversation_exhausted: (key: string, offset: number) =>
       getWork()?.recoveryExhausted(key, offset),
-    knowledge_conversation_unseen: (offset: number) => getWork()?.unseen(offset),
+    knowledge_conversation_scan: () => {
+      const work = getWork();
+      return work?.batch ? work.inventoryScan : undefined;
+    },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();

@@ -14,7 +14,10 @@ import {
 import { classifySessionKeyShape, isIncognitoSessionKey } from "../../routing/session-key.js";
 import { getSessionStateVersions } from "../../sessions/session-state-events.js";
 import { largestFittingValue } from "../../shared/largest-fitting-value.js";
-import { sessionToolListPages } from "../../shared/session-tool-list-page.js";
+import {
+  sessionToolInventoryPages,
+  sessionToolListPages,
+} from "../../shared/session-tool-list-page.js";
 import { resolveSessionAgentIds } from "../agent-scope.js";
 import { requesterProfileSchema, stringEnum } from "../schema/typebox.js";
 import {
@@ -128,7 +131,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 
 export function createSessionsListTool(opts?: {
   compact?: (page: unknown) => boolean;
-  unseen?: (initialOffset: number) => unknown;
+  inventoryScan?: () => unknown;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -270,7 +273,8 @@ export function createSessionsListTool(opts?: {
         kind: ReturnType<typeof classifySessionListKind>;
       }> = [];
       const seenSessions = new Set<string>();
-      let overlap = false;
+      const scan = opts?.inventoryScan?.();
+      let unstable = false;
       const outputLimit = Math.min(limit ?? 100, 200);
       const splitFirstPage = requireSessionReadOwner && Boolean(search) && outputLimit < 200;
       let offset = initialOffset;
@@ -309,6 +313,9 @@ export function createSessionsListTool(opts?: {
         if (search) {
           sessionToolListPages.add(pageParams);
         }
+        if (scan && typeof scan === "object") {
+          sessionToolInventoryPages.set(pageParams, { scan });
+        }
         const page = await gatewayCall<{
           sessions?: GatewaySessionListRow[];
           hasMore?: boolean;
@@ -318,6 +325,9 @@ export function createSessionsListTool(opts?: {
           ...(signal ? { signal } : {}),
           params: pageParams,
         });
+        if (scan && offset > 0 && !sessionToolInventoryPages.get(pageParams)?.verified) {
+          unstable = true;
+        }
         const pageSessions = Array.isArray(page?.sessions) ? page.sessions : [];
         if (pageSessions.length > pageSize) {
           throw new Error(`sessions.list returned more than the requested ${pageSize}-row page`);
@@ -360,7 +370,7 @@ export function createSessionsListTool(opts?: {
           }
           const identity = JSON.stringify([resolvedAgentId, key, readStringValue(entry.sessionId)]);
           if (seenSessions.has(identity)) {
-            overlap = true;
+            unstable = true;
             continue;
           }
           seenSessions.add(identity);
@@ -643,10 +653,7 @@ export function createSessionsListTool(opts?: {
               warning: `Session visibility is restricted (effective tools.sessions.visibility=${visibility}: ${describeSessionVisibilityScope(visibility, { spawnRestricted: restrictToSpawned })}). Sessions outside that scope are omitted from results and count.${creatorReadRefused ? ` ${renderCreatorReadAudienceRefusal("list")}` : ""}`,
             };
 
-      const finalize = (
-        visible: readonly boolean[],
-        absent?: (key: string, agentId: string, activeOnly: boolean) => boolean,
-      ) => {
+      const finalize = (visible: readonly boolean[]) => {
         signal?.throwIfAborted();
         if (gatewayContext && getInProcessGatewayToolContext() !== gatewayContext) {
           throw new Error("Gateway instance unavailable for sessions.list");
@@ -663,20 +670,6 @@ export function createSessionsListTool(opts?: {
               ],
         );
         const retainedRows = retained.map(({ row }) => row);
-        const prior =
-          offset > 0 && nextOffset === undefined ? opts?.unseen?.(initialOffset) : undefined;
-        const unconfirmed = Array.isArray(prior)
-          ? prior.filter(
-              (key) =>
-                typeof key === "string" &&
-                !retainedRows.some((row) => row.key === key) &&
-                !absent?.(
-                  resolveInternalSessionKey({ key, alias }),
-                  requesterAgentId,
-                  archived === false,
-                ),
-            )
-          : [];
         let enrichmentOmitted = false;
         const resultFor = (count: number) => ({
           count,
@@ -716,8 +709,7 @@ export function createSessionsListTool(opts?: {
               createdAt,
             })),
             listOffset: initialOffset,
-            unconfirmed,
-            unstable: overlap || retainedRows.length !== rows.length,
+            unstable: unstable || retainedRows.length !== rows.length,
             archived,
             fullInventory:
               agentId === requesterAgentId &&
