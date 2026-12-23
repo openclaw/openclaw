@@ -1,3 +1,8 @@
+export { normalizeMemoryArtifactRelativePath } from "../memory/memory-artifact-path.js";
+export {
+  withAgentWorkspaceMemoryCopy,
+  type AgentWorkspaceMemoryCopyV1,
+} from "../agents/workspace-memory-copy.js";
 export { createWorkspaceAttachmentPreparer } from "../agents/workspace-attachment-preparer.js";
 export {
   isWorkspaceAccessUnavailableError,
@@ -5,6 +10,8 @@ export {
   declareAgentWorkspaceAccess,
   registerAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
+  admitAgentWorkspaceMemoryResource,
+  listAgentWorkspaceMemoryResourceIds,
   prepareAgentWorkspaceAttachments,
   type AgentWorkspaceAccess,
   type AgentWorkspaceMemoryResourceV1,

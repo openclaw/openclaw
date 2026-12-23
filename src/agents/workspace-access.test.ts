@@ -46,15 +46,25 @@ it("shares explicit memory mappings across later workspace aliases", () => {
   declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: original });
   declareAgentWorkspaceAccess(alias, { version: 1, id });
   declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: replacement });
+  expect(() =>
+    registerAgentWorkspaceAccess(
+      first,
+      provider({ memoryResource: { version: 1, id, hostRoot: original } }),
+    ),
+  ).toThrow("differs from its declaration");
   const stop = registerAgentWorkspaceAccess(alias, provider());
   try {
     expect(getAgentWorkspaceMemoryResource(first)?.hostRoot).toBe(replacement);
     expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBe(replacement);
-    declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null });
-    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBeNull();
+    expect(() => declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null })).toThrow(
+      "Conflicting physical host mappings",
+    );
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBe(replacement);
   } finally {
     stop();
   }
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null });
+  expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBeNull();
 });
 
 function callerLifetime() {

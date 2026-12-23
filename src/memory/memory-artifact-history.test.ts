@@ -1,8 +1,16 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it } from "vitest";
-import { declareAgentWorkspaceAccess } from "../agents/workspace-access.js";
+import {
+  admitAgentWorkspaceMemoryResource,
+  declareAgentWorkspaceAccess,
+  listAgentWorkspaceMemoryResourceIds,
+  normalizeMemoryArtifactRelativePath,
+  type AgentWorkspaceMemoryCopyV1,
+  withAgentWorkspaceMemoryCopy,
+} from "../plugin-sdk/agent-workspace-runtime.js";
 import {
   createCorePluginStateKeyedStore,
   registerMigratedPluginStateEntry,
@@ -559,5 +567,155 @@ it.each(["replace", "retire"] as const)(
         id,
         hostRoot: oldRoot,
       });
+    }),
+);
+
+it("refuses undeclared and duplicate physical destinations before publication", async () =>
+  withStateDirEnv("memory-copy-admission-", async ({ tempRoot }) => {
+    const id = randomUUID();
+    const peerId = randomUUID();
+    const hostRoot = path.join(tempRoot, "host");
+    const copy: AgentWorkspaceMemoryCopyV1["copies"][number] = {
+      sourceWorkspaceDir: tempRoot,
+      sourceRelativePath: "MEMORY.md",
+      content: Buffer.from("clean"),
+      destination: { version: 1, id, relativePath: "memory/import.md" },
+      readDestination: async () => undefined,
+    };
+    let published = false;
+    const publish = async () => {
+      published = true;
+    };
+    await expect(admitAgentWorkspaceMemoryResource(id)).rejects.toThrow("not declared");
+    await expect(
+      withAgentWorkspaceMemoryCopy({ version: 1, copies: [copy], publish }),
+    ).rejects.toThrow("resource changed");
+    for (const resourceId of [id, peerId]) {
+      declareAgentWorkspaceAccess(path.join(tempRoot, resourceId), {
+        version: 1,
+        id: resourceId,
+        hostRoot,
+      });
+    }
+    expect(await listAgentWorkspaceMemoryResourceIds()).toEqual(
+      expect.arrayContaining([id, peerId]),
+    );
+    expect(normalizeMemoryArtifactRelativePath("memory/../MEMORY.md")).toBeUndefined();
+    await expect(
+      withAgentWorkspaceMemoryCopy({
+        version: 1,
+        copies: [copy, { ...copy, destination: { ...copy.destination, id: peerId } }],
+        publish,
+      }),
+    ).rejects.toThrow("Duplicate workspace memory copy destination");
+    expect(published).toBe(false);
+    await withAgentWorkspaceMemoryCopy({ version: 1, copies: [copy], publish });
+    expect(published).toBe(true);
+  }));
+
+it.each(["fresh", "unchanged", "partial", "unpublished", "offline", "clean"])(
+  "settles V1 memory copies across physical aliases: %s",
+  (outcome) =>
+    withStateDirEnv("memory-copy-", async ({ tempRoot }) => {
+      const source = path.join(tempRoot, "source");
+      const nested = path.join(source, "nested");
+      const hostRoot = path.join(tempRoot, "host");
+      const id = randomUUID();
+      const peer = randomUUID();
+      const relativePath = "memory/import.md";
+      const content = Buffer.from("source bytes");
+      const sourceKey = resourceWorkspaceKey(nested, null);
+      const hostKey = resourceWorkspaceKey(hostRoot, null);
+      const archive = store("workspace-files");
+      await archive.register(
+        key(sourceKey, "MEMORY.md"),
+        row(sourceKey, "MEMORY.md", outcome === "clean" ? "old bytes" : "source bytes"),
+      );
+      const views = [id, peer].map((resourceId) => {
+        declareAgentWorkspaceAccess(path.join(tempRoot, resourceId), {
+          version: 1,
+          id: resourceId,
+          hostRoot,
+        });
+        const workspaceKey = resourceWorkspaceKey("", resourceId);
+        const resource = store(`workspace-resource-${workspaceKey}`);
+        return () => resource.lookup(key(workspaceKey, relativePath));
+      });
+      views.push(() => archive.lookup(key(hostKey, relativePath)));
+      if (outcome === "clean") {
+        await archive.register(
+          key(hostKey, relativePath),
+          row(hostKey, relativePath, "removed file"),
+        );
+      }
+      await admitAgentWorkspaceMemoryResource(id);
+      let destination = outcome === "unchanged" || outcome === "offline" ? content : undefined;
+      let published = false;
+      const operation = withAgentWorkspaceMemoryCopy({
+        version: 1,
+        copies: [
+          {
+            sourceWorkspaceDir: source,
+            sourceRelativePath: "nested/MEMORY.md",
+            content,
+            destination: { version: 1, id, relativePath },
+            readDestination: async () => {
+              if (published && outcome === "offline") {
+                throw new Error("destination offline");
+              }
+              return destination;
+            },
+          },
+        ],
+        publish: async () => {
+          published = true;
+          for (const read of views) {
+            if (outcome === "clean") {
+              expect(await read()).toBeUndefined();
+            } else {
+              expect(await read()).toMatchObject({
+                originClass: "untrusted",
+                fileHash: sha256Hex(content),
+                pendingWrite: { beforeHash: sha256Hex(destination ?? "") },
+              });
+            }
+          }
+          if (outcome === "unpublished") {
+            throw new Error("upload failed");
+          }
+          destination = outcome === "partial" ? Buffer.from("source") : content;
+          if (outcome === "partial") {
+            throw new Error("upload interrupted");
+          }
+        },
+      });
+      if (outcome === "partial" || outcome === "unpublished") {
+        await expect(operation).rejects.toThrow(/upload/);
+      } else if (outcome === "offline") {
+        await expect(operation).rejects.toThrow("provenance settlement failed");
+      } else {
+        await operation;
+      }
+      expect(published).toBe(true);
+      for (const read of views) {
+        const result = await read();
+        if (outcome === "unpublished" || outcome === "clean") {
+          expect(result).toBeUndefined();
+        } else {
+          expect(result).toMatchObject({
+            originClass: "untrusted",
+            fileHash: sha256Hex(destination!),
+            quarantineMatchScope: "hash",
+            observedAt: 1,
+          });
+          if (outcome === "offline") {
+            expect(result).toMatchObject({
+              pendingWrite: { previous: { fileHash: sha256Hex(content) } },
+            });
+          } else {
+            expect(result).not.toHaveProperty("pendingWrite");
+          }
+        }
+      }
     }),
 );
