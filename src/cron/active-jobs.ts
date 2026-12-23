@@ -1,4 +1,6 @@
 import {
+  getAdmittedRunDelegatedAuthority,
+  readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
@@ -367,7 +369,12 @@ export function requestActiveCronJobCancellationsStartedBy(
 ): void {
   for (const jobId of listActiveCronJobIds()) {
     const marker = getCurrentCronActiveJobMarker(jobId);
-    if (marker?.operatorAuthority && startedBy(marker.operatorAuthority)) {
+    const run = marker && getCronActiveJobState().admittedJobRuns.get(marker)?.context;
+    const authority =
+      run && getAdmittedRunDelegatedAuthority(run)
+        ? readAdmittedRunOperatorAuthority(run)
+        : marker?.operatorAuthority;
+    if (marker && authority && startedBy(authority)) {
       requestCronActiveJobMarkerCancellation(marker, reason);
     }
   }

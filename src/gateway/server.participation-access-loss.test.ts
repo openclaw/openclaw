@@ -810,6 +810,28 @@ it("stops a worker, a woken turn and an automation running with a lowered person
       };
       const automations = new Map<string, string>();
       let gatewayContext: GatewayRequestContext | undefined;
+      let busyChat = "";
+      const addAutomation = async (
+        who: "invited" | "sender",
+        name: string,
+        sessionTarget: string,
+      ) => {
+        const { id } = await fixture[who].request<{ id: string }>(
+          "cron.add",
+          {
+            name: `${name} automation`,
+            agentId: "main",
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget,
+            wakeMode: "now",
+            delivery: { mode: "none" },
+            payload: { kind: "agentTurn", message: `Reply to hold-${name}-automation` },
+          },
+          { signal },
+        );
+        automations.set(name, id);
+        await fixture[who].request("cron.run", { id, mode: "force" }, { signal });
+      };
       try {
         for (const [who, name] of [
           ["invited", "carol"],
@@ -828,7 +850,7 @@ it("stops a worker, a woken turn and an automation running with a lowered person
             {
               agentId: "main",
               sessionKey: await create(),
-              message: `Start hold-${name}-worker in ${await create()}`,
+              message: `Start hold-${name}-worker in ${(busyChat = await create())}`,
               idempotencyKey: `start-${name}`,
             },
             { signal },
@@ -852,21 +874,7 @@ it("stops a worker, a woken turn and an automation running with a lowered person
               });
             },
           );
-          const { id } = await fixture[who].request<{ id: string }>(
-            "cron.add",
-            {
-              name: `${name} automation`,
-              agentId: "main",
-              schedule: { kind: "every", everyMs: 86_400_000 },
-              sessionTarget: "isolated",
-              wakeMode: "now",
-              delivery: { mode: "none" },
-              payload: { kind: "agentTurn", message: `Reply to hold-${name}-automation` },
-            },
-            { signal },
-          );
-          automations.set(name, id);
-          await fixture[who].request("cron.run", { id, mode: "force" }, { signal });
+          await addAutomation(who, name, "isolated");
         }
         const held = (name: string) =>
           ["worker", "wake", "automation"].map((work) => replies.held(`hold-${name}-${work}`));
@@ -874,6 +882,16 @@ it("stops a worker, a woken turn and an automation running with a lowered person
           listRunningSessions().some((session) => session.command.includes(`echo ${name}`));
         await until(() => [...held("carol"), ...held("alice")].every(Boolean), "running work");
         expect(["carol", "alice"].map(commandRunning)).toEqual([true, true]);
+        await addAutomation("invited", "waiting", `session:${busyChat}`);
+        await vi.waitFor(async () =>
+          expect(
+            await fixture.sender.request(
+              "cron.get",
+              { id: automations.get("waiting") },
+              { signal },
+            ),
+          ).toMatchObject({ state: { runningAtMs: expect.any(Number) } }),
+        );
 
         await fixture.sender.request(
           "users.setRole",
@@ -900,6 +918,7 @@ it("stops a worker, a woken turn and an automation running with a lowered person
           { timeout: 10_000 },
         );
         expect(await lastRun("alice")).toBeUndefined();
+        expect(await lastRun("waiting")).toBeUndefined();
 
         const { profile } = await fixture.sender.request<{ profile: { id: string } }>(
           "users.self",
@@ -913,6 +932,7 @@ it("stops a worker, a woken turn and an automation running with a lowered person
         expect(held("alice")).toEqual([false, false, true]);
         expect(commandRunning("alice")).toBe(true);
       } finally {
+        replies.release("hold-waiting-automation");
         for (const name of ["alice", "carol"]) {
           replies.release(`hold-${name}-automation`);
           replies.release(`hold-${name}-worker`);
