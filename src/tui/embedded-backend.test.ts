@@ -2754,6 +2754,13 @@ describe("EmbeddedTuiBackend", () => {
   );
 
   it("shows why a /btw question was refused in plain language", async () => {
+    const entry = { sessionId: "session-main", updatedAt: Date.now() };
+    loadSessionEntryMock.mockReturnValueOnce(
+      localSessionEntry("agent:main:main", undefined, {
+        entry,
+        store: { "agent:main:main": entry },
+      }),
+    );
     runSessionSideForkMock.mockRejectedValueOnce(
       new AgentHarnessPreflightError("internal diagnostic", {
         userMessage: "Ask in the chat instead.",
