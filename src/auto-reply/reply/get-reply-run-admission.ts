@@ -650,6 +650,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   // actually runs adopts managed deliveries (session-system-event-adoption.ts).
   const refreshSystemEventPromptBodies = async () => {
     await traceRunPhase("reply.drain_system_events", () => drainSystemEventBlocks());
+    if (getReplySystemEventContext(opts)?.requireDelivery && !managedSystemEventDeliveries.size) {
+      throw new Error("No authorized continuation notice remains for this turn.");
+    }
     const managedDeliveries = prepareManagedDeliveryTurn(managedSystemEventDeliveries);
     return { ...(await rebuildPromptBodies()), managedDeliveries };
   };

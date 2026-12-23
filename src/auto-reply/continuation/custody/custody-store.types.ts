@@ -208,7 +208,7 @@ export type ContinuationAttemptFailureInput = {
 /** A session-delivery row bound on the main thread, inserted inside a custody transaction. */
 type ContinuationBoundQueueEntry = ReturnType<typeof bindDeliveryQueueEntry>;
 
-export type ContinuationQueueEntryStatus = "pending" | "completed" | "failed" | "unknown";
+export type ContinuationQueueEntryStatus = "pending" | "completed" | "failed" | "held" | "unknown";
 
 /**
  * Deliver a terminal notice obligation (RFC §5.4.2): the notice's queue insert
@@ -229,6 +229,7 @@ export type ContinuationNoticeSettlementResult =
       outcome: "settled";
       record: ContinuationRecord;
       entryId: string;
+      inserted: boolean;
       /** `completed` means an earlier pass already delivered and adopted this notice. */
       entryStatus: ContinuationQueueEntryStatus;
     } & ContinuationCommitFacts)

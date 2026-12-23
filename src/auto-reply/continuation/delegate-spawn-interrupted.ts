@@ -76,9 +76,6 @@ function interruptedNoticeSource(
   };
 }
 
-export const REFUSED_INTERRUPTED_NOTICE_PHASE =
-  "Held: interrupted notice refused (requester replaced)";
-
 /**
  * Deliver an owed interrupted-spawn notice: the notice row insert and the
  * obligation clear commit together (RFC §5.4.2). Returns the queue entry ID
@@ -93,43 +90,47 @@ export async function deliverOwedDelegateNotice(
   }
   const state = decodeDelegateState(record);
   const capturedOccurrence = resolveClaimedRequesterOccurrence(state);
-  if (!capturedOccurrence) {
-    log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because no requester occurrence was captured`,
-    );
-    return undefined;
-  }
+  const recipientAuthority = capturedOccurrence
+    ? state?.recipientAuthorityBinding?.interruptionRequester
+    : undefined;
+  const ownerless =
+    !recipientAuthority && capturedOccurrence?.ownerAbsent ? capturedOccurrence : undefined;
   const queueContext = captureContinuationQueueContext();
-  const readOwnerOccurrence = async (): Promise<"current" | "changed" | "unreadable"> => {
+  const readOwnerlessRequester = async (): Promise<"current" | "changed" | "unreadable"> => {
+    if (!ownerless) {
+      return "changed";
+    }
     try {
       const entry = await loadRequesterSessionEntryInWorker(
         record.ownerSessionKey,
         options.ownerAgentId,
         () => queueContext.admission.assertCurrent(),
       );
-      return matchesRequesterOccurrence(entry, capturedOccurrence) ? "current" : "changed";
+      return matchesRequesterOccurrence(entry, ownerless) ? "current" : "changed";
     } catch {
       return "unreadable";
     }
   };
-  const ownerOccurrence = await readOwnerOccurrence();
-  if (ownerOccurrence !== "current") {
+  const ownerlessRequester = await readOwnerlessRequester();
+  if (ownerlessRequester === "unreadable") {
     log.warn(
-      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} holding owed notice because requester occurrence ${ownerOccurrence === "changed" ? "changed" : "is unreadable; the obligation stays for the next recovery pass"}`,
+      `[continuation:delegate-spawn-interrupted-notice-held] flowId=${record.recordId} session=${record.ownerSessionKey} requester occurrence is unreadable; the obligation stays for the next recovery pass`,
     );
     return undefined;
   }
-  const task = state?.task ?? "";
-  const now = Date.now();
   const notice = buildContinuationSpawnInterruptedNotice({
     sessionKey: record.ownerSessionKey,
     source: interruptedNoticeSource(record),
-    task,
-    expectedRequesterOccurrence: capturedOccurrence,
+    task: state?.task ?? "",
+    recipientAuthority,
+    ownerlessOccurrence: ownerlessRequester === "current" ? ownerless : undefined,
   });
-  const { bound } = prepareSessionDeliveryEnqueue(notice, now);
-  // The occurrence was read before this commit, so the requester can still change in between. The
-  // notice carries its occurrence: durable delivery rechecks it, and so does the immediate event below.
+  const now = Date.now();
+  const { bound } = prepareSessionDeliveryEnqueue(
+    notice,
+    now,
+    notice.recipientAuthority || notice.expectedRequesterOccurrence ? undefined : "held",
+  );
   const settled = await settleContinuationNotice({
     recordId: record.recordId,
     ownerSessionKey: record.ownerSessionKey,
@@ -143,16 +144,28 @@ export async function deliverOwedDelegateNotice(
   log.info(
     `[continuation:delegate-spawn-interrupted-notice] flowId=${record.recordId} session=${record.ownerSessionKey} deliveryId=${settled.entryId}`,
   );
-  if (notice.kind === "systemEvent" && (await readOwnerOccurrence()) === "current") {
-    await surfaceDurableContinuationNotice({
-      entryId: settled.entryId,
-      entryStatus: settled.entryStatus,
-      sessionKey: record.ownerSessionKey,
-      ...(options.ownerAgentId ? { ownerAgentId: options.ownerAgentId } : {}),
-      text: notice.text,
-      reason: "continuation-delegate-spawn-interrupted",
-    });
+  if (notice.expectedRequesterOccurrence) {
+    if (settled.entryStatus === "pending" && (await readOwnerlessRequester()) === "current") {
+      await surfaceDurableContinuationNotice({
+        entryId: settled.entryId,
+        entryStatus: settled.entryStatus,
+        sessionKey: record.ownerSessionKey,
+        ...(options.ownerAgentId ? { ownerAgentId: options.ownerAgentId } : {}),
+        text: notice.text,
+        reason: "continuation-delegate-spawn-interrupted",
+      });
+    }
+    return { entryId: settled.entryId, entryStatus: settled.entryStatus };
   }
+  await surfaceDurableContinuationNotice({
+    entryId: settled.entryId,
+    entryStatus: settled.entryStatus,
+    sessionKey: record.ownerSessionKey,
+    ...(options.ownerAgentId ? { ownerAgentId: options.ownerAgentId } : {}),
+    text: notice.text,
+    reason: "continuation-delegate-spawn-interrupted",
+    interruption: { authority: notice.recipientAuthority, inserted: settled.inserted },
+  });
   return { entryId: settled.entryId, entryStatus: settled.entryStatus };
 }
 

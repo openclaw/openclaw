@@ -7,7 +7,7 @@ import { resolveCommandSourceSessionKey } from "./command-source-session-key.js"
 import type { CommandHandler } from "./commands-types.js";
 
 const USAGE =
-  "Usage: /continuations [list] | /continuations cancel <id> [id...] | /continuations reconcile <id> [id...] | /continuations re-elect <entry_id> | /continuations dispose-op <op_id> <accept-risk --for-action <pending_action_id> | abandon>";
+  "Usage: /continuations [list] | /continuations cancel <id> [id...] | /continuations reconcile <id> [id...] | /continuations re-elect <entry_id> | /continuations dispose-op <op_id> <accept-risk --for-action <pending_action_id> | abandon> | /continuations drain | /continuations held | /continuations inspect <id> | /continuations audit <id> | /continuations release <id> <destination> | /continuations drop <id>";
 const SUMMARY_PREVIEW_CHARS = 80;
 
 function preview(text: string | undefined): string {
@@ -32,7 +32,6 @@ async function listLiveElections(
     { decodeWorkState },
     { listHeldBracketElections },
     { RESET_RELEASED_CLAIM_PHASE },
-    { REFUSED_INTERRUPTED_NOTICE_PHASE },
     { subagentRuns },
     { getRuntimeConfig },
     { resolveSessionStorePathCore },
@@ -48,7 +47,6 @@ async function listLiveElections(
     import("../continuation/work-flow-state.js"),
     import("../continuation/bracket-election-quarantine.js"),
     import("../continuation/session-reset.js"),
-    import("../continuation/delegate-spawn-interrupted.js"),
     import("../../agents/subagents/registry/subagent-registry-memory.js"),
     import("../../config/config.js"),
     import("../../config/sessions/paths.js"),
@@ -93,18 +91,43 @@ async function listLiveElections(
     }
     live.push(record);
   }
-  const owedFailed = (
-    await listContinuationRecords({
-      ownerSessionKey: sessionKey,
-      kinds: ["delegate"],
-      statuses: ["failed"],
-    })
-  ).filter(
-    (record) =>
-      record.terminalNoticePending === "delegate-spawn-interrupted" ||
-      record.phase === REFUSED_INTERRUPTED_NOTICE_PHASE,
-  );
+  const owedFailed = await listContinuationRecords({
+    ownerSessionKey: sessionKey,
+    kinds: ["delegate"],
+    statuses: ["failed"],
+  });
+  const heldRecordIds = new Set<string>();
+  if (
+    owedFailed.some(
+      (record) => record.failureReason === "spawn-interrupted" && !record.terminalNoticePending,
+    )
+  ) {
+    const { captureContinuationQueueContext } = await import("../continuation/queue-context.js");
+    const { runOpenClawStateWorkerOperation } =
+      await import("../../state/openclaw-state-worker-store.js");
+    const held = await runOpenClawStateWorkerOperation(captureContinuationQueueContext(), (scope) =>
+      scope.execute({
+        type: "sessionDelivery.listHeld",
+        input: { sourceSessionKey: sessionKey },
+      }),
+    );
+    for (const item of held) {
+      if (item.sourceRecordId) {
+        heldRecordIds.add(item.sourceRecordId);
+      }
+    }
+  }
   for (const record of owedFailed) {
+    if (heldRecordIds.has(record.recordId)) {
+      heldClaims.push({
+        record,
+        reason: "held: interrupted notice suppressed (recipient not verified)",
+      });
+      continue;
+    }
+    if (record.terminalNoticePending !== "delegate-spawn-interrupted") {
+      continue;
+    }
     const state = decodeDelegateState(record);
     const occurrence = resolveClaimedRequesterOccurrence(state);
     if (
@@ -332,6 +355,10 @@ export const handleContinuationsCommand: CommandHandler = defineAuthorizedTextCo
     const sessionKey = resolveCommandSourceSessionKey(params);
     if (!sessionKey) {
       return commandReply("⚠️ Missing session key.");
+    }
+    if (["drain", "held", "inspect", "audit", "release", "drop"].includes(action)) {
+      const { handleHeldNoticeCommand } = await import("./commands-continuations-held.js");
+      return commandReply(await handleHeldNoticeCommand(params, sessionKey, action, recordIds));
     }
     const callerPrincipalId = params.command.senderId ?? null;
     // Never derive operator.admin from senderIsOwner (current occupant != historical owner or admin).

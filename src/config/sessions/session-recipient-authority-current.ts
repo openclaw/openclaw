@@ -33,6 +33,7 @@ export type SessionRecipientAuthorityCheck = {
 /** Judges one scope's row as soon as it is read, inside the witnessed section. */
 export type SessionRecipientAuthorityJudgement<V> = {
   scope: SessionAccessScope;
+  noticeTarget?: true;
   judge: (record: AdmittedSessionRecipientAuthority) => V;
 };
 
@@ -50,6 +51,7 @@ const ORDERED_READ_ATTEMPTS = 3;
 
 type PreparedCheck<V> = {
   index: number;
+  noticeTarget?: true;
   judge: (record: AdmittedSessionRecipientAuthority) => V;
   database: { agentId: string; path: string; env: NodeJS.ProcessEnv };
   options: ReturnType<typeof toDatabaseOptions> & { env: NodeJS.ProcessEnv; path: string };
@@ -57,7 +59,7 @@ type PreparedCheck<V> = {
 };
 
 async function prepareCheck<V>(
-  { scope, judge }: SessionRecipientAuthorityJudgement<V>,
+  { scope, judge, noticeTarget }: SessionRecipientAuthorityJudgement<V>,
   index: number,
 ): Promise<PreparedCheck<V> | undefined> {
   // An incognito actor's session has no durable authority row; it is never current.
@@ -72,6 +74,7 @@ async function prepareCheck<V>(
   return {
     index,
     judge,
+    noticeTarget,
     // The witness looks up the physical database, which a shared store keys by its owner.
     database: { agentId: resolvedOptions.agentId, path, env },
     options: { ...resolvedOptions, env, path },
@@ -114,7 +117,13 @@ async function readUnderAdmission<V, T>(
           try {
             for (const check of group) {
               const read = await worker.executeExisting(
-                { type: "authority.read", input: { scope: check.commandScope } },
+                {
+                  type: "authority.read",
+                  input: {
+                    scope: check.commandScope,
+                    ...(check.noticeTarget ? { noticeTarget: true } : {}),
+                  },
+                },
                 () => execution.assertCurrent(),
               );
               verdicts[check.index] = check.judge(read?.value ?? { state: "missing" });
@@ -179,6 +188,7 @@ export async function withCurrentSessionRecipientAuthority<T>(
   return await withSessionRecipientAuthorityVerdicts(
     checks.map(({ scope, authority }) => ({
       scope,
+      noticeTarget: authority.noticeTarget ? true : undefined,
       judge: (record: AdmittedSessionRecipientAuthority) =>
         record.state !== "unowned" && sessionRecipientAuthorityMatches(authority, record),
     })),

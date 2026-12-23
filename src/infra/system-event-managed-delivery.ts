@@ -2,6 +2,7 @@
 // rides a durable session-delivery row (ack id + state dir) and may name the session and recipient
 // authority it was produced for. system-events.ts owns the queue and calls these at enqueue,
 // consume and restore; only restore rewrites the queue entry it is handed.
+import { isDeepStrictEqual } from "node:util";
 import type { SessionRecipientAuthority } from "../config/sessions/session-recipient-authority-types.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { normalizeDiagnosticTraceparent } from "./diagnostic-trace-context.js";
@@ -98,7 +99,11 @@ function areRecipientAuthoritiesEqual(
 ): boolean {
   return (
     left?.state === right?.state &&
-    (left?.state !== "bound" || (right?.state === "bound" && left.epoch === right.epoch))
+    (left?.state !== "bound" ||
+      (right?.state === "bound" &&
+        left.epoch === right.epoch &&
+        isDeepStrictEqual(left.noticeTarget, right.noticeTarget) &&
+        isDeepStrictEqual(left.noticeOccurrence, right.noticeOccurrence)))
   );
 }
 

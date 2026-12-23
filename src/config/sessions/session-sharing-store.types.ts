@@ -149,10 +149,13 @@ export type SessionSharingWorkerOperations = {
   };
   "category.prepare": { input: { scope: SessionAccessScope; from: string }; output: string[] };
   /** Continuation: insert-if-absent recipient authority; changes no session row. */
-  "authority.capture": { input: { scope: SessionAccessScope }; output: SessionRecipientAuthority };
+  "authority.capture": {
+    input: { scope: SessionAccessScope; noticeTarget?: true };
+    output: SessionRecipientAuthority;
+  };
   /** Continuation: the durable recipient-authority row, read without a write transaction. */
   "authority.read": {
-    input: { scope: SessionAccessScope };
+    input: { scope: SessionAccessScope; noticeTarget?: true };
     output: SessionRecipientAuthorityRecordState;
   };
   "category.apply": {

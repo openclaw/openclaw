@@ -16,9 +16,10 @@ import {
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { assignSessionOwner, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { loadPendingSessionDeliveries } from "../../infra/session-delivery-queue-storage.js";
 import { formatContinuationChildRunId } from "../../shared/continuation-run-key.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   readCustodyRecordForTest,
   useContinuationCustodyTestState,
@@ -49,6 +50,11 @@ beforeEach(async () => {
     updatedAt: Date.now(),
     status: "done",
   } as never);
+  const owner = { type: "human" as const, id: "original" };
+  assignSessionOwner(
+    { agentId: "main", storePath, sessionKey: OWNER },
+    { owner, assignedBy: owner },
+  );
   spawnSubagentDirectMock.mockImplementation(
     async (params: { continuationChildRunId?: string }) => ({
       status: "accepted",
@@ -281,7 +287,7 @@ describe("in-process spawn outcomes (RFC §5.4.4, 'In-process spawn failures')",
   });
 });
 
-it("ELLIOTT row1a witness: no captured occurrence retains owed notice after replacement", async () => {
+it("ELLIOTT row1a witness: no captured occurrence transfers the obligation to one held notice after replacement", async () => {
   const { getDelegateRecord, updateDelegateRecord } = await import("./delegate-flow-store.js");
   const { recoverPendingContinuationDelegates } = await import("./delegate-dispatch-recovery.js");
   const record = await enqueuePendingDelegate(OWNER, {
@@ -317,15 +323,19 @@ it("ELLIOTT row1a witness: no captured occurrence retains owed notice after repl
   await recoverPendingContinuationDelegates();
   const notices = await interruptedNoticeRows();
   const stored = await readCustodyRecordForTest(record.recordId);
-  expect({
-    taskNoticeCount: notices.filter(
-      (row) => row.kind === "systemEvent" && row.text.includes("ELLIOTT_ROW1A_TASK_CANARY"),
-    ).length,
-    owed: stored?.terminalNoticePending,
-    spawns: spawnSubagentDirectMock.mock.calls.length,
-  }).toEqual({
-    taskNoticeCount: 0,
-    owed: "delegate-spawn-interrupted",
-    spawns: 0,
+  expect(notices).toHaveLength(0);
+  expect(spawnSubagentDirectMock).not.toHaveBeenCalled();
+  const held = openOpenClawStateDatabase()
+    .db.prepare(
+      "SELECT entry_json FROM delivery_queue_entries WHERE queue_name = 'session' AND session_key = ? AND status = 'held'",
+    )
+    .all(OWNER);
+  expect(held).toHaveLength(1);
+  expect(JSON.parse(String(held[0]?.entry_json))).toMatchObject({
+    sessionKey: OWNER,
+    idempotencyKey: `continuation-spawn-interrupted:record:${record.recordId}`,
+    text: expect.stringContaining("ELLIOTT_ROW1A_TASK_CANARY"),
   });
+  expect(stored?.terminalNoticePending).toBeUndefined();
+  expect(stored?.stateJson).toContain("ELLIOTT_ROW1A_TASK_CANARY");
 });

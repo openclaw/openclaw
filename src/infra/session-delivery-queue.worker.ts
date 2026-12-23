@@ -8,6 +8,7 @@ import type {
 } from "../state/worker-operation-registry.js";
 import {
   type bindDeliveryQueueEntry,
+  type DeliveryQueueDatabase,
   deliveryQueueEntriesQuery,
   upsertBoundDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite-bound.js";
@@ -25,11 +26,19 @@ import {
   updateDeliveryQueueEntryInDatabase,
 } from "./delivery-queue-sqlite.kernel.js";
 import type { DeliveryQueueStoredStatus } from "./delivery-queue-sqlite.kernel.js";
-import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "./kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  getNodeSqliteKysely,
+} from "./kysely-sync.js";
 import {
   hasOnlyGenericAttachmentRefs,
   scrubTerminalQueuedAttachments,
 } from "./session-delivery-queue-attachment-metadata.js";
+import {
+  heldNoticeOperations,
+  holdPendingSessionNoticeInDatabase,
+} from "./session-delivery-queue.held.worker.js";
 import {
   SESSION_DELIVERY_QUEUE_NAME,
   type QueuedSessionDelivery,
@@ -99,15 +108,18 @@ type PreparedMediaResult =
   | { source: "stored"; blocks: Array<Record<string, unknown>> };
 
 export const sessionDeliveryOperations = {
+  ...heldNoticeOperations,
   // Stored status is a string column; "unknown" means the row could not be read back.
   "sessionDelivery.enqueue": (
     input: PreparedEntry,
     { writeAdmitted },
-  ): { status: DeliveryQueueStoredStatus } =>
+  ): { status: DeliveryQueueStoredStatus; inserted: boolean } =>
     writeAdmitted(
       (database) => {
         const id = input.row.id;
-        upsertBoundDeliveryQueueEntryInDatabase(input, database);
+        if (upsertBoundDeliveryQueueEntryInDatabase(input, database)) {
+          return { status: "pending", inserted: true };
+        }
         // Read the settled status here so enqueue callers never touch SQLite on the main thread.
         let enqueuedStatus: DeliveryQueueStoredStatus;
         try {
@@ -115,7 +127,7 @@ export const sessionDeliveryOperations = {
         } catch {
           enqueuedStatus = "unknown";
         }
-        return { status: enqueuedStatus };
+        return { status: enqueuedStatus, inserted: false };
       },
       { operationLabel: "sessionDelivery.enqueue" },
     ),
@@ -323,6 +335,38 @@ export const sessionDeliveryOperations = {
   },
   "sessionDelivery.load": (input: { id: string }, { open }) =>
     readSessionDeliveryResult(open(), input.id),
+  "sessionDelivery.holdNotice": (
+    { id, expectedEntryJson }: { id: string; expectedEntryJson?: string },
+    { writeAdmitted },
+  ) =>
+    writeAdmitted(
+      (database) => {
+        const notice = readSessionDelivery(database, id);
+        if (!notice) {
+          return;
+        }
+        if (
+          notice.kind !== "systemEvent" ||
+          !notice.idempotencyKey?.startsWith("continuation-spawn-interrupted:")
+        ) {
+          throw new Error("Only an interruption notice can be held.");
+        }
+        holdPendingSessionNoticeInDatabase(database, id, Date.now(), expectedEntryJson);
+      },
+      { operationLabel: "sessionDelivery.holdNotice" },
+    ),
+  "sessionDelivery.countHeldNotices": (_input: undefined, { open }) => {
+    const { db } = open();
+    const row = executeSqliteQueryTakeFirstSync(
+      db,
+      getNodeSqliteKysely<DeliveryQueueDatabase>(db)
+        .selectFrom("delivery_queue_entries")
+        .select((eb) => eb.fn.countAll().as("count"))
+        .where("queue_name", "=", SESSION_DELIVERY_QUEUE_NAME)
+        .where("status", "=", "held"),
+    );
+    return Number(row?.count ?? 0);
+  },
   "sessionDelivery.list": (_input: undefined, { open }): DeliveryQueueEntryLoadResult[] => {
     const database = open();
     return executeSqliteQuerySync(

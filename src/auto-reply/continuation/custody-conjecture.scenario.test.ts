@@ -62,6 +62,7 @@ import {
   resetContinuationTracer,
   setContinuationTracer,
 } from "../../infra/continuation-tracer.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureContinuationQueueContext } from "./queue-context.js";
 
@@ -464,10 +465,9 @@ function continuationWakeTurns(): string[] {
 
 /**
  * The spawn request with per-record identity (record id, chain position, trace)
- * removed. `ownerEpoch` also masks the owner session's recipient-authority
- * epoch, which differs between two owner incarnations.
+ * removed.
  */
-function spawnProjection(call: unknown[] | undefined, options: { ownerEpoch?: "mask" } = {}) {
+function spawnProjection(call: unknown[] | undefined, stateDir?: string) {
   const [request, context] = (call ?? []) as [Record<string, unknown>, Record<string, unknown>];
   const { continuationChainState: _chain, traceparent: _trace, task, ...rest } = request;
   // Record identity (today `continuationDelegateFlowId`) is dropped by shape so
@@ -490,11 +490,26 @@ function spawnProjection(call: unknown[] | undefined, options: { ownerEpoch?: "m
     },
     requesterSessionKey: context.agentSessionKey,
   };
-  if (options.ownerEpoch !== "mask") {
+  if (!stateDir) {
     return projected;
   }
+  const root = fs.realpathSync(stateDir);
+  const storePath = resolveOpenClawAgentSqlitePath({
+    agentId: "main",
+    env: { OPENCLAW_STATE_DIR: root },
+  });
+  expect(projected.request).toMatchObject({
+    continuationRecipientAuthorityBinding: {
+      interruptionRequester: { noticeTarget: { storePath } },
+    },
+  });
   return JSON.parse(
-    JSON.stringify(projected, (key, value: unknown) => (key === "epoch" ? "<owner-epoch>" : value)),
+    JSON.stringify(projected, (key, value: unknown) => {
+      if (key === "storePath" && value === storePath) {
+        return path.relative(root, storePath);
+      }
+      return key === "epoch" ? "<owner-epoch>" : value;
+    }),
   ) as typeof projected;
 }
 
@@ -1003,7 +1018,7 @@ describe("RFC §2.2/§2.6 tool and token forms converge on one custody record (�
   it("a post-compaction delegate reaches the spawn owner identically from the tool and the token form", async () => {
     const projections: Array<ReturnType<typeof spawnProjection>> = [];
     for (const form of ["tool", "token"] as const) {
-      await withGateway(async (gateway) => {
+      await withGateway(async (gateway, stateDir) => {
         await electDelegate(gateway, form, {
           runId: "parity",
           task: "restore the plan",
@@ -1014,9 +1029,7 @@ describe("RFC §2.2/§2.6 tool and token forms converge on one custody record (�
         spawnSubagentDirectMock.mockImplementationOnce(crash.hang);
         await gateway.releaseAfterCompaction("parity-compaction");
         await crash.spawnEntered;
-        projections.push(
-          spawnProjection(spawnSubagentDirectMock.mock.calls[0], { ownerEpoch: "mask" }),
-        );
+        projections.push(spawnProjection(spawnSubagentDirectMock.mock.calls[0], stateDir));
       });
       spawnSubagentDirectMock.mockClear();
     }
