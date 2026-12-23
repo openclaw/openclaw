@@ -21,6 +21,7 @@ import {
   readWorkspaceStateSnapshot,
 } from "../agents/workspace-state-store.js";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { resolveSessionColdArchiveDirectory } from "../config/sessions/paths.js";
@@ -42,6 +43,7 @@ import {
 } from "../config/sessions/session-cold-storage.test-support.js";
 import * as sessionTargetPaths from "../config/sessions/session-sqlite-target-paths.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { quoteCmdScriptArg } from "../daemon/cmd-argv.js";
 import {
   buildLaunchAgentEnvironmentWrapper,
   LAUNCH_AGENT_ENV_FILE_HEADER,
@@ -56,6 +58,7 @@ import { mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { resolveUserPath, withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { encodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
 import { isFileLoggingSuppressed, withoutFileLogging } from "../logging/state.js";
 import { discoverOpenClawPlugins } from "../plugins/discovery.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
@@ -505,6 +508,46 @@ function runCleanup(
     ? uninstallCommand(runtime, { ...options, ...(all ? { all: true } : { state: true }) })
     : resetCommand(runtime, { ...options, scope: "full" });
 }
+
+it.each([false, true])(
+  "retains the managed terminal installation only for reset (uninstall=%s)",
+  async (uninstall) => {
+    const state = await makeState();
+    const windows = process.platform === "win32";
+    const directory = windows ? "terminal-cli" : "bin";
+    const executable = windows ? "openclaw.cmd" : "openclaw";
+    const pkg = windows ? "npm/node_modules/openclaw" : "npm/lib/node_modules/openclaw";
+    await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${pkg}/dist/index.js`, "cli");
+    const node = await state.writeText(`tools/runtime/node${windows ? ".exe" : ""}`, "runtime");
+    const launcher = await state.writeText(`${directory}/${executable}`, "");
+    const script = windows
+      ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\nsetlocal DisableDelayedExpansion\r\n" +
+        `${[node, entry].map((arg) => quoteCmdScriptArg(arg, { delayedExpansion: false })).join(" ")} %*\r\n`
+      : `#!/bin/sh\n# OpenClaw managed terminal CLI\nexec ${[node, entry].map(quoteCliArg).join(" ")} "$@"\n`;
+    const content = windows
+      ? encodeWindowsLauncherScript({ format: "cmd", content: script })
+      : Buffer.from(script);
+    await fs.writeFile(launcher, content);
+    const other = await state.writeText(`${directory}/unrelated`, "remove");
+    const otherRuntime = await state.writeText("tools/runtime/unrelated", "remove");
+
+    await runCleanup(uninstall, quietRuntime(), uninstall);
+
+    if (uninstall) {
+      for (const file of [launcher, entry, node]) {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    } else {
+      expect(await fs.readFile(launcher)).toEqual(content);
+      expect(await fs.readFile(entry, "utf8")).toBe("cli");
+      expect(await fs.readFile(node, "utf8")).toBe("runtime");
+    }
+    for (const file of [state.configPath, other, otherRuntime]) {
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "keeps the install-cli.sh launcher and private Node installation through full reset",

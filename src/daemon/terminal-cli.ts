@@ -13,19 +13,21 @@ import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { ignoreMissingPath, isMissingPathError } from "../infra/errno.js";
 import { isExecutableFileAsync, resolveExecutablePathAsync } from "../infra/executable-path.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
+import { readPackageName } from "../infra/package-json.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { appendShellProfilePath, resolveShellConfigRoot } from "../infra/shell-profile.js";
+import { readShellLauncherWords } from "../infra/update-launcher-shell.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { getWindowsPowerShellExePath } from "../infra/windows-install-roots.js";
 import {
   decodeWindowsLauncherScript,
   encodeWindowsLauncherScript,
 } from "../infra/windows-launcher-encoding.js";
-import { quoteCmdScriptArg } from "./cmd-argv.js";
+import { parseCmdScriptCommandLine, quoteCmdScriptArg } from "./cmd-argv.js";
 import { renderCmdSetAssignment } from "./cmd-set.js";
-import { isDisposableInstallPath } from "./durable-service-entrypoint.js";
+import { isDisposableInstallPath, resolveDurableLayout } from "./durable-service-entrypoint.js";
 import { isBunRuntime, isNodeRuntime } from "./runtime-binary.js";
 import { resolveServiceEntrypointIndex, summarizeGatewayServiceLayout } from "./service-layout.js";
 import type { GatewayServiceInstallArgs } from "./service-types.js";
@@ -34,7 +36,15 @@ const signature =
   process.platform === "win32"
     ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\n"
     : "#!/bin/sh\n# OpenClaw managed terminal CLI\n";
+const forwardingSignature = "@echo off\r\n@rem OpenClaw managed terminal forwarding\r\n";
 type Snapshot = Awaited<ReturnType<typeof readRegularFile>> | undefined;
+
+function terminalCliPath(stateDir: string): string {
+  return path.join(
+    stateDir,
+    process.platform === "win32" ? "terminal-cli/openclaw.cmd" : "bin/openclaw",
+  );
+}
 
 async function snapshot(file: string): Promise<Snapshot> {
   if (!(await lstatIfExists(file))) {
@@ -45,6 +55,32 @@ async function snapshot(file: string): Promise<Snapshot> {
     throw new Error("file is not user-owned");
   }
   return value;
+}
+
+export async function resolveGatewayTerminalCliInstallationPaths(
+  env: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const windows = process.platform === "win32";
+  const launcher = terminalCliPath(resolveStateDir(env));
+  const source = await fs.realpath(launcher).catch(ignoreMissingPath);
+  const previous =
+    source && (await lstatIfExists(source))?.isFile() ? await snapshot(source) : undefined;
+  if (!previous) {
+    return [];
+  }
+  const text = windows ? decodeWindowsLauncherScript(previous) : previous.buffer.toString("utf8");
+  if (!text.startsWith(signature) && !(windows && text.startsWith(forwardingSignature))) {
+    return [];
+  }
+  const words = windows
+    ? parseCmdScriptCommandLine(text.trimEnd().split(/\r?\n/u).at(-1) ?? "")
+    : readShellLauncherWords(text).map((word) => word.value);
+  const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
+  const { packageRoot } = resolveDurableLayout(env);
+  if ((await readPackageName(packageRoot)) === "openclaw") {
+    paths.push(packageRoot);
+  }
+  return paths;
 }
 
 async function publish(
@@ -158,10 +194,8 @@ export async function installGatewayTerminalCli(params: {
       );
       return;
     }
-    const executableName = windows ? "openclaw.cmd" : "openclaw";
-    const terminalDirectory = windows ? "terminal-cli" : "bin";
-    const launcher = path.join(state, terminalDirectory, executableName);
-    const terminal = path.join(home, ".openclaw", terminalDirectory, executableName);
+    const launcher = terminalCliPath(state);
+    const terminal = terminalCliPath(path.join(home, ".openclaw"));
     const launcherCommand = windows ? "& " + quotePowerShellArg(launcher) : launcher;
     const existing = await lstatIfExists(launcher);
     const previous = existing?.isFile() ? await snapshot(launcher) : undefined;
@@ -243,7 +277,7 @@ export async function installGatewayTerminalCli(params: {
       if (windows) {
         const forwarding = encodeWindowsLauncherScript({
           format: "cmd",
-          content: `@echo off\r\n@rem OpenClaw managed terminal forwarding\r\nsetlocal DisableDelayedExpansion\r\n${quoteCmdScriptArg(launcher, context)} %*\r\n`,
+          content: `${forwardingSignature}setlocal DisableDelayedExpansion\r\n${quoteCmdScriptArg(launcher, context)} %*\r\n`,
         });
         if (terminalExists) {
           if (!terminalExists.isFile() || !(await snapshot(terminal))?.buffer.equals(forwarding)) {
@@ -279,7 +313,7 @@ export async function installGatewayTerminalCli(params: {
         throw error;
       }
       warn(
-        "OpenClaw is installed, but PATH setup could not finish. Run it from PowerShell with:\n" +
+        "OpenClaw is installed, but PATH setup could not finish. If PATH was saved, sign out and back in before opening a terminal. Run it now from PowerShell with:\n" +
           `& ${quotePowerShellArg(terminal)}`,
       );
     }

@@ -22,6 +22,7 @@ import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
+import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -803,6 +804,12 @@ async function resolveStateCleanupWorkspaces(
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
   if (opts?.preserveInstallation === "cli") {
+    for (const installation of await resolveGatewayTerminalCliInstallationPaths({
+      ...(cleanup.env ?? process.env),
+      OPENCLAW_STATE_DIR: stateDir,
+    })) {
+      paths.add(installation);
+    }
     const launcher = path.join(stateDir, "bin", "openclaw");
     const tools = path.join(stateDir, "tools");
     const node = path.join(tools, "node");

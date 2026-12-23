@@ -214,6 +214,7 @@ it.skipIf(process.platform !== "win32").each([
     }
     let output: string;
     if (mode === "gateway-refused") {
+      expect(warnings.at(-1)).toContain("If PATH was saved, sign out and back in");
       const recoveryCommand = warnings.at(-1)?.split("\n").at(-1);
       if (!recoveryCommand) {
         throw new Error("PATH setup failure did not provide a recovery command.");
