@@ -3,11 +3,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
-import { hasErrnoCode } from "../infra/errno.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { resolveGitReleasePrefix, servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { readJsonIfExists } from "../infra/json-files.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -16,6 +18,7 @@ import {
 } from "../infra/package-release-slot.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
 export type Trial = {
@@ -50,24 +53,19 @@ export type UpdateLock = {
   starttime?: number | null;
 };
 
-export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(resolveStateDir(env), "git-install");
-}
+export const resolvePrefix = resolveGitReleasePrefix;
 
-export async function hasReleaseUpdateOwner(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
+export async function hasReleaseUpdateOwner(env = process.env) {
   const prefix = resolvePrefix(env);
-  return Boolean(
-    readPackageReleaseSlotSync(servingGitReleaseSlot(prefix)) || (await readTrial(prefix))?.v === 2,
-  );
+  const selected = readPackageReleaseSlotSync(servingGitReleaseSlot(prefix));
+  return Boolean(selected) || (await readTrial(prefix))?.v === 2;
 }
 
 export async function allocateStaging(
   { id = randomUUID() }: { id?: string } = {},
   prefix = resolvePrefix(),
 ): Promise<Staging> {
-  const staging = path.join(prefix, "releases", `.staging-${id}`);
+  const staging = path.join(prefix, "releases", `.staging-${randomUUID()}`);
   await fs.mkdir(path.dirname(staging), { recursive: true });
   await fs.mkdir(staging);
   return { id, path: staging, releaseRoot: path.join(staging, "openclaw") };
@@ -75,18 +73,6 @@ export async function allocateStaging(
 
 export async function publishStaging(staging: Staging): Promise<string> {
   const destination = path.join(path.dirname(staging.path), staging.id);
-  const links = await stagingLinks(staging);
-  await fs.rename(staging.path, destination);
-  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
-  for (const link of links) {
-    await fs.unlink(moved(link.path));
-    await fs.symlink(moved(link.target), moved(link.path), link.type);
-  }
-  await syncDirectoryIfSupported(path.dirname(destination));
-  return moved(staging.releaseRoot);
-}
-
-async function stagingLinks(staging: Staging) {
   const found: string[] = [];
   visitDirectoryTreeStrictSync(
     staging.releaseRoot,
@@ -108,27 +94,22 @@ async function stagingLinks(staging: Staging) {
       links.push({ path: link, target, type: stat.isDirectory() ? "junction" : "file" });
     }
   }
-  return links;
-}
-
-async function readJson<T>(file: string): Promise<T | null> {
-  try {
-    // SAFETY: these files are written only by this module's own writers for the same type.
-    return JSON.parse(await fs.readFile(file, "utf8")) as T;
-  } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
+  await fs.rename(staging.path, destination);
+  const moved = (file: string) => path.join(destination, path.relative(staging.path, file));
+  for (const link of links) {
+    await fs.unlink(moved(link.path));
+    await fs.symlink(moved(link.target), moved(link.path), link.type);
   }
+  await syncDirectoryIfSupported(path.dirname(destination));
+  return moved(staging.releaseRoot);
 }
 
-async function atomicJson(file: string, value: unknown): Promise<void> {
+export async function atomicWrite(file: string, data: string, mode = 0o600): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}-${randomUUID()}`;
-  const handle = await fs.open(temporary, "wx", 0o600);
+  const handle = await fs.open(temporary, "wx", mode);
   try {
-    await handle.writeFile(JSON.stringify(value));
+    await handle.writeFile(data);
     await handle.sync();
   } finally {
     await handle.close();
@@ -138,11 +119,11 @@ async function atomicJson(file: string, value: unknown): Promise<void> {
 }
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
-  return readJson<Trial>(path.join(prefix, "releases", ".trial"));
+  return readJsonIfExists<Trial>(path.join(prefix, "releases", ".trial"));
 }
 
 export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
-  return atomicJson(path.join(prefix, "releases", ".trial"), trial);
+  return atomicWrite(path.join(prefix, "releases", ".trial"), JSON.stringify(trial));
 }
 
 export async function removeTrial(prefix = resolvePrefix()): Promise<void> {
@@ -161,14 +142,8 @@ export async function createTrialPending(
   if (previous?.phase === "trial" || previous?.phase === "restoring") {
     throw new Error(`An update trial is already ${previous.phase} (${previous.runId}).`);
   }
-  const trial: Trial = {
-    ...input,
-    v: 2,
-    phase: "pending",
-    createdAt: 0,
-    attempts: 0,
-    config: resolveConfigPath(process.env),
-  };
+  const config = resolveConfigPath(process.env);
+  const trial: Trial = { ...input, v: 2, phase: "pending", createdAt: 0, attempts: 0, config };
   await writeTrial(trial, prefix);
   return trial;
 }
@@ -189,24 +164,17 @@ function ownerDead(lock: Record<string, unknown>): boolean {
 export async function readUpdateLock(
   prefix = resolvePrefix(),
 ): Promise<(UpdateLock & { dead: boolean }) | null> {
-  const lock = await readJson<UpdateLock>(path.join(prefix, "releases", ".update.lock"));
+  const lock = await readJsonIfExists<UpdateLock>(path.join(prefix, "releases", ".update.lock"));
   return lock ? { ...lock, dead: ownerDead(lock) } : null;
-}
-
-export async function acquireUpdateLock(
-  input: Pick<UpdateLock, "runId" | "deadlineMs">,
-  prefix = resolvePrefix(),
-): Promise<UpdateLockAcquisition> {
-  return takeUpdateLock(input, prefix);
 }
 
 type UpdateLockAcquisition =
   | { acquired: true; lock: UpdateLock; release: () => Promise<void>; reclaimedRunId?: string }
   | { acquired: false; lock: UpdateLock };
 
-async function takeUpdateLock(
+export async function acquireUpdateLock(
   input: Pick<UpdateLock, "runId" | "deadlineMs">,
-  prefix: string,
+  prefix = resolvePrefix(),
   expected?: UpdateLock,
 ): Promise<UpdateLockAcquisition> {
   const file = path.join(prefix, "releases", ".update.lock");
@@ -257,11 +225,15 @@ async function takeUpdateLock(
 }
 
 export async function retireDeadUpdateLock(
-  { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
+  lock: Awaited<ReturnType<typeof readUpdateLock>>,
   prefix = resolvePrefix(),
 ) {
+  if (!lock?.dead) {
+    return;
+  }
+  const { runId, pid, startedAt, deadlineMs, starttime } = lock;
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
-  const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
+  const held = await acquireUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
     await held.release();
   }
@@ -269,15 +241,19 @@ export async function retireDeadUpdateLock(
 
 export async function switchLink(target: string, prefix = resolvePrefix()): Promise<void> {
   const slot = path.join(prefix, "openclaw");
-  const current = await fs.lstat(slot).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
-  if (!current) {
+  if (!(await fs.lstat(slot).catch(ignoreMissingPath))) {
     const temporary = path.join(prefix, `.openclaw.release-link-${process.pid}-${randomUUID()}`);
     await fs.symlink(path.resolve(prefix, target), temporary, "junction");
+    if (process.platform === "win32") {
+      await fs.stat(path.join(temporary, "package.json")).catch(async (cause: unknown) => {
+        await fs.unlink(temporary).catch(ignoreMissingPath);
+        throw new UpdatePreMutationError(
+          "release-link-unavailable",
+          "Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC.",
+          { cause },
+        );
+      });
+    }
     await fs.rename(temporary, slot);
     await syncDirectoryIfSupported(prefix);
     return;
@@ -294,11 +270,19 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
   });
 }
 
-export async function collectReleases(prefix = resolvePrefix()) {
+export async function collectReleases(
+  prefix = resolvePrefix(),
+  options: { env?: NodeJS.ProcessEnv; keep?: readonly string[]; reclaimSurplus?: boolean } = {},
+) {
   const trial = await readTrial(prefix);
+  const { env, keep = [], reclaimSurplus } = options;
+  const targets = trial ? [trial.target, trial.previous].map((p) => path.resolve(prefix, p)) : [];
+  const updater = reclaimSurplus && resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   return collectPackageReleases({
     prefix,
+    env,
     slot: path.join(prefix, "openclaw"),
-    keep: trial ? [trial.target, trial.previous].map((target) => path.resolve(prefix, target)) : [],
+    keep: [...keep, ...targets, ...(updater ? [updater] : [])],
+    reclaimSurplus: Boolean(reclaimSurplus && trial?.v === 2),
   });
 }

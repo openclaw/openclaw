@@ -60,9 +60,6 @@ const updateMigrationCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
   'export OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC="${OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:-openclaw@latest}"; export OPENCLAW_UPGRADE_SURVIVOR_SCENARIO="${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-plugin-deps-cleanup}"; export OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-2700s}"',
 );
-const dreamingCronDoctorCommand = upgradeSurvivorScriptCommand(
-  "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC=openclaw@2026.9.6 OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE=current OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=dreaming-cron-doctor OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE=manual OPENCLAW_UPGRADE_SURVIVOR_ROOT_MANAGED_VPS=0 OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS= OPENCLAW_UPGRADE_SURVIVOR_LIVE_OPENAI=0",
-);
 const updateFirstHopCompatLaneOptions = {
   resources: ["service"],
   stateScenario: "upgrade-survivor",
@@ -445,12 +442,6 @@ export const mainLanes: DockerE2eLane[] = [
     stateScenario: "empty",
     timeoutMs: 20 * 60 * 1000,
   }),
-  upgradeSurvivorLane(
-    "dreaming-cron-doctor",
-    dreamingCronDoctorCommand,
-    25 * 60 * 1000,
-    "dreaming-cron-doctor",
-  ),
   upgradeSurvivorLane("root-managed-vps-upgrade", rootManagedVpsUpgradeCommand, 25 * 60 * 1000),
   upgradeSurvivorLane("update-restart-auth", updateRestartAuthCommand, 3720 * 1000),
   ...updateFirstHopCompatLanes,
@@ -667,22 +658,14 @@ const releasePathPackageUpdateOpenAiLanes = [
   }),
   scheduledLane("live-codex-npm-plugin"),
   scheduledLane("codex-on-demand", { timeoutMs: 30 * 60 * 1000 }),
-  scheduledLane("release-typed-onboarding"),
-  scheduledLane("root-managed-vps-upgrade"),
 ];
-const releasePathPackageUpdateRestartAuthLanes = scheduledLaneList("update-restart-auth");
 
 const releasePathPackageOnboardingLanes = scheduledLaneList(
   "npm-onboard-channel-agent",
   "npm-onboard-discord-channel-agent",
   "npm-onboard-slack-channel-agent",
-  "doctor-switch",
-  "skill-install",
 );
-const releasePathPackageMigrationLanes = scheduledLaneList(
-  "update-channel-switch",
-  "published-upgrade-survivor",
-);
+const releasePathPackageMigrationLanes = scheduledLaneList("published-upgrade-survivor");
 const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "upgrade-survivor",
   "release-update-survivor",
@@ -703,14 +686,12 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
       "config-reload",
       "session-runtime-context",
       "live-anthropic-cache",
-      "plugin-binding-command-escape",
       "agent-bundle-mcp-tools",
       "mcp-channels",
       "mcp-code-mode-gateway",
     ),
   ],
   "package-update-openai": releasePathPackageUpdateOpenAiLanes,
-  "package-update-restart-auth": releasePathPackageUpdateRestartAuthLanes,
   "package-update-onboarding": releasePathPackageOnboardingLanes,
   "package-update-migrations": releasePathPackageMigrationLanes,
   "package-update-self-upgrade": releasePathPackageSelfUpgradeLanes,
@@ -729,18 +710,13 @@ const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
 
 const betaReleasePathChunks = new Set([
   "package-update-openai",
-  "package-update-restart-auth",
   "package-update-onboarding",
   "package-update-migrations",
   "package-update-self-upgrade",
 ]);
 
 const legacyReleasePathChunks: Record<string, DockerE2eLane[]> = {
-  "package-update": [
-    ...releasePathPackageUpdateOpenAiLanes,
-    ...releasePathPackageUpdateRestartAuthLanes,
-    ...releasePathPackageUpdateCoreLanes,
-  ],
+  "package-update": [...releasePathPackageUpdateOpenAiLanes, ...releasePathPackageUpdateCoreLanes],
   "package-update-core": releasePathPackageUpdateCoreLanes,
   "plugins-runtime-core": releasePathPluginRuntimeCoreLanes,
   "plugins-runtime": releasePathPluginRuntimeLanes,

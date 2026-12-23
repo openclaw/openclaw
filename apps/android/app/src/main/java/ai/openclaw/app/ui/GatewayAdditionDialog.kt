@@ -2,7 +2,6 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.MainViewModel.GatewayAdditionRequest
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.formatGatewayAuthority
 import ai.openclaw.app.hasPermission
@@ -287,9 +286,9 @@ internal fun GatewayAdditionDialog(
 
           is GatewayAdditionStep.Review -> {
             val config = current.config
-            val endpoint = GatewayEndpoint.manual(config.host, config.port, config.tls, config.contextPath)
-            var proxyAction by remember(config) { mutableStateOf<GatewayProxyAuthAction>(GatewayProxyAuthAction.Keep) }
-            GatewayProxyAuthentication(endpoint, viewModel.gatewayProxyPrincipal(endpoint.stableId), proxyAction, { proxyAction = it }, viewModel.hasGatewayProxyCredentials(endpoint.stableId), enabled = !handoff.pending)
+            val endpoint = config.endpoint
+            var proxyAction by rememberGatewayProxyAction(viewModel, endpoint, config)
+            GatewayProxyAuthentication(viewModel, endpoint, proxyAction, { proxyAction = it }, enabled = !handoff.pending)
             Text(nativeString("Connect to this gateway?"), style = ClawTheme.type.section)
             Text((if (config.tls) "wss://" else "ws://") + formatGatewayAuthority(config.host, config.port) + config.contextPath, modifier = Modifier.testTag("gateway-add-preview"))
             Text(nativeString("Your current connection stays unchanged until you choose Connect."), style = ClawTheme.type.body)
@@ -303,12 +302,23 @@ internal fun GatewayAdditionDialog(
                 modifier = Modifier.testTag("gateway-add-proxy-error"),
               )
             }
-            ClawPrimaryButton(
-              text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),
-              enabled = !handoff.pending,
-              onClick = { if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, proxyAction), request) },
-              modifier = Modifier.fillMaxWidth().testTag("gateway-add-connect"),
-            )
+
+            fun connect(
+              action: GatewayProxyAuthAction,
+              browser: LaunchBrowserSignIn? = null,
+            ) {
+              if (isCurrent()) viewModel.saveGatewayConfigAndConnect(GatewayConnectPlan(config, GatewaySavedAuthAction.REPLACE_SETUP, action), request, browser)
+            }
+            if (proxyAction == GatewayProxyAuthAction.Browser) {
+              BrowserSignInButton(viewModel, endpoint, enabled = !handoff.pending) { connect(GatewayProxyAuthAction.Keep, it) }
+            } else {
+              ClawPrimaryButton(
+                text = if (proxySaveFailure == null) nativeString("Connect") else nativeString("Retry connection"),
+                enabled = !handoff.pending,
+                onClick = confirmBrowserExit(proxyAction != GatewayProxyAuthAction.Keep && viewModel.leavesBrowserLogin(endpoint, proxyAction)) { connect(proxyAction) },
+                modifier = Modifier.fillMaxWidth().testTag("gateway-add-connect"),
+              )
+            }
           }
         }
         TextButton(onClick = ::cancel, enabled = !savingProxy, modifier = Modifier.fillMaxWidth()) { Text(nativeString("Cancel")) }

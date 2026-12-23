@@ -13,7 +13,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
@@ -40,6 +39,7 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import {
   markPostCompactionModelFailurePayload,
   renderPostCompactionModelFailurePayload,
+  shouldAppendRefusalToMediaOnlyReply,
 } from "./agent-runner-failure-reply.js";
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
@@ -58,6 +58,7 @@ import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
+import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-payload.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
@@ -158,11 +159,11 @@ export async function resolveFollowupDeliveryDecision(params: {
   }
   const postCompactionModelFailure = execution.outcome.postCompactionModelFailure;
   const renderFailurePayloads = (payloads: ReplyPayload[]) =>
-    payloads.map((payload) =>
-      renderPostCompactionModelFailurePayload(
-        markPostCompactionModelFailurePayload(postCompactionModelFailure, payload),
-      ),
-    );
+    payloads.map((payload) => {
+      const marked = markPostCompactionModelFailurePayload(postCompactionModelFailure, payload);
+      // A typed failure's text will be rendered when the follow-up chooses its sink.
+      return marked.failure ? marked : renderPostCompactionModelFailurePayload(marked);
+    });
   if (execution.outcome.kind === "rejected") {
     if (!isInteractive) {
       return { kind: "suppress" as const, reason: "silent" as const };
@@ -206,6 +207,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     currentInboundEventKind: turn.queued.currentInboundEventKind,
   });
   const {
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -224,20 +226,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       sourceReplyDeliveryState: result.sourceReplyDeliveryState,
     }),
   );
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, result.meta),
-    result.meta?.error?.kind === "hook_block" || result.didSendDeterministicApprovalPrompt === true
-      ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -272,7 +261,7 @@ export async function resolveFollowupDeliveryDecision(params: {
         }
       : undefined,
   });
-  if (!completedSourceDelivery && completion.outcome === "delivered") {
+  if (successfulTerminal && !completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
@@ -306,13 +295,14 @@ export async function resolveFollowupDeliveryDecision(params: {
       ? { kind: "deliver" as const, payloads: [payload], resolved: runtimeResolved }
       : { kind: "suppress" as const, reason: "silent" as const };
   }
-  const hasTerminalPayload = payloads.some(
+  const terminalPayloads = payloads.filter(
     (payload) =>
       isReplyPayloadTerminalContent(payload) &&
       ((!terminalRunFailed && !pendingContinuation) ||
         sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only" ||
         getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
   );
+  const hasTerminalPayload = terminalPayloads.length > 0;
   if (!hasTerminalPayload && completion.outcome === "missing" && !turn.operation.result) {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
@@ -355,7 +345,10 @@ export async function resolveFollowupDeliveryDecision(params: {
       (missingReplyNoticeAllowed && completion.outcome === "missing"
         ? createMissingReplyNotice()
         : undefined));
-  if (!hasTerminalPayload && fallbackPayload) {
+  if (
+    fallbackPayload &&
+    (!hasTerminalPayload || shouldAppendRefusalToMediaOnlyReply(fallbackPayload, terminalPayloads))
+  ) {
     payloads.push(...preparePayloads([fallbackPayload]));
   }
   if (accounting.compactionNotice) {
@@ -515,6 +508,31 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   const deliverQueuedBatch = sourceDisposition?.deliver;
+  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
+    resolveFollowupReplyOrigin(turn.queued);
+  const prepareFailureForChannel = (
+    payload: ReplyPayload,
+    channel: string | undefined,
+    toOrigin = false,
+  ) => {
+    if (!payload.failure && !getReplyPayloadMetadata(payload)?.genericRunFailure) {
+      return payload;
+    }
+    const prepared = prepareProviderFailurePayload(payload, {
+      cfg: turn.config,
+      channel,
+      canViewLogs:
+        toOrigin &&
+        sameChannelOrigin &&
+        kind === "final" &&
+        originatingTo === turn.queued.originatingTo &&
+        !turn.queued.run.scheduledAutomation &&
+        (!turn.queued.run.inputProvenance ||
+          turn.queued.run.inputProvenance.kind === "external_user") &&
+        canOfferLogs(turn.queued.operatorAuthority, turn.queued.originatingChatType),
+    });
+    return payload.failure ? renderPostCompactionModelFailurePayload(prepared) : prepared;
+  };
   const progressCompletion =
     kind === "tool"
       ? { kind: "progress" as const, toolResult: true as const }
@@ -526,6 +544,7 @@ export async function deliverFollowupDecision(params: {
     if (!deliverQueuedBatch) {
       throw new Error("Internal event lost its originating delivery owner");
     }
+    payloads = payloads.map((payload) => prepareFailureForChannel(payload, originatingChannel));
     if (kind !== "final") {
       await deliverQueuedBatch({
         kind: "queued-followup",
@@ -568,8 +587,6 @@ export async function deliverFollowupDecision(params: {
     }
   };
   let deliveredCrossChannelOrigin = false;
-  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
-    resolveFollowupReplyOrigin(turn.queued);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
   const sessionGeneration: ChatRef | undefined =
     turn.session.kind === "session" && turn.session.storePath && turn.session.current()
@@ -606,6 +623,15 @@ export async function deliverFollowupDecision(params: {
           : originRoutable
             ? "origin"
             : "dispatcher";
+    payload = prepareFailureForChannel(
+      payload,
+      route === "origin"
+        ? originatingChannel
+        : deliverQueuedBatch
+          ? undefined
+          : defaults.opts?.providerNoticeDeliveryChannel,
+      route === "origin",
+    );
     if (route === "origin") {
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
         correlation.shouldSuppressReply ? [correlation.shouldSuppressReply(payload)] : [],
@@ -695,8 +721,11 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await observe(payload);
-        if (!result.ok) {
+        if (result.ok) {
+          await observe(payload);
+        } else {
+          pending = true;
+          await onObservedReplyDelivery?.(false);
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${
               result.error ?? "unknown error"

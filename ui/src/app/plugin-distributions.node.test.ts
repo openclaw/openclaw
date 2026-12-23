@@ -179,6 +179,22 @@ it("keeps standalone UI builds without packaged plugins available", async () => 
   await expect(fs.stat(at("ui-output/assets/plugins"))).rejects.toThrow();
 });
 
+it("omits stale packaged UI assets until the plugin is selected again", async () => {
+  const { pluginRoot } = await fixture();
+  await writeFiles(root, { "package.json": { name: "openclaw" } });
+  await sourcePlugin("workboard", { id: "workboard" });
+  await writeFiles(at("extensions/other"), { "openclaw.plugin.json": { id: "other" } });
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", "other");
+  const inputs = new Set<string>();
+  await compile(inputs);
+  expect(inputs.has(path.join(pluginRoot, "openclaw.plugin.json"))).toBe(false);
+  const output = at("ui-output/assets/plugins/workboard");
+  await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  vi.stubEnv("OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", "workboard");
+  await compile();
+  expect(await fs.readdir(output)).toEqual([revision]);
+});
+
 it("rejects a full build whose promised packaged plugin is absent", async () => {
   await fixture();
   await writeFiles(root, { "package.json": { name: "openclaw" } });

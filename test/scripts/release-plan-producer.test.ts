@@ -464,7 +464,6 @@ if (leakedSnapshotCache.length > 0) {
     }),
     fixture,
     identityRequestsPath,
-    packageRoot,
     sentinelPath,
     tempRoot,
   };

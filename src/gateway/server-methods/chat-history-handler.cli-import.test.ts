@@ -4,6 +4,7 @@ import path from "node:path";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { expect, it } from "vitest";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { buildCliSessionDriftNote } from "../../agents/cli-session-drift.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
@@ -18,6 +19,7 @@ import { readLoggingConfig } from "../../logging/config.js";
 import { applyLoggingConfig } from "../../logging/logger.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
@@ -150,6 +152,75 @@ it("keeps delivered replies and only omits the acknowledgement after a final sou
       expect.arrayContaining(["mirror", "human", "quoted", "progress-ack"]),
     );
     expect(ids(page)).not.toContain("sent-ack");
+  }));
+
+it("keeps an imported command visible when its delivery is on an earlier page", () =>
+  withCliHistory(async ({ scope, timestamp, native, append, write }) => {
+    const runId = "status-check";
+    await append("user", "Check status", timestamp, { idempotencyKey: runId + ":user" });
+    await append("assistant", "Delivered answer", timestamp + 1, {
+      provider: "openclaw",
+      model: "delivery-mirror",
+      __openclaw: { runId },
+    });
+    const tool = {
+      type: "tool_use",
+      name: "Read",
+      id: "read-notes",
+      input: { file_path: "notes.md" },
+    };
+    const call = native("command", "assistant", [tool], timestamp + 4, "result");
+    const end = native(
+      "final",
+      "assistant",
+      [{ type: "text", text: "NO_REPLY" }],
+      timestamp + 5,
+      "command",
+    );
+    await write([
+      native("question", "user", "Check status", timestamp),
+      native(
+        "intro",
+        "assistant",
+        [
+          { type: "text", text: "Sending an update." },
+          {
+            type: "tool_use",
+            name: "mcp__openclaw__message",
+            id: "first",
+            input: { action: "send", final: false, message: "Delivered answer" },
+          },
+        ],
+        timestamp + 2,
+        "question",
+      ),
+      native(
+        "result",
+        "user",
+        [
+          {
+            type: "tool_result",
+            tool_use_id: "first",
+            content: [
+              {
+                type: "text",
+                text: "Sent visible reply to the current source conversation via internal-ui.",
+              },
+            ],
+          },
+        ],
+        timestamp + 3,
+        "intro",
+      ),
+      { ...call, message: { ...call.message, stop_reason: "tool_use" } },
+      { ...end, message: { ...end.message, stop_reason: "end_turn" } },
+    ]);
+    const read = await historyReader(scope.sessionKey);
+    for (const params of [{}, { messageId: "command", limit: 1 }, { offset: 1, limit: 1 }]) {
+      const row = messageWithId(await read(params), "command");
+      expect(row).toMatchObject({ __openclaw: { runId } });
+      expect(row).not.toHaveProperty("__openclaw.silentTurnActivity");
+    }
   }));
 
 it.each(["silent", "visible", "error"] as const)(
@@ -305,6 +376,37 @@ async function messageReader(sessionKey: string) {
   const read = await rpcReader(sessionKey, "chat.message.get");
   return (messageId: string) => read({ messageId });
 }
+
+it("keeps measured hits and misses separate from missing cache data after Claude resume", () =>
+  withCliHistory(async ({ scope, timestamp: t, native, write }) => {
+    const note = buildCliSessionDriftNote(["system-prompt"]);
+    const rows = [
+      { id: "hit", usage: { input_tokens: 10, cache_read_input_tokens: 90 }, rate: 0.9 },
+      { id: "missing", usage: { input_tokens: 100 }, rate: null },
+      { id: "write", usage: { cache_creation_input_tokens: 100 }, rate: null },
+      { id: "miss", usage: { input_tokens: 100, cache_read_input_tokens: 0 }, rate: 0 },
+    ];
+    await write([
+      { type: "system", subtype: "compact_boundary" },
+      { ...native("summary", "user", "Prior context", t), isCompactSummary: true },
+      native("question", "user", note + "\n\nContinue", t + 1, "summary"),
+      ...rows.map(({ id, usage }, i) => {
+        const entry = native(id, "assistant", id, t + 2 + i, rows[i - 1]?.id ?? "question");
+        return { ...entry, message: { ...entry.message, usage: { ...usage, output_tokens: 5 } } };
+      }),
+    ]);
+    const page = await (await historyReader(scope.sessionKey))({});
+    const get = await messageReader(scope.sessionKey);
+    for (const { id, rate } of rows) {
+      const result = await get(id);
+      expect(result.ok).toBe(true);
+      for (const message of [messageWithId(page, id), result.message]) {
+        expect(message).toMatchObject({ usage: { output: 5 } });
+        expect(latestRunCacheHitRate([message])).toBe(rate);
+      }
+    }
+    expect(latestRunCacheHitRate(page.messages)).toBe(0.45);
+  }));
 
 async function withImportedHistory(
   importedCount: number,

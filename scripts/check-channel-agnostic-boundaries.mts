@@ -3,7 +3,8 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
-import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
+import { API } from "typescript/sync";
+import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectTypeScriptFilesFromRoots,
@@ -292,7 +293,11 @@ const boundaryRuleSets: Array<{
 ];
 
 export async function main() {
-  using parser = createNativeTypeScriptParser({ cwd: repoRoot });
+  using parser: { api?: API; [Symbol.dispose](): void } = {
+    [Symbol.dispose]() {
+      this.api?.close();
+    },
+  };
   const violations: string[] = [];
   for (const ruleSet of boundaryRuleSets) {
     const files = await collectTypeScriptFilesFromRoots(ruleSet.sources);
@@ -302,8 +307,19 @@ export async function main() {
         continue;
       }
       const content = await fs.readFile(filePath, "utf8");
-      const sourceFile = parser.parseSourceFile(filePath, content);
-      for (const violation of ruleSet.scan(sourceFile)) {
+      // Escapes can decode into the token in string and template literals.
+      if (
+        ruleSet.id === "core-topic-grammar" &&
+        !/:topic:/i.test(content) &&
+        !content.includes("\\")
+      ) {
+        continue;
+      }
+      using source = (parser.api ??= new API({
+        cwd: repoRoot,
+        tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+      })).createSourceFile(filePath, content);
+      for (const violation of ruleSet.scan(source.sourceFile)) {
         violations.push(`${ruleSet.id} ${relativeFile}:${violation.line}: ${violation.reason}`);
       }
     }

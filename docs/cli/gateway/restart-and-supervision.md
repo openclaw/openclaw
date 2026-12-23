@@ -1,6 +1,6 @@
 ---
 doc-schema-version: 1
-summary: "`openclaw gateway restart`, install identity, external process supervisors, and Gateway profiling"
+summary: "Restart the Gateway, run it under an external supervisor, and trace slow startups"
 read_when:
   - Restarting the Gateway safely, forcibly, or with a bounded wait
   - Integrating an external Gateway process supervisor
@@ -9,312 +9,198 @@ title: "Restart and supervision"
 sidebarTitle: "Restart and supervision"
 ---
 
-Restart flags, which install owns the host service, external supervisors, and profiling. Part of the [`openclaw gateway`](/cli/gateway) reference.
+Restart the Gateway, or let another process manager control it. Part of the
+[`openclaw gateway`](/cli/gateway) reference.
 
 ## Restart the Gateway
 
 ```bash
-openclaw gateway restart
-openclaw gateway restart --safe
-openclaw gateway restart --safe --skip-deferral
-openclaw gateway restart --force
-openclaw gateway restart --wait 30s
+openclaw gateway restart          # restart now, through the service manager
+openclaw gateway restart --safe   # let active work finish first
 ```
 
-<Warning>
-Manual restart signals now use `SIGUSR2`. `SIGUSR1` starts Node's inspector and no longer restarts the Gateway. Update scripts that send the old signal; prefer `openclaw gateway restart` for service-aware restarts.
-</Warning>
+A plain restart interrupts replies in progress. Sessions that were running resume
+after the restart. See [Restart recovery](/gateway/restart-recovery).
 
-If restart cannot verify a live serving owner, it leaves the process untouched.
-Run `openclaw gateway status --deep`. If the Gateway is reachable, for example after
-the host name changed, run `openclaw gateway restart --safe` to have the running
-Gateway restart itself after active work drains. Otherwise, fix the reported startup
-failure (for example, a stopped Tailscale backend when Serve is configured), then run
-`openclaw gateway start` to wait for readiness. A loaded service or a running PID
-alone does not prove that the Gateway is serving. Reinstallation is not a remedy
-for an unresolved startup dependency or unknown process ownership.
+| Flag                    | Description                                                                                                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--safe`                | Ask the running Gateway to restart itself when active work is done. After 5 minutes it restarts anyway. The command returns once the restart is requested.                         |
+| `--skip-deferral`       | With `--safe`, do not wait for active work.                                                                                                                                        |
+| `--force`               | Restart immediately. Cannot be combined with `--safe` or `--wait`.                                                                                                                 |
+| `--wait <duration>`     | Accepted for older scripts (`ms`, `s`, `m`, `h`, `d`). It does not keep active replies running; use `--safe`. Cannot be combined with `--safe` or `--force`.                       |
+| `--preserve-definition` | Restart without updating the service files. Cannot be combined with `--safe` or an external supervisor. See [Manage the Gateway service](/cli/gateway/service#lifecycle-behavior). |
+| `--json`                | Print JSON.                                                                                                                                                                        |
 
-`--safe` asks the running Gateway to preflight active work and schedule one coalesced restart after that work drains. The wait is bounded to 5 minutes; when the budget expires the restart is forced. `--safe` cannot combine with `--force` or `--wait`.
+| Exit code | Meaning                                                                                              |
+| --------- | ---------------------------------------------------------------------------------------------------- |
+| `0`       | The new Gateway is ready.                                                                            |
+| `1`       | The restart failed, or the new Gateway stopped or failed its health check.                           |
+| `2`       | `still-starting`: the new Gateway runs but is not ready yet. Check `openclaw gateway status --deep`. |
 
-`--skip-deferral` bypasses the safe-restart active-work deferral gate and requires `--safe`. Once shutdown commits, the Gateway records running root sessions and aborts work promptly rather than waiting for active replies to finish.
+The command waits up to five minutes for startup. On Windows it allows up to 90
+minutes for large databases on slow disks.
 
-`--wait <duration>` remains accepted for restart intent compatibility, with bare
-milliseconds or unit suffixes `ms`, `s`, `m`, `h`, and `d`. It cannot combine with
-`--force` or `--safe`. A committed shutdown no longer waits out an agent-run drain
-budget: it marks running root sessions for resume and aborts work promptly.
-Native service deadlines still bound persistence and resource cleanup.
+With `--safe`, exit code `0` means only that the restart was requested. Check the result
+with `openclaw gateway status`. A `--safe` restart can also keep the old environment
+variables of the process. After you change those, use a plain restart.
 
-Queued heartbeat wakes settle as `gateway-draining` when shutdown closes admission,
-including wakes waiting to retry. They cannot start another turn in the draining runtime.
-Already-running wakes are aborted; in-flight final reply writes retain a short
-bounded persistence grace.
+### Restart problems
 
-If the worker inventory has already retired when shutdown starts, the Gateway
-still drains its retained worker tunnels and workspace transfers. Inventory
-retirement alone does not fail shutdown; other cleanup failures still do.
+- **The restart leaves the process alone.** OpenClaw could not confirm that the
+  process is your Gateway. Run `openclaw gateway status --deep`. If the Gateway is
+  reachable, use `openclaw gateway restart --safe`. Otherwise fix the reported
+  startup problem and run `openclaw gateway start`. Reinstalling does not help.
+- **The Gateway stops repeatedly.** The log names the cause, for example
+  `stop (SIGTERM)`. Another supervisor may be stopping it; look for a second service
+  in `openclaw gateway status --deep`, which also shows the last shutdown reason.
+- **Exit code `78` after a downgrade.** The database is newer than this version
+  supports. Install a version that supports the schema named in the error, or
+  stop the service and restore your pre-upgrade backup.
+- **The state database cannot be read.** Stop all OpenClaw processes and restore
+  the named file from a verified backup.
+- **A Windows restart does not come back.** Check `logs/gateway-restart.log` in the
+  state directory. If it says `restart failed`, run the command it prints from a
+  terminal outside the Gateway.
 
-While the Gateway is running, a temporary state-database read-admission seal
-pauses worker inventory access. After the same database is admitted again, the
-next reconciliation reloads the inventory and resumes worker maintenance without
-a Gateway restart. Closed stores stay closed during shutdown, and database
-replacement or corruption still requires recovery through the database owner.
-
-Bounded-grace leftovers from child cleanup, lifetime sidecars, or plugin runtime
-retention are logged. The lifecycle returns with status `0` unless required
-persistence failed, and Node exits naturally after owned handles close. A retained
-runtime is never reused for an in-process restart. If leaked handles keep Node
-alive past the shutdown deadline, the native watchdog kills the process. That
-signal exit is accepted; the service manager starts a fresh Gateway.
-
-When launchd directly manages the Node Gateway on macOS, a config restart starts
-a detached helper. Its 330-second countdown begins when Node closes the pipe to
-the helper, after synchronous exit handlers finish. If the outgoing process is
-still alive at the deadline, the helper logs the timeout in `gateway-restart.log`,
-terminates that process, and asks launchd to start the Gateway. A replacement
-already started by KeepAlive keeps running.
-
-Admission-close logs name the shutdown trigger, for example `stop (SIGTERM)` or
-`restart (SIGUSR2: config reload: gateway.bind)`. Process failures retain their
-cause, for example `stop (process exit: unhandled rejection)`, while host lifeline
-closure is reported only when the hosting process closes its lifeline. A signal
-alone does not identify its sender: Node does not expose the sender PID or command. Three occurrences of
-the same signal within five minutes in one process, or three recorded plain
-SIGTERM/SIGINT stops across process lifetimes, produce a hint to check
-`openclaw gateway status --deep` for another supervisor. Under Kubernetes or
-`OPENCLAW_SUPERVISOR_MODE=external`, that platform owns stops and replacements,
-so repeated stops across process lifetimes are logged at info without the hint.
-
-Restart-intent settlement has a one-second bound, including queued signals and
-closed stores. If it stalls, SIGTERM proceeds with ordinary graceful shutdown:
-record running sessions for resume, abort work, and run bounded cleanup. A locally
-authorized SIGUSR2 can continue without the stored intent. An external SIGUSR2
-that times out follows the normal `commands.restart` policy: it schedules a
-restart if enabled and is ignored if disabled. A timed-out stored restart intent
-may be lost.
-
-A SIGTERM that arrives after an in-process restart released Gateway state stops
-the Gateway and logs at info, since no restart intent can be read then. Deep local status shows
-the last recorded shutdown reason and time for the selected state directory;
-on Linux, it also reports competing user and system service units when inspecting
-the native service. Failure outcomes keep their specific failure reason.
-
-A SIGTERM or SIGINT that arrives during startup, before the Gateway has taken
-state ownership and installed its own signal handling, stops it like any other CLI
-command: the current startup step finishes or is cancelled and releases what it
-holds, the Gateway does not take state ownership, and the process exits with status
-`143` (`130` for SIGINT). No state lock is left behind, so a replacement in another
-container can start normally. SIGKILL leaves locks; a replacement container
-[waits for heartbeat expiry](/gateway/gateway-lock#container-restarts-and-replacements).
-
-After a downgrade, the Gateway refuses databases whose schema is newer than the
-running build supports. The startup error and `openclaw gateway status --deep`
-report the found and supported schema versions, the writer build when recorded,
-and the refusing build. Run a build at least as new as the writer that supports
-those schemas, or stop the service and restore your pre-upgrade backup. Startup
-retains exit status `78` and parks a managed LaunchAgent when possible. A refused
-shared-state database cannot record a new lifecycle row; the error log explains
-the refusal, and deep status reports it instead of an unavailable shutdown record.
-
-When the shared-state database cannot be read at all (for example, the file is
-damaged), `openclaw gateway status --deep` fails with exit status `1` and names
-the database path and read error instead of reporting a config read failure.
-Stop OpenClaw processes, then restore that file from a verified backup, as
-`openclaw doctor` also advises.
-
-Outside the resident launcher, an in-process restart requested with
-`OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime that still owns resources. The
-process exits instead, allowing its supervisor to start a fresh Gateway.
-
-`--force` begins restart immediately and closes new admissions. It skips active-work
-deferral, then follows the same marker, abort, persistence, and bounded-cleanup
-path. Plain `restart` normally uses the service-manager restart path. The next
-Gateway sends one ordinary resume input to each marked root session. After a crash
-or `SIGKILL`, eligible roots with a persisted unfinished run receive that same
-input. A session with both records still receives only one continuation.
-
-During an upgrade, restart records its reason and drain options in the existing
-Gateway state without starting a schema migration while the old Gateway is still
-running. If no state database exists, it logs that intent recording was skipped
-and continues the restart.
-
-When an updater invokes the installed `gateway restart` command, its existing
-update marker enables the five-minute startup watchdog after the managed process
-is observed running. This lets an older updater complete a slow first-hop startup
-without passing a new option. The watchdog includes migration, listener, and health
-phases; phase changes cannot extend its cap. Explicit readiness budgets supplied
-by newer update callers take precedence.
-
-Ordinary standalone restarts keep waiting while the replacement process the
-service manager started is still running before its listener opens, for example
-during a state upgrade or plugin loading. After that, they renew their standard
-readiness window when the replacement acquires its listener, supplies its
-identity, or reports a new `/startupz` phase through its own listener. Repeated
-startup phases, phases from another process, and a supervisor's next process do
-not renew the window. The wait remains capped at five minutes; explicit
-readiness deadlines still take precedence.
-
-A running Gateway whose readiness remains unverified is reported as `still-starting`
-(exit 2) when it still owns startup, with the last phase and
-`openclaw gateway status --deep` as the next step. A stopped replacement or a
-definite health or identity failure exits 1; verified readiness succeeds with exit 0.
-See [Restart recovery](/gateway/restart-recovery).
-
-On Windows, managed `gateway start` and `gateway restart` allow up to 90 minutes
-for cold startup, using three default update-step budgets for activation, loading,
-and readiness. Managed update restoration uses the same allowance unless an
-explicit `update --timeout` supplies its per-step budget. Implicit Windows update
-readiness checks use ten times the observed startup duration, bounded between
-90 and 120 minutes; the ceiling cannot truncate the cold-start floor. This accommodates large
-agent databases on slow storage; a service that exits or fails a health check can
-still report failure earlier. A live Gateway that remains in startup at the
-deadline is left running and reported as `still-starting`; updates retain the
-readiness warning and recovery backups.
-
-On Windows, a plain restart launched from a Gateway service process, including an agent's shell command, automatically uses the safe restart path. The running Gateway owns the deferred Scheduled Task handoff, so stopping its process tree cannot kill the caller before relaunch. This requires a reachable Gateway; the command acknowledges the restart request, not successor health. Use `openclaw gateway status` afterward to verify recovery.
-
-The Windows handoff waits up to three minutes for the outgoing Gateway to exit, then requests a task
-launch. It records `restart finished` in `logs/gateway-restart.log` only after a
-different process with the expected executable and Gateway entrypoint listens on
-the configured port. This listener check uses the same 90-minute cold-start allowance; it does not
-prove channel readiness. A task marked **Running** or a successful launch request
-alone does not count as recovery.
-
-If no replacement listener appears, the log records `restart failed` and a
-profile-aware `openclaw gateway restart --force` command to run from an external
-terminal. The handoff does not end its own Scheduled Task: on installations with
-Job Object containment, doing so could terminate the observer before it records
-the result. A stale running task can still require this external recovery.
-
-On macOS, when `openclaw gateway restart`, `stop`, `install`, or `uninstall` runs inside the managed LaunchAgent's process tree, including an agent's shell command, OpenClaw detects that from launchd's service environment or, when a hand-written plist omits those variables, from process ancestry against the PID launchd reports for the job. Restart hands off to a detached helper so `kickstart -k` cannot kill the caller. Stop, install, and uninstall refuse and ask you to run the command from an external shell.
-
-External terminals without Gateway-service markers, externally supervised Gateways, node services, and non-Windows callers keep their existing routing. Explicit `--force`, `--wait`, `--preserve-definition`, or `--skip-deferral` also retain their existing behavior and validation; they do not implicitly enable `--safe`.
+An agent can restart the Gateway from its own shell. On Windows this uses the safe
+restart automatically. On macOS, `stop`, `install`, and `uninstall` refuse to run
+inside the Gateway; use another terminal.
 
 <Warning>
-Inline `--password` can be exposed in local process listings. Prefer `--password-file`, env, or a SecretRef-backed `gateway.auth.password`.
+If you send signals from your own scripts, use `SIGUSR2` to restart. `SIGUSR1` starts the Node inspector and does not restart the Gateway.
 </Warning>
 
 ### Install identity
 
-Service management (`install`, `start`, `stop`, `restart`, `uninstall`, Doctor service repair, and self-update service handling) belongs to the install that owns the host service. That is the standard `.openclaw` directory under the OS account home, or the `.openclaw-<profile>` directory a named profile projects there. Named profiles use distinct native service identities.
+Each OS account and profile has one Gateway service. Only the installation in the
+standard directory, `~/.openclaw` or `~/.openclaw-<profile>`, can manage it. If
+`OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, or `OPENCLAW_CONFIG_PATH` points elsewhere,
+service commands skip that service. This keeps a copied state directory from taking
+over your real service.
 
-`OPENCLAW_HOME` may explicitly select the OS account home, including a filesystem alias of that home. Both the process home (`HOME` or `USERPROFILE`) and the effective OpenClaw home must resolve to the account home. An `OPENCLAW_HOME`, `OPENCLAW_STATE_DIR`, or `OPENCLAW_CONFIG_PATH` that points elsewhere is treated as isolated state and skipped. A relocated or copied state tree cannot adopt and rewrite the account's host service.
+Service names:
 
-Doctor also validates the environment saved in the installed service. A standard `OPENCLAW_HOME` there does not prevent `openclaw doctor --fix` from entering maintenance and importing legacy credentials. Doctor remains the migration owner: it verifies the imported credentials and archives the original bytes before normal runtime reads resume.
+- On macOS and Windows, use a lowercase profile name. On macOS, `gateway` and `node`
+  are not available.
+- For a named profile, do not set `OPENCLAW_LAUNCHD_LABEL`,
+  `OPENCLAW_SYSTEMD_UNIT`, or `OPENCLAW_WINDOWS_TASK_NAME`. Custom names work only for
+  the default profile and for services you manage yourself.
+- If several custom systemd units match, set `OPENCLAW_SYSTEMD_UNIT` to the one you
+  mean.
 
-On macOS and Windows, native service-managed profile names must be lowercase. Runtime-only profiles may still use uppercase, but case-distinct names such as `Main` and `main` share paths on normal case-insensitive filesystems and cannot safely own separate native services. On macOS, the lowercase names `gateway` and `node` are also unavailable for native service management because their historical LaunchAgent labels collide with the default Gateway and node-host services.
+If the same Gateway has both a user and a system unit, Doctor offers to remove the
+user unit. It asks first and leaves the unit when it cannot confirm the match.
 
-For named profiles, use the service name OpenClaw derives from `OPENCLAW_PROFILE`. Unset custom overrides in `OPENCLAW_LAUNCHD_LABEL`, `OPENCLAW_SYSTEMD_UNIT`, or `OPENCLAW_WINDOWS_TASK_NAME` before managing the service. Custom names are supported for the default profile and for services you manage outside OpenClaw.
-
-On Linux, leave `OPENCLAW_SYSTEMD_UNIT` unset when managing a named profile. For example, `openclaw --profile work gateway install --force` can verify and refresh an existing `openclaw-work.service` in place. It checks both the legacy and current names for a competing system service. This does not allow you to set the legacy name as an override for `gateway uninstall` or other service commands. Names shared with a Node host or another Gateway profile are excluded from this refresh.
-
-A custom system unit can belong to the default installation when its OpenClaw launcher, service account, profile, and state/config paths identify that installation. Discovery uses systemd's effective command and environment, including drop-ins and environment files. If multiple custom units match or a wrapper makes their identity unclear, specify the intended unit with `OPENCLAW_SYSTEMD_UNIT`; OpenClaw does not choose the first unit carrying its marker.
-
-Doctor offers duplicate user-unit cleanup only when both managers' loaded Gateway commands identify the selected account, profile, state/config paths, and matching port selection. It rechecks the units after confirmation. Different or unverifiable identities leave the user unit in place. Cleanup removes only the confirmed user unit, then reports any remaining matching user unit or unverifiable discovery; another unit requires its own inspection and confirmation on a later Doctor run.
-
-On Linux, `openclaw gateway install --force` refuses a sealed systemd service
-definition, or one whose write authority cannot be verified, before changing
-configuration, authentication tokens, or service files. The error keeps its
-`SERVICE_DEFINITION_SEALED` or `SERVICE_DEFINITION_UNKNOWN` prefix and adds a
-reason tag and next action, without printing private paths, config, environment values,
-or underlying inspection errors.
-
-For `[unsafe-permissions]`, inspect the named artifact category locally. The
-service directory is `~/.config/systemd/user`; on a fresh install, its nearest
-existing ancestor may be `~/.config`. The service state directory belongs to the
-selected profile. Check directory metadata, not file contents:
+On Linux, `openclaw gateway install --force` refuses with `SERVICE_DEFINITION_SEALED`
+or `SERVICE_DEFINITION_UNKNOWN` when it cannot safely write the service files. For
+`[unsafe-permissions]`, check who can write to the service directories:
 
 ```bash
 ls -ld ~/.config ~/.config/systemd ~/.config/systemd/user
 ```
 
-Missing directories are normal on a fresh install. After confirming the affected
-path is yours and is not intentionally shared, remove group/other write access
-with `chmod go-w <path>` and retry the same command. Mode `0700` is appropriate
-for private directories. Do not recursively chmod, take ownership of system
-paths, or use `sudo`/`--force` to bypass the check. Foreign-owned files and sealed
-mounts require the deployment owner; inspection failures require restoring
-filesystem or native service-manager access first.
-
-Type-wide `service.d` defaults are inspected as shared read-only inputs and do
-not require write access. Root-owned selected units and unit-specific drop-ins
-remain protected.
+If the directory is yours and is not shared on purpose, run `chmod go-w <path>` and
+retry. Missing directories are normal on a new install. Do not use a recursive
+chmod, `sudo`, or `--force` to get past the check. Files owned by someone else must
+be fixed by their owner.
 
 ### External supervisors
 
-Set `OPENCLAW_SUPERVISOR_MODE=external` only when another process manager owns the Gateway lifecycle. In this mode:
+Set `OPENCLAW_SUPERVISOR_MODE=external` only when another process manager starts
+and stops the Gateway. In this mode:
 
-- `openclaw gateway restart` preserves the existing safe, forced, and bounded-wait behavior while targeting the verified running Gateway instead of launchd, systemd, or Task Scheduler. Exact-lock restart delivery runs inside that Gateway, so a replacement CLI does not migrate shared state before the old process hands off.
-- Native service install, start, stop, and uninstall operations are refused with guidance to use the external supervisor.
-- OpenClaw self-update is refused so the supervisor can stop the Gateway, replace and finalize the runtime, and restart it safely.
-- A fresh-process restart writes a bounded SQLite handoff before clean exit. If persistence fails, the Gateway falls back to an in-process restart instead of exiting without a consumable handoff.
+- `openclaw gateway restart` still works and restarts the running Gateway.
+- Service install, start, stop, and uninstall are refused. Use your supervisor.
+- `openclaw update` is refused. The supervisor must stop the Gateway, replace
+  OpenClaw, and start it again.
 
-An external supervisor can also claim durable ownership of shared-state writes:
+`OPENCLAW_SERVICE_REPAIR_POLICY=external` is separate: it only tells Doctor not to
+repair the service. Set both if you need both.
+
+#### Protect the shared state
+
+A supervisor can claim the shared state so that a process without
+`OPENCLAW_SUPERVISOR_MODE=external` cannot write to it by accident:
 
 ```bash
 OPENCLAW_SUPERVISOR_MODE=external \
   openclaw database ownership claim --manager gateway-supervisor --json
 ```
 
-Before claiming, stop the Gateway through the external supervisor and stop any embedded agents. The CLI enforces this procedure: it refuses a live Gateway or embedded-agent owner and holds exclusive offline ownership while committing the claim. Also stop and verify every CLI, Doctor, updater, and native app process older than 2026.8.1 that can write the shared state database. Processes from before the ownership contract ([#121069](https://github.com/openclaw/openclaw/pull/121069)) do not understand the ownership row and cannot be retroactively fenced. Claim only after every remaining writer uses ownership-aware code and carries `OPENCLAW_SUPERVISOR_MODE=external`.
+Before you claim, stop the Gateway, embedded agents, and every OpenClaw process
+older than 2026.8.1. Older versions ignore the claim. Every process that writes
+afterwards needs `OPENCLAW_SUPERVISOR_MODE=external`. Read-only access still works.
 
-Repeating the claim for the same stable manager identifier has no additional effect; a different manager is refused. There is no automatic claim or unclaim path. Once claimed, unmarked writable shared-state opens fail before permissions, schema migration, additive repair, compaction, or other mutation. Read-only access remains available. This is protection against accidental unmarked same-user writers, not an authentication or lease protocol.
+A claim is permanent: there is no unclaim command, and another manager is refused.
+It is not a security boundary.
 
-For upgrades and rollbacks, have the supervisor create a consolidated WAL-consistent copied snapshot with no SQLite sidecars, then run the target release's own `openclaw database preflight <copied-state.sqlite> --json` before activation. Numeric schema versions alone do not prove that a same-version additive shape is compatible. See [Database schemas](/reference/database-schemas).
+Before an upgrade or rollback, copy the state database with no SQLite sidecar files
+and check it with the target version:
 
-`OPENCLAW_SERVICE_REPAIR_POLICY=external` remains a separate Doctor repair policy. It does not declare runtime ownership; supervisors that need both behaviors should set both variables.
+```bash
+openclaw database preflight <copied-state.sqlite> --json
+```
 
-External supervisors can negotiate and consume restart handoffs through the hidden machine contract:
+See [Database schemas](/reference/database-schemas).
+
+#### Restart handoffs
+
+When the Gateway needs a fresh process, it records a handoff and exits. The
+supervisor reads the handoff to decide whether to start a new one:
 
 ```bash
 openclaw gateway restart-handoff capabilities --json
 openclaw gateway restart-handoff consume --expected-pid <pid> --json
 ```
 
-Protocol version `1` supports the `consume` operation. Consumption validates the expected PID and bounded handoff fields inside one immediate SQLite transaction. An accepted handoff is deleted before success is returned, so concurrent or replayed consumers cannot both accept it. A PID mismatch is retained for the matching owner; missing, expired, and invalid rows do not authorize a restart.
+Protocol version `1` supports `consume`. A handoff can be consumed once. A wrong PID
+leaves it in place. A missing, expired, or invalid handoff does not authorize a
+restart.
 
-Valid machine requests return JSON with exit code `0`, including non-restart results. Invalid arguments return `reason: "invalid-expected-pid"` with exit code `2`; state-store failures return `reason: "store-unavailable"` with exit code `1`. Supervisors should check `capabilities` on the exact runtime or launcher they will use rather than infer support from an OpenClaw version string or read the private SQLite schema directly.
+| Exit code | Meaning                                                                  |
+| --------- | ------------------------------------------------------------------------ |
+| `0`       | Valid request. Read the JSON; it can also say that no restart is needed. |
+| `1`       | `reason: "store-unavailable"`: the state could not be read.              |
+| `2`       | `reason: "invalid-expected-pid"`: invalid argument.                      |
 
-External supervisor implementations should also apply these acceptance rules:
+In your supervisor:
 
-- Bound capability checks with a timeout that accounts for full CLI cold-start latency on the deployed runtime and storage, rather than assuming warm-start timing.
-- If capability negotiation or handoff consumption refuses replacement, exit promptly with a nonzero status so the process manager's recovery policy can run. Do not remain alive without a Gateway child or listener.
-- Treat supervisor process liveness as distinct from replacement startup and channel readiness. Report success only after the new Gateway owns its listener and `/startupz` returns `status: "started"`; monitor `/readyz` separately for configured-channel health, while `/healthz` proves liveness only.
+- Run `capabilities` on the installation you will use instead of checking the
+  version number. Allow enough time for a slow first start of the CLI.
+- If a handoff is refused, exit with a nonzero status so that your process manager
+  can recover.
+- Report success only after `/startupz` returns `status: "started"`. Use `/readyz`
+  for channel health. `/healthz` only shows that the process responds.
 
 ### Gateway profiling
 
-- `OPENCLAW_GATEWAY_STARTUP_TRACE=1` logs phase timings during startup, including per-phase `eventLoopMax` delay and plugin lookup-table timings (installed-index, manifest registry, startup planning, owner-map work). The `process.bootstrap` breakdown includes earlier CLI imports, configuration, database admission, session inventory, and workspace readiness. Each bootstrap step records its process-relative `start`, duration, call count, and available fleet counts; repeated calls aggregate under one name. The `ready` trace repeats the step names and totals in `bootstrapSteps`. Nested steps overlap, so their durations should not be added together.
-- `sidecars.worker-environments` gates readiness on placement recovery. Its `github-ready`, `workspaces`, `active`, and `publications` sub-spans distinguish publication admission, local workspace journal recovery, active placement/environment reconciliation, and publication recovery. Worker runtime assembly happens earlier; worker installation artifacts are prepared on demand.
-- `cli.bootstrap.admission.state-snapshot` includes config recovery, database/session/workspace readiness, plugin validation, and device identity, as well as acquiring and releasing the read snapshot. It is not a database-copy timer. Plugin config and database readiness overlap. `admission.plugin-config` reports metadata-owner timings and plugin counts; `admission.plugin-metadata-completion` measures completion of the metadata snapshot. Existing `cli.command.config.snapshot.read.*` spans break down config I/O and validation.
-- `OPENCLAW_GATEWAY_RESTART_TRACE=1` logs `restart trace:` lines for restart signal handling, shutdown phases, next start, ready timing, and memory metrics. Ordinary stops also start a fresh trace with `stop.signal.received`. The `restart.close.session-abort` phase includes recording running sessions and aborting their work. Named shutdown steps and coarse close phases emit `.begin` before waiting, then a duration when they settle; an unmatched begin identifies an entered phase that has not settled. These phases do not time every nested cleanup operation individually.
-- `OPENCLAW_DIAGNOSTICS=timeline` with `OPENCLAW_DIAGNOSTICS_TIMELINE_PATH=<path>` writes a best-effort JSONL startup diagnostics timeline for external QA harnesses (equivalent to config `diagnostics.flags: ["timeline"]`; the path is still env-only). Add `OPENCLAW_DIAGNOSTICS_EVENT_LOOP=1` to include event-loop samples.
-- `pnpm build` then `pnpm test:startup:gateway -- --runs 5 --warmup 1` benchmarks Gateway startup against the built CLI entry: first process output, `/healthz`, `/readyz`, startup trace timings, event-loop delay, and plugin lookup-table timing.
-- `pnpm build` then `pnpm test:restart:gateway -- --case skipChannels --runs 1 --restarts 5` benchmarks in-process restart on macOS or Linux (not supported on Windows; restart requires `SIGUSR2`). Uses `SIGUSR2`, enables both traces in the child process, and records next `/healthz`, next `/readyz`, downtime, ready timing, CPU, RSS, and restart trace metrics.
-- Session projection warming overlaps transport setup after session admission and request-context preparation. Readiness waits for initial session materialization; a listener can be live while that gate remains pending. Marked sessions receive ordinary resume inputs during startup without waiting for their agent runs to finish. Update canaries continue to defer session catalogs until activation.
-- `/healthz` is liveness; `/readyz` is usable readiness. Treat trace lines and benchmark output as owner-attribution signal, not a complete performance conclusion from one span or sample.
+To find out why startup or shutdown is slow, set one of these and read the log:
 
-For persistent startup tracing, set `OPENCLAW_GATEWAY_STARTUP_TRACE=1` in the
-global `~/.openclaw/.env` file (`%USERPROFILE%\.openclaw\.env` on Windows),
-or use the config `env.vars` block. See [Environment variables](/help/environment).
-An existing startup-trace assignment in the service definition, including
-`set "OPENCLAW_GATEWAY_STARTUP_TRACE=1"` in Windows `gateway.cmd`, also survives
-`openclaw gateway install --force` and service repair. Generated service values
-remain authoritative; arbitrary `OPENCLAW_*` script edits are not preserved.
+| Variable                                                                        | Effect                                                                                                                   |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `OPENCLAW_GATEWAY_STARTUP_TRACE=1`                                              | Log the time of each startup step. Steps can overlap, so do not add them up.                                             |
+| `OPENCLAW_GATEWAY_RESTART_TRACE=1`                                              | Log `restart trace:` lines for shutdown and restart. A step that logs `.begin` but no duration is the one that is stuck. |
+| `OPENCLAW_DIAGNOSTICS=timeline` and `OPENCLAW_DIAGNOSTICS_TIMELINE_PATH=<path>` | Write a JSONL startup timeline. The config equivalent of the first is `diagnostics.flags: ["timeline"]`.                 |
+| `OPENCLAW_DIAGNOSTICS_EVENT_LOOP=1`                                             | Add event-loop samples to the timeline.                                                                                  |
 
-Stops and restarts record running sessions before aborting their work. Shutdown
-logs name cleanup steps that fail or exceed their bounded grace. The Gateway
-does not wait for active agent work to finish. Diagnostics do not change cleanup
-budgets or the service manager's stop deadline.
+To keep startup tracing on for a service, add the variable to `~/.openclaw/.env`
+(`%USERPROFILE%\.openclaw\.env` on Windows) or to `env.vars` in the config. See
+[Environment variables](/help/environment).
 
-The `plugin-registry` and `plugin-metadata` shutdown spans include nested process
-and database cleanup. Compare their child spans before attributing a long close
-to a plugin. A broken service-child stdin shutdown write does not fail cleanup
-when the process owner still verifies its closing receipt and descendant
-extinction. Missing receipts or unverifiable descendants remain cleanup failures.
-Completed cleanup attempts retain their failures for the originating run and scope.
-A later shutdown warns about these historical failures instead of treating them as
-active resources; failures while draining current runs still fail that shutdown.
+From a source checkout, run `pnpm build` and then benchmark startup or restart. The
+restart benchmark does not support Windows.
 
-A client disconnect leaves interactive setup available for reconnect. A Gateway
-stop or restart closes setup prompts before cleanup. Settings writes already
-in progress may finish, but setup will not wait for another answer during shutdown.
-After the Gateway starts again, reopen setup and check the saved settings.
+```bash
+pnpm test:startup:gateway -- --runs 5 --warmup 1
+pnpm test:restart:gateway -- --case skipChannels --runs 1 --restarts 5
+```
+
+A restart closes interactive setup prompts. Reopen setup afterwards and check the
+saved settings.
+
+## Related
+
+- [`openclaw gateway`](/cli/gateway)
+- [Manage the Gateway service](/cli/gateway/service)
+- [Restart recovery](/gateway/restart-recovery)
+- [Gateway lock](/gateway/gateway-lock)

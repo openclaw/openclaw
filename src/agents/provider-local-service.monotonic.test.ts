@@ -44,7 +44,6 @@ describe("provider readiness wait clock domain", () => {
           wallClock.mockReturnValue(startedAt - 10 * 60_000);
         }
       },
-      reconcile: async () => {},
     };
     await expect(acquire(target)).rejects.toThrow(
       "The Workshop GPU Server did not become ready in time.\nServer output: loading weights",

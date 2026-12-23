@@ -20,7 +20,7 @@ function listPluginSourceFiles(dir: string): string[] {
   });
 }
 
-function stageBundledPluginSourceRoot(pluginId: string): string {
+export function stageBundledPluginSourceRoot(pluginId: string): string {
   const staged = stagedBundledRoots.get(pluginId);
   if (staged) {
     return staged;

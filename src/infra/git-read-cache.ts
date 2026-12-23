@@ -81,7 +81,11 @@ function createReadCache<Input, Output>(
   freshness: number | { milliseconds: number; joinPending?: true },
   revision?: (input: Input, previous?: Output) => GitReadOperations["checkout.revision"]["input"],
   snapshot?: { empty: () => Output },
-  retain: (value: Output) => boolean | number = () => true,
+  retain: (
+    value: Output,
+    input: Input,
+    revision: string | null | undefined,
+  ) => boolean | number = () => true,
   maxEntries = MAX_CACHED_CHECKOUTS,
   polling?: { empty: () => Output },
 ) {
@@ -222,7 +226,7 @@ function createReadCache<Input, Output>(
           if (snapshot) {
             next.expiresAt = monotonicNow() + freshnessMs;
           }
-          const retention = retain(value);
+          const retention = retain(value, input, currentRevision);
           if (typeof retention === "number") {
             next.retryAt = next.expiresAt = monotonicNow() + retention;
           } else if (retainedFreshnessMs === 0 || !retention) {
@@ -416,11 +420,15 @@ function createDiffReadCache(
   freshness: Parameters<typeof createReadCache>[1],
   maxEntries = MAX_CACHED_CHECKOUTS,
 ) {
+  const hasManagedBase = (input: GitReadOperations["checkout.diff"]["input"]) =>
+    Boolean(input.workspaceRoot && input.baseCommit);
   const revisionInput = (
     input: GitReadOperations["checkout.diff"]["input"],
     previous?: GitReadOperations["checkout.diff"]["output"],
   ): GitReadOperations["checkout.revision"]["input"] => ({
     root: input.cwd,
+    workspaceRoot: input.workspaceRoot,
+    checkWorkspaceGitDir: hasManagedBase(input),
     scope: "diff",
     summaryOnly: input.summaryOnly === true,
     refreshIndex: input.refreshIndex === true,
@@ -446,7 +454,12 @@ function createDiffReadCache(
     freshness,
     revisionInput,
     undefined,
-    (value) => (value.unavailableReason === "not_git" ? 1_000 : !value.unavailableReason),
+    (value, input, revision) => {
+      if (value.unavailableReason === "not_git") {
+        return 1_000;
+      }
+      return !value.unavailableReason && (revision !== null || !hasManagedBase(input));
+    },
     maxEntries,
     { empty: () => ({ files: [], additions: 0, deletions: 0, computing: true }) },
   );
@@ -476,8 +489,10 @@ function createReadCaches() {
     context: createReadCache(
       (input: GitReadOperations["checkout.context"]["input"], signal) =>
         runGitWorkerOperation({ type: "checkout.context", input }, { signal }),
-      Number.POSITIVE_INFINITY,
-      ({ root }) => ({ root, scope: "context" }),
+      { milliseconds: 0 },
+      ({ root, workspaceRoot }) => ({ root, workspaceRoot, scope: "context" }),
+      undefined,
+      (context) => context !== null,
     ),
     branchFacts: createReadCache(
       async (input: GitReadOperations["pull-request.branch-facts"]["input"], signal) => {

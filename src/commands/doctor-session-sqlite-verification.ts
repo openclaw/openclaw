@@ -39,7 +39,11 @@ import { migrateLegacySessionCreator } from "../state/creator-namespace-migratio
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { inspectOpenClawAgentDatabaseOwner } from "../state/openclaw-agent-db.js";
 import type { LegacySessionRecord } from "./doctor-session-sqlite-discovery.js";
-import type { RecoveryArtifactReference } from "./doctor-session-sqlite-recovery-inventory.js";
+import {
+  isRecoveryDestinationReplaced,
+  isSettledInterruptedDisposal,
+  type RecoveryArtifactReference,
+} from "./doctor-session-sqlite-recovery-inventory.js";
 import type { DoctorSessionSqliteTargetReport } from "./doctor-session-sqlite-types.js";
 import { assertDoctorSqliteMaintenancePathsNotAliased } from "./doctor-sqlite-maintenance-lock.js";
 
@@ -76,12 +80,7 @@ export function createRecoveryDestinationVerifier(
   >();
   return (refs: Iterable<Pick<RecoveryArtifactReference, "target" | "run" | "move">>) => {
     for (const { target, run, move } of refs) {
-      const disposal = move.artifact?.disposal;
-      if (
-        disposal?.state === "pending-disposal" &&
-        !statMigrationPath(move.archivePath) &&
-        !statMigrationPath(disposal.claimPath)
-      ) {
+      if (isSettledInterruptedDisposal(move)) {
         continue;
       }
       const paths = resolveSqliteDatabaseFilePaths(target.sqlitePath);
@@ -109,7 +108,7 @@ export function createRecoveryDestinationVerifier(
       );
       if (
         !files[0]?.isFile() ||
-        (target.databaseIdentity && String(files[0]?.ino) !== target.databaseIdentity.ino) ||
+        isRecoveryDestinationReplaced({ target, move }, files[0]) ||
         files.some((file) => file && (!file.isFile() || file.nlink !== 1n)) ||
         (expected &&
           (["dev", "ino"] as const).some((key) => files[0]?.[key] !== expected.files[0]?.[key])) ||

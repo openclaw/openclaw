@@ -9,6 +9,7 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.js";
+import type { ExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
@@ -50,6 +51,8 @@ export type ChatAttachment = {
   previewUrl?: string;
   mimeType: string;
   origin?: "paste" | "file";
+  recordedAudio?: true;
+  recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
   browserAnnotation?: BrowserAnnotationAttachment;
@@ -99,6 +102,7 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachments?: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
@@ -154,7 +158,7 @@ export type ChatGuardianNotice = {
   runId: string;
   timestamp: number;
   kind: "approved" | "denied" | "reviewing" | "strict-review-required" | "warning";
-  source?: "system";
+  source?: "system" | "webchat";
   command?: string;
   riskLevel?: string;
   rationale?: string;
@@ -165,6 +169,7 @@ export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-re
 
 export type ChatQueueDisplayItem = ChatQueueItem & {
   serverQueued?: true;
+  waitingFor?: "automation" | "background";
   removing?: boolean;
   cancelled?: true;
 };
@@ -189,9 +194,15 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
+  offlineTarget?: "captured" | "guarded";
+  displayTargetRunId?: string | null;
+  waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
+  retryAbortedAttempt?: string;
+  retryLifecycleRevision?: string | null;
+  supersededFailureRunId?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;
@@ -208,6 +219,8 @@ export type ChatQueueItem = {
   sendSubmittedAtMs?: number;
   sendRequestStartedAtMs?: number;
   sessionKey?: string;
+  // The wire destination is distinct from the shipped durable bucket address.
+  routingSessionKey?: string;
   agentId?: string;
   sender?: SenderIdentity;
 };
@@ -243,6 +256,8 @@ export type ChatItem =
       modelChange?: { from: string; to: string };
       /** The turn after the change got a bounded history; what it was sent. */
       handoffDetail?: string;
+      /** Inline prompt sizes before the change and on its first reply ("182.4k → 24.1k tokens"). */
+      handoffMetric?: string;
       /** Visible detail under the line, such as a fallback's reason. */
       description?: string;
       sentenceCase?: true;
@@ -262,14 +277,18 @@ export type ChatItem =
         messageId: string;
         data: Record<string, unknown>;
       };
+      failure?: true;
+      files?: string;
       runError?: RunFailureNotice;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
+      helperSessionKey?: string;
       retiredPendingInput?: { id: string; preview: string };
     }
   | {
       kind: "divider";
       key: string;
+      fallback?: { phase: "active" | "restored"; source: unknown };
       systemEvent?: "info";
       label: string;
       icon?: IconName;
@@ -431,6 +450,7 @@ export type MessageContentItem =
     }
   | {
       type: "attachment";
+      nativeAudio?: boolean;
       attachment: {
         url: string;
         kind: Exclude<MediaKind, "sticker" | "unknown">;
@@ -477,6 +497,7 @@ export type NormalizedMessage = {
   suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
+  externalReply?: ExternalReplyReference;
   replyPreview?: { text: string; senderLabel?: string | null };
   replyTarget?:
     | {

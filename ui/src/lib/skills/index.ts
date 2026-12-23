@@ -103,7 +103,7 @@ export type SkillsState = {
   skillCardReads: Record<string, SkillCardRead>;
 };
 
-export type SkillOperation =
+type SkillOperation =
   | { kind: "refresh" }
   | { kind: "skill"; skillKey: string }
   | { kind: "clawhub"; ref: string }

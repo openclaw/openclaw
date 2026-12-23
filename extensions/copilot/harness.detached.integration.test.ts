@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { CopilotClient } from "@github/copilot-sdk";
-import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
+import {
+  buildAgentRuntimePlan,
+  type AgentHarnessV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -32,7 +35,7 @@ vi.mock("./src/sdk-loader.js", async (importOriginal) => {
   return {
     ...actual,
     loadCopilotSdk: async () => {
-      const sdk = await import("@github/copilot-sdk");
+      const sdk = await import("@microsoft/copilot-sdk");
       class FixtureTransport extends sdk.CopilotRequestHandler {
         protected override async sendRequest(
           request: Request,
@@ -51,9 +54,8 @@ vi.mock("./src/sdk-loader.js", async (importOriginal) => {
           constructor(options: ConstructorParameters<typeof CopilotClient>[0]) {
             super({
               ...options,
-              connection: sdk.RuntimeConnection.forStdio(),
               mode: "empty",
-              requestHandler: new FixtureTransport(),
+              models: { requestHandler: new FixtureTransport() },
             });
             transport.clients.push(this);
           }
@@ -138,7 +140,7 @@ async function fixture() {
       return result;
     });
   };
-  return { directory, manager, openKeyedStore, run };
+  return { directory, manager, openKeyedStore, params, run };
 }
 
 function replyOk() {
@@ -200,6 +202,48 @@ it.each(["success", "failure", "cancel", "cleanup-failure"] as const)(
     await expect(fs.stat(sessionPath)).rejects.toMatchObject({ code: "ENOENT" });
   },
 );
+
+it("refreshes selected profile instructions on the resumed BYOK request", async () => {
+  const { params, run } = await fixture();
+  const requests: string[] = [];
+  transport.reply = async (request) => {
+    const body = (await request.json()) as { messages: { role: string; content: unknown }[] };
+    requests.push(
+      JSON.stringify(body.messages.filter(({ role }) => role === "system" || role === "developer")),
+    );
+    return replyOk();
+  };
+  const turn = async (profile: string, marker: string) => {
+    const config = { agents: { defaults: { modelProfile: profile } } };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      agentId: params.agentId,
+      provider: params.provider,
+      modelId: params.modelId,
+      model: params.model,
+      harnessRuntime: "copilot",
+      workspaceDir: params.workspaceDir,
+    });
+    expect(runtimePlan.modelProfile?.resolved.profileId).toBe(profile);
+    const result = await run({
+      config,
+      runtimePlan,
+      promptMode: "full",
+      runId: marker,
+      extraSystemPrompt: marker,
+    });
+    expect(result.terminal.kind).toBe("ok");
+  };
+  await turn("openclaw/gpt-5", "CALLER-ONE");
+  const session = transport.sessionId;
+  expect(session).toBeDefined();
+  await turn("openclaw/base", "CALLER-TWO");
+  expect(transport.sessionId).toBe(session);
+  expect(requests.map((text) => text.match(/<persona_latch>|CALLER-ONE|CALLER-TWO/gu))).toEqual([
+    ["<persona_latch>", "CALLER-ONE"],
+    ["CALLER-TWO"],
+  ]);
+});
 
 it("keeps caller-owned memory conversations resumable without marking them detached", async () => {
   const { directory, openKeyedStore, run } = await fixture();

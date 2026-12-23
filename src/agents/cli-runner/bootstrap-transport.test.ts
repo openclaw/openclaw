@@ -37,3 +37,42 @@ describe("personal CLI prompt refresh", () => {
     expect(hash([])).toBe(baseHash);
   });
 });
+
+describe("CLI profile prompt identity", () => {
+  const baseHash = hashCliSessionText("ordinary instructions");
+  const hash = (
+    promptContribution?: Parameters<typeof resolveCliBootstrapPromptHash>[0]["promptContribution"],
+  ) =>
+    resolveCliBootstrapPromptHash({
+      baseHash,
+      bootstrapMode: "none",
+      contextFiles: [],
+      promptContribution,
+    });
+
+  it("retains the pre-profile hash when no effective prompt remains", () => {
+    expect(hash()).toBe(baseHash);
+    expect(hash({ sectionOverrides: {} })).toBe(baseHash);
+    expect(hash({ stablePrefix: "  ", dynamicSuffix: "\n" })).toBe(baseHash);
+  });
+
+  it("tracks the location of each normalized block independently of key order", () => {
+    const style = { interaction_style: "style", execution_bias: "bias" };
+    expect(hash({ stablePrefix: " text ", sectionOverrides: style })).toBe(
+      hash({
+        sectionOverrides: { execution_bias: "bias", interaction_style: " style " },
+        stablePrefix: "text",
+      }),
+    );
+    expect(
+      new Set([
+        hash(),
+        hash({ stablePrefix: "text" }),
+        hash({ dynamicSuffix: "text" }),
+        hash({ sectionOverrides: { execution_bias: "text" } }),
+        hash({ sectionOverrides: { interaction_style: "text" } }),
+        hash({ sectionOverrides: { tool_call_style: "text" } }),
+      ]).size,
+    ).toBe(6);
+  });
+});

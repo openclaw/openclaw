@@ -22,6 +22,10 @@ public enum OpenClawChatTypography {
     static let composerAttachmentGlyph = Font.system(size: 17, weight: .medium)
     static let composerPrimaryGlyph = Font.system(size: 17, weight: .semibold)
 
+    #if os(iOS)
+    static let phoneSlashCommand = mono(size: 14, weight: .medium, relativeTo: .subheadline)
+    #endif
+
     /// Chat text reads at the system text styles, like Messages: body is 17 pt at the default Dynamic
     /// Type size and follows every setting, up and down. Each role names its style; `readable` keeps a
     /// size from rendering under 11 pt at the smallest setting.
@@ -41,8 +45,9 @@ public enum OpenClawChatTypography {
         /// holding code is no taller than the lines around it.
         static let inlineCode: CGFloat = 0.92
         /// Block code sits a step under the prose; its glyphs are half again as wide.
-        static let codeBlock: CGFloat = 0.8
-        static let codeBlockLineSpacing: CGFloat = 0.18
+        static func codeBlock(isAnswer: Bool) -> (scale: CGFloat, lineSpacing: CGFloat) {
+            isAnswer ? (14 / transcriptBodySize, 0.11) : (0.8, 0.18)
+        }
 
         static let paragraphGap: CGFloat = 12
         /// A heading belongs to what follows it: more space above than below.
@@ -234,6 +239,14 @@ public enum OpenClawChatTypography {
 
     static var settingsFootnote: Font {
         settings(size: 13, weight: 400, relativeTo: .footnote)
+    }
+
+    static var settingsBodyEmphasized: Font {
+        settings(size: 17, weight: 500, relativeTo: .body)
+    }
+
+    static var settingsControl: Font {
+        settings(size: 15, weight: 500, relativeTo: .subheadline)
     }
 
     static var settingsSectionHeader: Font {

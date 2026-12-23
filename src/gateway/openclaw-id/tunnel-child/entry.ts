@@ -11,6 +11,7 @@ import {
   type TunnelToGatewayMessage,
 } from "../tunnel-ipc.js";
 import { loadIrohBinding, type IrohBinding, type IrohEndpoint } from "./addon.js";
+import { createBrowserChannelBridge } from "./browser-channel.js";
 import {
   ed25519PublicKeyHex,
   KeyFileRefusedError,
@@ -20,7 +21,7 @@ import {
   logFingerprint,
 } from "./keyfile.js";
 import { nextRelayState, type RelayState } from "./relay-state.js";
-import { IngressServer, TUNNEL_ALPN_BYTES } from "./server.js";
+import { BROWSER_CHANNEL_ALPN_BYTES, IngressServer, TUNNEL_ALPN_BYTES } from "./server.js";
 
 function log(message: string): void {
   process.stdout.write(`${message}\n`);
@@ -70,6 +71,17 @@ async function serve(
   start: TunnelStartMessage,
   takeOver: (handle: (message: GatewayToTunnelMessage) => void) => void,
 ) {
+  const browserChannel: unknown = start.browserChannel;
+  if (browserChannel !== undefined && browserChannel !== true) {
+    throw new Error("Invalid browser channel mode");
+  }
+  const bridge = start.browserChannel
+    ? createBrowserChannelBridge((message) => {
+        if (process.connected) {
+          send(message);
+        }
+      })
+    : undefined;
   let loaded: Awaited<ReturnType<typeof loadEndpointKey>>;
   try {
     loaded = await loadEndpointKey(start);
@@ -93,7 +105,7 @@ async function serve(
       secretKey: key,
       relayUrl: start.relayUrl,
       ...(start.relayUrls ? { relayUrls: start.relayUrls } : {}),
-      alpns: [TUNNEL_ALPN_BYTES],
+      alpns: [bridge ? BROWSER_CHANNEL_ALPN_BYTES : TUNNEL_ALPN_BYTES],
       ...(start.bindAddr ? { bindAddr: start.bindAddr } : {}),
     });
   } finally {
@@ -106,30 +118,37 @@ async function serve(
   }
   const server = new IngressServer({
     endpoint,
+    answerBrowserChannel: bridge?.answerBrowserChannel,
     target: { socketPath: start.ingress.socketPath },
     proxyToken: start.ingress.proxyToken,
     forwardedProto: start.forwardedProto,
     log,
     onConnectionsChanged: (connections) =>
-      send({ type: "state", relayOnline, connections, relayDenied, relayUrl }),
+      send({ type: "state", relayOnline, connections, relayDenied, relayError, relayUrl }),
   });
   let relayUrl = start.relayUrl;
   let relayOnline = false;
   let relayDenied: string | null = null;
+  let relayError: string | null = null;
   const report = () =>
     send({
       type: "state",
       relayOnline,
       connections: server.connectionCount(),
       relayDenied,
+      relayError,
       relayUrl,
     });
-  followHomeRelay(endpoint, ({ online, denied, url }) => {
+  followHomeRelay(endpoint, ({ online, denied, error, url }) => {
     if (denied !== null && relayDenied === null) {
       log(`relay refused this endpoint: ${denied}`);
     } else if (online && !relayOnline) {
       log("relay online");
     }
+    if (error && error !== relayError) {
+      log(error);
+    }
+    relayError = error ?? null;
     relayUrl = url ?? relayUrl;
     relayOnline = online;
     relayDenied = denied;
@@ -139,6 +158,12 @@ async function serve(
   const handle = (message: GatewayToTunnelMessage) => {
     if (message.type === "membership") {
       server.setMembership(message.admitted);
+    } else if (
+      message.type === "channel-accepted" ||
+      message.type === "channel-refused" ||
+      message.type === "channel-challenge"
+    ) {
+      bridge?.receive(message);
     } else if (message.type === "ping") {
       send({ type: "pong", id: message.id, rssBytes: process.memoryUsage.rss() });
     }
@@ -162,10 +187,15 @@ async function serve(
 
 function followHomeRelay(endpoint: IrohEndpoint, onChange: (state: RelayState) => void): void {
   void endpoint.watchHomeRelay().then(async (watcher) => {
-    let state: RelayState = { online: false, denied: null };
+    let state: RelayState = { online: false, denied: null, error: null };
     for (let list = await watcher.next(); list; list = await watcher.next()) {
       const next = nextRelayState(state, list);
-      if (next.online !== state.online || next.denied !== state.denied || next.url !== state.url) {
+      if (
+        next.online !== state.online ||
+        next.denied !== state.denied ||
+        next.error !== state.error ||
+        next.url !== state.url
+      ) {
         state = next;
         onChange(state);
       }

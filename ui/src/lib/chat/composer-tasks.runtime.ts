@@ -3,10 +3,10 @@ import { focusComposerInput, readComposerEditor } from "../composer-input.ts";
 import { t } from "../reactive/i18n.ts";
 import { listen } from "../reactive/listener.ts";
 
-export type ComposerProposalOutcome = "accepted" | "dismissed";
-export type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };
+type ComposerProposalOutcome = "accepted" | "dismissed";
+type ComposerTaskStep = { label: string; state: "running" | "done" | "failed" };
 
-export type ComposerTaskCard =
+type ComposerTaskCard =
   | {
       kind: "working";
       title: string;

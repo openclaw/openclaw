@@ -36,7 +36,7 @@ enum ChatMediaImageDecoder {
         return self.decode(source, maxPixelSize: maxPixelSize).map(self.platformImage)
     }
 
-    private static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
+    static func decode(_ source: CGImageSource, maxPixelSize: Int) -> CGImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -123,23 +123,30 @@ private struct ChatImageLoadingSurface: View {
 }
 
 struct ChatImageLoadFailure: View {
+    var fullScreen = false
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: "photo.badge.exclamationmark")
+                .font(self.fullScreen ? .system(size: 36) : OpenClawChatTypography.footnote)
+                .padding(.bottom, self.fullScreen ? 6 : 0)
                 .accessibilityHidden(true)
-            // The viewer says the same when a page fails.
             Text(String(localized: "Couldn’t load image."))
+                .padding(.bottom, self.fullScreen ? 6 : 0)
             Button(action: self.retry) {
                 Text(String(localized: "Try again"))
+                    .padding(.horizontal, self.fullScreen ? 16 : 0)
                     .frame(minHeight: 44)
+                    .background {
+                        if self.fullScreen { Capsule().fill(.quaternary) }
+                    }
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.primary)
         }
-        .font(OpenClawChatTypography.footnote)
+        .font(self.fullScreen ? OpenClawChatTypography.body : OpenClawChatTypography.footnote)
         .foregroundStyle(.secondary)
         .multilineTextAlignment(.center)
         .padding(8)

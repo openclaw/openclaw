@@ -23,7 +23,6 @@ import {
   resolveChatModelOverrideValue,
   resolveChatModelSelectValues,
 } from "../../lib/chat/model-select-state.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import {
   isSessionRuntimePinned,
   resolveModelRuntimeEntry,
@@ -50,7 +49,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { DEFAULT_SESSION_LIST_QUERY } from "../../lib/sessions/session-requests.ts";
 import { setChatError } from "./chat-history-state.ts";
-import { patchChatSessionSettings } from "./chat-settings-patches.ts";
+import { formatChatSettingError, patchChatSessionSettings } from "./chat-settings-patches.ts";
 
 registerModelControlsEnglish();
 registerChatSessionEnglish();
@@ -72,6 +71,7 @@ export type ChatModelSettingsHost = ChatSessionRefreshHost & {
   lastError?: string | null;
   chatError?: string | null;
   chatModelCatalog: Parameters<typeof resolveChatModelOverrideValue>[0]["chatModelCatalog"];
+  autoRetryRunId?: string;
   chatModelSwitchPromises?: Record<string, Promise<boolean>>;
   chatMessages?: unknown[];
   chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
@@ -231,7 +231,7 @@ async function applyChatSetting(
       canDispatch,
       onRejected: (error, acknowledgement) => {
         if (captured.isCurrent() || captured.row(acknowledgement)) {
-          setChatError(host, t(`chat.settingErrors.${setting}`, { error: formatUiError(error) }));
+          setChatError(host, formatChatSettingError(`chat.settingErrors.${setting}`, error));
         }
       },
     });
@@ -464,7 +464,17 @@ export async function switchChatModel(
     return false;
   }
   setChatError(host, null);
+  if (areUiSessionKeysEquivalent(host.sessionKey, targetSessionKey)) {
+    host.autoRetryRunId = undefined;
+  }
   const switchPromiseRef: { current?: Promise<boolean> } = {};
+  const releasePicker = () => {
+    if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
+      const nextSwitches = { ...host.chatModelSwitchPromises };
+      delete nextSwitches[targetSessionKey];
+      host.chatModelSwitchPromises = nextSwitches;
+    }
+  };
   const switchPromise: Promise<boolean> = (async () => {
     try {
       const hasHistory = host.chatMessages?.some((message) => {
@@ -505,6 +515,7 @@ export async function switchChatModel(
         expectedSessionId: selection.expectedSessionId,
         ownsModelOverride,
         canDispatch,
+        onAccepted: releasePicker,
       });
       return patched !== null;
     } catch (err) {
@@ -518,16 +529,12 @@ export async function switchChatModel(
         return await recoverChatModelSwitch(host, err, targetSessionKey, patch, selection);
       } catch (error) {
         if (ownsSelection()) {
-          setChatError(host, t("chat.settingErrors.model", { error: formatUiError(error) }));
+          setChatError(host, formatChatSettingError("chat.settingErrors.model", error));
         }
         return false;
       }
     } finally {
-      if (host.chatModelSwitchPromises?.[targetSessionKey] === switchPromiseRef.current) {
-        const nextSwitches = { ...host.chatModelSwitchPromises };
-        delete nextSwitches[targetSessionKey];
-        host.chatModelSwitchPromises = nextSwitches;
-      }
+      releasePicker();
     }
   })();
   switchPromiseRef.current = switchPromise;

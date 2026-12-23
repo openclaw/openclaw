@@ -118,22 +118,28 @@ describe("Installed skill page route", () => {
     });
     const mounted = mountSkills(request, "settings");
     mounted.publishRouteData({ report });
-    return mounted;
+    return {
+      mounted,
+      navigate: (pathname: string, search = "") =>
+        mounted.router.navigate(
+          "skill-settings",
+          mounted.context,
+          {},
+          { pathname, search, hash: "" },
+        ),
+      waitForList: () =>
+        waitForFast(() =>
+          expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
+        ),
+    };
   }
 
   it.each(["", "?agent=main"])(
     "keeps the list and its agent search %s when opening a skill and going back",
     async (search) => {
-      const mounted = inventory();
-      await mounted.router.navigate(
-        "skill-settings",
-        mounted.context,
-        {},
-        { pathname: "/settings/skills", search, hash: "" },
-      );
-      await waitForFast(() =>
-        expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
-      );
+      const { mounted, navigate, waitForList } = inventory();
+      await navigate("/settings/skills", search);
+      await waitForList();
       await waitForFast(() =>
         expect(
           [...mounted.page.querySelectorAll(".skills-group h2")].map((heading) =>
@@ -179,16 +185,9 @@ describe("Installed skill page route", () => {
   );
 
   it("shows a skill that is not installed as not found, with the way back", async () => {
-    const mounted = inventory();
-    await waitForFast(() =>
-      expect(mounted.page.querySelector(".plugins-item__detail-button")).not.toBeNull(),
-    );
-    await mounted.router.navigate(
-      "skill-settings",
-      mounted.context,
-      {},
-      { pathname: "/settings/skills/missing-skill", search: "", hash: "" },
-    );
+    const { mounted, navigate, waitForList } = inventory();
+    await waitForList();
+    await navigate("/settings/skills/missing-skill");
     await waitForFast(() =>
       expect(mounted.page.querySelector(".skill-page__absent")?.textContent).toContain(
         "Skill not found.",

@@ -22,7 +22,6 @@ extensions/anthropic/session-catalog-listing.ts	1
 extensions/anthropic/session-catalog-parsing.ts	5
 extensions/anthropic/session-catalog-registration.ts	3
 extensions/anthropic/session-catalog-runtime.ts	1
-extensions/anthropic/stream-wrappers.ts	1
 extensions/baseten/models.ts	1
 extensions/beam/src/mirror.ts	1
 extensions/browser/src/browser-node-fallback.ts	1
@@ -44,7 +43,6 @@ extensions/browser/src/browser/chrome.ts	4
 extensions/browser/src/browser/client-fetch.ts	2
 extensions/browser/src/browser/errors.ts	4
 extensions/browser/src/browser/extension-install-layout.ts	3
-extensions/browser/src/browser/extension-relay/auth-v2.ts	4
 extensions/browser/src/browser/extension-relay/relay-bridge.ts	7
 extensions/browser/src/browser/extension-relay/relay-protocol.ts	1
 extensions/browser/src/browser/output-files.ts	1
@@ -90,7 +88,6 @@ extensions/clickclack/src/outbound.ts	1
 extensions/clickclack/src/setup-claim.ts	1
 extensions/clickclack/src/setup-core.ts	5
 extensions/clickclack/src/setup-surface.ts	8
-extensions/codex/harness.ts	1
 extensions/codex/index.ts	5
 extensions/codex/src/app-server/attempt-notifications.ts	1
 extensions/codex/src/app-server/auth-bridge.ts	1
@@ -106,8 +103,8 @@ extensions/codex/src/app-server/event-projector.ts	1
 extensions/codex/src/app-server/image-payload-sanitizer.ts	3
 extensions/codex/src/app-server/native-mcp-app.ts	9
 extensions/codex/src/app-server/plugin-activation.ts	1
-extensions/codex/src/app-server/plugin-inventory.ts	6
-extensions/codex/src/app-server/plugin-metadata-cache.ts	5
+extensions/codex/src/app-server/plugin-inventory.ts	4
+extensions/codex/src/app-server/plugin-metadata-cache.ts	4
 extensions/codex/src/app-server/run-attempt-resources.ts	9
 extensions/codex/src/app-server/run-attempt-runtime.ts	1
 extensions/codex/src/app-server/run-attempt-server-requests.ts	2
@@ -240,7 +237,7 @@ extensions/discord/src/voice/sdk-runtime.ts	1
 extensions/discord/src/voice/segment.ts	1
 extensions/elevenlabs/config-compat.ts	2
 extensions/exa/src/exa-web-search-provider.runtime.ts	1
-extensions/fal/video-generation-provider.ts	3
+extensions/fal/video-generation-provider.ts	1
 extensions/feishu/src/accounts.ts	2
 extensions/feishu/src/bitable.ts	1
 extensions/feishu/src/bot.ts	6
@@ -303,7 +300,7 @@ extensions/google/provider-registration.ts	2
 extensions/google/realtime-voice-provider.ts	3
 extensions/google/transport-stream.ts	10
 extensions/google/vertex-adc.ts	3
-extensions/google/video-generation-provider.ts	13
+extensions/google/video-generation-provider.ts	1
 extensions/googlechat/src/approval-card-actions.ts	1
 extensions/googlechat/src/approval-handler.runtime.ts	1
 extensions/googlechat/src/google-auth.runtime.ts	1
@@ -345,7 +342,7 @@ extensions/line/src/setup-core.ts	1
 extensions/line/src/webhook-spool.ts	2
 extensions/llm-task/doctor-contract-api.ts	1
 extensions/llm-task/src/llm-task-tool.ts	2
-extensions/lobster/src/lobster-runner.ts	2
+extensions/lobster/src/lobster-runner.ts	1
 extensions/logbook/index.ts	5
 extensions/logbook/src/analyze.ts	5
 extensions/logbook/src/service.ts	5
@@ -429,9 +426,7 @@ extensions/mattermost/src/session-route.ts	1
 extensions/mattermost/src/setup-core.ts	2
 extensions/memory-core/index.ts	3
 extensions/memory-core/src/cli-index-search.runtime.ts	1
-extensions/memory-core/src/cli-rem.runtime.ts	1
 extensions/memory-core/src/cli-status.runtime.ts	2
-extensions/memory-core/src/dreaming.ts	1
 extensions/memory-core/src/memory/hybrid.ts	1
 extensions/memory-core/src/memory/manager-db.ts	2
 extensions/memory-core/src/memory/manager-embedding-errors.ts	2
@@ -443,13 +438,8 @@ extensions/memory-core/src/migration/doctor-memory-sidecar.ts	1
 extensions/memory-core/src/migration/doctor-workspaces.ts	1
 extensions/memory-core/src/session-backfill-gateway.ts	2
 extensions/memory-core/src/session-backfill-lifecycle.ts	2
-extensions/memory-core/src/session-backfill.ts	1
-extensions/memory-core/src/session-ingestion.ts	2
+extensions/memory-core/src/session-ingestion.ts	1
 extensions/memory-core/src/session-reset-recall-metadata.ts	3
-extensions/memory-core/src/short-term-promotion-apply.ts	1
-extensions/memory-core/src/short-term-promotion-memory-write.ts	1
-extensions/memory-core/src/short-term-promotion-record.ts	1
-extensions/memory-core/src/short-term-promotion-rehydrate.ts	1
 extensions/memory-core/src/standing-intents-tool.ts	1
 extensions/memory-core/src/tools.ts	2
 extensions/memory-lancedb/doctor-contract-api.ts	1
@@ -498,7 +488,7 @@ extensions/msteams/src/qa/bot-framework-server.ts	2
 extensions/msteams/src/qa/private-runtime.ts	1
 extensions/msteams/src/reply-stream-controller.ts	1
 extensions/msteams/src/sdk-proactive.ts	1
-extensions/msteams/src/sdk.ts	3
+extensions/msteams/src/sdk.ts	2
 extensions/msteams/src/sqlite-state.ts	1
 extensions/msteams/src/user-agent.ts	1
 extensions/nextcloud-talk/src/channel.ts	2
@@ -529,9 +519,9 @@ extensions/ollama/src/stream-compat.ts	1
 extensions/ollama/src/stream.runtime.ts	2
 extensions/onepassword/index.ts	2
 extensions/openai/embedding-batch.ts	2
-extensions/openai/index.ts	2
+extensions/openai/index.ts	1
 extensions/openai/provider-policy-api.ts	2
-extensions/opencode/provider-catalog.ts	2
+extensions/opencode/provider-catalog.ts	1
 extensions/opencode/session-catalog-plugin.ts	1
 extensions/openrouter/music-generation-provider.ts	2
 extensions/openrouter/provider-routing.ts	2
@@ -592,7 +582,7 @@ extensions/qa-lab/src/live-transports/shared/live-approval-result.ts	2
 extensions/qa-lab/src/live-transports/shared/live-gateway-config.runtime.ts	3
 extensions/qa-lab/src/live-transports/shared/live-gateway.runtime.ts	1
 extensions/qa-lab/src/live-transports/shared/live-transport-rtt.ts	1
-extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	3
+extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	2
 extensions/qa-lab/src/live-transports/slack/scenario-environment.ts	4
 extensions/qa-lab/src/live-transports/slack/slack-live.approval-checkpoint.ts	2
 extensions/qa-lab/src/live-transports/slack/slack-live.capture.ts	1
@@ -633,7 +623,7 @@ extensions/qa-lab/src/self-check-scenario.ts	2
 extensions/qa-lab/src/suite-launch.runtime.ts	1
 extensions/qa-lab/src/suite-planning.ts	2
 extensions/qa-lab/src/suite-run-standard.ts	1
-extensions/qa-lab/src/suite-runtime-agent-process.ts	6
+extensions/qa-lab/src/suite-runtime-agent-process.ts	5
 extensions/qa-lab/src/suite-runtime-agent-session.ts	4
 extensions/qa-lab/src/suite-runtime-agent-tools.ts	1
 extensions/qa-lab/src/suite-runtime-gateway.ts	2
@@ -821,14 +811,14 @@ extensions/whatsapp/src/inbound/durable-payload.ts	2
 extensions/whatsapp/src/inbound/extract.ts	10
 extensions/whatsapp/src/inbound/group-metadata-cache.ts	3
 extensions/whatsapp/src/inbound/ingress-lifecycle.ts	2
-extensions/whatsapp/src/inbound/media.ts	2
+extensions/whatsapp/src/inbound/media.ts	1
 extensions/whatsapp/src/inbound/message-enrichment.ts	3
 extensions/whatsapp/src/inbound/outbound-mentions.ts	1
 extensions/whatsapp/src/qa-driver.runtime.ts	1
 extensions/whatsapp/src/quoted-message.ts	1
 extensions/whatsapp/src/session-errors.ts	15
 extensions/whatsapp/src/session.ts	1
-extensions/whatsapp/src/setup-finalize.ts	2
+extensions/whatsapp/src/setup-finalize.ts	1
 extensions/whatsapp/src/targets-runtime.ts	1
 extensions/workboard/browser/lib/workboard/normalization.ts	5
 extensions/workboard/src/cli.ts	1
@@ -884,10 +874,10 @@ packages/ai/src/providers/anthropic-usage.ts	1
 packages/ai/src/providers/anthropic.ts	1
 packages/ai/src/providers/azure-openai-responses.ts	1
 packages/ai/src/providers/clean-for-gemini.ts	4
-packages/ai/src/providers/google-shared.ts	2
+packages/ai/src/providers/google-shared.ts	1
 packages/ai/src/providers/mistral.ts	1
 packages/ai/src/providers/openai-chatgpt-responses-protocol.ts	1
-packages/ai/src/providers/openai-chatgpt-responses.ts	15
+packages/ai/src/providers/openai-chatgpt-responses.ts	14
 packages/ai/src/providers/openai-completions.ts	1
 packages/ai/src/providers/openai-reasoning-effort.ts	5
 packages/ai/src/providers/openai-responses-shared.ts	4
@@ -904,9 +894,8 @@ packages/ai/src/transports/anthropic-payload-policy.ts	4
 packages/ai/src/transports/anthropic-transport-stream.ts	3
 packages/ai/src/transports/openai-compatible-conversation-turn.ts	2
 packages/ai/src/transports/openai-completions-compat.ts	1
-packages/ai/src/transports/openai-completions-params.ts	3
-packages/ai/src/transports/openai-completions-replay.ts	1
-packages/ai/src/transports/openai-completions-stream.ts	8
+packages/ai/src/transports/openai-completions-params.ts	2
+packages/ai/src/transports/openai-completions-stream.ts	4
 packages/ai/src/transports/openai-completions-transport.ts	5
 packages/ai/src/transports/openai-responses-client.ts	7
 packages/ai/src/transports/openai-responses-contracts.ts	1
@@ -915,10 +904,10 @@ packages/ai/src/transports/openai-responses-params-internal.ts	1
 packages/ai/src/transports/openai-responses-payload-policy.ts	2
 packages/ai/src/transports/openai-responses-prompt-observer-internal.ts	2
 packages/ai/src/transports/openai-responses-replay-internal.ts	5
-packages/ai/src/transports/openai-responses-replay-messages-internal.ts	6
+packages/ai/src/transports/openai-responses-replay-messages-internal.ts	5
 packages/ai/src/transports/openai-responses-stream-observer-internal.ts	1
 packages/ai/src/transports/openai-responses-stream-slots-internal.ts	2
-packages/ai/src/transports/openai-responses-websocket.ts	3
+packages/ai/src/transports/openai-responses-websocket.ts	2
 packages/ai/src/transports/openai-transport-params.ts	2
 packages/ai/src/transports/openai-transport-shared.ts	2
 packages/ai/src/transports/provider-transport-stream.ts	2
@@ -1008,7 +997,7 @@ src/agents/agent-tools.policy.ts	1
 src/agents/agent-tools.read.ts	1
 src/agents/agent-tools.ring-zero-context.ts	1
 src/agents/ai-transport-runtime-host.ts	9
-src/agents/apply-patch-file-ops.ts	2
+src/agents/apply-patch-file-ops.ts	1
 src/agents/apply-patch.ts	1
 src/agents/auth-profiles/oauth-refresh-failure.ts	1
 src/agents/auth-profiles/oauth-refresh-lock-errors.ts	1
@@ -1019,13 +1008,12 @@ src/agents/auth-profiles/profiles.ts	1
 src/agents/auth-profiles/usage.ts	1
 src/agents/bash-process-registry.ts	1
 src/agents/bash-tools.exec-approval-followup.ts	2
-src/agents/bash-tools.exec-approval-request.ts	2
+src/agents/bash-tools.exec-approval-request.ts	1
 src/agents/bash-tools.exec-host-node.ts	2
 src/agents/bash-tools.exec-request-preparation.ts	6
 src/agents/bash-tools.exec-run.ts	1
-src/agents/bash-tools.process.ts	5
+src/agents/bash-tools.process.ts	4
 src/agents/bootstrap-files.ts	1
-src/agents/btw-transcript.ts	5
 src/agents/cache-trace.ts	3
 src/agents/cli-credentials.ts	7
 src/agents/cli-executable-identity.ts	3
@@ -1091,7 +1079,7 @@ src/agents/embedded-agent-runner/run/attempt.model-diagnostic-observation.ts	1
 src/agents/embedded-agent-runner/run/context-recovery-state.ts	2
 src/agents/embedded-agent-runner/run/helpers.ts	2
 src/agents/embedded-agent-runner/run/images.ts	6
-src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts	2
+src/agents/embedded-agent-runner/run/incomplete-turn-recovery.ts	1
 src/agents/embedded-agent-runner/run/message-transform-stream-wrapper.ts	2
 src/agents/embedded-agent-runner/run/recovery-message-action-capability.ts	1
 src/agents/embedded-agent-runner/run/session-prompt-state.ts	1
@@ -1141,7 +1129,6 @@ src/agents/mcp-json-schema-validator.ts	3
 src/agents/mcp-transport-config.ts	1
 src/agents/mcp-transport.ts	2
 src/agents/mcp-ui-resource.ts	2
-src/agents/memory-write-provenance.ts	1
 src/agents/minimax-vlm.ts	1
 src/agents/model-auth-label.ts	1
 src/agents/model-fallback-attempt.ts	1
@@ -1155,7 +1142,6 @@ src/agents/models-config.plan.ts	2
 src/agents/models-config.providers.policy.lookup.ts	1
 src/agents/modes/interactive/theme/theme.ts	10
 src/agents/openai-model-routes.ts	2
-src/agents/openclaw-tools.requester-yield.ts	2
 src/agents/plugin-model-catalog.ts	1
 src/agents/plugin-text-transforms.ts	4
 src/agents/prepared-model-catalog.ts	1
@@ -1465,7 +1451,6 @@ src/commands/doctor-security.ts	3
 src/commands/doctor-session-canonical-keys.ts	1
 src/commands/doctor-session-incognito-key-repair-state.ts	4
 src/commands/doctor-session-snapshots.ts	3
-src/commands/doctor-session-sqlite-recover-report.ts	1
 src/commands/doctor-session-transcript-headers.ts	2
 src/commands/doctor-session-transcripts.ts	1
 src/commands/doctor-sqlite-compact.ts	1
@@ -1548,7 +1533,7 @@ src/config/plugin-install-record-map.ts	1
 src/config/plugins-allowlist.ts	1
 src/config/redact-snapshot.ts	4
 src/config/runtime-overrides.ts	1
-src/config/runtime-source-projection.ts	4
+src/config/runtime-source-projection.ts	3
 src/config/schema.ts	1
 src/config/sessions/legacy-main-session-migration.ts	3
 src/config/sessions/session-accessor.entry-mutation.ts	2
@@ -1618,7 +1603,7 @@ src/daemon/schtasks-process.ts	1
 src/daemon/schtasks-runtime.ts	4
 src/daemon/systemd-exec.ts	2
 src/daemon/systemd-install.ts	1
-src/daemon/systemd-lifecycle.ts	2
+src/daemon/systemd-lifecycle.ts	1
 src/daemon/systemd-runtime.ts	1
 src/flows/channel-setup.status.ts	2
 src/flows/channel-setup.ts	3
@@ -1690,7 +1675,7 @@ src/gateway/server-methods/chat-transcript-persistence.ts	4
 src/gateway/server-methods/chat-tts-markers.ts	1
 src/gateway/server-methods/config-write-flow.ts	1
 src/gateway/server-methods/config.ts	1
-src/gateway/server-methods/doctor.ts	2
+src/gateway/server-methods/doctor.ts	1
 src/gateway/server-methods/exec-approvals.ts	1
 src/gateway/server-methods/memory-search.ts	3
 src/gateway/server-methods/migrations.ts	1
@@ -1709,7 +1694,7 @@ src/gateway/server-methods/session-create-initial-turn.ts	2
 src/gateway/server-methods/sessions-create.ts	1
 src/gateway/server-methods/sessions-patch-engine.ts	1
 src/gateway/server-methods/system-agent-chat-params.ts	2
-src/gateway/server-methods/system-changes.ts	9
+src/gateway/server-methods/system-changes.ts	4
 src/gateway/server-methods/web.ts	1
 src/gateway/server-node-events.ts	1
 src/gateway/server-plugin-in-process-dispatch.ts	3
@@ -1745,7 +1730,6 @@ src/gateway/tools-invoke-http.ts	1
 src/gateway/tools-invoke-shared.ts	3
 src/gateway/watch-node-http.ts	3
 src/gateway/worker-environments/bundle.ts	5
-src/gateway/worker-environments/inference-runtime.ts	2
 src/gateway/worker-environments/node-worker-workspace-fallback.ts	2
 src/gateway/worker-environments/placement-state.ts	2
 src/gateway/worker-environments/service-validation.ts	2
@@ -1756,7 +1740,7 @@ src/gateway/worker-environments/workspace-accepted-publication.ts	1
 src/gateway/worker-environments/workspace-result-staging.ts	2
 src/gateway/worker-workspace-conflict-transcript.ts	4
 src/gateway/ws-log.ts	3
-src/hooks/bundled/session-memory/handler.ts	9
+src/hooks/bundled/session-memory/handler.ts	8
 src/hooks/bundled/session-memory/transcript.ts	2
 src/hooks/frontmatter.ts	1
 src/hooks/gmail-setup-utils.ts	4
@@ -1790,7 +1774,7 @@ src/infra/directory-durability.ts	3
 src/infra/exec-approval-channel-runtime.ts	4
 src/infra/exec-approval-policy-snapshot.ts	2
 src/infra/exec-approval-reply.ts	1
-src/infra/exec-approvals-allowlist.ts	6
+src/infra/exec-approvals-allowlist.ts	5
 src/infra/exec-approvals-config.ts	4
 src/infra/exec-host.ts	3
 src/infra/fetch-headers.ts	3
@@ -2038,7 +2022,7 @@ src/plugins/legacy-session-surfaces.ts	2
 src/plugins/loader-channel-runtime.ts	1
 src/plugins/loader-channel-setup.ts	11
 src/plugins/loader-load-context.ts	4
-src/plugins/loader-module-runtime.ts	5
+src/plugins/loader-module-runtime.ts	4
 src/plugins/loader-records.ts	1
 src/plugins/loader-runtime-candidate.ts	1
 src/plugins/managed-npm-retention.ts	3
@@ -2231,7 +2215,6 @@ src/worker/node-workspace-protocol.ts	1
 src/worker/worker-connection-frames.ts	2
 src/worker/worker-process.ts	1
 src/worker/workspace-rsync-receiver.ts	1
-ui/src/app-navigation.ts	1
 ui/src/app-routes.ts	1
 ui/src/app/app-shell-chrome.ts	2
 ui/src/app/app-shell-gateway.ts	1
@@ -2247,7 +2230,6 @@ ui/src/app/native-route-memory.ts	1
 ui/src/app/native-web-chrome.ts	2
 ui/src/app/overlays.ts	1
 ui/src/app/server-prefs-state.ts	1
-ui/src/app/settings.ts	2
 ui/src/app/startup-settings.ts	1
 ui/src/app/user-profile.ts	2
 ui/src/app/web-push.runtime.ts	1
@@ -2298,7 +2280,6 @@ ui/src/pages/chat/components/chat-message-attachment-availability.ts	1
 ui/src/pages/chat/components/chat-thread-interactions.ts	1
 ui/src/pages/chat/components/widget-export.ts	1
 ui/src/pages/chat/connect-error.ts	1
-ui/src/pages/chat/input-history.ts	1
 ui/src/pages/chat/run-lifecycle.ts	1
 ui/src/pages/chat/scroll.ts	1
 ui/src/pages/chat/session-cache.ts	2

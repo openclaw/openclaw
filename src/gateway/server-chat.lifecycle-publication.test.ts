@@ -42,6 +42,31 @@ describe("single lifecycle publication", () => {
     });
   }
 
+  it.each(["provider-run", "client-run"])(
+    "persists only a distinct client run ID at start and end for %s",
+    async (clientRunId) => {
+      const h = createHarness();
+      onTestFinished(() => h.handler.dispose());
+      const runId = "provider-run";
+      h.register(runId, "main", clientRunId);
+      await h.emit(runId, "lifecycle", { phase: "start" });
+      await h.emit(runId, "lifecycle", { phase: "end" }, { seq: 2 });
+
+      const writes = persistGatewaySessionLifecycleEventMock.mock.calls.map(([params]) => params);
+      expect(writes).toMatchObject([
+        { sessionKey: "main", event: { runId, data: { phase: "start" } } },
+        { sessionKey: "main", event: { runId, data: { phase: "end" } } },
+      ]);
+      for (const write of writes) {
+        if (clientRunId === runId) {
+          expect(write).not.toHaveProperty("clientRunId");
+        } else {
+          expect(write.clientRunId).toBe(clientRunId);
+        }
+      }
+    },
+  );
+
   it("does not prepare terminal session rows without receivers", async () => {
     const preparation = vi.spyOn(sessionEventRows, "withPreparedSessionEventRow");
     const persistence = createDeferred();

@@ -205,8 +205,13 @@ it.each(["cookie", "grant", "insecure"] as const)(
     await vi.advanceTimersByTimeAsync(5_000);
     await settle();
     expect(page.textContent).toContain(
-      reason === "insecure" ? "Secure browser context required" : "Plugin panel unavailable",
+      reason === "insecure" ? "This plugin needs a secure page" : "Plugin panel unavailable",
     );
+    if (reason === "insecure") {
+      expect(page.querySelector(".card-sub")?.textContent).toBe(
+        "If this page isn’t secure, use the Control UI’s HTTPS address (for example, through Tailscale Serve) or, on the computer running OpenClaw, this Gateway’s loopback address (localhost).",
+      );
+    }
     expect(page.querySelector("iframe")).toBeNull();
     expect(refresh).toHaveBeenCalledTimes(reason === "insecure" ? 0 : 1);
     expect(probeCalls).toEqual(reason === "cookie" ? ["/plugins/external/panel"] : []);

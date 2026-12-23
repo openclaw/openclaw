@@ -8,7 +8,7 @@ const activeCronTaskRunsByRunId = new Map<
 const settlingCronTaskRuns = new Map<Promise<unknown>, { retirementTimer?: NodeJS.Timeout }>();
 const activeCronTaskRunDrainWaiters = new Set<() => void>();
 const suspensionVisibleCronTaskRuns = new Map<Promise<unknown>, string | undefined>();
-const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
+export const CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS = 60_000;
 
 function notifyActiveCronTaskRunDrainWaitersIfEmpty(): void {
   if (activeCronTaskRunsByRunId.size > 0 || settlingCronTaskRuns.size > 0) {

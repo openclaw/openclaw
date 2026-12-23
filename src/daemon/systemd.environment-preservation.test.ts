@@ -215,6 +215,39 @@ function mockSystemdManagerSnapshot(
   });
 }
 
+it.skipIf(process.platform === "win32").each(["LoadUnit", "drop-in"])(
+  "stops command inspection when %s spends the remaining budget",
+  async (stage) => {
+    const env = { HOME: tempDirs.make("systemd-deadline-") };
+    const unit = resolveSystemdUnitPath(env);
+    const dropIn = `${unit}.d/first.conf`;
+    const file = path.join(env.HOME, "override.env");
+    await fs.mkdir(path.dirname(dropIn), { recursive: true });
+    await fs.writeFile(unit, "[Service]\nExecStart=node gateway\n");
+    await fs.writeFile(dropIn, `[Service]\nEnvironmentFile=${file}\n`);
+    await fs.writeFile(file, "PORT=1234\n");
+    mockSystemdManagerSnapshot({
+      programArguments: ["node", "gateway"],
+      fragmentPath: unit,
+      dropInPaths: [dropIn, `${unit}.d/next.conf`],
+      environmentFiles: [[file, false]],
+    });
+    const reads = vi.spyOn(fs, "readFile");
+    const queries = vi.mocked(execFileUtf8).mock.calls;
+    const checkDeadline = () => {
+      if (stage === "LoadUnit" ? queries.length : reads.mock.calls.some(([p]) => p === dropIn)) {
+        throw new Error("expired");
+      }
+      return 5000;
+    };
+    await readSystemdServiceExecStart(env, { checkDeadline });
+    expect(queries).toHaveLength(stage === "LoadUnit" ? 1 : 3);
+    expect(reads.mock.calls.map(([p]) => p)).toEqual(
+      stage === "LoadUnit" ? [unit] : [unit, dropIn],
+    );
+  },
+);
+
 it.skipIf(process.platform === "win32").each([
   {
     source: "EnvironmentFile",

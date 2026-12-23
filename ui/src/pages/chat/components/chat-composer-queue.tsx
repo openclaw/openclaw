@@ -17,7 +17,7 @@ import { connectedElementRef, elementRef } from "../../../lib/reactive/element-r
 import { t } from "../../../lib/reactive/i18n.ts";
 import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
-import { isQueuedSendInlineState } from "../chat-progress.ts";
+import { isQueuedSendInlineState, shouldRenderQueuedSendInThread } from "../chat-progress.ts";
 import { isSteerableQueuedMessage } from "../chat-queue.ts";
 import {
   describeChatQueueAttachmentLabels,
@@ -39,10 +39,11 @@ type ChatQueueProps = {
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
-  queuePaused?: boolean;
+  pausedQueueIds?: ReadonlySet<string>;
   onQueueResume?: () => void;
   onQueueClear?: () => void;
   queuedEdit?: ChatComposerProps["queuedEdit"];
+  sendShortcut?: ChatComposerProps["sendShortcut"];
   onQueueRemove: (id: string) => void;
   onQueueCopy?: (id: string) => void;
 };
@@ -150,7 +151,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
       (item) =>
         item.sendState !== "submitting" &&
         item.sendState !== "sending" &&
-        !isQueuedSendInlineState(item),
+        !shouldRenderQueuedSendInThread(item),
     );
     const edit = props.queuedEdit;
     if (
@@ -175,15 +176,25 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
       offered: visibleQueue().filter(isMovableChatQueueItem).length > 1,
     };
   });
+  const pausedCount = createMemo(
+    () => visibleQueue().filter((item) => props.pausedQueueIds?.has(item.id)).length,
+  );
+  const mixedPause = () => pausedCount() > 0 && pausedCount() < visibleQueue().length;
   const globalState = createMemo(() => {
     const head = props.queue.find((item) => item.sendState !== "failed" || item.localCommandName);
     return head?.sendState === "held" && isQueuedSendInlineState(head)
       ? { label: t("chat.queue.states.blockedByReview"), tone: "warn" }
-      : props.queuePaused
-        ? { label: t("chat.queue.states.pausedByStop"), tone: "paused" }
-        : visibleQueue().some((item) => item.sendState === "waiting-model") && !props.offline
-          ? { label: t("chat.queue.states.applyingSettings"), tone: "settings" }
-          : null;
+      : pausedCount() > 0
+        ? {
+            label: t(
+              mixedPause()
+                ? "chat.queue.states.somePausedByStop"
+                : "chat.queue.states.pausedByStop",
+              { count: String(pausedCount()) },
+            ),
+            tone: "paused",
+          }
+        : null;
   });
   let scrollRegion: HTMLDivElement | undefined;
   onSettled(() => () => {
@@ -224,7 +235,7 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
                     onClick={() => props.onQueueResume?.()}
                   >
                     <Icon name="play" />
-                    <span>{t("chat.queue.resume")}</span>
+                    <span>{t(mixedPause() ? "chat.queue.resumePaused" : "chat.queue.resume")}</span>
                   </button>
                 ) : null}
               </span>
@@ -269,7 +280,14 @@ export function renderChatQueueSolid(props: ChatQueueProps) {
             }}
           >
             <For each={visibleQueue()} keyed={(item) => item.id}>
-              {(item) => <ChatQueueItem item={item()} controls={props} reorder={reorder()} />}
+              {(item) => (
+                <ChatQueueItem
+                  item={item()}
+                  controls={props}
+                  reorder={reorder()}
+                  mixedPause={mixedPause()}
+                />
+              )}
             </For>
           </div>
         </div>
@@ -289,6 +307,7 @@ function ChatQueueItem(rowProps: {
   item: ChatQueueDisplayItem;
   controls: ChatQueueProps;
   reorder: ChatQueueReorder;
+  mixedPause: boolean;
 }) {
   const menuId = createUniqueId();
   let menu!: MenuHandle;
@@ -305,15 +324,26 @@ function ChatQueueItem(rowProps: {
     const image = images()?.[0];
     return image ? getChatAttachmentPreviewUrl(image) : null;
   });
+  const paused = () => rowProps.controls.pausedQueueIds?.has(item().id) === true;
   const failed = () => item().sendState === "failed" || item().sendState === "held";
   const reconnecting = () =>
     !item().serverQueued &&
     !failed() &&
     (rowProps.controls.offline === true ||
       isChatSendReconnecting(item().sendState, rowProps.controls.connected));
+  const waitingLabel = () =>
+    rowProps.mixedPause && !paused() && item().queueMode !== "steer"
+      ? t("chat.queue.states.followup")
+      : null;
   const stateLabel = (): string | null => {
     if (item().cancelled) {
       return t("chat.queue.notSent");
+    }
+    if (item().waitingFor === "automation") {
+      return t("chat.queue.states.waitingForAutomation");
+    }
+    if (item().waitingFor === "background") {
+      return t("chat.queue.states.waitingForBackground");
     }
     if (item().serverQueued) {
       return t("chat.queue.states.followup");
@@ -327,19 +357,19 @@ function ChatQueueItem(rowProps: {
     switch (queueItem.sendState) {
       case "waiting-model":
       case "waiting-idle":
-        return null;
+        return waitingLabel();
       case "executing-command":
         return t("chat.queue.states.runningCommand");
       case "waiting-reconnect":
         return isChatSendReconnecting(queueItem.sendState, connected)
           ? t("chat.queue.states.waitingForReconnect")
-          : null;
+          : waitingLabel();
       case "held":
         return t("chat.queue.states.needsReview");
       case "failed":
         return t("common.failed");
       default:
-        return null;
+        return waitingLabel();
     }
   };
   const steered = () => item().queueMode === "steer" && stateLabel() === null;
@@ -365,18 +395,14 @@ function ChatQueueItem(rowProps: {
   const editable = () =>
     Boolean(edit()?.onEdit) && isMovableChatQueueItem(item()) && !item().localCommandName;
   const canEdit = () => editable() && !edit()?.editingId;
-  const text = () => {
-    const attachments = item().attachments ?? [];
-    return (
-      item().text.trim() ||
-      describeChatQueueAttachmentLabels(
-        attachments.some((attachment) => attachment.selectionAnnotation)
-          ? attachments.map(({ fileName }) => fileName)
-          : [],
-        attachments.length,
-      )
+  const text = () =>
+    item().text.trim() ||
+    describeChatQueueAttachmentLabels(
+      item().attachments?.map(({ fileName, mimeType }) =>
+        mimeType.startsWith("image/") ? undefined : fileName,
+      ) ?? [],
+      images()?.length,
     );
-  };
   const renderDeliveryAction = (action: "retry" | "steer", disabled = false) => (
     <button
       class={["chat-queue__action", `chat-queue__${action}`]}
@@ -565,7 +591,9 @@ function ChatQueueItem(rowProps: {
             }
             queueMentionInputs.delete(textarea);
           }}
-          onKeyDown={(event) => handleQueueEditKeydown(event, edit())}
+          onKeyDown={(event) =>
+            handleQueueEditKeydown(event, edit(), rowProps.controls.sendShortcut)
+          }
           onCompositionEnd={recordCompositionEnd}
           onKeyUp={clearCompositionEnd}
           onBlur={clearCompositionEnd}
@@ -573,23 +601,28 @@ function ChatQueueItem(rowProps: {
       ) : (
         <span class="chat-queue__copy">
           <QueueMessageText raw={item().text} text={text()} mentions={item().mentions} />
-          {steered() && !canSteer() ? (
-            <span class="chat-queue__badge chat-queue__badge--steered">
-              {t("chat.queue.steer")}
-            </span>
-          ) : null}
-          {stateLabel() && (!failed() || !item().sendError) ? (
-            <span
-              class={{
-                "chat-queue__badge": failed() || reconnecting(),
-                "chat-queue__badge--reconnect": !failed() && reconnecting(),
-                "chat-queue__state": !failed() && !reconnecting(),
-              }}
-              title={reconnecting() ? item().sendError : undefined}
-            >
-              {stateLabel()}
-            </span>
-          ) : null}
+          <span class="chat-queue__states">
+            {paused() ? (
+              <span class="chat-queue__state">{t("chat.queue.states.paused")}</span>
+            ) : null}
+            {steered() && !canSteer() ? (
+              <span class="chat-queue__badge chat-queue__badge--steered">
+                {t("chat.queue.steer")}
+              </span>
+            ) : null}
+            {stateLabel() && (!failed() || !item().sendError) ? (
+              <span
+                class={{
+                  "chat-queue__badge": failed() || reconnecting(),
+                  "chat-queue__badge--reconnect": !failed() && reconnecting(),
+                  "chat-queue__state": !failed() && !reconnecting(),
+                }}
+                title={reconnecting() ? item().sendError : undefined}
+              >
+                {stateLabel()}
+              </span>
+            ) : null}
+          </span>
         </span>
       )}
       <span class="chat-queue__actions">

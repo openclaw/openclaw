@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveExtraParams } from "./extra-params.js";
 import { createRunEntryCandidatePlanner } from "./run-entry-runtime.js";
 
 const requested = { provider: "openai", model: "gpt-5.4" };
@@ -12,11 +13,101 @@ function planner(
 }
 
 describe("central candidate planner profile selection", () => {
+  it.each(["glm-5.2", "GLM-5.2"])(
+    "preserves named thinking through the admitted wire row for %s",
+    async (modelId) => {
+      const { resolveInitialThinkLevel } = await import("./run/runtime-resolution.js");
+      const provider = "zai";
+      const cfg = { agents: { defaults: { modelProfile: "openclaw/zai-glm-5-3" } } };
+      const row = { provider, id: "glm-5.2", reasoning: true };
+      const plan = createRunEntryCandidatePlanner({
+        cfg,
+        requested: { provider, model: modelId },
+        agentId: "main",
+        thinking: { catalog: [row] },
+      });
+      const result = await plan(provider, modelId, "openclaw");
+      expect(result.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+        profileId: "openclaw/zai-glm-5-3",
+        context: { canonicalModelId: modelId, wireModelId: row.id },
+      });
+      const input = {
+        config: cfg,
+        provider,
+        modelId,
+        model: row,
+        agentRuntime: "openclaw",
+        preparedModelProfile: result.preparedModelProfile,
+      };
+      expect(resolveInitialThinkLevel(input)).toBe("max");
+      expect(resolveInitialThinkLevel({ ...input, requested: "low" })).toBe("low");
+      expect(result.thinkLevel).toBe("max");
+    },
+  );
+
   it("keeps automatic provider policy without configured selection", async () => {
     const result = await planner({})(requested.provider, requested.model, "openclaw");
     expect(result.preparedModelProfile).toBeDefined();
     expect(result.preparedModelProfile?.modelProfile.resolved.selection.source).toBe("class");
   });
+
+  it("reselects policy and transport defaults when a fallback keeps the same model id", async () => {
+    const plan = planner({});
+    const modelId = requested.model;
+    const defaults = { parallel_tool_calls: true, text_verbosity: "low" };
+    for (const [provider, profileId, expected] of [
+      ["openai", "openclaw/openai-gpt-5", defaults],
+      ["azure-openai-responses", "openclaw/gpt-5", undefined],
+      ["openai", "openclaw/openai-gpt-5", defaults],
+    ] as const) {
+      const { preparedModelProfile: prepared } = await plan(provider, modelId, "openclaw");
+      expect(prepared?.modelProfile.resolved).toMatchObject({
+        profileId,
+        context: { providerId: provider, canonicalModelId: modelId },
+      });
+      expect(
+        resolveExtraParams({
+          cfg: {},
+          provider,
+          modelId,
+          modelProfile: prepared?.modelProfile,
+          profilePolicy: prepared?.policy,
+        }),
+      ).toEqual(expected);
+    }
+  });
+
+  it("uses the refreshed total without displacing the exact model profile", async () => {
+    const target = { provider: "zai", model: "glm-5.2" };
+    const row = { provider: target.provider, id: target.model, contextWindow: 128_000 };
+    const input = { cfg: {}, requested: target, agentId: "main" };
+    const plan = createRunEntryCandidatePlanner({ ...input, thinking: { catalog: [row] } });
+    const initial = await plan(target.provider, target.model, "openclaw");
+    expect(initial.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+      profileId: "openclaw/zai-glm-5-2",
+      selection: { source: "model" },
+    });
+    expect(initial.preparedModelProfile?.modelProfile.resolved.context).not.toHaveProperty(
+      "modelSizeClass",
+    );
+    const refresh = createRunEntryCandidatePlanner({
+      ...input,
+      thinking: {
+        catalog: [row],
+        pinnedLevel: "high",
+        preparedModelProfile: initial.preparedModelProfile,
+        loadCatalog: async () => [{ ...row, parameterCount: 20_000_000_001 }],
+      },
+    });
+    const next = await refresh(target.provider, target.model, "openclaw");
+    expect(next.preparedModelProfile).not.toBe(initial.preparedModelProfile);
+    expect(next.preparedModelProfile?.modelProfile.resolved).toMatchObject({
+      profileId: "openclaw/zai-glm-5-2",
+      selection: { source: "model" },
+      context: { modelSizeClass: "medium" },
+    });
+  });
+
   it("honors configured selection and reuses the unchanged prepared profile", async () => {
     const plan = planner({ agents: { defaults: { modelProfile: "openclaw/base" } } });
     const first = await plan(requested.provider, requested.model, "openclaw");

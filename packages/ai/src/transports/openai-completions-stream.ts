@@ -37,10 +37,17 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  resolveCompletionsReasoningField,
+} from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
-import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
+import {
+  isEchoedReasoningField,
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
 import { getCompat } from "./openai-transport-params.js";
 import {
   isOpenAICompletionsThinkingEnabled,
@@ -77,24 +84,33 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
   } | null;
 };
 
-function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
-  const tc = toolCall as Record<string, unknown> | undefined;
-  if (!tc) {
-    return undefined;
+function extractToolCallThoughtSignature(toolCall: ChatCompletionChunk.Choice.Delta.ToolCall) {
+  const tc = asOptionalRecord(toolCall);
+  const google = asOptionalRecord(asOptionalRecord(tc?.extra_content)?.google);
+  const signature = readNonEmptyStringPreservingWhitespace(google?.thought_signature);
+  if (signature) {
+    return { thoughtSignature: signature, thoughtSignatureFormat: "google" } as const;
   }
-  const extra = (tc.extra_content as Record<string, unknown> | undefined)?.google as
-    | Record<string, unknown>
-    | undefined;
-  return (
-    readNonEmptyStringPreservingWhitespace(extra?.thought_signature) ??
-    readNonEmptyStringPreservingWhitespace(
-      (tc.function as { thought_signature?: unknown } | undefined)?.thought_signature,
-    ) ??
-    readNonEmptyStringPreservingWhitespace(tc.thought_signature) ??
-    readNonEmptyStringPreservingWhitespace(
-      asOptionalRecord(tc.provider_specific_fields)?.thought_signature,
-    )
+  const fn = readNonEmptyStringPreservingWhitespace(
+    asOptionalRecord(tc?.function)?.thought_signature,
   );
+  if (fn) {
+    return { thoughtSignature: fn, thoughtSignatureFormat: "function" } as const;
+  }
+  const direct = readNonEmptyStringPreservingWhitespace(tc?.thought_signature);
+  if (direct) {
+    return { thoughtSignature: direct, thoughtSignatureFormat: "tool_call" } as const;
+  }
+  const provider = readNonEmptyStringPreservingWhitespace(
+    asOptionalRecord(tc?.provider_specific_fields)?.thought_signature,
+  );
+  if (provider) {
+    return {
+      thoughtSignature: provider,
+      thoughtSignatureFormat: "provider_specific_fields",
+    } as const;
+  }
+  return undefined;
 }
 
 function usageCounters(usage: ChatCompletionChunk["usage"]) {
@@ -157,6 +173,7 @@ export async function processCompletionsStream(
     applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
+    cacheWriteTtl?: "5m" | "1h";
   } & (
     | {
         mode: "direct";
@@ -211,8 +228,15 @@ export async function processCompletionsStream(
     pushStreamEvent({ type, contentIndex, partial: output });
     return contentIndex;
   };
+  const observeOnly = !directMode && observesStreamedReasoning(model);
   const appendContentDelta = (delta: CompletionsReasoningDelta) => {
     if (delta.kind === "thinking" && !emitReasoning) {
+      return;
+    }
+    if (delta.kind === "thinking" && observeOnly && !isEchoedReasoningField(delta.signature)) {
+      if (delta.text) {
+        noteSuppressedReasoning(true);
+      }
       return;
     }
     if (!directMode && currentBlock?.type === "toolCall") {
@@ -238,19 +262,26 @@ export async function processCompletionsStream(
     if (directMode && directContent.block?.type === delta.kind) {
       currentBlock = directContent.block;
     }
+    const signature =
+      delta.kind !== "thinking"
+        ? undefined
+        : directMode
+          ? resolveCompletionsReasoningField(model.provider, delta.signature)
+          : delta.signature;
     if (
       currentBlock?.type !== delta.kind ||
-      (delta.kind === "text" && currentTextSource !== delta.source)
+      (delta.kind === "text" && currentTextSource !== delta.source) ||
+      (observeOnly &&
+        currentBlock.type === "thinking" &&
+        signature &&
+        currentBlock.thinkingSignature &&
+        currentBlock.thinkingSignature !== signature)
     ) {
       options?.beforeContentBlock?.(delta.kind);
       if (delta.kind === "text") {
         currentBlock = { type: "text", text: "" };
         currentTextSource = delta.source;
       } else {
-        const signature =
-          directMode && model.provider === "opencode-go" && delta.signature === "reasoning"
-            ? "reasoning_content"
-            : delta.signature;
         currentBlock = {
           type: "thinking",
           thinking: "",
@@ -264,6 +295,9 @@ export async function processCompletionsStream(
     }
     const event = { contentIndex: blockIndices.get(currentBlock) ?? -1, delta: delta.text };
     if (currentBlock.type === "thinking") {
+      if (signature && !currentBlock.thinkingSignature) {
+        currentBlock.thinkingSignature = signature;
+      }
       appendAssistantThinking(currentBlock, delta.text);
       pushStreamEvent({ type: "thinking_delta", ...event, partial: output });
     } else {
@@ -375,8 +409,8 @@ export async function processCompletionsStream(
     }
     currentTextSource = undefined;
   };
-  const noteSuppressedReasoning = () => {
-    if (!emitReasoning && !suppressedReasoning) {
+  const noteSuppressedReasoning = (observed = false) => {
+    if ((observed || !emitReasoning) && !suppressedReasoning) {
       suppressedReasoning = true;
       recordSuppressedReasoning(output);
     }
@@ -457,6 +491,7 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
+        cacheWriteTtl: options?.cacheWriteTtl,
       });
       if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
         options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
@@ -492,8 +527,19 @@ export async function processCompletionsStream(
         reasoningOpaque = deltaFields.reasoning_opaque;
       }
       const reasoningBatch = readOpenAICompletionsReasoningBatch(
-        deltaFields,
+        observeOnly &&
+          Array.isArray(deltaFields.reasoning_details) &&
+          Object.entries(deltaFields).some(([key, value]) => isEchoedReasoningField(key) && value)
+          ? {
+              ...deltaFields,
+              reasoning_details: deltaFields.reasoning_details.filter(
+                (detail: { type?: unknown }) =>
+                  detail?.type !== "reasoning.text" && detail?.type !== "reasoning.summary",
+              ),
+            }
+          : deltaFields,
         visibleReasoningDetailTypes,
+        observeOnly,
       );
       const contentDeltas = readOpenAICompletionsContentDeltas(
         choiceDelta.content,
@@ -535,7 +581,7 @@ export async function processCompletionsStream(
           if (!block && toolCall.id) {
             block = toolCallBlocksById.get(toolCall.id);
           }
-          const deltaSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
+          const deltaSig = extractToolCallThoughtSignature(toolCall);
           if (!block) {
             finishToolCallContent();
             options?.beforeContentBlock?.("toolCall");
@@ -548,7 +594,7 @@ export async function processCompletionsStream(
               name: toolCall.function?.name || "",
               arguments: {},
               partialJson: "",
-              ...(deltaSig ? { thoughtSignature: deltaSig } : {}),
+              ...deltaSig,
             };
             encryptedReasoning.rememberToolCall(block.id, block);
             toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
@@ -570,8 +616,8 @@ export async function processCompletionsStream(
           if (toolCall.function?.name && !conflictingId) {
             block.name = toolCall.function.name;
           }
-          if (deltaSig) {
-            block.thoughtSignature = deltaSig;
+          if (deltaSig && !conflictingId) {
+            Object.assign(block, deltaSig);
           }
           const toolArgumentsDelta = toolCall.function?.arguments;
           if (toolArgumentsDelta) {
@@ -700,7 +746,8 @@ export function shouldEmitOpenAICompletionsReasoning(
 ) {
   if (
     model.compat?.requiresReasoningContentOnAssistantMessages ||
-    requiresReasoningContentReplay(model.id)
+    requiresReasoningContentReplay(model.id) ||
+    observesStreamedReasoning(model)
   ) {
     return true;
   }

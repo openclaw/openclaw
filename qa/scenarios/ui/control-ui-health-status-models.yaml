@@ -18,7 +18,7 @@ scenario:
     - Health, heartbeat, and model snapshot values render visibly.
   docsRefs:
     - docs/web/control-ui.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - ui/src/e2e/debug-diagnostics.e2e.test.ts
     - ui/src/pages/debug/debug-page.tsx

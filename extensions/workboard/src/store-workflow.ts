@@ -147,7 +147,17 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         throw new WorkboardClaimRefusedError(`card already claimed by ${activeClaim.ownerId}.`);
       }
       const metadata = clearDiagnostics(guarded.metadata, ["stranded_ready"]);
-      const board = await this.boardStore.lookup(cardBoardId(guarded));
+      const reusesOwnerSlot =
+        !existingClaim && guarded.status === "running" && guarded.agentId === ownerId;
+      const ownerSlot = reusesOwnerSlot
+        ? undefined
+        : {
+            ownerId,
+            now,
+            limit: workboardBoardOwnerSlotLimit(
+              (await this.boardStore.lookup(cardBoardId(guarded)))?.board,
+            ),
+          };
       const card = await this.updateCard(
         guarded,
         {
@@ -165,7 +175,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         },
         {
           expectedUpdatedAt: guarded.updatedAt,
-          ownerSlot: { ownerId, now, limit: workboardBoardOwnerSlotLimit(board?.board) },
+          ownerSlot,
         },
       );
       return { card, token };

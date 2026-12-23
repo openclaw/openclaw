@@ -13,7 +13,7 @@ import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js"
 import { createMemoryForgetFixture } from "./memory-forget.test-helpers.js";
 import "./memory/test-runtime-mocks.js";
 import { isolateMemoryManagerTestConfig } from "./memory/test-config-helpers.js";
-import { resetMemoryCoreDreamingStateForTests } from "./test-helpers.js";
+import { resetMemoryCoreStateForTests } from "./test-helpers.js";
 import { createMemorySearchTool, testing } from "./tools.js";
 
 const { closeAllMemorySearchManagers, getMemorySearchManager } = await import("./memory/index.js");
@@ -119,7 +119,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await Promise.all(closeServers.splice(0).map((close) => close()));
   await closeAllMemorySearchManagers();
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
   await state.cleanup();
 });
 

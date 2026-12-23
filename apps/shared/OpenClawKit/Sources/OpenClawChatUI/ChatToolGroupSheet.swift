@@ -154,9 +154,9 @@ struct ChatToolGroupRow: View {
     let open: () -> Void
     var body: some View {
         Button(action: self.open) {
-            ChatToolRowLabel(asset: "wrench", disclosure: .zero) {
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
                 Text(verbatim: ChatCompletedWorkSummary.label(work: self.work, liveTools: self.liveTools))
-                    .lineLimit(1)
+                    .font(OpenClawChatTypography.callout)
             }
             // Keep the settled label on the working line’s baseline without moving the answer below it.
             .padding(.bottom, ChatTypingIndicatorBubble.inspectionPadding)
@@ -369,7 +369,7 @@ struct ChatToolGroupSheet: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .chatTextShimmer(step.item.isPending)
-                ToolSheetStatus(step: step, tintsFailure: true)
+                ToolSheetStatus(step: step, isRow: true)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -407,8 +407,6 @@ struct ChatToolGroupSheet: View {
 struct ToolSheetStep {
     let item: ChatToolActivityItem
     let chatName: String?
-    /// The launched child as the roster knows it. Its state and its own run time replace the launch
-    /// receipt's, so one line never pairs the child's state with the launch call's duration.
     let child: ChatActivityChild?
     let startedAt: Double?
 
@@ -432,13 +430,23 @@ struct ToolSheetStep {
         self.item.commandPreview ?? self.item.sessionLaunch?.label ?? self.item.stepTitle(chatName: self.chatName)
     }
 
-    /// The timeline reads each step in the transcript's words; a launch reads as the child it started.
     var rowTitle: String {
         self.item.sessionLaunch?.label ?? self.item.stepTitle(chatName: self.chatName)
     }
 
     var toolName: String {
         self.isCommand ? String(localized: "Command") : self.display.title
+    }
+
+    var subtitle: String? {
+        if self.item.commandText != nil || self.item.sessionLaunch != nil { return nil }
+        if self.item.addressedSessionKey != nil {
+            return self.item.namesChatInTitle ? nil : self.chatName ?? self.item.callLabel
+        }
+        // The title already says the action. Bridge selectors belong in Input, not the timeline.
+        let display = self.display
+        if display.name.lowercased() == "toolsearch", display.detail?.hasPrefix("select:") == true { return nil }
+        return display.detail
     }
 
     var childKey: String? {
@@ -455,7 +463,14 @@ struct ToolSheetStep {
             let kind = launch.kind == .subagent ? String(localized: "Subagent") : String(localized: "Child chat")
             return "\(kind) · \(self.child.map { ChatActivityChildFacts.stateName($0.state) } ?? launch.verb)"
         }
-        if self.recordedDetails?["timedOut"]?.boolValue == true { return String(localized: "Timed out") }
+        if let review = self.unapprovedReview {
+            let title = String(localized: review.title)
+            return review.outcome.map { "\(title) · \(String(localized: $0))" } ?? title
+        }
+        let details = self.recordedDetails
+        if details?["timedOut"]?.boolValue == true || details?["status"]?.stringValue == "timeout" {
+            return String(localized: "Timed out")
+        }
         if self.item.isError, let code = self.item.exitCode, code != 0 {
             return String(format: String(localized: "Exit %lld"), Int64(code))
         }
@@ -464,6 +479,10 @@ struct ToolSheetStep {
         case .finished: String(localized: "Done")
         default: String(localized: self.item.statusTitle)
         }
+    }
+
+    private var unapprovedReview: ChatToolReview.Status? {
+        self.item.reviewStatus.flatMap { $0 == .approved ? nil : $0 }
     }
 
     var isLive: Bool {
@@ -493,17 +512,24 @@ struct ToolSheetStep {
     var output: String? {
         if let result = self.item.resultText ?? self.item.outcomeText, !result.isEmpty { return result }
         guard let details = self.item.details ?? self.item.outcomeDetails else { return self.item.failureReason }
+        if !self.item.reviews.isEmpty, var fields = details.dictionaryValue {
+            fields.removeValue(forKey: "approvalReviews")
+            fields.removeValue(forKey: "approvalReviewOutcome")
+            return fields.isEmpty ? nil : Self.json(AnyCodable(fields))
+        }
+        return Self.json(details)
+    }
+
+    private static func json(_ details: AnyCodable) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(details)).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 
-/// "Exit 1 · 4s": the outcome, then the duration when one is known. In the list only a failed
-/// outcome takes color; the words already say it, so color is never the only signal.
 private struct ToolSheetStatus: View {
     let step: ToolSheetStep
-    var tintsFailure = false
+    var isRow = false
 
     var body: some View {
         if self.step.isLive {
@@ -518,8 +544,9 @@ private struct ToolSheetStatus: View {
     private func line(now: Date) -> Text {
         let status = Text(verbatim: self.step.status)
         let duration = Text(verbatim: self.step.duration(now: now).map { " · \($0)" } ?? "")
-        return (self.tintsFailure && self.step.isFailure
-            ? status.foregroundStyle(Color(uiColor: .systemRed)) : status) + duration
+        let target = Text(verbatim: self.isRow ? self.step.subtitle.map { " · \($0)" } ?? "" : "")
+        return (self.isRow && self.step.isFailure
+            ? status.foregroundStyle(Color(uiColor: .systemRed)) : status) + duration + target
     }
 }
 
@@ -548,7 +575,9 @@ private struct ChatToolStepDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                if !self.step.isCommand || self.step.input == nil {
+                if self.step.item.reviewStatus == .approved {
+                    Text(ChatToolReview.Status.approved.title).font(OpenClawChatTypography.settingsBody)
+                } else if !self.step.isCommand || self.step.input == nil {
                     Text(verbatim: self.step.title).font(OpenClawChatTypography.settingsBody)
                 }
                 if let purpose = self.step.item.commandPurpose, purpose != self.step.title {
@@ -560,7 +589,11 @@ private struct ChatToolStepDetail: View {
                         copyLabel: self.step.isCommand ? "Copy command" : "Copy input",
                         text: input)
                 }
-                if let output = self.step.output { self.block(title: "Output", copyLabel: "Copy output", text: output) }
+                ChatToolReviewSections(reviews: self.step.item.reviews)
+                if let output = self.step.output {
+                    self.block(title: "Output", copyLabel: "Copy output", text: output)
+                    if self.step.item.isCatalogTruncated { ChatCatalogCutoffLabel() }
+                }
                 if let key = self.step.childKey {
                     Button { self.openChat(key) } label: { Text("Open chat").font(OpenClawChatTypography.body) }
                 }

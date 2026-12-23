@@ -46,6 +46,7 @@ export type PluginThemeArtwork = {
 };
 
 export type PluginManifestRecord = PluginManifestRecordStatic & {
+  artifactContracts?: PluginManifestContracts;
   themeDefinitions?: Array<{
     id: string;
     definition: ThemeDefinition;

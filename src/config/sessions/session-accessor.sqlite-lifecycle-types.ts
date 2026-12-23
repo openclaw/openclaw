@@ -116,6 +116,7 @@ export type LifecycleRemovalProjectionInput = {
 };
 
 export type ProjectedLifecycleCommitResult = {
+  transcriptInventoryUnchanged?: true;
   archivedTranscripts: SessionLifecycleArchivedTranscript[];
   beforeCount: number;
   afterCount: number;

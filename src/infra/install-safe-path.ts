@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import { isPathInside } from "./path-guards.js";
 
 export {
   assertCanonicalPathWithinBase,
@@ -7,6 +9,22 @@ export {
   safeDirName,
   safePathSegmentHashed,
 } from "@openclaw/fs-safe/advanced";
+
+export function describeInstallStagingOverlap(
+  sourceDir: string | undefined,
+  parent: string,
+): string | undefined {
+  if (
+    sourceDir !== undefined &&
+    isPathInside(
+      resolvePathViaExistingAncestorSync(sourceDir),
+      resolvePathViaExistingAncestorSync(parent),
+    )
+  ) {
+    return `source ${sourceDir} contains ${parent}, where the install is staged. Copy the package to a separate directory outside the install tree and retry with that source path.`;
+  }
+  return undefined;
+}
 
 export function unscopedPackageName(name: string): string {
   const trimmed = name.trim();
@@ -28,6 +46,8 @@ export function packageNameMatchesId(packageName: string, id: string): boolean {
 }
 
 export const INSTALL_TRANSACTION_DIR_PREFIX = ".openclaw-install-";
+export const INSTALL_STAGE_DIR_PREFIX = `${INSTALL_TRANSACTION_DIR_PREFIX}stage-`;
+export const INSTALL_ROLLBACK_DIR_PREFIX = `${INSTALL_TRANSACTION_DIR_PREFIX}rollback-`;
 
 export const INSTALL_BASE_CHANGED_ERROR_MESSAGE = "install base directory changed during install";
 

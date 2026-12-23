@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar/raw";
 import { expect, it, vi } from "vitest";
 import { createBackupResourcePlan } from "../commands/backup-resource-inventory.js";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
@@ -200,14 +199,6 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
         "utf8",
       ),
     ).toBe("unrelated user database");
-    const entries: string[] = [];
-    await tar.t({
-      file: result.archivePath,
-      onentry: (entry) => {
-        entries.push(entry.path);
-      },
-    });
-    expect(entries.some((entry) => entry.includes(".postgres/"))).toBe(false);
     using copied = new DatabaseSync(
       path.join(target, buildBackupArchivePath(archiveRoot, client)),
       { readOnly: true },

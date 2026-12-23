@@ -10,6 +10,7 @@ import {
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
+  supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicThinkingOptions,
@@ -35,12 +36,21 @@ const googleAuthFetch: typeof globalThis.fetch = (input, init) => {
   ) as unknown as ReturnType<typeof globalThis.fetch>;
 };
 
+type AnthropicVertexClientFactory = (options: {
+  fetch?: typeof globalThis.fetch;
+  maxRetries: number;
+}) => unknown;
+
 type AnthropicVertexTransportOptions = ProviderStreamOptions &
-  Parameters<typeof applyAnthropicThinkingOptions>[1] & { client?: unknown };
+  Parameters<typeof applyAnthropicThinkingOptions>[1] & {
+    createClient: AnthropicVertexClientFactory;
+  };
 
 type AnthropicVertexClientOptions = {
   baseURL?: string;
+  fetch?: typeof globalThis.fetch;
   googleAuth: GoogleAuth;
+  maxRetries: number;
   projectId?: string;
   region: string;
 };
@@ -57,12 +67,41 @@ const defaultAnthropicVertexStreamDeps: AnthropicVertexStreamDeps = {
   streamAnthropic: streamDefault,
 };
 
+function defaultVertexReasoning(model: Model<"anthropic-messages">) {
+  if (resolveClaudeSonnet5ModelIdentity(model) || resolveClaudeOpus5ModelIdentity(model)) {
+    // A listed manual-only deployment needs a level to reserve its budget.
+    // Adaptive deployments instead inherit the generation-specific effort.
+    return supportsClaudeAdaptiveThinking(model) ? undefined : "high";
+  }
+  return requiresClaudeMandatoryAdaptiveThinking(model) ? undefined : "off";
+}
+
+export function resolveAnthropicVertexOptions(model: Model, options?: Parameters<StreamFn>[2]) {
+  // SAFETY: Vertex always sends Anthropic Messages, including normalized model aliases.
+  const transportModel = (
+    model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
+  ) as Model<"anthropic-messages">;
+  const reasoning = options?.reasoning ?? defaultVertexReasoning(transportModel);
+  const opts: Parameters<typeof applyAnthropicThinkingOptions>[1] = {
+    maxTokens: Math.floor(
+      clampMaxTokensToModel(transportModel, options?.maxTokens ?? transportModel.maxTokens),
+    ),
+  };
+  applyAnthropicThinkingOptions(
+    transportModel,
+    opts,
+    { reasoning, thinkingBudgets: options?.thinkingBudgets },
+    "provider",
+  );
+  return { transportModel, opts };
+}
+
 export function createAnthropicVertexStreamFn(
   projectId: string | undefined,
   region: string,
   baseURL?: string,
   deps: AnthropicVertexStreamDeps = defaultAnthropicVertexStreamDeps,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): StreamFn {
   const adcConfig = resolveAnthropicVertexAdcCredentials(env);
   const googleAuth = new deps.GoogleAuth({
@@ -72,35 +111,28 @@ export function createAnthropicVertexStreamFn(
       transporterOptions: { fetchImplementation: googleAuthFetch },
     },
   });
-  const client = new deps.AnthropicVertex({
-    googleAuth,
-    region,
-    ...(baseURL ? { baseURL } : {}),
-    ...(projectId ? { projectId } : {}),
-  });
+  // Core supplies the guarded model fetch; the shared GoogleAuth keeps its token cache.
+  const createClient: AnthropicVertexClientFactory = ({ fetch, maxRetries }) =>
+    new deps.AnthropicVertex({
+      googleAuth,
+      region,
+      maxRetries,
+      ...(fetch ? { fetch } : {}),
+      ...(baseURL ? { baseURL } : {}),
+      ...(projectId ? { projectId } : {}),
+    });
 
   return (model, context, options) => {
-    const transportModel = (
-      model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
-    ) as Model<"anthropic-messages">;
-    const adaptiveDefaultClaude5 =
-      resolveClaudeSonnet5ModelIdentity(transportModel) !== undefined ||
-      resolveClaudeOpus5ModelIdentity(transportModel) !== undefined;
-    const reasoning =
-      options?.reasoning ??
-      (adaptiveDefaultClaude5
-        ? "high"
-        : requiresClaudeMandatoryAdaptiveThinking(transportModel)
-          ? undefined
-          : "off");
+    const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
     const opts: AnthropicVertexTransportOptions = copyProviderAcceptanceObserver(options, {
-      client,
+      createClient,
       ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
-      maxTokens: Math.floor(
-        clampMaxTokensToModel(transportModel, options?.maxTokens ?? transportModel.maxTokens),
-      ),
+      ...reply,
       signal: options?.signal,
       cacheRetention: options?.cacheRetention,
+      ...(options?.cacheRetentionDefault !== undefined
+        ? { cacheRetentionDefault: options.cacheRetentionDefault }
+        : {}),
       sessionId: options?.sessionId,
       headers: options?.headers,
       onPayload: options?.onPayload,
@@ -109,12 +141,6 @@ export function createAnthropicVertexStreamFn(
       metadata: options?.metadata,
     });
 
-    applyAnthropicThinkingOptions(
-      transportModel,
-      opts,
-      { reasoning, thinkingBudgets: options?.thinkingBudgets },
-      "provider",
-    );
     return deps.streamAnthropic(transportModel, context, opts);
   };
 }
@@ -139,7 +165,7 @@ function resolveAnthropicVertexSdkBaseUrl(baseUrl?: string): string | undefined 
 
 export function createAnthropicVertexStreamFnForModel(
   model: { baseUrl?: string },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   deps?: AnthropicVertexStreamDeps,
 ): StreamFn {
   return createAnthropicVertexStreamFn(

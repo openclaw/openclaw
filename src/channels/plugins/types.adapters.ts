@@ -429,6 +429,8 @@ export type ChannelDoctorAdapter = {
     cfg: OpenClawConfig;
   }) => string[] | Promise<string[]>;
   repairConfig?: (params: {
+    /** Collect an operator-entered value during interactive repair only. */
+    requestText?: (message: string) => Promise<string | undefined>;
     cfg: OpenClawConfig;
     doctorFixCommand: string;
     env?: NodeJS.ProcessEnv;
@@ -447,6 +449,20 @@ export type ChannelDoctorAdapter = {
   shouldSkipDefaultEmptyGroupAllowlistWarning?: (
     params: ChannelDoctorEmptyAllowlistAccountContext,
   ) => boolean;
+};
+
+export type ChannelBotSettingChange = {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  setting: string;
+  enabled: boolean;
+};
+
+export type ChannelBotSettingsAdapter = {
+  describe: (
+    params: ChannelBotSettingChange,
+  ) => Promise<{ accountId: string; botId: string; description: string }>;
+  apply: (params: ChannelBotSettingChange & { botId: string }) => Promise<{ summary: string }>;
 };
 
 export type ChannelLifecycleAdapter = {

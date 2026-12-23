@@ -1,12 +1,22 @@
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import discoveryProvider from "./provider-discovery.js";
 import { resolveModelRoutes } from "./provider-policy-api.js";
 
-type CatalogOptions = { apiKey?: string; baseUrl?: string; profileId?: string };
-async function runCatalog(response: Response | undefined, options: CatalogOptions = {}) {
-  const { apiKey = "sk-openai", baseUrl, profileId } = options;
+type CatalogOptions = {
+  apiKey?: string;
+  baseUrl?: string;
+  profileId?: string;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
+};
+async function runCatalog(
+  response: Response | undefined,
+  options: CatalogOptions = {},
+  provider = discoveryProvider,
+) {
+  const { apiKey = "sk-openai", baseUrl, profileId, ...defaults } = options;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith("https://chatgpt.com/backend-api/codex/models?")) {
@@ -18,7 +28,8 @@ async function runCatalog(response: Response | undefined, options: CatalogOption
     return response;
   });
   try {
-    const result = await discoveryProvider.catalog?.run({
+    const result = await provider.catalog?.run({
+      ...defaults,
       resolveProviderAuth: () => ({ mode: "api_key", apiKey, profileId, source: "profile" }),
       resolveProviderApiKey: () => ({ apiKey }),
       config: baseUrl
@@ -110,6 +121,19 @@ it("lists configured API-key models without loading profile auth runtimes", asyn
   });
 });
 
+it("lists GPT-6.2 Cyber with its published limits but keeps it out of default pickers", async () => {
+  const { provider } = await runCatalog(Response.json({ data: modelRows(["gpt-6.2-cyber"]) }));
+
+  expect(provider.models.find((model) => model.id === "gpt-6.2-cyber")).toMatchObject({
+    name: "GPT-6.2 Cyber",
+    inference: { chat: true, chatEvidence: "unlikely" },
+    input: ["text", "image"],
+    contextWindow: 1_050_000,
+    maxTokens: 128_000,
+    cost: { input: 40, output: 200, cacheRead: 2, cacheWrite: 50 },
+  });
+});
+
 it.each([
   ["only unsupported models", 200, "sk-openai", "ready"],
   ["a SecretRef marker", 401, "secretref-managed", "unavailable"],
@@ -130,7 +154,9 @@ it.each([
       .map((model) => model.id),
   ).toEqual(
     status === "unavailable"
-      ? manifest.modelCatalog.providers.openai.models.map((model) => model.id)
+      ? manifest.modelCatalog.providers.openai.models
+          .map((model) => model.id)
+          .filter((id) => id !== "gpt-6.2-cyber")
       : [],
   );
   expect(outcomes).toEqual([
@@ -182,5 +208,137 @@ it("skips OpenAI live discovery for custom OpenAI-compatible base URLs", async (
   ).toMatchObject({
     kind: "routes",
     routes: [{ api: provider.api, baseUrl: customBaseUrl }],
+  });
+});
+
+const modelId = "gpt-6.2-sol";
+const profileOrigin = Symbol("profile");
+const manifestModelDefaults = {
+  models: [
+    { id: modelId, compat: { defaultThinkingLevel: "high", [profileOrigin]: true } },
+    { id: "gpt-6.2-astra", compat: { defaultThinkingLevel: "low" } },
+  ],
+} as const;
+
+it("applies platform defaults per static catalog without changing the manifest", async () => {
+  const { buildOpenAIProvider } = await import("./openai-provider.js");
+  const ctx = {
+    config: {},
+    env: {},
+    resolveProviderAuth: vi.fn<ProviderCatalogContext["resolveProviderAuth"]>(),
+    resolveProviderApiKey: vi.fn<ProviderCatalogContext["resolveProviderApiKey"]>(),
+  };
+  for (const provider of [discoveryProvider, buildOpenAIProvider()]) {
+    const read = async (defaults?: ProviderCatalogContext["manifestModelDefaults"]) => {
+      const result = await provider.staticCatalog?.run({ ...ctx, manifestModelDefaults: defaults });
+      if (!result || !("providers" in result)) {
+        throw new Error("expected OpenAI static catalog");
+      }
+      return result.providers.openai?.models.find((row) => row.id === modelId);
+    };
+    const original = await read();
+    const projected = await read(manifestModelDefaults);
+    expect(projected).toStrictEqual({
+      ...original,
+      compat: { ...original?.compat, ...manifestModelDefaults.models[0].compat },
+    });
+    expect((await read())?.compat?.defaultThinkingLevel).toBe("medium");
+  }
+  expect(ctx.resolveProviderAuth).not.toHaveBeenCalled();
+  expect(ctx.resolveProviderApiKey).not.toHaveBeenCalled();
+});
+
+it("projects exact chat defaults independently for each caller of a cached listing", async () => {
+  const { buildOpenAIProvider } = await import("./openai-provider.js");
+  const preview = `${modelId}-preview`;
+  const data = [
+    ...modelRows([modelId, preview, "gpt-6.1-terra"]),
+    { id: "gpt-6.2-astra", capabilities: { chat: false } },
+  ];
+  const first = await runCatalog(Response.json({ data }), { manifestModelDefaults });
+  const alternate = { models: [{ id: modelId, compat: { defaultThinkingLevel: "low" } }] } as const;
+  const second = await runCatalog(
+    undefined,
+    { manifestModelDefaults: alternate },
+    buildOpenAIProvider(),
+  );
+  const plain = await runCatalog(undefined);
+  expect(second.requests).toEqual([]);
+  expect(plain.requests).toEqual([]);
+  expect(second.provider.models.find((model) => model.id === modelId)?.compat).toMatchObject({
+    defaultThinkingLevel: "low",
+  });
+  expect(first.outcomes).toEqual(plain.outcomes);
+  expect(first.outcomes).toMatchObject([{ status: "ready" }]);
+  const row = first.provider.models.find((model) => model.id === modelId);
+  expect(row?.compat).toMatchObject({ defaultThinkingLevel: "high", codeMode: "preferred" });
+  expect(Object.getOwnPropertySymbols(row?.compat ?? {})).toContain(profileOrigin);
+  expect(row?.compat?.supportedReasoningEfforts).toBeUndefined();
+  const variant = first.provider.models.find((model) => model.id === preview);
+  expect(variant).toBeDefined();
+  expect(variant?.compat).toBeUndefined();
+  expect(first.provider.models.find((model) => model.id === "gpt-6.2-astra")).toMatchObject({
+    inference: { chat: false },
+    compat: { defaultThinkingLevel: "medium" },
+  });
+  expect(first.provider).toStrictEqual({
+    ...plain.provider,
+    models: plain.provider.models.map((model) =>
+      model.id === modelId
+        ? { ...model, compat: { ...model.compat, ...manifestModelDefaults.models[0].compat } }
+        : model,
+    ),
+  });
+  const original = plain.provider.models.find((model) => model.id === modelId);
+  expect(original?.compat?.defaultThinkingLevel).toBe("medium");
+});
+
+it.each([
+  ["secretref-managed", undefined, "unavailable", "high"],
+  ["sk-fixture", 503, "unavailable", "high"],
+  ["sk-fixture", 403, "auth-rejected", undefined],
+] as const)("keeps fallback ownership for %s and %s", async (apiKey, status, outcome, level) => {
+  const { provider, outcomes } = await runCatalog(
+    status ? new Response(null, { status }) : undefined,
+    { apiKey, manifestModelDefaults },
+  );
+  expect(outcomes).toMatchObject([{ status: outcome }]);
+  const model = provider.models.find((row) => row.id === modelId);
+  expect(model?.compat?.defaultThinkingLevel).toBe(level);
+});
+
+it("leaves custom platform lookalikes on their original defaults", async () => {
+  const { provider, requests } = await runCatalog(undefined, {
+    baseUrl: "https://api.openai.com.example.invalid/v1",
+    manifestModelDefaults,
+  });
+  expect(requests).toEqual([]);
+  const model = provider.models.find((row) => row.id === modelId);
+  expect(model?.compat?.defaultThinkingLevel).toBe("medium");
+});
+
+it.each([
+  ["openai-chatgpt-responses", undefined],
+  ["openai-responses", "chatgpt-token-sharing"],
+] as const)("keeps %s account listings outside API-key defaults", async (api, authFlow) => {
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ models: [{ slug: modelId, visibility: "list" }] }));
+  const result = await discoveryProvider.catalog?.run({
+    config: {},
+    env: {},
+    manifestModelDefaults,
+    resolveProviderAuth: () => ({ mode: "oauth", authFlow, apiKey: "fixture", source: "profile" }),
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({
+    providers: {
+      openai: {
+        api,
+        models: [{ id: modelId, compat: { defaultThinkingLevel: "medium" } }],
+      },
+    },
+    outcomes: [{ status: "ready" }],
   });
 });

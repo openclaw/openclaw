@@ -52,6 +52,7 @@ import { hasInboundAudio } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import type { FollowupRun } from "./queue.js";
 import type { InternalFollowupRun } from "./queue/types.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 export { resolveModelFallbackOptions } from "./agent-runner-run-params.js";
 
@@ -118,14 +119,11 @@ export function buildThreadingToolContext(params: {
   hasRepliedRef: { value: boolean } | undefined;
 }): InternalChannelThreadingToolContext {
   const { sessionCtx, config, hasRepliedRef } = params;
-  const isRestartSentinelContinuation =
-    sessionCtx.InputProvenance?.kind === "internal_system" &&
-    sessionCtx.InputProvenance.sourceTool === "restart-sentinel";
-  const currentMessageId = isRestartSentinelContinuation
-    ? sessionCtx.ReplyToId
-    : isInternalMessageChannel(sessionCtx.Provider ?? sessionCtx.Surface)
+  const currentMessageId =
+    isInternalMessageChannel(sessionCtx.Provider ?? sessionCtx.Surface) &&
+    sessionCtx.InputProvenance?.kind !== "internal_system"
       ? undefined
-      : (sessionCtx.MessageSidFull ?? sessionCtx.MessageSid);
+      : resolveSessionReplyMessageId(sessionCtx);
   const currentSourceTurnId = readChannelSourceTurnId(sessionCtx);
   const originProvider = resolveOriginMessageProvider({
     originatingChannel: sessionCtx.OriginatingChannel,
@@ -174,10 +172,11 @@ export function buildThreadingToolContext(params: {
 }
 
 export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | undefined {
-  return queued.run.inputProvenance?.kind === "internal_system" &&
-    queued.run.inputProvenance.sourceTool === "restart-sentinel"
-    ? queued.originatingReplyToId
-    : queued.messageId;
+  return resolveSessionReplyMessageId({
+    InputProvenance: queued.run.inputProvenance,
+    ReplyToId: queued.originatingReplyToId,
+    MessageSid: queued.messageId,
+  });
 }
 
 export function buildRunEntryThinking(
@@ -190,13 +189,15 @@ export function buildRunEntryThinking(
       run.thinkLevelOverride === "default"
         ? undefined
         : (override ?? normalizeThinkLevel(sessionThinkLevel)),
+    // A live switch or queued probe can replace the model after admission. Only an
+    // explicit choice should outrank the candidate planner's current profile.
     selected:
-      run.thinkLevel !== undefined
+      run.thinkLevel !== undefined && run.thinkingExplicit !== false
         ? {
             provider: run.provider,
             model: run.model,
             level: override ?? run.thinkLevel,
-            explicit: run.thinkingExplicit !== false,
+            explicit: true,
           }
         : undefined,
     catalog: run.thinkingCatalog,
@@ -473,8 +474,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
   return {
     ...embeddedContext,
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
-    permissionMode: params.run.permissionMode,
-    sessionRoot: params.run.sessionRoot,
     blindPrompt: params.run.blindPrompt,
     agentDir: params.run.agentDir,
     config,

@@ -143,43 +143,8 @@ read_setup_env_value() {
 }
 
 sync_gateway_config() {
-  local allowed_origin_json=""
-  local current_allowed_origins=""
-  local current_public_origin=""
-  local batch_json=""
-
-  if [[ "${OPENCLAW_GATEWAY_BIND}" != "loopback" ]]; then
-    allowed_origin_json="$(printf '["http://localhost:%s","http://127.0.0.1:%s"]' "$OPENCLAW_GATEWAY_PORT" "$OPENCLAW_GATEWAY_PORT")"
-    current_allowed_origins="$(
-      run_prestart_cli config get gateway.controlUi.allowedOrigins 2>/dev/null || true
-    )"
-    current_allowed_origins="${current_allowed_origins//$'\r'/}"
-    if [[ -z "$current_allowed_origins" ]]; then
-      current_public_origin="$(run_prestart_cli config get gateway.publicOrigin 2>/dev/null || true)"
-      if [[ -n "${current_public_origin//[[:space:]]/}" ]]; then
-        allowed_origin_json=""
-        echo "Control UI origins inherit gateway.publicOrigin; leaving allowedOrigins unset."
-      fi
-    fi
-  fi
-
-  batch_json="$(printf '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"%s"}' "$OPENCLAW_GATEWAY_BIND")"
-  if [[ -n "$allowed_origin_json" ]]; then
-    if [[ -n "$current_allowed_origins" && "$current_allowed_origins" != "null" && "$current_allowed_origins" != "[]" ]]; then
-      echo "Control UI allowlist already configured; leaving gateway.controlUi.allowedOrigins unchanged."
-    else
-      batch_json+=",{\"path\":\"gateway.controlUi.allowedOrigins\",\"value\":$allowed_origin_json}"
-    fi
-  fi
-  batch_json+="]"
-
-  run_prestart_cli config set --batch-json "$batch_json" >/dev/null
+  run_prestart_cli config set --batch-json "$(printf '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"%s"}]' "$OPENCLAW_GATEWAY_BIND")" >/dev/null
   echo "Pinned gateway.mode=local and gateway.bind=$OPENCLAW_GATEWAY_BIND for Docker setup."
-  if [[ -n "$allowed_origin_json" ]]; then
-    if [[ -z "$current_allowed_origins" || "$current_allowed_origins" == "null" || "$current_allowed_origins" == "[]" ]]; then
-      echo "Set gateway.controlUi.allowedOrigins to $allowed_origin_json for non-loopback bind."
-    fi
-  fi
 }
 
 run_compose_one_off() {
@@ -267,7 +232,7 @@ wait_for_gateway_health() {
   local deadline=$((SECONDS + timeout_seconds))
   echo "Waiting for gateway health..."
   until openclaw_host_timeout_cmd 15s docker compose "${COMPOSE_ARGS[@]}" \
-    exec -T openclaw-gateway node dist/docker-healthcheck.js >/dev/null 2>&1; do
+    exec -T openclaw-gateway node dist/docker-healthcheck.js </dev/null >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       echo "WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail." >&2
       echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
@@ -864,13 +829,19 @@ else
   echo "Tailscale exposure: Off (use host-level tailnet/Tailscale setup separately)."
   echo "Install Gateway daemon: No (managed by Docker Compose)"
   echo ""
-  run_prestart_cli onboard \
-    --mode local \
-    --no-install-daemon \
-    --gateway-auth token \
-    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-ui \
+  ONBOARD_ARGS=(
+    --mode local
+    --no-install-daemon
+    --gateway-auth token
+    --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN
+    --skip-health
+    --skip-ui
     --suppress-gateway-token-output
+  )
+  if run_prestart_cli onboard --help | grep -F -- "--gateway-bind-display" >/dev/null; then
+    ONBOARD_ARGS+=(--gateway-bind-display "$OPENCLAW_GATEWAY_BIND")
+  fi
+  run_prestart_cli onboard "${ONBOARD_ARGS[@]}"
 fi
 
 echo ""

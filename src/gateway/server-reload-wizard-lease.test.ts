@@ -2,6 +2,7 @@ import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "v
 import { createInfoWarnErrorLogger } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -170,16 +171,14 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
   "finishes %s reload and applies the wizard's successor config without a drain timeout",
   async (kind) => {
     const mixed = kind === "committed mixed";
-    const pluginCommitted = createDeferred();
-    const releasePlugin = createDeferred();
+    const pluginGate = createEnteredGate();
     const reloadPlugins = vi.fn<ManagedGatewayConfigReloaderParams["reloadPlugins"]>(
       async (params) => {
         params
           .prepareConfigEffects({ pluginIds: new Set(["fixture"]), channels: new Set() })
           .retire();
         await params.commitRuntime();
-        pluginCommitted.resolve();
-        await releasePlugin.promise;
+        await pluginGate.hold();
         return {
           runtime: { operationId: "mixed-reload", generation: 1, pluginIds: ["fixture"] },
           activeChannels: new Set(["whatsapp"]),
@@ -212,7 +211,7 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
       if (mixed) {
         firstWrite = fixture.submit(nextConfig, "mixed-plugin-channel", 1);
         firstReload = fixture.wakeReload();
-        await fixture.leaseClock.waitFor(pluginCommitted.promise);
+        await fixture.leaseClock.waitFor(pluginGate.entered);
         expect(fixture.reloader.getCommittedRuntimeConfig?.()).toMatchObject(nextConfig);
       }
       wizard = await runWithGatewayIndependentRootWorkAdmission(
@@ -224,7 +223,7 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
       assert(prompt.step);
       const deferred = fixture.warnings.next("deferring until");
       if (mixed) {
-        releasePlugin.resolve();
+        pluginGate.release();
       } else {
         firstWrite = fixture.submit(nextConfig, "channel-only", 1);
         firstReload = fixture.wakeReload();
@@ -263,7 +262,7 @@ it.each(["committed mixed", "uncommitted channel-only"] as const)(
       expect(fixture.logReload.error).not.toHaveBeenCalled();
       expect(fixture.logReload.warn).not.toHaveBeenCalledWith(expect.stringContaining("timeout"));
     } finally {
-      releasePlugin.resolve();
+      pluginGate.release();
       wizard?.close(new Error("test complete"));
       const stopping = fixture.reloader.stop();
       await vi.advanceTimersByTimeAsync(500);

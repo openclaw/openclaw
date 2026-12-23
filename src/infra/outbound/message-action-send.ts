@@ -30,7 +30,7 @@ import type { AssistantDeliveryTtsFacts } from "../../llm/types.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
-import { resolveOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
+import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
@@ -56,7 +56,11 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
-import { collectAttachmentSources, normalizeSandboxMediaSource } from "./message-action-params.js";
+import {
+  collectAttachmentSources,
+  isLocalMessageMediaSource,
+  normalizeSandboxMediaSource,
+} from "./message-action-params.js";
 import { annotateSourceDelivery } from "./message-action-result-acceptance.js";
 import {
   applySendLocationToActionParams,
@@ -445,15 +449,25 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId,
           target: to,
           currentSessionKey: input.sourceReplySessionKey,
+          ...(input.checkSessionRoute ? { requireExactSession: true } : {}),
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
+  await input.checkSessionRoute?.(outboundRoute, accountId ?? undefined);
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }
+  const sessionRoute = outboundRoute
+    ? {
+        sessionKey: outboundRoute.sessionKey,
+        ...(outboundRoute.threadId !== undefined
+          ? { threadId: String(outboundRoute.threadId) }
+          : {}),
+      }
+    : undefined;
   if (agentId) {
     params["__agentId"] = agentId;
   }
@@ -551,16 +565,24 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       const stagedMediaUrls = await Promise.all(
         mediaUrls.map(async (mediaUrl) => {
           const localPath = resolveLocalMediaPath(mediaUrl);
-          const staged =
+          const workspaceRead =
             localPath &&
-            (workspaceRoots.some((root) =>
+            workspaceRoots.some((root) =>
               isPathInside(path.resolve(root), path.resolve(localPath)),
-            ) ||
-              (input.requesterOrigin && !resolveManagedMediaRoot(localPath)));
-          if (!staged) {
+            );
+          const turnRead =
+            input.requesterOrigin &&
+            (localPath ? !resolveManagedMediaRoot(localPath) : isLocalMessageMediaSource(mediaUrl));
+          if (!workspaceRead && !turnRead) {
             return mediaUrl;
           }
-          return (await resolveOutboundAttachmentFromUrl(mediaUrl, maxBytes, { mediaAccess })).path;
+          const staged = await stageOutboundAttachmentFromUrl(
+            mediaUrl,
+            maxBytes,
+            { mediaAccess },
+            sendPayload.forceDocument,
+          );
+          return staged.path;
         }),
       );
       if (!stagedMediaUrls.every((mediaUrl, index) => mediaUrl === mediaUrls[index])) {
@@ -593,6 +615,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId: accountId ?? undefined,
           handledBy: "plugin",
           payload,
+          ...(sessionRoute ? { sessionRoute } : {}),
           dryRun,
         }),
       });
@@ -667,8 +690,10 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     handledBy: send.handledBy,
     payload: send.payload,
     ...(send.deliveredText ? { deliveredText: send.deliveredText } : {}),
+    ...(send.deliveredPayloads?.length ? { deliveredPayloads: send.deliveredPayloads } : {}),
     toolResult: send.toolResult,
     sendResult: send.sendResult,
+    ...(sessionRoute ? { sessionRoute } : {}),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);

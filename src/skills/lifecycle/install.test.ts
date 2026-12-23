@@ -39,7 +39,7 @@ vi.mock("../../process/exec.js", () => ({
 vi.mock("../loading/plugin-skills.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../loading/plugin-skills.js")>()),
   resolvePluginSkillRoots: () => [],
-  resolvePluginAgentSkillsDirs: () => ["workshop-skills"],
+  resolvePluginAgentSkillsDirs: () => [{ dirName: "workshop-skills", pluginId: "skill-workshop" }],
 }));
 
 vi.mock("../loading/config.js", { spy: true });

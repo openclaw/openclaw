@@ -5,6 +5,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { streamSegmentHasItemId, type ChatStreamSegment } from "../../lib/chat/chat-types.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 
 export type StreamCausalBoundaryState = {
   chatMessages?: unknown[];
@@ -43,9 +44,13 @@ export function lastUserMessageIndex(messages: unknown[], beforeIndex = messages
   return -1;
 }
 
-export function persistedSteerTargetRunId(message: unknown): string | null {
+export function steerTargetRunId(message: unknown): string | undefined {
   const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-  return normalizeOptionalString(metadata?.steerTargetRunId) ?? null;
+  return normalizeOptionalString(metadata?.steerTargetRunId);
+}
+
+export function persistedSteerTargetRunId(message: unknown): string | null {
+  return isPendingSendMessage(message) ? null : (steerTargetRunId(message) ?? null);
 }
 
 function inputBelongsToRun(message: unknown, runId: string) {

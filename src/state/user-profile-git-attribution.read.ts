@@ -1,6 +1,7 @@
 import {
   normalizeGitCoauthorOrganizationIdentity,
   GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
+  OCE_GIT_COAUTHOR_POLICY,
 } from "../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
 import {
   GATEWAY_OWNER_PROFILE_ID,
@@ -11,6 +12,7 @@ import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-syn
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
+import { delegatedProfileProvider } from "./user-profile-delegation.js";
 import { selectEnterpriseGitHubIdentities } from "./user-profile-enterprise-github-identity.js";
 import { projectStoredGitHubIdentities } from "./user-profile-github-projection.js";
 import type {
@@ -63,10 +65,29 @@ export function readUserProfileGitAttribution(
         eb.val<string | null>(null).as("value_json"),
         eb.val<string | null>(null).as("organization_json"),
       ]);
+  // An old header mapping could have populated credit on an OCE profile.
+  // Exclude that credit even for publication before the profile reconnects.
+  const checkDelegation =
+    organizationDefaults &&
+    organizationDefaults !== OCE_GIT_COAUTHOR_POLICY &&
+    tableExists(db, "user_profile_identities");
+  const withProvenance = withPreferences.select((eb) =>
+    checkDelegation
+      ? eb
+          .exists(
+            eb
+              .selectFrom("user_profile_identities as binding")
+              .select("binding.profile_id")
+              .whereRef("binding.profile_id", "=", "profile.id")
+              .where("binding.provider", "=", delegatedProfileProvider),
+          )
+          .as("delegated")
+      : eb.val(0).as("delegated"),
+  );
   const rows = executeSqliteQuerySync(
     db,
     host === "github.com" && tableHasColumn(db, "user_profile_identities", "canonical_login")
-      ? withPreferences
+      ? withProvenance
           .leftJoin("user_profile_identities as identity", (join) =>
             join
               .onRef("identity.profile_id", "=", "profile.id")
@@ -75,7 +96,7 @@ export function readUserProfileGitAttribution(
           )
           .select(["identity.subject", "identity.canonical_login"])
           .orderBy("identity.subject", "asc")
-      : withPreferences.select((eb) => [
+      : withProvenance.select((eb) => [
           eb.val<string | null>(null).as("subject"),
           eb.val<string | null>(null).as("canonical_login"),
         ]),
@@ -98,7 +119,7 @@ export function readUserProfileGitAttribution(
   const creditPairs = new Map(
     rows.map((row) => {
       const organization =
-        !organizationDefaults || row.organization_json === null
+        !organizationDefaults || row.delegated || row.organization_json === null
           ? undefined
           : normalizeGitCoauthorOrganizationIdentity(JSON.parse(row.organization_json));
       return [

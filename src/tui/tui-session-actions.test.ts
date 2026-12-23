@@ -48,7 +48,7 @@ function createHarness({
   context?: HarnessContext | ((state: TuiStateAccess) => HarnessContext);
   chatLog?: ChatLog;
   mockChatMethods?: readonly ChatMockMethod[];
-} = {}) {
+}) {
   const state = createBaseState(stateOverrides);
   const client = makeTuiBackend(backend);
   const tui = makeTui();
@@ -89,7 +89,7 @@ function createHarness({
     spies,
     events: (overrides: Partial<Parameters<typeof createEventHandlers>[0]> = {}) =>
       createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
-    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]> = {}) =>
+    commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
         ...shared,
         ...actions,
@@ -105,28 +105,23 @@ function createHarness({
 }
 const renderChat = (chatLog: ChatLog) => chatLog.render(120).join("\n");
 const mainSession = { key: "agent:main:main", sessionId: "session-main" };
-const description = (
-  session: TuiSessionDescription["session"],
-  defaults: TuiSessionDescription["defaults"] = {},
-) => makeTuiSessionDescription({ session, defaults });
+const description = (session: TuiSessionDescription["session"]) =>
+  makeTuiSessionDescription({ session, defaults: {} });
 const session = (sessionId: string, fields: Record<string, unknown> = {}) => ({
   key: mainSession.key,
   sessionId,
   ...fields,
 });
-const historyResult = (messages: unknown[] = [], fields: Record<string, unknown> = {}) => ({
+const historyResult = (messages: unknown[], fields: Record<string, unknown>) => ({
   messages,
   ...fields,
 });
 const mockHistory = (messages: unknown[] = [], fields: Record<string, unknown> = {}) =>
   vi.fn().mockResolvedValue(historyResult(messages, fields));
-const selectedHistory = (
-  messages: unknown[] = [],
-  sessionId = "session-main",
-  info: Record<string, unknown> = {},
-) => historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
+const selectedHistory = (messages: unknown[], sessionId: string, info: Record<string, unknown>) =>
+  historyResult(messages, { sessionId, sessionInfo: session(sessionId, info) });
 const selectHistoryHarness = (
-  messages: unknown[] = [],
+  messages: unknown[],
   info: Record<string, unknown> = {},
   state: Partial<TuiStateAccess> = {},
 ) =>

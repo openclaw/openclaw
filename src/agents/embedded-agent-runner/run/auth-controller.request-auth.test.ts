@@ -8,6 +8,7 @@ import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import {
+  InactiveAdmittedRunError,
   prepareAgentRunAdmission,
   createOperationalRunInstanceRef,
 } from "../../admitted-run-context.js";
@@ -46,7 +47,7 @@ import * as modelSetup from "./model-setup.js";
 import { createEmbeddedRunProgressController } from "./progress-controller.js";
 import * as dispatchOwner from "./run-attempt-dispatch.js";
 import { prepareEmbeddedRunTransport } from "./runtime-preparation.js";
-import { prepareEmbeddedRunRuntime } from "./runtime.js";
+import * as runtimeOwner from "./runtime.js";
 import * as sessionPromptOwner from "./session-prompt-state.js";
 
 afterEach(() => {
@@ -190,6 +191,7 @@ it.each([
   "session",
   "context",
   "context-stage",
+  "retired",
   "execution",
 ] as const)(
   "owns actual captured account authorization through %s startup and handoff",
@@ -211,7 +213,9 @@ it.each([
       const profileThinking = scenario === "profile-thinking";
       const model = profileThinking
         ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
-        : authState.models.runtime;
+        : directTransport
+          ? { ...authState.models.runtime, parameterCount: 50_000_000_001 }
+          : authState.models.runtime;
       const preparedModelProfile = profileThinking
         ? prepareThinkingProfileFixture({
             provider,
@@ -319,7 +323,17 @@ it.each([
           new Error("fixture context preparation failed"),
         );
       }
-      if (scenario === "execution") {
+      if (scenario === "retired") {
+        const prepare = runtimeOwner.prepareEmbeddedRunRuntime;
+        vi.spyOn(runtimeOwner, "prepareEmbeddedRunRuntime").mockImplementationOnce(
+          async (input) => {
+            const prepared = await prepare(input);
+            admission.close();
+            return prepared;
+          },
+        );
+      }
+      if (scenario === "execution" || scenario === "retired") {
         vi.spyOn(dispatchOwner, "prepareAndDispatchEmbeddedRunAttempt").mockImplementation(
           async () => {
             captures[0]!.handle.assertCurrent();
@@ -331,7 +345,9 @@ it.each([
       }
       let runtime: Awaited<ReturnType<typeof prepareEmbeddedRunTransport>> | undefined;
       let refreshedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunTransport>> | undefined;
-      let admittedRuntime: Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>> | undefined;
+      let admittedRuntime:
+        | Awaited<ReturnType<typeof runtimeOwner.prepareEmbeddedRunRuntime>>
+        | undefined;
       const writers: AsyncDisposable[] = [];
       try {
         const transportInput: Parameters<typeof prepareEmbeddedRunTransport>[0] = {
@@ -380,9 +396,13 @@ it.each([
           notifyExecutionPhase: () => {},
           fallbackConfigured: false,
         };
-        const loopScenario = ["session", "context", "context-stage", "execution"].includes(
-          scenario,
-        );
+        const loopScenario = [
+          "session",
+          "context",
+          "context-stage",
+          "retired",
+          "execution",
+        ].includes(scenario);
         let preparing: Promise<unknown>;
         if (loopScenario) {
           let runParams = { ...transportInput.runParams, sessionFile: "startup-session" };
@@ -438,7 +458,7 @@ it.each([
             }),
           }).finally(() => refresh.close());
         } else if (scenario === "admission" || scenario === "admitted") {
-          preparing = prepareEmbeddedRunRuntime(transportInput).then((result) => {
+          preparing = runtimeOwner.prepareEmbeddedRunRuntime(transportInput).then((result) => {
             admittedRuntime = result;
             return result;
           });
@@ -472,6 +492,9 @@ it.each([
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
             assert(current.preparedModelProfile);
+            expect(current.preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe(
+              "large",
+            );
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
@@ -509,6 +532,10 @@ it.each([
             runtime!.stopRuntimeAuthRefreshTimer();
           }
         } else {
+          if (scenario === "retired") {
+            await expect(preparing).rejects.toBeInstanceOf(InactiveAdmittedRunError);
+            expect(dispatchOwner.prepareAndDispatchEmbeddedRunAttempt).not.toHaveBeenCalled();
+          }
           await expect(preparing).rejects.toThrow(
             scenario === "admission"
               ? "fixture runtime admission denied"
