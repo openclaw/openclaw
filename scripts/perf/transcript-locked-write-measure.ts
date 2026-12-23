@@ -13,7 +13,7 @@
  * Each run creates and removes its own fixture under the checkout's .local directory.
  */
 import assert from "node:assert/strict";
-import { hash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -26,7 +26,6 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { MessageChannel } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SqliteTranscriptSnapshotState } from "../../src/config/sessions/session-accessor.sqlite-read.js";
 import type { LockedTranscriptCommitted } from "../../src/config/sessions/session-message-rewrite.worker.js";
 import type { AgentWorkerOperationContext } from "../../src/state/openclaw-agent-operation-context.js";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
@@ -166,10 +165,7 @@ try {
           { rebuildProjectionSynchronously: true, scheduleProjectionReconcile: false },
         );
       }, options);
-      let snapshot: SqliteTranscriptSnapshotState = {
-        kind: "current",
-        rows: readTranscriptEventRows(database, target.sessionId),
-      };
+      let rows = readTranscriptEventRows(database, target.sessionId);
       let sequence = 0;
       const append = () => {
         let committed: LockedTranscriptCommitted | undefined;
@@ -179,6 +175,11 @@ try {
           committed = value as LockedTranscriptCommitted;
         });
         const index = sequence++;
+        // Match the locked writer's prefix witness and apply only the returned suffix.
+        const prefix = createHash("sha256");
+        for (const row of rows) {
+          prefix.update(JSON.stringify([row.seq, row.eventJson]));
+        }
         withSqliteWorkerOperationAdmission({ port: port1 }, () =>
           backend.execute({
             type: "session.transcript.lock.commit",
@@ -190,7 +191,11 @@ try {
               freshSources: [],
               freshAuthorityPrepared: true,
               sequenced: false,
-              snapshot,
+              snapshot: {
+                kind: "current",
+                digest: { count: rows.length, sha256: prefix.digest("hex") },
+                lastSeq: rows.at(-1)?.seq,
+              },
               options: {
                 message: null,
                 eventId: `appended-${index}`,
@@ -206,9 +211,9 @@ try {
         assert(
           collector.completed &&
             committed?.result?.appended &&
-            committed.snapshot?.kind === "current",
+            committed.snapshot?.kind === "appended",
         );
-        snapshot = committed.snapshot;
+        rows = rows.concat(committed.snapshot.rows);
         collector = undefined;
       };
       append();
@@ -306,9 +311,8 @@ try {
       await setImmediate();
       await setImmediate();
       observer.disconnect();
-      assert(snapshot.kind === "current");
       const stored = readTranscriptEventRows(database, target.sessionId);
-      assert.equal(digest(snapshot.rows), digest(stored));
+      assert.equal(digest(rows), digest(stored));
       assert.equal(stored.length, length + 1 + sequence);
       const ordered = durations.toSorted((a, b) => a - b);
       const sortedCallbacks = callbacks.toSorted((a, b) => a - b);
