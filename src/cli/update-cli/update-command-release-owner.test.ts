@@ -250,6 +250,20 @@ it.each([
     restart: false,
     keep: false,
   },
+  {
+    name: "reconciled and verified restart",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "reconciled",
+    keep: false,
+  },
+  {
+    name: "failed direct startup",
+    tag: "1.0.0",
+    nodeOnly: true,
+    pending: "start-failed",
+    keep: true,
+  },
   { name: "declined downgrade", channel: "stable", declined: true, keep: true },
   { name: "failed update", channel: "stable", failed: true, keep: true },
   { name: "unremovable selector", channel: "stable", blocked: true, keep: true },
@@ -295,12 +309,18 @@ it.each([
         process.exitCode = failed ? 1 : 0;
         if (pending) {
           const run = { runId: createUpdateRun({ trigger: "cli" }).runId, env: process.env };
-          const reconciliation = pending === "reconciliation";
+          const reconciliation = pending === "reconciliation" || pending === "reconciled";
+          const startFailed = pending === "start-failed";
           const result: UpdateRunResult = {
-            status: reconciliation ? "ok" : "skipped",
-            reason: reconciliation ? undefined : "gateway-readiness-unverified",
+            status: reconciliation || startFailed ? "ok" : "skipped",
+            reason: startFailed
+              ? "manual-gateway-start"
+              : reconciliation
+                ? undefined
+                : "gateway-readiness-unverified",
             mode: "npm",
-            steps: reconciliation ? [] : (readinessPending.steps ?? []),
+            steps: reconciliation || startFailed ? [] : (readinessPending.steps ?? []),
+            verification: startFailed ? { serviceRunning: false } : undefined,
             durationMs: 0,
           };
           if (reconciliation) {
@@ -309,6 +329,15 @@ it.each([
               process.env,
               "Service definition needs repair.",
             );
+          }
+          if (pending === "reconciled") {
+            result.steps.push({
+              name: "gateway verification",
+              command: "gateway verification",
+              cwd: "",
+              durationMs: 0,
+              exitCode: 0,
+            });
           }
           await withUpdateCommandTerminalResult(async (registerRun) => {
             registerRun(run);
