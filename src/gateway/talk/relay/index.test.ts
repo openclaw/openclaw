@@ -1691,6 +1691,62 @@ describe("talk realtime gateway relay", () => {
     ).toMatchObject({ talkEvent: { payload: { result: DELIVERED_RESULT, forced: true } } });
   });
 
+  const unsuppressedFinals = [
+    {
+      label: "fully spoken",
+      final: "Photos are added.",
+      expected: [DELIVERED_RESULT, { preferSilent: true }],
+    },
+    {
+      label: "partly spoken",
+      final: "Photos are added.\n\nStorage is fine.",
+      expected: [{ result: "Storage is fine." }, undefined],
+    },
+    {
+      label: "ordinary",
+      final: "Storage is fine.",
+      expected: [{ result: "Storage is fine." }, undefined],
+    },
+  ];
+
+  it.each(unsuppressedFinals)(
+    "prefers silence only for a fully spoken native final: $label",
+    async ({ final, expected }) => {
+      const submitToolResult = vi.fn<RealtimeVoiceBridge["submitToolResult"]>();
+      const { captured, session } = await createRunRelay({
+        supportsToolResultSuppression: false,
+        submitToolResult,
+      });
+      consultCall(captured.request, "call-1", "call-1", "Check the storage");
+      await speakSteeredReply(session, captured.request, "Photos are added.", "run-1");
+
+      await submitResult(session, "call-1", { result: final });
+
+      expect(submitToolResult).toHaveBeenLastCalledWith("call-1", ...expected);
+    },
+  );
+
+  it.each(unsuppressedFinals)(
+    "prefers silence for native calls joined to a forced consult only when fully spoken: $label",
+    async ({ final, expected }) => {
+      const fixture = await createForcedConsultFixture(["native-call"]);
+      await registerRun(fixture.session, fixture.callId, "run-active");
+      await speakSteeredReply(fixture.session, fixture.bridgeRequest, "Photos are added.");
+      fixture.sendUserMessage.mockClear();
+      const acceptance = createDeferred();
+      fixture.submitToolResult.mockReturnValueOnce(acceptance.promise);
+
+      const submission = fixture.submit({ result: final });
+      expect(fixture.submitToolResult).toHaveBeenLastCalledWith("native-call", ...expected);
+      consultCall(fixture.bridgeRequest, "item-late", "late-call", "Can you check this?");
+      acceptance.resolve();
+      await submission;
+
+      expect(fixture.submitToolResult).toHaveBeenLastCalledWith("late-call", ...expected);
+      expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     {
       label: "fully repeated",

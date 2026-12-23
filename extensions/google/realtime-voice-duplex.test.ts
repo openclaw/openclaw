@@ -159,7 +159,7 @@ describe("Google Live Duplex relay", () => {
     await expect(bridge.submitToolResult("call", {}, { willContinue: true })).rejects.toThrow(
       "final result",
     );
-    await bridge.submitToolResult("call", { ok: true });
+    await bridge.submitToolResult("call", { ok: true }, { preferSilent: true });
     expect(socket.send).toHaveBeenCalledWith({
       event_type: "function_result",
       call_id: "call",

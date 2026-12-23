@@ -1066,6 +1066,74 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     });
   });
 
+  it.each([
+    { label: "a consult", model: "gemini-4-live", name: CONSULT, scheduling: "SILENT" },
+    { label: "a consult on a blocking model", model: undefined, name: CONSULT },
+    { label: "another tool", model: "gemini-4-live", name: "lookup" },
+  ])("applies a silent preference to $label", async ({ model, name, scheduling }) => {
+    const bridge = await openBridge({ providerConfig: { model }, onToolCall: vi.fn() });
+    callTool("call-1", name);
+
+    void bridge.submitToolResult("call-1", { result: "ok" }, { preferSilent: true });
+
+    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
+      functionResponses: [
+        {
+          id: "call-1",
+          name,
+          response: { result: "ok" },
+          ...(scheduling ? { scheduling } : {}),
+        },
+      ],
+    });
+  });
+
+  it("does not silence an interim consult result", async () => {
+    const bridge = await openBridge({
+      providerConfig: { model: "gemini-4-live" },
+      onToolCall: vi.fn(),
+    });
+    callTool("call-1", CONSULT);
+
+    void bridge.submitToolResult(
+      "call-1",
+      { status: "working" },
+      { willContinue: true, preferSilent: true },
+    );
+
+    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
+      functionResponses: [
+        {
+          id: "call-1",
+          name: CONSULT,
+          response: { status: "working" },
+          scheduling: "WHEN_IDLE",
+          willContinue: true,
+        },
+      ],
+    });
+  });
+
+  it("keeps a silent consult result silent through a reconnect", async () => {
+    vi.useFakeTimers();
+    const bridge = await connectBridge({
+      providerConfig: { model: "gemini-4-live" },
+      onToolCall: vi.fn(),
+    });
+    disconnectWithTools([{ id: "call-1", name: CONSULT, args: {} }]);
+
+    void bridge.submitToolResult("call-1", { result: "ok" }, { preferSilent: true });
+    expect(session.sendToolResponse).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(250);
+    activate();
+
+    expect(session.sendToolResponse).toHaveBeenCalledExactlyOnceWith({
+      functionResponses: [
+        { id: "call-1", name: CONSULT, response: { result: "ok" }, scheduling: "SILENT" },
+      ],
+    });
+  });
+
   it("fails closed when resumable tool responses exceed the reconnect buffer", async () => {
     vi.useFakeTimers();
     const bridge = await connectBridge({
