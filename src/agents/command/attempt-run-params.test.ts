@@ -6,7 +6,7 @@ import { makeRunAgentAttemptParams } from "./attempt-execution.cli.test-support.
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 import { buildCommonCommandRunParams } from "./attempt-run-params.js";
 
-it("selects the target session profile for internal command deliveries only", () => {
+it("selects the target session profile for identified senders and internal command deliveries only", () => {
   const params: AgentAttemptParams = {
     preparedRunAdmission: createTestPreparedRunAdmission("profile-continuation"),
     providerOverride: "openai",
@@ -55,6 +55,12 @@ it("selects the target session profile for internal command deliveries only", ()
     bootstrapUserProfileId: undefined,
     sessionUserProfileId: undefined,
   });
+  params.opts.inputParticipant = { type: "profile", id: "sending-human" };
+  expect(run()).toMatchObject({
+    bootstrapUserProfileId: "selected-human",
+    sessionUserProfileId: "selected-human",
+  });
+  params.opts.inputParticipant = undefined;
   params.sessionEntry = { ...params.sessionEntry!, spawnedBy: "agent:main:parent" };
   expect(run()).toMatchObject({
     bootstrapUserProfileId: undefined,

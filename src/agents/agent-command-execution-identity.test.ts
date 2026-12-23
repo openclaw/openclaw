@@ -76,6 +76,7 @@ it("removes forged host-owned capabilities from plain-JavaScript ingress", () =>
       senderId: "forged-owner",
       senderIsOwner: true,
     },
+    inputParticipant: { type: "profile", id: "forged-owner" },
   };
 
   expectTypeOf<AgentCommandIngressOpts>().not.toHaveProperty("prepareAssistantTranscriptMessage");

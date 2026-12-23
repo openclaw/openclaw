@@ -10,6 +10,7 @@ import type {
 } from "../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundTargetMode } from "../../channels/plugins/types.public.js";
+import type { SessionParticipantIdentity } from "../../config/sessions/session-participant-identity.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { GatewayUiCommandTarget } from "../../gateway/ui-command-target.types.js";
 import type { ImageContent as LlmImageContent } from "../../llm/types.js";
@@ -99,6 +100,7 @@ export type AgentCommandOpts = {
   execApprovalContinuationTranscriptPromptRange?: ExecApprovalContinuationPromptRange;
   senderIsOwner?: boolean;
   gitContributorProfileId?: string;
+  inputParticipant?: SessionParticipantIdentity;
   allowModelOverride?: boolean;
   toolsAllow?: ToolGrant;
   /** Mode of a restricted session that sent this request; the run calls tools within it. */
@@ -201,6 +203,7 @@ export const AGENT_COMMAND_PUBLIC_INGRESS_DEFAULTS = {
   runtimeContextFragments: undefined,
   senderIsOwner: false,
   gitContributorProfileId: undefined,
+  inputParticipant: undefined,
   pinnedWidgetAuthoring: undefined,
   operationalRunInstance: undefined,
   assertSourceCurrent: undefined,

@@ -119,6 +119,11 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
   });
   expect(initialized.status).toBe("accepted");
   await waitForRun(initialized.runId, 60_000);
+  await fixture.client.request("agents.files.set", {
+    agentId: "main",
+    name: "AGENTS.md",
+    content: "Prefer bullets.\n",
+  });
   const initializedRunId = await sendChatAndWait(
     fixture.client,
     sessionKey,
@@ -192,7 +197,7 @@ it("keeps cache identity through operator, WebChat, completion and restart turns
     return snapshotProviderPrefix("openai-responses", payload);
   });
   expect(prefixes[4]!.history.join("\n")).toContain(childReply);
-  for (let index = 2; index < prefixes.length; index += 1) {
+  for (let index = 1; index < prefixes.length; index += 1) {
     assertStableProviderPrefix(prefixes[index - 1]!, prefixes[index]!, {
       label: `Gateway chat/completion turn ${index + 1}`,
     });
