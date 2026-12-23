@@ -150,11 +150,15 @@ describe("reefOutboundAdapter", () => {
         ).rejects.toMatchObject({
           cause: { reviewOutcome: "pending" },
           retryable: preparedMessageId !== undefined,
+          ...(preparedMessageId ? { retryAfterReview: true } : {}),
         });
       }
     } finally {
       authority.release();
     }
+    await expect(
+      reefMessageAdapter.send.text({ ...message, preparedMessageId: messageId }),
+    ).rejects.toMatchObject({ retryWhenConnected: true });
   });
 
   it("keeps guard availability failures retryable before dispatch", async () => {
