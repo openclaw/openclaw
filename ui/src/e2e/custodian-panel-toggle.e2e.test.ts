@@ -8,6 +8,7 @@ import {
   CUSTODIAN_PANEL_TOGGLE_EVENT,
   HOME_PANEL_TOGGLE_EVENT,
 } from "../components/panel-toggle-contract.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   controlUiSessionUrl,
   installMockGateway,
@@ -285,6 +286,21 @@ suite.define(() => {
       await page.setViewportSize({ width: 1280, height: 850 });
       await expect.poll(width).toBe(360);
       await panel.getByText("Channel repaired.").waitFor();
+
+      await page.setViewportSize({ width: 820, height: 1090 });
+      await evaluateControlUiContext(page, (context) =>
+        context.assistantDock.openSession(
+          { sessionKey: "agent:main:card", agentId: "main", label: "Card chat" },
+          {},
+        ),
+      );
+      const card = sheet.getByRole("button", { name: "Card chat" });
+      await card.waitFor();
+      await sheet.getByRole("button", { name: "Home", exact: true }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      expect(await sheet.isVisible()).toBe(false);
+      await page.goBack();
+      await card.waitFor();
     });
   });
 

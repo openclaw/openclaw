@@ -354,22 +354,22 @@ export function createAssistantPanel(
     if (!context || !sessionPage) {
       return false;
     }
-    return showingTargetSession();
+    return showingTargetSession(destination);
   }
 
-  function showingTargetSession(): boolean {
+  function showingTargetSession(panelDestination: AssistantDestination): boolean {
     const page = resolveUiConversationIdentity(
       homeDefaults,
       props.pageSessionKey,
       props.pageAgentId,
     );
     const target =
-      typeof destination === "string"
+      typeof panelDestination === "string"
         ? homeTarget()
         : resolveUiConversationIdentity(
             homeDefaults,
-            destination.params.sessionKey,
-            destination.params.agentId,
+            panelDestination.params.sessionKey,
+            panelDestination.params.agentId,
           );
     return (
       page.sessionKey === target.sessionKey &&
@@ -388,7 +388,7 @@ export function createAssistantPanel(
     return (
       suppressed() ||
       firstUseHold === "held" ||
-      (destination === "custodian" && homeAsPage() && showingTargetSession()) ||
+      (homeAsPage() && showingTargetSession("home")) ||
       (destination === "custodian" &&
         isSettingsTakeover(
           props.pageRouteId,
@@ -532,9 +532,6 @@ export function createAssistantPanel(
           return false;
         }
         if (homeAsPage() && dockLayout.open) {
-          if (typeof destination !== "string") {
-            destination = builtInDestination;
-          }
           dockLayout.hideWithoutPersisting();
           claimInput("page");
         }
