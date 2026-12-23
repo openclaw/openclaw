@@ -257,9 +257,9 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     for (const { key, namespace } of sources.slice()) {
       if (
         namespace === `workspace-resource-${key}` &&
-        identities.get(key)?.previousHostRoots.length
+        (key === resourceKey || identities.get(key)?.previousHostRoots.length)
       ) {
-        sources.push({ namespace: "workspace-remap-history", key });
+        sources.push({ namespace: `workspace-remap-history-${key}`, key });
       }
     }
     const candidates: Array<{
@@ -286,7 +286,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           record?.version !== 1 ||
           record.workspaceKey !== source.key ||
           !storedPath ||
-          (source.namespace === "workspace-remap-history"
+          (source.namespace === `workspace-remap-history-${source.key}`
             ? typeof record.reservationId !== "string" ||
               entry.key !== remappedHistoryKey(source.key, storedPath, record.reservationId)
             : entry.key !== `${source.key}:${sha256Hex(storedPath)}`)
@@ -294,9 +294,15 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           continue;
         }
         for (const { selected, historyPath } of observations(record)) {
-          const location = physicalPath(historyPath)
-            ? historyPath
-            : source.physicalRoot && path.join(source.physicalRoot, storedPath);
+          if (historyPath === null && source.key !== resourceKey) {
+            continue;
+          }
+          const location =
+            historyPath === null
+              ? undefined
+              : physicalPath(historyPath)
+                ? historyPath
+                : source.physicalRoot && path.join(source.physicalRoot, storedPath);
           if (
             targetRoot &&
             !location &&
@@ -346,10 +352,7 @@ export async function hasHistoricalMemoryQuarantine(env?: NodeJS.ProcessEnv): Pr
       (await historyStore(namespace, env).entries()).some(({ value }) =>
         observations(value).some(({ selected }) => selected.originClass === "untrusted"),
       );
-    if (
-      (await containsQuarantine("workspace-files")) ||
-      (await containsQuarantine("workspace-remap-history"))
-    ) {
+    if (await containsQuarantine("workspace-files")) {
       return true;
     }
     for (const { key, value } of await historyStore("workspace-legacy-snapshots", env).entries()) {
@@ -370,7 +373,8 @@ export async function hasHistoricalMemoryQuarantine(env?: NodeJS.ProcessEnv): Pr
         record?.version === 1 &&
         typeof record.id === "string" &&
         resourceWorkspaceKey("", record.id) === key &&
-        (await containsQuarantine(`workspace-resource-${key}`))
+        ((await containsQuarantine(`workspace-resource-${key}`)) ||
+          (await containsQuarantine(`workspace-remap-history-${key}`)))
       ) {
         return true;
       }

@@ -26,7 +26,8 @@ export type MemoryArtifactProvenance = {
 
 export type MemoryArtifactQuarantineScope = "hash" | "path";
 export type MemoryArtifactProvenanceObservation = MemoryArtifactProvenance & {
-  historyPath?: string;
+  // Null records an explicitly logical observation, not a path under a later host root.
+  historyPath?: string | null;
   historyCreatedAt?: number;
   quarantineMatchScope?: MemoryArtifactQuarantineScope;
   observationSequence?: number;
@@ -148,7 +149,7 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
   const workspaceKey = resourceWorkspaceKey("", resourceId);
   const history = createCorePluginStateKeyedStore<StoredMemoryArtifactProvenance>({
     ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
-    namespace: "workspace-remap-history",
+    namespace: `workspace-remap-history-${workspaceKey}`,
     maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
     overflowPolicy: "reject-new",
   });
@@ -194,9 +195,12 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
       const observationSequence = await allocateMemoryArtifactObservationSequence();
       // The V1 protection follows the resource; the historical write does not.
       const pinned = (record: MemoryArtifactProvenanceObservation) => ({
-        ...(previousHostRoot && !record.historyPath
-          ? { historyPath: path.join(previousHostRoot, current.relativePath) }
-          : {}),
+        historyPath:
+          record.historyPath !== undefined
+            ? record.historyPath
+            : previousHostRoot
+              ? path.join(previousHostRoot, current.relativePath)
+              : null,
         observationSequence,
       });
       const ownCurrent =
@@ -231,7 +235,7 @@ async function preserveMemoryArtifactResourceMappingQuarantine(
       };
       // An absent destination can retire the live row before publish, including on failure.
       // Keep old writes outside the authority and lifetime of the new mapping.
-      if (previousHostRoot && entry.key === `${workspaceKey}:${sha256Hex(current.relativePath)}`) {
+      if (entry.key === `${workspaceKey}:${sha256Hex(current.relativePath)}`) {
         await history.registerIfAbsent(
           remappedHistoryKey(workspaceKey, current.relativePath, current.reservationId),
           value,
@@ -831,7 +835,7 @@ export function toMemoryArtifactProvenanceObservation(
 ): MemoryArtifactProvenanceObservation {
   return {
     ...toPublicProvenance(stored),
-    ...(stored.historyPath ? { historyPath: stored.historyPath } : {}),
+    ...(stored.historyPath !== undefined ? { historyPath: stored.historyPath } : {}),
     ...(stored.quarantineMatchScope ? { quarantineMatchScope: stored.quarantineMatchScope } : {}),
     ...(stored.observationSequence !== undefined
       ? { observationSequence: stored.observationSequence }

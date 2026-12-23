@@ -586,9 +586,13 @@ it.each(["replace", "retire"] as const)(
     }),
 );
 
-it.each(["success", "failure"])(
-  "retains an agent write after the first remapped mirror copy: %s",
-  (outcome) =>
+it.each(
+  ["physical", "omitted", "null"].flatMap((mapping) =>
+    ["success", "failure"].map((outcome) => ({ mapping, outcome })),
+  ),
+)(
+  "retains an agent write after the first remapped mirror copy: $mapping / $outcome",
+  ({ mapping, outcome }) =>
     withStateDirEnv("memory-remap-copy-", async ({ stateDir }) => {
       const workspaceDir = path.join(stateDir, "workspace");
       const oldRoot = path.join(workspaceDir, "memory", "old");
@@ -599,7 +603,7 @@ it.each(["success", "failure"])(
       await store("workspace-resource-identities").register(resourceKey, {
         version: 1,
         id,
-        hostRoot: oldRoot,
+        ...(mapping === "omitted" ? {} : { hostRoot: mapping === "null" ? null : oldRoot }),
       });
       const live = store(`workspace-resource-${resourceKey}`);
       const entryKey = key(resourceKey, relativePath);
@@ -610,10 +614,14 @@ it.each(["success", "failure"])(
         hostRoot: workspaceDir,
       });
       await admitAgentWorkspaceMemoryResource(id);
-      const history = () => listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+      const history = () =>
+        listHistoricalMemoryArtifactWrites({
+          workspaceDir,
+          resourceId: mapping === "physical" ? null : id,
+        });
       const expected = [
         {
-          relativePath: "memory/old/USER.md",
+          relativePath: mapping === "physical" ? "memory/old/USER.md" : relativePath,
           provenance: { ...observation("old-session"), originClass: "agent" },
         },
       ];
@@ -646,6 +654,12 @@ it.each(["success", "failure"])(
       }
       expect(await live.lookup(entryKey)).toBeUndefined();
       expect(await history()).toEqual(expected);
+      expect(await store(`workspace-remap-history-${resourceKey}`).entries()).toHaveLength(1);
+      if (mapping !== "physical") {
+        expect(
+          await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),
+        ).toEqual([]);
+      }
     }),
 );
 

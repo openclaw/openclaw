@@ -110,6 +110,17 @@ function bindWorkspace(access: Partial<AgentWorkspaceAccess> = {}) {
 }
 
 describe("host-owned workspace access", () => {
+  it("retains the declared resource across bridge-only provider restarts", () => {
+    const resource = { version: 1 as const, id: randomUUID(), hostRoot: null };
+    declareAgentWorkspaceAccess(root, resource);
+    const stop = registerAgentWorkspaceAccess(root, provider());
+    expect(workspace().memoryResource).toEqual(resource);
+    stop();
+    bindWorkspace();
+    expect(workspace().memoryResource).toEqual(resource);
+    expect(getAgentWorkspaceMemoryResource(root)).toEqual(resource);
+  });
+
   it("starts a declared node read immediately without V1 admission", async () => {
     const host = provider({ memoryResource: { version: 1, id: randomUUID() } });
     bindWorkspace(host);
