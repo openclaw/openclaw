@@ -130,6 +130,14 @@ describe("zai provider plugin", () => {
         [
           {
             supportsReasoningEffort: true,
+            supportedReasoningEfforts: ["low", "high"],
+            reasoningEffortMap: { off: "low" },
+          },
+          { reasoning_effort: "low" },
+        ],
+        [
+          {
+            supportsReasoningEffort: true,
             supportedReasoningEfforts: ["high"],
             reasoningEffortMap: { off: "none" },
           },
@@ -154,6 +162,12 @@ describe("zai provider plugin", () => {
         }
         if (!("enable_thinking" in expected)) {
           expect(sent).not.toHaveProperty("enable_thinking");
+        }
+        const replacement = { reasoning_effort: "high", enable_thinking: true };
+        capture(undefined, { reasoning: "off", onPayload: () => replacement });
+        expect(replacement).toMatchObject({ ...expected, thinking: { type: "disabled" } });
+        if (!("reasoning_effort" in expected)) {
+          expect(replacement).not.toHaveProperty("reasoning_effort");
         }
       }
     },

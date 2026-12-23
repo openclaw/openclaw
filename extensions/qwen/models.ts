@@ -30,29 +30,33 @@ export const QWEN_36_PLUS_MODEL_ID = "qwen3.6-plus";
 export const QWEN_37_MAX_MODEL_ID = "qwen3.7-max";
 export const QWEN_37_PLUS_MODEL_ID = "qwen3.7-plus";
 const QWEN_38_MODEL_IDS = new Set(["qwen3.8-max", "qwen3.8-flash"]);
+export const QWEN_38_THINKING_LEVEL_IDS = ["off", "low", "medium", "xhigh"] as const;
 
 export function isQwen38ModelId(modelId: string): boolean {
   return QWEN_38_MODEL_IDS.has(modelId.trim().toLowerCase());
 }
 
-export function resolveQwen38Default(provider: string, modelId: string) {
-  if (provider === QWEN_TOKEN_PLAN_PROVIDER_ID) {
+export function resolveQwenDefault(provider: string, modelId: string) {
+  const plan = provider === QWEN_TOKEN_PLAN_PROVIDER_ID;
+  if (!plan && provider !== "qwen") {
+    return undefined;
+  }
+  if (isQwen4MaxModelId(modelId)) {
     return (
-      QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
-      QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId)
-    );
+      plan ? QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS : QWEN_4_MAX_DEFAULT_THINKING_LEVELS
+    ).get(modelId);
   }
-  return provider === "qwen"
-    ? (QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
-        QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId))
-    : undefined;
-}
-
-export function resolveQwen4MaxDefault(provider: string, modelId: string) {
-  if (provider === QWEN_TOKEN_PLAN_PROVIDER_ID) {
-    return QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS.get(modelId);
+  if (!isQwen38ModelId(modelId)) {
+    return undefined;
   }
-  return provider === "qwen" ? QWEN_4_MAX_DEFAULT_THINKING_LEVELS.get(modelId) : undefined;
+  // Selection and omitted-effort requests must agree even when a generated
+  // default is outside this generation's supported levels.
+  const level = plan
+    ? (QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
+      QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId))
+    : (QWEN_38_MAX_DEFAULT_THINKING_LEVELS.get(modelId) ??
+      QWEN_38_FLASH_DEFAULT_THINKING_LEVELS.get(modelId));
+  return QWEN_38_THINKING_LEVEL_IDS.find((id) => id === level);
 }
 
 export function isQwen4MaxModelId(modelId: string): boolean {

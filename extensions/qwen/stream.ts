@@ -33,7 +33,7 @@ import {
   QWEN_TOKEN_PLAN_PROVIDER_ID,
   QWEN_TOKEN_PLAN_CN_BASE_URL,
   QWEN_TOKEN_PLAN_GLOBAL_BASE_URL,
-  resolveQwen4MaxDefault,
+  resolveQwenDefault,
   supportsQwenTokenPlanGlmMaxThinking,
 } from "./models.js";
 
@@ -418,7 +418,7 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     const underlying = ctx.streamFn ?? streamSimple;
     const thinkingLevel =
       ctx.thinkingLevel ??
-      (useWireConstraints ? resolveQwen4MaxDefault(ctx.provider, ctx.modelId) : undefined);
+      (useWireConstraints ? resolveQwenDefault(ctx.provider, ctx.modelId) : undefined);
     const wireSourceApi = ctx.sourceApi;
     return (model, context, options) => {
       if (

@@ -1,7 +1,11 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
+import { QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-flash.generated.js";
+import { QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-3-8-max.generated.js";
 import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-flash.generated.js";
+import { QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-3-8-max.generated.js";
 import { QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/token-plan-qwen-4-max.generated.js";
 import { QWEN_TOKEN_PLAN_CN_BASE_URL, QWEN_TOKEN_PLAN_GLOBAL_BASE_URL } from "./models.js";
 import { createQwenThinkingWrapper, wrapQwenProviderStream } from "./stream.js";
@@ -106,6 +110,29 @@ function readToolMessage(id = "call_1", reasoningContent?: string) {
 }
 
 describe("Qwen streams", () => {
+  it.each([
+    ["qwen", "qwen3.8-max", QWEN_38_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen", "qwen3.8-flash", QWEN_38_FLASH_DEFAULT_THINKING_LEVELS],
+    ["qwen-token-plan", "qwen3.8-max", QWEN_TOKEN_PLAN_QWEN_38_MAX_DEFAULT_THINKING_LEVELS],
+    ["qwen-token-plan", "qwen3.8-flash", QWEN_TOKEN_PLAN_QWEN_38_FLASH_DEFAULT_THINKING_LEVELS],
+  ] as const)(
+    "uses the generated default for omitted effort on %s/%s",
+    (provider, logical, defaults) => {
+      using lookup = vi
+        .spyOn(defaults, "get")
+        .mockImplementation((id) => (defaults.has(id) ? "low" : undefined));
+      const model = createModel("proxy/physical", { provider });
+      const payload = (level?: ThinkingLevel) =>
+        captureProviderPayload(model, level, {}, {}, logical);
+      expect(payload()).toEqual({ enable_thinking: true, reasoning_effort: "low" });
+      expect(payload("medium")).toEqual({ enable_thinking: true, reasoning_effort: "medium" });
+      lookup.mockReturnValue("off");
+      expect(payload()).toEqual({ enable_thinking: false });
+      lookup.mockReturnValue("high");
+      expect(payload()).toEqual({ enable_thinking: true, reasoning_effort: "xhigh" });
+    },
+  );
+
   it.each([
     ["qwen", "qwen-token-plan", QWEN_4_MAX_DEFAULT_THINKING_LEVELS],
     ["qwen-token-plan", "qwen", QWEN_TOKEN_PLAN_QWEN_4_MAX_DEFAULT_THINKING_LEVELS],

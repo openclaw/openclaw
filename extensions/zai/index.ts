@@ -79,7 +79,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
     const turnOff = disableThinking || (disabled && !target);
     // Only the encoder knows whether this route accepted a scalar off value.
     // Restore that decision if a hook edits or replaces the request.
-    let offEffort: "none" | "off" | false | undefined;
+    let offEffort: string | false | undefined;
     const effort =
       target &&
       (allowed.findLast((tier) => tiers.indexOf(tier) <= tiers.indexOf(target)) ?? allowed[0]);
@@ -91,9 +91,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       (payload) => {
         if (turnOff) {
           offEffort ??=
-            payload.reasoning_effort === "none" || payload.reasoning_effort === "off"
-              ? payload.reasoning_effort
-              : false;
+            typeof payload.reasoning_effort === "string" ? payload.reasoning_effort : false;
           payload.thinking = { type: "disabled" };
           if (
             model.compat &&
