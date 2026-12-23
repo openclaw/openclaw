@@ -51,7 +51,7 @@ function errorCode(value: unknown): value is WebSearchToolResultErrorCode {
 }
 function readSearchBlock(value: unknown): SearchBlock | undefined {
   if (!isRecord(value)) {
-    return;
+    return undefined;
   }
   const caller =
     isRecord(value.caller) && value.caller.type === "direct"
@@ -77,7 +77,7 @@ function readSearchBlock(value: unknown): SearchBlock | undefined {
     typeof value.tool_use_id !== "string" ||
     !value.tool_use_id
   ) {
-    return;
+    return undefined;
   }
   const { content } = value;
   if (Array.isArray(content) && content.every(resultRow)) {
@@ -117,7 +117,7 @@ function readSearchCitation(value: unknown): CitationWebSearchResultLocationPara
     typeof value.cited_text !== "string" ||
     typeof value.encrypted_index !== "string"
   ) {
-    return;
+    return undefined;
   }
   return {
     type: value.type,
@@ -137,7 +137,7 @@ function citationSuffix(citations: CitationWebSearchResultLocationParam[]): stri
 function parseEntries(data: string): Entry[] | undefined {
   const parsed = safeParseJson(data);
   if (!Array.isArray(parsed)) {
-    return;
+    return undefined;
   }
   const entries: Entry[] = [];
   for (const item of parsed) {
@@ -148,7 +148,7 @@ function parseEntries(data: string): Entry[] | undefined {
       item.index < 0 ||
       !isRecord(item.block)
     ) {
-      return;
+      return undefined;
     }
     const { block, index } = item;
     if (
@@ -159,13 +159,13 @@ function parseEntries(data: string): Entry[] | undefined {
     ) {
       const citations = block.citations.map(readSearchCitation);
       if (!citations.every((c) => c !== undefined)) {
-        return;
+        return undefined;
       }
       entries.push({ index, block: { type: "text", text: block.text, citations } });
     } else {
       const search = readSearchBlock(block);
       if (!search) {
-        return;
+        return undefined;
       }
       entries.push({ index, block: search });
     }
@@ -257,24 +257,24 @@ export function restoreSearchReplay(
     state.api !== message.api ||
     state.model !== message.model
   ) {
-    return;
+    return undefined;
   }
   const current = scope(model, options);
   if (
     !providerReplayContextMatches(state, current) ||
     state.authProfileHash !== current.authProfileHash
   ) {
-    return;
+    return undefined;
   }
   const entries = parseEntries(state.data);
   if (!entries) {
-    return;
+    return undefined;
   }
   const before = new Map<number, SearchBlock[]>();
   const text = new Map<number, CitedText>();
   for (const { index, block } of entries) {
     if (index > message.content.length) {
-      return;
+      return undefined;
     }
     if (block.type === "text") {
       const visible = message.content[index];
@@ -282,7 +282,7 @@ export function restoreSearchReplay(
         visible?.type !== "text" ||
         visible.text !== block.text + citationSuffix(block.citations)
       ) {
-        return;
+        return undefined;
       }
       text.set(index, block);
     } else {

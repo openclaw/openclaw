@@ -466,9 +466,7 @@ it.each([
           throw new Error("missing registered Messages stream hook");
         }
         const result = await stream(
-          supportsTools === false
-            ? { ...model, compat: { ...model.compat, supportsTools: false } }
-            : model,
+          supportsTools ? model : { ...model, compat: { ...model.compat, supportsTools: false } },
           { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
           { apiKey: "synthetic-router-key", maxTokens: 64 },
         );
