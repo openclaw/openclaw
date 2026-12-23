@@ -1032,7 +1032,8 @@ it.each<NodeSelectionCase>([
     name: "an update beside a node service with its own package",
     service: "separate",
     kept: true,
-    message: /its own copy of OpenClaw.*npx -y openclaw@latest node install --force/u,
+    message:
+      /its own copy of OpenClaw.*keeps running 2026\.12\.21 until a newer version is installed\.$/u,
   },
   {
     name: "a release update beside a node service with its own package",
@@ -1040,7 +1041,8 @@ it.each<NodeSelectionCase>([
     active: "serving",
     service: "separate",
     kept: true,
-    message: /its own copy of OpenClaw.*npx -y openclaw@latest node install --force/u,
+    message:
+      /its own copy of OpenClaw.*keeps running 2026\.12\.21 until a newer version is installed\.$/u,
   },
   {
     name: "a prepared release whose node service still starts the current package",
