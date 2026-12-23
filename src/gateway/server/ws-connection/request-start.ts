@@ -149,9 +149,7 @@ async function grantStarts(): Promise<void> {
         notifyQueueChanged?.();
       });
     }
-    if (current.browserStart?.releaseAt === "start") {
-      current.browserStart.release?.();
-    }
+    current.browserStart?.onStart?.();
     current.grant();
     await new Promise<void>(queueMicrotask);
   }
@@ -219,10 +217,12 @@ type BrowserRequestStart = {
   policy: ReturnType<typeof classifyRequestStart>;
   waiting?: () => boolean;
   release?: () => void;
-  releaseAt?: "start" | "clear";
+  onStart?: () => void;
+  onQueueClearApplied?: () => void;
 };
 
 type BrowserReceipt = {
+  started?: boolean;
   config?: OpenClawConfig;
   key?: string;
   effect?: ReturnType<typeof browserSessionQueueEffect>;
@@ -318,8 +318,9 @@ export function createBrowserStopOrder() {
     const policy = classifyRequestStart(frameBytes, request, browserStop);
     const params = asOptionalRecord(request.params);
     const effect = browserSessionQueueEffect(request.method, params);
-    const orderedEffect = effect !== undefined && effect !== "read";
-    if (policy.independentRead && !orderedEffect) {
+    const startOnly = effect === "start-only";
+    const orderedFamily = effect !== undefined && effect !== "read" && !startOnly;
+    if (policy.independentRead && (effect === undefined || effect === "read")) {
       return { policy };
     }
     policy.independentRead ||= effect === "read" || effect === "download-grants";
@@ -339,7 +340,7 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const before = orderedEffect || (stop && !policy.interrupt) ? pendingStarts : mutations;
+    const before = orderedFamily || (stop && !policy.interrupt) ? pendingStarts : mutations;
     const receipt: BrowserReceipt = effect
       ? { effect, independentRead: policy.independentRead }
       : browserQueueReceipt(request.method, params, getConfig);
@@ -347,7 +348,7 @@ export function createBrowserStopOrder() {
       effect === "read"
         ? []
         : Array.from(before).filter((earlier) =>
-            orderedEffect
+            orderedFamily
               ? earlier.effect === effect
               : !earlier.independentRead &&
                 (!earlier.key ||
@@ -359,25 +360,31 @@ export function createBrowserStopOrder() {
     if (policy.control) {
       pendingControls++;
     }
-    if (!policy.preparation && !effect) {
+    if (!policy.preparation && (!effect || startOnly)) {
       mutations.add(receipt);
     }
+    const release = () => {
+      if (pendingStarts.delete(receipt)) {
+        dependencies.length = 0;
+        if (policy.control) {
+          pendingControls--;
+        }
+        mutations.delete(receipt);
+        notifyQueueChanged?.();
+      }
+    };
     return {
       policy,
       waiting: dependencies.length
-        ? () => dependencies.some((prior) => before.has(prior))
+        ? () => dependencies.some((prior) => before.has(prior) && !(startOnly && prior.started))
         : undefined,
-      releaseAt: removesQueuedInput ? "clear" : "start",
-      release: () => {
-        if (pendingStarts.delete(receipt)) {
-          dependencies.length = 0;
-          if (policy.control) {
-            pendingControls--;
+      onStart: removesQueuedInput
+        ? () => {
+            receipt.started = true;
           }
-          mutations.delete(receipt);
-          notifyQueueChanged?.();
-        }
-      },
+        : release,
+      onQueueClearApplied: removesQueuedInput ? release : undefined,
+      release,
     };
   };
 }

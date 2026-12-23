@@ -228,13 +228,20 @@ const QUEUE_INDEPENDENT_PANEL_READS = new Set([
   "cron.history",
   "cron.runs",
   "cron.status",
+  "diagnostics.lanes",
+  "environments.session.status",
+  "environments.status",
   "exec.approval.get",
   "exec.approval.grants.list",
   "exec.approval.list",
+  "last-heartbeat",
   "mentions.list",
+  "node.list",
   "openclaw.approval.list",
   "plugin.approval.list",
   "plugins.list",
+  "plugins.uiDescriptors",
+  "portal.list",
   "session.discussion.info",
   "session.members.list",
   "session.members.listEvidence",
@@ -250,10 +257,12 @@ const QUEUE_INDEPENDENT_PANEL_READS = new Set([
   "sessions.usage.timeseries",
   "skills.library.list",
   "skills.library.read",
+  "terminal.list",
   "users.listModelAccounts",
   "users.mentionable",
   "users.prefs.get",
   "worktrees.list",
+  "worktrees.sessionOwners",
 ]);
 
 export function browserSessionQueueEffect(
@@ -261,6 +270,11 @@ export function browserSessionQueueEffect(
   params: Record<string, unknown> | undefined,
 ) {
   switch (method) {
+    case "plugins.controlUi.report":
+    case "presence.activity":
+    case "session.typing":
+    case "system-presence":
+      return "start-only";
     case "sessions.subscribe":
       return "roster";
     case "chat.startup":
@@ -289,6 +303,8 @@ export function browserSessionQueueEffect(
   if (
     QUEUE_INDEPENDENT_PANEL_READS.has(method) ||
     (method === "environments.list" && !params?.runtimeId && !params?.includeDesktopSetup) ||
+    (method === "projects.list" && !params?.includeObserved) ||
+    (method === "tools.catalog" && params?.includePlugins === false) ||
     (method === "plugins.inspect" && typeof params?.pluginId === "string") ||
     (method === "chat.startup" && typeof params?.sessionKey === "string") ||
     (method === "chat.pendingInputs.own" && params?.inputIds === undefined)

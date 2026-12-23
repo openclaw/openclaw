@@ -197,6 +197,43 @@ it.each([
     ],
   },
   {
+    removal: "desktop withdrawal",
+    method: "chat.abort",
+    params: withdraw,
+    actions: [
+      ["environments.session.status", { sessionKey: beta, agentId: "research" }],
+      ["environments.status", { environmentId: "node:desktop" }],
+      ["sessions.abort", { key: beta, userInitiated: true }],
+    ],
+  },
+  {
+    removal: "panel refresh during withdrawal",
+    method: "chat.abort",
+    params: withdraw,
+    actions: [
+      ["projects.list", {}],
+      ["node.list", {}],
+      ["portal.list", {}],
+      ["terminal.list", {}],
+      ["tools.catalog", { agentId: "research", includePlugins: false }],
+      ["plugins.uiDescriptors", {}],
+      ["worktrees.sessionOwners", { keys: [key, beta] }],
+      ["diagnostics.lanes", {}],
+      ["last-heartbeat", {}],
+      ["system-presence", { snapshot: true }],
+      [
+        "plugins.controlUi.report",
+        { reports: [{ pluginId: "example", revision: "new", status: "activated" }] },
+      ],
+      ["presence.activity", {}],
+      [
+        "session.typing",
+        { sessionKey: beta, agentId: "research", sessionId: "beta-id", typing: false },
+      ],
+      ["sessions.abort", { key: beta, userInitiated: true }],
+    ],
+  },
+  {
     removal: "withdrawal",
     method: "chat.abort",
     params: withdraw,
@@ -244,6 +281,46 @@ it.each([
     expect(starts.at(-1)).toBe("overlap");
   },
 );
+
+it("orders activity after a withdrawal starts, without waiting for it to apply", async () => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+  });
+  const prepare = createEnteredGate();
+  const apply = createEnteredGate();
+  vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementationOnce(async () => {
+    await prepare.wait();
+    return undefined;
+  });
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, onSessionQueueClearApplied }) => {
+    starts.push(req.id);
+    if (req.id === "withdraw") {
+      await apply.wait();
+      onSessionQueueClearApplied?.();
+    }
+  });
+  const requests = [dispatch("withdraw", "chat.abort", withdraw, "selected")];
+  try {
+    await prepare.entered;
+    requests.push(
+      dispatch("activity", "presence.activity"),
+      dispatch("stop", "sessions.abort", { key: beta, userInitiated: true }),
+      dispatch("question", "question.list"),
+    );
+    await dispatch("before-start", "health");
+    expect(starts).toEqual(["before-start"]);
+    prepare.release();
+    await apply.entered;
+    await dispatch("before-apply", "health");
+    expect(starts).toEqual(["before-start", "withdraw", "activity", "stop", "before-apply"]);
+  } finally {
+    prepare.release();
+    apply.release();
+    await Promise.all(requests);
+  }
+  expect(starts.at(-1)).toBe("question");
+});
 
 it.each([
   {
@@ -305,6 +382,22 @@ it.each([
   ["an approval decision", "approval.resolve", { id: "plugin:example", decision: "deny" }],
   ["a grant revocation", "exec.approval.grants.revoke", { grantId: "grant-example" }],
   ["exec policy initialization", "exec.approvals.get", {}],
+  [
+    "command discovery that reconciles node leases",
+    "commands.list",
+    { sessionKey: beta, scope: "text", includeArgs: true },
+  ],
+  ["a provider usage refresh", "usage.status", {}],
+  ["a question detail that can expire the requester", "question.get", { id: "prompt" }],
+  ["a question refresh that can settle waiters", "question.list", {}],
+  ["a plugin tool factory", "tools.catalog", { includePlugins: true }],
+  ["device identity initialization", "gateway.identity.get", {}],
+  [
+    "desktop environment creation",
+    "environments.session.create",
+    { sessionKey: beta, profileId: "cloud", idempotencyKey: "create" },
+  ],
+  ["browser activity", "presence.activity", {}],
   ["an unknown lookup", "custom.files.list", { sessionKey: beta }],
   ["a child creation", "sessions.create", { key: beta, parentSessionKey: key }],
   ["a group rename", "sessions.groups.rename", { name: "before", to: "after" }],
