@@ -184,7 +184,7 @@ function RunFailure(props: ChatNoticeProps) {
       const timer = recovery.retryTimer;
       if (futureReset && timer) {
         const onRetryRun = recovery.onRetryRun;
-        if (notice.cause?.failoverReason === "rate_limit" && !claudeRateLimit() && onRetryRun) {
+        if (notice.cause?.failoverReason === "rate_limit" && onRetryRun) {
           const arm = timer.prepare(initialRunId, deadline, () => onRetryRun(initialRunId), true);
           if (arm) {
             onSettled(arm);

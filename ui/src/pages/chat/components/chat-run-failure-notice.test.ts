@@ -183,7 +183,7 @@ it("offers a Claude reset only when known, without replaying the saved diagnosti
       openFailureModelPicker: vi.fn(),
     },
   );
-  const prepare = vi.fn(() => vi.fn());
+  const prepare = vi.fn(() => undefined);
   const controls = {
     ...recovery,
     failureActionsRunId: "run-a",
@@ -206,7 +206,7 @@ it("offers a Claude reset only when known, without replaying the saved diagnosti
   drawNotice(timed, controls);
   expect(part("title")?.textContent).toBe("Claude Code’s 5-hour limit reached");
   expect(part("actions")?.textContent).toContain("Try again at ");
-  expect(prepare).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledWith("run-a", resetAt, expect.any(Function), true);
   await vi.advanceTimersByTimeAsync(1_000);
   expect(
     [...container.querySelectorAll(".chat-run-failure__retry")].map((action) => action.textContent),
