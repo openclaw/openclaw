@@ -439,6 +439,7 @@ class ShellScreenLogicTest {
 
   @Test
   fun overviewRecentSessionsLeaveChildSessionsUnderTheirParent() {
+    val recallKey = "agent:main:dashboard:parent:active-memory:0123456789ab"
     val sessions =
       listOf(
         ChatSessionEntry(key = "agent:main:dashboard:parent", updatedAtMs = 1),
@@ -446,10 +447,20 @@ class ShellScreenLogicTest {
         ChatSessionEntry(key = "agent:main:subagent:orphan", updatedAtMs = 2, parentSessionKey = "agent:main:dashboard:unloaded"),
         ChatSessionEntry(key = "agent:main:main", updatedAtMs = 0),
         ChatSessionEntry(key = "agent:main:dashboard:home-child", updatedAtMs = 4, parentSessionKey = "agent:main:main"),
+        ChatSessionEntry(key = recallKey, updatedAtMs = 100),
+        ChatSessionEntry(
+          key = "agent:main:dashboard:fork",
+          updatedAtMs = 1,
+          parentSessionKey = recallKey,
+          createdVia = "operator",
+          spawnDepth = 0,
+          forkedFromParent = true,
+        ),
+        ChatSessionEntry(key = "agent:main:subagent:fork-child", updatedAtMs = 6, parentSessionKey = "agent:main:dashboard:fork"),
       )
 
     assertEquals(
-      listOf("agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
+      listOf("agent:main:dashboard:fork", "agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
       overviewRecentSessions(sessions).map { session -> session.key },
     )
   }
