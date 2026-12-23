@@ -137,6 +137,7 @@ function wrapMiMoStream({
       mapped,
       disabled,
       override,
+      clearsEffort,
       configuredThinking,
       configuredSwitch,
       acceptsEdit,
@@ -176,7 +177,7 @@ function wrapMiMoStream({
         const selected = override && payload.reasoning_effort === override ? override : generated;
         if (selected) {
           payload.reasoning_effort = selected;
-        } else {
+        } else if (!clearsEffort(payload.reasoning_effort)) {
           delete payload.reasoning_effort;
         }
         if (!enabled && configuredSwitch === undefined) {

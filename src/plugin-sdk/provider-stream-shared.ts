@@ -461,6 +461,9 @@ export function resolveOpenAICompatibleEffortTiers<
   const admitted = (value: unknown) =>
     typeof value === "string" && efforts?.includes(value) !== false ? value : undefined;
   const configured = body?.reasoning_effort;
+  // An explicit null removes an inherited effort, even when a provider has
+  // to reapply the disabled switch. A missing field has no such meaning.
+  const clearsEffort = (value: unknown) => configured === null && value === null;
   const override = admitted(configured);
   const templateEffort = admitted(template?.reasoning_effort);
   const aliases = resolveOpenAIReasoningEffortMap(model);
@@ -491,15 +494,14 @@ export function resolveOpenAICompatibleEffortTiers<
     mapped,
     disabled,
     override,
+    clearsEffort,
     configuredThinking: body?.thinking,
     configuredSwitch,
     declared: efforts !== undefined,
     // A proxy may advertise its own identifiers. A native tier still has
     // to pass the model's exclusions unless the selected alias encodes it.
     acceptsEdit: (value: unknown) => {
-      // The body policy keeps null to clear an inherited scalar. Treat only
-      // that explicit clear as intentional, without admitting null as a tier.
-      if (configured === null && value === null) {
+      if (clearsEffort(value)) {
         return true;
       }
       const choices = tiers.some((tier) => tier === value) ? allowed : efforts;

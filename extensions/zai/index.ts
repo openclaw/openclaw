@@ -73,6 +73,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       mapped,
       disabled,
       override,
+      clearsEffort,
       configuredThinking,
       configuredSwitch,
       acceptsEdit,
@@ -130,6 +131,9 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
             payload.thinking = { type: enabled ? "enabled" : "disabled" };
           }
           applySwitch(payload, enabled);
+          if (clearsEffort(scalar)) {
+            return;
+          }
           const selected = applied ?? (!enabled && offEffort);
           if (selected) {
             payload.reasoning_effort = selected;
@@ -176,11 +180,10 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       (payload, restore) => {
         const scalar = payload.reasoning_effort;
         const admitted = acceptsEdit(scalar);
-        // An optional switch can be turned off by a hook through the switch
-        // itself or an admitted disabled scalar. Keep the two fields in sync.
+        // A hook can disable the generated switch directly or through a
+        // scalar. Only optional routes can honor that edit.
         if (
           reasoningEffort &&
-          !offTarget &&
           !turnOff &&
           !effort &&
           configuredSwitch === undefined &&
@@ -189,8 +192,12 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
             ? switchDisabled(payload)
             : admitted && (scalar === "off" || scalar === "none"))
         ) {
-          applySwitch(payload, false);
-          payload.thinking = { type: "disabled" };
+          if (offTarget) {
+            restore();
+          } else {
+            applySwitch(payload, false);
+            payload.thinking = { type: "disabled" };
+          }
           return;
         }
         if (

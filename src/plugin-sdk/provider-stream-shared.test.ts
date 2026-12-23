@@ -42,6 +42,22 @@ it("keeps proxy overrides distinct from generated effort tiers", () => {
   }
 });
 
+it("keeps a configured null effort distinct from an omitted or edited scalar", () => {
+  for (const configured of [null, undefined, "high"]) {
+    const plan = resolveOpenAICompatibleEffortTiers(
+      { compat: { supportedReasoningEfforts: ["high"] } },
+      "off",
+      ["high"],
+      "off",
+      { extra_body: { reasoning_effort: configured } },
+    );
+    expect(plan.clearsEffort(null)).toBe(configured === null);
+    expect(plan.acceptsEdit(null)).toBe(configured === null);
+    expect(plan.clearsEffort(undefined)).toBe(false);
+    expect(plan.clearsEffort("high")).toBe(false);
+  }
+});
+
 it("intersects declared aliases with every subset of account efforts", () => {
   const tiers = ["low", "high", "xhigh"] as const;
   for (let mask = 0; mask < 1 << tiers.length; mask++) {
@@ -54,6 +70,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     expect(aliased.acceptsEdit("xhigh")).toBe(supportedReasoningEfforts.includes("xhigh"));
     expect(aliased).toEqual({
       acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
       switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
       declared: true,
@@ -66,6 +83,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
     expect(hidden.acceptsEdit("xhigh")).toBe(false);
     expect(hidden).toEqual({
       acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
       switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
       declared: true,
@@ -94,6 +112,7 @@ it("intersects declared aliases with every subset of account efforts", () => {
       ),
     ).toEqual({
       acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
       switchDisabled: expect.any(Function),
       applySwitch: expect.any(Function),
       mapped: undefined,

@@ -337,32 +337,39 @@ describe("zai provider plugin", () => {
     },
   );
 
-  it.each(["none", "off"])(
-    "aligns an optional GLM switch with an admitted %s edit",
-    async (effort) => {
-      for (const direct of [false, true]) {
-        const send = await createStreamCapture(
-          {
-            model: {
-              ...createGlm47Template(),
-              id: "glm-5.2",
-              compat: { supportedReasoningEfforts: [effort, "low"] },
-            },
-            thinkingLevel: "high",
+  it.each([
+    ["glm-5.2", "none", "low"],
+    ["glm-5.2", "off", "low"],
+    ["glm-5.3", "none", "custom-tier"],
+    ["glm-5.3", "off", "custom-tier"],
+  ] as const)("keeps the %s switch consistent after a %s edit", async (id, effort, other) => {
+    for (const direct of [false, true]) {
+      const send = await createStreamCapture(
+        {
+          model: {
+            ...createGlm47Template(),
+            id,
+            compat: { supportedReasoningEfforts: [effort, other] },
           },
-          direct,
-        );
-        const result = send(undefined, {
-          reasoning: "high",
-          onPayload: (payload) => {
-            assert(payload && typeof payload === "object");
-            Object.assign(payload, { reasoning_effort: effort });
-          },
-        });
+          thinkingLevel: "high",
+        },
+        direct,
+      );
+      const result = send(undefined, {
+        reasoning: "high",
+        onPayload: (payload) => {
+          assert(payload && typeof payload === "object");
+          Object.assign(payload, { reasoning_effort: effort });
+        },
+      });
+      if (id === "glm-5.3") {
+        expect(result).toHaveProperty("thinking.type", "enabled");
+        expect(result).not.toHaveProperty("reasoning_effort");
+      } else {
         expect(result).toMatchObject({ reasoning_effort: effort, thinking: { type: "disabled" } });
       }
-    },
-  );
+    }
+  });
 
   it("restores a configured disabled GLM switch after an in-place edit to an admitted turn", async () => {
     const capture = await createStreamCapture({
