@@ -259,10 +259,12 @@ export async function runDoctorSessionSqlite(
     if (options.invocationPurpose === "startup" && targets.length > 0) {
       await repairEntryStates(targets);
     }
-    await reconcileSessionSqliteMigrationPublications({
-      env,
-      trustedTargets: targets.map(createMigrationTargetInput),
-    });
+    if (!bulkImport) {
+      await reconcileSessionSqliteMigrationPublications({
+        env,
+        trustedTargets: targets.map(createMigrationTargetInput),
+      });
+    }
     historicalSources = collectHistoricalArchiveSources({ cfg, env });
     historicalArchives = historicalSources.sources;
   }

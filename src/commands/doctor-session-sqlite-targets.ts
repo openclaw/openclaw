@@ -40,6 +40,7 @@ import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openc
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { backupBulkSessionSources, bulkSessionSources } from "./doctor-session-sqlite-bulk.js";
 import type { HistoricalArchiveSources } from "./doctor-session-sqlite-discovery.js";
+import { reconcileSessionSqliteMigrationPublications } from "./doctor-session-sqlite-restore.js";
 import type {
   DoctorSessionSqliteMode,
   DoctorSessionSqliteOptions,
@@ -135,6 +136,11 @@ export async function prepareDoctorSessionSqliteTargets(
       );
       const sources = bulkSessionSources(targets, "import");
       if (sources) {
+        params.authority.assertCurrent();
+        await reconcileSessionSqliteMigrationPublications({
+          env: params.env,
+          trustedTargets: resolved.targets.map(createMigrationTargetInput),
+        });
         await backupBulkSessionSources(sources, targets, params.authority);
         bulkImport = true;
       }

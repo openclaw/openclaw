@@ -131,7 +131,7 @@ it.each([
   },
 );
 
-it("checks existing chat backups and needs space only for the missing copy on retry", async ({
+it("checks existing chat backups and resumes an interrupted index archive on retry", async ({
   onTestFinished,
 }) => {
   const { env, stateDir, sessionDir, storePath, transcriptPath, unreferencedJsonlPath } =
@@ -170,7 +170,8 @@ it("checks existing chat backups and needs space only for the missing copy on re
   expect(result.totals.validatedTranscriptEvents).toBe(2);
   expect(fs.readFileSync(copy)).toEqual(index);
   expect(fs.readFileSync(path.join(backup, "history.jsonl.bak"))).toEqual(transcript);
-  fs.copyFileSync(copy, storePath);
+  const archivedIndex = result.targets[0]!.archivedLegacyStoreFiles![0]!;
+  fs.linkSync(archivedIndex, storePath);
   expect((await retry()).totals).toMatchObject({
     validatedEntries: 1,
     validatedTranscriptEvents: 2,
