@@ -1,3 +1,4 @@
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { expect, it, vi } from "vitest";
 import reefChannelEntry from "../index.js";
 import { reefPlugin } from "./channel.js";
@@ -37,7 +38,17 @@ it("normalizes an origin-wide relay endpoint", () => {
 
 it("keeps config mutation off the agent message surface and gates owner commands", async () => {
   const registerCommand = vi.fn();
-  reefChannelEntry.register({ registrationMode: "tool-discovery", registerCommand } as never);
+  const registerGatewayMethod = vi.fn();
+  reefChannelEntry.register(
+    createTestPluginApi({
+      registrationMode: "tool-discovery",
+      registerCommand,
+      registerGatewayMethod,
+    }),
+  );
+  expect(registerGatewayMethod).toHaveBeenCalledWith("reef.friend.request", expect.any(Function), {
+    scope: "operator.admin",
+  });
   expect(registerCommand).toHaveBeenCalledOnce();
   const command = registerCommand.mock.calls[0]![0];
   expect(command).toMatchObject({ name: "reef", requireAuth: true, exposeSenderIsOwner: true });

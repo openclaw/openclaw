@@ -726,10 +726,6 @@ export function enqueueSessionEventForHost(
     const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
-    const review = options.internalPluginId ? options.workerReview : undefined;
-    if (review) {
-      ctx.BodyForAgent = `${promptText}\n\nTo request a revision of this result from ${review.assignment.target.sessionKey}, use sessions_send with mode="followup" and revisionOf="${review.resultId}". Omit revisionOf for other messages.`;
-    }
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -814,7 +810,6 @@ export function enqueueSessionEventForHost(
         internalEventExecution: {
           ...interactionExecution,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
-          workerReview: review,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

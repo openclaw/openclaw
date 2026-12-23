@@ -23,7 +23,10 @@ const toggle = (label: string, onChange: (checked: boolean) => void, checked = f
 const keydown = (target: Element, key: string) =>
   target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
-function mountMenu() {
+async function mountMenu(scenario: string) {
+  const { ChatComposerPlusMenu: ColdMenu } = await vi.importActual<
+    typeof import("./chat-composer-plus-menu.tsx")
+  >(`./chat-composer-plus-menu.tsx?cold=${scenario}.tsx`);
   const onChange = vi.fn();
   let setMenu!: Setter<ChatComposerPlusMenuProps>;
   const view = mountSolid(() => {
@@ -37,7 +40,7 @@ function mountMenu() {
     return (
       <>
         <input aria-label="Other field" />
-        <ChatComposerPlusMenu menu={menu()} />
+        <ColdMenu menu={menu()} />
       </>
     );
   });
@@ -73,7 +76,7 @@ it.each(["keyboard", "last", "pointer", "external", "closed", "reopened"] as con
         imported.resolve();
       }
     });
-    const view = mountMenu();
+    const view = await mountMenu(mode);
     view.trigger.focus();
     if (mode === "pointer") {
       view.trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
@@ -154,7 +157,7 @@ it("keeps the menu open and retries a failed content load", async () => {
   vi.doMock("./chat-composer-plus-menu-content.tsx", () => {
     throw new Error("Menu chunk could not be loaded");
   });
-  const view = mountMenu();
+  const view = await mountMenu("retry");
   view.trigger.click();
   await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
   expect(view.panel.matches(":popover-open")).toBe(true);
@@ -167,7 +170,7 @@ it("keeps the menu open and retries a failed content load", async () => {
 });
 
 it("offers attachment actions while the capability menu is still initializing", async () => {
-  const view = mountMenu();
+  const view = await mountMenu("attachments");
   const initialize = vi.fn();
   const open = vi.fn();
   view.setMenu((current) => ({

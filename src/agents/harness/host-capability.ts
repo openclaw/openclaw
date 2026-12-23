@@ -43,6 +43,10 @@ import {
   retainAdmittedRunBeforeToolCallRecovery,
 } from "../admitted-run-context.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agent-tools.async.js";
+import {
+  findSkillReadMatch,
+  recordSkillUsed,
+} from "../agent-tools.before-tool-call.diagnostics.js";
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { log } from "../embedded-agent-runner/logger.js";
@@ -733,6 +737,21 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       });
     },
     runBeforeToolCall,
+    recordNativeSkillUse: (use) => {
+      if (lifetime.signal.aborted) {
+        return;
+      }
+      const ctx = hookContextForOperation(use.cwd === undefined ? undefined : { cwd: use.cwd });
+      const match = findSkillReadMatch(use.path, ctx);
+      if (match) {
+        recordSkillUsed({
+          ctx,
+          match: { ...match, activation: use.activation },
+          toolName: use.toolName,
+          toolCallId: use.toolCallId,
+        });
+      }
+    },
     requestApproval: async (request) => {
       assertActive();
       request.signal?.throwIfAborted();

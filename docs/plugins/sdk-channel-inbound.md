@@ -66,6 +66,13 @@ by itself admit a bot-authored turn.
 Quotes of the bot's own messages keep their text and skip their media. To change that, set
 `suppressSelfQuoteBody: true` or `suppressSelfQuoteMedia: false`.
 
+To display the quoted message ID in the Control UI, set the optional
+`MsgContext.ExternalReply` to `{ channelLabel, messageId }` only after your adapter's
+quote visibility policy permits showing the immediate parent's ID. Omit the field
+if the parent is hidden or its ID is unknown. Both strings must be nonempty after
+trimming. The limits are 80 UTF-16 code units for the channel label and 256 for
+the message ID. OpenClaw saves this attribution in the transcript for display only.
+
 ### Command authorization
 
 Call `await resolveCommandAuthorizationAsync(...)` from
