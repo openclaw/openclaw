@@ -14,6 +14,7 @@ import {
 } from "./client-credential-migration-data.js";
 import { resolveStateClientCredentialEnvironment } from "./client-credential-paths.js";
 import {
+  ClientCredentialDatabaseMismatchError,
   readClientCredentialReceipt,
   writeClientCredentialReceipt,
 } from "./client-credential-readiness.js";
@@ -252,9 +253,7 @@ export function bindFreshClientCredentialStore(
       (previousSource && !samePostgresBootstrap && !pristineSqliteBootstrap) ||
       (previousFile && !sameSharedFile && !pristineSqliteBootstrap)
     ) {
-      throw new Error(
-        "Existing client credentials belong to a previous shared database; run openclaw doctor --fix.",
-      );
+      throw new ClientCredentialDatabaseMismatchError();
     }
     const receipt: ClientCredentialReceipt = {
       format: 1,

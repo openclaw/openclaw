@@ -142,7 +142,9 @@ function expectSqliteRebindRefused(f: ReturnType<typeof fixture>) {
   fs.renameSync(f.sourcePath, `${f.sourcePath}.previous`);
   using source = openNodeSqliteDatabase(f.sourcePath);
   createSqliteSource(source, 23);
-  expect(() => bind(source, f)).toThrow(/previous shared database/);
+  expect(() => bind(source, f)).toThrow(
+    /previous shared database.*[Rr]estore.*matching.*full backup/,
+  );
   expect(localSnapshot(f.env)).toEqual(previous);
   expect(source.prepare("SELECT value FROM bootstrap_sentinel").get()).toEqual({ value: 23 });
 }

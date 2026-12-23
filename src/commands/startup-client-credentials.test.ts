@@ -541,6 +541,18 @@ describe("automatic client credential preparation", () => {
     expect(fs.readFileSync(fixture.local)).toEqual(bytes);
   });
 
+  it("keeps the recovery advice when an empty database replaces the shared store", async () => {
+    const fixture = await bootstrap();
+    const bytes = fs.readFileSync(fixture.local);
+    fs.renameSync(fixture.shared, `${fixture.shared}.previous`);
+    fs.writeFileSync(fixture.shared, "");
+
+    await expect(fixture.prepare()).rejects.toThrow(
+      /previous shared database.*[Rr]estore.*matching.*full backup/,
+    );
+    expect(fs.readFileSync(fixture.local)).toEqual(bytes);
+  });
+
   it("preserves the local credentials when the source generation does not match", async () => {
     const fixture = await bootstrap();
     changeRecordedFile(fixture.env, "ino");
