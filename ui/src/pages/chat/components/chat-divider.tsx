@@ -20,6 +20,7 @@ import {
 import { formatTimeMs } from "../../../lib/format.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
@@ -144,7 +145,9 @@ function NoticeBody(props: { text: string }) {
         >
           <p>
             {notice[1]}
-            <SessionLink sessionKey={notice[2]} label={t("tabs.chat")} />
+            <Show when={parseAgentSessionKey(notice[2])} fallback={t("tabs.chat")}>
+              <SessionLink sessionKey={notice[2]} label={t("tabs.chat")} />
+            </Show>
             {notice[3]}
           </p>
         </div>

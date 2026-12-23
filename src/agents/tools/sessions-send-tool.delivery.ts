@@ -315,7 +315,10 @@ export async function trySessionsSendActiveRunDelivery(
                 .then(({ noticeUndeliveredSend }) =>
                   noticeUndeliveredSend(
                     context,
-                    { sessionKey: params.sessionStoreTarget.canonicalKey },
+                    {
+                      sessionKey: params.sessionStoreTarget.canonicalKey,
+                      agentId: params.sessionStoreTarget.agentId,
+                    },
                     {
                       provenance: inputProvenance,
                       sourceAgentId: caller?.agentId,
