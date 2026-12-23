@@ -228,7 +228,9 @@ public enum OpenClawChatTheme {
         let isBrand = accent.map { UIColor($0) == OpenClawIOSBrand.accent } ?? true
         let base = isBrand && scheme == .dark ? self.desktopAccent(in: scheme) : accent ?? self.accent
         let surfaces = [
-            self.userBubbleSurface(in: scheme, accent: accent), self.resourceSurface(in: scheme, accent: accent),
+            self.userBubbleSurface(in: scheme, accent: accent),
+            self.resourceSurface(in: scheme, accent: accent),
+            Color(uiColor: scheme == .dark ? IOSPalette.darkRaisedSurface : IOSPalette.lightMutedSurface),
         ]
         var link = base
         for share in stride(from: 0.2, through: 0.95, by: 0.05) {
@@ -239,8 +241,8 @@ public enum OpenClawChatTheme {
     }
 
     static func resourceSurface(in scheme: ColorScheme, accent: Color?) -> Color {
-        (scheme == .dark ? Color(uiColor: IOSPalette.darkRaisedSurface) : .white)
-            .mix(with: accent ?? self.accent, by: scheme == .dark ? 0.2 : 0.1, in: .device)
+        (scheme == .dark ? Color(uiColor: IOSPalette.darkMutedSurface) : .white)
+            .mix(with: accent ?? self.accent, by: scheme == .dark ? 0.08 : 0.1, in: .device)
     }
 
     private static func contrast(_ first: Color, _ second: Color) -> Double {

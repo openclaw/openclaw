@@ -222,10 +222,12 @@ struct ChatTranscriptTypographyTests {
                 green: Double(hex >> 8 & 255) / 255,
                 blue: Double(hex & 255) / 255)
             for scheme in [ColorScheme.light, .dark] {
+                let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
                 let link = OpenClawChatTheme.messageLink(in: scheme, accent: accent)
                 for surface in [
                     OpenClawChatTheme.userBubbleSurface(in: scheme, accent: accent),
                     OpenClawChatTheme.resourceSurface(in: scheme, accent: accent),
+                    Color(uiColor: UIColor(OpenClawChatTheme.assistantBubble).resolvedColor(with: traits)),
                 ] {
                     let light = [link, surface].map(OpenClawChatTheme.relativeLuminance).sorted()
                     #expect((light[1] + 0.05) / (light[0] + 0.05) >= 4.5)
