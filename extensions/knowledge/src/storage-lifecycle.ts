@@ -39,15 +39,14 @@ export class StorageLifecycle extends StorageEdits {
     if (!input.reason.trim()) {
       throw new Error("Invalid correction input: /reason: must not be blank");
     }
-    const { kind, ...replacement } = input.replacement;
     return this.publish(
       {
-        ...replacement,
+        ...input.replacement,
         requestId: input.requestId,
         expectedVaultId: input.expectedVaultId,
         expectedOntologyFingerprint: input.expectedOntologyFingerprint,
       },
-      kind,
+      input.replacement.kind,
       access,
       actor,
       input,

@@ -177,9 +177,11 @@ export class StoragePublication extends StorageJournal {
     const redirects = mergeRedirects(data.records);
     const priorClaim = corrected && effectiveRecord(corrected, redirects);
     // SAFETY: Full writes pass their schema. Compact corrections expand only after fencing a claim of the same kind.
-    const input = ("body" in draft ? draft : claimCorrectionWrite(priorClaim!, draft)) as SavePage &
-      ClaimInput &
-      RelationshipInput;
+    const input = (
+      priorClaim && "kind" in draft && draft.kind === "claim"
+        ? claimCorrectionWrite(priorClaim, draft, path.join(this.config.root, scope))
+        : draft
+    ) as SavePage & ClaimInput & RelationshipInput;
     const allowed = batch
       ? []
       : this.store.withDatabase((db) =>

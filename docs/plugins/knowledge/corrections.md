@@ -26,7 +26,18 @@ You can also identify the target with `id`, `expectedRevision`, `expectedHash`,
 `expectedOntologyFingerprint` and an optional `expectedVaultId`. Use only
 one form per request.
 
-Include a fresh `requestId`, a nonblank `reason` and a same-kind `replacement`.
+Include a nonblank `reason` and a same-kind `replacement`. Knowledge generates
+a `requestId` and returns it in the receipt. To recover across calls if the reply
+is lost, supply a fresh lowercase UUID up front and reuse it with the same input.
+
+- To correct a claim from a saved document, read the source page with
+  `knowledge_record` and `includeEvidence: true`. Send
+  `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
+  Use the new evidence's `source` ID and the lines that support the change.
+  Knowledge looks up the file, hash and attribution. Supply `attribution` if
+  the citations lack a common attribution. The title defaults to the claim
+  text, `assertion_origin` to `source`, and `claim_kind` and `entities` to their
+  previous values. Include other fields you need, such as `due_at` for a deadline.
 
 - For a claim date change, send
   `{kind: "claim", occurred_at: "2025-02-03"}`. Knowledge keeps the other fields and

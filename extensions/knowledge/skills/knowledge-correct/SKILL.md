@@ -36,26 +36,25 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
 ## Apply the right operation
 
 - **Claim or explicit relationship correction:** find the active record with
-  `knowledge_grep`. Call `knowledge_correct` with a fresh `requestId`, a reason
-  and the selected hit's `correctionRef` copied unchanged. Omit the ID and
-  expected fields when using this reference. If using explicit fields, supply
-  the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
-  ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
-  exact new statement (up to 500 characters). Keep its original capitalization,
-  including the first letter of a passage copied mid-sentence. Knowledge verifies
-  the quotation, saves it as the replacement body and evidence, and keeps the
-  claim kind and subject links. Use a complete replacement for a belief or when fields such
-  as the owner, deadline or dependencies must change or carry forward.
-  For a date-only claim correction, send
-  `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
-  the authored body, assertion fields and retained evidence. Supply evidence
-  only if the citations should change. Other corrections use a complete
-  same-kind create payload without inner fences. Read the full authored body
-  with `offset: 0` and follow `nextOffset` when reusing its text. In Code Mode
-  forward citations from `knowledge_record` without `excerpt`, `excerptTruncated`
-  or `verified`.
-  Reuse the original request and UUID after an interruption.
-  The operation supersedes the original and publishes the replacement together.
+  `knowledge_grep`. Pass the selected hit's `correctionRef` unchanged as the
+  only target, a reason and a replacement. Knowledge generates the request ID.
+  To recover across calls after an interruption, supply a fresh UUID up front
+  and reuse it with identical input. The operation supersedes the original and
+  publishes the replacement together.
+  - For a saved document, cite the supporting lines from `knowledge_record`
+    with `includeEvidence: true`. Use
+    `{kind: "claim", body, evidence: [{source, start_line, end_line}]}`.
+    Knowledge keeps the claim kind and subject links by default. Include any
+    other fields the new claim needs, such as `due_at` for a deadline.
+  - For a plain statement from the current user, use
+    `{kind: "claim", userExcerpt: "..."}` with up to 500 verbatim characters.
+    Knowledge verifies the quote and keeps the claim kind and subject links.
+  - For an event date alone, use `{kind: "claim", occurred_at: "YYYY-MM-DD"}`.
+    This keeps the text and citations.
+  - For other changes, use the same kind's create fields without inner fences.
+    Read the authored body starting at `offset: 0` when reusing its text.
+    Set `assertion_origin` for a belief or inference. It defaults to `source`
+    for a new claim body.
 - **Replaced by a claim that already exists:** call `knowledge_supersede` with
   the existing claim as `by` and the earlier claims' fences in `superseded`
   instead of correcting, which would write a duplicate of the replacement. The

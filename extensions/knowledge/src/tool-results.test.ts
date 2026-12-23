@@ -802,6 +802,43 @@ it("binds a correction reference to the selected active record and its search sc
   expect(current.correctionRef).not.toBe(hit.correctionRef);
 });
 
+it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
+  const s = await seeded({
+    claim_kind: "commitment",
+    body: "Delivery by May 15.",
+    due_at: "2027-05-15",
+  });
+  const body = "Delivery by May 22.";
+  const attribution = "Project notes";
+  const page = await s.page("Updated schedule", "meeting", {
+    source: { text: `Schedule\n${body}`, attribution },
+  });
+  const { evidence } = await s.tool("knowledge_record", { id: page.id, includeEvidence: true });
+  const [hit] = (await s.tool("knowledge_grep", { query: "Delivery", kind: "claim" })).hits;
+  const citation = { source: evidence[0].source, start_line: 2, end_line: 2 };
+  const input = {
+    correctionRef: hit.correctionRef,
+    reason: "Delivery moved",
+    replacement: { kind: "claim", body, due_at: "2027-05-22", evidence: [citation] },
+  };
+  const receipt = await s.tool("knowledge_correct", input);
+  expect(await s.detail(receipt.id)).toMatchObject({
+    title: body,
+    metadata: {
+      supersedes: s.claim.id,
+      claim_kind: "commitment",
+      due_at: "2027-05-22",
+      assertion_origin: "source",
+      entities: [s.project.id, s.person.id],
+      attribution,
+      evidence: [{ ...citation, path: evidence[0].path, sha256: evidence[0].sha256, attribution }],
+    },
+  });
+  expect(await s.tool("knowledge_correct", { ...input, requestId: receipt.requestId })).toEqual(
+    receipt,
+  );
+});
+
 it("corrects an active claim with fences copied from one scoped search", async () => {
   const s = await seeded();
   const query = { query: "option", kind: "claim" };

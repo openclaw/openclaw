@@ -549,7 +549,7 @@ export function leanToolResults(
     save_page: receipt(h.save_page),
     create_claim: receipt(h.create_claim),
     create_relationship: receipt(h.create_relationship),
-    correct: receipt(h.correct),
+    correct: project(h.correct, (o) => leanReceipt(o, true)),
     withdraw: receipt(h.withdraw),
     supersede: receipt(h.supersede),
     merge: receipt(h.merge),

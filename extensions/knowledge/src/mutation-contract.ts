@@ -17,6 +17,7 @@ import {
   schemaErrors,
 } from "./model.js";
 import { PageBudget } from "./page-budget.js";
+import { SourceCitation } from "./source-descriptors.js";
 export const requestId = Type.String({
   pattern: "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
 });
@@ -326,6 +327,11 @@ const replacements = {
     {
       kind: Type.Literal("claim"),
       ...Type.Omit(ClaimInput, replacementFences).properties,
+      title: Type.Optional(common.title),
+      claim_kind: Envelope.properties.claim_kind,
+      assertion_origin: Envelope.properties.assertion_origin,
+      attribution: Type.Optional(common.attribution),
+      evidence: Type.Array(Type.Union([SourceCitation, Evidence]), { minItems: 1 }),
     },
     { additionalProperties: false },
   ),
@@ -357,10 +363,8 @@ type ClaimWriteFences = Pick<
   ClaimInput,
   "requestId" | "expectedOntologyFingerprint" | "expectedVaultId"
 >;
-type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> & ClaimWriteFences;
-export type ClaimCorrectionWrite =
-  | ClaimDateWrite
-  | (Omit<Static<typeof ClaimUserStatement>, "kind"> & ClaimWriteFences);
+export type ClaimCorrectionWrite = Extract<CorrectInput["replacement"], { kind: "claim" }> &
+  ClaimWriteFences;
 const correctFields = {
   ...target,
   expectedOntologyFingerprint: common.expectedOntologyFingerprint,
@@ -389,7 +393,7 @@ export const CorrectToolInput = Type.Object(
       {
         additionalProperties: true,
         description:
-          'Current user statement: {kind:"claim",userExcerpt}. Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
+          'For a saved source use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Include due_at for a deadline. For the current user’s exact words use {kind:"claim",userExcerpt}. For an event date alone use {kind:"claim",occurred_at}. Relationships take their create fields without write fences.',
       },
     ),
   },
@@ -399,14 +403,29 @@ export type CorrectToolInput = Static<typeof CorrectToolInput>;
 export const CorrectionRef = Type.String({ minLength: 1, maxLength: 232 });
 export const CorrectAgentInput = Type.Object(
   {
-    ...CorrectToolInput.properties,
-    ...Type.Partial(Type.Omit(CorrectToolInput, ["requestId", "reason", "replacement"])).properties,
-    correctionRef: Type.Optional(CorrectionRef),
+    ...Type.Partial(CorrectToolInput).properties,
+    reason: target.reason,
+    replacement: CorrectToolInput.properties.replacement,
+    requestId: Type.Optional(
+      Type.String({
+        ...requestId,
+        description: "Generated if omitted. Reuse the receipt UUID for an identical retry.",
+      }),
+    ),
+    correctionRef: Type.Optional(
+      Type.String({
+        ...CorrectionRef,
+        description:
+          "Copy the entire correctionRef from one active knowledge_grep hit. It includes all target fields.",
+      }),
+    ),
   },
   { additionalProperties: false },
 );
 
-export function correctionRequest(input: Static<typeof CorrectAgentInput>): CorrectToolInput {
+export function correctionRequest(
+  input: Static<typeof CorrectAgentInput> & { requestId: string },
+): CorrectToolInput {
   if (input.correctionRef === undefined && Check(CorrectToolInput, input)) {
     return input;
   }

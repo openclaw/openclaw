@@ -1,8 +1,14 @@
 import type { LoadedRecord } from "./model.js";
 import { ClaimInput, type ClaimCorrectionWrite } from "./mutation-contract.js";
 import { claimTitle } from "./remember.js";
+import { expandEvidence } from "./source-descriptors.js";
+import { readSourceDescriptor } from "./source-records.js";
 
-export function claimCorrectionWrite(record: LoadedRecord, change: ClaimCorrectionWrite) {
+export function claimCorrectionWrite(
+  record: LoadedRecord,
+  change: ClaimCorrectionWrite,
+  root: string,
+) {
   const m = record.metadata;
   if ("userExcerpt" in change) {
     const { userExcerpt, ...fences } = change;
@@ -16,6 +22,29 @@ export function claimCorrectionWrite(record: LoadedRecord, change: ClaimCorrecti
       assertion_origin: "source" as const,
       attribution: "User",
       source: { text: userExcerpt, attribution: "User" },
+    };
+  }
+  if ("body" in change) {
+    const evidence = change.evidence.map((citation) =>
+      "path" in citation
+        ? citation
+        : expandEvidence(citation, (file) => readSourceDescriptor(root, file)),
+    );
+    const attribution = change.attribution ?? evidence[0]?.attribution;
+    if (
+      !attribution ||
+      (!change.attribution && evidence.some((e) => e.attribution !== attribution))
+    ) {
+      throw new Error("The citations lack a common attribution. Supply the claim’s attribution.");
+    }
+    return {
+      ...change,
+      title: change.title ?? claimTitle(change.body),
+      claim_kind: change.claim_kind ?? m.claim_kind!,
+      entities: change.entities ?? m.entities,
+      assertion_origin: change.assertion_origin ?? "source",
+      attribution,
+      evidence,
     };
   }
   const fields = Object.fromEntries(

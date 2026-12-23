@@ -435,7 +435,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
+        "Correct one active claim or relationship with authorization. Pass correctionRef alone as the target, a reason and the replacement. Knowledge generates requestId. For a claim with new text, cite evidence from knowledge_record. Defaults are a title from body, claim_kind and entities from the original, assertion_origin of source and attribution from the citations. Supply attribution if missing or different across citations. One write supersedes the original.",
       input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
