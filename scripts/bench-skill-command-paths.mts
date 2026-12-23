@@ -240,7 +240,12 @@ const p95 = (xs: number[]): number =>
     ? ([...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.ceil(0.95 * xs.length) - 1)] ?? 0)
     : 0;
 
-async function runOnce(rev: "base" | "head", port: number, workDir: string, repos: Record<"base" | "head", string>) {
+async function runOnce(
+  rev: "base" | "head",
+  port: number,
+  workDir: string,
+  repos: Record<"base" | "head", string>,
+) {
   const repo = repos[rev];
   const fx = makeFixture();
   liveFixtures.add(fx.home);
@@ -367,6 +372,9 @@ async function runOnce(rev: "base" | "head", port: number, workDir: string, repo
       }
       await sleep(1000);
     }
+    if (!startupMoved.includes("skill_0000_moved") || startupMoved.includes("skill_0000")) {
+      throw new Error("skill move never became visible in chat.startup catalog");
+    }
     listCatalog = await phase("move.commands.list", async () => {
       const res = (await client!.request("commands.list", { agentId: "main" })) as {
         commands: CommandEntry[];
@@ -492,7 +500,10 @@ try {
   };
   const results: RunResult[] = fs.existsSync(OUT)
     ? (() => {
-        const prior = JSON.parse(fs.readFileSync(OUT, "utf8")) as { workload?: unknown; results: RunResult[] };
+        const prior = JSON.parse(fs.readFileSync(OUT, "utf8")) as {
+          workload?: unknown;
+          results: RunResult[];
+        };
         if (JSON.stringify(prior.workload) !== JSON.stringify(workload)) {
           throw new Error(`--out ${OUT} holds results from a different workload; use a fresh file`);
         }
