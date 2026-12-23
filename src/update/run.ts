@@ -14,7 +14,8 @@ import {
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
+import { resolveNodeNpm } from "../infra/node-npm.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
@@ -40,9 +41,9 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
+  reportReleaseCleanup,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -311,7 +312,7 @@ export async function prepareUpdate(params: {
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
-      const nodeNpm = runsOnBun(node) ? undefined : npmBesideNode(node);
+      const nodeNpm = runsOnBun(node) ? undefined : resolveNodeNpm(node, env);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
         if (refusal) {
@@ -359,9 +360,7 @@ export async function prepareUpdate(params: {
       const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
         (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
       );
-      for (const warning of collected.warnings) {
-        createSubsystemLogger("update").warn(warning);
-      }
+      await reportReleaseCleanup(collected.warnings, params.runId, env);
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
@@ -477,9 +476,10 @@ export async function prepareUpdate(params: {
               ...build,
               spec: target.spec,
               archivePath: target.archivePath,
-              npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
+              npm: nodeNpm ? [nodeNpm.command] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
+        params.signal?.throwIfAborted();
         return await fail(
           prepared.reason,
           firstSwitch

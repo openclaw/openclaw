@@ -21,31 +21,21 @@ Connection window, so you can repair connectivity without a working Dashboard.
 Saved web drafts stay with the same Gateway address and account. They are not
 copied to another Gateway, account, or SSH tunnel address.
 
-If the Dashboard cannot load, it shows a recovery page with **Reload** and
-**Connection Settings…**. Choose **Navigate → Reload** or press **Shift-Cmd-R** to
-reload the current page. Sign-in pages from an authenticating proxy stay in the
-window.
+If the Dashboard cannot load, use **Reload** (Shift-Cmd-R) or **Connection Settings…** on
+the recovery page.
 
-Native chat defaults to the selected agent's primary session (`main`, or
-`global` when `session.scope` is `global`). Quick Chat is native in either
+Native chat opens the selected agent's primary session. Quick Chat is native in either
 experience.
 
 ## Conversation in the native window
 
-The native chat window renders the Gateway's Control UI chat pane (header,
-transcript, composer, cards, and side panels) next to a native sidebar, Cmd-K
-palette, menus, and Gateway selection. The web pane owns sending, drafts,
-queues, history, Find, and export. **New Thread** (Cmd-N) creates the session
-natively, then opens it in the pane.
+The native window shows the Gateway's chat pane next to a native sidebar, Cmd-K palette,
+and menus. **New Thread** (Cmd-N) starts a session.
 
-If the Gateway UI is too old, times out, or fails to load, the window falls back
-to the Swift chat view. Authentication, TLS, and network failures stay visible as
-errors. To compare, enable **Use native conversation view** in the developer
-**Debug** tab and open a new chat window. The Swift details below apply to that
-mode, the fallback, and Quick Chat.
-
-The Web experience shares the desktop rail and panel layout with the desktop app
-on macOS, Linux, and Windows.
+If the Gateway's UI is too old, times out, or fails to load, the window uses a built-in
+native chat view instead. To use that view yourself, enable **Use native conversation
+view** in the developer **Debug** tab and open a new chat window. The composer and
+attachment details below apply to that view and to Quick Chat.
 
 ### Sidebar
 
@@ -210,15 +200,16 @@ opens a separate window. **Set as primary…** makes a token-authenticated profi
 the primary Gateway after confirmation. Password-only and browser sign-in
 profiles cannot be primary.
 
-Windows for the same profile and account share a connection, transcript cache,
-and offline outbox. The primary Gateway keeps Mac node capabilities and Talk
-Mode; other Gateway windows are operator-only.
+The primary Gateway keeps Mac node capabilities and Talk Mode. Other Gateway windows only
+control their Gateway.
 
 ## Quick Chat bar
 
-Press Option-Space (⌥Space) or choose **Quick Chat** from the menu bar to open a
-floating composer for the selected agent's main session. Change or disable the
-shortcut under **Dashboard → Settings → This Mac → App**.
+Quick Chat is off on new installs. Updates keep your current settings.
+In **Dashboard → Settings → This Mac → App**, turn on **Quick chat enabled**.
+Press Option-Space (⌥Space) in any app or choose **Quick Chat** from the menu bar
+to open a floating composer for the selected agent's main session.
+To use different keys or clear the shortcut, choose **Change…** beside **Quick chat shortcut**.
 
 - Return sends and shows the reply above the composer. Command-Return sends and
   opens the full chat window. Shift-Return adds a newline. Escape or clicking
@@ -235,54 +226,22 @@ shortcut under **Dashboard → Settings → This Mac → App**.
   **Paste to &lt;app&gt;** pastes a finished reply into the previous app. Both
   need Accessibility access.
 
-Quick Chat connects to the local Gateway WebSocket in local mode, and to the
-configured `ws://`/`wss://` route or app-managed SSH tunnel in remote mode.
-
 ## Launch and debugging
 
-Run these from the repository root after `./scripts/package-mac-app.sh` builds
-`dist/OpenClaw.app`.
+These commands need a source checkout and an app built with
+`./scripts/package-mac-app.sh`.
 
-- Manual: menu bar → **Open Dashboard**.
-- Auto-open: `dist/OpenClaw.app/Contents/MacOS/OpenClaw --chat` (`--webchat` is a
-  legacy alias).
-- Background automation:
+- Open chat at launch: `dist/OpenClaw.app/Contents/MacOS/OpenClaw --chat`.
+- Keep windows behind the active app: add `--no-activate` to `--chat` or `--dashboard`.
+  Permission prompts, file dialogs, Keychain access, and external links wait until you
+  relaunch without it.
+- Logs: `./scripts/clawlog.sh` (subsystem `ai.openclaw`, category `WebChatSwiftUI`).
 
-  ```bash
-  dist/OpenClaw.app/Contents/MacOS/OpenClaw --no-activate --chat
-  ```
+## Offline storage
 
-  `--no-activate` keeps app windows behind the active app. Combine it with
-  `--chat` or `--dashboard`; `--background-only` still suppresses automatic
-  windows. Capture a window with `screencapture -l <windowId>`. Through Launch
-  Services, use `open -g -n dist/OpenClaw.app --args --no-activate --chat`.
-  Permission prompts, file dialogs, interactive Keychain access, and external
-  navigation are deferred; relaunch without the flag for those.
-
-- Logs: `./scripts/clawlog.sh` (subsystem `ai.openclaw`, category
-  `WebChatSwiftUI`).
-- Set `OPENCLAW_DEBUG_CONVERSATION_BRIDGE=1` on a development build to log
-  conversation bridge messages through `NSLog`, without conversation content.
-
-## How it is wired
-
-- Gateway methods: `chat.history`, `chat.message.get`, `chat.send`,
-  `chat.abort`, `chat.inject`, `question.list`, `question.resolve`.
-  Events: `chat`, `agent`, `presence`, `tick`, `health`, `question.requested`,
-  `question.resolved`.
-- `chat.history` returns a display transcript with directive tags, tool-call XML,
-  and control tokens stripped. Assistant answers of only `NO_REPLY` are hidden.
-- Session groups: `sessions.groups.list`, `sessions.groups.put`,
-  `sessions.groups.rename`, `sessions.groups.delete`, `sessions.groups.defaults`,
-  and `sessions.groups.update`. Membership is the session `category`, set through
-  `sessions.patch` or `sessions.create`.
-- Unread state clears after a session's history loads. Update all connected apps
-  before relying on manual unread markers.
-- Offline storage: sessions and transcripts are cached per Gateway in
-  `~/Library/Application Support/OpenClaw/databases/gateway-cache.sqlite`;
-  pending commands and routing state are in `client-state.sqlite` in the same
-  directory.
-- Remote mode forwards only the Gateway WebSocket control port over SSH.
+Sessions and transcripts are cached per Gateway in
+`~/Library/Application Support/OpenClaw/databases/gateway-cache.sqlite`. Pending commands
+are in `client-state.sqlite` in the same folder.
 
 ## Related
 

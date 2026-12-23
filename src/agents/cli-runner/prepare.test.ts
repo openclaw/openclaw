@@ -1250,6 +1250,7 @@ describe("prepareCliRunContext", () => {
     expect(context.preparedBackend.backend.sessionMode).toBe("none");
     expect(context.preparedBackend.backend.liveSession).toBeUndefined();
     expect(context.systemPromptReport.injectedWorkspaceFiles).toEqual([]);
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(context.systemPromptReport.tools.entries).toEqual([]);
   });
 
@@ -2072,6 +2073,7 @@ describe("prepareCliRunContext", () => {
       },
       config: createCliBackendConfig({ systemPromptWhen: "never" }),
     });
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
 
     expect(context.reusableCliSession).toEqual({
       mode: "invalidate",
@@ -2214,6 +2216,7 @@ describe("prepareCliRunContext", () => {
     const second = await prepareTurn();
 
     expect(second.systemPrompt).toBe(first.systemPrompt);
+    expect(second.systemPromptReport.modelProfile).toBeUndefined();
     expect(second.systemPrompt).toBe(
       `${wrappedPluginSystemContext("hook prepend system")}\n\nhook system${SYSTEM_PROMPT_CACHE_BOUNDARY}\nCurrent model identity: test-cli/test-model. If asked what model you are, answer with this value for the current run.`,
     );
@@ -2917,7 +2920,7 @@ describe("prepareCliRunContext", () => {
       config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "jsonl"),
     });
 
-    await fixture.prepare({
+    const context = await fixture.prepare({
       provider: "google-gemini-cli",
       executionMode: "side-question",
       isolatedCompletion: true,
@@ -2925,6 +2928,7 @@ describe("prepareCliRunContext", () => {
       cliToolAvailability: { native: [], openClaw: [] },
     });
 
+    expect(context.systemPromptReport.modelProfile).toBeUndefined();
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
         isolatedCompletionCwd: dir,
@@ -3603,7 +3607,7 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).not.toContain("account A private history");
   });
 
-  it("recovers a stopped first turn's screenshot in a fresh Claude fork", async () => {
+  it.each(["direct", "spawned"])("keeps a stopped first turn's PNG in a %s fork", async (kind) => {
     const { dir, sessionTarget } = fixture.session;
     const parent = SessionManager.open(sessionTarget, dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
@@ -3628,7 +3632,15 @@ describe("prepareCliRunContext", () => {
     expect(ordinary.openClawHistoryPrompt).toBeUndefined();
 
     const sessionKey = "agent:main:subagent:fork-history";
+    const forkRequesterUserEntryId =
+      kind === "spawned"
+        ? await SessionManager.appendMessageToTranscriptAsync(
+            sessionTarget,
+            makeUserMessage("Spawn a fork to read the code.", 2),
+          )
+        : undefined;
     const fork = await forkSessionEntryFromParent({
+      entryPatch: { forked: { forkRequesterUserEntryId } },
       agentId: sessionTarget.agentId,
       fallbackEntry: { sessionId: "", updatedAt: 2 },
       storePath: sessionTarget.storePath,

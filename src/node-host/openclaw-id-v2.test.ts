@@ -271,6 +271,7 @@ function gateway(mode: "good" | "receipt" | "role") {
       closed: () => closed.promise,
       close: (code) => closed.resolve({ code, kind: "application", reason: "closed" }),
       pathKind: () => "direct",
+      receivedDatagrams: () => 0,
       rttMs: () => 1,
       setMaxConcurrentBiStreams: vi.fn(),
       acceptBi: vi.fn(),

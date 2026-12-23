@@ -509,6 +509,103 @@ describe("configured defaults", () => {
     };
   }
 
+  it("keeps an explicit model link distinct from a case variant when defaults arrive again", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = "openai/OTHER-MODEL";
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it.each([false, true])(
+    "uses a ready default alias without overriding a pinned runtime (reversed: %s)",
+    async (reversed) => {
+      const aliases = [
+        testModel("codex", "default-model", {
+          available: false,
+          unavailableReason: "missing-auth",
+          agentRuntime: { id: "codex", source: "provider" },
+        }),
+        testModel("openai", "default-model", {
+          available: true,
+          agentRuntime: { id: "openclaw", source: "provider" },
+        }),
+      ];
+      const orderedAliases = reversed ? aliases.toReversed() : aliases;
+      const { control, context } = setup(orderedAliases, [], agent);
+      control.load(context, "main", true, { agent });
+      await control.metadataRead;
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+      const target = (runtime: string) =>
+        modelTarget.resolveDraftModelTarget(
+          "openai/default-model",
+          undefined,
+          orderedAliases,
+          runtime,
+        )?.entry;
+      expect(target("codex")?.unavailableReason).toBe("missing-auth");
+      expect(target("openclaw")?.available).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
+    "checks the linked model's account before Send (reversed: %s)",
+    async (reversed) => {
+      const rows = [
+        testModel("fixture", "Voice", { available: false, unavailableReason: "missing-auth" }),
+        testModel("fixture", "voice", { available: true }),
+      ];
+      const { control, context } = setup(reversed ? rows.toReversed() : rows);
+      control.load(context, "main", true, { agent, initialModel: "fixture/Voice" });
+      await control.metadataRead;
+      expect(control.modelForSubmission()).toBe("fixture/Voice");
+      expect(control.modelSelectionBlockedReason(agent)).toContain("No account is available");
+      control.selectModel("fixture/voice");
+      expect(control.modelForSubmission()).toBe("fixture/voice");
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+    },
+  );
+
+  it("keeps the linked model when only effort changed before a defaults refresh", async () => {
+    const initialModel = "openai/OTHER-MODEL";
+    const { control, context } = setup(
+      [
+        ...models,
+        testModel("openai", "OTHER-MODEL", {
+          reasoning: true,
+          thinkingLevels: levels(["low", "high"]),
+        }),
+      ],
+      [],
+      agent,
+    );
+    control.load(context, "main", true, { agent, initialModel });
+    await control.metadataRead;
+    expect(control.modelForSubmission()).toBe(initialModel);
+    const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+    props.onThinkingSelect?.("low", props.sessionKey);
+    control.load(context, "main", true, { agent });
+    expect(control.thinkingLevel).toBe("low");
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it("keeps the linked model while restoring late speed and Access preferences", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = agent.model.primary;
+    load({ initialModel, preference: null });
+    await settled();
+    load();
+    await settled();
+    expect({
+      model: control.modelForSubmission(),
+      fastMode: control.fastMode,
+      access: control.accessProgramForSubmission(),
+    }).toEqual({ model: initialModel, fastMode: true, access: preference.cyberAccessProgram });
+  });
+
   it("preserves URL intent until the next agent", async () => {
     const { control, load, settled } = setupDefaults();
     load({ initialModel: preference.model });

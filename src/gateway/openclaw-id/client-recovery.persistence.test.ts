@@ -92,7 +92,11 @@ import { createRegistrationLease } from "./registration-lease.js";
 import { createOpenClawIdService } from "./service.js";
 import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
-import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
+import {
+  admitRecordedOpenClawIdPrincipal,
+  isOpenClawIdTunnelPrincipalCurrent,
+  setOpenClawIdTunnelPrincipalLookup,
+} from "./tunnel-principal.js";
 
 const it = stateTest("openclaw-id-client-recovery");
 const digest = (n: number) => bytesToBase64url(new Uint8Array(32).fill(n));
@@ -394,7 +398,9 @@ for (const restart of [false, true]) {
     const first = enrollment.pending()!;
     const second = enrollment.pending("member")!;
     expect(second.operationId).toBe(items[1]!.operationId);
-    expect(await enrollment.approve(first.operationId, first.code, () => {})).toBe(true);
+    expect(await enrollment.approve(first.operationId, first.code, () => {})).toEqual({
+      ok: true,
+    });
     expect((await readStoredClaw())?.client_trust?.subjects[1]).toMatchObject({
       devices: [],
       pending: null,
@@ -418,6 +424,68 @@ for (const restart of [false, true]) {
     expect(items[1].operationId).not.toBe(second.operationId);
   });
 }
+
+it("commits an owner approval given before the new device confirms its code", async ({ state }) => {
+  state.applyEnv();
+  const f = await setup();
+  const accounts = new WeakMap<object, string>();
+  f.source.authenticatedAccount = (connection) => accounts.get(connection) ?? null;
+  const { signer: device } = await createBrowserDevice(nativeMlDsa87);
+  const items: Awaited<ReturnType<EnrollRelay["listEnrollments"]>> = [
+    {
+      requestId: "first",
+      accountId: "owner",
+      method: "approval",
+      keys: device.keys,
+      peerKey: peer(73),
+    },
+  ];
+  let proof: unknown = null;
+  const proofRead = vi.fn(async () => proof);
+  const relay: EnrollRelay = {
+    listEnrollments: async () => items,
+    postChallenge: async (_claw, _holder, _id, request) => {
+      items[0]!.operationId = request.operationId;
+    },
+    readProof: proofRead,
+    postResult: async () => {},
+  };
+  const signer = {
+    gatewayKey: f.host.publicKey,
+    gatewayKeyId: await gatewayKeyId(f.host.publicKey),
+    sign: async (bytes: Bytes) => base64urlToBytes(await f.host.sign(bytes)),
+  };
+  const enrollment = createDeviceEnrollment({
+    relay,
+    account: (connection, account) => accounts.set(connection, account),
+    holder: () => "holder",
+    signer: () => signer,
+    trust: () => f.authority.current()?.client_trust,
+    recovery: f.authority.clientRecovery,
+    notify() {},
+  });
+  await enrollment.serve(new AbortController().signal);
+  const { operationId, code } = enrollment.pending()!;
+  let settled = false;
+  const approval = enrollment
+    .approve(operationId, code, () => {})
+    .finally(() => {
+      settled = true;
+    });
+  await vi.waitFor(() => expect(proofRead).toHaveBeenCalled());
+  expect(settled).toBe(false);
+  const owner = () =>
+    f.authority
+      .current()!
+      .client_trust!.subjects.find((s) => s.registration.accountId === "owner")!;
+  expect(owner().devices).toHaveLength(0);
+  proof = await proveDeviceEnrollment(owner().pending!, device);
+  expect(await approval).toEqual({ ok: true });
+  expect(owner()).toMatchObject({
+    devices: [expect.objectContaining({ operationId, peerKey: peer(73) })],
+    pending: null,
+  });
+});
 
 it("denies only the matching new member device and retires the challenge across restart", async ({
   state,
@@ -2594,16 +2662,30 @@ it("requires live owner approval for the signed peer and reports success only af
     const { operationId } = challenge;
     const code = await deviceEnrollmentCode(challenge);
     expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
-    expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
+    const leaving = new AbortController();
+    const waiting = api.enrollment.approve(operationId, code, () => {}, leaving.signal);
+    await vi.waitFor(() => expect(api.enrollment.pending()).toBeNull());
     expect(api.status()?.revision).toBe(2);
+    leaving.abort();
+    await expect(waiting).rejects.toThrow();
+    expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
     deviceProof = await proveDeviceEnrollment(challenge, second);
     expect(await api.commitDevice(f.connection, operationId, deviceProof)).toBe(false);
     await poll();
     expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
     const different = `${code.startsWith("A") ? "B" : "A"}${code.slice(1)}`;
-    expect(await api.enrollment.approve(operationId, different, () => {})).toBe(false);
-    expect(await api.enrollment.approve(operationId, code.replace("-", "_"), () => {})).toBe(false);
-    expect(await api.enrollment.approve("other", code, () => {})).toBe(false);
+    expect(await api.enrollment.approve(operationId, different, () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
+    expect(await api.enrollment.approve(operationId, code.replace("-", "_"), () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
+    expect(await api.enrollment.approve("other", code, () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
     await expect(
       api.enrollment.approve(operationId, code, () => {
         throw new Error("Disconnected");
@@ -2646,7 +2728,10 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await approve(false)).toMatchObject([false, undefined, expect.anything()]);
     expect(await approve(true)).toEqual([true, { ok: true }]);
     expect(incumbent.isCurrent()).toBe(true);
-    expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
+    expect(await api.enrollment.approve(operationId, code, () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
     await poll();
     expect(result).toBeUndefined();
     await service.publish();
@@ -3079,31 +3164,36 @@ it("restores unsent setup, reconciles a lost reply, then restores enrollment wit
       scopes: ["operator.admin"],
       openclawIdPrincipal: principal,
     });
-    const resume = (saved = principal) =>
-      restoreScheduledAutomationOperator({
-        source: {
-          kind: "gateway",
-          snapshot: { ...snapshot, openclawIdPrincipal: structuredClone(saved) },
-        },
-        context,
-        assertCurrent() {},
-      });
-    (await resume()).release();
-    await expect(
-      restoreGatewayOperatorSource({ snapshot, context, assertCurrent() {} }),
-    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
-    await expect(resume({ ...principal, peerKey: peer(20) })).rejects.toMatchObject({
-      refusal: "sign-in-ended",
+    const saved = (openclawIdPrincipal: typeof principal) => ({
+      snapshot: { ...snapshot, openclawIdPrincipal: structuredClone(openclawIdPrincipal) },
+      context,
+      assertCurrent() {},
     });
-    await expect(
-      resume({ ...principal, authority: { ...principal.authority, grantId: "different" } }),
-    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
-    await expect(
-      resume({ ...principal, authority: { ...principal.authority, generation: "retired" } }),
-    ).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    const recoveries = [
+      (from = principal) => {
+        const { snapshot: stored, ...rest } = saved(from);
+        return restoreScheduledAutomationOperator({
+          ...rest,
+          source: { kind: "gateway", snapshot: stored },
+        });
+      },
+      (from = principal) => restoreGatewayOperatorSource(saved(from)),
+    ];
+    for (const resume of recoveries) {
+      (await resume()).release();
+      for (const other of [
+        { ...principal, peerKey: peer(20) },
+        { ...principal, authority: { ...principal.authority, grantId: "different" } },
+        { ...principal, authority: { ...principal.authority, generation: "retired" } },
+      ]) {
+        await expect(resume(other)).rejects.toMatchObject({ refusal: "sign-in-ended" });
+      }
+    }
     const starts = tunnel.start.mock.calls.length;
     f.release();
-    await expect(resume()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+    for (const resume of recoveries) {
+      await expect(resume()).rejects.toBeInstanceOf(GatewayOperatorAccessUnavailableError);
+    }
     await service.reconcileRuntimePolicy();
     expect(service.status()).toEqual({
       state: "standby",
@@ -3165,12 +3255,27 @@ it("keeps member and node grants distinct through join, publication, restart and
   await checkMemberAndNodeGrants(state.stateDir, "remove");
 });
 
+it("ends saved member work when the member is removed", async ({ state }) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "endMember");
+});
+
+it("ends saved member work when its device is removed but the membership stays", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "endDevice");
+});
+
 it("retires member and node grants and pairings together on unlink", async ({ state }) => {
   state.applyEnv();
   await checkMemberAndNodeGrants(state.stateDir, "unlink");
 });
 
-async function checkMemberAndNodeGrants(stateDir: string, action: "remove" | "unlink") {
+async function checkMemberAndNodeGrants(
+  stateDir: string,
+  action: "remove" | "endMember" | "endDevice" | "unlink",
+) {
   setRuntimeConfigSnapshot({
     gateway: {
       openclawId: { enabled: true },
@@ -3343,6 +3448,44 @@ async function checkMemberAndNodeGrants(stateDir: string, action: "remove" | "un
     const b = await admit(node);
     expect(a.grant.role).toBe("member");
     expect(b.grant.role).toBe("node");
+    if (action === "endMember" || action === "endDevice") {
+      await service.reconcileRuntimePolicy();
+      const saved = {
+        ...alice,
+        role: "reader",
+        authority: {
+          v: 2 as const,
+          clawId: f.identity.clawId,
+          generation: f.identity.generation,
+          grantId: member.result.grantId,
+        },
+      };
+      const admitted = admitRecordedOpenClawIdPrincipal(saved);
+      expect(admitted).toEqual(saved);
+      const { membership } = (await service.liveAuthority())!;
+      // Reconciliation can still be saving the claw, which makes a concurrent read ask for a retry.
+      const head = await vi.waitFor(() => membership.list(owner, guard));
+      await membership.mutate(
+        owner,
+        {
+          ...(action === "endMember"
+            ? { action: "removeMember", accountId: "alice" }
+            : { action: "removeDevice", peerKey: peer(20) }),
+          revision: head.revision,
+          digest: head.digest,
+        },
+        guard,
+      );
+      const subjects = (await readStoredClaw())!.client_trust!.subjects;
+      expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
+        action === "endDevice",
+      );
+      expect(admitRecordedOpenClawIdPrincipal(saved)).toBeFalsy();
+      expect(isOpenClawIdTunnelPrincipalCurrent(admitted!)).toBe(false);
+      await service.reconcileRuntimePolicy();
+      expect(admitRecordedOpenClawIdPrincipal(saved)).toBeUndefined();
+      return;
+    }
     if (action === "unlink") {
       const captureConnections = vi.fn(() => ["member-run", "node-run"]);
       const cancelRuns = vi.fn(async () => 2);

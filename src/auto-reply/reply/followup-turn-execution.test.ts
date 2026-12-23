@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
@@ -6,6 +6,7 @@ import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -100,7 +101,7 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
-  it.each([false, true])("keeps history on queued opener read (failed=%s)", async (failed) => {
+  it.each(["edit", "failure", "delete"])("keeps history on queued opener %s", async (action) => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
     let rowsAtClose: number | undefined;
@@ -127,7 +128,10 @@ describe("executeFollowupTurn", () => {
         body: "Port 3000",
         label: "Port 3000",
         read: async () => {
-          if (failed) {
+          if (action === "delete") {
+            return { body: null, label: "Slack thread #room" };
+          }
+          if (action === "failure") {
             throw new Error("opener unavailable");
           }
           return { body: "Port 4000", label: "Port 4000" };
@@ -185,11 +189,17 @@ describe("executeFollowupTurn", () => {
       expect(rowsAtClose).toBe(0);
       const context = input.currentInboundContext;
       expect(context?.text).toMatch(/Earlier note[\s\S]+Friday\nDock 3[\s\S]+Late notice/);
+      const failed = action === "failure";
       const expected = failed ? "Port 3000" : "Port 4000";
       for (const view of [context?.text, context?.fragments?.map((f) => f.text).join("\n")]) {
         expect(view).toContain("Earlier note");
-        expect(view).toContain(formatThreadStarterNote(expected));
-        expect(view).toContain(`"thread_label":"${expected}"`);
+        if (action === "delete") {
+          expect(view).not.toContain("[Thread starter");
+          expect(view).toContain('"thread_label":"Slack thread #room"');
+        } else {
+          expect(view).toContain(formatThreadStarterNote(expected));
+          expect(view).toContain(`"thread_label":"${expected}"`);
+        }
         expect(view).not.toContain(failed ? "Port 4000" : "Port 3000");
       }
       expect(context?.text).not.toContain("Retired goal");
@@ -728,6 +738,10 @@ describe("executeFollowupTurn lifecycle", () => {
             ? { isError: true, text: expect.not.stringContaining("NO_REPLY") }
             : { text: "" },
       });
+      assert(result.execution.outcome.kind === "rejected");
+      expect(getReplyPayloadMetadata(result.execution.outcome.payload)?.genericRunFailure).toBe(
+        visible || expectation !== "optional" ? true : undefined,
+      );
       expect(fail).toHaveBeenCalledWith("run_failed", failure);
       expect(receipt.agentTurnOwner).toBe(operation);
     },

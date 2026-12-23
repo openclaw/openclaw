@@ -88,6 +88,7 @@ import { closeSlot } from "./sidebar-layout.ts";
 const adoptedWorkContextAttachments = new WeakSet<object>();
 
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
+  abstract focusComposerInput(): boolean;
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
 
@@ -178,6 +179,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.nativeDraftCleanup?.();
     this.nativeDraftCleanup = null;
     if (!this.state || !this.active || !this.presented) {
+      if (this.state) {
+        this.state.autoRetryRunId = undefined;
+      }
       this.announceCommandPaletteTarget(null);
       return;
     }
@@ -258,6 +262,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           ...state.chatAttachments.filter((attachment) => !attachment.workContext),
           createChatWorkContextAttachment(context),
         ]);
+      if (this.presented) {
+        this.focusComposerInput();
+      }
     })();
   }
 
@@ -485,6 +492,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
           void refreshChatModelAuthStatus(state);
         }
         if (state && event.event === "sessions.changed") {
+          this.refreshInheritedModel(event.payload);
           const reason = asNonArrayRecord(event.payload).reason;
           if (reason === "sharing") {
             state.mediaPolicyEpoch = (state.mediaPolicyEpoch ?? 0) + 1;

@@ -523,6 +523,32 @@ describe("user turn transcript persistence", () => {
       });
     });
 
+    it("publishes a held recording only after confirmed provider submission", async () => {
+      const committed = vi.fn();
+      const recorder = record({ text: "recording" }, undefined, {
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          __openclaw: {
+            chatSendRuntime: { recordingRevision: "test-recording" },
+            media: [
+              { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
+            ],
+          },
+        },
+        onOriginalInputCommitted: committed,
+      });
+      await recorder.persistApproved();
+      expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBe(true);
+      expect(committed).not.toHaveBeenCalled();
+      recorder.markSentToProvider?.();
+      await recorder.waitForRuntimePersistence();
+      expect(recorder.getPersistedMessage?.()?.excludeFromContext).toBeUndefined();
+      expect(committed).toHaveBeenCalledOnce();
+      expect(committed.mock.calls[0]?.[0].message).toEqual(recorder.getPersistedMessage?.());
+    });
+
     it("persists fallback user turns only once", async () => {
       const persistedMessages: unknown[] = [];
       const recorder = record(userInput("hello from fallback", "chat-run-1:user"), undefined, {

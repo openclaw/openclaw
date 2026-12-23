@@ -330,7 +330,6 @@ export async function prepareNodeHostRuntime(params?: {
     }) {
       const mcpAbort = new AbortController();
       let closing = false;
-      let connectionGeneration = 0;
       let closePromise: Promise<void> | undefined;
       let supervisorClose: Promise<void> | undefined;
       let mcpClose: Promise<void> | undefined;
@@ -515,12 +514,15 @@ export async function prepareNodeHostRuntime(params?: {
             provisioningInvokes++;
           }
           const localMcp = localMcpPolicy?.sessionForCommand(frame.command, manager);
+          const controller = new AbortController();
+          const active: ActiveNodeInvoke = { controller };
+          activeInvokes.get(frame.id)?.controller.abort();
+          activeInvokes.set(frame.id, active);
           try {
-            const generation = connectionGeneration;
             try {
               await disconnectCleanup;
             } catch {
-              if (!closing && generation === connectionGeneration) {
+              if (!closing && !controller.signal.aborted) {
                 await createNodeInvokeResponder(client, frame).error(
                   "UNAVAILABLE",
                   "Node disconnect cleanup failed. Reconnect the node to retry cleanup.",
@@ -528,7 +530,7 @@ export async function prepareNodeHostRuntime(params?: {
               }
               return;
             }
-            if (closing || generation !== connectionGeneration) {
+            if (closing || controller.signal.aborted) {
               return;
             }
             if (commandAllowlist && !currentManifest.commands.includes(frame.command)) {
@@ -545,7 +547,6 @@ export async function prepareNodeHostRuntime(params?: {
             const duplexCommand =
               claudeSkills || sandboxExec || isRegisteredNodeHostCommandDuplex(frame.command);
             const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
-            const controller = new AbortController();
             const input: NodeInvokeInputTarget | undefined = duplexCommand
               ? {
                   nextInputSeq: 0,
@@ -563,9 +564,7 @@ export async function prepareNodeHostRuntime(params?: {
                   inputFailed: false,
                 }
               : undefined;
-            const active: ActiveNodeInvoke = { controller, ...(input ? { input } : {}) };
-            activeInvokes.get(frame.id)?.controller.abort();
-            activeInvokes.set(frame.id, active);
+            active.input = input;
             const progress = progressEnabled
               ? createNodeInvokeProgressWriter({
                   client,
@@ -660,11 +659,11 @@ export async function prepareNodeHostRuntime(params?: {
               framedIo?.close();
               progress?.stop();
               await progress?.flush();
-              if (activeInvokes.get(frame.id) === active) {
-                activeInvokes.delete(frame.id);
-              }
             }
           } finally {
+            if (activeInvokes.get(frame.id) === active) {
+              activeInvokes.delete(frame.id);
+            }
             pendingInvokes.delete(settled.promise);
             settled.resolve();
             if (provisioning && --provisioningInvokes === 0 && manifestChangePending) {
@@ -684,7 +683,6 @@ export async function prepareNodeHostRuntime(params?: {
         },
         setLocalMcpAllowed: (allowed: boolean) => localMcpPolicy?.setAllowed(allowed),
         cancelAll() {
-          connectionGeneration += 1;
           localMcpPolicy?.setAllowed(false);
           skillBins = new SkillBinsCache(client, pathEnv);
           pendingDisconnectCleanups += 1;
@@ -716,6 +714,8 @@ export async function prepareNodeHostRuntime(params?: {
           return cleanup;
         },
         tryPauseForUpdate: updatePause.tryPauseForUpdate,
+        localAgentSessionConfig: () =>
+          resolvePluginNodeHost().readsLocalAgentSessions ? config : undefined,
         resumeAfterUpdate: updatePause.resumeAfterUpdate,
         updateGatewayConnection(connection?: typeof gatewayConnection) {
           gatewayConnection = connection;

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
@@ -21,6 +22,7 @@ import { getCachedPluginModuleLoader } from "./plugin-module-loader-cache.js";
 import { nativeAdmissionStateFor } from "./plugin-native-admission-state.js";
 import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import { installOpenClawPluginSdkNativeResolver } from "./plugin-sdk-native-resolver.js";
+import { captureBundledEntryIdentityAsync } from "./plugin-shared-module-loader.js";
 import { resolveBundledPluginStateOperationCaptureAsync } from "./plugin-state-operation-module-loader.js";
 import {
   getPluginRegistryInspectionResources,
@@ -299,7 +301,9 @@ export function createPluginModuleLoader(options: {
               bundledReload: bundledCodeReload,
             };
         const preparedBundledIdentity = sharedBundled
-          ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+          ? capture
+            ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+            : await captureBundledEntryIdentityAsync(owner.rootDir, modulePath)
           : undefined;
         const preparedArtifact = capture
           ? await (
@@ -329,7 +333,10 @@ export function createPluginModuleLoader(options: {
               ...binding(modulePath, owner, instance),
               preparedArtifact,
               preparedBundledIdentity,
-              stateOperations: sharedBundled && !capture ? false : undefined,
+              stateOperations:
+                sharedBundled && !capture && !isEmbeddedStandaloneModule(modulePath)
+                  ? false
+                  : undefined,
             }),
           );
         } catch (error) {

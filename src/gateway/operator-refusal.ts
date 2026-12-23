@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "Only a trusted agent can do that when its owner asks directly.",
+    why: "This request is not from the owner's trusted agent to one of its independent workers.",
     nextStep:
-      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+      "Send to a worker this agent started, with mode followup or steer. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
