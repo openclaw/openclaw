@@ -263,15 +263,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
     };
+    const publicationRunActive = hasAbortableSessionRun(state);
+    const runEnded = this.publicationRunActive && !publicationRunActive;
+    this.publicationRunActive = publicationRunActive;
     synchronizeChatPanePublication({
       ...publicationPresentation,
       holder: this.publication,
       readRow: readPublicationRow,
-      runActive: hasAbortableSessionRun(state),
+      runActive: publicationRunActive,
       workspaceConflict: Boolean(workspaceConflict),
     });
     const readTaskRows = () => this.swarm.hydrator?.rows ?? [];
-    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation);
+    syncPublicationTasks(this.publicationTasks, readTaskRows, publicationPresentation, runEnded);
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason: catalogReason?.text ?? null,
       onModelSetup: modelSetupRequired ? onModelSetup : undefined,

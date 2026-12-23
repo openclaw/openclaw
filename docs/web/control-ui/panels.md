@@ -9,8 +9,9 @@ title: "Panels and docks"
 sidebarTitle: "Panels and docks"
 ---
 
-On a narrow tablet in portrait mode, **Home**, **Ask OpenClaw**, and plugin
-conversations open full screen from chat. To return to your draft, open the
+In chat windows wider than 640 pixels and narrower than 840 pixels, **Home**
+opens full screen in either orientation. In portrait mode, **Ask OpenClaw** and
+plugin conversations do too. To return to your draft, open the
 top-left menu. In **Ask OpenClaw**, tap the arrow beside **Settings**.
 In **Home** or a plugin conversation, select your original chat under **Sessions**.
 Tools such as **Files** and **Review** still open below the chat.
@@ -83,19 +84,21 @@ Your other draft stays in the original chat.
   returns when there is space, unless you collapsed it yourself.
 - With read-only access, the dock opens in view-only mode.
 - Your draft and attachments follow the conversation between the page and dock.
-- Pills above the composer show running subagents, task progress, a goal, or pull
-  requests. Select one to open it.
+- Pills above the queue and message box show running subagents, task progress,
+  a goal, or pull requests. Select one to open it.
 
 **Add context from another chat.** With the dock open, highlight text in the chat and
 choose **Add to Home agent**. You can add a comment. Home sends the quote with your
-next message. To see what was sent, open Home as a full page and expand **Context
-attached** below the message. The dock never attaches the current page by itself.
+next message. The dock never attaches the current page by itself.
 
 ## Plugin conversation docks
 
 A plugin page can open its conversation beside the page. It uses the same chat,
 drafts, and permissions as Home, and can dock right or bottom. Opening it replaces
 Home, Ask OpenClaw, or another conversation dock.
+
+An attached reference shows its title below your sent message, or **Context attached**
+if it has no title. Select it to inspect the context captured when you sent the message.
 
 ## Operator terminal
 

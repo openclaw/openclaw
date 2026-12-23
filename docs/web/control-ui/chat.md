@@ -427,7 +427,7 @@ The sidebar lists active sessions by agent and group. Drag a session onto **Pinn
 ### Search
 
 - **⌘K** (Mac) or **Ctrl+K** opens the command palette, which searches sessions across configured agents.
-- The **Sessions** page (`/sessions`) quick filter searches titles and other details. **Search transcripts** searches message content.
+- In **Sessions** (`/sessions`), use **Filters → Device** to search one device. Quick search matches titles and metadata; **Search transcripts** matches messages.
 
 ### Rewind, fork, and versions
 
@@ -547,7 +547,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 ### Follow-ups while the agent is working
 
 - **Queue** waits until the reply ends.
-- **Steer** gives the agent your message after its current step.
+- **Steer** gives the agent your message after its current step. The message shows **Steering…** until it enters the conversation.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is
 working**. You can steer, edit, or reorder queued messages above the composer. With a **Can

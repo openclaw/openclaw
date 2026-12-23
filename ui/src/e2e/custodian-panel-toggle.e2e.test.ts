@@ -16,6 +16,7 @@ import {
   waitForControlUiRoute,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { agentRoster } from "./agent-roster.test-support.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
@@ -303,6 +304,31 @@ suite.define(() => {
       await sheet.getByRole("button", { name: "Home", exact: true }).click();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
       expect(await sheet.isVisible()).toBe(false);
+      await page.reload();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      const home = page.locator("openclaw-chat-page .chat-pane-cache__pane--active");
+      await home.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      await expect.poll(async () => (await home.boundingBox())?.width).toBe(820);
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await expect.poll(width).toBe(360);
+      await panel.getByText("Channel repaired.").waitFor();
+
+      await page.setViewportSize({ width: 820, height: 560 });
+      await evaluateControlUiContext(page, (context) =>
+        context.assistantDock.openSession(
+          { sessionKey: "agent:main:card", agentId: "main", label: "Card chat" },
+          {},
+        ),
+      );
+      const card = sheet.getByRole("button", { name: "Card chat" });
+      await card.waitFor();
+      await sheet.getByRole("button", { name: "Home", exact: true }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      expect(await sheet.isVisible()).toBe(false);
+      await page.goBack();
+      await card.waitFor();
     });
   });
 
@@ -342,6 +368,39 @@ suite.define(() => {
       });
     },
   );
+
+  it("returns to the draft after renaming a full-page plugin conversation", async () => {
+    await suite.withPage(tablet, async ({ page }) => {
+      const sessionKey = "agent:main:12345678-1234-4123-8234-123456789abc";
+      const gateway = await installMockGateway(page, {
+        sessionKey: WORK_SESSION_KEY,
+        sessions: [
+          createControlUiSessionRow(WORK_SESSION_KEY, "Work", 1),
+          createControlUiSessionRow(sessionKey, "Card", 2),
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
+      const draft = page.getByRole("textbox", { name: "Chat composer", exact: true });
+      await draft.fill("Keep the schedule");
+      await evaluateControlUiContext(
+        page,
+        (app, key) =>
+          app.assistantDock.openSession({ sessionKey: key, agentId: "main", label: "Card" }, {}),
+        sessionKey,
+      );
+      await expect
+        .poll(() => evaluateControlUiContext(page, (app) => app.assistantDock.openSessionKey))
+        .toBe(sessionKey);
+      await gateway.emitGatewayEvent("sessions.changed", {
+        sessionKey,
+        reason: "title",
+        session: createControlUiSessionRow(sessionKey, "New title", Date.now()),
+      });
+      await expect.poll(() => page.url()).toContain("/chat/main/new-title-12345678");
+      await evaluateControlUiContext(page, (app) => app.assistantDock.close());
+      await expect.poll(() => draft.inputValue()).toBe("Keep the schedule");
+    });
+  });
 
   it("attaches a tablet plugin card to the requested agent in global scope", async () => {
     await suite.withPage(tablet, async ({ page }) => {
@@ -403,6 +462,13 @@ suite.define(() => {
       expect(await send("Check the schedule")).toMatchObject({ workContext: source });
       await openCard(page);
       expect(await send("Check the date too")).toMatchObject({ workContext: source });
+      await page.setViewportSize({ width: 820, height: 560 });
+      await openCard(page, { page: "board" });
+      await page.getByRole("button", { name: "Remove Card", exact: true }).waitFor();
+      const card = await send("Use the card");
+      expect(card.workContext).toMatchObject({ page: "board" });
+      expect(card.workContext).not.toHaveProperty("sessionKey");
+      await page.setViewportSize(tablet.viewport);
       await navigateToControlUiSession(page, secondKey);
       await openCard(page);
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/card" });
@@ -453,6 +519,14 @@ suite.define(() => {
       await page.reload();
       await chat.getByRole("textbox", { name: "Chat composer" }).waitFor();
       expect(await sheet.isVisible()).toBe(false);
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await page.locator(".custodian-surface textarea:visible").waitFor();
+      expect(await sheet.isVisible()).toBe(false);
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/work" });
       const expand = chat.getByRole("button", { name: "Expand sidebar" });
       await expand.click();
       await page.getByRole("button", { name: "Talk to your Home agent" }).click();

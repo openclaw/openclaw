@@ -1,6 +1,8 @@
 import type { ControlUiHost } from "../../../src/plugin-sdk/control-ui.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
-import type { ChatSelectionAnnotation, ChatSelectionSource } from "../lib/chat/chat-types.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
+import type { ChatSelectionAnnotation } from "../lib/chat/chat-types.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
 
 type SessionParams = Parameters<NonNullable<ControlUiHost["dock"]>["openSession"]>[0];
 
@@ -8,14 +10,21 @@ export type HomeSelectionTarget = (
   sourceNode?: Node | null,
 ) => ((annotation: ChatSelectionAnnotation) => boolean) | undefined;
 
+type HomePageSelection = {
+  sourceKey: string;
+  sessionKey: string;
+  agentId: string;
+  session?: GatewaySessionRow;
+  pane: (key: string) => ChatPaneElement | undefined;
+  open: (onNavigate: (ready: Promise<void>) => void) => void;
+};
+
 export type AssistantDockOwner = {
   openSession: (params: SessionParams, activation: object) => void;
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
   readonly homeOpen?: boolean;
-  resolveHomePageSelection?: (
-    source: Node | null,
-  ) => ((selection: ChatSelectionSource) => void) | undefined;
+  resolveHomePageSelection?: (source: Node) => HomePageSelection | undefined;
   openHomePage: () => void;
 };
 

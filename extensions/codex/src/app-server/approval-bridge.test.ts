@@ -782,7 +782,7 @@ describe("Codex app-server approval bridge", () => {
     const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
     const onNativeToolFailureDisposition = vi.fn();
     const reason =
-      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command";
+      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.";
     try {
       const result = await approve(
         { command: "/bin/bash -c 'touch /tmp/openclaw-probe && echo created'" },
