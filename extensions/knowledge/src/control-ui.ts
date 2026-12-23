@@ -238,8 +238,10 @@ export default defineControlUiPlugin({
         const recentBack: RecentCursor[] = [];
         const recentExpanded = new Set<number | string>();
         const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
-        const askLabel = () =>
-          t("knowledge.page.ask", { agent: agentName() ?? t("knowledge.common.yourAgent") });
+        const askLabel = (bringBack = false) =>
+          t(bringBack ? "knowledge.ask.bringBack" : "knowledge.page.ask", {
+            agent: agentName() ?? t("knowledge.common.yourAgent"),
+          });
         const searchPlaceholder = () =>
           t("knowledge.page.searchPlaceholder", {
             agent: agentName() ?? t("knowledge.common.yourAgent"),
@@ -582,6 +584,7 @@ export default defineControlUiPlugin({
           }
           if (!background) {
             s.connectionPages = 1;
+            s.version = undefined;
           }
           const target = el("div");
           s.staging = target;

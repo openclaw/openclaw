@@ -98,20 +98,8 @@ export function fileDetails(ui: Page, r: RecordDetail, id: string, n: number) {
     }
   }
   raw.prepend(icon("fileText", 14));
-  const historyList = el("div", undefined, "knowledge-history-list");
-  historyList.hidden = true;
-  const historyButton = button(
-    t("knowledge.files.history"),
-    () => {
-      historyList.hidden = !historyList.hidden;
-      historyButton.setAttribute("aria-expanded", String(!historyList.hidden));
-    },
-    "knowledge-quiet",
-  );
-  historyButton.prepend(icon("clock", 14));
-  historyButton.setAttribute("aria-expanded", "false");
-  fileActions.append(raw, historyButton);
-  filePanel.append(fileActions, historyList, technical);
+  fileActions.append(raw);
+  filePanel.append(fileActions, technical);
   files.append(filePanel);
-  return { files, filePanel, checkpointValue, historyList, technical };
+  return { files, filePanel, checkpointValue, technical };
 }

@@ -139,6 +139,7 @@ export default {
     ask: {
       checkMatch: "Ask {agent} to check this match",
       correct: "Ask {agent} to correct this",
+      bringBack: "Ask {agent} to bring this back",
       body: "Starts a new session with {agent}. The record reference is sent with your request.",
       request: "Request",
       send: "Ask",

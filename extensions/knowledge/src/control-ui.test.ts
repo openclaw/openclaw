@@ -886,3 +886,64 @@ it("points to Recent or Browse when the selected record is unavailable", async (
     "This record isn’t available in the store you’re viewing. Choose Recent or Browse to find another record.",
   );
 });
+
+it("opens earlier versions of a withdrawn page, and offers none for a single version", async () => {
+  const page = (id: string, hashes: string[]) => ({
+    record_detail: {
+      view: "content",
+      record: {
+        id,
+        kind: "page",
+        type: "project",
+        title: "Fictional garden",
+        path: "projects/fictional-garden.md",
+        hash: hashes[0],
+        revision: hashes.length,
+        lifecycle: hashes.length > 1 ? "withdrawn" : "active",
+        valid: true,
+        body: "Twelve beds.",
+      },
+      content: { offset: 0, totalChars: 12, nextOffset: null },
+      issues: [],
+    },
+    history: {
+      git: { state: "idle", pending: 0, message: "" },
+      entries: hashes.map((hash, index) => ({
+        sequence: hashes.length - index,
+        id,
+        provenance: "agent",
+        at: `2026-12-1${hashes.length - index}T12:00:00.000Z`,
+        path: "projects/fictional-garden.md",
+        revision: hashes.length - index,
+        hash,
+      })),
+      mutations: [],
+      nextOffset: null,
+    },
+    revision: {
+      raw: "---\ntitle: Fictional garden\n---\n# Fictional garden\n\nEight beds.\n",
+      content: { offset: 0, totalChars: 64, nextOffset: null },
+    },
+  });
+  HTMLElement.prototype.hidePopover = () => {};
+  mountView({ record: "one_version" }, page("one_version", ["a".repeat(64)]));
+  await shows("Twelve beds.");
+  expect($('[aria-label="Versions"]')).toBeNull();
+  document.body.replaceChildren();
+
+  const { request } = mountView(
+    { record: "two_versions" },
+    page("two_versions", ["b".repeat(64), "a".repeat(64)]),
+  );
+  await shows("Twelve beds.");
+  document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
+  await shows("Eight beds.");
+  expect($(".knowledge-entity-grid")!.hidden).toBe(true);
+  expect(request).toHaveBeenCalledWith(
+    "plugins.sessionAction",
+    expect.objectContaining({
+      actionId: "revision",
+      payload: expect.objectContaining({ sequence: 1 }),
+    }),
+  );
+});

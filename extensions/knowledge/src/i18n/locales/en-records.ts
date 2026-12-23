@@ -310,8 +310,6 @@ export default {
     notRecorded: "Not recorded",
     noCheckpoint: "No Git checkpoint recorded for this revision.",
     historyEntry: "Revision {revision} · {date} · {provenance}",
-    noHistory: "No saved history recorded.",
-    historyLimit: "Showing the latest 10 revisions.",
   },
   timeline: {
     loading: "Loading timeline…",

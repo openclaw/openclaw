@@ -3,6 +3,7 @@ import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
 import type { loadVocabulary } from "./inspection-client.js";
+import type { History } from "./page-dom.js";
 import { locationKey, type KnowledgeLocation } from "./page-location.js";
 
 type StoresSnapshot = FeatureOutput<FullOutputContract, "stores_snapshot">;
@@ -54,6 +55,7 @@ export type PageState = {
   displayScreen: string;
   mountedScreen: string;
   connectionPages: number;
+  version: History["entries"][number] | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
@@ -115,6 +117,7 @@ export function createPageState(
     displayScreen: "",
     mountedScreen: "",
     connectionPages: 1,
+    version: undefined,
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,

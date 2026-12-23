@@ -19,6 +19,7 @@ import {
   withoutTitleHeading,
 } from "./page-dom.js";
 import { fileDetails } from "./record-files.js";
+import { versionMenu } from "./record-history.js";
 import { recordPanels } from "./record-panels.js";
 import { sourcesRail } from "./record-sources.js";
 import { recordTimeline } from "./record-timeline.js";
@@ -76,14 +77,22 @@ export async function showDetail(
     content,
   } = ui;
   const pending: Promise<unknown>[] = [];
-  const result = await feature.invoke("record_detail", {
-    id,
-    maxChars: 65536,
-    includeEvidence: true,
-    metadataView: "compact",
-    includeReferences: true,
-    referenceLimit: 20,
-  });
+  const [result, history] = await Promise.all([
+    feature.invoke("record_detail", {
+      id,
+      maxChars: 65536,
+      includeEvidence: true,
+      metadataView: "compact",
+      includeReferences: true,
+      referenceLimit: 20,
+    }),
+    feature.invoke("history", { id, limit: 50 }).catch((error: unknown) => {
+      if (s.version) {
+        throw error;
+      }
+      return undefined;
+    }),
+  ]);
   if (!live(n)) {
     return;
   }
@@ -158,7 +167,7 @@ export async function showDetail(
         .catch(() => {}),
     );
   }
-  const askButton = button(askLabel(), () => ask(ui, r));
+  const askButton = button(askLabel(), () => ask(ui, r, false, undefined, s.version));
   askButton.prepend(icon("messageSquare", 14));
   heading.append(facts);
   const entityTile = tile(r.type, 48, r.kind);
@@ -521,7 +530,7 @@ export async function showDetail(
     }
     connections.append(moved);
   }
-  const { files, filePanel, checkpointValue, historyList, technical } = fileDetails(ui, r, id, n);
+  const { files, filePanel, checkpointValue, technical } = fileDetails(ui, r, id, n);
   aside.append(connections, files);
   if (r.kind === "page") {
     const sources = sourcesRail(ui, result, r.type, id, n);
@@ -539,6 +548,12 @@ export async function showDetail(
   }
   grid.append(main, aside);
   detailTarget.replaceChildren(breadcrumb, head, grid);
+  if (r.kind === "page" && history) {
+    const shown = versionMenu(ui, r, result.links, history, { head, askButton, grid });
+    if (shown) {
+      pending.push(shown);
+    }
+  }
   if (r.kind === "claim" && meta?.entities?.length) {
     const about = el("section", undefined, "knowledge-about"),
       targets = el("div", undefined, "knowledge-surface knowledge-connections");
@@ -646,6 +661,6 @@ export async function showDetail(
     merged,
     technical,
     checkpointValue,
-    historyList,
+    history,
   });
 }

@@ -23,8 +23,9 @@ Open **Knowledge** from the Control UI sidebar.
 - **Browse** counts current pages, claims, and connections.
 - **Scribes** lists, starts, and controls [scribes](/plugins/knowledge/scribes).
 - Entity pages show a **Timeline** with one row per dated source, linked claims with
-  evidence, connections, backlinks, original files under **File details**, and revision
-  history.
+  evidence, connections, backlinks, and original files under **File details**.
+- The clock button on a page with more than one version opens its earlier versions. To
+  recover something, open the version that has it and ask the agent to bring it back.
 - **Activity & issues** shows validation findings and local Git checkpoint state.
 - The agent selector chooses whose store to view.
 

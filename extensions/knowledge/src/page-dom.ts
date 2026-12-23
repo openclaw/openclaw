@@ -8,6 +8,7 @@ export type Summary = FeatureOutput<FullOutputContract, "records_detail">["recor
 export const isFullSummary = (r: { id: string }): r is Summary =>
   "path" in r && "revision" in r && "lifecycle" in r && "valid" in r;
 export type Detail = FeatureOutput<FullOutputContract, "record_detail">;
+export type History = FeatureOutput<FullOutputContract, "history">;
 export type RecordDetail = NonNullable<Detail["record"]>;
 export type ClaimPresentation = {
   record: Omit<NonNullable<Detail["record"]>, "metadata"> & {
@@ -79,6 +80,15 @@ export const time = (text: string) =>
   });
 export const clock = (text: string) =>
   new Date(text).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+export const versionDate = (text: string, withTime = false) => {
+  const day = new Date(text);
+  return day.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(day.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" as const }),
+    ...(withTime ? { hour: "numeric" as const, minute: "2-digit" as const } : {}),
+  });
+};
 export const dayHeading = (text: string) => {
   const day = new Date(text),
     today = new Date(),
@@ -171,6 +181,42 @@ export const fileSize = (bytes: number) =>
     : bytes < 1024 * 1024
       ? `${Math.round(bytes / 1024)} KB`
       : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+export function attachMenu(trigger: HTMLButtonElement, menu: HTMLElement) {
+  trigger.setAttribute("aria-haspopup", "menu");
+  menu.setAttribute("role", "menu");
+  menu.popover = "auto";
+  trigger.addEventListener("click", () => {
+    menu.togglePopover();
+    if (!menu.matches(":popover-open")) {
+      return;
+    }
+    const box = trigger.getBoundingClientRect(),
+      width = Math.min(300, window.innerWidth - 16);
+    menu.style.width = `${width}px`;
+    menu.style.left = `${Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))}px`;
+    const below = box.bottom + 4,
+      height = menu.offsetHeight;
+    menu.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, box.top - height - 4) : below}px`;
+    (
+      menu.querySelector<HTMLButtonElement>('[aria-checked="true"]') ??
+      menu.querySelector<HTMLButtonElement>("button:not(:disabled)")
+    )?.focus();
+  });
+  menu.addEventListener("keydown", (event) => {
+    const items = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")],
+      at = items.findIndex((item) => item === document.activeElement);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+    }
+  });
+  menu.addEventListener("toggle", (event) => {
+    if (event.newState === "closed" && menu.contains(document.activeElement)) {
+      trigger.focus();
+    }
+  });
+}
 
 export function choice(
   type: "checkbox" | "radio",
