@@ -209,7 +209,7 @@ export function createTalkRealtimeRelaySession(
     },
     prepareSpokenSteerReply: () => {
       const relay = getActiveRelay();
-      return relay?.forceAgentConsultOnFinalTranscript
+      return relay && params.forceAgentConsultOnFinalTranscript === true
         ? streamSteeredRelayReplies(relay)
         : undefined;
     },
