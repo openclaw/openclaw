@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   ProtocolError,
-  ProtocolErrorCode,
   SdkHttpError,
   type CallToolResult,
   type JSONRPCMessage,
@@ -19,6 +18,7 @@ const TASK_META_KEY = `openclaw/mcpTask:${randomUUID()}`;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
 const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
+const JSON_RPC_INTERNAL_ERROR = -32603;
 const CANCEL_CONFIRMATION_MS = 5_000;
 
 const mcpTaskSchema = z.looseObject({
@@ -79,7 +79,7 @@ async function readCompletedTask(
 function isRefusal(error: unknown): boolean {
   return error instanceof SdkHttpError
     ? error.status === 401 || error.status === 403
-    : error instanceof ProtocolError && error.code !== ProtocolErrorCode.InternalError;
+    : error instanceof ProtocolError && error.code !== JSON_RPC_INTERNAL_ERROR;
 }
 
 export function createFollowedMcpTask(params: {

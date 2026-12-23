@@ -95,7 +95,7 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting"] as const)(
         });
       } else {
         if (end === "restarting") {
-          cancelExecRequestOwners(requestOwners, createAgentRunRestartAbortError());
+          cancelExecRequestOwners(requestOwners ?? [], createAgentRunRestartAbortError());
         }
         result.resolve({
           content: [
