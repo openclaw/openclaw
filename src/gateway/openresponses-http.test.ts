@@ -1493,7 +1493,10 @@ describe("OpenResponses HTTP API (e2e)", () => {
     },
   );
 
-  it("keeps a silent streaming response alive with SSE comments until it settles", async () => {
+  it("keeps a silent streaming response alive with SSE comments until it settles", async ({
+    signal,
+  }) => {
+    const idleRootCount = getActiveGatewayRootWorkCount();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const entered = createDeferred();
     const release = createDeferred();
@@ -1503,23 +1506,29 @@ describe("OpenResponses HTTP API (e2e)", () => {
       await release.promise;
       return { payloads: [{ text: "done" }] } as never;
     });
+    const received: string[] = [];
+    const ended = createDeferred();
+    const clientReq = http.request({
+      hostname: "127.0.0.1",
+      port: enabledPort,
+      path: "/v1/responses",
+      method: "POST",
+      headers: { "content-type": "application/json", "x-openclaw-scopes": "operator.write" },
+      signal,
+    });
+    const closed = createDeferred();
+    clientReq.once("close", () => closed.resolve());
+    clientReq.on("error", ended.reject);
+    clientReq.on("response", (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => received.push(chunk));
+      res.on("error", ended.reject);
+      res.on("end", () => ended.resolve());
+    });
+    void ended.promise.catch(() => {});
     try {
-      const received: string[] = [];
-      const ended = createDeferred();
-      const clientReq = http.request({
-        hostname: "127.0.0.1",
-        port: enabledPort,
-        path: "/v1/responses",
-        method: "POST",
-        headers: { "content-type": "application/json", "x-openclaw-scopes": "operator.write" },
-      });
-      clientReq.on("response", (res) => {
-        res.setEncoding("utf8");
-        res.on("data", (chunk: string) => received.push(chunk));
-        res.on("end", () => ended.resolve());
-      });
       clientReq.end(JSON.stringify({ stream: true, model: "openclaw", input: "hi" }));
-      await entered.promise;
+      await Promise.race([entered.promise, ended.promise]);
       expect(received.join("")).not.toContain(": keepalive");
       expect(vi.getTimerCount()).toBe(1);
 
@@ -1533,7 +1542,13 @@ describe("OpenResponses HTTP API (e2e)", () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       release.resolve();
+      clientReq.destroy();
       vi.useRealTimers();
+      await closed.promise;
+      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(idleRootCount), {
+        timeout: 5_000,
+        interval: 50,
+      });
     }
   });
 
