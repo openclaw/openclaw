@@ -144,12 +144,22 @@ it("reports an invalid snapshot instead of replacing it with a fresh checkout", 
   }
 });
 
-it.each(["snapshot", "fresh", "first-message", "protected-projection", "incognito"])(
+it.each([
+  "snapshot",
+  "fresh",
+  "first-message",
+  "protected-projection",
+  "incognito",
+  "scheduled-restore",
+])(
   "restores a removed workspace before running the next chat.send (%s)",
   { timeout: 90_000 },
   async (mode) => {
     const state = await createProductState("chat-restore-worktree");
     vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+    if (mode === "scheduled-restore") {
+      vi.stubEnv("OPENCLAW_SKIP_CRON", "0");
+    }
     const requests: string[] = [];
     const failures: unknown[] = [];
     const providerServer = productProvider(failures, (body, response) => {
@@ -175,6 +185,7 @@ it.each(["snapshot", "fresh", "first-message", "protected-projection", "incognit
         cfg: {
           agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
           models: model.models,
+          cron: { enabled: mode === "scheduled-restore" },
           plugins: { enabled: false, slots: { memory: "none" } },
           tools: { profile: "minimal" },
           gateway: { auth: { mode: "token", token: "synthetic-restore-worktree" } },
@@ -249,6 +260,80 @@ it.each(["snapshot", "fresh", "first-message", "protected-projection", "incognit
       }
       if (mode === "fresh") {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
+      }
+      if (mode === "scheduled-restore") {
+        const restoring = createDeferredCore();
+        const finishRestore = createDeferredCore();
+        const materializeCheckout = checkout.materializeManagedWorktree;
+        using materialize = vi
+          .spyOn(checkout, "materializeManagedWorktree")
+          .mockImplementation(async (...args) => {
+            restoring.resolve();
+            await finishRestore.promise;
+            return await materializeCheckout(...args);
+          });
+        try {
+          const job = await client.request<{ id: string }>("cron.add", {
+            name: "Synthetic workspace check",
+            agentId: "main",
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget: `session:${sessionKey}`,
+            wakeMode: "now",
+            delivery: { mode: "none" },
+            payload: { kind: "agentTurn", message: "Run the scheduled check." },
+          });
+          await client.request("cron.run", { id: job.id, mode: "force" });
+          await restoring.promise;
+          const run = await client.request<{ runId: string }>("chat.send", {
+            sessionKey,
+            message: "Continue after the scheduled check.",
+            deliver: false,
+            idempotencyKey: randomUUID(),
+          });
+          await vi.waitFor(
+            async () =>
+              expect(await client.request("chat.history", { sessionKey })).toMatchObject({
+                pendingInputs: {
+                  items: [expect.objectContaining({ runId: run.runId, queued: true })],
+                },
+              }),
+            { timeout: 10_000 },
+          );
+          expect(requests).toHaveLength(requestsBeforeRemoval);
+          finishRestore.resolve();
+          expect(
+            await client.request(
+              "agent.wait",
+              { runId: run.runId, timeoutMs: 30_000 },
+              { timeoutMs: 35_000 },
+            ),
+          ).toMatchObject({ status: "ok" });
+        } finally {
+          finishRestore.resolve();
+        }
+        expect(materialize).toHaveBeenCalledOnce();
+        expect(failures).toEqual([]);
+        const turns = requests.slice(requestsBeforeRemoval);
+        expect(turns[0]).toContain("Run the scheduled check.");
+        expect(turns[0]).not.toContain("Continue after the scheduled check.");
+        const answered = turns.filter((body) =>
+          body.includes("Continue after the scheduled check."),
+        );
+        expect(answered).toEqual([turns.at(-1)]);
+        expect(answered[0]).toContain(created.worktree.path);
+        expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
+        const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
+          "chat.history",
+          { sessionKey },
+        );
+        expect(
+          messages.filter(
+            (message) =>
+              message.role === "user" &&
+              JSON.stringify(message).includes("Continue after the scheduled check."),
+          ),
+        ).toHaveLength(1);
+        return;
       }
       if (mode !== "protected-projection") {
         workspaceStates.length = 0;
