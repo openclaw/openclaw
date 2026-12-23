@@ -1479,6 +1479,69 @@ describe("createTelegramBot", () => {
     },
   );
 
+  it.each([
+    {
+      name: "joins a forward to the comment typed before it",
+      messages: [{ text: "what is this?" }, { text: "forwarded post", forwarded: true }],
+      turns: [/what is this\?\n\[Forwarded from Original A[^\]]*\]\nforwarded post/],
+    },
+    {
+      name: "keeps text typed after that forward in its own turn",
+      messages: [
+        { text: "first question" },
+        { text: "forwarded post", forwarded: true },
+        { text: "second question" },
+      ],
+      turns: [/first question\n\[Forwarded from [^\]]*\]\nforwarded post/, /second question/],
+    },
+    {
+      name: "keeps a split long paste apart from a following forward",
+      messages: [
+        { text: "A".repeat(4096) },
+        { text: "paste tail" },
+        { text: "forwarded post", forwarded: true },
+      ],
+      turns: [/A{4096}paste tail/, /forwarded post/],
+    },
+  ])("$name", async ({ messages, turns }) => {
+    configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const work: Promise<unknown>[] = [];
+    let flush: (() => void) | undefined;
+
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      for (const [index, { text, forwarded }] of messages.entries()) {
+        const replay = await dispatchSpooledPrivateText(messageHandler, {
+          updateId: 8711 + index,
+          messageId: 8711 + index,
+          text,
+          date: 1736380800 + index,
+          replayUpdate: "full",
+          message: forwarded
+            ? {
+                forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+              }
+            : {},
+        });
+        work.push(requireValue(replay.deferredWork, "buffered participant").task);
+      }
+
+      const lastDelayMs = messages.at(-1)?.forwarded ? 1_000 : INBOUND_DEBOUNCE_MS;
+      flush = takeLatestTimerCallback(lastDelayMs);
+      flush();
+      await Promise.all(work);
+
+      const bodies = replySpy.mock.calls.map((call) => call[0].BodyForAgent);
+      expect(bodies).toEqual(turns.map((turn) => expect.stringMatching(turn)));
+    } finally {
+      flush?.();
+      await Promise.allSettled(work);
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it("does not let an unauthorized group stop cancel pending text", async () => {
     const text = "B".repeat(4065);
     const chatId = nextForumCacheChatId();

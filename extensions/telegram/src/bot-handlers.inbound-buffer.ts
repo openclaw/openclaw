@@ -161,7 +161,7 @@ export function createTelegramInboundBuffers({
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      if (!first || entries.at(-1)?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
@@ -180,13 +180,19 @@ export function createTelegramInboundBuffers({
         );
       });
     },
-    canAppend: (entry, pending) =>
-      entry.debounceLane === pending[0]?.debounceLane &&
-      (entry.debounceLane === "forward" ||
-        (pending.length < 12 &&
-          pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-            getTelegramTextParts(entry.msg).text.length <=
-            50_000)),
+    canAppend: (entry, pending) => {
+      const followsForward = pending.at(-1)?.debounceLane === "forward";
+      if (entry.debounceLane === "forward") {
+        return followsForward || !pending.some(isNearLimit);
+      }
+      return (
+        !followsForward &&
+        pending.length < 12 &&
+        pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+          getTelegramTextParts(entry.msg).text.length <=
+          50_000
+      );
+    },
     onFlush: (bufferedEntries, createFlush) =>
       createFlush({
         dispatch: async (lifecycle) => {
