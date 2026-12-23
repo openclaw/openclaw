@@ -229,6 +229,26 @@ function watcherTool(options: NonNullable<Parameters<typeof createOpenClawCoding
   );
 }
 
+function coordinatorTools(options: Parameters<typeof createTestOpenClawTools>[0]) {
+  const gateway = createContext();
+  gateway.startupRequiredAgentId = "main";
+  return withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () => createTestOpenClawTools(options),
+  );
+}
+
+it("keeps the opening brief when coordinator policy denies sessions_send", () => {
+  const { config } = sessionConfig();
+  const tools = coordinatorTools({
+    sessionKey: "agent:main:dashboard:root",
+    config: { ...config, tools: { ...config.tools, deny: ["sessions_send"] } },
+  });
+  const create = requireTool(tools, "sessions_create");
+  expect(create.parameters).toHaveProperty("properties.message");
+  expect(create.description).not.toContain("sessions_send");
+});
+
 describe("requester yield ownership", () => {
   beforeEach(async () => {
     await resetSubagentRegistryForTests();
@@ -360,19 +380,13 @@ describe("requester yield ownership", () => {
       });
     }
     const onYield = vi.fn();
-    const options = {
+    const tools = coordinatorTools({
       config,
       sessionKey,
       sessionId: "envelope-session",
       runId,
       onYield,
-    };
-    const gateway = createContext();
-    gateway.startupRequiredAgentId = "main";
-    const tools = withPluginRuntimeGatewayContextResolver(
-      () => gateway,
-      () => createTestOpenClawTools(options),
-    );
+    });
     const yieldTool = requireTool(tools, "sessions_yield");
     await expectYield(yieldTool, child ? "yielded" : "nothing_pending", { waitFor: "message" });
     expect(tools.some((tool) => tool.name === "sessions_send")).toBe(!child);
