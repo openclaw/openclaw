@@ -211,11 +211,15 @@ openclaw gateway restart
 
 ### Inside distrobox or Toolbx
 
-A service installed inside a distrobox or Toolbx container would run on the host.
-`gateway install` and `node install` are therefore refused there without a wrapper
+When a distrobox or Toolbx container shares the host's systemd user manager, a
+service installed inside it would run on the host. A fresh `gateway install` or
+`node install` without a wrapper is therefore refused there
 (`result: "container-shares-host-manager"` with `--json`). Run
 `openclaw gateway run` or `openclaw node run` in the container, or install OpenClaw
 on the host.
+
+A container with its own user manager, such as a distrobox created with `--init`,
+installs the service inside the container as usual.
 
 ### Managed Gateway heap sizing
 
