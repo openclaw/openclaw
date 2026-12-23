@@ -205,6 +205,15 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
   return rows;
 }
 
+export class InvalidBatchRecords extends Error {
+  constructor(
+    readonly keys: string[],
+    issues: string[],
+  ) {
+    super(`Batch validation failed for ${keys.join(", ")}: ${issues.join(", ")}`);
+  }
+}
+
 export class StorageIngestion extends StorageLifecycle {
   private acceptedImport(access: VaultAccess, requestId: string) {
     const scope = scopeKey(access.scope);
@@ -626,6 +635,18 @@ export class StorageIngestion extends StorageLifecycle {
         records: changes.length ? [...records, ...changes.map((c) => c.after)] : records,
         artifacts,
       });
+      const invalid = records.flatMap((record, i) => (record.valid ? [] : [drafts[i]!.key]));
+      if (invalid.length) {
+        const invalidPaths = new Set(records.filter((record) => !record.valid).map((r) => r.path));
+        throw new InvalidBatchRecords(
+          invalid,
+          preview.issues
+            .filter((issue) => invalidPaths.has(issue.path))
+            .map(({ code, message }) =>
+              code === "invalid-temporal" ? `${code}: ${message}` : code,
+            ),
+        );
+      }
       const active = this.store.withDatabase(
         (db) =>
           new Set(
@@ -637,18 +658,7 @@ export class StorageIngestion extends StorageLifecycle {
       if (corrections.some(({ by }) => !active.has(by))) {
         throw new Error("A correction must leave its replacement current.");
       }
-      for (const [i, record] of records.entries()) {
-        if (!record.valid) {
-          throw new Error(
-            "Batch validation failed for " +
-              drafts[i]!.key +
-              ": " +
-              preview.issues
-                .filter((issue) => issue.path === record.path)
-                .map((issue) => issue.code)
-                .join(", "),
-          );
-        }
+      for (const record of records) {
         if (referenceIds(record.metadata).some((id) => !active.has(id))) {
           throw new Error("Batch reference unavailable or inactive in this scope.");
         }

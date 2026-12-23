@@ -98,6 +98,32 @@ async function fixture() {
   };
 }
 
+it("keeps independent lessons when a date fails and checkpoints only after repair", async () => {
+  const f = await fixture();
+  const sessionKey = "agent:main:planning";
+  const through = 1_800_000_000_000;
+  const excerpt = "Check the labels by March 21, 2027. Always use grams.";
+  const task = { kind: "fact" as const, text: "Check the labels.", due_at: "2027-03-21", excerpt };
+  const preference = { kind: "preference" as const, text: "Always use grams.", excerpt };
+  const finish = (kind: "fact" | "commitment") =>
+    f.service.finish_conversation(
+      { sessionKey, through, lessons: [{ ...task, kind }, preference] },
+      f.owner,
+    );
+  await expect(finish("fact")).rejects.toThrow("invalid-temporal");
+  const claims = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(claims.total).toBe(1);
+  expect((await f.record(claims.records[0]!.id)).record?.body).toBe(preference.text);
+  const plan = await f.service.plan_conversations(
+    { sources: [{ sessionKey, updatedAt: through }] },
+    f.owner,
+  );
+  expect(plan.pending).toEqual([sessionKey]);
+  const repaired = await finish("commitment");
+  expect(repaired.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";

@@ -19,7 +19,7 @@ import {
 } from "./remember-contract.js";
 import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
-import { StorageIngestion } from "./storage-ingestion.js";
+import { InvalidBatchRecords, StorageIngestion } from "./storage-ingestion.js";
 import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
 import { digest } from "./vault.js";
 
@@ -526,20 +526,47 @@ export class StorageConversations extends StorageIngestion {
         ),
       });
     }
-    return this.batch(
-      {
-        requestId,
-        expectedVaultId: this.config.vaultId,
-        expectedOntologyFingerprint: fingerprint,
-        items,
-      },
-      access,
-      "agent",
-      {
+    const batch = {
+      requestId,
+      expectedVaultId: this.config.vaultId,
+      expectedOntologyFingerprint: fingerprint,
+      items,
+    };
+    try {
+      return await this.batch(batch, access, "agent", {
         intent,
         corrections,
         conversationWindow: { sessionKey: input.sessionKey, through: input.through },
-      },
-    );
+      });
+    } catch (error) {
+      if (!(error instanceof InvalidBatchRecords) || error.keys.includes("checkpoint")) {
+        throw error;
+      }
+      const independent = items.filter(
+        ({ key }) =>
+          key !== "checkpoint" &&
+          !error.keys.includes(key) &&
+          !corrections.some(({ by }) => by === "@" + key),
+      );
+      if (!independent.length) {
+        throw error;
+      }
+      const partial = publicationRequestId(canonical(["conversation-partial", requestId, intent]));
+      const receipt = await this.batch(
+        { ...batch, requestId: partial, items: independent },
+        access,
+        "agent",
+        { intent },
+      );
+      if (receipt.state !== "published") {
+        throw new Error(`Recover the lesson save ${partial} before retrying this window.`, {
+          cause: error,
+        });
+      }
+      throw new Error(
+        `${error.message}. Saved ${independent.map((item) => item.key).join(", ")}. No corrections or checkpoint were published. Fix the invalid lessons and retry the window.`,
+        { cause: error },
+      );
+    }
   }
 }
