@@ -419,8 +419,17 @@ export function abortChatRunById(
       });
   const priorRetirement = active.input.retirementRequested;
   const priorOperationResult = active.input.claim?.operation?.result;
-  const { message, liveTextGroup } =
-    params.presentation ?? captureChatRunAbortPresentation(ops, runId);
+  const queuedOwner =
+    !params.preserveTerminal &&
+    active.adapter.controlUiVisible !== false &&
+    stopReason === "rpc" &&
+    (params.diagnosticReason === "user-stop" || params.diagnosticReason === "rpc") &&
+    active.adapter.queuedChatAbort?.ownsTerminal()
+      ? active.adapter.queuedChatAbort
+      : undefined;
+  const { message, liveTextGroup } = queuedOwner
+    ? {}
+    : (params.presentation ?? captureChatRunAbortPresentation(ops, runId));
   const runProjection = ops.chatRunState.getOrCreate(runId);
   const previousMarker = runProjection.abortMarker;
   const previousProjectSessionActive = getRpcSourceProjectSessionActive(active);
@@ -455,7 +464,11 @@ export function abortChatRunById(
     setRpcSourceTerminalProjection(active, true);
     active.adapter.projectSessionTerminalObservedAt = undefined;
   }
+  const previousPresentation = queuedOwner?.readPresentation;
   const restorePrevious = () => {
+    if (queuedOwner) {
+      queuedOwner.readPresentation = previousPresentation;
+    }
     terminal?.release();
     revokeAbortPreparation?.();
     Object.assign(active.adapter, previous);
@@ -464,6 +477,16 @@ export function abortChatRunById(
     runProjection.abortMarker = previousMarker;
   };
   const localModelMayStillBeFinishing = isSessionControllerInputWaitingForLocalModel(active.input);
+  if (queuedOwner) {
+    queuedOwner.readPresentation = () => ({
+      message:
+        ops.chatRunState.runs.get(runId) === runProjection
+          ? captureChatRunAbortPresentation(ops, runId).message
+          : undefined,
+      errorMessage: readToolValidationErrorSummary(active.adapter.toolErrorSummary),
+      localModelMayStillBeFinishing: localModelMayStillBeFinishing || undefined,
+    });
+  }
   let cancelled: boolean;
   let cancellationFailure: { error: unknown } | undefined;
   try {
@@ -509,11 +532,11 @@ export function abortChatRunById(
   try {
     ops.onRunAborted?.(runId);
   } catch {}
-  if (ops.chatRunState.runs.get(runId) === runProjection) {
+  if (!queuedOwner && ops.chatRunState.runs.get(runId) === runProjection) {
     ops.chatRunState.clearRun(runId);
   }
   const removed = ops.removeChatRun(runId, runId, sessionKey);
-  if (!params.preserveTerminal && active.adapter.controlUiVisible !== false) {
+  if (!params.preserveTerminal && !queuedOwner && active.adapter.controlUiVisible !== false) {
     const errorMessage = readToolValidationErrorSummary(active.adapter.toolErrorSummary);
     const explicitAgentId = normalizeOptionalLowercaseString(identity.agentId);
     const defaultGlobalAgentId =
@@ -577,8 +600,10 @@ export function abortChatRunById(
   } else if (params.preserveTerminal) {
     retireRpcSource(runId, active);
   }
-  ops.agentRunSeq.delete(runId);
-  if (removed?.clientRunId) {
+  if (!queuedOwner) {
+    ops.agentRunSeq.delete(runId);
+  }
+  if (removed?.clientRunId && removed.clientRunId !== runId) {
     ops.agentRunSeq.delete(removed.clientRunId);
   }
   if (cancellationFailure) {

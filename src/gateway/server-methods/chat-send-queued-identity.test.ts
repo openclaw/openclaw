@@ -25,8 +25,10 @@ import {
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { prepareAgentWaitForTurn } from "../agent-turn/agent-wait.js";
-import { registerChatAbortController } from "../chat-abort.js";
+import { createChatAbortOps } from "../chat-abort-ops.js";
+import { abortChatRunById, registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 
 const sessionKey = "agent:main:queued-identity";
@@ -223,6 +225,44 @@ it.each([1, 2])("waits for %i consumed inputs to settle after cancellation", asy
     replyBatch("running-C", { kind: "aborted", stopReason: "aborted" }),
   );
   expect(terminals()).toMatchObject([{ runId: `running-B-${count}`, state: "aborted" }]);
+});
+
+it("publishes a consumed input's Stop only when its queued completion settles", async () => {
+  const { context, enqueue, terminals, execution, waitResult } = fixture();
+  const runId = "consumed-stop";
+  const source = enqueue(runId);
+  const operation = await execution([source]);
+  await admitFollowupRunLifecycle(source.run);
+  source.adoption.onRunStarted("followup");
+  const partial = "First paragraph.";
+  context.chatRunState.getOrCreate(runId).buffer = partial;
+  const replay = () => readChatSendDedupeResponse(context.dedupe, runId)?.payload;
+
+  expect(
+    abortChatRunById(createChatAbortOps(context), {
+      runId,
+      stopReason: "rpc",
+      diagnosticReason: "user-stop",
+    }),
+  ).toEqual({ aborted: true });
+  expect(operation.abortSignal.aborted).toBe(true);
+  expect(terminals()).toEqual([]);
+  expect(replay()).toEqual({ runId, status: "accepted" });
+
+  await source.adoption.onQueuedFollowupReplyBatch(
+    replyBatch("followup", { kind: "aborted", stopReason: "aborted" }),
+  );
+  await source.adoption.lifecycle.onSettled?.();
+  expect(terminals()).toMatchObject([
+    { runId, state: "aborted", message: { content: [{ type: "text", text: partial }] } },
+  ]);
+  expect(replay()).toMatchObject({
+    runId,
+    status: "timeout",
+    summary: "aborted",
+    stopReason: "aborted",
+  });
+  expect(await waitResult(runId)).toMatchObject({ runId, status: "error" });
 });
 
 it("keeps external-channel streaming separate from the input terminal", async () => {

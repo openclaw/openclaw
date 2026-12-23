@@ -127,7 +127,9 @@ type ChatTerminalBroadcastParams = ChatBroadcastParams & {
   terminalEntry: RpcSourceRef | undefined;
 };
 
-type ChatFrame = ChatTerminal | { state: "delta"; text: string };
+type ChatFrame =
+  | (ChatTerminal & Pick<ChatTerminalBroadcastParams, "terminalEntry">)
+  | { state: "delta"; text: string };
 
 function projectTerminalMessage(state: string, message: Record<string, unknown> | undefined) {
   const projected = projectChatDisplayMessage(message);
@@ -147,6 +149,10 @@ function broadcastChatFrame(
   }
   const seq = nextChatSeq(params.context, params.runId);
   const payloadAgentId = parseAgentSessionKey(params.sessionKey) ? undefined : params.agentId;
+  const stopped =
+    params.state === "aborted"
+      ? params.terminalEntry?.adapter.queuedChatAbort?.readPresentation?.()
+      : undefined;
   const frame =
     params.state === "delta"
       ? {
@@ -161,7 +167,14 @@ function broadcastChatFrame(
       : params.state !== "error"
         ? {
             state: params.state,
-            message: projectTerminalMessage(params.state, params.message),
+            message: projectTerminalMessage(
+              params.state,
+              stopped ? stopped.message : params.message,
+            ),
+            ...(stopped?.localModelMayStillBeFinishing
+              ? { localModelMayStillBeFinishing: true }
+              : {}),
+            ...(stopped?.errorMessage ? { errorMessage: stopped.errorMessage } : {}),
             ...(params.stopReason ? { stopReason: params.stopReason } : {}),
           }
         : {

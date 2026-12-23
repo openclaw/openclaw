@@ -121,6 +121,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         });
       }
     } finally {
+      delete params.sourceRef.adapter.queuedChatAbort;
       if (
         ownsQueueIdentity() &&
         params.context.chatRunState.runs.get(params.runId) === runProjection
@@ -140,7 +141,10 @@ export function createChatSendTurnAdoptionLifecycle(params: {
     }
     recordQueuedTerminal(result, publish);
   };
-  const recordQueuedAbort = (publish: boolean) =>
+  const shouldPublishQueuedAbort = () =>
+    params.sourceRef.adapter.queuedChatAbort?.readPresentation !== undefined ||
+    params.sourceRef.adapter.projectSessionTerminalPending !== true;
+  const recordQueuedAbort = () =>
     recordQueuedTerminal(
       {
         kind: "aborted",
@@ -148,7 +152,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
           params.sourceRef.adapter.abortStopReason ??
           resolveAgentRunAbortLifecycleFields(params.controller.signal).stopReason,
       },
-      publish,
+      shouldPublishQueuedAbort(),
     );
   const finalizeReply = params.suppressReplies
     ? undefined
@@ -201,7 +205,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   params.sourceRef.adapter.cancel = (reason) => {
     priorCancel?.(reason);
     if (params.sourceRef.input.custody.enqueued && !params.sourceRef.input.custody.adopted) {
-      recordQueuedAbort(params.sourceRef.adapter.projectSessionTerminalPending !== true);
+      recordQueuedAbort();
     }
   };
   const lifecycle: TurnAdoptionLifecycle = {
@@ -237,6 +241,14 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         entry: { ts: Date.now(), ok: true, payload: { runId: params.runId, status: "accepted" } },
       });
       lateFollowup.recordQueued();
+      if (!params.suppressReplies) {
+        params.sourceRef.adapter.queuedChatAbort = {
+          ownsTerminal: () =>
+            !terminalKnown &&
+            input.custody.adopted === true &&
+            lateFollowup.deliver.ownsCompletion(params.originatingChannel),
+        };
+      }
       params.armOperatorRunCancellation?.();
       return true;
     },
@@ -248,10 +260,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       if (!params.sourceRef.input.custody.enqueued) {
         return;
       }
-      recordQueuedTerminal(
-        { kind: "aborted", stopReason: "aborted" },
-        params.sourceRef.adapter.projectSessionTerminalPending !== true,
-      );
+      recordQueuedTerminal({ kind: "aborted", stopReason: "aborted" }, shouldPublishQueuedAbort());
     },
     onSettled: () => {
       if (settlementRecorded) {
@@ -264,7 +273,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         }
         params.retireOperatorRunCancellation?.();
         if (!terminalKnown && params.controller.signal.aborted) {
-          recordQueuedAbort(params.sourceRef.adapter.projectSessionTerminalPending !== true);
+          recordQueuedAbort();
         }
         if (!terminalKnown) {
           steered = true;

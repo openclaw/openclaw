@@ -30,6 +30,14 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
+  queuedChatAbort?: {
+    ownsTerminal: () => boolean;
+    readPresentation?: () => {
+      message?: Record<string, unknown>;
+      errorMessage?: string;
+      localModelMayStillBeFinishing?: true;
+    };
+  };
   toolErrorSummary?: string;
   projectSessionTerminalPersisted?: boolean;
   terminalOutcomeObserved?: boolean;
