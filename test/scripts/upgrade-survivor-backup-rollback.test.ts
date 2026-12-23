@@ -370,7 +370,7 @@ it.each(["exact", "extra", "changed", "missing", "sqlite-only"])(
         ),
       ),
     );
-    expect(records[6].compressed).toBe("br");
+    expect(records[6]?.compressed).toBe("br");
     copyTrajectoryLogForRepair(source, { sessionId, records });
     copyFileSync(source, snapshot);
     {
