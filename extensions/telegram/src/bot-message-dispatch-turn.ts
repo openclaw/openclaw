@@ -233,7 +233,7 @@ function createTelegramDispatchReplyOptions(
           storePath: context.turn.storePath,
           sessionKey: turn.topicLabel.sessionKey,
           readConsistency: "latest",
-        }).catch((err) => {
+        }).catch((err: unknown) => {
           logVerbose(`auto-topic-label: session store error: ${String(err)}`);
           return undefined;
         });
