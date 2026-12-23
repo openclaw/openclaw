@@ -24,7 +24,7 @@ export function fillSessionReadQueue() {
 }
 
 // Every database shares this writer limit, so one large backlog refuses all of them.
-export function fillWriterQueue() {
+export function fillWriterQueue(alone = true) {
   const held: { release: () => void }[] = [];
   for (let bytes = 128 * 1024 * 1024; bytes >= 1; bytes = Math.floor(bytes / 2)) {
     for (;;) {
@@ -34,6 +34,11 @@ export function fillWriterQueue() {
         break;
       }
     }
+  }
+  // Only an otherwise empty queue takes two halves. Another write would give its space back later.
+  if (alone && held.length !== 2) {
+    held.forEach((reservation) => reservation.release());
+    throw new Error("SETUP: another write still holds space in the writer queue");
   }
   const release = () => held.splice(0).forEach((reservation) => reservation.release());
   return { release, [Symbol.dispose]: release };

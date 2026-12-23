@@ -9,6 +9,7 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSystemEventOwner } from "../infra/system-event-ownership.js";
 import {
@@ -142,7 +143,14 @@ it.for([
         if (restarts) {
           markGatewayRestartDraining();
         }
-        const writer = scenario.includes("writer full") || unsaved ? fillWriterQueue() : undefined;
+        const writer =
+          scenario.includes("writer full") || unsaved
+            ? await vi.waitFor(() => {
+                const chat = loadSessionEntry({ agentId: "main", sessionKey: key });
+                expect(chat?.endedAt, "SETUP: the turn never ended").toBeDefined();
+                return fillWriterQueue();
+              }, 20_000)
+            : undefined;
         const events = withSystemEventOwner({ sessionKey: key }, "main");
         if (crowded) {
           for (let index = 0; index < 20; index++) {

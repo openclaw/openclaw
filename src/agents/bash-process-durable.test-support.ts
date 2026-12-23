@@ -1126,7 +1126,7 @@ void it("ends a restored result three hours after its first refusal while the wr
         set: (found: typeof target) => {
           target = found;
           if (found) {
-            writer ??= fillWriterQueue();
+            writer ??= fillWriterQueue(false);
           }
         },
       });
@@ -1448,17 +1448,30 @@ for (const [room, expected] of [
           await fs.writeFile(release, "");
           await waitUntil(async () => session.exited);
           await delay(100);
+          if (room === "saved it but kept its record") {
+            writer.release();
+            await waitUntil(async () => (await reports()).length > 0);
+            assert.equal((await reports()).length, 1, "SETUP: the result was never saved");
+          }
           const settled = settleExecCompletionSaves(full ? 250 : 2_000);
           if (!full) {
             writer.release();
           }
           if (room === "has room for one write") {
-            // Whichever write comes first takes the room.
-            for (let wrote = false; !wrote; await delay(2)) {
-              wrote = (await reports()).length > 0 || (await store.list()).length === 0;
-            }
-            refilled = fillWriterQueue();
-            assert.equal((await reports()).length, 1, "the result must be saved first");
+            const refill = createDeferredCore<void>();
+            Object.defineProperty(session, "notifyOnNextStart", {
+              // Read right after the save, before the deletion of the record asks for room.
+              get: () => {
+                refilled ??= fillWriterQueue(false);
+                refill.resolve();
+              },
+            });
+            const ended = settled.then(() => settleExecCompletionSaves(60_000));
+            await Promise.race([refill.promise, ended]);
+            assert.equal((await reports()).length, 1, "SETUP: no write got through");
+            await settled;
+            await settleExecCompletionSaves(2_000);
+            assert.equal((await store.list()).length, 1, "SETUP: a second write got through");
           }
           await settled;
           if (full) {
