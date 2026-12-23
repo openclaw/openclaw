@@ -173,12 +173,7 @@ export function createMarkdownParser(
         const pattern = self.re.get_http_validator();
         const quote = text.indexOf('"', pos);
         pattern.lastIndex = pos;
-        const match = pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0] ?? "";
-        let length = match.length;
-        while (length > 0 && CJK_CHARACTER_RE.test(match[length - 1]!)) {
-          length--;
-        }
-        return length;
+        return pattern.exec(quote < 0 ? text : text.slice(0, quote))?.[0].length ?? 0;
       },
     });
   }
@@ -240,6 +235,21 @@ export function createMarkdownParser(
       match.url = "http://" + match.url;
     },
   });
+
+  const normalizeLink = markdownParser.linkify.normalize.bind(markdownParser.linkify);
+  markdownParser.linkify.normalize = (match) => {
+    let end = match.raw.length;
+    while (end > 0 && CJK_CHARACTER_RE.test(match.raw[end - 1]!)) {
+      end--;
+    }
+    if (end > 0 && end < match.raw.length) {
+      match.lastIndex -= match.raw.length - end;
+      match.raw = match.raw.slice(0, end);
+      match.text = match.raw;
+      match.url = match.raw;
+    }
+    normalizeLink(match);
+  };
 
   markdownParser.validateLink = () => true;
 

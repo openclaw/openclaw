@@ -95,6 +95,16 @@ describe("toSanitizedMarkdownHtml links", () => {
         "openclaw/openclaw</a>了解更多.",
       ],
       [
+        "//github.com/openclaw/openclaw了解更多",
+        '<a href="//github.com/openclaw/openclaw"',
+        "//github.com/openclaw/openclaw</a>了解更多",
+      ],
+      [
+        "mailto:test@example.com了解更多",
+        '<a href="mailto:test@example.com"',
+        "mailto:test@example.com</a>了解更多",
+      ],
+      [
         "Visit http://github.com/openclaw",
         'Visit <a href="http://github.com/openclaw" class="markdown-bare-url markdown-github-link" title="http://github.com/openclaw"',
         "github.com/openclaw</a>",
@@ -120,9 +130,9 @@ describe("toSanitizedMarkdownHtml links", () => {
         "OpenClaw中文</a>",
       ],
       [
-        "Contact test@example.com 中文说明",
+        "Contact test@example.com中文说明",
         'Contact <a href="mailto:test@example.com"',
-        "test@example.com</a> 中文说明",
+        "test@example.com</a>中文说明",
       ],
     ])("preserves protocol and CJK boundaries in %s", (input, opening, ending) => {
       expect(toSanitizedMarkdownHtml(input)).toBe(
