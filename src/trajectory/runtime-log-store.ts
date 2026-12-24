@@ -48,6 +48,7 @@ import type {
   SqliteTrajectoryRuntimeAppend,
   TrajectoryRuntimeWindowFacts,
 } from "./runtime-store.contract.js";
+import { clearTrajectoryRuntimeExpiry } from "./runtime-window-facts.js";
 
 const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
@@ -286,9 +287,36 @@ export async function appendTrajectoryLog(
   const limit = input.maxRuntimeBytes;
   const known = input.windowFacts;
   const now = Date.now();
-  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
   const encode = (seq: number) =>
     Promise.all(input.events.map((event, index) => encodeLogRecord(event, seq + index, now)));
+  const budget = Math.min(limit, TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) / 8;
+  const withMarker = (range: TrajectoryRuntimeWindowFacts["expired"]) => {
+    if (range) {
+      const bytes = range.bytes + `,"expired":[${range.from},${range.through}]`.length;
+      if (bytes <= budget) {
+        return { ...range, bytes };
+      }
+    }
+    return undefined;
+  };
+  const previous = known?.expired;
+  let expired = previous && withMarker(previous);
+  const canAppend = !previous || Boolean(expired);
+  const incoming =
+    known && !input.discardPrevious && canAppend
+      ? input.events.reduce((sum, event) => sum + Buffer.byteLength(event.line) + 1, 0)
+      : undefined;
+  if (known && incoming !== undefined && known.retainedBytes + incoming <= limit) {
+    const additions = await encode(known.nextSeq);
+    await appendLogBatch(file, additions, assertCurrent, expired);
+    recordBudgetGrowth(database, input.sessionId, incoming);
+    return {
+      nextSeq: known.nextSeq + additions.length,
+      retainedBytes: known.retainedBytes + incoming,
+      expired,
+    };
+  }
+  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
   const assertPolicy = () => {
     assertCurrent();
     if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
@@ -302,22 +330,12 @@ export async function appendTrajectoryLog(
     }
     return status;
   };
-  const budget = Math.min(limit, TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) / 8;
-  const withMarker = (range: TrajectoryRuntimeWindowFacts["expired"]) => {
-    if (range) {
-      const bytes = range.bytes + `,"expired":[${range.from},${range.through}]`.length;
-      if (bytes <= budget) {
-        return { ...range, bytes };
-      }
-    }
-    return undefined;
-  };
   const publish = async (
     log: TrajectoryLog,
     retainedBytes: number,
     trimmed: boolean,
     retained?: Parameters<typeof publishTrajectoryLog>[3],
-    expired?: TrajectoryRuntimeWindowFacts["expired"],
+    marker?: TrajectoryRuntimeWindowFacts["expired"],
   ) => {
     const invalidateBudget = () => {
       if (
@@ -332,30 +350,17 @@ export async function appendTrajectoryLog(
       assertPolicy();
       invalidateBudget();
     };
-    if (expired) {
-      await appendLogBatch(file, log.records, check, expired);
+    if (marker) {
+      await appendLogBatch(file, log.records, check, marker);
     } else {
       await publishTrajectoryLog(file, log, check, retained);
     }
     invalidateBudget();
   };
-  const previous = known?.expired;
-  let expired = withMarker(previous);
-  const canAppend = !previous || Boolean(expired);
   let prepared: LogRecord[] | undefined;
   let archive: Awaited<ReturnType<typeof readArchive>> | undefined;
-  if (known && !input.discardPrevious && canAppend) {
-    const incoming = input.events.reduce(
-      (sum, event) => sum + Buffer.byteLength(event.line) + 1,
-      0,
-    );
+  if (known && incoming !== undefined) {
     const total = known.retainedBytes + incoming;
-    if (total <= limit) {
-      const additions = await encode(known.nextSeq);
-      await appendLogBatch(file, additions, assertCurrent, expired);
-      recordBudgetGrowth(database, input.sessionId, incoming);
-      return { nextSeq: known.nextSeq + additions.length, retainedBytes: total, expired };
-    }
     const hold = guard && known.archiveHold;
     if (hold && hold.limit === limit) {
       // Only an acknowledgement, a row without a run, or a run outgrowing the limit frees rows.
@@ -714,6 +719,9 @@ async function maintainLogs(
           }
         }
         await publishTrajectoryLog(file, log, session.assertCurrent);
+        if (owner?.fileIdentity) {
+          clearTrajectoryRuntimeExpiry(owner.fileIdentity, id);
+        }
       });
     }
     if (cursor > registeredThrough) {
