@@ -1,6 +1,6 @@
 import type { RouteLocation, RouterState } from "@openclaw/uirouter";
 import type { AgentsListResult, SessionsListResult } from "../api/types.ts";
-import type { RouteId } from "../app-route-paths.ts";
+import { navigationUsesSessionRoster, type RouteId } from "../app-route-paths.ts";
 import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import type { RouteElements } from "./route-elements.ts";
@@ -251,7 +251,9 @@ export class ControlUiReadiness {
           this.presentation?.kind === "standalone" ||
           (this.presentation?.kind === "shell" &&
             routeReady &&
-            (!this.presentation.navigationVisible || rosterReady))),
+            (!this.presentation.navigationVisible ||
+              !navigationUsesSessionRoster(route?.matches[0]?.routeId) ||
+              rosterReady))),
       basePath: context?.basePath ?? "",
       sessionKey: this.presentation?.sessionKey ?? null,
       route: route

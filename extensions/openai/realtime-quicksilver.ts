@@ -10,7 +10,11 @@ const OPENAI_GPT_LIVE_CODEX_MODELS = [
   "gpt-live-1-codex",
   OPENAI_GPT_LIVE_OAUTH_ONLY_MODEL,
 ] as const;
-export const OPENAI_GPT_LIVE_MODELS = ["gpt-live-1", ...OPENAI_GPT_LIVE_CODEX_MODELS] as const;
+export const OPENAI_GPT_LIVE_MODELS = [
+  "gpt-live-1",
+  "gpt-live-1.2",
+  ...OPENAI_GPT_LIVE_CODEX_MODELS,
+] as const;
 const OPENAI_GPT_LIVE_API_VOICES = [
   "alloy",
   "ash",
@@ -53,7 +57,12 @@ export type OpenAIGptLiveVoice =
   | (typeof OPENAI_GPT_LIVE_UNLISTED_VOICES)[number];
 
 export function isOpenAIGptLiveApiModel(model: string | undefined): boolean {
-  return model?.trim().toLowerCase() === "gpt-live-1";
+  const normalized = model?.trim().toLowerCase();
+  return normalized === "gpt-live-1" || normalized === "gpt-live-1.2";
+}
+
+export function supportsOpenAIGptLiveVideo(model: string | undefined): boolean {
+  return model?.trim().toLowerCase() === "gpt-live-1.2";
 }
 
 export function isOpenAIGptLiveSubscriptionModel(model: string | undefined): boolean {

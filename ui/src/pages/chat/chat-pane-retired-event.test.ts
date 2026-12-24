@@ -14,6 +14,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import * as chatSendActions from "./chat-send-actions.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -52,11 +53,10 @@ it.each([
     const successor = { ...session("retained-background", 20, true), label: "Current successor" };
     const foreground = session("foreground", 1);
     const successorTranscript = [
-      {
-        role: "assistant",
-        content: "Only the successor's accepted transcript belongs here",
-        __openclaw: { id: "successor-history", seq: 1 },
-      },
+      untimedMessage("assistant", "Only the successor's accepted transcript belongs here", {
+        id: "successor-history",
+        seq: 1,
+      }),
     ];
     const runId = "persisted-successor-input";
     const history = vi.fn<GatewayRequestHandler>((_method, raw): ChatHistoryResult => {
@@ -133,11 +133,10 @@ it.each([
         ? {
             messageId: "retired-predecessor-message",
             messageSeq: 99,
-            message: {
-              role: "user",
-              content: "Retired predecessor content",
-              __openclaw: { id: "retired-predecessor-message", seq: 99 },
-            },
+            message: untimedMessage("user", "Retired predecessor content", {
+              id: "retired-predecessor-message",
+              seq: 99,
+            }),
           }
         : { reason: "reset" }),
     });

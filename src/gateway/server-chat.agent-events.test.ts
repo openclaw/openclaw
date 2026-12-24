@@ -2058,6 +2058,29 @@ describe("agent event handler", () => {
     }
   });
 
+  it.each([
+    { stopReason: "aborted", delegated: false },
+    { stopReason: "timeout", delegated: true },
+  ])(
+    "keeps one chat terminal owner for an unlinked $stopReason event",
+    async ({ stopReason, delegated }) => {
+      const runId = "unlinked-terminal";
+      const sessionKey = "agent:main:unlinked-terminal";
+      const delegateChatError = vi.fn(() => true);
+      const h = createHarness({ delegateChatError, resolveSessionKeyForRun: () => sessionKey });
+      onTestFinished(() => h.handler.dispose());
+      registerAgentRunContext(runId, { sessionKey });
+      await h.emit(runId, "lifecycle", {
+        phase: "error",
+        aborted: true,
+        stopReason,
+        executionSettled: true,
+      });
+      expect(h.chat().map(([, payload]) => payload.state)).toEqual(delegated ? [] : ["aborted"]);
+      expect(delegateChatError).toHaveBeenCalledTimes(delegated ? 1 : 0);
+    },
+  );
+
   it("publishes the settled rewrite without the original error preview", async () => {
     const runId = "plugin-rewrite";
     const sessionKey = "agent:main:rewrite";

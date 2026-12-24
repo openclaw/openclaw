@@ -8,6 +8,11 @@ import type {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import {
+  hasRegisteredOAuthRedirect,
+  mcpOAuthMetadataClientId,
+  resolveMcpOAuthCallbackRelay,
+} from "./mcp-oauth-callback-relay.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
@@ -64,21 +69,6 @@ function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = 
   );
 }
 
-function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
-  if (redirectUris.includes(redirectUrl)) {
-    return true;
-  }
-  const loopback = URL.parse(redirectUrl);
-  if (
-    !loopback ||
-    loopback.protocol !== "http:" ||
-    !["127.0.0.1", "[::1]", "localhost"].includes(loopback.hostname)
-  ) {
-    return false;
-  }
-  return redirectUris.includes(redirectUrl.replace(/^(http:\/\/[^/?#]+):\d+(?=[/?#]|$)/iu, "$1"));
-}
-
 export function withMcpOAuthLeaseSignal(
   fetchFn: FetchLike | undefined,
   leaseSignal: AbortSignal,
@@ -99,6 +89,7 @@ export async function createMcpOAuthClientProvider(params: {
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
   allowAuthorizationRedirect?: boolean;
+  allowCallbackRelay?: boolean;
   suppressStoredTokens?: boolean;
   replaceAuthorization?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
@@ -109,6 +100,9 @@ export async function createMcpOAuthClientProvider(params: {
   const config = params.config ?? {};
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
+  const clientMetadataUrl = normalizeOptionalString(config.clientMetadataUrl);
+  let selectedMetadataClientId: string | undefined;
+  let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
   let prepared: { redirectUrl?: string } | { error: unknown } = {};
   const readStore = async () => {
@@ -159,9 +153,10 @@ export async function createMcpOAuthClientProvider(params: {
   };
   return {
     get redirectUrl() {
-      return resolveOAuthRedirectUrl(config, preparedStore());
+      const direct = resolveOAuthRedirectUrl(config, preparedStore());
+      return callbackRelayUrl ?? direct;
     },
-    clientMetadataUrl: normalizeOptionalString(config.clientMetadataUrl),
+    clientMetadataUrl,
     get clientMetadata(): OAuthClientMetadata {
       const redirectUrl = resolveOAuthRedirectUrl(config, preparedStore());
       const scope = normalizeOptionalString(config.scope);
@@ -193,6 +188,21 @@ export async function createMcpOAuthClientProvider(params: {
           );
         }
       }
+      if (
+        params.allowCallbackRelay &&
+        clientMetadataUrl &&
+        selectedMetadataClientId === clientMetadataUrl
+      ) {
+        callbackRelayUrl = await resolveMcpOAuthCallbackRelay(
+          clientMetadataUrl,
+          resolveOAuthRedirectUrl(config, preparedStore()),
+          params.login
+            ? AbortSignal.any([params.lease.signal, params.login.signal])
+            : params.lease.signal,
+        );
+        params.lease.assertCurrent();
+        params.login?.assertCurrent();
+      }
       return randomUUID();
     },
     async clientInformation() {
@@ -222,10 +232,12 @@ export async function createMcpOAuthClientProvider(params: {
       ) {
         return undefined;
       }
+      selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
       await updateStore({ kind: "clientInformation", clientInformation });
+      selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       params.login?.assertCurrent();
     },
     async tokens() {
@@ -284,7 +296,7 @@ export async function createMcpOAuthClientProvider(params: {
         {
           kind: "authorizationRedirect",
           authorizationUrl: authorizationUrl.toString(),
-          redirectUrl: normalizeOptionalString(config.redirectUrl),
+          redirectUrl: callbackRelayUrl ?? normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
         },
         {

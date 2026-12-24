@@ -290,6 +290,7 @@ export async function stageCodexCandidate(
       profile: { profileId: "openai:codex-cli-api-key", credential },
       config,
       baseConfig: ctx.cfg,
+      sourceConfig: ctx.snapshot.sourceConfig,
       modelRef,
       pluginId: "codex",
       agentRuntimeId: "codex",

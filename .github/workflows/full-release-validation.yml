@@ -1000,7 +1000,6 @@ jobs:
         with:
           ref: ${{ needs.resolve_target.outputs.sha }}
           fetch-depth: 1
-          filter: blob:none
           persist-credentials: false
           submodules: false
 
@@ -1027,6 +1026,18 @@ jobs:
         env:
           CI: "true"
         run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+
+      - name: Check target mock exports
+        env:
+          TARGET_SHA: ${{ needs.resolve_target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # Keep trusted setup files outside the target's untracked-source scan.
+          mv .release-harness "$RUNNER_TEMP/source-preflight-harness"
+          has_mock_check="$(node -p 'Boolean(require("./package.json").scripts?.["check:test-mock-exports"])')"
+          if [[ "$has_mock_check" == "true" ]]; then
+            pnpm check:test-mock-exports --base "$TARGET_SHA"
+          fi
 
       - name: Enforce target compatibility readiness
         if: needs.resolve_target.outputs.plugin_compatibility_required == 'true'
@@ -1072,10 +1083,10 @@ jobs:
 
       - &qualification_evidence_verifier_checkout
         name: Checkout admitted qualification verifier
-        if: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}
+        if: &qualification_verifier_required ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: &qualification_evidence_verifier_inputs
-          ref: ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
+          ref: &qualification_verifier_sha ${{ fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha }}
           path: qualification-verifier
           fetch-depth: 1
           persist-credentials: false
@@ -1114,7 +1125,7 @@ jobs:
         working-directory: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && 'qualification-verifier' || 'workflow' }}
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: &install_qualification_verifier pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts
 
       - name: Download publication admission for reuse budgeting
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1310,7 +1321,17 @@ jobs:
             .github/workflows
           persist-credentials: false
 
-      - *qualification_evidence_verifier_checkout
+      - &child_verifier_checkout
+        name: Checkout admitted qualification verifier
+        if: *qualification_verifier_required
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: *qualification_verifier_sha
+          path: qualification-verifier
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
 
       - &child_reuse_runtime
         name: Setup child waiver and reuse runtime
@@ -1774,7 +1795,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch plugin prerelease independent phase
@@ -1808,7 +1829,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch plugin prerelease candidate phase
@@ -1842,7 +1863,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch release checks independent phase
@@ -1894,7 +1915,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch release checks candidate phase
@@ -1939,7 +1960,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch npm Telegram E2E
@@ -1968,7 +1989,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
       - name: Dispatch stable client compatibility
         id: dispatch
@@ -1993,7 +2014,7 @@ jobs:
       child_reuse: ${{ steps.dispatch.outputs.child_reuse }}
     steps:
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
 
       - name: Dispatch OpenClaw Performance
@@ -2187,7 +2208,7 @@ jobs:
         run: |
           printf '%s\n' "descriptor_json=$DESCRIPTOR_JSON" "run_id=$(jq -er .runId <<< "$DESCRIPTOR_JSON")" "run_attempt=$(jq -er .runAttempt <<< "$DESCRIPTOR_JSON")" >> "$GITHUB_OUTPUT"
       - *child_reuse_checkout
-      - *qualification_evidence_verifier_checkout
+      - *child_verifier_checkout
       - *child_reuse_runtime
       - name: Dispatch exact plugin npm artifact preflight
         id: dispatch
@@ -2514,7 +2535,7 @@ jobs:
         working-directory: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && 'qualification-verifier' || '.' }}
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: *install_qualification_verifier
 
       - name: Prepare immutable release execution plan inputs
         id: plan_inputs
@@ -2889,6 +2910,9 @@ jobs:
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 10
     env:
+      RELEASE_STATE_TOOLING: |-
+        scripts
+        .github/actions/setup-pnpm-store-cache
       QUALIFICATION_VERIFIER_SUBDIR: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && fromJSON(needs.resolve_target.outputs.source_admission_json).qualificationAdmission.workflowSha != github.sha && 'qualification-verifier' || '.' }}
       OPENCLAW_RELEASE_WAIVERS_PATH: ${{ github.workspace }}/scripts/lib/release-validation-waivers.json
       NPM_PREPARATION_RESULT: *npm_preparation_result
@@ -2941,6 +2965,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          sparse-checkout: ${{ env.QUALIFICATION_VERIFIER_SUBDIR == 'qualification-verifier' && env.RELEASE_STATE_TOOLING || '' }}
           persist-credentials: false
 
       - name: Checkout admitted qualification verifier
@@ -2984,7 +3009,7 @@ jobs:
         working-directory: ${{ env.QUALIFICATION_VERIFIER_SUBDIR }}
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: *install_qualification_verifier
 
       - name: Select newest compatible release state artifacts
         id: selected_state

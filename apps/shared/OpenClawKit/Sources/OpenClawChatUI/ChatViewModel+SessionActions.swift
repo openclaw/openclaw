@@ -663,9 +663,12 @@ extension OpenClawChatViewModel {
             self.replyTarget = nil
             self.runMessageScopesByRunID.removeAll()
             self.provisionalFinalMessagesByID.removeAll()
+            self.sideQuestionIDsByReplyID.removeAll()
             if self.composerRevision(for: initiatingSession.key) == textRevision {
                 self.input = result.editorText ?? ""
-                self.restoreEditorAttachments(result.editorAttachments)
+                self.restoreEditorAttachments(
+                    result.editorAttachments,
+                    incomplete: result.editorAttachmentsIncomplete == true)
             }
             self.narration = ChatNarration()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
@@ -913,6 +916,7 @@ extension OpenClawChatViewModel {
             self.replyTarget = nil
             self.runMessageScopesByRunID.removeAll()
             self.provisionalFinalMessagesByID.removeAll()
+            self.sideQuestionIDsByReplyID.removeAll()
             self.narration = ChatNarration()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
             await self.reconcileSessionBranchChange(
@@ -961,7 +965,9 @@ extension OpenClawChatViewModel {
             self.switchSession(to: createdKey)
             guard self.sessionKey == createdKey else { return }
             self.input = result.editorText ?? ""
-            self.restoreEditorAttachments(result.editorAttachments)
+            self.restoreEditorAttachments(
+                result.editorAttachments,
+                incomplete: result.editorAttachmentsIncomplete == true)
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }

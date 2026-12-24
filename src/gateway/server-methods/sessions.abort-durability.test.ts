@@ -2,16 +2,13 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { createMockSubsystemLogger } from "../../../test/helpers/mock-subsystem-logger.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -414,7 +411,7 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
               })
           : undefined;
       void failure;
-      const armed = createDeferred();
+      const armed = createTestCheckpoint();
       const acknowledge = abortLifecycle.waitForChatAbortAcknowledgment;
       using _ = vi
         .spyOn(abortLifecycle, "waitForChatAbortAcknowledgment")
@@ -429,10 +426,7 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
         client,
       );
       owned.push(request);
-      await withinTest(
-        awaitGateBeforeSettlement(armed.promise, request, "Stop skipped terminal cleanup"),
-        signal,
-      );
+      await armed.waitBefore(request, "Stop skipped terminal cleanup", signal);
       expect(registration.controller.signal.aborted).toBe(true);
       await vi.advanceTimersByTimeAsync(14_999);
       expect(frames).toStrictEqual(expectedFrames);
@@ -537,6 +531,8 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const injection = beginSessionControllerSourceInjection(injecting.input);
     resources.defer(() => injection.finish(false));
     expect(await injection.admit()).toBe(true);
+    const queuedIds = Array.from({ length: 150 }, (_, i) => `queued-${i}`);
+    const queued = queuedIds.map(register);
     const startedAt = Date.now();
     await lifecycleState.persistGatewaySessionLifecycleEvent({
       sessionKey: identity.sessionKey,
@@ -554,7 +550,7 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const releaseWriter = createDeferred();
     resources.defer(releaseWriter.resolve);
     const prepareWriter = lifecycleState.prepareGatewaySessionLifecycleEvent;
-    resources.use(
+    const preparations = resources.use(
       vi
         .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
         .mockImplementation((params) => {
@@ -591,15 +587,26 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
       client,
     );
     owned.push(request);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([armed.promise, writerEntered.promise]),
-        request,
-        "Stop did not reach the claimed writer",
-      ),
+    await waitForGate(
+      Promise.all([armed.promise, writerEntered.promise]),
+      request,
+      "Stop did not reach the claimed writer",
       signal,
     );
-    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual([injectingId, claimedId]);
+    const stoppedIds = [...queuedIds, injectingId, claimedId];
+    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual(stoppedIds);
+    expect(
+      vi.mocked(context.broadcast).mock.calls.filter(([name]) => name === "chat"),
+    ).toMatchObject(
+      stoppedIds.map((runId) => ["chat", { runId, state: "aborted" }, expect.anything()]),
+    );
+    await withinTest(
+      Promise.all(queued.map(abortLifecycle.waitForChatAbortTerminalPersistence)),
+      signal,
+    );
+    expect(
+      preparations.mock.calls.filter(([{ event }]) => queuedIds.includes(event.runId ?? "")),
+    ).toHaveLength(0);
     expect([injecting, claimed].map((source) => source.input.abortSignal.aborted)).toEqual([
       true,
       true,

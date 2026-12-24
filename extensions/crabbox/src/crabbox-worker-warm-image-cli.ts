@@ -1,7 +1,7 @@
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import {
   crabboxWarmImageRecoveryHint,
-  CRABBOX_WARM_IMAGE_WAIT_HINT,
+  crabboxWarmImageWaitHint,
 } from "./crabbox-worker-warm-image-records.js";
 import {
   type CrabboxState,
@@ -93,7 +93,7 @@ export function registerCrabboxWarmImageCommands(program: CliProgram, state: Cra
                 `  ${crabboxWarmImageRecoveryHint(image.capture.selector, image.capture.checkpointIds)}`,
               );
             } else if (image.capture.stale) {
-              lines.push(`  ${CRABBOX_WARM_IMAGE_WAIT_HINT}`);
+              lines.push(`  ${crabboxWarmImageWaitHint(image.capture, image.allocations)}`);
             }
           }
           if (image.retirement) {

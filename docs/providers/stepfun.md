@@ -6,10 +6,9 @@ read_when:
 title: "StepFun"
 ---
 
-StepFun ships as an external official plugin with two providers on an
-OpenAI-compatible API. Follow
-[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
-and config; StepFun-specific values are below.
+StepFun is an official external plugin with two OpenAI-compatible providers.
+Follow [OpenAI-compatible providers](/providers/openai-compatible) for install,
+auth, and config; StepFun-specific values are below.
 
 | Property        | Value                                                                                                          |
 | --------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -39,14 +38,9 @@ the `.com` endpoints and a global key with the `.ai` endpoints.
 openclaw onboard --auth-choice stepfun-standard-api-key-intl
 ```
 
-A single auth flow writes region-matched profiles for both `stepfun` and
-`stepfun-plan`, so both surfaces are discovered after one onboarding run.
+One setup run configures both `stepfun` and `stepfun-plan` for the same region.
 
 ## Built-in catalog
-
-Setup saves connection settings and aliases without copying generated catalog
-rows into your config. Explicit `models.mode: "replace"` keeps catalog seeding
-enabled; custom model rows stay intact.
 
 | Model ref                          | Context | Max output | Input       | Cost in/out/cache read (USD per 1M) | Notes                   |
 | ---------------------------------- | ------- | ---------- | ----------- | ----------------------------------- | ----------------------- |
@@ -56,14 +50,10 @@ enabled; custom model rows stay intact.
 | `stepfun-plan/step-3.7-flash`      | 262,144 | 262,144    | text, image | 0                                   |                         |
 | `stepfun-plan/step-3.5-flash-2603` | 262,144 | 65,536     | text        | 0                                   | Step Plan only          |
 
-All models are reasoning models.
+All models are reasoning models. OpenClaw does not send video to StepFun models.
 
-- `step-3.7-flash` accepts text and image input through OpenClaw. StepFun's API
-  also supports video, which OpenClaw does not declare as an input modality for
-  StepFun models.
-- Step 3.7 supports `low`, `medium`, and `high` reasoning effort. Because the
-  model has no non-reasoning mode, `/think off` maps to `low`. Its
-  `thinkingLevelMap` is
-  `{ off: "low", minimal: "low", xhigh: "high", max: "high" }`.
+Step 3.7 supports `low`, `medium`, and `high` reasoning effort. It cannot turn
+reasoning off: `off` and `minimal` map to `low`, and `xhigh` and `max` map to
+`high`.
 
 See [StepFun Platform](https://platform.stepfun.com) for keys and API docs.

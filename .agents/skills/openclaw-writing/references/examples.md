@@ -362,7 +362,7 @@ After (proposed):
 
 > OpenClaw couldn’t finish this reply.
 
-Unknown cause gets one generic sentence, without a command or raw detail.
+When the reader has access, follow that sentence with a [View logs action](error-messages.md#link-to-the-fix).
 
 Before, `src/agents/failover/assistant-request-failure-copy.ts:78`:
 

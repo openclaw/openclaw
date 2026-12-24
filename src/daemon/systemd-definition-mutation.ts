@@ -194,12 +194,17 @@ async function inspect(
         fingerprint.set(file, "missing");
         continue;
       }
-      if (!directory && stat.isSymbolicLink()) {
+      const dropIn = definitions.has(file) && !targets.has(file) && file !== command?.sourcePath;
+      const linkedDropIn = dropIn && stat.isSymbolicLink();
+      if (!directory && !linkedDropIn && stat.isSymbolicLink()) {
         return result({ kind: "unknown", reason: "symlink", artifact });
       }
-      const actual =
-        directory && stat.isSymbolicLink() ? await fs.stat(inspected, { bigint: true }) : stat;
-      if (!shared.has(file) && actual.uid !== BigInt(process.geteuid?.() ?? -1)) {
+      const actual = stat.isSymbolicLink() ? await fs.stat(inspected, { bigint: true }) : stat;
+      if (
+        !shared.has(file) &&
+        !(linkedDropIn && actual.uid === 0n) &&
+        actual.uid !== BigInt(process.geteuid?.() ?? -1)
+      ) {
         return result({ kind: "sealed", reason: "foreign-owner", artifact });
       }
       if (directory && !actual.isDirectory()) {
@@ -221,12 +226,16 @@ async function inspect(
         fingerprint.set(file, `${inspected}:${identity(stat)}:${identity(actual)}`);
         continue;
       }
-      const snapshot = await readStableFile(file, stat, !shared.has(file));
+      const snapshot = await readStableFile(
+        linkedDropIn ? await fs.realpath(file) : file,
+        actual,
+        !shared.has(file) && !linkedDropIn,
+      );
       if ("sealed" in snapshot) {
         return result({ kind: "sealed", reason: "sealed-mount", artifact });
       }
       const { contents } = snapshot;
-      fingerprint.set(file, identity(stat, contents));
+      fingerprint.set(file, identity(actual, contents));
       if (targets.has(file)) {
         snapshots.set(file, {
           contents,

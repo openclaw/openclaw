@@ -4,6 +4,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { acquireGitSource } from "../infra/git-source.js";
+import { runInstallCommand } from "../infra/install-command.js";
 import {
   resolveInstallWorkTimeoutMs,
   resolveTimedInstallModeOptions,
@@ -19,7 +20,6 @@ import {
   createSafeNpmInstallArgs,
   createSafeNpmInstallEnv,
 } from "../infra/safe-package-install.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveUserPath } from "../utils.js";
 import {
   formatLocalGitSpecForDisplay,
@@ -196,7 +196,7 @@ export async function installPluginFromGitSpec(
     if (!params.dryRun) {
       await params.onPluginArtifactAccept?.(artifact);
       logger.info?.("Installing plugin dependencies with npm…");
-      const install = await runCommandWithTimeout(
+      const install = await runInstallCommand(
         resolveNpmCommand(
           createSafeNpmInstallArgs({
             noAudit: true,
@@ -204,6 +204,7 @@ export async function installPluginFromGitSpec(
           }),
         ),
         {
+          mayPrompt: true,
           cwd: repoDir,
           timeoutMs: resolveInstallWorkTimeoutMs(
             workTimeoutMs,

@@ -54,6 +54,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
+  presenceDeferred?: boolean;
   presenceSnapshot?: PresenceDeliverySnapshot;
   includeSessionMessageBodies?: boolean;
   personPresence?: { onlineSince: number; lastActivityAt?: number };
@@ -71,7 +72,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   authenticatedUserProfile?: GatewayAuthenticatedUserProfile;
   profileActivity?: { viewerId: string | null | undefined };
   clientIp?: string;
-  browserOrigin?: GatewayWsBrowserOrigin;
+  browserOrigin?: GatewayWsBrowserOrigin & { directOperatorIp?: string };
   internal?: {
     authenticatedOperator?: true;
     publicationTransport?: import("../publication-reader.js").PublicationTransportAdmission;

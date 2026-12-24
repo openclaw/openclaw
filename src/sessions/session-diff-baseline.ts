@@ -7,10 +7,13 @@ import {
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import type { InternalSessionEntry, SessionDiffBaseline } from "../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
+import { resolveSessionGitWorkspace } from "./session-git-workspace.js";
 
 const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
   Symbol.for("openclaw.sessionDiffBaselineCaptureInFlight"),
@@ -20,7 +23,36 @@ const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
   },
 );
 
+function invalidateWorkspaceRead(error: unknown): never {
+  if (isSessionWorkStartInvalidatedError(error)) {
+    throw error;
+  }
+  throw new SessionWorkStartInvalidatedError(
+    "Could not verify the session worktree before capturing changes. Retry.",
+    { cause: error },
+  );
+}
+
+export function supportsLocalSessionDiffBaseline(entry: InternalSessionEntry) {
+  return !entry.execNode || Boolean(entry.worktree?.id);
+}
+
+export function shouldCaptureSessionDiffBaseline(
+  entry: InternalSessionEntry,
+  isNewSession: boolean,
+) {
+  if (
+    !supportsLocalSessionDiffBaseline(entry) ||
+    entry.sessionDiffBaseline?.sessionId === entry.sessionId
+  ) {
+    return false;
+  }
+  const capture = entry.sessionDiffBaselineCapture;
+  return capture ? capture.status === "pending" : isNewSession && entry.createdVia === "operator";
+}
+
 export async function ensureSessionDiffBaseline(params: {
+  cfg: OpenClawConfig;
   agentId: string;
   cwd: string;
   entry: InternalSessionEntry;
@@ -34,27 +66,38 @@ export async function ensureSessionDiffBaseline(params: {
   if (pending) {
     return pending;
   }
-  const capture = entry.sessionDiffBaselineCapture;
-  if (
-    entry.execNode ||
-    entry.sessionDiffBaseline?.sessionId === entry.sessionId ||
-    capture?.status === "unavailable" ||
-    (!capture && (!params.isNewSession || entry.createdVia !== "operator"))
-  ) {
+  if (!shouldCaptureSessionDiffBaseline(entry, params.isNewSession)) {
     return entry;
   }
+  const capture = entry.sessionDiffBaselineCapture;
 
   return await getOrCreatePromise(
     captureInFlight,
     captureKey,
     async () => {
+      const workspace = resolveSessionGitWorkspace(params);
+      const managed = workspace?.readManaged
+        ? await workspace.readManaged(() => {}).catch(invalidateWorkspaceRead)
+        : undefined;
+      const assertCurrent = () => {
+        try {
+          managed?.assertCurrent();
+        } catch (error) {
+          invalidateWorkspaceRead(error);
+        }
+      };
       let baseline: SessionDiffBaseline | undefined;
       try {
-        const { captureSessionDiffBaseline } = await import("./session-diff.js");
-        baseline = await captureSessionDiffBaseline({
-          cwd: params.cwd,
-          sessionId: entry.sessionId,
-        });
+        if (workspace) {
+          const { captureSessionDiffBaseline } = await import("./session-diff.js");
+          assertCurrent();
+          baseline = await captureSessionDiffBaseline({
+            cwd: workspace.cwd,
+            workspaceRoot: managed?.workspaceRoot ?? workspace.workspaceRoot,
+            baseCommit: managed?.baseCommit,
+            sessionId: entry.sessionId,
+          });
+        }
       } catch (error) {
         if (isSessionWorkStartInvalidatedError(error)) {
           throw error;
@@ -64,6 +107,7 @@ export async function ensureSessionDiffBaseline(params: {
         );
       }
 
+      assertCurrent();
       const persisted = await patchSessionEntryCore(
         { agentId, sessionKey, storePath },
         (current) => {
@@ -74,6 +118,14 @@ export async function ensureSessionDiffBaseline(params: {
           ) {
             return null;
           }
+          if (
+            managed &&
+            (current.worktree?.id !== entry.worktree?.id ||
+              current.worktree?.branch !== entry.worktree?.branch ||
+              current.worktree?.repoRoot !== entry.worktree?.repoRoot)
+          ) {
+            throw new SessionWorkStartInvalidatedError("Session worktree owner changed");
+          }
           return baseline
             ? { sessionDiffBaseline: baseline, sessionDiffBaselineCapture: undefined }
             : {
@@ -83,7 +135,11 @@ export async function ensureSessionDiffBaseline(params: {
                 },
               };
         },
-        { preserveActivity: true, skipMaintenance: true, workerGuard: {} },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          workerGuard: { assertCurrent: managed?.assertCurrent },
+        },
       ).catch((error: unknown) => {
         if (isSessionWorkStartInvalidatedError(error)) {
           throw error;
@@ -99,7 +155,7 @@ export async function ensureSessionDiffBaseline(params: {
         throw new SessionWorkStartChangedError(
           resolveSessionWorkStartError(sessionKey, persisted, {
             expectedSessionId: entry.sessionId,
-          }) ?? `Session "${sessionKey}" changed while starting work. Retry.`,
+          }) ?? formatSessionWorkStartChange(sessionKey, "session replaced or removed"),
         );
       }
       return persisted;

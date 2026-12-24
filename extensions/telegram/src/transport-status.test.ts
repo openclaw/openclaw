@@ -34,7 +34,12 @@ it.each(["polling", "webhook"] as const)(
       status.noteError("unauthorized", "blocked");
       expect(snapshot).toMatchObject({ lifecycle: "blocked", terminalDisconnect: true });
       status.noteReady();
-      expect(snapshot).toMatchObject({ connected: true, lifecycle: "ready", lastError: null });
+      expect(snapshot).toMatchObject({
+        connected: true,
+        lifecycle: "ready",
+        lastError: null,
+        lastDisconnect: null,
+      });
       expect(snapshot.terminalDisconnect).toBeUndefined();
       now.mockReturnValue(92_000);
       status.noteRecovery();

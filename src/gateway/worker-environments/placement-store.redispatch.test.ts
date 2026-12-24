@@ -113,7 +113,11 @@ it.each(["replaced", "cleanup", "claim", "move"] as const)(
       });
     }
     const before = store.get(SESSION.sessionId);
-    const dispatch = store.startDispatch({ ...request, expectedPlacement: failed });
+    const dispatch = store.startDispatch({
+      ...request,
+      executionMode: "remote-exec",
+      expectedPlacement: failed,
+    });
     await expect(dispatch).rejects.toThrow(
       scenario === "replaced" || scenario === "claim"
         ? "changed before redispatch"
@@ -122,5 +126,63 @@ it.each(["replaced", "cleanup", "claim", "move"] as const)(
           : "pending workspace recovery",
     );
     expect(store.get(SESSION.sessionId)).toEqual(before);
+  },
+);
+
+it.each(["reclaimed", "failed"] as const)(
+  "keeps the old mode of a %s chat until the write that assigns its new machine",
+  async (state) => {
+    const { store, database } = fixture;
+    const stored = () =>
+      runOpenClawStateWriteTransaction(
+        ({ db }) =>
+          db
+            .prepare(
+              "SELECT state, execution_mode, environment_id FROM worker_session_placements WHERE session_id = ?",
+            )
+            .get(SESSION.sessionId),
+        { database },
+      );
+    const active = await advancePlacementFixtureToActive(store, database, {
+      ...SESSION,
+      executionMode: "worker-turn",
+    });
+    const owner = placementTransition(active);
+    const draining = await store.startDrain(owner);
+    const { generation: expectedGeneration } = await store.startReconcile({
+      ...owner,
+      expectedGeneration: draining.generation,
+    });
+    const { sessionId } = SESSION;
+    await (state === "failed"
+      ? store.fail({ sessionId, expectedGeneration, recoveryError: "worker stopped" })
+      : store.transition({ sessionId, from: "reconciling", to: state, expectedGeneration }));
+    writePlacementEnvironmentFixture(database, {
+      environmentId: active.environmentId,
+      state: "destroyed",
+      ownerEpoch: active.activeOwnerEpoch + 1,
+      attachedSessionIds: [],
+    });
+    const finished = store.get(sessionId);
+    if (finished?.state !== state) {
+      throw new Error("expected a finished chat");
+    }
+    expect(finished.executionMode).toBe("remote-exec");
+    expect(stored()).toEqual({
+      state,
+      execution_mode: "worker-turn",
+      environment_id: active.environmentId,
+    });
+
+    await store.startDispatch({
+      ...SESSION,
+      executionMode: finished.executionMode,
+      expectedPlacement: finished,
+    });
+    expect(stored()).toEqual({
+      state: "requested",
+      execution_mode: "remote-exec",
+      environment_id: null,
+    });
   },
 );

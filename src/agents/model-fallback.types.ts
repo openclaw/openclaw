@@ -48,6 +48,7 @@ export type FallbackAttempt = ModelCandidate & {
   errorIsProviderDiagnostic?: true;
   timeout?: FailoverError["timeout"];
   cliTimeout?: FailoverError["cliTimeout"];
+  rateLimitProvider?: string;
   rateLimitRetriesExhausted?: number;
   rateLimitResetAt?: number;
   rateLimitAccounts?: RateLimitAccountResets;

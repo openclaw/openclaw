@@ -124,6 +124,30 @@ export function SessionsScopeHeading(props: {
   );
 }
 
+export function SessionDirectoryError(props: {
+  error?: string | null;
+  disabled: boolean;
+  onRetry?: () => void;
+}) {
+  return (
+    <Show when={props.error}>
+      {(message) => (
+        <div class="workboard-sessions__warning">
+          <span role="alert">{message()}</span>
+          <button
+            type="button"
+            class="btn"
+            disabled={props.disabled}
+            onClick={() => props.onRetry?.()}
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function SessionsScopeEditor(props: {
   scope: SessionsBoardScope;
   revision?: number;
@@ -131,6 +155,8 @@ export function SessionsScopeEditor(props: {
   disabled: boolean;
   client: GatewayBrowserClient | null;
   sessions: readonly SessionsScopeChoice[];
+  directoryError?: string | null;
+  onRetryDirectory?: () => void;
   onChange: () => void;
 }) {
   const scope = () => {
@@ -403,6 +429,11 @@ export function SessionsScopeEditor(props: {
               />
             </div>
           </Show>
+          <SessionDirectoryError
+            error={picked() ? props.directoryError : null}
+            disabled={props.disabled || !props.client}
+            onRetry={props.onRetryDirectory}
+          />
         </fieldset>
         <p class="workboard-sessions-editor__help">{t("workboard.sessionsBoard.scope.help")}</p>
       </fieldset>

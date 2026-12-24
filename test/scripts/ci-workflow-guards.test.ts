@@ -1595,6 +1595,28 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
+  it.skipIf(process.platform === "win32").each([undefined, "SQUASH"] as const)(
+    "reconciles stale auto-merge while mergeability remains unknown (%s)",
+    (existingAutoMergeMethod) => {
+      const result = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod,
+        existingPr: true,
+        mode: "reconcile-stale",
+        unknownMergeability: true,
+        updateSource: true,
+      });
+
+      expect(result.branchHead).toBe(result.initialBranch);
+      expect(result.mergeCalls.includes("--disable-auto")).toBe(
+        existingAutoMergeMethod !== undefined,
+      );
+      expect(result.mergeCalls).not.toContain("--auto --squash");
+      expect(result.summary).toContain("Preserved stale generated pull request");
+      expect(result.publishOutput).not.toContain("mergeability has not converged");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "leaves stale PR auto-merge unchanged when current main only changed unrelated paths",
     () => {
@@ -1639,9 +1661,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     expect(result.summary).toBe("");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "fails closed when a stale generated branch moves during early disarm",
-    () => {
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "fails closed when a stale generated branch moves during early disarm (unknown mergeability: %s)",
+    (unknownMergeability) => {
       const beforeDisarm = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
@@ -1649,6 +1671,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         expectFailure: true,
         mode: "reconcile-stale",
         reconcileHeadRace: true,
+        unknownMergeability,
         updateSource: true,
       });
       const duringDisarm = runGeneratedPublisherScenario(null, {
@@ -1658,6 +1681,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         existingPr: true,
         expectFailure: true,
         mode: "reconcile-stale",
+        unknownMergeability,
         updateSource: true,
       });
 
@@ -1747,6 +1771,12 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         ["mergeCalls", "--auto --squash --match-head-commit"],
         ["publishOutput", convergingHead],
       ],
+    },
+    {
+      name: "refuses to enable auto-merge while mergeability remains unknown",
+      options: { autoMerge: true, unknownMergeability: true, expectFailure: true },
+      expected: { mergeCalls: "" },
+      contains: [["publishOutput", "head did not converge for auto-merge reconciliation"]],
     },
     {
       name: "waits for the published pull request head before enabling auto-merge",
@@ -6116,13 +6146,16 @@ if (args[0] === 'delete-keychain') fs.unlinkSync(args.at(-1));
         ...(buildExitCode === 0
           ? [
               expect.stringMatching(
-                /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --skip AppStateIsolationTests\|ProfileChatPreferencesTests\|QuickChatCatalogPresentationTests\|DashboardExperienceTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
+                /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --skip AppStateIsolationTests\|ProfileChatPreferencesTests\|QuickChatCatalogPresentationTests\|DashboardExperienceTests\|DashboardOpenClawIDSignInTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
               ),
               ...(historicalTarget
                 ? []
                 : [
                     expect.stringMatching(
                       /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --filter DashboardExperienceTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
+                    ),
+                    expect.stringMatching(
+                      /^test --package-path apps\/macos --build-system native --enable-code-coverage --disable-index-store -Xswiftc -gline-tables-only --skip-build --experimental-maximum-parallelization-width 4 --filter DashboardOpenClawIDSignInTests --event-stream-output-path \S+\/swift-testing-events\.jsonl --event-stream-version 6\.3$/,
                     ),
                   ]),
               expect.stringMatching(
@@ -6137,7 +6170,7 @@ if (args[0] === 'delete-keychain') fs.unlinkSync(args.at(-1));
       const output = existsSync(outputPath) ? readFileSync(outputPath, "utf8").trim() : "";
       const outputLines = output.split("\n");
       if (buildExitCode === 0) {
-        expect(outputLines).toHaveLength(historicalTarget ? 4 : 5);
+        expect(outputLines).toHaveLength(historicalTarget ? 4 : 6);
         expect(outputLines[0]).toBe("debug-tests-built=true");
         for (const outputLine of outputLines.slice(1, -1)) {
           expect(
@@ -6662,7 +6695,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     { timeout: 55_000 },
     async ({ task, eventName }, { signal }) => {
       const base = "c".repeat(40);
-      const baseRef = "refs/remotes/origin/ci-check-base";
+      const baseRef = "refs/remotes/origin/ci-ratchet-base";
       const jobName = task === "bundled-protocol" ? "checks-fast-core" : "check-shard";
       const job = readCiWorkflow().jobs[jobName];
       const needsBase =
@@ -6705,7 +6738,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       expect(report.code, report.output).toBe(0);
       expect(report.fetches).toHaveLength(2);
       const sourceFetch = report.fetches.find(({ cwd }) => cwd === report.workspace);
-      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-check-base`)).toBe(
+      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-ratchet-base`)).toBe(
         needsBase,
       );
       const consumers = report.commands.filter(({ tool }) => tool === "node" || tool === "pnpm");
@@ -7733,18 +7766,21 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
   });
 
   it.each([
-    [{}, true],
-    [{ runAttempt: 2 }, true],
-    [{ eventName: "workflow_dispatch" }, false],
-    [{ eventName: "workflow_dispatch", ref: "refs/heads/feature" }, false],
-    [{ repository: "example/fork" }, false],
-    [{ ref: "refs/heads/feature" }, false],
-    [{ runnerBackend: "" }, false],
-    [{ runnerBackend: "blacksmith" }, false],
-    [{ runnerBackend: "hybrid" }, false],
-    [{ runnerBackend: "runson" }, false],
-    [{ runnerBackend: "github" }, false],
-  ] as const)("routes Android CodeQL to Boat only on scheduled main: %j", (context, boat) => {
+    [{}, "boat-xlarge"],
+    [{ runAttempt: 2 }, "boat-xlarge"],
+    [{ eventName: "workflow_dispatch" }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", runAttempt: 2 }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", ref: "refs/heads/feature" }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", repository: "example/fork" }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", runnerBackend: "github" }, "ubuntu-24.04"],
+    [{ repository: "example/fork" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ ref: "refs/heads/feature" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "blacksmith" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "hybrid" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "runson" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "github" }, "blacksmith-8vcpu-ubuntu-2404"],
+  ] as const)("routes Android CodeQL by schedule and manual execution: %j", (context, runner) => {
     const job = readWorkflow(".github/workflows/codeql-android-critical-security.yml").jobs.android;
     expect(
       evaluateWorkflowRunner(job["runs-on"], {
@@ -7754,7 +7790,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
         runnerBackend: "boat",
         ...context,
       }),
-    ).toBe(boat ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
+    ).toBe(runner);
   });
 
   it("prepares Android CodeQL on runners without an installed SDK or Gradle outputs", () => {
@@ -7829,9 +7865,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(workflow).toContain('echo "full_codeql=true" >> "$GITHUB_OUTPUT"');
     expect(workflow).toContain(
       "if: ${{ github.event_name != 'pull_request' || steps.network-diff-scan.outputs.full_codeql == 'true' }}",
-    );
-    expect(rawSocketQuery).toMatch(
-      /allowedOwnerScope\(\s*call\s*,\s*"extensions\/codex\/src\/app-server\/transport-websocket\.ts"\s*,\s*"connectCodexAppServerUnixSocket"\s*\)/,
     );
     expect(rawSocketQuery).not.toContain(
       'call.getFile().getRelativePath() = "extensions/codex/src/app-server/transport-websocket.ts"',
@@ -9815,18 +9848,22 @@ describe("frozen CI compatibility contracts", () => {
 
 describe("workflow file size", () => {
   const GITHUB_WORKFLOW_MAX_BYTES = 512_000;
+  const WORKFLOW_SOFT_LIMIT_BYTES = 480_000;
 
-  it("keeps every workflow file within GitHub's size limit", () => {
+  it("keeps every workflow file well below GitHub's size limit", () => {
     const oversized = readdirSync(".github/workflows")
       .filter((name) => /\.ya?ml$/u.test(name))
       .map((name) => `.github/workflows/${name}`)
       .map((file) => ({ file, bytes: statSync(file).size }))
-      .filter(({ bytes }) => bytes > GITHUB_WORKFLOW_MAX_BYTES)
+      .filter(({ bytes }) => bytes > WORKFLOW_SOFT_LIMIT_BYTES)
       .map(({ file, bytes }) => `${file}: ${bytes} bytes`);
 
     expect(
       oversized,
-      `GitHub cannot run workflows larger than ${GITHUB_WORKFLOW_MAX_BYTES} bytes.`,
+      `Workflow files must stay at or below ${WORKFLOW_SOFT_LIMIT_BYTES} bytes. GitHub's hard limit is ` +
+        `${GITHUB_WORKFLOW_MAX_BYTES} bytes (500 KiB); above it, GitHub creates a run named after the ` +
+        `file that fails immediately with no jobs, so all PR and main CI silently stops. Shrink the file ` +
+        `(for example, YAML anchors/aliases for byte-identical expressions) before raising this limit.`,
     ).toEqual([]);
   });
 });

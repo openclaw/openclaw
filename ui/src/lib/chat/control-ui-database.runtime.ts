@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import type { DurableComposerDraftScope } from "./chat-types.ts";
 
 const DATABASE_NAME = "openclaw-control-ui";
 const DATABASE_VERSION = 2;
@@ -9,7 +10,19 @@ const once = { once: true };
 
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
-    listen(request, "success", () => resolve(request.result), once);
+    listen(
+      request,
+      "success",
+      () => {
+        try {
+          resolve(request.result);
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+          request.transaction?.abort();
+        }
+      },
+      once,
+    );
     listen(
       request,
       "error",
@@ -104,4 +117,23 @@ export function openControlUiDatabase(): Promise<IDBDatabase> {
   });
   databasePromise = opening;
   return opening;
+}
+
+export function draftRecordKey(scope: DurableComposerDraftScope): string {
+  return JSON.stringify([scope.gatewayOwner, scope.recoveryScope, scope.scopeKey]);
+}
+
+export async function readStoredComposerRecord(key: string): Promise<unknown> {
+  const database = await openControlUiDatabase();
+  return requestResult(database.transaction(STORE_NAME).objectStore(STORE_NAME).get(key));
+}
+
+export async function hasStoredComposerDrafts(): Promise<boolean> {
+  try {
+    const database = await openControlUiDatabase();
+    const store = database.transaction(STORE_NAME).objectStore(STORE_NAME);
+    return (await requestResult(store.openKeyCursor())) !== null;
+  } catch {
+    return true;
+  }
 }

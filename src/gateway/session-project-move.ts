@@ -35,10 +35,7 @@ import {
   importCarriedWork,
   type CarrySource,
 } from "./session-workspace-carry.js";
-import {
-  canRunSessionWorktreeSetup,
-  prepareSessionWorktree,
-} from "./session-worktree-preparation.js";
+import { prepareSessionWorktree } from "./session-worktree-preparation.js";
 
 const log = createSubsystemLogger("gateway/project-move");
 
@@ -104,10 +101,6 @@ export async function moveSessionIntoProject(params: {
   }
   const requiredProfile = cfg.cloudWorkers?.requiredProfile;
   const projectSelection = { projectId: params.projectId, worktree: true };
-  const runSetupScript = canRunSessionWorktreeSetup(
-    requiredProfile,
-    requester.kind === "operator" ? requester.scopes : undefined,
-  );
   let bindingStarted = false;
   const assertCurrent = () => {
     signal?.throwIfAborted();
@@ -221,7 +214,7 @@ export async function moveSessionIntoProject(params: {
           acceptedSource: { kind: "project", id: project.id },
           checkoutCommit: carried?.commit,
           label: resolveExplicitSessionName(entry),
-          runSetupScript,
+          runSetupScript: false,
           signal,
           commitGuard: assertCurrent,
           prepareCheckout: carried

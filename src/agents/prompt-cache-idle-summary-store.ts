@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { snapshotTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { storedTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry, SessionIdleSummary } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -35,7 +35,7 @@ function storedIdleSummary(
   const { source, route, expiresAt, endedAt, result } = idle;
   return {
     deferredRecovery: true,
-    source: snapshotTranscriptEntryAnchor(source),
+    source: storedTranscriptEntryAnchor(source),
     route: {
       provider: route.provider,
       model: route.model,

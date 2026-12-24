@@ -7,6 +7,7 @@ import {
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import {
   createAdmittedWizardSession,
   startGatewayWizard,
@@ -56,13 +57,9 @@ it.each(["admission", "publication"])(
         expect(createSession).not.toHaveBeenCalled();
       } else {
         await start;
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            message: "Setup is no longer available on this connection.",
-          }),
-        );
+        expectRpcError(respond, {
+          message: "Setup is no longer available on this connection.",
+        });
       }
       expect(context.wizardSessions.size).toBe(0);
       const replacement = expectDefined(
@@ -97,11 +94,7 @@ it("publishes a wizard that completed before its start reply", async () => {
       },
       createSession: () => new WizardSession(async () => {}),
     });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      { sessionId: "fast-setup", done: false, status: "running" },
-      undefined,
-    );
+    expectRpcResult(respond, { sessionId: "fast-setup", done: false, status: "running" });
     const session = expectDefined(context.wizardSessions.get("fast-setup"), "fast session");
     expect(await session.next()).toMatchObject({ done: true, status: "done" });
   });
@@ -145,16 +138,8 @@ it("refuses another admin connection's read of a connection-bound sign-in", asyn
       });
       return respond;
     };
-    expect(await next(other)).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ details: { code: "WIZARD_NOT_FOUND" } }),
-    );
-    expect(await next(owner)).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({ done: false, status: "running" }),
-      undefined,
-    );
+    expectRpcError(await next(other), { details: { code: "WIZARD_NOT_FOUND" } });
+    expectRpcResult(await next(owner), expect.objectContaining({ done: false, status: "running" }));
     const session = expectDefined(context.wizardSessions.get("bound-login"), "bound session");
     session.cancel();
     await whenAdmittedWizardSessionSettled(session);

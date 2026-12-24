@@ -13,10 +13,11 @@ import {
   validRange as validSemverRange,
 } from "semver";
 import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
-import { runCommandWithTimeout, type SpawnResult } from "../process/exec.js";
+import type { SpawnResult } from "../process/exec.js";
 import { resolveUserPath, tryParseJson } from "../utils.js";
 import { resolveArchiveKind } from "./archive.js";
 import { pathExists } from "./fs-safe.js";
+import { runInstallCommand } from "./install-command.js";
 import { resolveInstallWorkTimeoutMs } from "./install-mode-options.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { parseNpmErrorCode } from "./npm-error.js";
@@ -61,11 +62,11 @@ function createNpmMetadataEnv(
 
 async function runNpmMetadataCommand(
   args: readonly string[],
-  options: { timeoutMs: number; signal?: AbortSignal; killProcessTree?: boolean },
+  options: { timeoutMs: number; signal?: AbortSignal },
 ): Promise<SpawnResult> {
   return await withInstallWorkspace("openclaw-npm-metadata-", async (cwd) => {
     await fs.writeFile(path.join(cwd, "package.json"), "{}\n", "utf-8");
-    return await runCommandWithTimeout(resolveNpmCommand(args), {
+    return await runInstallCommand(resolveNpmCommand(args), {
       ...options,
       cwd,
       env: createNpmMetadataEnv({ npmConfigCwd: cwd }),
@@ -81,7 +82,6 @@ export async function loadNpmPackageVersions({
   packageName: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  killProcessTree?: boolean;
 }): Promise<string[] | null> {
   const versions = await runNpmMetadataCommand(["view", packageName, "versions", "--json"], {
     ...commandOptions,
@@ -169,7 +169,6 @@ export async function resolveNpmSpecMetadata(params: {
     {
       timeoutMs: Math.max(params.timeoutMs ?? 60_000, 60_000),
       signal: params.signal,
-      killProcessTree: true,
     },
   );
   if (res.code !== 0) {
@@ -309,7 +308,7 @@ export async function packNpmSpecToArchive(params: {
   cwd: string;
   signal?: AbortSignal;
 }): Promise<InstallSourceResult<{ archivePath: string; metadata: NpmSpecResolution }>> {
-  const res = await runCommandWithTimeout(
+  const res = await runInstallCommand(
     resolveNpmCommand([
       "pack",
       params.spec,
@@ -324,7 +323,6 @@ export async function packNpmSpecToArchive(params: {
         Math.max(params.timeoutMs, 300_000),
       ),
       signal: params.signal,
-      killProcessTree: true,
       cwd: params.cwd,
       env: createNpmMetadataEnv({ npmConfigCwd: params.cwd }),
     },
@@ -379,7 +377,6 @@ export async function resolveNpmPackArchiveMetadata(params: {
     {
       timeoutMs: Math.max(params.timeoutMs ?? archiveMetadataTimeoutMs, archiveMetadataTimeoutMs),
       signal: params.signal,
-      killProcessTree: true,
     },
   );
   if (res.code !== 0) {

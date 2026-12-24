@@ -9,7 +9,7 @@ import {
   readMemoryCoreWorkspaceEntries,
   SESSION_SEEN_HASHES_PER_CHUNK,
   writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 
 export const SESSION_INGESTION_MAX_TRACKED_MESSAGES_PER_SESSION = 4096;
 

@@ -25,11 +25,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
 import { withEnv, withEnvAsync } from "../../src/test-utils/env.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { isProcessPresent } from "./run-process.test-support.js";
@@ -50,13 +46,7 @@ const updateInput = (version = "2026.5.3-beta.2") => ({
 });
 
 const tempDirs = createTempDirTracker();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function smokeOptions(
   platform: Platform = "linux",
@@ -128,7 +118,7 @@ async function runAfterFixtureReady(
         }
       },
     );
-    await withinTest(Promise.race([receipts.waitFor(readyPath, "ready"), settled]), signal);
+    await withinTest(Promise.race([getReceipts().waitFor(readyPath, "ready"), settled]), signal);
   } finally {
     deadlineReady.resolve();
     await command;
@@ -151,7 +141,7 @@ function processFixture(onTestFinished: TestContext["onTestFinished"], graceful:
   const donePath = path.join(root, "done");
   const descendantScript = [
     "import { writeFileSync } from 'node:fs';",
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     graceful
       ? `process.on('SIGTERM', () => {\n  setTimeout(() => { writeFileSync(${JSON.stringify(donePath)}, 'done'); process.exit(0); }, 75);\n});`
       : "process.on('SIGTERM', () => {});",
