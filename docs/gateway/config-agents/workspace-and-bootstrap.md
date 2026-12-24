@@ -154,7 +154,7 @@ Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`.
 
 ## `agents.entries.*.sharedAgentsDir`
 
-Directory with an `AGENTS.md` to load before the agent's workspace `AGENTS.md`. Use
+Directory with an `AGENTS.md` to load along with the agent's workspace `AGENTS.md`. Use
 it to share one set of instructions between agents, or with coding tools that read
 `~/.agents/AGENTS.md`. Off by default.
 
@@ -174,7 +174,8 @@ it to share one set of instructions between agents, or with coding tools that re
   on the built-in runtime. To stop sharing on every runtime, remove `sharedAgentsDir`.
 - Where the two files conflict, the agent is told to follow the workspace one.
 - `AGENTS.md` can be a symlink to another file named `AGENTS.md`.
-- Both files count toward `agents.defaults.bootstrapTotalMaxChars`.
+- It counts toward `agents.defaults.bootstrapTotalMaxChars` and gets the space the workspace
+  files leave, so a long shared file is shortened first.
 - If the file is missing, the agent runs without it and logs a warning.
 
 ## `agents.entries.*.sharedUserDir`

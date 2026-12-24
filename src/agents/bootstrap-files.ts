@@ -289,12 +289,13 @@ async function resolveBootstrapFiles(
   } else if (sharedUserDir) {
     params.warn?.(`shared USER.md not found in ${sharedUserDir}`);
   }
-  if (sharedAgentsFile) {
-    rawFiles.unshift(sharedAgentsFile);
-  }
   const userIndex = rawFiles.findIndex((file) => file.name === DEFAULT_USER_FILENAME);
   if (personalFile) {
     rawFiles.splice(userIndex < 0 ? rawFiles.length : userIndex + 1, 0, personalFile);
+  }
+  if (sharedAgentsFile) {
+    // Last in line for the size budget, so it never displaces the agent's own files.
+    rawFiles.push(sharedAgentsFile);
   }
   const rootMemoryFile = rawFiles.find(
     (file) => file.name === DEFAULT_MEMORY_FILENAME && !file.missing,
