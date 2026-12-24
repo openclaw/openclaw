@@ -1812,7 +1812,11 @@ describe("talk realtime gateway relay", () => {
         ...fixture.sentTexts(),
         ...fixture.bridge.submitToolResult.mock.calls.map(([, result]) => JSON.stringify(result)),
       ];
-      expect(sent().filter((text) => text.includes("forty-two"))).toHaveLength(1);
+      if (continuation) {
+        expect(sent().filter((text) => text.includes("forty-two"))).toHaveLength(1);
+      } else {
+        expect(fixture.bridge.submitToolResult).not.toHaveBeenCalled();
+      }
       const cancellation = stopped ? fixture.cancel("user") : undefined;
       const final = fixture.submit({ result: "Original task complete" });
       await fixture.responseDone(stopped ? "cancelled" : "completed");

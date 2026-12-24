@@ -1,10 +1,7 @@
 import { onAgentEventForRun } from "../../../infra/agent-events.js";
 import { resolveClientVoiceRunBinding } from "../../../talk/client-voice-session.js";
 import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
-import {
-  buildAlreadyDeliveredToolResult,
-  submitForcedTalkRealtimeRelayToolResult,
-} from "./forced-consults.js";
+import { buildAlreadyDeliveredToolResult } from "./forced-consults.js";
 import { submitTalkRealtimeRelayToolResult } from "./operations.js";
 import { reportToolResultFailure, suppressedToolResultOptions } from "./provider-results.js";
 import { ensureRelayTurn, relaySessions, type RelaySession } from "./state.js";
@@ -33,7 +30,7 @@ export function streamSteeredRelayReplies(
   );
   const forced =
     slot && session.harness.forcedConsults.handles().find((handle) => handle.id === slot[0]);
-  if (!slot || !forced) {
+  if (!slot || (!forced && session.bridge.bridge.supportsToolResultContinuation !== true)) {
     return undefined;
   }
   const registration = slot[1];
@@ -58,7 +55,10 @@ export function streamSteeredRelayReplies(
       replies += 1;
     }
     try {
-      const sent = submitForcedTalkRealtimeRelayToolResult(session, forced, {
+      const sent = submitTalkRealtimeRelayToolResult({
+        relaySessionId: session.id,
+        connId: session.connId,
+        callId: slot[0],
         result: { result: text },
         options: { willContinue: true },
       });

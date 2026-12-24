@@ -451,8 +451,7 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   const relayCallId = forcedConsult?.id ?? mappedRelayCallId;
   if (
     session.toolCalls.isAgentCompleted(relayCallId) ||
-    session.toolCalls.isAgentCompleted(mappedRelayCallId) ||
-    session.toolCalls.isProviderCompleted(providerCallId)
+    session.toolCalls.isAgentCompleted(mappedRelayCallId)
   ) {
     return undefined;
   }
