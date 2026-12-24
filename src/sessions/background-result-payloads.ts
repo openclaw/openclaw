@@ -31,21 +31,11 @@ import {
   commitBackgroundResultToSession,
   type BackgroundSessionResultProvenance,
 } from "./background-session-result.js";
+import type { WebchatReplyDelivery } from "./session-controller.contracts.js";
 
 export type BackgroundPayloadsCommit =
   | { ok: true; skipped?: boolean; diagnostics?: string }
   | { ok: false; reason: string };
-
-export type WebchatReplyDelivery = Pick<
-  Parameters<typeof captureWebchatReplyMediaScope>[0],
-  "accountId" | "sessionLoadOptions"
-> & {
-  requesterContext: NonNullable<
-    Parameters<typeof captureWebchatReplyMediaScope>[0]["requesterContext"]
-  >;
-  storePath?: string;
-  prepareSpeech?: (payload: ReplyPayload) => Promise<ReplyPayload>;
-};
 
 export type BackgroundPayloadsCommitParams = {
   webchatReply?: WebchatReplyDelivery;
