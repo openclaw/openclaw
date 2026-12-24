@@ -33,10 +33,7 @@ export class McpSdkCompatibilityError extends Error {
 function normalizeTextContentMimeType(value: unknown): unknown {
   if (isRecord(value) && Array.isArray(value.content)) {
     const hasTextMimeType = value.content.some(
-      (block) =>
-        isRecord(block) &&
-        block.type === "text" &&
-        typeof (block as Record<string, unknown>).mimeType === "string",
+      (block) => isRecord(block) && block.type === "text" && typeof block.mimeType === "string",
     );
     if (!hasTextMimeType) {
       return value;
@@ -44,12 +41,8 @@ function normalizeTextContentMimeType(value: unknown): unknown {
     return {
       ...value,
       content: value.content.map((block) => {
-        if (
-          isRecord(block) &&
-          block.type === "text" &&
-          typeof (block as Record<string, unknown>).mimeType === "string"
-        ) {
-          const { mimeType: _, ...rest } = block as Record<string, unknown>;
+        if (isRecord(block) && block.type === "text" && typeof block.mimeType === "string") {
+          const { mimeType: _, ...rest } = block;
           return rest;
         }
         return block;
