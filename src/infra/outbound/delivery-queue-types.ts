@@ -143,7 +143,6 @@ export type QueuedDelivery = Omit<QueuedDeliveryPayload, "preparedBatch" | "payl
   Omit<DeliveryQueueEntryState, "attemptCount" | "recoveryState" | "acknowledgedAt"> & {
     preparedBatch: PreparedOutboundBatch;
     attemptCount: number;
-    confirmedPayloadIds?: Record<number, string[]>;
     connectionRetryAt?: number;
     effectiveReplyToId?: string | null;
     recoveryState?:
