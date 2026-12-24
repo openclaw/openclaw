@@ -172,6 +172,13 @@ function AgentSkillsContent(
       : rawSkills().length,
   );
   const inventoryReady = createMemo(() => !params.readError && Boolean(params.report));
+  const missing = createMemo(() => {
+    if (!configReady() || !inventoryReady() || params.pending || !allowSet().size) {
+      return [];
+    }
+    const listed = new Set(rawSkills().map((skill) => skill.name));
+    return [...allowSet()].filter((name) => !listed.has(name));
+  });
 
   return (
     <>
@@ -189,6 +196,11 @@ function AgentSkillsContent(
       {!params.report && !params.pending ? (
         <InlineAlert tone="info">{t("agents.skillsPanel.loadAgent")}</InlineAlert>
       ) : undefined}
+      <Show when={missing().length > 0}>
+        <InlineAlert tone="warning">
+          {t("agents.skillsPanel.missing", { items: missing().join(", ") })}
+        </InlineAlert>
+      </Show>
       {params.readError ? (
         <InlineAlert tone="danger">{params.readError}</InlineAlert>
       ) : (

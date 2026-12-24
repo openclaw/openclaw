@@ -71,6 +71,34 @@ function mountSkills(skills: SkillStatusEntry[], overrides: Partial<Params> = {}
 }
 
 describe("agents skills panel (browser)", () => {
+  it.each([false, true])(
+    "names missing skills without counting filtered ones (inherited=%s)",
+    async (inherited) => {
+      const allowlist = { skills: ["compose", "weather-lite"] };
+      const view = mountSkills([createSkill({ name: "compose" })], {
+        configForm: {
+          agents: {
+            defaults: inherited ? allowlist : { skills: ["other"] },
+            entries: { main: inherited ? {} : allowlist },
+          },
+        },
+        filter: "no-match",
+      });
+      await view.text(["Missing: weather-lite", "0 shown"], ["Missing: compose", "other"]);
+    },
+  );
+
+  it("waits for the skill inventory and does not report cached omissions on read failure", async () => {
+    const pending = deferred<SkillStatusReport>();
+    const view = mountSkills([], {
+      configForm: { agents: { entries: { main: { skills: ["weather-lite"] } } } },
+      agentSkillsRead: { agentId: "main", result: pending.promise },
+    });
+    await view.text(["Refreshing"], ["Missing: weather-lite"]);
+    pending.reject(new Error("Workspace offline"));
+    await view.text(["Workspace offline"], ["Missing: weather-lite"]);
+  });
+
   it("retains cached skill rows and the search control when the initial read settles", async () => {
     const pending = deferred<SkillStatusReport>();
     const container = document.createElement("div");
