@@ -6,10 +6,7 @@ import type {
   RequestFrame,
   SessionsPatchParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import {
-  ACTIVE_EMBEDDED_RUNS_BY_RUN_ID,
-  getControllerEmbeddedAttachment,
-} from "../../../agents/embedded-agent-runner/run-state.js";
+import { getCurrentControllerEmbeddedRun } from "../../../agents/embedded-agent-runner/run-state.js";
 import { isEmbeddedRunHandleInProgress } from "../../../agents/embedded-agent-runner/runs.probes.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target-paths.js";
@@ -477,14 +474,15 @@ function browserQueueReceipt(
     }
     const receipt: BrowserReceipt = { config: cfg, scopedStop: scoped };
     receipt.matchesEmbeddedTurn = (turn, target) => {
-      const attachment = getControllerEmbeddedAttachment(turn);
+      const requiredSessionId = params?.sessionId;
+      if (requiredSessionId !== undefined && typeof requiredSessionId !== "string") {
+        return false;
+      }
+      const attachment = getCurrentControllerEmbeddedRun(turn, exactRun, requiredSessionId);
       if (
         !attachment?.sessionKey ||
-        attachment.handle.runId !== exactRun ||
-        ACTIVE_EMBEDDED_RUNS_BY_RUN_ID.get(exactRun) !== attachment ||
         !isEmbeddedRunHandleInProgress(attachment.handle) ||
-        (params?.sessionId !== undefined && params.sessionId !== attachment.sessionId) ||
-        !captureGatewayScopeMatcher(resolveGatewayContext)(turn)
+        liveSessionTurn(cfg, target, resolveGatewayContext) !== turn
       ) {
         return false;
       }

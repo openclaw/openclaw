@@ -1413,6 +1413,9 @@ it.each([
   ["chat.abort", { sessionKey: key }, "current", true],
   ["sessions.abort", { key }, "current", true],
   ["sessions.abort", {}, "current", true],
+  ["sessions.abort", { key }, "rolled over", false],
+  ["chat.abort", { sessionKey: key, sessionId: "fixture-session" }, "reattached", false],
+  ["chat.abort", { sessionKey: key, sessionId: "next-session" }, "reattached", true],
   ["chat.abort", { sessionKey: key }, "replaced", false],
   ["sessions.abort", { key }, "detached", false],
   ["chat.abort", { sessionKey: key }, "aborted", false],
@@ -1434,8 +1437,9 @@ it.each([
     const attach = (runId: string, owner = operation) => {
       const native = createEmbeddedRunHandle({ runId });
       native.isAborted = () => state === "aborted";
-      registerTestEmbeddedRun(owner.sessionId, native, owner.key, undefined, owner.agentId, owner);
-      const detach = () => clearTestEmbeddedRun(owner.sessionId, native);
+      const sessionId = owner.sessionId;
+      registerTestEmbeddedRun(sessionId, native, owner.key, undefined, owner.agentId, owner);
+      const detach = () => clearTestEmbeddedRun(sessionId, native);
       onTestFinished(detach);
       return detach;
     };
@@ -1461,7 +1465,12 @@ it.each([
     let stop: Promise<void> | undefined;
     try {
       expect(decide).toBeTypeOf("function");
-      if (state === "replaced") {
+      if (state === "rolled over" || state === "reattached") {
+        operation.updateSessionId("next-session");
+        if (state === "reattached") {
+          attach("native");
+        }
+      } else if (state === "replaced") {
         attach("replacement");
       } else if (state === "detached") {
         detach();
