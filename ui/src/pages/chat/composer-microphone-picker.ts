@@ -183,16 +183,16 @@ export class ComposerMicrophoneOwner extends EventTarget {
     const request = ++this.discoveryRequest;
     this.notify();
     // This optional picker can show its own recovery while the Gateway is offline.
-    const result = await import("./talk/device-discovery.ts").then(
-      ({ discoverRealtimeTalkInputs }) =>
-        discoverRealtimeTalkInputs(
-          () => requestPermission && this.open && request === this.discoveryRequest,
-        ).catch(() => ({ devices: [], issue: "failed" as const })),
-      (error: unknown) => {
-        ignoreOptionalImportFailure(error);
-        return { devices: [], issue: "load-failed" as const };
-      },
-    );
+    let result: Pick<MicrophonePickerProps, "devices" | "issue">;
+    try {
+      const { discoverRealtimeTalkInputs } = await import("./talk/device-discovery.ts");
+      result = await discoverRealtimeTalkInputs(
+        () => requestPermission && this.open && request === this.discoveryRequest,
+      ).catch(() => ({ devices: [], issue: "failed" as const }));
+    } catch (error) {
+      ignoreOptionalImportFailure(error);
+      result = { devices: [], issue: "load-failed" };
+    }
     if (request !== this.discoveryRequest) {
       return;
     }
