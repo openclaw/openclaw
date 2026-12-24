@@ -22,7 +22,7 @@ const volumeIo = resolveGlobalSingleton(Symbol.for("openclaw.volumeIo"), () => {
     waiting: new Set<Slot>(),
     stateVolumeDirectories: new LruCache<true>(1_024),
     mountPoints,
-    mountTable: undefined as string | undefined,
+    mountTable: "",
     stateVolume: "",
     readAt: Number.NEGATIVE_INFINITY,
   };
@@ -38,14 +38,14 @@ function volumeOf(filePath: string): string {
   );
 }
 
-function readMountTable(): string | undefined {
+function readMountTable(): string {
   if (process.platform !== "linux") {
-    return undefined;
+    return "";
   }
   try {
     return readFileSync("/proc/self/mountinfo", "utf8");
   } catch {
-    return undefined;
+    return "";
   }
 }
 
@@ -56,10 +56,10 @@ function refreshVolumes(): void {
   }
   volumeIo.readAt = now;
   const mountTable = readMountTable();
-  if (mountTable === undefined || mountTable !== volumeIo.mountTable) {
+  if (!mountTable || mountTable !== volumeIo.mountTable) {
     volumeIo.stateVolumeDirectories.clear();
     volumeIo.mountTable = mountTable;
-    volumeIo.mountPoints = (mountTable ?? "")
+    volumeIo.mountPoints = mountTable
       .split("\n")
       .flatMap((line) => line.split(" ", 5)[4] ?? [])
       .map(decodeMountInfoPath)
