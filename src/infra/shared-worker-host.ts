@@ -14,9 +14,11 @@ import {
 } from "@openclaw/worker-runtime/lifecycle";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
+import { getDatabaseProcessRole } from "./database-engine/admission-scope.js";
 import { getDatabaseEngineSelection } from "./database-engine/context.js";
 import { getGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
+import { postgresPoolState } from "./postgres-sync/pool-state.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import {
@@ -32,7 +34,10 @@ import { trackSqliteDatabaseAdmissionWorker } from "./sqlite-database-admission.
 import type { WorkerRetirementReason } from "./worker-cpu.js";
 import { receiveWorkerMemoryPort, setTrackedWorkerHostedEndpoints } from "./worker-cpu.js";
 import { registerHostedMemoryPredicates } from "./worker-memory-budget.js";
-import { createRetainedNativeWorker } from "./worker-native-lifecycle.js";
+import {
+  captureRetainedNativeWorkerSource,
+  createRetainedNativeWorker,
+} from "./worker-native-lifecycle.js";
 
 const hostedEntrypoints = {
   "sqlite-store": runtimeProcessEntrypoints.sqliteStore,
@@ -41,10 +46,9 @@ const hostedEntrypoints = {
   "plugin-model-catalog-read": runtimeProcessEntrypoints.pluginModelCatalogRead,
 } satisfies Record<SharedWorkerHostKind, unknown>;
 
-// An idle endpoint that cannot acknowledge its stop has no other termination boundary.
 const ENDPOINT_STOP_DEADLINE_MS = 10_000;
+const ENDPOINT_STOP_MAX_WAIT_MS = 300_000;
 
-/** Owners stop an idle endpoint for these reasons; every other reason replaces the host. */
 const logicalStopReasons = new Set<WorkerRetirementReason>([
   "idle_timeout",
   "idle-expiry",
@@ -62,7 +66,6 @@ const state = resolveGlobalSingleton(
 
 function hostedKind(url: URL): SharedWorkerHostKind | undefined {
   for (const [kind, entrypoint] of Object.entries(hostedEntrypoints)) {
-    // Retained update generations and sealed copies keep their own isolates.
     if (resolveRuntimeWorkerUrl(entrypoint).href === url.href) {
       // SAFETY: Keys come from the typed hostedEntrypoints table above.
       return kind as SharedWorkerHostKind;
@@ -71,55 +74,48 @@ function hostedKind(url: URL): SharedWorkerHostKind | undefined {
   return undefined;
 }
 
-/**
- * Pure and synchronous: whether a new slot for this worker would run inside the shared host.
- * Only the lean profile hosts, only where explicit SQLite close releases native resources,
- * at most one live endpoint per slot key, and never while a failed host is still exiting,
- * so at most one host isolate exists at a time.
- */
-export function claimsSharedHostSlot(url: URL, key?: string): boolean {
-  if (getGatewayResourceProfile()?.profile !== "lean") {
-    return false;
+function hostableKind(url: URL): SharedWorkerHostKind | undefined {
+  if (
+    getGatewayResourceProfile()?.profile !== "lean" &&
+    getDatabaseProcessRole() !== "cli-oneshot"
+  ) {
+    return undefined;
   }
   const kind = hostedKind(url);
-  if (!kind) {
-    return false;
+  if (!kind || !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
+    return undefined;
   }
-  // Without qualified native close, owners rotate so worker exit releases handles and locks;
-  // a logical endpoint stop has no such exit, so these runtimes keep dedicated workers.
-  if (!getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
-    return false;
-  }
-  // The Postgres bridge binds one pool per isolate; hosted endpoints cannot share it.
   const engines = getDatabaseEngineSelection()?.effectiveEngines;
-  if (engines && Object.values(engines).includes("postgres")) {
+  if (postgresPoolState.endpoints || (engines && Object.values(engines).includes("postgres"))) {
+    return undefined;
+  }
+  return kind;
+}
+
+export function claimsSharedHostSlot(url: URL, key?: string): boolean {
+  if (!hostableKind(url)) {
     return false;
   }
   const host = state.host;
-  return !host || (!host.failure && !host.hasEndpoint(key ?? kind));
+  return (
+    !host ||
+    (!host.failure &&
+      (!key || getDatabaseProcessRole() === "cli-oneshot" || !host.hasEndpoint(key)))
+  );
 }
 
-/** Includes construction and retirement until the native owner joins the physical host. */
 function hasSharedWorkerHost(): boolean {
   return state.host !== undefined;
 }
 
-/** Budget ownership includes occupied endpoints, not only slots available to launch. */
-function claimsSharedHostMemorySlot(url: string, key?: string, pool?: object): boolean {
+function claimsSharedHostMemorySlot(url: string, key?: string): boolean {
   const workerUrl = new URL(url);
-  const kind = hostedKind(workerUrl);
-  if (!kind) {
-    return false;
-  }
-  for (const endpoint of state.host?.endpoints.values() ?? []) {
-    if (endpoint.key === (key ?? kind)) {
-      return pool ? endpoint.pool === pool : true;
-    }
-  }
-  return claimsSharedHostSlot(workerUrl, key);
+  return (
+    (key !== undefined && state.host?.hasEndpoint(key) === true) ||
+    claimsSharedHostSlot(workerUrl, key)
+  );
 }
 
-/** Callers check claimsSharedHostSlot first; this never falls back to a dedicated Worker. */
 export function createHostedWorker(
   url: URL,
   options: Pick<WorkerOptions, "workerData" | "transferList">,
@@ -137,12 +133,23 @@ export function isHostedWorkerEndpoint(worker: unknown): worker is HostedWorkerE
   return worker instanceof HostedWorkerEndpoint;
 }
 
+async function stopSharedWorkerHostEndpoints(): Promise<void> {
+  await Promise.all(
+    [...(state.host?.endpoints.values() ?? [])].map((endpoint) => {
+      endpoint.retiring("shutdown");
+      return endpoint.terminate();
+    }),
+  );
+}
+
 class SharedWorkerHost {
-  /** Supervised, so synchronous callers can observe its exit through service(). */
   readonly worker: RetainedNativeWorker;
   readonly control: MessagePort;
   readonly endpoints = new Map<number, HostedWorkerEndpoint>();
+  private readonly referenced = new Set<number>();
+  private readonly activeWork = new Int32Array(new SharedArrayBuffer(8));
   failure?: Error;
+  failedBy?: HostedWorkerEndpoint;
   private physicalStop?: RetainedOperation<void>;
   private servicing = false;
 
@@ -150,20 +157,22 @@ class SharedWorkerHost {
     const { port1, port2 } = new MessageChannel();
     this.control = port1;
     const url = resolveRuntimeProcessEntrypointUrl("sharedWorkerHost");
+    captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }).retainSharedHost(
+      stopSharedWorkerHostEndpoints,
+    );
     this.worker = createRetainedNativeWorker(url, {
       env: resolveNodeCompileCacheEnv(),
       execArgv: resolveRuntimeWorkerThreadExecArgv(url),
       workerData: {
         sharedWorkerHost: true,
         control: port2,
+        activeWork: this.activeWork,
         databaseEngineSelection: getDatabaseEngineSelection(),
       },
       transferList: [port2],
-      // The largest standalone member (SQLite store) uses the same bounded nursery.
       resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
     });
     this.worker.on("started", () => {
-      // Hosted modules publish database admission facts under this one physical thread.
       trackSqliteDatabaseAdmissionWorker(this.worker);
       setTrackedWorkerHostedEndpoints(this.worker, () => this.endpoints.size);
     });
@@ -175,14 +184,11 @@ class SharedWorkerHost {
     this.worker.unref();
     this.worker.on("error", (error) => {
       this.fail(error);
-      // A refused constructor has no native Worker and no exit event to join.
       this.observePhysicalStop();
     });
-    // Execution exit is observable synchronously; live endpoints fail before the join.
     this.worker.on("execution-exit", (code) => {
       this.failure ??= new Error(`Shared worker host exited with code ${code ?? "unknown"}`);
       this.control.close();
-      // Map iteration tolerates each endpoint removing itself.
       for (const endpoint of this.endpoints.values()) {
         if (!endpoint.awaitingHostJoin) {
           endpoint.finish(code ?? 1, this.failure);
@@ -192,7 +198,6 @@ class SharedWorkerHost {
     this.worker.once("exit", (code) => this.joined(code));
   }
 
-  /** Physical join: the last logically stopped endpoint settles only now. */
   private joined(code: number | undefined): void {
     this.failure ??= new Error("Shared worker host exited");
     this.control.close();
@@ -220,7 +225,6 @@ class SharedWorkerHost {
     );
   }
 
-  /** Native stop outcomes are retained, so synchronous callers see them through service(). */
   private observePhysicalStop(): void {
     const outcome = this.physicalStop?.read();
     if (!outcome || outcome.status === "pending") {
@@ -230,10 +234,23 @@ class SharedWorkerHost {
       this.joined(this.worker.executionExitCode);
       return;
     }
-    // The supervisor could not confirm exit: stops fail without claiming a join; a retry restarts.
     this.physicalStop = undefined;
     for (const endpoint of this.endpoints.values()) {
       endpoint.rejectStop(outcome.error);
+    }
+  }
+
+  setReferenced(id: number, referenced: boolean): void {
+    if (this.failure) {
+      return;
+    }
+    if (referenced) {
+      if (this.referenced.size === 0) {
+        this.worker.ref();
+      }
+      this.referenced.add(id);
+    } else if (this.referenced.delete(id) && this.referenced.size === 0) {
+      this.worker.unref();
     }
   }
 
@@ -250,9 +267,56 @@ class SharedWorkerHost {
     this.control.postMessage(request, transferList);
   }
 
-  /** Every hosted endpoint fails explicitly; the next claim starts a replacement host. */
-  fail(cause: Error): void {
-    this.failure ??= new Error(`Shared worker host failed: ${cause.message}`, { cause });
+  currentWork(): { sequence: number; active: boolean } {
+    const active = Atomics.load(this.activeWork, 0) > 0;
+    return { sequence: this.workSequence(), active };
+  }
+
+  workSequence(): number {
+    return Atomics.load(this.activeWork, 1);
+  }
+
+  canDeferStopDeadline(endpoint: HostedWorkerEndpoint): boolean {
+    if (this.failure || !endpoint.canDeferLogicalStop()) {
+      return false;
+    }
+    let hasLiveSibling = false;
+    for (const other of this.endpoints.values()) {
+      if (other !== endpoint && !other.executionStopped && !other.isStopping()) {
+        hasLiveSibling = true;
+        break;
+      }
+    }
+    if (!hasLiveSibling) {
+      return false;
+    }
+    const requested = endpoint.stopRequestWork;
+    if (!requested) {
+      return false;
+    }
+    const current = this.currentWork();
+    if (!requested.active) {
+      if (!current.active) {
+        return false;
+      }
+      endpoint.stopRequestWork = current;
+      return true;
+    }
+    if (current.active && current.sequence === requested.sequence) {
+      return true;
+    }
+    if (!endpoint.finalStopDeadline) {
+      endpoint.finalStopDeadline = true;
+      return true;
+    }
+    return false;
+  }
+
+  fail(cause: Error, endpoint?: HostedWorkerEndpoint): void {
+    if (!this.failure) {
+      this.failure = new Error(`Shared worker host failed: ${cause.message}`, { cause });
+      this.failedBy = endpoint;
+    }
     this.stopPhysically();
   }
 
@@ -263,22 +327,21 @@ class SharedWorkerHost {
     }
     if (reply.type === "started") {
       endpoint.markStarted();
+    } else if (reply.type === "stopping") {
+      endpoint.markStopDelivered();
     } else if (reply.type === "stopped") {
       if (this.endpoints.size > 1 || this.failure) {
         endpoint.finish(0);
         return;
       }
-      // The last endpoint's retirement joins the physical host, releasing isolate-wide state.
-      // Until then claims refuse, so only one host isolate exists.
       endpoint.awaitingHostJoin = true;
       this.failure = new Error("Shared worker host retired after its last endpoint stopped");
       this.stopPhysically();
     } else if (reply.type === "failed") {
-      this.fail(new Error(`${endpoint.kind} endpoint failed: ${reply.reason}`));
+      this.fail(new Error(`${endpoint.kind} endpoint failed: ${reply.reason}`), endpoint);
     }
   }
 
-  /** Synchronous callers observe replies, overdue stops and physical exit without the event loop. */
   service(): void {
     if (this.servicing) {
       return;
@@ -295,7 +358,7 @@ class SharedWorkerHost {
       const now = performance.now();
       for (const endpoint of this.endpoints.values()) {
         if (endpoint.stopDeadlineAt !== undefined && now >= endpoint.stopDeadlineAt) {
-          this.fail(new Error(`${endpoint.kind} endpoint did not stop`));
+          endpoint.checkStopDeadline(now, false);
         }
       }
     } finally {
@@ -304,14 +367,9 @@ class SharedWorkerHost {
   }
 }
 
-/**
- * A logical endpoint with its own port, admission and queue. It never claims to be a native
- * Worker: a graceful stop detaches it from the host, and any other stop replaces the host.
- */
 export class HostedWorkerEndpoint extends EventEmitter implements RetainedNativeWorker {
   readonly id: number;
   started = false;
-  pool?: object;
   executionStopped = false;
   executionExitCode?: number;
   terminalFailure?: Error;
@@ -321,8 +379,13 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   awaitingHostJoin = false;
   private logicalStop = false;
   private physicalStop = false;
+  private shutdownStop = false;
+  private stopDelivered = false;
   private stopDeadline?: NodeJS.Timeout;
+  private stopRecoveryDeadlineAt?: number;
   stopDeadlineAt?: number;
+  stopRequestWork?: { sequence: number; active: boolean };
+  finalStopDeadline = false;
 
   constructor(
     private readonly host: SharedWorkerHost,
@@ -342,13 +405,13 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
       { type: "attach", id: this.id, kind, port: port2, workerData: options.workerData, ready },
       [port2, ...(options.transferList ?? [])],
     );
+    this.ref();
   }
 
   get threadId(): number {
     return this.host.worker.threadId;
   }
 
-  /** The supervised host exposes no event-loop utilization to the main thread. */
   readonly performance = undefined;
 
   cpuUsage(...args: Parameters<Worker["cpuUsage"]>): ReturnType<Worker["cpuUsage"]> {
@@ -364,20 +427,23 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
   }
 
   ref(): this {
-    this.port.ref();
+    if (!this.executionStopped) {
+      this.host.setReferenced(this.id, true);
+      this.port.ref();
+    }
     return this;
   }
 
   unref(): this {
+    this.host.setReferenced(this.id, false);
     this.port.unref();
     return this;
   }
 
-  /**
-   * Record why the owner is stopping this endpoint. Only an idle owner reason permits a logical
-   * stop; cancellation, failure or an unknown reason keeps the physical termination boundary.
-   */
   retiring(reason: WorkerRetirementReason): void {
+    if (reason === "shutdown") {
+      this.shutdownStop = true;
+    }
     if (logicalStopReasons.has(reason)) {
       this.logicalStop = true;
     } else {
@@ -385,9 +451,39 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     }
   }
 
+  isStopping(): boolean {
+    return this.stopRequested;
+  }
+
+  get stoppedByCoTenant(): boolean {
+    const responsible = this.host.failedBy;
+    return responsible !== undefined && responsible !== this;
+  }
+
+  canDeferLogicalStop(): boolean {
+    return (
+      this.logicalStop &&
+      !this.physicalStop &&
+      !this.shutdownStop &&
+      !this.awaitingHostJoin &&
+      !this.stopDelivered
+    );
+  }
+
   markStarted(): void {
     this.started = true;
     this.emit("started");
+  }
+
+  markStopDelivered(): void {
+    if (this.executionStopped || this.stopDelivered) {
+      return;
+    }
+    const canRenewCleanupDeadline = this.canDeferLogicalStop();
+    this.stopDelivered = true;
+    if (canRenewCleanupDeadline && this.stopDeadlineAt !== undefined) {
+      this.armStopDeadline();
+    }
   }
 
   service(): void {
@@ -403,31 +499,69 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (status === "rejected" || (this.executionStopped && status !== "fulfilled")) {
       this.stopped = createRetainedOperation<void>(() => this.service());
       if (this.executionStopped) {
-        // A retry after the physical join has nothing left to stop.
         this.stopped.resolve();
       }
     }
     if (!this.stopRequested && !this.executionStopped) {
       this.stopRequested = true;
+      this.stopDelivered = false;
+      this.stopRequestWork = this.host.currentWork();
+      this.finalStopDeadline = false;
       if (this.logicalStop && !this.physicalStop && !this.host.failure) {
-        // An idle pool unreferenced this port; the pending stop keeps the process alive.
-        this.port.ref();
+        const now = performance.now();
+        this.stopRecoveryDeadlineAt = now + ENDPOINT_STOP_MAX_WAIT_MS;
         this.host.send({ type: "stop", id: this.id });
-        this.stopDeadlineAt = performance.now() + ENDPOINT_STOP_DEADLINE_MS;
-        this.stopDeadline = setTimeout(() => {
-          this.host.fail(new Error(`${this.kind} endpoint did not stop`));
-        }, ENDPOINT_STOP_DEADLINE_MS);
-        this.stopDeadline.unref();
+        this.armStopDeadline(now);
       } else {
-        this.host.fail(new Error(`${this.kind} endpoint required physical termination`));
+        this.host.fail(new Error(`${this.kind} endpoint required physical termination`), this);
       }
     }
     return this.stopped.operation;
   }
 
-  /** The host could not confirm physical exit; a later stop retries it. */
+  private armStopDeadline(now = performance.now()): void {
+    clearTimeout(this.stopDeadline);
+    this.stopDeadlineAt = Math.min(
+      now + ENDPOINT_STOP_DEADLINE_MS,
+      this.stopRecoveryDeadlineAt ?? Infinity,
+    );
+    this.stopDeadline = setTimeout(() => {
+      this.checkStopDeadline(performance.now(), true);
+    }, this.stopDeadlineAt - now);
+  }
+
+  checkStopDeadline(now: number, fromTimer: boolean): void {
+    if (this.executionStopped || this.stopDeadlineAt === undefined) {
+      return;
+    }
+    if (!fromTimer && now < this.stopDeadlineAt) {
+      return;
+    }
+    if (
+      this.stopRecoveryDeadlineAt !== undefined &&
+      now < this.stopRecoveryDeadlineAt &&
+      this.host.canDeferStopDeadline(this)
+    ) {
+      this.armStopDeadline(now);
+      return;
+    }
+    this.clearStopDeadline();
+    this.host.fail(new Error(`${this.kind} endpoint did not stop`), this);
+  }
+
+  private clearStopDeadline(): void {
+    clearTimeout(this.stopDeadline);
+    this.stopDeadline = undefined;
+    this.stopDeadlineAt = undefined;
+    this.stopRecoveryDeadlineAt = undefined;
+    this.stopDelivered = false;
+    this.stopRequestWork = undefined;
+    this.finalStopDeadline = false;
+  }
+
   rejectStop(error: unknown): void {
     if (!this.executionStopped) {
+      this.clearStopDeadline();
       this.stopRequested = false;
       this.stopped.reject(error);
     }
@@ -441,11 +575,11 @@ export class HostedWorkerEndpoint extends EventEmitter implements RetainedNative
     if (this.executionStopped) {
       return;
     }
-    clearTimeout(this.stopDeadline);
-    this.stopDeadlineAt = undefined;
+    this.clearStopDeadline();
     this.executionStopped = true;
     this.executionExitCode = code;
     this.terminalFailure = failure;
+    this.host.setReferenced(this.id, false);
     this.host.endpoints.delete(this.id);
     this.port.close();
     if (failure && this.listenerCount("error") > 0) {

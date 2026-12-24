@@ -1,27 +1,81 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
+import { safeRealpathSync } from "@openclaw/fs-safe/path";
+import { getStandaloneRuntimeBuild, isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
-import { safeRealpathSync } from "./path-safety.js";
 import type { PluginModuleLoader } from "./plugin-cache-artifacts.js";
 import { withPluginCache, type PluginCache } from "./plugin-cache.js";
+import { getPluginInstanceOwner } from "./plugin-instance-scope.js";
 import type {
   PluginModuleLoaderOwner,
   PluginModuleLoaderRecovery,
 } from "./plugin-instance.types.js";
-import { fingerprintPluginRuntimeArtifact } from "./plugin-runtime-artifact-identity.js";
+import {
+  captureBundledPluginRuntimeIdentity,
+  type BundledPluginRuntimeIdentity,
+} from "./plugin-runtime-artifact-fingerprint.js";
+
+type LoadedEntry = { digest: string | undefined; packageVersion: string | undefined };
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sharedPluginModuleIdentity"), () => ({
-  sources: new WeakMap<object, Map<string, string | undefined>>(),
+  sources: new WeakMap<object, Map<string, LoadedEntry>>(),
   warnings: new WeakMap<PluginModuleLoaderOwner, string>(),
 }));
 const log = createSubsystemLogger("plugins");
 
-/** Canonical exports retain file identity across Jiti wrappers and registry replacements. */
+function hashBundledEntryContent(content: Buffer | null): string {
+  const hash = crypto.createHash("sha256");
+  hash.update("openclaw-bundled-entry-v1\0");
+  if (content === null) {
+    const imageBuild = getStandaloneRuntimeBuild();
+    if (!imageBuild?.build) {
+      throw new Error("plugin runtime image build is unavailable");
+    }
+    hash.update("embedded\0");
+    hash.update(JSON.stringify([imageBuild.build.id, imageBuild.mode, imageBuild.build.flavor]));
+  } else {
+    hash.update(content);
+  }
+  return hash.digest("hex");
+}
+
+function captureBundledEntryIdentitySync(
+  rootDir: string,
+  sourcePath: string,
+): BundledPluginRuntimeIdentity {
+  const root = safeRealpathSync(rootDir) ?? path.resolve(rootDir);
+  try {
+    const content = isEmbeddedStandaloneModule(sourcePath) ? null : fs.readFileSync(sourcePath);
+    return { root, digest: hashBundledEntryContent(content) };
+  } catch (error) {
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
+
+export async function captureBundledEntryIdentityAsync(
+  rootDir: string,
+  sourcePath: string,
+): Promise<BundledPluginRuntimeIdentity> {
+  const root = await fs.promises.realpath(rootDir).catch(() => path.resolve(rootDir));
+  try {
+    const content = isEmbeddedStandaloneModule(sourcePath)
+      ? null
+      : await fs.promises.readFile(sourcePath);
+    return { root, digest: hashBundledEntryContent(content) };
+  } catch (error) {
+    return { root, warning: formatErrorMessage(error) };
+  }
+}
+
 export function bindSharedPluginModuleLoader(params: {
   instance: PluginModuleLoaderOwner;
   rootDir: string;
+  sourcePath: string;
+  preparedIdentity?: BundledPluginRuntimeIdentity;
   cache: PluginCache;
   loader: PluginModuleLoader;
   source?: {
@@ -30,29 +84,30 @@ export function bindSharedPluginModuleLoader(params: {
   };
 }): void {
   const { instance, cache, loader } = params;
-  const root = safeRealpathSync(params.rootDir) ?? path.resolve(params.rootDir);
-  let currentIdentity: string | undefined;
-  try {
-    currentIdentity = fingerprintPluginRuntimeArtifact({
-      pluginId: instance.pluginId,
-      origin: "bundled",
-      rootDir: root,
-    });
-  } catch (error) {
-    // Observability must not prevent an otherwise valid plugin from starting.
-    log.warn(
-      `Bundled plugin ${instance.pluginId} identity unavailable: ${formatErrorMessage(error)}`,
-    );
+  const { root, digest, warning } =
+    params.preparedIdentity ??
+    (params.source && !isEmbeddedStandaloneModule(params.sourcePath)
+      ? captureBundledPluginRuntimeIdentity(instance.pluginId, params.rootDir)
+      : captureBundledEntryIdentitySync(params.rootDir, params.sourcePath));
+  if (warning !== undefined) {
+    log.warn(`Bundled plugin ${instance.pluginId} identity unavailable: ${warning}`);
   }
-  createSharedModuleBinding(cache, loader, root, currentIdentity, params.source)(instance);
+  createSharedModuleBinding(
+    cache,
+    loader,
+    root,
+    digest,
+    params.sourcePath,
+    params.source,
+  )(instance);
 }
 
-// Recovery keeps loader facts, never the predecessor instance or its invocation frame.
 function createSharedModuleBinding(
   cache: PluginCache,
   loader: PluginModuleLoader,
   root: string,
   currentIdentity: string | undefined,
+  entryPath: string,
   sourceCustody?: Parameters<typeof bindSharedPluginModuleLoader>[0]["source"],
 ) {
   const load = (source: string) => withPluginCache(cache, () => loader(toSafeImportPath(source)));
@@ -67,12 +122,20 @@ function createSharedModuleBinding(
         exported && (typeof exported === "object" || typeof exported === "function")
           ? exported
           : value;
-      const identities = state.sources.get(identity) ?? new Map<string, string | undefined>();
+      const identities = state.sources.get(identity) ?? new Map<string, LoadedEntry>();
       state.sources.set(identity, identities);
-      if (!identities.has(root)) {
-        identities.set(root, currentIdentity);
+      const owner = getPluginInstanceOwner(target);
+      const loaded = identities.get(root);
+      if (!loaded) {
+        identities.set(root, {
+          digest: currentIdentity,
+          packageVersion: owner?.record.packageVersion,
+        });
       } else {
-        const loadedIdentity = identities.get(root);
+        if (owner && source === entryPath && loaded.packageVersion) {
+          owner.loadedPackageVersion = loaded.packageVersion;
+        }
+        const loadedIdentity = loaded.digest;
         if (!loadedIdentity || !currentIdentity || loadedIdentity !== currentIdentity) {
           state.warnings.set(
             target,

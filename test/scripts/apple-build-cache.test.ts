@@ -107,8 +107,6 @@ fs.appendFileSync("builds", "built\\n");`,
   const retained =
     "packages/mermaid-renderer/node_modules.openclaw-update-0459d479-fce3-4876-8faf-03a268fe0562.tmp";
   put(`${retained}/previous/retained.txt`, "rollback bytes");
-  // Git promotion retains links relative to their final location. Reading this
-  // rollback tree as source would fail, even though its custody is intentional.
   fs.symlinkSync(
     "../missing-normalization-core",
     at(`${retained}/previous/normalization-core`),
@@ -260,7 +258,6 @@ it("never saves Apple inputs from PRs, dispatches, non-main refs, or frozen targ
           },
         };
         for (const step of saves) {
-          // Native test products are written only by the scheduled run that recorded their inputs.
           const writers =
             step.name === "Save iOS test build products" ? ["schedule"] : ["push", "schedule"];
           expect(evaluateWorkflow("${{ " + step.if + " }}", context), step.name).toBe(

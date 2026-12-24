@@ -32,7 +32,6 @@ function windowsAclQueryResult(
 const tempCases = new AsyncTempCaseFactory("openclaw-security-audit-win-");
 
 beforeEach(() => {
-  // The injected Windows helper fixture exercises the supported command fallback.
   vi.stubEnv("FS_SAFE_NATIVE_MODE", "off");
 });
 afterEach(() => vi.unstubAllEnvs());

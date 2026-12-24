@@ -1,3 +1,4 @@
+import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { ConnectOverCDPTransport } from "playwright-core";
@@ -30,7 +31,6 @@ export type RelayOperationReference = {
   openTransport: () => Promise<ConnectOverCDPTransport>;
 };
 
-/** Client resources are leases on one socket and one proved listener lifetime. */
 export class RelayOwnerClient {
   private readonly pending = new Map<
     number,
@@ -128,7 +128,6 @@ export class RelayOwnerClient {
         timer = setTimeout(() => {
           this.pending.delete(id);
           reject(new Error("Relay owner response timed out"));
-          // A timed-out mutation cannot be reused as if it never happened.
           this.ws.terminate();
         }, 15_000).unref();
         this.ws.send(JSON.stringify({ id, op, ...fields }));
@@ -281,7 +280,6 @@ export class RelayOwnerClient {
   }
 
   close(): Promise<void> {
-    // The daemon owns cleanup after socket loss; this dead lease cannot acknowledge it.
     if (this.closed || this.ws.readyState !== 1) {
       return Promise.resolve();
     }
@@ -289,5 +287,25 @@ export class RelayOwnerClient {
       this.closed = true;
       this.ws.close();
     }));
+  }
+}
+
+export async function readServingRelayStatus(port: number, profile: string, token: string) {
+  let client: RelayOwnerClient | undefined;
+  try {
+    client = await RelayOwnerClient.connect({
+      port,
+      profile,
+      token,
+      signal: AbortSignal.timeout(5000),
+    });
+    return await client.status();
+  } catch (error) {
+    if (extractErrorCode(error) === "ECONNREFUSED") {
+      return null;
+    }
+    throw error;
+  } finally {
+    await client?.close();
   }
 }

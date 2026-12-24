@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Settings and Lobsterdex share this copy; neither is needed for startup.
 const enPreferences = {
   quickSettings: {
     language: "Language",
@@ -11,7 +10,6 @@ const enPreferences = {
       thinking: "Effort",
       fastMode: "Speed",
       default: "Default",
-      modelPolicy: "Model policy",
       thinkingLevels: {
         off: "Off",
         minimal: "Minimal",
@@ -20,14 +18,14 @@ const enPreferences = {
         high: "High",
         xhigh: "Extra high",
         adaptive: "Adaptive",
-        max: "Maximum",
+        max: "Max",
         ultra: "Ultra",
+        persistent: "Persistent",
       },
       fastModes: {
         auto: "Auto",
         fast: "Fast",
         standard: "Standard",
-        on: "On",
         off: "Off",
       },
     },
@@ -46,10 +44,8 @@ const enPreferences = {
       lobsterSoundsOff: "Silent",
       lobsterdex: "Lobsterdex",
       lobsterdexSeen: "{seen}/{total} visited",
-      lobsterdexFirstVisited: "{name} · first visited {date}",
       lobsterdexCardFirstVisited: "First visited {date}",
       lobsterdexCardShinySeen: "✦ Shiny spotted {date}",
-      lobsterdexOpen: "Open Lobsterdex",
       lobsterdexThemeHidden:
         "This theme hides Lobsterdex. Your collection and preferences are preserved.",
     },
@@ -94,7 +90,6 @@ const enPreferences = {
         reportedServe: "Through Tailscale Serve.",
         reportedFunnel: "Through Tailscale Funnel.",
       },
-      devicesDescription: "Manage paired devices and connection requests.",
       execPolicy: "Gateway command defaults",
       execPolicyValue: {
         deny: "Deny",
@@ -122,7 +117,6 @@ const enPreferences = {
         full: "Core tools and optional plugin tools.",
         custom: "A custom profile set in the config file.",
       },
-      approvalsDescription: "Past decisions and standing grants.",
     },
     system: {
       gatewayHost: "This computer",

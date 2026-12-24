@@ -1,4 +1,4 @@
-/** Shared gateway refresh for CLI auth writes made outside the gateway process. */
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   callGateway,
   GatewayLocalBackendSharedAuthUnavailableError,
@@ -30,7 +30,6 @@ export async function refreshProviderAuthAfterLogin(params: {
   }
 }
 
-/** Best-effort publication of committed credentials; the settings failure stays the reported result. */
 export async function refreshSavedAuthAfterSettingsFailure(
   login: Parameters<typeof refreshProviderAuthAfterLogin>[0],
 ): Promise<void> {
@@ -38,9 +37,7 @@ export async function refreshSavedAuthAfterSettingsFailure(
     login.signal?.throwIfAborted();
     login.assertCurrent?.();
     await refreshProviderAuthAfterLogin(login);
-  } catch {
-    // Ended authority publishes nothing and must not replace the settings failure.
-  }
+  } catch {}
 }
 
 export async function refreshRunningGatewayAuthState(
@@ -70,7 +67,6 @@ export async function refreshRunningGatewayAuthState(
       error.gatewayCode === "INVALID_REQUEST" &&
       error.message === "unknown method: models.authRefresh"
     ) {
-      // Legacy status refresh cannot acknowledge publication, so restart guidance still applies.
       await callGateway({
         method: "models.authStatus",
         params: { refresh: true, ...(agentId ? { agentId } : {}) },
@@ -97,7 +93,7 @@ export async function refreshRunningGatewayAuthState(
   }
   runtime.error(
     localTarget === true
-      ? `Warning: Model auth changes were saved, but the ${gatewayConnected ? "running" : "local"} Gateway could not refresh them. Run \`openclaw gateway restart\` to apply the saved changes.`
+      ? `Warning: Model auth changes were saved, but the ${gatewayConnected ? "running" : "local"} Gateway could not refresh them. Run \`${formatRecoveryCommand("openclaw gateway restart")}\` to apply the saved changes.`
       : "Warning: Model auth changes were saved, but the configured Gateway could not be identified or refreshed. Apply the auth change on the Gateway host, or restart it there.",
   );
   return gatewayConnected ? "gateway-rejected" : "gateway-unreachable";

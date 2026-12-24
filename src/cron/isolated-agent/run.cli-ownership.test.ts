@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   abortEmbeddedAgentRun,
@@ -7,6 +7,7 @@ import {
 } from "../../agents/embedded-agent-runner/runs.js";
 import type { CliSessionBinding } from "../../config/sessions.js";
 import type { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { onAgentRuntimeEvent } from "../../infra/agent-events.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -123,29 +124,6 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
     { provider: "codex-cli", program: "daybreak_red" },
     { provider: "openai", program: "daybreak_blue" },
     { provider: "openai", program: "daybreak_red" },
-  ] as const)("rejects $program before $provider CLI execution", async ({ provider, program }) => {
-    const ref = { provider, model: "test-model" };
-    harness.resolveConfiguredModelRefMock.mockReturnValue(ref);
-    harness.resolveAllowedModelRefMock.mockReturnValue({ ref });
-    harness.isCliProviderMock.mockReturnValue(true);
-    const result = await runCronIsolatedAgentTurn(
-      makeIsolatedAgentParamsFixture({
-        job: makeIsolatedAgentJobFixture({
-          cyberAccessProgram: program,
-          payload: { kind: "agentTurn", message: "summarize", model: provider + "/test-model" },
-          delivery: { mode: "none" },
-        }),
-      }),
-    );
-    expect(harness.runCliAgentMock).not.toHaveBeenCalled();
-    expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("Daybreak access is unsupported by this CLI runtime"),
-    });
-  });
-
-  it.each([
     { provider: "codex-cli", program: "standard" },
     { provider: "openai", program: "standard" },
     { provider: "test-cli", program: "daybreak_blue" },
@@ -168,11 +146,70 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
       }),
     );
     expect(harness.runCliAgentMock).toHaveBeenCalledOnce();
+    expect(harness.runCliAgentMock.mock.calls[0]?.[0].cyberAccessProgram).toBe(program);
     expect(result.status, result.error).toBe("ok");
   });
 
-  it("preserves handle cancellation as a terminal abort when the CLI rejects", async () => {
+  it.each([false, true])(
+    "persists saved CLI Access repair without changing job overrides: %s",
+    async (jobOverride) => {
+      const ref = { provider: "openai", model: "test-model" };
+      harness.resolveConfiguredModelRefMock.mockReturnValue(ref);
+      harness.resolveAllowedModelRefMock.mockReturnValue({ ref });
+      harness.isCliProviderMock.mockReturnValue(true);
+      Object.assign(cronSession.sessionEntry, {
+        modelOverride: "test-model",
+        providerOverride: "openai",
+        modelOverrideSource: "user",
+        cyberAccessProgram: "daybreak_blue",
+      });
+      harness.runCliAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "summary done" }],
+        meta: {
+          executionTrace: { runner: "cli" },
+          agentMeta: {
+            sessionId,
+            provider: "openai",
+            model: "test-model",
+            cyberAccessProgramRepair: { previous: "daybreak_blue", program: "standard" },
+          },
+        },
+      });
+      const result = await runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          job: makeIsolatedAgentJobFixture({
+            ...(jobOverride ? { cyberAccessProgram: "daybreak_blue" } : {}),
+            payload: { kind: "agentTurn", message: "summarize", model: "openai/test-model" },
+            delivery: { mode: "none" },
+          }),
+        }),
+      );
+      expect(result.status, result.error).toBe("ok");
+      expect(cronSession.sessionEntry.cyberAccessProgram).toBe(
+        jobOverride ? "daybreak_blue" : "standard",
+      );
+    },
+  );
+
+  it.each([false, true])("preserves CLI cancellation start state (started=%s)", async (started) => {
+    let runId: string | undefined;
+    const terminalMetadata: Array<Record<string, unknown>> = [];
+    onTestFinished(
+      onAgentRuntimeEvent((event) => {
+        if (
+          event.runId === runId &&
+          event.stream === "lifecycle" &&
+          (event.data.phase === "end" || event.data.phase === "error")
+        ) {
+          terminalMetadata.push(event.data);
+        }
+      }),
+    );
     harness.runCliAgentMock.mockImplementationOnce(async (params) => {
+      runId = params.runId;
+      if (started) {
+        await params.onExecutionStarted?.();
+      }
       expect(params.abortSignal.aborted).toBe(false);
       expect(abortEmbeddedAgentRun(sessionId)).toBe(true);
       expect(params.abortSignal.aborted).toBe(true);
@@ -185,6 +222,7 @@ describe("cron project: runCronIsolatedAgentTurn CLI ownership", () => {
       status: "error",
       error: "agent run aborted | OPENCLAW_DIRECT_ABORT",
     });
+    expect(terminalMetadata).toEqual([expect.objectContaining({ executionStarted: started })]);
     expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(false);
   });
 });

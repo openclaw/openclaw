@@ -15,7 +15,6 @@ const loadNativeProjection = createLazyRuntimeModule(
 );
 const loadCatalogLimits = createLazyRuntimeModule(() => import("./session-catalog-limits.js"));
 
-/** Exact identity and native membership are independent of resident retention. */
 export async function requireEligibleCodexThread(params: {
   threadId: string;
   requests: Pick<
@@ -60,8 +59,6 @@ export async function requireEligibleCodexThread(params: {
       throw unverified();
     }
     if (!root) {
-      // Remote thread/read includes archived threads, so every action needs
-      // fresh non-archived membership on the captured home.
       const { CODEX_CATALOG_NATIVE_PAGE_LIMIT } = await loadNativeProjection();
       const { rememberCodexCatalogCursor } = await loadCatalogLimits();
       let cursor: string | undefined;
@@ -96,7 +93,6 @@ export async function requireEligibleCodexThread(params: {
       }
     }
     if (root) {
-      // Native reads resolve the selected rollout; a cached path can predate a revert.
       if (!thread.path) {
         throw unverified();
       }

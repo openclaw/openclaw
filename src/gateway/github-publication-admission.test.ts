@@ -1,4 +1,3 @@
-// Install the synthetic GitHub transport before loading the agent tool.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -155,7 +154,7 @@ describe("GitHub publication selection admission", () => {
 
       expect(result).toBeInstanceOf(Error);
       expect(result).toMatchObject({
-        message: "GitHub publication lost the live session turn claim after verification.",
+        message: "GitHub publication turn ended. Retry the publication.",
       });
       expect(read("publish-stale")).toBeUndefined();
       expect(commands).toEqual([]);
@@ -396,7 +395,9 @@ describe("project issue creation through the guest tool and registered Gateway m
       .mockResolvedValue(commandResult(JSON.stringify({ number: 7, url, authorId: 42 })));
     const registry = createRequestGatewayMethodRegistry();
     const context = createGatewayRequestContext(
-      makeContextParams({ getAttachedGatewayMethodRegistry: () => registry }),
+      makeContextParams({
+        getAttachedGatewayMethodRegistry: () => registry,
+      }),
     );
     const invoke = async (args: Record<string, unknown>, client = f.guestSource.client) => {
       const operator = await prepareGatewayOperatorRunAuthority({
@@ -479,7 +480,23 @@ describe("project issue creation through the guest tool and registered Gateway m
   it("does not guess a repository in a conversation without a project", async () => {
     const { f, invoke } = await fixture(false);
     expect(loadSessionEntryReadOnly(f.guestSource.session)?.projectId).toBeUndefined();
-    await expect(invoke(input)).rejects.toThrow(/registered GitHub project/);
+    const refused = invoke(input);
+    await expect(refused).rejects.toThrow(/registered GitHub project/);
+    await expect(refused).rejects.toThrow(/If .*Sessions.*Projects.*Register project/);
+    await expect(refused).rejects.toThrow(
+      /operator\.admin.*openclaw gateway call projects\.register/,
+    );
+    await expect(
+      invoke({ action: "create_comment", issueNumber: 7, body: "Update" }),
+    ).rejects.toThrow(/Comment from .*If .*Register project/);
+    expect(mocks.runCommand).not.toHaveBeenCalled();
+  });
+  it("directs archived project conversations to unarchive, not register again", async () => {
+    const { f, invoke } = await fixture();
+    await upsertSessionEntryCore(f.guestSource.session, { archivedAt: Date.now() });
+    const refused = invoke(input);
+    await expect(refused).rejects.toThrow(/Unarchive.*active conversation/);
+    await expect(refused).rejects.not.toThrow(/Register project|projects\.register/);
     expect(mocks.runCommand).not.toHaveBeenCalled();
   });
   it("does not retry or claim success after a lost GitHub response", async () => {
@@ -487,5 +504,23 @@ describe("project issue creation through the guest tool and registered Gateway m
     mocks.runCommand.mockRejectedValue(new Error("connection closed"));
     await expect(invoke(input)).rejects.toThrow(/unconfirmed.*check.*issues before submitting/i);
     expect(mocks.runCommand).toHaveBeenCalledTimes(1);
+  });
+  it("posts a guest comment only in its registered project", async () => {
+    const body = "Fixed in **main**.";
+    const comment = { action: "create_comment", issueNumber: 7, body };
+    const commentUrl = "https://github.com/Example/Handbook/pull/7#issuecomment-900";
+    const { invoke, visibility } = await fixture();
+    mocks.runCommand.mockResolvedValue(
+      commandResult(JSON.stringify({ id: 900, url: commentUrl, body, authorId: 42 })),
+    );
+    await expect(invoke(comment)).resolves.toMatchObject({
+      details: { status: "posted", url: commentUrl },
+    });
+    visibility.mockImplementation(async () => Response.json({ visibility: "private" }));
+    await expect(invoke(comment)).rejects.toThrow(/no registered GitHub repository available/);
+    expect(mocks.runCommand).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining(["POST", "repos/example/handbook/issues/7/comments"]),
+      expect.objectContaining({ input: JSON.stringify({ body }) }),
+    );
   });
 });

@@ -1,16 +1,16 @@
+import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
+import * as utils from "../../utils.js";
 import {
   agentConfig,
-  expectRecordFields,
   expectRespondErrorContaining,
   expectRespondOk,
   getAgentList,
-  mockCallArg,
 } from "./agents-mutate.test-support.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
@@ -28,7 +28,6 @@ type AgentCreateMocks = {
     (params?: { dir?: string }) => Promise<{ dir: string; identityPathCreated: boolean }>
   >;
   resolveAgentWorkspaceDir: Mock<(config?: unknown, agentId?: string) => string>;
-  applyAgentConfig: Mock<(config: unknown, options: unknown) => object>;
   rootWrite: Mock<(params?: unknown) => Promise<void>>;
   logGatewayWarn: Mock;
 };
@@ -199,38 +198,6 @@ export function registerAgentCreateTests({
       expect(mocks.ensureAgentWorkspace).not.toHaveBeenCalled();
       expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
     });
-    it("creates an agent with an explicit workspace, model, and identity", async () => {
-      const respond = await create({
-        name: "Fancy Agent",
-        workspace: "/tmp/ws",
-        model: "sonnet-4.6",
-        emoji: "🤖",
-        avatar: "https://example.com/avatar.png",
-      });
-      expectRespondOk(respond, {
-        ok: true,
-        agentId: "fancy-agent",
-        name: "Fancy Agent",
-        model: "sonnet-4.6",
-      });
-      expect(mocks.ensureAgentWorkspace).toHaveBeenCalled();
-      expect(mocks.writeConfigFile).toHaveBeenCalled();
-      expect(mocks.reviveAgentDatabases).not.toHaveBeenCalled();
-      expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
-      expectRecordFields(mockCallArg(mocks.applyAgentConfig, 0, 1), {
-        model: "sonnet-4.6",
-        identity: expect.objectContaining({
-          name: "Fancy Agent",
-          emoji: "🤖",
-          avatar: "https://example.com/avatar.png",
-        }),
-      });
-      expectRecordFields(mockCallArg(mocks.rootWrite), {
-        rootDir: "/resolved/tmp/ws",
-        relativePath: "IDENTITY.md",
-        data: "# IDENTITY.md - Agent Identity\n\n- Name: Fancy Agent\n- Emoji: 🤖\n- Avatar: https://example.com/avatar.png\n",
-      });
-    });
     it("persists a display name independently of the stable internal agent id", async () => {
       const agentId = "bot-00000000-0000-4000-8000-000000000001";
       const respond = await create({ agentId, name: "New Bot", emoji: "🤖" });
@@ -268,6 +235,21 @@ export function registerAgentCreateTests({
       );
     });
 
+    it("marks a file-valued workspace as refused before creation", async () => {
+      using _ = vi.spyOn(utils, "resolveUserPath").mockImplementation((value) => value);
+      const workspace = fileURLToPath(import.meta.url);
+      const respond = await create({ name: "invalid-ws", workspace });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining(workspace),
+          details: { mutationAccepted: false },
+        }),
+      );
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    });
     it("rejects invalid params (missing name)", async () => {
       const respond = await create({ workspace: "/tmp/ws" });
       expectRespondErrorContaining(respond, "invalid");

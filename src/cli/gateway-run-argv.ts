@@ -1,5 +1,8 @@
-// Fast-path argv parser for `openclaw gateway ...` without full Commander registration.
-import { GATEWAY_RUN_BOOLEAN_FLAGS, GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
+import {
+  GATEWAY_RUN_BOOLEAN_FLAGS,
+  GATEWAY_RUN_VALUE_FLAGS,
+  isForegroundGatewayRunArgv,
+} from "../../gateway-run-argv.mjs";
 import {
   WINDOWS_TASK_SUPERVISOR_CHILD_FLAG,
   WINDOWS_TASK_SUPERVISOR_FLAG,
@@ -12,7 +15,18 @@ import {
   isValueToken,
 } from "../infra/cli-root-options.js";
 
-export { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
+export { isForegroundGatewayRunArgv };
+
+export function shouldPreserveGatewayProcessArgv(
+  argv: string[],
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return (
+    (platform === "linux" || platform === "darwin") &&
+    isForegroundGatewayRunArgv(argv) &&
+    !argv.slice(2).some((arg) => /^--(?:token|password)(?:=|$)/u.test(arg))
+  );
+}
 
 export function consumeGatewayRunOptionToken(args: ReadonlyArray<string>, index: number): number {
   return consumeKnownOptionToken(args, index, GATEWAY_RUN_BOOLEAN_FLAGS, GATEWAY_RUN_VALUE_FLAGS);
@@ -41,7 +55,6 @@ export function consumeGatewayFastPathRootOptionToken(
 export function resolveGatewayCommandPath(argv: string[], depth = 2): string[] | null {
   const positionals = getCommandPositionalsWithRootOptions(argv, {
     commandPath: ["gateway"],
-    // Internal supervisor flags still participate in Gateway invocation parsing.
     booleanFlags: [...GATEWAY_RUN_BOOLEAN_FLAGS, WINDOWS_TASK_SUPERVISOR_FLAG],
     valueFlags: [...GATEWAY_RUN_VALUE_FLAGS, WINDOWS_TASK_SUPERVISOR_CHILD_FLAG],
     maxPositionals: depth - 1,
@@ -85,7 +98,6 @@ export function resolveGatewayRunPreBootstrapOptions(
     const consumed =
       consumeRootCommandOptionToken(args, index) ||
       consumeGatewayRunOptionToken(args, index) ||
-      // Required values can look like flags; consume them before considering destructive options.
       (arg && GATEWAY_RUN_VALUE_FLAGS.has(arg) && args[index + 1] !== undefined ? 2 : 0);
     if (consumed > 0) {
       if (arg === "--force") {

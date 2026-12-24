@@ -2,8 +2,6 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
-// Synthetic Mach-O + disassembler I/O exercise the real audit entry point on any host.
-// Captured release-binary replay and native macOS qualification remain separate proof.
 const program = String.raw`
 import contextlib, importlib.util, io, json, struct, subprocess, sys, tempfile, unittest
 from pathlib import Path

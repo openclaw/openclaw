@@ -29,7 +29,6 @@ export const detectDiscordCommandDeployCacheMigration: BundledChannelLegacyState
         cleanupSource: "remove",
         cleanupWhenEmpty: true,
         cleanupWarningDisposition: "recoverable",
-        // July still wrote this rebuildable cache; reconcile hashes against Discord once.
         readEntries: () => [],
       },
     ];

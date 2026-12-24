@@ -1,4 +1,3 @@
-/** Keep fake GitHub responses in the requesting Node helper; real Git stays native. */
 export function createMergeGhFixturePrograms(body: string) {
   return {
     cli: String.raw`

@@ -192,7 +192,7 @@ it("reports a full batch without restarting the failed encoder", async () => {
   const notification = vi.spyOn(toast, "showToast");
   entry.compress?.();
   expect(notification).toHaveBeenCalledWith({
-    message: "File too large. Try a smaller file.",
+    message: "Over the size limit. Try a smaller file.",
     placement: "top-center",
     severity: "error",
   });

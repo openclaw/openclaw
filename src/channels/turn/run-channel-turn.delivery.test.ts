@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import { createServer } from "node:http";
@@ -27,6 +26,7 @@ import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import type { ChannelPlugin } from "../plugins/types.plugin.js";
 import {
@@ -501,8 +501,6 @@ describe("channel turn delivery", () => {
         { channel: "discord" },
       );
       const custody = { kind: "pending-final", ...completion };
-      // Unknown is not terminal. Deferred channel settlement follows the dispatcher drain;
-      // immediate channel settlement finishes inside deliver, before that drain.
       const channelSettlement = [custody, "unknown", undefined, undefined];
       const dispatcherSettlement = [custody, "unknown", ["queued"], undefined];
       expect(settlePendingFinalDelivery.mock.calls).toEqual([
@@ -511,8 +509,7 @@ describe("channel turn delivery", () => {
           ? [dispatcherSettlement, channelSettlement]
           : [channelSettlement, dispatcherSettlement]),
       ]);
-      expect(onDelivered).not.toHaveBeenCalled();
-      expect(emitMessageSent).not.toHaveBeenCalled();
+      expectNoCalls(onDelivered, emitMessageSent);
     },
   );
 
@@ -526,9 +523,7 @@ describe("channel turn delivery", () => {
       { OriginatingTo: "chat-1" },
       { channel: "whatsapp" },
     );
-    expect(runMessageSending).not.toHaveBeenCalled();
-    expect(durable).not.toHaveBeenCalled();
-    expect(deliver).not.toHaveBeenCalled();
+    expectNoCalls(runMessageSending, durable, deliver);
     expect(onDelivered).toHaveBeenCalledWith(reply, finalInfo, {
       visibleReplySent: false,
       suppression: { reason: "no_visible_payload" },
@@ -639,6 +634,31 @@ describe("channel turn delivery", () => {
     },
   );
 
+  it("offers a waiting reply's progress-card handoff to a plugin's own deliverer", async () => {
+    const adopt = vi.fn(() => true);
+    const waitingReply = setReplyPayloadMetadata(
+      { text: "Waiting on 2 subagents." },
+      { continuationStatus: true, progressContinuation: { adopt, close: () => undefined } },
+    );
+    dispatchReplyWithRoutedChannelDispatcherCore.mockImplementationOnce(
+      createDispatch([], waitingReply),
+    );
+    const draft = { push: () => undefined, retire: () => undefined };
+    const deliver = vi.fn<NonNullable<ChannelTurnDeliveryAdapter["deliver"]>>(
+      async (_payload, info) => ({
+        visibleReplySent: info.adoptProgressDraft?.(draft) === true,
+      }),
+    );
+
+    await runRouted({ deliver }, { To: "peer", OriginatingTo: "peer" });
+
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "Waiting on 2 subagents." }),
+      expect.objectContaining({ kind: "final", adoptProgressDraft: adopt }),
+    );
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(draft);
+  });
+
   it("prepares durable payloads while leaving hooks and visible delivery with the durable owner", async () => {
     sendDurableMessageBatch.mockResolvedValueOnce(createDurableSendResult(["tlon-1"]));
     const onDelivered = vi.fn(),
@@ -666,8 +686,7 @@ describe("channel turn delivery", () => {
       },
       { channel: "tlon", accountId: "acct" },
     );
-    expect(deliver).not.toHaveBeenCalled();
-    expect(runMessageSending).not.toHaveBeenCalled();
+    expectNoCalls(deliver, runMessageSending);
     const request: DurableSendRequest = {
       channel: "tlon",
       to: "chat/~nec/general",
@@ -768,7 +787,6 @@ describe("channel turn delivery", () => {
     };
     const finalization = createDeferred<typeof finalized>();
     const dispatch = vi.fn<DispatchReplyWithBufferedBlockDispatcher>(async (params) => {
-      // Prepared-model leases with a generationOverlap plugin exit the channel's instance.
       const started = pluginInstanceInvocation.exit(() =>
         params.replyOptions?.onAgentRunStart?.("run-finalized", undefined, dispatchRun),
       );

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { createDoctorPrompter, type DoctorPrompter } from "./doctor-prompter.js";
+import { collectWorkspaceSuggestionNotes } from "./doctor-workspace-suggestions.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const note = vi.hoisted(() => vi.fn());
@@ -19,6 +20,34 @@ import {
 
 const WORKSPACE_BACKUP_TIP =
   "- Tip: back up the agent workspace in a private git repo; keep ~/.openclaw out of git (credentials, sessions). Details: /concepts/agent-workspace#git-backup-recommended-private";
+
+it("only suggests memory setup for existing workspaces", async () => {
+  await withTestDir({ prefix: "openclaw-doctor-workspace-suggestions-" }, async (tempDir) => {
+    const missing = path.join(tempDir, "missing");
+    const existing = path.join(tempDir, "existing");
+    const linked = path.join(tempDir, "linked");
+    await fs.mkdir(existing);
+    await fs.symlink(existing, linked, process.platform === "win32" ? "junction" : "dir");
+
+    const suggestions = async (workspace: string) => {
+      const notes: string[] = [];
+      for await (const suggestion of collectWorkspaceSuggestionNotes(workspace)) {
+        if (suggestion.includes("Memory system not found in workspace.")) {
+          notes.push(suggestion);
+        }
+      }
+      return notes;
+    };
+    expect(await suggestions(missing)).toEqual([]);
+    await expect(fs.access(missing)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await suggestions(existing)).toHaveLength(1);
+    expect(await suggestions(linked)).toHaveLength(1);
+
+    await fs.writeFile(path.join(existing, "MEMORY.md"), "# Memory\n");
+    expect(await suggestions(existing)).toEqual([]);
+    expect(await suggestions(linked)).toEqual([]);
+  });
+});
 
 it("recognizes direct, deeply nested, and symlinked Git workspaces without duplicate tips", async () => {
   await withTestDir({ prefix: "openclaw-doctor-workspace-git-" }, async (tempDir) => {
@@ -55,9 +84,6 @@ describe("root memory repair", () => {
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-root-memory-"));
-    // Canonicalize like the shared temp-dir helpers do: on macOS tmpdir sits
-    // behind a symlink, and the publication failure tests intercept renames by
-    // comparing against the resolved destination the repair publishes to.
     tmpDir = await fs.realpath(tmpDir);
     canonicalPath = path.join(tmpDir, "MEMORY.md");
     legacyPath = path.join(tmpDir, "memory.md");
@@ -179,7 +205,7 @@ describe("root memory repair", () => {
     }
     await noteWorkspaceMemoryHealth(scope);
     expect(note).toHaveBeenCalledWith(
-      `Split root durable memory files detected:\n- current: ${canonicalPath} (28 bytes)\n- legacy: ${legacyPath} (20 bytes)\nOpenClaw uses MEMORY.md as the current durable memory file.\nDreaming writes durable promotions to MEMORY.md, so older facts in memory.md can be shadowed.\nRun "openclaw doctor --fix" to merge the legacy file into MEMORY.md with a backup.`,
+      `Split root durable memory files detected:\n- current: ${canonicalPath} (28 bytes)\n- legacy: ${legacyPath} (20 bytes)\nOpenClaw uses MEMORY.md as the current durable memory file.\nMemory writes use MEMORY.md, so older facts in memory.md can be shadowed.\nRun "openclaw doctor --fix" to merge the legacy file into MEMORY.md with a backup.`,
       "Workspace memory",
     );
     note.mockClear();
@@ -263,8 +289,6 @@ describe("root memory repair", () => {
       expect(note).toHaveBeenCalledTimes(1);
       const message = String(note.mock.calls[0]?.[0]);
       expect(message).toContain("Workspace memory repair could not be completed");
-      // A failed publication must not tear the only durable memory file, and no
-      // fallback may recreate it behind the caller's back.
       await expect(fs.readFile(canonicalPath, "utf8")).resolves.toBe("# Canonical\n");
       const repairDir = path.join(tmpDir, ".openclaw-repair", "root-memory");
       const archives = await fs.readdir(repairDir);
@@ -279,9 +303,6 @@ describe("root memory repair", () => {
     if (!(await seedMemory())) {
       return;
     }
-    // Configured workspace aliases are supported inputs: the repair must
-    // resolve the alias for atomic publication instead of failing on the
-    // symlinked parent, while still writing the same canonical file.
     const aliasDir = `${tmpDir}-alias`;
     await fs.symlink(tmpDir, aliasDir, process.platform === "win32" ? "junction" : "dir");
     try {
@@ -319,7 +340,6 @@ describe("root memory repair", () => {
     expect(canonical).toContain("# Canonical\n");
     expect(canonical).toContain("# Legacy\n");
     if (process.platform !== "win32") {
-      // Publication must never widen a private workspace.
       const { mode } = await fs.stat(tmpDir);
       expect(mode & 0o777).toBe(0o700);
       expect((await fs.stat(canonicalPath)).mode & 0o777).toBe(0o640);

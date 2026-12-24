@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isMissingPathError } from "../infra/errno.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { resolveServiceEntrypoint } from "./service-layout.js";
 import type { GatewayServiceStartRepairIssue, GatewayServiceState } from "./service-types.js";
 
-const TEMP_PROGRAM_ROOTS = [os.tmpdir(), "/tmp", "/private/tmp", "/var/tmp"].map((entry) =>
-  path.resolve(entry),
-);
+const TEMP_PROGRAM_ROOTS = [os.tmpdir(), "/tmp", "/private/tmp", "/var/tmp"]
+  .map((entry) => path.resolve(entry))
+  .filter((root) => root !== path.parse(root).root);
 export function collectGatewayServiceStartRepairIssues(
   state: GatewayServiceState,
   expectedPort?: number,
@@ -25,27 +27,26 @@ export function collectGatewayServiceStartRepairIssues(
       message: `service port ${servicePort} does not match current gateway config port ${expectedPort}`,
     });
   }
-  for (const candidate of new Set([
-    command.programArguments[0],
-    resolveServiceEntrypoint(command),
-  ])) {
+  const entrypoint = resolveServiceEntrypoint(command);
+  for (const candidate of new Set([command.programArguments[0], entrypoint])) {
     if (!candidate || !path.isAbsolute(candidate)) {
       continue;
     }
     const resolved = path.resolve(candidate);
-    if (
-      TEMP_PROGRAM_ROOTS.some(
-        (root) => resolved === root || resolved.startsWith(`${root}${path.sep}`),
-      )
-    ) {
+    if (TEMP_PROGRAM_ROOTS.some((root) => isPathInside(root, resolved))) {
       issues.push({
         message: `service command points at a temporary path: ${candidate}`,
       });
       continue;
     }
-    if (!fs.existsSync(candidate)) {
+    try {
+      fs.accessSync(candidate);
+    } catch (error) {
       issues.push({
         message: `service command points at a missing path: ${candidate}`,
+        ...(candidate === entrypoint && isMissingPathError(error)
+          ? { missingEntrypoint: entrypoint }
+          : {}),
       });
     }
   }

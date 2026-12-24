@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { normalizeReplyPayloadDirectives } from "../../auto-reply/reply/reply-delivery.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { wrapRunWithTestPreparedAdmission } from "../admitted-run-context.test-support.js";
 import {
@@ -13,6 +14,14 @@ import {
 } from "../agent-bundle-mcp-manager.test-support.js";
 import { SESSION_MCP_RUNTIME_MANAGER_KEY } from "../agent-bundle-mcp-runtime-shared.js";
 import { transformCliResultText } from "../cli-output-results.js";
+import {
+  claudeBlockStart,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { isCliBindingFlushed, runCliAgent } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "../cli-session.js";
@@ -85,6 +94,50 @@ function continuityResult(context: RunResultParams["context"], kind: string) {
           sessionBindingDisabled: kind === "stateless",
         });
 }
+
+it.each([
+  { provider: "openai", selected: "daybreak_blue", stage: "initial", repair: true },
+  { provider: "codex-cli", selected: "daybreak_red", stage: "initial", repair: true },
+  { provider: "openai", selected: "standard", stage: "initial", repair: false },
+  { provider: "anthropic", selected: "daybreak_blue", stage: "initial", repair: false },
+  { provider: "openai", selected: "daybreak_blue", stage: "fallback", repair: false },
+] as const)(
+  "completes CLI replies and reports compatible Access for $provider/$selected ($stage)",
+  ({ provider, selected, stage, repair }) => {
+    const context = replyContext();
+    context.params.modelProvider = provider;
+    context.params.cyberAccessProgram = selected;
+    context.params.modelRoutingProvenance = {
+      requestedProvider: provider,
+      requestedModel: context.modelId,
+      stage,
+    };
+    const result = testRunResult({ context, output: { text: "Task complete" } });
+    expect(result.payloads).toMatchObject([{ text: "Task complete" }]);
+    expect(result.meta.agentMeta?.cyberAccessProgramRepair).toEqual(
+      repair ? { previous: selected, program: "standard" } : undefined,
+    );
+    expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual(
+      selected === "standard" ? undefined : { previous: selected, program: "standard" },
+    );
+    expect(context.params.cyberAccessProgram).toBe(selected);
+  },
+);
+
+it("reports configured CLI Access fallback without creating a saved preference repair", () => {
+  const context = replyContext();
+  context.params.modelProvider = "openai";
+  context.params.config = {
+    agents: { defaults: { params: { accessPrograms: { cyber: "daybreak_blue" } } } },
+  };
+  const result = testRunResult({ context, output: { text: "Configured task complete" } });
+  expect(result.payloads).toMatchObject([{ text: "Configured task complete" }]);
+  expect(result.meta.agentMeta?.cyberAccessProgramFallback).toEqual({
+    previous: "daybreak_blue",
+    program: "standard",
+  });
+  expect(result.meta.agentMeta?.cyberAccessProgramRepair).toBeUndefined();
+});
 
 function mcpFixture(sessionId: string) {
   const manager = createSessionMcpRuntimeManager();
@@ -276,6 +329,19 @@ it("preserves an accepted completion-message child over a hidden CLI acknowledge
     text: "HEARTBEAT_OK",
   });
   expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
+});
+
+it("hands a tool's sign-in button to the CLI run result for the reply", () => {
+  const latestMcpConnectAction = {
+    serverName: "linear",
+    authorizationUrl: "https://auth.example.test/authorize?state=fixture-state",
+  };
+  const result = testRunResult({
+    context: replyContext("result-required"),
+    output: { text: "Tap Connect to sign in.", latestMcpConnectAction },
+  });
+
+  expect(result.latestMcpConnectAction).toEqual(latestMcpConnectAction);
 });
 
 it.each([
@@ -539,6 +605,160 @@ it("preserves completed result boundaries for independent final delivery", async
   }
 });
 
+it.each([
+  { channel: "webchat", finalMedia: false, toolMedia: false },
+  { channel: "webchat", finalMedia: true, toolMedia: false },
+  { channel: "webchat", finalMedia: false, toolMedia: true },
+  { channel: "telegram", finalMedia: false, toolMedia: false },
+])("keeps CLI note media with its delivery owner (%j)", ({ channel, finalMedia, toolMedia }) => {
+  const image = "https://example.test/preview.png";
+  const toolImage = "https://example.test/result.png";
+  const note = "Checking the preview.\nMEDIA:" + image;
+  const final = "The preview is ready." + (finalMedia ? "\nMEDIA:" + image : "");
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-media" },
+      claudeMessageStart("note"),
+      claudeTextDelta(note),
+      claudeBlockStart({ type: "tool_use", id: "read-preview", name: "Read" }, 1),
+      claudeMessageStop(),
+      claudeMessageStart("final"),
+      claudeTextDelta(final),
+      claudeMessageStop(),
+      {
+        type: "assistant",
+        uuid: "final-row",
+        message: { role: "assistant", content: [{ type: "text", text: final }] },
+      },
+      { type: "result", subtype: "success", result: final, session_id: "native-media" },
+      "",
+    ),
+  );
+  parser.finish();
+  const context = replyContext();
+  context.params.messageChannel = channel;
+  const output = parser.getOutput()!;
+  const result = testRunResult({
+    context,
+    output: { ...output, ...(toolMedia ? { toolMediaUrls: [toolImage] } : {}) },
+    effectiveCliSessionId: "native-media",
+    assistantTranscriptOwned: true,
+    assistantTranscriptIdempotencyKey: "cli-assistant:media-run",
+  });
+  const delivered = (result.payloads ?? []).map(
+    (payload) => normalizeReplyPayloadDirectives({ payload, parseMode: "always" }).payload,
+  );
+  expect(delivered.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
+    ...(channel === "telegram" || finalMedia ? [image] : []),
+    ...(toolMedia ? [toolImage] : []),
+  ]);
+  expect(delivered.map((payload) => payload.text).join("\n")).toContain("The preview is ready.");
+  if (channel === "telegram") {
+    expect(delivered.map((payload) => payload.text).join("\n")).toContain("Checking the preview.");
+  }
+});
+
+it.each([
+  {
+    name: "a later NO_REPLY result keeps the completed answers",
+    output: {
+      text: "First answer.\nSecond answer.\nNO_REPLY",
+      textParts: ["First answer.", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 1],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 1],
+    ],
+  },
+  {
+    name: "kept answers drop their own silent markers and keep their block index",
+    output: {
+      text: "NO_REPLY\nFirst answer.\nNO_REPLY\nSecond answer.\nNO_REPLY",
+      textParts: ["NO_REPLY\nFirst answer.", "NO_REPLY", "Second answer.", "NO_REPLY"],
+      answerTextParts: [0, 2],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [
+      ["First answer.", 0],
+      ["Second answer.", 2],
+    ],
+  },
+  {
+    name: "a required turn's progress send does not replace the kept answer",
+    expectation: "required" as const,
+    output: {
+      text: "Build green.\nNO_REPLY",
+      textParts: ["Build green.", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+      didSendViaMessagingTool: true,
+      didDeliverSourceReplyViaMessageTool: true,
+      messagingToolSourceReplyPayloads: [{ text: "Build started.", sourceReplyFinal: false }],
+    },
+    delivered: [["Build green.", 0]],
+  },
+  {
+    name: "narration in the NO_REPLY result stays silent",
+    expectation: "optional" as const,
+    output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
+    delivered: [],
+  },
+])("$name", async ({ expectation, output, delivered }) => {
+  const context = replyContext(expectation);
+  context.params.messageChannel = "webchat";
+  const result = testRunResult({
+    context,
+    output: { ...output, sessionId: "native-held", resumeCheckpointId: "final-result" },
+    effectiveCliSessionId: "native-held",
+    assistantTranscriptOwned: true,
+    assistantTranscriptIdempotencyKey: "cli-assistant:held-run",
+  });
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  expect(
+    (result.payloads ?? []).map((payload) => [
+      payload.text,
+      getReplyPayloadMetadata(payload)?.assistantMessageIndex,
+    ]),
+  ).toEqual(delivered);
+  expect(result.meta.terminalReply?.disposition).toBe(delivered.length ? "visible" : "silent");
+});
+
+it.each([
+  ["a silent held result", ["NO_REPLY"], "NO_REPLY"],
+  ["an empty held result", ["NO_REPLY"], ""],
+  ["a held result without a final message", [], ""],
+])("keeps only the answer when narration ends in %s", (_name, finalMessage, heldResult) => {
+  const held = { type: "result", subtype: "success", openclaw_interim_result: true };
+  const message = (text: string, ...blocks: unknown[]) => [
+    claudeMessageStart(),
+    claudeTextDelta(text),
+    ...blocks,
+    claudeMessageStop(),
+  ];
+  const parser = createClaudeParser();
+  parser.push(
+    joinJsonlFrames(
+      ...message("Answer."),
+      { ...held, result: "Answer." },
+      ...message(
+        "Checking now.",
+        claudeBlockStart({ type: "tool_use", id: "t1", name: "Read" }, 1),
+      ),
+      ...finalMessage.flatMap((text) => message(text)),
+      { ...held, result: heldResult },
+      ...message("NO_REPLY"),
+      { type: "result", subtype: "success", result: "NO_REPLY" },
+      "",
+    ),
+  );
+  parser.finish();
+  const result = testRunResult({ context: replyContext(), output: parser.getOutput()! });
+  expect(result.payloads?.map((payload) => payload.text)).toEqual(["Answer."]);
+});
+
 it.each([false, true])("joins preparation cleanup with revoked authority %s", async (revoked) => {
   const { manager, input, context, peek } = mcpFixture("preparation");
   const runtime = await manager.getOrCreate(input);
@@ -590,4 +810,11 @@ it("defers terminal retirement until the session's active lease releases", async
   } finally {
     await releaseSessionMcpRuntime(acquired);
   }
+});
+
+it("projects successfulCronAdds from CliOutput into the settled run result", () => {
+  const result = testRunResult({
+    output: { text: "I scheduled your reminder.", successfulCronAdds: 1 },
+  });
+  expect(result.successfulCronAdds).toBe(1);
 });

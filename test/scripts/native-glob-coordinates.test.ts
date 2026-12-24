@@ -4,7 +4,6 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { convertPathToPattern } from "tinyglobby";
 import { afterEach, expect, it } from "vitest";
-import { resolveTestRuntime } from "../../scripts/lib/test-runtime.mts";
 import { resolveVitestSpawnParams, spawnWatchedVitestProcess } from "../../scripts/run-vitest.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import {
@@ -128,8 +127,11 @@ it.skipIf(process.platform === "win32").each(["cjs", "esm"])(
 );
 
 it("preserves Windows drive and filename case in native test admission", async ({ signal }) => {
-  const directory = tempDirs.make("native-glob-admission-");
-  const runtime = resolveTestRuntime(process.env);
+  const boundary = tempDirs.make("native-glob-admission-");
+  const directory = path.join(boundary, "project");
+  const runtime = process.versions.bun ? "bun" : "node";
+  write(boundary, "package.json", "{}\n");
+  fs.mkdirSync(directory);
   fs.symlinkSync(
     fs.realpathSync(path.join(root, "node_modules")),
     path.join(directory, "node_modules"),
@@ -145,7 +147,7 @@ it("preserves Windows drive and filename case in native test admission", async (
     for(const drive of ['c:','C:']){
       const prefix=drive+'/fixture';
       const ctx=await createVitest({
-        root:${JSON.stringify(directory)},config:false,watch:false,run:true,reporters:[],
+        root:${JSON.stringify(directory)},config:false,watch:false,run:true,reporters:[],fsModuleCache:false,
         include:[],includeSource:[],
       });
       try{
@@ -184,6 +186,7 @@ it("preserves Windows drive and filename case in native test admission", async (
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr + result.stdout).toBe(0);
+  expect(fs.readdirSync(boundary).toSorted()).toEqual(["package.json", "project"]);
 });
 
 type WatchRecord = {
@@ -197,7 +200,6 @@ type WatchRecord = {
   errors?: number;
 };
 
-// This fixture requires the native POSIX process-group join contract.
 it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
   "discovers new files with native owner scopes and discovery dir %s",
   { timeout: 120_000 },
@@ -214,8 +216,7 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
       });
       const observed = path.join(directory, "observed.jsonl");
       const seed = "test/scripts/native-glob-seed.test.ts";
-      const runtime = resolveTestRuntime(process.env);
-      expect(Boolean(process.versions.bun)).toBe(runtime === "bun");
+      const runtime = process.versions.bun ? "bun" : "node";
       const source = (generation: number, inSource = false) => {
         const body = `it('generation ${generation}',()=>{
           expect(Boolean(process.versions.bun)).toBe(${runtime === "bun"});
@@ -300,7 +301,10 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
         }};
       `,
       );
-      const env = testRunnerFixtureEnv({ OPENCLAW_VITEST_RUNTIME: runtime });
+      const env = testRunnerFixtureEnv({
+        OPENCLAW_VITEST_RUNTIME: runtime,
+        ...(runtime === "bun" ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
+      });
       const handle = spawnWatchedVitestProcess({
         pnpmArgs: [
           "exec",
@@ -365,7 +369,12 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
         ] as const;
         const created = additions.map(([file]) => wait(`module:${file}:generation 1`));
         for (const [file] of additions) {
-          write(directory, file, source(1, file.endsWith(".source.ts")));
+          const staged = write(
+            directory,
+            `${file}.pending`,
+            source(1, file.endsWith(".source.ts")),
+          );
+          fs.renameSync(staged, path.join(directory, file));
         }
         await Promise.all(created);
         const edited = wait(`module:${seed}:generation 2`);

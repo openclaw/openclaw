@@ -135,10 +135,7 @@ export async function handleCodexConversationInboundClaim(
       return { handled: true, reply: { text } };
     }
     const identity = { kind: "conversation" as const, bindingId: data.bindingId };
-    // Start the read and reserve before yielding: retirement must not overtake
-    // an already-arrived message, even when the execution module is still cold.
     const pendingExpected = options.bindingStore.readAsync(identity);
-    // The queue may wait behind retirement; observe early rejection until its callback joins it.
     void pendingExpected.catch(() => {});
     const result = await withCodexConversationThreadActivity(data.bindingId, async () => {
       const expected = await pendingExpected;
@@ -168,7 +165,6 @@ export async function handleCodexConversationInboundClaim(
         event,
         config: options.config,
         sessionKey,
-        // Source ownership, not the destination channel, controls ephemeral execution.
         incognito: isIncognitoSessionKey(
           data.source?.sessionKey ?? (data.legacyBinding ? sessionKey : undefined),
         ),

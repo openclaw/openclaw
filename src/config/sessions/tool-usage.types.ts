@@ -16,7 +16,10 @@ export type AgentToolUsageState = {
   importedWindows: { since: number; before: number }[];
   lastImportAt: number | null;
 };
-export type AgentToolUsageStatus = AgentToolUsageState & { rows: ToolUsageRow[] };
+export type AgentToolUsageStatus = AgentToolUsageState & {
+  rows: ToolUsageRow[];
+  firstSeen: Record<string, number>;
+};
 export type AgentToolUsageImportScan = {
   rows: ToolUsageRow[];
   successfulCalls: number;

@@ -1,4 +1,3 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   elementScroll,
   observeElementOffset,
@@ -16,6 +15,8 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import { fnv1aUtf16 } from "../../../../src/shared/fnv1a.js";
+import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import type { PanelRefreshStatus as RefreshStatus } from "../../components/panel-refresh-status-state.ts";
 import { FloatingHeaderActions } from "../../components/solid/floating-header-actions.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -28,9 +29,9 @@ import {
   SettingsPage,
   SettingsPageHeader,
   SettingsStatus,
-  SettingsToggle,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
+import { Switch } from "../../components/solid/switch.tsx";
 import { registerLogsEnglish } from "../../i18n/locales/en-logs.ts";
 import { cancelLayout, scheduleLayout } from "../../lib/layout-frame.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -41,13 +42,12 @@ import { LOG_LEVELS, type LogEntry, type LogLevel } from "./log-lines.ts";
 
 registerEnglishCatalog(registerLogsEnglish);
 
-// Matches the phone rules in logs.css.
 const PHONE_WIDTH_QUERY = "(max-width: 640px)";
+const estimateDesktopRowSize = () => 20;
 const STREAM_PADDING_PX = 8;
-// A reader this far above the end has left the live tail; a row of wheel jitter has not.
 const FOLLOW_RELEASE_PX = 24;
-// Momentum keeps delivering scroll events after the last wheel or touch input.
 const READER_INTENT_MS = 200;
+const MAX_SAVED_ROW_MEASUREMENTS = 256;
 
 export type LogsReadCompletion = {
   promise: Promise<RefreshStatus | null>;
@@ -56,17 +56,42 @@ export type LogsReadCompletion = {
 
 export type LogRow = LogEntry & { id: number };
 
+export type LogsReaderGeometry = {
+  width: number;
+  filter: string;
+  locale: string;
+  rowCount: number;
+  measured: { item: VirtualItem; fingerprint: number }[];
+};
+type LogsReaderAnchor = {
+  id: number;
+  fingerprint: number;
+  withinRow: number;
+  geometry?: LogsReaderGeometry;
+};
+
+export type LogsReaderViewport = {
+  readAnchor: () => LogsReaderAnchor | null;
+  restoreAnchor: (id: number, withinRow: number, geometry?: LogsReaderGeometry) => void;
+  cancelRestore: () => void;
+};
+
 export type LogsProps = {
   completion: LogsReadCompletion | null;
   refreshDisabled: boolean;
   status: RefreshStatus;
   file: string | null;
-  entries: LogRow[];
+  entries: Pick<ReadonlyArray<LogRow>, "length" | "at">;
   filterText: string;
   levelFilters: Record<LogLevel, boolean>;
   autoFollow: boolean;
   truncated: boolean;
-  onStreamRef?: (element: HTMLDivElement, scrollToEnd: () => void) => void;
+  onStreamRef?: (
+    element: HTMLDivElement,
+    scrollToEnd: () => void,
+    reader: LogsReaderViewport,
+  ) => void;
+  onReaderInput?: () => void;
   onFilterTextChange: (next: string) => void;
   onLevelToggle: (level: LogLevel, enabled: boolean) => void;
   onToggleAutoFollow: (next: boolean) => void;
@@ -74,7 +99,6 @@ export type LogsProps = {
   onExport: (lines: string[], label: string) => void;
 };
 
-/** Column width for this locale's clock; CJK day periods are about two cells each. */
 function logTimeColumnWidth(formatter: Intl.DateTimeFormat) {
   const sample = formatter.format(new Date(2026, 11, 31, 22, 22, 22));
   let cells = 0;
@@ -90,6 +114,10 @@ function formatLogTime(value: string | null | undefined, formatter: Intl.DateTim
   }
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : formatter.format(date.getTime());
+}
+
+function logSearchKey(value: string) {
+  return foldSearchCase(value.trim()).normalize("NFC");
 }
 
 export function LogsView(props: LogsProps) {
@@ -113,10 +141,14 @@ export function LogsView(props: LogsProps) {
     // eslint-disable-next-line solid/no-react-specific-props -- The shared status API calls this prop className.
     <PanelRefreshStatus status={props.status} className="logs-refresh-status" />
   );
-  const needle = createMemo(() =>
-    normalizeLowercaseStringOrEmpty(props.filterText).normalize("NFC"),
-  );
-  const filtered = createMemo(() => {
+  const needle = createMemo(() => logSearchKey(props.filterText));
+  const filtered = createMemo<{
+    filter: string;
+    nextId: number;
+    rows: LogRow[] | null;
+    getItemKey: (index: number) => number;
+    indexOfKey: (key: VirtualItem["key"]) => number | undefined;
+  }>((previous) => {
     const query = needle();
     const levels = LOG_LEVELS.filter((level) => props.levelFilters[level]);
     const matches =
@@ -125,28 +157,61 @@ export function LogsView(props: LogsProps) {
         : (entry: LogRow) =>
             (!entry.level || props.levelFilters[entry.level]) &&
             (!query ||
-              normalizeLowercaseStringOrEmpty(
+              logSearchKey(
                 [entry.message, entry.subsystem, entry.raw].filter(Boolean).join(" "),
-              )
-                .normalize("NFC")
-                .includes(query));
-    const rows: LogRow[] = [];
-    const byKey = new Map<VirtualItem["key"], number>();
-    for (const entry of props.entries) {
-      if (matches && !matches(entry)) {
-        continue;
-      }
-      byKey.set(entry.id, rows.length);
-      rows.push(entry);
+              ).includes(query));
+    const filter = `${levels.join(",")}|${query}`;
+    const entries = props.entries;
+    const firstId = entries.at(0)?.id ?? 0;
+    const nextId = firstId + entries.length;
+    if (!matches) {
+      return {
+        filter,
+        nextId,
+        rows: null,
+        getItemKey: (index) => firstId + index,
+        indexOfKey: (key) =>
+          typeof key === "number" && key >= firstId && key < nextId ? key - firstId : undefined,
+      };
     }
-    return { rows, byKey, filter: `${levels.join(",")}|${query}` };
+    const prior = entries.length > 0 && previous?.filter === filter ? previous : undefined;
+    const kept = prior?.rows ?? [];
+    let removed = 0;
+    while (removed < kept.length && kept[removed]!.id < firstId) {
+      removed++;
+    }
+    let rows = removed ? kept.slice(removed) : kept;
+    const retainedCount = rows.length;
+    let addedKeys: Map<VirtualItem["key"], number> | undefined;
+    for (let i = Math.max(0, (prior?.nextId ?? firstId) - firstId); i < entries.length; i++) {
+      const entry = entries.at(i)!;
+      if (matches(entry)) {
+        if (rows === prior?.rows) {
+          rows = rows.slice();
+        }
+        (addedKeys ??= new Map()).set(entry.id, rows.length);
+        rows.push(entry);
+      }
+    }
+    if (rows === prior?.rows) {
+      return { ...prior, nextId };
+    }
+    const byKey = addedKeys ?? new Map<VirtualItem["key"], number>();
+    for (let i = 0; i < retainedCount; i++) {
+      byKey.set(rows[i]!.id, i);
+    }
+    return {
+      filter,
+      nextId,
+      rows,
+      getItemKey: (index) => rows[index]!.id,
+      indexOfKey: (key) => byKey.get(key),
+    };
   });
-  const rows = () => filtered().rows;
-  // Check system timezone on row updates without invalidating unchanged rows' timestamps.
+  const rows = createMemo(() => filtered().rows ?? props.entries);
   const timeFormatter = createMemo(
     () => {
       filtered();
-      // Lines arrive seconds apart; a fixed-width clock also keeps the columns aligned.
       return new Intl.DateTimeFormat(getLocale(), {
         hour: "2-digit",
         minute: "2-digit",
@@ -167,11 +232,13 @@ export function LogsView(props: LogsProps) {
     t("gatewayLogs.exportButton", {
       label: t(`gatewayLogs.exportLabels.${exportFileLabel()}`),
     });
-  const exportRows = () =>
+  const exportRows = () => {
+    const visible = rows();
     props.onExport(
-      rows().map((entry) => entry.raw),
+      Array.from({ length: visible.length }, (_, i) => visible.at(i)!.raw),
       exportFileLabel(),
     );
+  };
   const filterLabel = () => {
     const levels = LOG_LEVELS.filter((level) => props.levelFilters[level]).join(", ");
     return levelsFiltered() && levels ? levels : t("gatewayLogs.filter");
@@ -182,11 +249,6 @@ export function LogsView(props: LogsProps) {
       : `${t("gatewayLogs.filter")}: ${filterLabel()}`;
 
   let stream: HTMLDivElement;
-  const getItemKey = createMemo(() => {
-    // Layout-only updates keep the extractor for this filtered snapshot.
-    const staticRows = rows();
-    return (index: number) => staticRows[index]!.id;
-  });
   const [window, setWindow] = createSignal<{
     items: VirtualItem[];
     height: number;
@@ -211,20 +273,19 @@ export function LogsView(props: LogsProps) {
     scrolling: boolean,
     autoFollow = props.autoFollow,
   ) => {
-    // Measurement writes interrupt WebKit's wheel travel. Keep idle reader anchoring.
     const reading = scrolling && !autoFollow;
     instance.shouldAdjustScrollPositionOnItemSizeChange = reading ? skipSizeAdjustment : undefined;
-    // The end anchor bypasses the size predicate; a negative distance disarms it during travel.
     const scrollEndThreshold = autoFollow ? 120 : reading ? -1 : 0;
     if (instance.options.scrollEndThreshold !== scrollEndThreshold) {
       instance.setOptions({ ...instance.options, scrollEndThreshold });
     }
   };
+  const estimateRowSize = createMemo(() => (phone() ? () => 44 : estimateDesktopRowSize));
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLDivElement>({
     count: 0,
     getScrollElement: () => stream,
     initialOffset: () => stream.scrollTop,
-    estimateSize: () => (phone() ? 44 : 20),
+    estimateSize: estimateDesktopRowSize,
     paddingStart: STREAM_PADDING_PX,
     paddingEnd: STREAM_PADDING_PX,
     observeElementRect,
@@ -241,21 +302,119 @@ export function LogsView(props: LogsProps) {
     },
     scrollToFn: elementScroll,
     overscan: 6,
-    // The library retains the reader's keyed row when the oldest lines are trimmed.
     anchorTo: "end",
     scrollEndThreshold: 120,
-    // Measure outside observer delivery so synchronous compensation can publish safely.
     useAnimationFrameWithResizeObserver: true,
     onChange: publish,
   });
   let appliedFilter: string | undefined;
-  // Only the reader's own scrolling moves the switch; appends, trims and measurements never do.
+  let appliedIndexOfKey: ReturnType<typeof filtered>["indexOfKey"] | undefined;
   let readerIntent = false;
   let readerHoldsPointer = false;
   let readerLeftEnd = false;
   let lastScrollTop = 0;
   let readerIntentTimer: ReturnType<typeof setTimeout> | undefined;
   const readerInputFrame = {};
+  const readerRestoreFrame = {};
+  const cancelReaderRestore = () => cancelLayout(readerRestoreFrame);
+  const readerViewport: LogsReaderViewport = {
+    readAnchor: () => {
+      const offset = stream.scrollTop;
+      const item = virtualizer.getVirtualItemForOffset(offset);
+      const currentRows = rows();
+      const row = item && currentRows.at(item.index);
+      if (!item || row?.id !== item.key) {
+        return null;
+      }
+      const anchor: LogsReaderAnchor = {
+        id: row.id,
+        fingerprint: fnv1aUtf16(row.raw),
+        withinRow: offset - item.start,
+      };
+      if (!phone() || virtualizer.itemSizeCache.size > MAX_SAVED_ROW_MEASUREMENTS) {
+        return anchor;
+      }
+      const measured: LogsReaderGeometry["measured"] = [];
+      for (const measurement of virtualizer.takeSnapshot()) {
+        const measuredRow = currentRows.at(measurement.index);
+        if (measuredRow?.id !== measurement.key) {
+          return anchor;
+        }
+        measured.push({ item: measurement, fingerprint: fnv1aUtf16(measuredRow.raw) });
+      }
+      if (measured.length) {
+        anchor.geometry = {
+          width: stream.clientWidth,
+          filter: filtered().filter,
+          locale: getLocale(),
+          rowCount: currentRows.length,
+          measured,
+        };
+      }
+      return anchor;
+    },
+    restoreAnchor: (id, withinRow, geometry) => {
+      const measureAnchor = () => {
+        const index = appliedIndexOfKey?.(id);
+        const estimated =
+          index === undefined ? undefined : virtualizer.getOffsetForIndex(index, "start");
+        if (!estimated) {
+          return undefined;
+        }
+        return () => {
+          virtualizer.scrollToOffset(estimated[0] + withinRow);
+          synchronizeScrollOffset?.(false);
+          scheduleLayout(readerRestoreFrame, () => {
+            const row = virtualizer.elementsCache.get(id);
+            if (!row?.isConnected) {
+              return undefined;
+            }
+            const bounds = row.getBoundingClientRect();
+            const offset = Math.min(withinRow, Math.max(0, bounds.height - 1));
+            const delta = bounds.top - stream.getBoundingClientRect().top + offset;
+            return Math.abs(delta) > 0.5
+              ? () => virtualizer.scrollToOffset(stream.scrollTop + delta)
+              : undefined;
+          });
+        };
+      };
+      const currentRows = rows();
+      if (
+        !geometry ||
+        !phone() ||
+        geometry.filter !== filtered().filter ||
+        geometry.locale !== getLocale() ||
+        geometry.rowCount !== currentRows.length
+      ) {
+        scheduleLayout(readerRestoreFrame, measureAnchor);
+        return;
+      }
+      const measured: VirtualItem[] = [];
+      for (const { item, fingerprint } of geometry.measured) {
+        const row = currentRows.at(item.index);
+        if (!row || fnv1aUtf16(row.raw) !== fingerprint) {
+          scheduleLayout(readerRestoreFrame, measureAnchor);
+          return;
+        }
+        measured.push({ ...item, key: row.id });
+      }
+      scheduleLayout(readerRestoreFrame, () => {
+        if (stream.clientWidth !== geometry.width) {
+          return measureAnchor();
+        }
+        return () => {
+          const options = virtualizer.options;
+          virtualizer.setOptions({ ...options, enabled: false });
+          virtualizer.getTotalSize();
+          virtualizer.setOptions({ ...options, initialMeasurementsCache: measured });
+          publish();
+          virtualizer.setOptions(options);
+          scheduleLayout(readerRestoreFrame, measureAnchor);
+        };
+      });
+    },
+    cancelRestore: cancelReaderRestore,
+  };
   const armReaderIdleTimer = () => {
     clearTimeout(readerIntentTimer);
     readerIntentTimer = setTimeout(() => {
@@ -268,9 +427,9 @@ export function LogsView(props: LogsProps) {
     armReaderIdleTimer();
   };
   const beginReaderScroll = (event?: Event) => {
+    cancelReaderRestore();
+    props.onReaderInput?.();
     const distance = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
-    // Native offsets can precede/coalesce scroll events while an incoming batch renders.
-    // A return gesture starting above the tail must not depend on that earlier event.
     readerLeftEnd ||= distance >= 2;
     cancelLayout(scrollRequest);
     readerScrollPending = true;
@@ -279,9 +438,6 @@ export function LogsView(props: LogsProps) {
     readerIntent = true;
     clearTimeout(readerIntentTimer);
     cancelLayout(readerInputFrame);
-    // WebKit scrolls a wheel off the main thread and can deliver its scroll event many frames
-    // later. A vertical wheel with room to travel keeps intent until its first scroll event,
-    // which starts the idle window.
     if (
       event instanceof WheelEvent &&
       Math.abs(event.deltaY) > Math.abs(event.deltaX) &&
@@ -289,12 +445,12 @@ export function LogsView(props: LogsProps) {
     ) {
       return;
     }
-    // Keep input intent through its first frame even if a busy task delays scrolling.
-    // Once the browser can apply the input, the normal idle window bounds it.
     scheduleLayout(readerInputFrame, armReaderIdleTimer);
   };
   let stopPointerListeners: (() => void) | undefined;
   const holdPointer = () => {
+    cancelReaderRestore();
+    props.onReaderInput?.();
     stopPointerListeners?.();
     readerHoldsPointer = true;
     extendReaderIntent();
@@ -309,7 +465,6 @@ export function LogsView(props: LogsProps) {
     };
     const stopUp = listen(view, "pointerup", release);
     const stopCancel = listen(view, "pointercancel", release);
-    // A press on a scrollbar may never deliver its release.
     const stopMove = listen(view, "pointermove", release);
     stopPointerListeners = () => {
       stopUp();
@@ -322,10 +477,14 @@ export function LogsView(props: LogsProps) {
     const movedUp = element.scrollTop < lastScrollTop;
     lastScrollTop = element.scrollTop;
     if (readerIntent) {
-      extendReaderIntent();
+      if ("onscrollend" in element) {
+        cancelLayout(readerInputFrame);
+        clearTimeout(readerIntentTimer);
+      } else {
+        extendReaderIntent();
+      }
     }
-    if (Math.abs(distance) < 2) {
-      // Reaching the estimated bottom must survive the next wrapped-row measurements.
+    if (Math.abs(distance) < 2 && !(readerIntent && movedUp)) {
       virtualizer.scrollToEnd();
       if (readerIntent && readerLeftEnd && !props.autoFollow) {
         props.onToggleAutoFollow(true);
@@ -344,6 +503,7 @@ export function LogsView(props: LogsProps) {
     return () => {
       cancelLayout(scrollRequest);
       cancelLayout(readerInputFrame);
+      cancelReaderRestore();
       stopPointerListeners?.();
       clearTimeout(readerIntentTimer);
       unmount();
@@ -351,36 +511,36 @@ export function LogsView(props: LogsProps) {
   });
   createLayoutMeasurement(
     () => ({
-      rows: rows(),
-      byKey: filtered().byKey,
+      count: rows().length,
+      indexOfKey: filtered().indexOfKey,
       filter: filtered().filter,
-      getItemKey: getItemKey(),
+      getItemKey: filtered().getItemKey,
+      estimateSize: estimateRowSize(),
       autoFollow: props.autoFollow,
     }),
     (next) => {
       if (!next) {
         return;
       }
-      // WebKit can expose a wheel offset before delivering its scroll event.
-      // Anchor a trim to the reader's current position, not the previous event.
       if (readerScrollPending) {
         readerScrollPending = false;
         synchronizeScrollOffset?.(true);
       }
       for (const key of virtualizer.itemSizeCache.keys()) {
-        if (!next.byKey.has(key)) {
+        if (next.indexOfKey(key) === undefined) {
           virtualizer.itemSizeCache.delete(key);
         }
       }
       updateSizeAdjustment(virtualizer, virtualizer.isScrolling, next.autoFollow);
       virtualizer.setOptions({
         ...virtualizer.options,
-        count: next.rows.length,
+        count: next.count,
         getItemKey: next.getItemKey,
+        estimateSize: next.estimateSize,
         followOnAppend: next.autoFollow,
       });
+      appliedIndexOfKey = next.indexOfKey;
       publish();
-      // A filter swaps the rows under the end anchor, so following has to find the end again.
       if (next.filter !== appliedFilter) {
         if (appliedFilter !== undefined && next.autoFollow) {
           scheduleLayout(scrollRequest, () => () => virtualizer.scrollToEnd());
@@ -395,20 +555,17 @@ export function LogsView(props: LogsProps) {
   createLayoutMeasurement(
     () => [windowHeight(), windowItemKey()],
     () => {
-      // Apply append/trim anchors after Solid commits their spacer and row window.
       const { _willUpdate: updateVirtualizer } = virtualizer;
       updateVirtualizer();
-      // A retried compensation must be read back before another row measures from the old offset.
       synchronizeScrollOffset?.(virtualizer.isScrolling);
     },
     { targets: () => [stream], changeTiming: "sync" },
   );
   const rendered = createMemo(() =>
     window().items.flatMap((item) => {
-      // A filter/trim can settle before its next measured range. Keep surviving keys only.
       const current = filtered();
-      const index = current.byKey.get(item.key);
-      return index === undefined ? [] : [{ row: current.rows[index]!, index, top: item.start }];
+      const index = current.indexOfKey(item.key);
+      return index === undefined ? [] : [{ row: rows().at(index)!, index, top: item.start }];
     }),
   );
   function Row(rowProps: { item: { row: LogRow; index: number; top: number } }) {
@@ -537,7 +694,7 @@ export function LogsView(props: LogsProps) {
         />
         <label class="logs-toolbar__follow">
           <span>{t("gatewayLogs.autoFollow")}</span>
-          <SettingsToggle
+          <Switch
             checked={props.autoFollow}
             ariaLabel={t("gatewayLogs.autoFollow")}
             onChange={(next) => props.onToggleAutoFollow(next)}
@@ -550,7 +707,6 @@ export function LogsView(props: LogsProps) {
     );
   }
 
-  // Keep the fill-height flex chain from the workspace through the log stream.
   return (
     <>
       <SettingsPageHeader
@@ -599,8 +755,10 @@ export function LogsView(props: LogsProps) {
               <div
                 ref={(element) => {
                   stream = element;
-                  props.onStreamRef?.(element, () =>
-                    scheduleLayout(scrollRequest, () => () => virtualizer.scrollToEnd()),
+                  props.onStreamRef?.(
+                    element,
+                    () => scheduleLayout(scrollRequest, () => () => virtualizer.scrollToEnd()),
+                    readerViewport,
                   );
                 }}
                 class="log-stream log-stream--windowed"
@@ -609,9 +767,14 @@ export function LogsView(props: LogsProps) {
                 aria-label={t("gatewayLogs.title")}
                 tabindex={0}
                 onScroll={(event) => followReader(event.currentTarget)}
+                onScrollEnd={() => {
+                  if (!readerScrollPending) {
+                    clearTimeout(readerIntentTimer);
+                    readerIntent = readerHoldsPointer;
+                  }
+                }}
                 onWheel={beginReaderScroll}
                 onTouchStart={beginReaderScroll}
-                // Scrollbar and selection drags scroll with no wheel or touch to announce them.
                 onPointerDown={holdPointer}
                 onKeyDown={(event) => {
                   if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home"].includes(event.key)) {
@@ -624,7 +787,6 @@ export function LogsView(props: LogsProps) {
                     !event.metaKey &&
                     !event.shiftKey
                   ) {
-                    // Native End stops at the old height while wrapped rows are measured.
                     event.preventDefault();
                     virtualizer.scrollToEnd();
                     if (!props.autoFollow) {
@@ -633,7 +795,7 @@ export function LogsView(props: LogsProps) {
                   }
                 }}
               >
-                {/* Keep empty-result feedback live without announcing incoming log rows. */}
+                {}
                 <div role="status">
                   <Show when={props.status.hasLoaded && rows().length === 0}>
                     <SettingsEmpty
@@ -653,7 +815,7 @@ export function LogsView(props: LogsProps) {
                     </Loading>
                   }
                 >
-                  {/* Rows must not extend the native scroll range before their spacer commits. */}
+                  {}
                   <div
                     role="list"
                     style={{

@@ -28,17 +28,12 @@ export type AgentAuthProfileDatabase = Pick<
 >;
 export type SharedAuthProfileDatabase = Pick<OpenClawStateKyselyDatabase, "config_machine_state">;
 
-// Auth profiles store one JSON blob for secrets and one JSON blob for runtime
-// state. SQLite owns durability/transactions; JSON shape owns compatibility.
 export const AUTH_PROFILE_PRIMARY_ROW_KEY = "primary";
 export const AGENT_AUTH_CELLS = {
   store: { table: "auth_profile_store", key: "store_key", value: "store_json" },
   state: { table: "auth_profile_state", key: "state_key", value: "state_json" },
 } as const;
-// Shared-state auth payloads live in config_machine_state; the keys are listed
-// in STATE_SECRET_CONFIG_STATE_KEY_PREFIXES so git backups never carry them.
 export const SHARED_AUTH_CELL_KEYS = { store: "authProfiles.store", state: "authProfiles.state" };
-export const SHARED_AUTH_STORE_STATE_KEY = "auth.sharedStore";
 
 function authProfileTableName(
   target: "store" | "state",
@@ -49,7 +44,6 @@ function authProfileTableName(
 
 function inspectAuthProfileTableType(type: unknown): PersistedAuthProfileStoreInspection | null {
   if (type === undefined) {
-    // Older agent databases acquire the additive auth tables on writable bootstrap.
     return { status: "missing", reason: "table" };
   }
   return type === "table" ? null : { status: "unreadable" };
@@ -69,7 +63,6 @@ function inspectAuthProfileTable(
   target: "store" | "state",
   databaseKind: "agent" | "shared-state",
 ): PersistedAuthProfileStoreInspection | null {
-  // The selected PostgreSQL owner admits the complete generated schema before reads.
   if (isPostgresSqlConnection(db)) {
     return null;
   }
@@ -87,7 +80,6 @@ function inspectAuthProfileTable(
   return inspectAuthProfileTableType(schemaObject?.type);
 }
 
-/** Read admitted auth cells without discarding malformed JSON needed for migration backups. */
 export function readAuthProfileJsonCellText(
   db: EngineConnection,
   target: "store" | "state",
@@ -112,7 +104,6 @@ export function readAuthProfileJsonCellText(
   )?.[cell.value];
 }
 
-/** Read admitted credential and health cells in one statement without classifying errors. */
 export function readAuthProfileJsonCellTexts(
   database: EngineConnection,
   databaseKind: "agent" | "shared-state",
@@ -199,7 +190,6 @@ export function inspectAgentAuthProfileJsonCellReadOnly(
   }
 }
 
-/** Reuse the worker-owned reader; each statement observes the latest committed rows. */
 export function readAuthProfileRowsReadOnly(
   databasePath: string,
   openReadOnlyDatabase: AuthProfileReadDatabaseOpener,
@@ -223,7 +213,6 @@ export function readAuthProfileRowsReadOnly(
   let keepReader = retainReader;
   try {
     const rows = readAuthProfileRows(acquired.db, databasePath, "agent", schema);
-    // Another process initializes new agent files; empty schema facts cannot stay pooled.
     if (
       rows.store.status === "missing" &&
       rows.store.reason === "table" &&
@@ -245,7 +234,6 @@ export function readAuthProfileRowsReadOnly(
   }
 }
 
-/** Worker reads acquire both cells in one SQLite snapshot. */
 export function readAuthProfileRows(
   database: EngineConnection,
   databasePath: string,
@@ -273,7 +261,6 @@ export function readAuthProfileRows(
         type: authProfileSchemaObjectType(schema, name),
       }));
     } else {
-      // Legacy and authorizer-controlled readers still classify both tables natively.
       schemaObjects = executeWithCachedStatement(
         database,
         "SELECT name, type FROM sqlite_master WHERE name IN (?, ?)",
@@ -298,11 +285,9 @@ export function readAuthProfileRows(
     try {
       return inspectAuthProfileJsonCellContents(database, target, databaseKind);
     } catch (error) {
-      // Shared-state read ownership handles native failures and poisoned-handle eviction.
       if (databaseKind === "shared-state") {
         throw error;
       }
-      // A broken state table must not turn an absent credential row into a present source.
       return { status: "unreadable" };
     }
   };
@@ -320,7 +305,6 @@ export function readAuthProfileRows(
       if (databaseKind === "shared-state") {
         throw error;
       }
-      // A damaged legacy table must not hide the other cell's independent presence.
       store = inspect("store");
       state = inspect("state");
     }
@@ -342,12 +326,10 @@ function inspectAuthProfileRow(
   try {
     return inspectAuthProfileJsonCell(database, target, "agent");
   } catch {
-    // A broken state table must not turn an absent credential row into a present source.
     return { status: "unreadable" };
   }
 }
 
-/** The selected worker returns source presence without transferring credential rows. */
 export function hasAgentAuthProfileSourceInDatabase(database: EngineConnection): boolean {
   const store = inspectAuthProfileRow(database, "store");
   if (store.status !== "missing") {

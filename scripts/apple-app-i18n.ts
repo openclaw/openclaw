@@ -5,6 +5,7 @@ import { decodeXml } from "../src/shared/xml.ts";
 import { selectDeterministicTranslation } from "./android-app-i18n.ts";
 import { compareAscii as compareCodeUnits } from "./lib/canonical-json.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -32,20 +33,13 @@ const IOS_SOURCE_PREFIXES = [
   SHARED_CHAT_UI_SOURCE_PREFIX,
   "apps/shared/OpenClawKit/Sources/OpenClawKit/",
 ] as const;
-const IOS_CATALOG_EXCLUSIONS = new Set([
-  // Product names and preview-only single-character fixtures are intentionally verbatim.
-  "OpenClaw",
-  "z",
-]);
+const IOS_CATALOG_EXCLUSIONS = new Set(["OpenClaw", "z"]);
 const MACOS_SOURCE_PREFIXES = [
   "apps/macos/Sources/OpenClaw/",
   SHARED_CHAT_UI_SOURCE_PREFIX,
   SHARED_GATEWAY_DISCOVERY_STATUS_SOURCE,
 ] as const;
-const MACOS_CATALOG_EXCLUSIONS = new Set([
-  // Product names are intentionally verbatim.
-  "OpenClaw",
-]);
+const MACOS_CATALOG_EXCLUSIONS = new Set(["OpenClaw"]);
 const IOS_INFO_PLIST_TARGETS = [
   {
     outputRoot: "apps/ios/Sources",
@@ -147,36 +141,35 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     "struct OpenClawStatusBadge: View {\n    @Environment(\\.colorScheme) private var colorScheme\n    let label: OpenClawTextValue",
   ],
   "apps/ios/Sources/Design/SettingsProTabSupport.swift": [
-    "struct SettingsDetailRow: View {\n    let label: LocalizedStringKey\n    let value: OpenClawTextValue",
-    "init(_ label: LocalizedStringKey, value: OpenClawTextValue)",
+    "struct SettingsDetailRow: View {\n    let label: OpenClawTextValue\n    let value: OpenClawTextValue",
+    "init(_ label: OpenClawTextValue, value: OpenClawTextValue)",
+    "self.label.text",
     "self.value.text",
+    "struct SettingsDescriptionRow<Trailing: View>: View {\n    let label: OpenClawTextValue\n    let description: OpenClawTextValue",
+    "self.description.text",
+    "struct SettingsSectionTitle: View {\n    private let text: Text\n\n    init(_ title: LocalizedStringKey) {\n        self.text = Text(title)",
+    "struct SettingsFootnote: View {\n    private let text: Text\n\n    init(_ title: LocalizedStringKey) {\n        self.text = Text(title)",
+    "struct SettingsValueText: View {\n    let value: OpenClawTextValue",
     "struct SettingsApprovalItem: Identifiable {\n    let id: String\n    let icon: String\n    let title: OpenClawTextValue\n    let detail: OpenClawTextValue\n    let priority: OpenClawTextValue",
     "self.item.title.text",
     "self.item.detail.text",
     "self.item.priority.text",
   ],
   "apps/ios/Sources/Design/SettingsProTabActions.swift": [
-    "func detailStatusCard(\n        icon: String,\n        title: OpenClawTextValue,\n        detail: OpenClawTextValue,\n        value: OpenClawTextValue",
-    "func diagnosticCheckRow(\n        icon: String,\n        title: OpenClawTextValue,\n        detail: OpenClawTextValue,\n        value: OpenClawTextValue",
+    "func detailStatusCard(\n        title: OpenClawTextValue,\n        detail: OpenClawTextValue,\n        value: OpenClawTextValue,\n        header: LocalizedStringKey)",
     "pendingApproval.commandPreview.map(OpenClawTextValue.verbatim)",
     'format: String(localized: "Agent: %@")',
   ],
   "apps/ios/Sources/Design/SettingsProTabSections.swift": [
-    "func settingsListRow(\n        icon: String,\n        iconColor: Color,\n        title: LocalizedStringKey",
-    "func aboutLinkRow(\n        title: LocalizedStringKey",
-    "func gatewaySecureField(\n        _ placeholder: LocalizedStringKey",
+    "func aboutLinkRow(title: LocalizedStringKey",
+    "func gatewaySecureField(\n        _ title: LocalizedStringKey",
     "func settingsToggle(\n        _ title: LocalizedStringKey",
-    ".accessibilityLabel(Text(placeholder))",
+    "SettingsInputRow(title)",
     ".accessibilityLabel(Text(title))",
   ],
   "apps/ios/Sources/Gateway/GatewayConnectionController+Capabilities.swift": [
     'String(localized: "Secure connection is required for this host.")',
     'String(localized: "Use only on a trusted private network.")',
-  ],
-  "apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift": [
-    "private struct ExecApprovalPromptMetadataRow: View {\n    let label: LocalizedStringKey",
-    'localized: "about ^[\\(minutes) minute](inflect: true)"',
-    'localized: "about ^[\\(hours) hour](inflect: true)"',
   ],
   "apps/ios/Sources/Voice/TalkModeManager.swift": [
     'format: String(localized: "Speech error: %@")',
@@ -187,11 +180,8 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     'format: String(localized: "Recognizer error: %@")',
     'self.statusText = String(localized: "Triggered")',
   ],
+  "apps/ios/Sources/Design/CommandCenterTab.swift": ["Text(verbatim: title)"],
   "apps/ios/Sources/Design/CommandCenterSupport.swift": [
-    "Text(verbatim: self.item.title)",
-    'Text(verbatim: "chat")',
-    "Text(verbatim: self.item.detail)",
-    "struct CommandEmptyStateRow: View {\n    let icon: String\n    let title: OpenClawTextValue\n    let detail: OpenClawTextValue",
     "private func actionButton(\n        _ title: OpenClawTextValue",
     "self.actionButton(.verbatim(category)",
   ],
@@ -206,7 +196,9 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     "message: .verbatim(self.problem.localizedMessage)",
     "Text(verbatim: primaryActionTitle)",
   ],
-  "apps/ios/Sources/LiveActivity/LiveActivityManager.swift": ["status: .disconnected"],
+  "apps/ios/Sources/LiveActivity/LiveActivityStateMapper.swift": [
+    "phase: .offline, caption: caption, updatedAt: lastUpdate",
+  ],
   "apps/ios/WatchApp/Sources/WatchInboxView.swift": [
     "enum WatchTextValue {\n    case localized(LocalizedStringResource)",
     "private struct WatchFaceHeader: View {\n    let section: WatchTextValue\n    let title: WatchTextValue\n    let subtitle: WatchTextValue",
@@ -230,21 +222,15 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
 };
 const RAW_LOCALIZATION_BYPASSES: Record<string, readonly string[]> = {
   "apps/ios/Sources/Design/SettingsProTabSections.swift": [
-    "func settingsListRow(\n        icon: String,\n        iconColor: Color,\n        title: String",
     "func aboutLinkRow(title: String",
     "func gatewayActionButton(\n        title: String",
-    "func gatewaySecureField(_ placeholder: String",
+    "func gatewaySecureField(\n        _ title: String",
     "func settingsToggle(\n        _ title: String",
     ".accessibilityLabel(title)",
   ],
   "apps/ios/Sources/Gateway/GatewayConnectionController+Capabilities.swift": [
     'helperText: "Secure connection is required for this host."',
     'helperText: "Use only on a trusted private network."',
-  ],
-  "apps/ios/Sources/Gateway/ExecApprovalPromptDialog.swift": [
-    "private struct ExecApprovalPromptMetadataRow: View {\n    let label: String",
-    'return "under a minute"',
-    'return "about 1 minute"',
   ],
   "apps/ios/Sources/Voice/TalkModeManager.swift": [
     'self.statusText = "',
@@ -259,10 +245,8 @@ const RAW_LOCALIZATION_BYPASSES: Record<string, readonly string[]> = {
     "Text(self.item.detail)",
     "Text(self.item.priority)",
   ],
+  "apps/ios/Sources/Design/CommandCenterTab.swift": ["Text(title)"],
   "apps/ios/Sources/Design/CommandCenterSupport.swift": [
-    "Text(self.item.title)",
-    'Text("chat")',
-    "Text(self.item.detail)",
     "struct CommandEmptyStateRow: View {\n    let icon: String\n    let title: String",
     "private func actionButton(\n        _ title: String",
   ],
@@ -583,14 +567,33 @@ function buildAppleCatalog(
   };
 }
 
+function isIosCatalogEntry(entry: NativeI18nInventoryEntry): boolean {
+  return isAppleCatalogEntry(entry, IOS_SOURCE_PREFIXES, IOS_CATALOG_EXCLUSIONS);
+}
+
+function isMacosCatalogEntry(entry: NativeI18nInventoryEntry): boolean {
+  return isAppleCatalogEntry(entry, MACOS_SOURCE_PREFIXES, MACOS_CATALOG_EXCLUSIONS);
+}
+
+export function usesAppleTranslation(entry: NativeI18nInventoryEntry): boolean {
+  return (
+    isIosCatalogEntry(entry) ||
+    isMacosCatalogEntry(entry) ||
+    entry.sites.some(
+      (site) =>
+        site.kind === "plist-string" &&
+        (site.path === MACOS_INFO_PLIST_PATH ||
+          IOS_INFO_PLIST_TARGETS.some((target) => site.path === target.sourcePath)),
+    )
+  );
+}
+
 export function buildIosCatalog(
   existingCatalog: Catalog,
   nativeSource: readonly NativeI18nInventoryEntry[],
   translations: readonly NativeTranslationArtifact[],
 ): AppleCatalogBuild {
-  return buildAppleCatalog(existingCatalog, nativeSource, translations, (entry) =>
-    isAppleCatalogEntry(entry, IOS_SOURCE_PREFIXES, IOS_CATALOG_EXCLUSIONS),
-  );
+  return buildAppleCatalog(existingCatalog, nativeSource, translations, isIosCatalogEntry);
 }
 
 export function buildMacosCatalog(
@@ -598,9 +601,7 @@ export function buildMacosCatalog(
   nativeSource: readonly NativeI18nInventoryEntry[],
   translations: readonly NativeTranslationArtifact[],
 ): AppleCatalogBuild {
-  return buildAppleCatalog(existingCatalog, nativeSource, translations, (entry) =>
-    isAppleCatalogEntry(entry, MACOS_SOURCE_PREFIXES, MACOS_CATALOG_EXCLUSIONS),
-  );
+  return buildAppleCatalog(existingCatalog, nativeSource, translations, isMacosCatalogEntry);
 }
 
 async function listSwiftFiles(directory: string): Promise<string[]> {
@@ -676,7 +677,10 @@ async function readNativeTranslations(): Promise<NativeTranslationArtifact[]> {
           `native Apple translation artifact ${locale} declares locale ${artifact.locale}`,
         );
       }
-      return artifact;
+      return {
+        ...artifact,
+        translations: expandNativeTranslations(locale, artifact.version, artifact.translations),
+      };
     }),
   );
 }
@@ -707,7 +711,7 @@ function isCatalogDictionary(
   );
 }
 
-function validateCatalog(
+export function validateAppleCatalog(
   pathName: string,
   catalog: Catalog,
   activeKeys?: ReadonlySet<string>,
@@ -718,8 +722,6 @@ function validateCatalog(
   let checked = 0;
   for (const [key, entry] of Object.entries(catalog.strings)) {
     if (activeKeys && !activeKeys.has(key)) {
-      // Retired rows still reach Xcode. Admit only valid plain generator shapes, without
-      // requiring inactive locales, translated state, nonempty copy or matching placeholders.
       const valid =
         isCatalogDictionary(entry, ["localizations"]) &&
         (entry.localizations === undefined ||
@@ -807,6 +809,38 @@ async function syncIosInfoPlist(write: boolean): Promise<number> {
   return checked;
 }
 
+export function assertAppleCatalogCurrent(
+  catalogName: string,
+  actual: string,
+  expectedCatalog: Catalog,
+  reportObsolete?: (message: string) => void,
+): void {
+  const expected = serializeAppleCatalog(expectedCatalog);
+  if (actual === expected) {
+    return;
+  }
+  if (reportObsolete) {
+    const catalog = JSON.parse(actual) as Catalog;
+    const strings = catalog.strings;
+    if (isCatalogDictionary(strings) && actual === serializeAppleCatalog(catalog)) {
+      const active = expectedCatalog.strings ?? {};
+      const obsolete = Object.keys(strings).filter((key) => !Object.hasOwn(active, key));
+      const filtered = {
+        ...catalog,
+        strings: Object.fromEntries(
+          Object.entries(strings).filter(([key]) => Object.hasOwn(active, key)),
+        ),
+      };
+      if (obsolete.length > 0 && serializeAppleCatalog(filtered) === expected) {
+        validateAppleCatalog(catalogName, catalog, new Set(Object.keys(active)));
+        reportObsolete(`Apple obsolete catalog rows: ${catalogName} (keys=${obsolete.length})`);
+        return;
+      }
+    }
+  }
+  throw new Error(`Apple catalog ${catalogName} is stale; run native-app-i18n.ts sync --write`);
+}
+
 async function syncAppleCatalog(
   catalogName: string,
   buildCatalog: typeof buildIosCatalog,
@@ -815,43 +849,18 @@ async function syncAppleCatalog(
 ): Promise<AppleCatalogBuild> {
   const build = await readAppleCatalogBuild(catalogName, buildCatalog);
   const catalogPath = path.join(ROOT, catalogName);
-  const expected = serializeAppleCatalog(build.catalog);
   const actual = await readFile(catalogPath, "utf8");
-  if (actual === expected) {
-    return build;
-  }
   if (write) {
-    await writeFile(catalogPath, expected, "utf8");
-    return build;
-  }
-  if (reportObsolete) {
-    const catalog = JSON.parse(actual) as Catalog;
-    const strings = catalog.strings;
-    if (isCatalogDictionary(strings) && actual === serializeAppleCatalog(catalog)) {
-      const active = build.catalog.strings ?? {};
-      const obsolete = Object.keys(strings).filter((key) => !Object.hasOwn(active, key));
-      // Ignore only complete obsolete rows; active values, metadata and formatting stay exact.
-      const filtered = {
-        ...catalog,
-        strings: Object.fromEntries(
-          Object.entries(strings).filter(([key]) => Object.hasOwn(active, key)),
-        ),
-      };
-      if (obsolete.length > 0 && serializeAppleCatalog(filtered) === expected) {
-        validateCatalog(catalogName, catalog, new Set(Object.keys(active)));
-        reportObsolete(`Apple obsolete catalog rows: ${catalogName} (keys=${obsolete.length})`);
-        return build;
-      }
+    const expected = serializeAppleCatalog(build.catalog);
+    if (actual !== expected) {
+      await writeFile(catalogPath, expected, "utf8");
     }
+  } else {
+    assertAppleCatalogCurrent(catalogName, actual, build.catalog, reportObsolete);
   }
-  throw new Error(`Apple catalog ${catalogName} is stale; run native-app-i18n.ts sync --write`);
+  return build;
 }
 
-/**
- * Regenerates every Apple derived artifact (app catalogs and InfoPlist strings).
- * Shared by this CLI and native-app-i18n's sync so the inventory can never be
- * rewritten without its derived catalogs.
- */
 export async function syncAppleAppI18n(): Promise<{
   build: AppleCatalogBuild;
   infoPlistFiles: number;
@@ -886,8 +895,16 @@ export async function verifyAppleAppI18n() {
     }
   }
 
-  const macosBuild = await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog);
-  const macosKeys = validateCatalog(MACOS_CATALOG_PATH, macosBuild.catalog);
+  const [existingCatalogSource, nativeInventorySource] = await Promise.all([
+    readFile(path.join(ROOT, MACOS_CATALOG_PATH), "utf8"),
+    readFile(path.join(ROOT, NATIVE_SOURCE_PATH), "utf8"),
+  ]);
+  const macosBuild = buildMacosCatalog(
+    JSON.parse(existingCatalogSource) as Catalog,
+    parseNativeI18nInventory(nativeInventorySource),
+    [],
+  );
+  const macosKeys = validateAppleCatalog(MACOS_CATALOG_PATH, macosBuild.catalog);
 
   process.stdout.write(`apple-app-i18n: sourceMacosKeys=${macosKeys}\n`);
 }
@@ -900,8 +917,8 @@ export async function checkAppleAppI18n(
     syncAppleCatalog(IOS_CATALOG_PATH, buildIosCatalog, false, options.reportObsolete),
     syncAppleCatalog(MACOS_CATALOG_PATH, buildMacosCatalog, false, options.reportObsolete),
   ]);
-  const iosKeys = validateCatalog(IOS_CATALOG_PATH, iosBuild.catalog);
-  const macosKeys = validateCatalog(MACOS_CATALOG_PATH, macosBuild.catalog);
+  const iosKeys = validateAppleCatalog(IOS_CATALOG_PATH, iosBuild.catalog);
+  const macosKeys = validateAppleCatalog(MACOS_CATALOG_PATH, macosBuild.catalog);
   const infoPlistFiles = await syncIosInfoPlist(false);
 
   process.stdout.write(
@@ -918,11 +935,9 @@ export async function checkAppleAppI18n(
 }
 
 export async function compileMacosLocalizations(outputDir: string) {
-  // Source PRs intentionally leave generated Apple catalogs for the serialized
-  // post-merge refresh. Package from the derived catalog so source changes
-  // cannot ship stale localization coverage before that refresh lands.
   await verifyAppleAppI18n();
   const catalog = (await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog)).catalog;
+  validateAppleCatalog(MACOS_CATALOG_PATH, catalog);
   if (!catalog.strings) {
     throw new Error(`invalid Apple string catalog: ${MACOS_CATALOG_PATH}`);
   }

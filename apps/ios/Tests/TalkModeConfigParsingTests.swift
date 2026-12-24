@@ -2,9 +2,91 @@ import AVFoundation
 import Foundation
 import OpenClawChatUI
 import OpenClawKit
+import os
 import Testing
 import XCTest
 @testable import OpenClaw
+
+private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
+    static let requests = OSAllocatedUnfairLock(initialState: [URL]())
+    static let endpoint = OSAllocatedUnfairLock<URL?>(initialState: nil)
+    private let loadTask = OSAllocatedUnfairLock<URLSessionDataTask?>(initialState: nil)
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.value(forHTTPHeaderField: "xi-api-key") == "talk-endpoint-fixture" &&
+            request.url?.host != "127.0.0.1"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = self.request.url,
+              let endpoint = Self.endpoint.withLock({ $0 }),
+              var local = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.requests.withLock { $0.append(url) }
+        print("TALK_ENDPOINT_REQUEST \(url.absoluteString)")
+        local.scheme = endpoint.scheme
+        local.host = endpoint.host
+        local.port = endpoint.port
+        guard let localURL = local.url else {
+            self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        var request = self.request
+        request.url = localURL
+        let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                self.client?.urlProtocol(self, didFailWithError: error)
+                return
+            }
+            guard let response else {
+                self.client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if let data { self.client?.urlProtocol(self, didLoad: data) }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+        self.loadTask.withLock { $0 = task }
+        task.resume()
+    }
+
+    override func stopLoading() {
+        let task = self.loadTask.withLock { value in
+            let task = value
+            value = nil
+            return task
+        }
+        task?.cancel()
+    }
+}
+
+@MainActor
+private final class TalkEndpointAudioSink: PCMStreamingAudioPlaying, StreamingAudioPlaying {
+    private(set) var playedAudio: [Data] = []
+
+    func play(stream: AsyncThrowingStream<Data, Error>, sampleRate: Double) async -> StreamingPlaybackResult {
+        await self.play(stream: stream)
+    }
+
+    func play(stream: AsyncThrowingStream<Data, Error>) async -> StreamingPlaybackResult {
+        do {
+            var audio = Data()
+            for try await chunk in stream { audio.append(chunk) }
+            self.playedAudio.append(audio)
+            return StreamingPlaybackResult(finished: !audio.isEmpty, interruptedAt: nil)
+        } catch {
+            return StreamingPlaybackResult(finished: false, interruptedAt: nil)
+        }
+    }
+
+    func stop() -> Double? { nil }
+}
 
 private actor TalkTurnGateway {
     private(set) var runTimeoutMs: Int?
@@ -59,6 +141,76 @@ private actor TalkTurnGateway {
 
 @MainActor
 struct TalkModeManagerTests {
+    @Test(.serialized, arguments: [0, 1, 2])
+    func elevenLabsRequestsUseConfiguredEndpoint(mode: Int) async throws {
+        TalkEndpointURLProtocol.requests.withLock { $0.removeAll() }
+        try #require(URLProtocol.registerClass(TalkEndpointURLProtocol.self))
+        defer { URLProtocol.unregisterClass(TalkEndpointURLProtocol.self) }
+        let prefetchedAudio = Data(repeating: 1, count: 64)
+        let fixture = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        fixture.httpResponse = { request in
+            if request.target.hasSuffix("/voices") {
+                return .init(
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8))
+            }
+            let mp3 = request.target.contains("output_format=mp3_")
+            return .init(
+                headers: ["Content-Type": mp3 ? "audio/mpeg" : "application/octet-stream"],
+                body: mp3 ? prefetchedAudio : Data(repeating: 0, count: 4800))
+        }
+        defer { fixture.stop() }
+        let root = try #require(URL(string: "http://127.0.0.1:\(fixture.port)"))
+        TalkEndpointURLProtocol.endpoint.withLock { $0 = root }
+        let baseURL = "https://api.eu.residency.elevenlabs.io/proxy"
+        var config = ["apiKey": "talk-endpoint-fixture", "baseUrl": baseURL, "outputFormat": "pcm_24000"]
+        if mode != 0 { config["voiceId"] = "EXAVITQu4vr4xnSDxMaL" }
+        let manager = TalkModeManager()
+        let sink = TalkEndpointAudioSink()
+        manager.pcmPlayer = sink
+        manager.mp3Player = sink
+        manager._test_applyLoadedTalkConfig(Self.parse([
+            "talk": ["resolved": ["provider": "elevenlabs", "config": config], "interruptOnSpeech": false],
+        ]))
+        defer { manager._test_stopSpeaking(storeInterruption: false) }
+        if mode == 2 {
+            let generation = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: "First sentence. Prefetched remainder without final punctuation", speechGeneration: generation)
+        } else {
+            await manager._test_playAssistant(text: "Endpoint check.")
+        }
+        if mode == 0 {
+            config["baseUrl"] = "https://api.eu.residency.elevenlabs.io/changed"
+            manager._test_applyLoadedTalkConfig(Self.parse([
+                "talk": ["resolved": ["provider": "elevenlabs", "config": config], "interruptOnSpeech": false],
+            ]))
+            await manager._test_playAssistant(text: "Changed endpoint.")
+        }
+        try await TestWait.state("Talk endpoint connections to close") { fixture.activeConnectionCount == 0 }
+        let targets = fixture.requests.map(\.target)
+        let origin = root.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for target in targets { print("TALK_ENDPOINT_HIT \(origin)\(target)") }
+        let requests = TalkEndpointURLProtocol.requests.withLock { $0 }
+        #expect(!requests.isEmpty)
+        #expect(requests.allSatisfy { $0.host == "api.eu.residency.elevenlabs.io" })
+        #expect(targets.contains("/proxy/v1/voices") == (mode == 0))
+        #expect(targets.contains {
+            $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?")
+        })
+        if mode == 2 {
+            #expect(targets.contains { $0.contains("output_format=mp3_44100_128") })
+            #expect(targets.filter { $0.contains("/text-to-speech/") }.count == 2)
+            #expect(sink.playedAudio.contains(prefetchedAudio))
+        }
+        if mode == 0 {
+            #expect(targets.contains("/changed/v1/voices"))
+            #expect(targets.contains {
+                $0.hasPrefix("/changed/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?")
+            })
+        }
+    }
+
     @Test func `recording sessions preserve system keyboard feedback`() throws {
         let session = AVAudioSession.sharedInstance()
         let previousSetting = session.allowHapticsAndSystemSoundsDuringRecording
@@ -333,6 +485,81 @@ struct TalkModeManagerTests {
         #expect(parsed.realtimeModelId == nil)
         #expect(manager._test_realtimeModelId() == nil)
         #expect(manager._test_runtimeRoute() == .realtimeRelay)
+    }
+
+    @Test(.testWaitLimit)
+    func `native fallback from a realtime route offers the reply chime and cues call end`() async {
+        let parsed = Self.parseRealtime(
+            provider: "openai",
+            mode: "realtime",
+            transport: "gateway-relay")
+        let chimes = AsyncStream<TalkChimeLifecycle.Cue>.makeStream()
+        defer { chimes.continuation.finish() }
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            chimePlaybackOverride: { chimes.continuation.yield($0) })
+        manager._test_applyLoadedTalkConfig(parsed)
+        #expect(manager._test_runtimeRoute() == .realtimeRelay)
+        #expect(!manager.talkReplyChimeAvailable)
+
+        manager.updateGatewayConnected(true)
+        manager.gatewayTalkConfigLoaded = true
+        manager.isEnabled = true
+        await manager.start()
+        // No gateway is attached, so the configured realtime relay cannot start and native speech
+        // owns the call. The configured route still says realtime.
+        #expect(manager.isListening)
+        #expect(manager._test_runtimeRoute() == .realtimeRelay)
+        #expect(manager.talkReplyChimeAvailable)
+        manager.stop()
+        #expect(!manager.talkReplyChimeAvailable)
+        var cues = chimes.stream.makeAsyncIterator()
+        #expect(await cues.next() == .wake)
+        #expect(await cues.next() == .bye)
+    }
+
+    @Test(.testWaitLimit)
+    func `push to talk taking over during the end cue keeps its audio session`() async throws {
+        let parsed = Self.parseRealtime(
+            provider: "openai",
+            mode: "realtime",
+            transport: "gateway-relay")
+        let endCueGate = AsyncStream<Void>.makeStream()
+        let endCueStarted = AsyncStream<Void>.makeStream()
+        var deactivations = 0
+        let manager = TalkModeManager(
+            allowSimulatorCapture: true,
+            audioSessionDeactivationAction: { deactivations += 1 },
+            chimePlaybackOverride: { cue in
+                guard cue == .bye else { return }
+                endCueStarted.continuation.yield()
+                for await _ in endCueGate.stream {
+                    break
+                }
+            })
+        manager._test_applyLoadedTalkConfig(parsed)
+        manager.updateGatewayConnected(true)
+        manager.gatewayTalkConfigLoaded = true
+        manager.isEnabled = true
+        await manager.start()
+        #expect(manager.isListening)
+
+        manager.stop()
+        var started = endCueStarted.stream.makeAsyncIterator()
+        _ = await started.next()
+        let baseline = deactivations
+
+        let capture = try await manager.beginPushToTalk(transcriptionOnly: true)
+        endCueGate.continuation.yield()
+        endCueGate.continuation.finish()
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+
+        // The old end cue's cleanup must not deactivate the session the new capture owns.
+        #expect(deactivations == baseline)
+        #expect(manager._test_audioSessionIsActive())
+        _ = manager.cancelPushToTalk(captureId: capture.captureId)
     }
 
     @Test func `preserves the released realtime model override`() {
@@ -870,42 +1097,6 @@ struct TalkModeManagerTests {
         #expect(TalkModeManager._test_isPCMFormatRejectedByAPI(error) == false)
     }
 
-    @Test func `history fallback only selects the current run reply`() {
-        let messages: [[String: Any]] = [
-            [
-                "role": "assistant",
-                "idempotencyKey": "old-run",
-                "content": [["type": "text", "text": "stale answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["runId": "current-run", "idempotencyKey": "native-message-key"],
-                "content": [["type": "text", "text": "current answer"]],
-            ],
-            [
-                "role": "assistant",
-                "__openclaw": ["idempotencyKey": "legacy-run"],
-                "content": [["type": "text", "text": "legacy answer"]],
-            ],
-            [
-                "role": "assistant",
-                "idempotencyKey": "current-run",
-                "__openclaw": ["runId": "other-run"],
-                "content": [["type": "text", "text": "unrelated answer"]],
-            ],
-        ]
-
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "current-run") == "current answer")
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "missing-run") == nil)
-        #expect(TalkModeManager._test_latestAssistantText(
-            messages: messages,
-            runId: "legacy-run") == "legacy answer")
-    }
-
     @Test func `native Talk chat request inherits Gateway run timeout and thinking policy`() {
         let request = TalkModeManager.chatSendRequest(
             message: "hello",
@@ -921,16 +1112,26 @@ struct TalkModeManagerTests {
         #expect(request.timeoutMs == 30000)
     }
 
-    @Test func `native Talk speaks a correlated reply without overriding the run deadline`() async throws {
+    @Test(.testWaitLimit)
+    func `native Talk speaks a correlated reply without overriding the run deadline`() async throws {
         let audio = Data([4, 5, 6])
         let synthesizer = RecordingGatewaySpeechSynthesizer(audio: TalkGatewaySpeechAudio(
             data: audio,
             provider: "xiaomi",
             outputFormat: "mp3"))
         let player = RecordingBufferedAudioPlayer()
+        let chimes = AsyncStream<TalkChimeLifecycle.Cue>.makeStream()
+        defer { chimes.continuation.finish() }
         let manager = TalkModeManager(
             allowSimulatorCapture: true,
-            gatewaySpeechSynthesizer: synthesizer)
+            gatewaySpeechSynthesizer: synthesizer,
+            chimePlaybackOverride: { cue in
+                if cue == .follow {
+                    #expect(player.finishedPlayback)
+                    #expect(player.payloads == [audio])
+                }
+                chimes.continuation.yield(cue)
+            })
         manager.bufferedPlayer = player
         let gateway = GatewayNodeSession()
         let fixture = TalkTurnGateway()
@@ -955,6 +1156,9 @@ struct TalkModeManagerTests {
             #expect(runTimeoutMs == nil)
             #expect(synthesizer.requests.map(\.text) == ["Spoken reply"])
             #expect(player.payloads == [audio])
+            var cues = chimes.stream.makeAsyncIterator()
+            #expect(await cues.next() == .wake)
+            #expect(await cues.next() == .follow)
         } catch {
             manager.stop()
             await gateway.disconnect()

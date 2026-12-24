@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -13,6 +14,8 @@ import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
+import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   beginReplyMessageInjectionTarget,
   finalizeReplyMessageInjectionAttempt,
@@ -27,6 +30,7 @@ import {
   getSessionControllerOperation as getOperation,
 } from "../../sessions/session-controller.js";
 import { captureCurrentReplyMessageInjectionTarget as captureInjectionTarget } from "../../sessions/session-controller.message-injection.js";
+import { ownerContext } from "../../sessions/session-controller.owner-context.js";
 import * as controllerQueries from "../../sessions/session-controller.queries.js";
 import { waitForReplyRunEndBySessionId } from "../../sessions/session-controller.settlement.js";
 import {
@@ -160,6 +164,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("observes another run's settlement without retaining the waiting reply owner", async () => {
+  const target = runningOperation();
+  const caller = runningOperation({ sessionKey: "agent:main:caller", sessionId: "caller" });
+  const trace = new AsyncLocalStorage<string>();
+  const settlement = target.ownerSettlement;
+  const then = settlement.then.bind(settlement);
+  const observe = vi.spyOn(settlement, "then").mockImplementation((resolve, reject) => {
+    expect(ownerContext.getStore()).toBeUndefined();
+    expect(trace.getStore()).toBe("trace");
+    return then(resolve, reject);
+  });
+  await trace.run("trace", () =>
+    withSessionControllerOwner(caller, async () => {
+      const store = ownerContext.getStore();
+      expect(store?.operation).toBe(caller);
+      const wait = waitForReplyRunEndBySessionId(target.sessionId, 100);
+      expect(observe).toHaveBeenCalledOnce();
+      observe.mockRestore();
+      target.complete();
+      expect(await wait).toBe(true);
+      expect(ownerContext.getStore()).toBe(store);
+      expect(trace.getStore()).toBe("trace");
+    }),
+  );
+  caller.complete();
+});
+
 it("distinguishes queued ownership from started execution, including lane waits", () => {
   const operation = createTestReplyOperation({ sessionId: "session-queued" });
   const executing = () =>
@@ -273,13 +304,26 @@ it("keeps a reply alive while the saturated global lane waits past the stale thr
 
 it("runs completeThen callbacks after active state clears", () => {
   const operation = createTestReplyOperation({ sessionId: "session-complete" });
-  const afterClear = vi.fn(() => {
-    expect(controllerQueries.isSessionRunActiveForKey("agent:main:main")).toBe(false);
-    expect(controllerQueries.isSessionRunActive("session-complete")).toBe(false);
-  });
+  const afterClear = vi.fn(() => [
+    controllerQueries.isSessionRunActiveForKey(operation.key),
+    controllerQueries.isSessionRunActive(operation.sessionId),
+  ]);
   operation.completeThen(afterClear);
   expect(operation.result).toEqual({ kind: "completed" });
   expect(afterClear).toHaveBeenCalledTimes(1);
+  expect(afterClear).toHaveReturnedWith([false, false]);
+});
+
+it("isolates late after-clear failures even if the warning fails", () => {
+  const operation = createTestReplyOperation();
+  operation.complete();
+  using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {
+    throw new Error("unavailable sink");
+  });
+  runAfterReplyOperationClear(operation, () => {
+    throw new Error("late cleanup");
+  });
+  expect(warning).toHaveBeenCalledOnce();
 });
 
 it(
@@ -301,7 +345,6 @@ it(
       await vi.advanceTimersByTimeAsync(100);
       await expect(ownerWait).resolves.toBe(false);
       expect(settled).not.toHaveBeenCalled();
-      // Completion clears the slot, but delivery still delays queued follow-ups.
       operation.completeWithAfterClearBarrier(delivery.promise);
       expect(() =>
         createTestReplyOperation({ sessionId: "successor", turnKind: "queued_followup" }),
@@ -479,7 +522,6 @@ it.each([
         later.updateSessionId("rotated-session");
         later.complete();
       } else {
-        // Unbound metadata cannot manufacture a foreign physical session.
         expect(() => makeOperation(laterStore)).toThrow();
       }
       expect(afterClear).not.toHaveBeenCalled();
@@ -681,8 +723,6 @@ it(
 it("keeps run_stalled attribution and ownership when cancel re-enters abortByUser", () => {
   const operation = createTestReplyOperation();
   attachBackend(operation, {
-    // Mirrors the run loop's abort handler: backend cancellation propagates
-    // synchronously back into a user-shaped abort on the same operation.
     cancel: () => {
       operation.abortByUser();
     },
@@ -900,6 +940,112 @@ it.each([
   );
 });
 
+it.each([false, true].flatMap((direct) => [false, true].map((mixed) => ({ direct, mixed }))))(
+  "settles an authorized question before retrying a recording (direct: $direct, mixed: $mixed)",
+  async ({ direct, mixed }) => {
+    const cancelPendingUserInput = vi.fn(async () => true);
+    const queueMessage = vi.fn(async () => {});
+    const backend = {
+      toolAuthorityFingerprint: "owner",
+      supportsQueueMessageImages: true,
+      supportsQueueMessageAudio: direct,
+      cancelPendingUserInput,
+    };
+    const operation = direct
+      ? runningOperation({ turnKind: "direct" }, injectableBackend(queueMessage, backend))
+      : messageOperation(queueMessage, backend);
+    const options = {
+      isInboundUserMessage: true,
+      toolAuthorityFingerprint: "owner",
+      media: [
+        { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+      ],
+      ...(mixed
+        ? { images: [{ type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" }] }
+        : {}),
+    };
+    const target = captureInjectionTarget(operation.key)!;
+    const denied = await beginReplyMessageInjectionTarget(target, "check", {
+      ...options,
+      allowPendingUserInputAnswer: false,
+    });
+    await expect(denied.acceptance).resolves.toBe(false);
+    expect(cancelPendingUserInput).not.toHaveBeenCalled();
+    const rejected = await beginReplyMessageInjectionTarget(target, "check", options);
+    await expect(rejected.outcome).resolves.toMatchObject({
+      status: "rejected",
+      reason: "audio_input_unsupported",
+    });
+    expect(cancelPendingUserInput).toHaveBeenCalledExactlyOnceWith(
+      mixed ? "image-reply" : "audio-reply",
+    );
+    expect(queueMessage).not.toHaveBeenCalled();
+    if (direct) {
+      return;
+    }
+    attachBackend(
+      operation,
+      injectableBackend(queueMessage, {
+        toolAuthorityFingerprint: "owner",
+        supportsQueueMessageImages: true,
+        supportsQueueMessageAudio: true,
+      }),
+    );
+    const retry = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "check",
+      options,
+    );
+    await expect(retry.acceptance).resolves.toBe(true);
+    expect(queueMessage).toHaveBeenCalledExactlyOnceWith(
+      "check",
+      expect.objectContaining({ media: options.media }),
+    );
+  },
+);
+
+it.each(["saved recording", "different caller", "voice note"])(
+  "keeps direct-turn audio out of text answers: %s",
+  async (source) => {
+    const queueMessage = vi.fn(async () => {});
+    const cancelPendingUserInput = vi.fn(async () => true);
+    const claimPendingUserInputAnswer = vi.fn(async () => true);
+    const operation = runningOperation(
+      { turnKind: "direct" },
+      injectableBackend(queueMessage, {
+        supportsQueueMessageAudio: true,
+        toolAuthorityFingerprint: "owner",
+        cancelPendingUserInput,
+        claimPendingUserInputAnswer,
+      }),
+    );
+    const media = [
+      {
+        url: "media://inbound/clip.wav",
+        contentType: "audio/wav",
+        ...(source === "voice note" ? {} : { nativeAudio: true as const }),
+      },
+    ];
+    const result = await queueTargetMessage(captureInjectionTarget(operation.key)!, "check", {
+      isInboundUserMessage: true,
+      toolAuthorityFingerprint: source === "saved recording" ? "owner" : "other",
+      pendingInputAuthorityFingerprint: source === "voice note" ? "owner" : undefined,
+      ...(source === "saved recording"
+        ? {
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              input: { text: "check", media },
+              target: createTestUserTurnTranscriptTarget(),
+            }),
+          }
+        : { media }),
+    });
+    expect(result.status).toBe("rejected");
+    expect(cancelPendingUserInput).toHaveBeenCalledTimes(source === "saved recording" ? 1 : 0);
+    expect(claimPendingUserInputAnswer).not.toHaveBeenCalled();
+    expect(queueMessage).not.toHaveBeenCalled();
+  },
+);
+
 it("refuses stale injectable owners for admission and delivery until activity resumes", async () => {
   vi.useFakeTimers();
   try {
@@ -997,6 +1143,41 @@ it.each([
     expect(claimPendingUserInputAnswer).toHaveBeenCalledTimes(mismatch ? 1 : 0);
   },
 );
+
+it("keeps saved user steering with its turn and leaves out unsaved and host input", async () => {
+  const operation = messageOperation(
+    vi.fn(async () => {}),
+    {
+      toolAuthorityFingerprint: "owner",
+    },
+  );
+  const saved = { role: "user" as const, content: "Attach the signed copy", timestamp: 1 };
+  const rows: (typeof saved)[] = [];
+  const steer = async (isInboundUserMessage: boolean, read: () => typeof saved | undefined) => {
+    const attempt = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "input",
+      {
+        isInboundUserMessage,
+        toolAuthorityFingerprint: "owner",
+        userTurnTranscriptRecorder: {
+          ...createUserTurnTranscriptRecorder({
+            input: { text: "input" },
+            target: createTestUserTurnTranscriptTarget(),
+          }),
+          getPersistedMessage: read,
+        },
+      },
+    );
+    await expect(attempt.acceptance).resolves.toBe(true);
+    await attempt.outcome;
+  };
+  await steer(true, () => rows[0]);
+  await steer(false, () => ({ ...saved, content: "Host note" }));
+  expect(readCommittedSteeredInputs(operation)).toEqual([]);
+  rows.push(saved);
+  expect(readCommittedSteeredInputs(operation)).toEqual([saved]);
+});
 
 it.each(["callback", "queue-fulfilled", "queue-rejected"] as const)(
   "reports acceptance through %s and composes the caller callback",
@@ -1130,4 +1311,3 @@ it("keeps an invoked queue authoritative when the owner clears synchronously", a
 
 registerReplyOperationCompletionCases();
 registerReplyOperationRekeyCases();
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { onTrustedMessageAuditEventForTest } from "../../audit/message-audit-events.test-support.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
@@ -186,7 +187,6 @@ describe("exhausted delivery producer recovery", () => {
   it("settles a producer-claimed entry whose durable completion has gone stale", async () => {
     const id = "stale-producer-claimed";
     const completion = await prepareSession(id, true);
-    // Keep the attempt budget unused to reach completed-owner acknowledgement.
     await enqueue(id, { requiresProducerClaim: true, deliveryCompletion: completion });
     const claimId = await queue.claimDeliveryPlatformSendAttempt(id, tmpDir());
     assert(claimId, "Expected producer custody");
@@ -244,8 +244,6 @@ describe("exhausted delivery producer recovery", () => {
     const renewedUntil = await renewDeliveryPlatformSendLease(id, tmpDir(), claimId);
     expect(renewedUntil).toEqual(expect.any(Number));
     assert(renewedUntil !== undefined, "Expected platform lease renewal");
-    // Fix only the host clock after real worker renewal and before recovery
-    // captures its deadline. Expire the detached view, not the authoritative row.
     vi.spyOn(Date, "now").mockReturnValue(renewedUntil - 1);
     vi.spyOn(queue, "loadUnfinishedDelivery").mockResolvedValueOnce({
       ...snapshot,
@@ -282,7 +280,7 @@ describe("exhausted delivery producer recovery", () => {
   it("publishes only one terminal while startup and periodic settlement overlap", async () => {
     const id = "overlapping-settlement";
     await preparePendingFinal(id);
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const settle = settlement.settleDurableDelivery;
     vi.spyOn(settlement, "settleDurableDelivery").mockImplementationOnce(async (...args) => {
@@ -292,11 +290,7 @@ describe("exhausted delivery producer recovery", () => {
     });
     const startup = recover("startup");
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        startup,
-        "Recovery finished before entering durable settlement",
-      );
+      await entered.waitBefore(startup, "Recovery finished before entering durable settlement");
       await recover("recurring");
       expect(audits).toEqual([]);
     } finally {
@@ -341,7 +335,6 @@ describe("exhausted delivery producer recovery", () => {
     expect(queueStatus(id)).toBe("failed");
     expect(loadSession()).toMatchObject({
       pendingFinalDelivery: { deliveries: [{ id, state: "unknown" }] },
-      pendingDeliveryNotice: { intentId: completion.intentId, state: "owed" },
     });
     expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("deliveryCompletion");
     expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("settlement");

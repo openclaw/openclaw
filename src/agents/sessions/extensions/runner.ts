@@ -65,8 +65,6 @@ import type {
   UserBashEventResult,
 } from "./types.js";
 
-// Extension shortcuts compete with canonical keybinding ids from keybindings.json.
-// Only editor-global shortcuts are reserved here. Picker-specific bindings are not.
 const RESERVED_KEYBINDINGS_FOR_EXTENSION_CONFLICTS = [
   "app.interrupt",
   "app.clear",
@@ -101,8 +99,6 @@ const buildBuiltinKeybindings = (resolvedKeybindings: KeybindingsConfig): BuiltI
     ).includes(keybinding);
     for (const key of keyList) {
       const normalizedKey = key.toLowerCase() as KeyId;
-      // If multiple actions bind the same key, the reserved action wins so extensions
-      // remain blocked by reserved shortcuts regardless of iteration order.
       const existing = builtinKeybindings[normalizedKey];
       if (existing?.restrictOverride && !restrictOverride) {
         continue;
@@ -126,10 +122,6 @@ type DiscoveredResourcePaths = Record<
   Array<{ path: string; extensionPath: string }>
 >;
 
-/**
- * Events handled by the generic emit() method.
- * Events with dedicated emitXxx() methods are excluded for stronger type safety.
- */
 type RunnerEmitEvent = Exclude<
   ExtensionEvent,
   | ToolCallEvent
@@ -208,7 +200,6 @@ export class ExtensionRunner {
     this.uiContext = noOpUIContext;
   }
 
-  /** Bind host actions with worker-backed persistence; legacy bindCore remains source-compatible. */
   bindCoreAsync(
     actions: ExtensionActionsV2,
     contextActions: ExtensionContextActions,
@@ -239,7 +230,6 @@ export class ExtensionRunner {
     contextActions: ExtensionContextActions,
     providerActions: Parameters<ExtensionRunner["bindCore"]>[2],
   ): void {
-    // Copy actions into the shared runtime (all extension APIs reference this)
     this.runtime.sendMessage = actions.sendMessage;
     this.runtime.sendUserMessage = actions.sendUserMessage;
     this.runtime.appendEntry = actions.appendEntry;
@@ -298,7 +288,6 @@ export class ExtensionRunner {
     return this.extensions.map((e) => e.path);
   }
 
-  /** Get all registered tools from all extensions (first registration per name wins). */
   getAllRegisteredTools(): RegisteredTool[] {
     const toolsByName = new Map<string, RegisteredTool>();
     for (const ext of this.extensions) {
@@ -483,21 +472,12 @@ export class ExtensionRunner {
     return this.resolveRegisteredCommands().find((command) => command.invocationName === name);
   }
 
-  /**
-   * Request a graceful shutdown. Called by extension tools and event handlers.
-   * The actual shutdown behavior is provided by the mode via bindExtensions().
-   */
   shutdown(): void {
     this.shutdownHandler();
   }
 
-  /**
-   * Create an ExtensionContext for use in event handlers and tool execution.
-   * Context values are resolved at call time, so changes via bindCore/bindUI are reflected.
-   */
   createContext(): ExtensionContext {
     const requireActiveRunner = () => this.requireActive();
-    // Model selection snapshots its getter; all other context values stay live.
     const getModel = this.getModel;
     return {
       get ui() {
@@ -533,7 +513,6 @@ export class ExtensionRunner {
   }
 
   createCommandContext(): ExtensionCommandContext {
-    // Add commands to the fresh context without reading its guarded getters.
     return Object.assign(this.createContext(), {
       waitForIdle: () => this.requireActive().waitForIdleFn(),
       newSession: (options) => this.requireActive().newSessionHandler(options),
@@ -558,7 +537,6 @@ export class ExtensionRunner {
     let handlerContext = ctx;
     for (const ext of this.extensions) {
       for (const handler of ext.handlers.get(eventType) ?? []) {
-        // Context construction is a runner fault, not an isolated handler failure.
         handlerContext ??= this.createContext();
         try {
           const result = await invoke(handler, handlerContext, ext.path);
@@ -569,7 +547,6 @@ export class ExtensionRunner {
           if (eventType === "tool_call") {
             throw err;
           }
-          // Runtime faults must escape before another handler can run.
           rethrowIncognitoSessionError(err);
           if (err instanceof SessionMetadataCommittedError) {
             throw err;
@@ -692,8 +669,6 @@ export class ExtensionRunner {
   }
 
   async emitContext(messages: AgentMessage[]): Promise<AgentMessage[]> {
-    // Hooks need writable containers, even for frozen resident messages,
-    // but immutable transcript strings can stay shared.
     if (!this.hasHandlers("context")) {
       return messages;
     }
@@ -795,7 +770,6 @@ export class ExtensionRunner {
     return paths;
   }
 
-  /** Emit input event. Transforms chain, "handled" short-circuits. */
   async emitInput(
     text: string,
     images: ImageContent[] | undefined,
@@ -829,4 +803,3 @@ export class ExtensionRunner {
       : { action: "continue" };
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

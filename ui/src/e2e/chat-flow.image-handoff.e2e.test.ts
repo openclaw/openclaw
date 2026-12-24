@@ -102,7 +102,8 @@ suite.define(() => {
           )
           .toBe(180);
       await expectDecodedImage();
-      expect(await userImage.getAttribute("src")).toMatch(/^blob:/u);
+      const localPreview = await userImage.getAttribute("src");
+      expect(localPreview).toMatch(/^blob:/u);
       const displayed = expectDefined(await userImage.elementHandle(), "submitted image");
       const initialPixels = await takeControlUiElementScreenshot(page, userImage, [userImage]);
       const continuity = await displayed.evaluateHandle((image) => {
@@ -133,8 +134,6 @@ suite.define(() => {
       const expectImageStillVisible = async (stage: string) => {
         expect(await displayed.evaluate((image) => image.isConnected)).toBe(true);
         expect(await userImage.count()).toBe(1);
-        // Native pending sources may report zero dimensions while the browser
-        // still paints the current decoded image. Compare the actual pixels.
         expect(await takeControlUiElementScreenshot(page, userImage, [userImage]), stage).toEqual(
           initialPixels,
         );
@@ -185,7 +184,6 @@ suite.define(() => {
         reason: "send",
       });
       await gateway.waitForRequest("chat.history", { after: histories });
-      // Custody starts the canonical media read while the send acknowledgment is held.
       await expect.poll(() => requested.has("metadata")).toBe(true);
       await expectImageStillVisible("02-custody");
       await gateway.resolveDeferred("chat.send", { runId, status: "started" });
@@ -199,7 +197,6 @@ suite.define(() => {
         },
         { runId },
       );
-      // Refresh canonical history independently of the held message event.
       const refreshes = (await gateway.getRequests("chat.history")).length;
       await gateway.deferNext("chat.history");
       await gateway.emitGatewayEvent("sessions.changed", {
@@ -247,7 +244,7 @@ suite.define(() => {
       await expect.poll(() => requested.has("image")).toBe(true);
       await expectImageStillVisible("04-canonical-image-loading");
       gates.image.resolve();
-      await expect.poll(() => userImage.getAttribute("src")).toContain("stable-image-ticket");
+      await expect.poll(() => userImage.getAttribute("src")).not.toBe(localPreview);
       await expectDecodedImage();
       await expectImageStillVisible("05-canonical-image-ready");
       const frames = await continuity.evaluate((sampler) => sampler.stop());

@@ -1,19 +1,19 @@
-import { constants } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
-import { bindAgentToolExecutionLocation } from "../agents/agent-tool-metadata.js";
-import { createToolSurfacePresentationForTest } from "../agents/tool-surface-plan.test-support.js";
-import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { createSkillLibraryTool } from "../agents/tools/skill-library-tool.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { listSkillLibrary, readSkillLibrary, saveSkillLibrary } from "../skills/library/service.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkEmail, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
+import { decideTurnGrant } from "./operator-admission.js";
 import type { OperatorScope } from "./operator-scopes.js";
 import {
   libraryAuthority,
@@ -24,7 +24,6 @@ import {
   prepareGatewaySkillAuthoring,
   prepareGatewaySkillLibraryTurn,
 } from "./skill-library-authoring.js";
-import { createWorkerConnectionIdentity } from "./worker-environments/connection-identity.test-support.js";
 
 // mock-isolation: ordinary authoring must not load archive or ClawHub import machinery.
 vi.mock("../skills/library/import.js", () => {
@@ -38,6 +37,7 @@ const temps = useAutoCleanupTempDirTracker((cleanup) =>
       release();
     }
     await closeStateDatabaseForTest();
+    clearRuntimeConfigSnapshot();
     vi.unstubAllEnvs();
     cleanup();
   }),
@@ -78,13 +78,20 @@ async function setup() {
   });
   return { alice, bob, request };
 }
+const grantFor = (owner: SkillLibraryRequestOwner) =>
+  decideTurnGrant(owner.client?.connect.scopes ?? []);
 const authoring = async (owner: SkillLibraryRequestOwner) =>
-  (await prepareGatewaySkillAuthoring(owner, sessionKey, true))!;
-const prepareTurn = (owner: SkillLibraryRequestOwner, prepare = async () => {}) =>
-  prepareGatewaySkillLibraryTurn({ owner, sessionKey, isHumanTurn: true }, prepare, () => {});
+  (await prepareGatewaySkillAuthoring(owner, sessionKey, grantFor(owner)))!;
+const prepareTurn = (owner: SkillLibraryRequestOwner) =>
+  prepareGatewaySkillLibraryTurn(
+    { owner, sessionKey, grant: grantFor(owner) },
+    async () => {},
+    () => {},
+  );
 async function admitted(
   capability: NonNullable<Awaited<ReturnType<typeof prepareGatewaySkillAuthoring>>>,
   runId = "ordinary-turn",
+  readOnly = false,
 ) {
   const admission = prepareSystemAgentRunAdmission({}, runId, "main", "test");
   const context = await admission.admit("embedded");
@@ -94,6 +101,7 @@ async function admitted(
       {
         agentId: "main",
         sessionKey,
+        readOnly,
         operationalRunInstance: context.operationalRunInstance,
         receiptAuthority: () => true,
       },
@@ -104,7 +112,6 @@ async function admitted(
     [Symbol.dispose]: admission.close,
     invoke: (input: Parameters<typeof capability.invoke>[0]) =>
       withCaller(() => capability.invoke(input)),
-    assertWorkspaceCurrent: () => withCaller(() => capability.assertWorkspaceCurrent?.()),
     execute: (tool: ReturnType<typeof createSkillLibraryTool>, input: unknown) =>
       withCaller(() => tool.execute("test", input)),
     context,
@@ -112,24 +119,113 @@ async function admitted(
 }
 
 describe("human personal namespace authority", () => {
-  it("checks workspace authority from committed profile facts without a main-thread read", async () => {
+  it("refuses read-only content mutations while preserving reads and direct operator authoring", async () => {
+    const { alice, request } = await setup();
+    const owner = request(alice.id);
+    const direct = libraryAuthority(owner);
+    const saved = await saveSkillLibrary(direct, {
+      slug: "ordinary",
+      content,
+      expectedRevision: null,
+    });
+    using run = await admitted(await authoring(owner), "read-only-turn", true);
+    const before = await readSkillLibrary(direct, saved.entry.skillId);
+    await expect(run.invoke({ action: "list" })).resolves.toMatchObject({
+      entries: [expect.objectContaining({ skillId: saved.entry.skillId })],
+    });
+    await expect(run.invoke({ action: "read", skillId: saved.entry.skillId })).resolves.toEqual(
+      before,
+    );
+    for (const action of [
+      "create",
+      "update",
+      "share",
+      "unshare",
+      "transfer",
+      "remove",
+      "rollback",
+    ] as const) {
+      await expect(
+        run.invoke({
+          action,
+          skillId: saved.entry.skillId,
+          expectedRevision: saved.entry.revision,
+          revision: saved.entry.revision,
+          slug: "blocked",
+          content: content + "Changed.\n",
+        }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("read-only") });
+    }
+    expect(await readSkillLibrary(direct, saved.entry.skillId)).toEqual(before);
+    expect((await listSkillLibrary(direct)).entries).toHaveLength(1);
+    await saveSkillLibrary(direct, {
+      slug: "operator-created",
+      content,
+      expectedRevision: null,
+    });
+    expect((await listSkillLibrary(direct)).entries).toHaveLength(2);
+  });
+
+  it("activates only an accessible existing revision without changing read-only authority", async () => {
+    const { alice, bob, request } = await setup();
+    const owner = request(alice.id);
+    const direct = libraryAuthority(owner);
+    const saved = await saveSkillLibrary(direct, {
+      slug: "ordinary",
+      content,
+      expectedRevision: null,
+    });
+    const privateSkill = await saveSkillLibrary(libraryAuthority(request(bob.id)), {
+      slug: "private",
+      content,
+      expectedRevision: null,
+    });
+    setRuntimeConfigSnapshot({});
+    const scope = { agentId: "main", sessionKey };
+    await upsertSessionEntryCore(scope, {
+      sessionId: "read-only-selection",
+      updatedAt: 1,
+      permissionMode: "read-only",
+      visibility: "draft",
+      createdActor: { type: "human", source: "profile", id: alice.id },
+      skillLibrarySelections: [],
+    });
+    using run = await admitted(await authoring(owner), "read-only-activation", true);
+    await expect(
+      run.invoke({ action: "activate", skillId: privateSkill.entry.skillId }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      run.invoke({ action: "activate", skillId: saved.entry.skillId, revision: "missing" }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      run.invoke({
+        action: "activate",
+        skillId: saved.entry.skillId,
+        revision: saved.entry.revision,
+      }),
+    ).resolves.toMatchObject({
+      sessionActivation: "next-turn",
+      selections: [{ skillId: saved.entry.skillId, revision: saved.entry.revision }],
+    });
+    expect(loadSessionEntry(scope)).toMatchObject({
+      permissionMode: "read-only",
+      skillLibrarySelections: [{ skillId: saved.entry.skillId, revision: saved.entry.revision }],
+    });
+    await expect(
+      run.invoke({ action: "create", slug: "still-blocked", content }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN", message: expect.stringContaining("read-only") });
+    expect(await readSkillLibrary(direct, saved.entry.skillId)).toMatchObject({ content });
+  });
+
+  it("decides shared-skill authoring from the turn grant, not the profile count", async () => {
     const { alice, request } = await setup();
     const owner = request(alice.id);
     owner.client!.connect.scopes = ["operator.admin"];
     owner.context.getRuntimeConfig = () => roles("administrator", "operator.admin");
-    const run = await admitted(await authoring(owner));
-    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase().db);
-    try {
-      db.setAuthorizer(() => constants.SQLITE_DENY);
-      await expect(run.assertWorkspaceCurrent()).resolves.toBeUndefined();
-      db.setAuthorizer(null);
-      setUserProfileRole(alice.id, "reader");
-      db.setAuthorizer(() => constants.SQLITE_DENY);
-      await expect(run.assertWorkspaceCurrent()).rejects.toThrow("current administrator authority");
-    } finally {
-      db.setAuthorizer(null);
-      run.close();
-    }
+    const admin = await authoring(owner);
+    expect(admin).toMatchObject({ defaultTarget: "workspace", multipleProfiles: true });
+    expect(admin.assertWorkspaceCurrent).toBeUndefined();
+    expect(await authoring(request(alice.id))).toMatchObject({ defaultTarget: "personal" });
   });
 
   it("returns the actual slug and personal namespace edit permissions while retaining operator administration", async () => {
@@ -205,12 +301,18 @@ describe("human personal namespace authority", () => {
   it("requires admission, refuses synthetic authority, and invalidates a mixed-person steer", async () => {
     const { alice, bob, request } = await setup();
     const owner = request(alice.id);
-    expect(await prepareGatewaySkillAuthoring(owner, "agent:main:shared", false)).toBeUndefined();
+    expect(
+      await prepareGatewaySkillAuthoring(
+        owner,
+        "agent:main:shared",
+        decideTurnGrant(["operator.read"]),
+      ),
+    ).toBeUndefined();
     expect(
       await prepareGatewaySkillAuthoring(
         { ...owner, client: { ...owner.client!, internal: { syntheticClient: true } } },
         "agent:main:shared",
-        true,
+        grantFor(owner),
       ),
     ).toBeUndefined();
     const capability = await authoring(owner);
@@ -228,27 +330,6 @@ describe("human personal namespace authority", () => {
     );
     expect((await listSkillLibrary(libraryAuthority(owner))).entries).toHaveLength(0);
   });
-  it.each(["profile", "scopes"] as const)(
-    "refuses a prepared session after replacing requester %s",
-    async (change) => {
-      const { alice, bob, request } = await setup();
-      const owner = request(alice.id);
-      await expect(
-        prepareTurn(owner, async () => {
-          if (change === "profile") {
-            owner.client!.authenticatedUserProfile = {
-              profileId: bob.id,
-              displayName: null,
-              hasAvatar: false,
-              updatedAt: 1,
-            };
-          } else {
-            owner.client!.connect.scopes = ["operator.read"];
-          }
-        }),
-      ).rejects.toMatchObject({ code: "AUTHORITY_EXPIRED" });
-    },
-  );
   it("enforces current roles at publication after staging", async () => {
     const { alice, request } = await setup();
     const owner = request(alice.id);
@@ -260,185 +341,4 @@ describe("human personal namespace authority", () => {
     await expect(saving).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect((await listSkillLibrary(libraryAuthority(owner))).entries).toHaveLength(0);
   });
-});
-
-it("serves the worker skill library through the same Gateway capability and rejects a lost turn claim", async () => {
-  const { alice, request } = await setup();
-  const capability = await authoring(request(alice.id));
-  const run = await admitted(capability, "worker-personal-turn");
-  const { createWorkerGatewayToolRuntime } =
-    await import("./worker-environments/worker-gateway-tool-runtime.js");
-  const { createWorkerWorkshopCallRetention } =
-    await import("./worker-environments/worker-session-tool-executor.js");
-  const { createWorkerGatewayToolProxies } = await import("../worker/worker-gateway-tools.js");
-  const claim = {
-    sessionId: "shared",
-    runId: "worker-personal-turn",
-    claimId: "claim",
-    placementGeneration: 1,
-    owner: { kind: "worker" as const, environmentId: "environment", ownerEpoch: 1 },
-  };
-  let current = true;
-  const assertCurrent = () => {
-    if (!current) {
-      throw new Error("claim lost");
-    }
-  };
-  const hostTool = createSkillLibraryTool({
-    ...capability,
-    invoke: (input) =>
-      withGatewayToolCallerIdentity(
-        {
-          agentId: "main",
-          sessionKey: "agent:main:shared",
-          operationalRunInstance: run.context.operationalRunInstance,
-          receiptAuthority: () => {
-            assertCurrent();
-            return true;
-          },
-          workerTurnClaim: claim,
-        },
-        () => capability.invoke(input),
-      ),
-  });
-  const retainCall = createWorkerWorkshopCallRetention();
-  const retainedTool: AnyAgentTool = {
-    ...hostTool,
-    execute: (id, args, signal, onUpdate) =>
-      retainCall(id, args, () => hostTool.execute(id, args, signal, onUpdate)),
-  };
-  bindAgentToolExecutionLocation(retainedTool, { kind: "gateway" });
-  const runtime = createWorkerGatewayToolRuntime({
-    assertCurrent,
-    signal: new AbortController().signal,
-    prepare: async () => ({
-      tools: [retainedTool],
-      presentation: createToolSurfacePresentationForTest(),
-      policy: {
-        workspaceOnly: true,
-        readOnly: false,
-        applyPatchEnabled: false,
-        applyPatchWorkspaceOnly: true,
-        imageSanitization: {},
-      },
-    }),
-  });
-  const identity = createWorkerConnectionIdentity(claim, {
-    credentialHash: "synthetic",
-    credentialExpiresAtMs: 1,
-  });
-  const proxy = createWorkerGatewayToolProxies(await runtime.getSurface(identity), {
-    invokeGatewayTool: async (input, options) => ({
-      type: "res",
-      id: "test",
-      ok: true,
-      payload: await runtime.invoke(identity, input, {
-        send: (frame) => options?.onUpdate?.(frame.payload.result),
-      }),
-    }),
-    cancelGatewayTool: async (input) => ({
-      type: "res",
-      id: "test",
-      ok: true,
-      payload: runtime.cancel(input),
-    }),
-  })[0]!;
-  try {
-    const files = [
-      { path: "scripts/edit.sh", content: "#!/bin/sh\nprintf original", executable: true },
-      { path: "scripts/keep.sh", content: "#!/bin/sh\nprintf preserved", executable: true },
-      { path: "data.bin", content: "AP+A", encoding: "base64" as const },
-    ];
-    const create = () => ({
-      action: "create",
-      name: "worker-created",
-      proposal_content: content,
-      files,
-    });
-    const result = await proxy.execute("create-1", create());
-    expect(JSON.stringify(result)).toContain(alice.id);
-    expect((await listSkillLibrary(libraryAuthority(request(alice.id)))).entries).toHaveLength(1);
-    expect(await proxy.execute("create-1", create())).toEqual(result);
-    const entry = (await listSkillLibrary(libraryAuthority(request(alice.id)))).entries[0]!;
-    const read = async (artifact_path: string) =>
-      textResult(
-        await proxy.execute(artifact_path, {
-          action: "read",
-          skill_id: entry.skillId,
-          artifact_path,
-        }),
-      );
-    const update = (id: string, revision: string, patch: Record<string, unknown>) =>
-      proxy.execute(id, {
-        action: "update",
-        skill_id: entry.skillId,
-        expected_revision: revision,
-        ...patch,
-      });
-    expect(await read("scripts/edit.sh")).toMatchObject({
-      slug: "worker-created",
-      artifactPath: "scripts/edit.sh",
-      content: "#!/bin/sh\nprintf original",
-      contentIncluded: true,
-    });
-    await update("edit-helper", entry.revision, {
-      files: [{ path: "scripts/edit.sh", content: "#!/bin/sh\nprintf changed" }],
-    });
-    const edited = await readSkillLibrary(libraryAuthority(request(alice.id)), entry.skillId);
-    expect(edited.content).toBe(content);
-    expect(edited.files).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining(files[2]),
-        expect.objectContaining({ ...files[1], encoding: "utf8" }),
-        expect.objectContaining({
-          ...files[0],
-          content: "#!/bin/sh\nprintf changed",
-          encoding: "utf8",
-        }),
-      ]),
-    );
-    expect(
-      await update("stale-edit", entry.revision, {
-        files: [{ path: "scripts/edit.sh", content: "stale" }],
-      }),
-    ).toMatchObject({ details: { status: "error" } });
-    for (const [index, patch] of [
-      { files: [{ path: "SKILL.md", content: "wrong channel" }] },
-      {
-        files: [
-          { path: "a", content: "one" },
-          { path: "A", content: "two" },
-        ],
-      },
-      {
-        files: [{ path: "scripts/edit.sh", content: "conflict" }],
-        delete_files: ["scripts/edit.sh"],
-      },
-      { delete_files: ["../escape"] },
-    ].entries()) {
-      expect(await update(`invalid-${index}`, edited.entry.revision, patch)).toMatchObject({
-        details: { status: "error" },
-      });
-    }
-    await update("delete-helper", edited.entry.revision, {
-      delete_files: ["scripts/keep.sh"],
-    });
-    const removed = await readSkillLibrary(libraryAuthority(request(alice.id)), entry.skillId);
-    expect(removed.files.map((file) => file.path)).toEqual(["data.bin", "scripts/edit.sh"]);
-    const unchanged = await update("empty-upserts", removed.entry.revision, {
-      files: [],
-    });
-    expect(textResult(unchanged)).toMatchObject({ state: "unchanged" });
-    current = false;
-    await expect(
-      proxy.execute("create-2", {
-        action: "create",
-        name: "lost-claim",
-        proposal_content: content,
-      }),
-    ).rejects.toThrow("claim lost");
-  } finally {
-    await runtime.close();
-    run.close();
-  }
 });

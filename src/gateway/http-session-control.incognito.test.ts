@@ -6,15 +6,14 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -215,19 +214,15 @@ async function replaceMemoryEntry(sessionKey: string, entry: SessionEntry) {
 const historyUrl = (key: string) => `${baseUrl}/sessions/${encodeURIComponent(key)}/history`;
 
 function pauseGate() {
-  const entered = createDeferredCore();
-  const resume = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    pause: async () => {
-      entered.resolve();
-      await resume.promise;
-    },
+    pause: enteredGate.wait,
     during: async <T>(pending: Promise<T>, change: () => void | Promise<void>) => {
       try {
-        await awaitGateBeforeSettlement(entered.promise, pending, "request did not enter its wait");
+        await enteredGate.waitForEntry(pending, "request did not enter its wait");
         await change();
       } finally {
-        resume.resolve();
+        enteredGate.release();
       }
       return pending;
     },
@@ -328,6 +323,7 @@ it.each(["session_status", "sessions_send"] as const)(
         },
         toolCallIdPrefix: nested ? "rpc" : "http",
         authenticatedUserProfile: profile,
+        operatorScopes: ["operator.admin"],
         senderIsOwner: true,
       });
     if (profile) {

@@ -68,6 +68,7 @@ export function resolveSignalAccountConfig(
   const channelConfig = cfg.channels?.signal;
   const {
     transport: _transport,
+    implicitMentions: _implicitMentions,
     accounts: _accounts,
     defaultAccount: _defaultAccount,
     ...shared
@@ -81,11 +82,9 @@ export function resolveSignalAccountConfig(
       | undefined,
     accountId,
     channelId: "signal",
-    nestedObjectKeys: ["aliases"],
+    nestedObjectKeys: ["aliases", "implicitMentions"],
   });
   if (accountId === DEFAULT_ACCOUNT_ID && channelConfig?.transport) {
-    // Setup and doctor store the default account transport at the channel root.
-    // A stale nested default copy must not redirect runtime to another daemon.
     return { ...merged, transport: channelConfig.transport };
   }
   return merged;
@@ -171,8 +170,6 @@ function resolveSignalManagedNativePort(params: {
 
   const reservedPorts = new Set<number>();
   const implicitManagedAccountIds: string[] = [];
-  // Reserve concrete local endpoints first, then assign implicit ports in account order.
-  // Independent account resolution must produce the same collision-free daemon binds.
   for (const accountId of listSignalAccountIds(params.cfg)) {
     const accountConfig = resolveSignalAccountConfig(params.cfg, accountId);
     if (

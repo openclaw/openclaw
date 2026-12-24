@@ -1,60 +1,9 @@
-/**
- * Session event owner microbenchmark: 65 recipients, staggered histories, row deltas,
- * field references and legacy envelopes. Synthetic prepared rows replace only the
- * presentation boundary; the actual event projector and delivery planner run unchanged.
- * Access revision is fixed; retention accounting and broadcast diagnostics still run.
- * This measures owner CPU/allocation, not authorization or whole-Gateway latency.
- *
- * node --expose-gc --experimental-test-module-mocks --import ./scripts/tsx.mjs \
- *   scripts/perf/session-event-envelope-measure.ts --events 3000
- * Add --owner .local/base-projection.ts for a saved projection source, --delivery-owner
- * .local/delivery-baseline.ts to compare delta preparation, and --allocations
- * for a separate sampled-allocation pass. Alternate baseline/candidate timing and
- * allocation runs. Acceptance: identical payload digest, lower allocation and CPU;
- * report absolute costs and spread, and do not infer whole-Gateway tail changes.
- * --audiences selects distinct prepared row identities (default 2); use 8 with 65
- * clients to measure reuse within interleaved audiences rather than across all clients.
- * --distinct-viewers keeps each recipient's authorization key distinct while sharing
- * those prepared row identities, measuring equivalent views across viewer profiles.
- * --fresh-fields replaces every nested field per event to measure misses separately.
- * --profile <path> saves the sampled profile when used with --allocations.
- * Add --no-turbo-inlining to Node for callee attribution. Compare --clients 1/10/60
- * with --audiences 1/8/8 to distinguish single-recipient and audience fanout costs.
- * --sessions 64 rotates changing rows through the connection-owned delivery histories.
- * --reuse-envelope certifies the fixture's producer-owned envelope for both revisions.
- * --encode-envelopes includes payload encoding once per distinct projected payload.
- * The actual broadcaster and frame assembly run with inert socket sinks; use
- * --broadcast-owner <saved-source.ts> alongside --owner for baseline comparisons.
- * Histories follow 40/20/10 sidebar/dashboard/chat cohorts with staggered omissions.
- * --session-kib 128 --clients 70 --audiences 8 --distinct-viewers --source-revisions
- * exercises large changing session rows. UTF-8 counts and exact complete-frame
- * digests run in a separate replay, outside CPU/allocation.
- * --compression --port 41872 uses real negotiated Control UI WebSockets, with receivers
- * in a subprocess. Every publication reaches every peer; broadcastCpuMs and tails
- * cover synchronous broadcaster/transport work only, excluding receiver inflation.
- * --fragmented-histories preserves distinct history tokens while clearing baselines;
- * --cpu-profile <file> attributes a separate sender-only measured pass.
- * --start-at <epoch-ms> synchronizes warmed paired senders on separate --port values;
- * a sender that misses the start fails rather than reporting an unmatched timing arm.
- * --fields-owner <saved-source.ts> replaces the field/delta owner alongside --delivery-owner.
- * patchEncoding counts JSON serializations and distinct patch sets in the digest replay.
- * --source-revisions replaces materialized rows for each transcript publication;
- * omit it to measure clock/runtime changes over unchanged materialized facts.
- * --yield-events gives each publication its own job, allowing weak samples to expire.
- * Both saved and current projection owners use the same native TypeScript loader.
- * With --expose-gc, memoryAfterGc reports retained memory after the measured pass
- * and a job boundary for weak samples. Collection precedes digest replay and is
- * outside CPU/allocation measurement.
- * Reports synchronous publication p99/max with sample counts; these are owner
- * stalls, not whole-Gateway event-loop or sessions.list latency.
- */
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
@@ -64,6 +13,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { WebSocketServer, type WebSocket } from "ws";
+import { SESSION_ROW_DELTA_MAX_ENTRIES } from "../../packages/gateway-protocol/src/session-row-deltas.js";
 import type { SerializedGatewayFrame } from "../../src/gateway/serialized-json.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
 import {
@@ -75,12 +25,17 @@ import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 import type { SessionRowProjection } from "../../src/gateway/session-row-projection.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
 const { values } = parseArgs({
   options: {
     compression: { type: "boolean", default: false },
+    "skip-viewers": { type: "boolean", default: false },
     "fragmented-histories": { type: "boolean", default: false },
+    "mixed-events": { type: "boolean", default: false },
+    "roster-overflow": { type: "boolean", default: false },
+    "roster-layout": { type: "string", default: "standard" },
     port: { type: "string", default: "41872" },
     "cpu-profile": { type: "string" },
     "start-at": { type: "string" },
@@ -92,6 +47,7 @@ const { values } = parseArgs({
     events: { type: "string", default: "3000" },
     clients: { type: "string", default: "65" },
     audiences: { type: "string", default: "2" },
+    "distinct-profiles": { type: "boolean", default: false },
     "distinct-viewers": { type: "boolean", default: false },
     sessions: { type: "string", default: "1" },
     allocations: { type: "boolean", default: false },
@@ -114,6 +70,20 @@ assert(Number.isSafeInteger(events) && events > 0);
 assert(Number.isSafeInteger(clients) && clients > 0);
 assert(Number.isSafeInteger(sessions) && sessions > 0);
 assert(Number.isSafeInteger(audiences) && audiences > 0 && audiences <= clients);
+const overflow = values["roster-overflow"];
+const rosterLayout = values["roster-layout"];
+const independent = rosterLayout === "independent";
+const deep = rosterLayout === "ordered-deep";
+assert(
+  rosterLayout === "standard" ||
+    (overflow && (rosterLayout === "cold-siblings" || independent) && sessions === 2) ||
+    (overflow && (rosterLayout === "oldest-reference" || deep) && sessions === 1),
+);
+const coldEvents = 8;
+if (overflow) {
+  assert(values["mixed-events"] && values["reuse-envelope"] && values.compression);
+  assert(clients === 2 && audiences === 2 && sessions <= 2 && events > coldEvents);
+}
 const owner = path.resolve(values.owner);
 const ownerSha256 = createHash("sha256").update(readFileSync(owner)).digest("hex");
 const fieldsOwner = path.resolve(values["fields-owner"]);
@@ -129,6 +99,40 @@ const fieldsHook = registerHooks({
 let key = "agent:main:stream-envelope";
 let row: GatewaySessionRow;
 let audienceRows: GatewaySessionRow[];
+let includeAncestors = false;
+const presentationCounts = { presenters: 0, rows: 0, ancestors: 0 };
+const ancestorNames = deep ? ["parent", "grandparent", "root"] : ["root", "parent"];
+const ancestors = ancestorNames.map((name, position) => {
+  const ancestorKey = `agent:main:stream-envelope-${name}`;
+  return {
+    key: ancestorKey,
+    agentId: "main",
+    storeTarget: { storePath: "synthetic" },
+    row: freezeTrustedJsonSnapshot({
+      key: ancestorKey,
+      agentId: "main",
+      kind: "direct" as const,
+      label: `Synthetic ${name}`,
+      ...(overflow && (position === 0 || independent)
+        ? {
+            childSessions: Array.from(
+              { length: 5200 },
+              (_, index) =>
+                `agent:main:dashboard:${createHash("sha256")
+                  .update(String(index + position * 5200))
+                  .digest("hex")
+                  .slice(0, 36)}`,
+            ),
+          }
+        : {}),
+      sessionId: name,
+      updatedAt: 1,
+      snapshotAt: 1,
+    }),
+  };
+});
+const families = independent ? ancestors.map((ancestor) => [ancestor]) : [ancestors];
+let family = families[0]!;
 function audienceFor(client: GatewayClient): number {
   assert(client.connId);
   return Number(client.connId.slice("synthetic-".length)) % audiences;
@@ -138,10 +142,22 @@ mock.module(new URL("../../src/gateway/session-row-presentation.ts", import.meta
     prepareSessionRowPublication: () => (client: GatewayClient) => ({
       getAudienceKey: () =>
         values["distinct-viewers"] ? client.connId : String(audienceFor(client)),
-      getPresentation: () => ({
-        present: () => audienceRows[audienceFor(client)],
-        sharing: {},
-      }),
+      getPresentation: () => {
+        if (activeDigest) {
+          presentationCounts.presenters++;
+        }
+        return {
+          present: (captured: unknown) => {
+            const ancestor = ancestors.find((record) => record === captured);
+            if (activeDigest) {
+              presentationCounts[ancestor ? "ancestors" : "rows"]++;
+            }
+            return ancestor?.row ?? audienceRows[audienceFor(client)];
+          },
+          target: (query: { key: string }) => query,
+          sharing: { canReadTarget: () => true },
+        };
+      },
     }),
   },
 });
@@ -178,13 +194,16 @@ const ownerHook = registerHooks({
         shortCircuit: true,
       };
     }
-    return url === loadedOwnerUrl
-      ? {
-          format: "module-typescript",
-          source: readFileSync(owner, "utf8"),
-          shortCircuit: true,
-        }
-      : nextLoad(url, context);
+    if (url !== loadedOwnerUrl) {
+      return nextLoad(url, context);
+    }
+    let source = readFileSync(owner, "utf8");
+    if (values["mixed-events"]) {
+      const revision = "const ancestorRevision = randomUUID();";
+      assert(source.includes(revision));
+      source = `let fixtureRevision = 0;\n${source.replace(revision, "const ancestorRevision = String(++fixtureRevision);")}`;
+    }
+    return { format: "module-typescript", source, shortCircuit: true };
   },
 });
 const {
@@ -194,8 +213,10 @@ const { createGatewayBroadcaster }: typeof import("../../src/gateway/server-broa
   await import(loadedBroadcastUrl);
 const { GatewayClientRegistry } = await import("../../src/gateway/server/client-registry.js");
 ownerHook.deregister();
-const { ConnectionSessionRows }: typeof import("../../src/gateway/session-ancestor-references.js") =
-  await import(deliveryUrl);
+const {
+  ConnectionSessionRows,
+  prepareSessionAncestor,
+}: typeof import("../../src/gateway/session-ancestor-references.js") = await import(deliveryUrl);
 fieldsHook.deregister();
 const fields = Object.fromEntries(
   `createdActor owner participants participantCount visibility channel subject groupChannel space
@@ -217,7 +238,6 @@ const fields = Object.fromEntries(
     .split(/\s+/)
     .map((name) => [name, null]),
 );
-// Optional row fields are absent while the event envelope carries null tombstones.
 const rowFields = freezeTrustedJsonSnapshot({
   createdActor: { type: "human", id: "synthetic-profile" },
   participantCount: 0,
@@ -295,12 +315,11 @@ const record = {
   entry: { sessionId: "synthetic-session", lifecycleRevision: "1" },
   materialized: { row: materializedRows[0]!, publicationIdentity: materializedRows[0]! },
 };
-// The fixture implements exactly the owner-facing read operations; presentation is mocked above.
 const projection = {
   state: { revision: {} },
   describe: () => record,
   isCurrent: () => true,
-  ancestorRows: () => [],
+  ancestorRows: () => (includeAncestors ? family : []),
 } as unknown as SessionRowProjection;
 const transports = new Map<number, ReturnType<typeof createGatewayWebSocketTransport>>();
 let receiver: ChildProcess | undefined;
@@ -310,9 +329,18 @@ let failBroadcast: ((error: Error) => void) | undefined;
 const sockets: WebSocket[] = [];
 let measuredBroadcastCpuUs = 0;
 let measuredBroadcastMs: number[] = [];
+const overflowSamples: Array<{
+  raw: number[];
+  wire: number[];
+  cpuUs: number;
+  elapsedMs: number;
+  rss: number;
+}> = [];
+let sample: (typeof overflowSamples)[number] | undefined;
 const peers = Array.from({ length: clients }, (_, index) => ({
   client: {
     connId: `synthetic-${index}`,
+    preparedRecipientProfileId: values["distinct-profiles"] ? `profile-${index}` : undefined,
     usesSharedGatewayAuth: false,
     socket: Object.assign(new EventEmitter(), {
       readyState: 1,
@@ -323,10 +351,21 @@ const peers = Array.from({ length: clients }, (_, index) => ({
         done?: (error?: Error) => void,
       ) {
         deliveries++;
+        if (activeDigest) {
+          const text =
+            typeof frame === "string"
+              ? frame
+              : (Buffer.isBuffer(frame) ? frame : Buffer.concat(frame.segments)).toString();
+          activeDigest.update(JSON.stringify(JSON.parse(text).payload));
+        }
         if (activeWireDigest) {
           if (typeof frame === "string" || Buffer.isBuffer(frame)) {
             activeWireDigest.update(frame);
           } else {
+            if (!frames.has(frame)) {
+              frames.add(frame);
+              distinctFrames++;
+            }
             for (const segment of frame.segments) {
               activeWireDigest.update(segment);
             }
@@ -334,11 +373,17 @@ const peers = Array.from({ length: clients }, (_, index) => ({
         }
         const transport = transports.get(index);
         if (transport) {
-          transport.send(
+          const wire = transport.send(
             typeof frame === "string" ? Buffer.from(frame) : frame,
             { binary: false },
             typeof options === "function" ? options : done,
           );
+          if (sample) {
+            assert(wire !== undefined);
+            sample.raw[index] =
+              typeof frame === "string" ? Buffer.byteLength(frame) : frame.byteLength;
+            sample.wire[index] = wire;
+          }
         } else {
           (typeof options === "function" ? options : done)?.();
         }
@@ -370,14 +415,23 @@ const context: Parameters<ReturnType<typeof prepareSessionEventProjection>>[3] =
   references: (client) => references.get(client)!,
   createRunProjector: () => () => ({ active: false }),
 };
+const reuseEnvelope = values["reuse-envelope"] || undefined;
 const prepare = prepareSessionEventProjection(
   projection,
   undefined,
-  values["reuse-envelope"]
-    ? { ancestors: [], reuseEnvelope: true, encodeMessage: true }
+  values["mixed-events"] || reuseEnvelope
+    ? {
+        reuseEnvelope,
+        encodeMessage: true,
+        ...(values["mixed-events"]
+          ? { omitMessage: (client: GatewayClient) => audienceFor(client) === 1 }
+          : { ancestors: [] }),
+      }
     : undefined,
 );
 
+const frames = new WeakSet<SerializedGatewayFrame>();
+let distinctFrames = 0;
 let envelopeEncodings = 0;
 let deliveries = 0;
 let activeWireDigest: ReturnType<typeof createHash> | undefined;
@@ -396,12 +450,12 @@ const broadcaster = createGatewayBroadcaster({
       ((client) => {
         const result = project(client);
         assert(result);
-        activeDigest?.update(JSON.stringify(result.payload));
         if (sessionEncodeCounts) {
           currentSessionEncoder = result.serializeSession;
         }
-        if (!encodedPayloads.has(result.payload)) {
-          encodedPayloads.add(result.payload);
+        const payloadIdentity = result.payload ?? result.serializePayload;
+        if (!encodedPayloads.has(payloadIdentity)) {
+          encodedPayloads.add(payloadIdentity);
           envelopeEncodings++;
         }
         return result;
@@ -409,14 +463,21 @@ const broadcaster = createGatewayBroadcaster({
     );
   },
 });
+function skipsViewer(index: number, position: number) {
+  return index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2);
+}
+const skipViewers = !values.compression || values["skip-viewers"];
 async function publish(
   index: number,
   digest?: ReturnType<typeof createHash>,
   wireDigest?: ReturnType<typeof createHash>,
 ) {
-  key = `agent:main:stream-envelope-${index % sessions}`;
-  record.entry.sessionId = `synthetic-session-${index % sessions}`;
-  const source = materializedRows[index % sessions]!;
+  const mixed = values["mixed-events"];
+  const rowIndex = mixed && index % 5 !== 0 ? index % Math.min(12, sessions) : index % sessions;
+  key = `agent:main:stream-envelope-${rowIndex}`;
+  record.entry.sessionId = `synthetic-session-${rowIndex}`;
+  const source = materializedRows[rowIndex]!;
+  family = families[independent ? rowIndex : 0]!;
   record.materialized.publicationIdentity = source;
   record.materialized.row = values["source-revisions"]
     ? freezeTrustedJsonSnapshot({
@@ -456,7 +517,22 @@ async function publish(
   audienceRows = Array.from({ length: audiences }, (_, audience) =>
     freezeTrustedJsonSnapshot({ ...row, sharingRole: audience === 0 ? "owner" : "viewer" }),
   );
-  const payload = { ...fields, ...row, sessionKey: key, session: row, reason: "send" };
+  const event = overflow || (mixed && index % 10 < 6) ? "session.message" : "sessions.changed";
+  includeAncestors = overflow || (mixed && index % 3 === 0);
+  const payload = {
+    ...fields,
+    ...row,
+    sessionKey: key,
+    session: row,
+    ...(event === "session.message"
+      ? {
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Synthetic tool result" }],
+          },
+        }
+      : { reason: mixed && index % 10 === 9 ? "activity-summary" : "send" }),
+  };
   if (values["encode-envelopes"] || wireDigest) {
     activeDigest = digest;
     activeWireDigest = wireDigest;
@@ -470,13 +546,11 @@ async function publish(
     const cpuBefore = process.threadCpuUsage();
     const started = performance.now();
     broadcaster.broadcastToConnIds(
-      "sessions.changed",
+      event,
       payload,
       new Set(
         peers.flatMap((peer, position) =>
-          !values.compression && index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)
-            ? []
-            : [peer.client.connId],
+          skipViewers && skipsViewer(index, position) ? [] : [peer.client.connId],
         ),
       ),
     );
@@ -502,15 +576,10 @@ async function publish(
     activeDigest = undefined;
     activeWireDigest = undefined;
   } else {
-    const project = prepare(
-      "sessions.changed",
-      payload,
-      { sessionKeys: [key], agentId: "main" },
-      context,
-    );
+    const project = prepare(event, payload, { sessionKeys: [key], agentId: "main" }, context);
     assert(project);
     for (const [position, peer] of peers.entries()) {
-      if (index % 17 === (position % 7 < 4 ? 0 : position % 7 < 6 ? 1 : 2)) {
+      if (skipsViewer(index, position)) {
         continue;
       }
       const result = project(peer.client);
@@ -531,9 +600,16 @@ try {
       perMessageDeflate: GATEWAY_PER_MESSAGE_DEFLATE,
     });
     await once(server, "listening");
+    const batchSizes = skipViewers
+      ? Array.from(
+          { length: 17 },
+          (_, index) => peers.filter((_peer, position) => !skipsViewer(index, position)).length,
+        )
+      : undefined;
+    assert(!batchSizes?.includes(0), "Skipping viewers needs at least five clients");
     receiver = fork(
       fileURLToPath(new URL("./ws-compression-peers.ts", import.meta.url)),
-      [JSON.stringify({ port, clients, windows: [15] })],
+      [JSON.stringify({ port, clients, windows: [15], batchSizes, events })],
       {
         execArgv: ["--import", fileURLToPath(new URL("../tsx.mjs", import.meta.url))],
         stdio: ["ignore", "inherit", "inherit", "ipc"],
@@ -575,6 +651,45 @@ try {
       references.set(peer.client, peer.rows);
     }
   }
+  const fillRoster = async () => {
+    if (!overflow) {
+      return;
+    }
+    const { createSessionRowDeltaDiffer } =
+      await import("../../src/gateway/session-row-delta-fields.ts");
+    const diff = createSessionRowDeltaDiffer();
+    const roster = peers[1]!.rows;
+    let occupied = 0;
+    if (rosterLayout === "oldest-reference" || deep) {
+      const child = materializedRows[0]!;
+      const primedAncestors = ancestors
+        .slice(1)
+        .toReversed()
+        .map((ancestor) => prepareSessionAncestor(ancestor.row));
+      const revision = "00000000-0000-4000-8000-000000000001";
+      roster.deliver(roster.prepareDelivery(child, primedAncestors, revision, diff));
+      roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
+      occupied = 1 + primedAncestors.length;
+    } else if (independent) {
+      for (const child of materializedRows) {
+        roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
+      }
+      occupied = materializedRows.length;
+    }
+    for (let index = occupied; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
+      const slot =
+        index === 0 && sessions === 2 && rosterLayout === "standard"
+          ? materializedRows[1]!
+          : {
+              key: "agent:main:slot-" + index,
+              agentId: "main",
+              kind: "direct" as const,
+              updatedAt: 1,
+            };
+      roster.deliver(roster.prepareDelivery(slot, undefined, undefined, diff));
+    }
+  };
+  await fillRoster();
   envelopeEncodings = 0;
   deliveries = 0;
   if (receiver) {
@@ -585,12 +700,7 @@ try {
   global.gc?.();
   const inspector = new Session();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 16384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 16384);
   }
   if (values["cpu-profile"] && !values.allocations) {
     inspector.connect();
@@ -610,9 +720,20 @@ try {
   const cpuStart = process.threadCpuUsage();
   const start = performance.now();
   for (let index = 0; index < events; index++) {
+    const cpuBefore = measuredBroadcastCpuUs;
+    if (overflow) {
+      sample = { raw: [], wire: [], cpuUs: 0, elapsedMs: 0, rss: 0 };
+    }
     const publicationStart = performance.now();
     await publish(index);
     publicationMs.push(performance.now() - publicationStart);
+    if (sample) {
+      sample.cpuUs = measuredBroadcastCpuUs - cpuBefore;
+      sample.elapsedMs = publicationMs.at(-1)!;
+      sample.rss = process.memoryUsage.rss();
+      overflowSamples.push(sample);
+      sample = undefined;
+    }
     if (values["yield-events"]) {
       await setImmediate();
     }
@@ -620,6 +741,7 @@ try {
   const elapsedMs = performance.now() - start;
   const cpu = process.threadCpuUsage(cpuStart);
   const memoryAfter = process.memoryUsage();
+  const sortedEndToEndMs = publicationMs.toSorted((a, b) => a - b);
   const sortedPublicationMs = (values.compression ? measuredBroadcastMs : publicationMs).toSorted(
     (a, b) => a - b,
   );
@@ -639,9 +761,7 @@ try {
     if (values.profile) {
       writeFileSync(values.profile, JSON.stringify(profile));
     }
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   let memoryAfterGc: NodeJS.MemoryUsage | undefined;
@@ -650,7 +770,6 @@ try {
     global.gc();
     memoryAfterGc = process.memoryUsage();
   }
-  // Hash in a separate replay so serialization and cryptography do not mask projection savings.
   for (const peer of peers) {
     peer.rows.clear();
     if (!values["fragmented-histories"]) {
@@ -658,6 +777,7 @@ try {
       references.set(peer.client, peer.rows);
     }
   }
+  await fillRoster();
   const digest = createHash("sha256");
   const wireDigest = createHash("sha256");
   const utf8 = { encodings: 0, bytes: 0, sessionEncodings: 0, sessionBytes: 0 };
@@ -733,7 +853,16 @@ try {
     const report = once(receiver, "message", { signal: AbortSignal.timeout(30_000) });
     receiver.send("finish");
     [received] = (await report) as [CompressionPeerReport];
-    assert(received.received.every((count) => count === 200 + events * 2));
+    const expected = peers.map((_, position) => {
+      let count = 0;
+      for (let index = 0; index < Math.max(200, events); index++) {
+        if (!skipViewers || !skipsViewer(index, position)) {
+          count += Number(index < 200) + 2 * Number(index < events);
+        }
+      }
+      return count;
+    });
+    assert.deepEqual(received.received, expected);
   }
   console.log(
     JSON.stringify({
@@ -746,8 +875,10 @@ try {
       sessionKiB,
       compression: values.compression,
       fragmentedHistories: values["fragmented-histories"],
+      skipViewers,
       received,
       broadcastCpuMs,
+      ...(overflow ? { rosterLayout, coldEvents, overflowSamples } : {}),
       utf8,
       ownedCopies,
       patchEncoding,
@@ -755,6 +886,8 @@ try {
       clients,
       audiences,
       distinctViewers: values["distinct-viewers"],
+      distinctProfiles: values["distinct-profiles"],
+      distinctFrames,
       sessions,
       freshFields: values["fresh-fields"],
       sourceRevisions: values["source-revisions"],
@@ -766,11 +899,15 @@ try {
       elapsedMs,
       threadCpuMs: (cpu.user + cpu.system) / 1000,
       publicationSamples: publicationMs.length,
+      endToEndP95Ms: sortedEndToEndMs[Math.floor(events * 0.95)],
+      endToEndP99Ms: sortedEndToEndMs[Math.floor(events * 0.99)],
       publicationP99Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.99)],
       publicationP50Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.5)],
+      publicationP95Ms: sortedPublicationMs[Math.floor(publicationMs.length * 0.95)],
       publicationsOver180Ms: sortedPublicationMs.filter((ms) => ms > 180).length,
       publicationMaxMs: sortedPublicationMs.at(-1),
       sampledBytes,
+      presentationCounts,
       payloadDigest: digest.digest("hex"),
       wireDigest: wireDigest.digest("hex"),
       hostLoadBefore,

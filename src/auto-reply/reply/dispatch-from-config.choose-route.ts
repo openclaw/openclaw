@@ -3,6 +3,7 @@ import {
   hasOutboundReplyContent,
   resolveSendableOutboundReplyParts,
 } from "openclaw/plugin-sdk/reply-payload";
+import { PARTICIPATION_RUNTIME_ERROR } from "../../agents/participation-ceiling.js";
 import { scopeCommandTranscriptId } from "../../config/sessions/command-transcript.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -35,6 +36,7 @@ import {
 import { createDispatchCommentaryProgress } from "./dispatch-from-config.commentary.js";
 import {
   acquireAcpDispatchTurn,
+  resolveAcpQuestionTakeover,
   acquireDispatchTurn,
 } from "./dispatch-from-config.dispatch-admission.js";
 import { admittedSessionSettingsRestrictRuntime } from "./dispatch-from-config.events.js";
@@ -79,7 +81,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     dispatcher,
     getPreDispatchAbortSignal,
     hookRunner,
-    isRoutedReplyDelivered,
     markIdle,
     markInboundDedupeReplayUnsafe,
     params,
@@ -102,15 +103,14 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     trackDispatchLifecycleWork,
     turnLedger,
   } = state;
+  const { replyOptions } = params;
   const shouldSuppressProgressDelivery = async () =>
     state.sendPolicyDenied ||
     (state.suppressDelivery && !(await shouldDeliverVerboseProgressDespiteSourceSuppression()));
-  // The released reply_dispatch getter retains its synchronous contract.
   const shouldSendToolSummaries = () =>
-    params.replyOptions?.suppressToolProgressMessages !== true && state.shouldEmitVerboseProgress();
+    replyOptions?.suppressToolProgressMessages !== true && state.shouldEmitVerboseProgress();
   const shouldSendToolSummariesAsync = async () =>
-    params.replyOptions?.suppressToolProgressMessages !== true &&
-    (await shouldEmitVerboseProgressAsync());
+    replyOptions?.suppressToolProgressMessages !== true && (await shouldEmitVerboseProgressAsync());
   const { notifySessionMetadataChanges, routeState } = createSessionMetadataChangeNotifier(
     params.onSessionMetadataChanges,
   );
@@ -127,7 +127,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       !(allowsVerboseProgressDespiteSourceSuppression() && shouldSendToolSummaries()));
   const shouldDeliverForcedToolProgressDespiteSourceSuppression = () =>
     allowsVerboseProgressDespiteSourceSuppression() &&
-    params.replyOptions?.forceToolResultProgress === true;
+    replyOptions?.forceToolResultProgress === true;
   let finalReplyDeliveryStarted = false;
   const prepareSessionWriterDelivery = createSessionWriterDeliveryPreparation({
     storePath: sessionStoreEntry.storePath,
@@ -313,7 +313,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       }
     };
     throwIfFinalDeliveryAborted();
-    // Trailing commentary must land ahead of the final answer.
     await flushPendingCommentaryProgress();
     throwIfFinalDeliveryAborted();
     const preparation = prepareReplyPayloadForDispatcher(dispatcher, "final", inputPayload);
@@ -327,7 +326,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     }
     const payload = renderPostCompactionModelFailurePayload(preparation.payload);
     const payloadMetadata = getReplyPayloadMetadata(payload);
-    const expectedWriterRunId = normalizeOptionalString(params.replyOptions?.runId);
+    const expectedWriterRunId = normalizeOptionalString(replyOptions?.runId);
     const expectedLifecycleRevision = sessionStoreEntry.entry?.lifecycleRevision;
     const transcriptWriterMetadata = (
       binding: ReturnType<typeof resolvePreparedTranscriptBinding>,
@@ -425,8 +424,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       ) {
         return { blockDeliveryOutcome, pendingBlock, queuedFinal: false, routedFinalCount: 0 };
       }
-      // The block already owns the text. Preserve final-only media without
-      // letting an audio receipt finalize the block's pending text completion.
       normalizedPayload = copyReplyPayloadMetadata(normalizedPayload, {
         ...normalizedPayload,
         text: undefined,
@@ -449,7 +446,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       acpDispatchSessionKey ?? sessionStoreEntry.sessionKey ?? sessionKey;
     const transcriptMirrorSourceId =
       normalizeOptionalString(state.messageIdForHook) ??
-      normalizeOptionalString(params.replyOptions?.runId);
+      normalizeOptionalString(replyOptions?.runId);
     const transcriptMirrorSessionBinding = resolvePreparedTranscriptBinding(
       transcriptMirrorSessionKey,
     );
@@ -511,7 +508,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           )) ?? result;
         routedOutcome = resolveRoutedReplyDeliveryOutcome(result);
       }
-      if (isRoutedReplyDelivered(result)) {
+      if (routedOutcome === "delivered") {
         await mirrorDeliveredReplyToTranscript({
           metadata: isCommandReply ? transcriptMirror : sourceReplyTranscriptMirror,
           cfg,
@@ -521,7 +518,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         blockDeliveryOutcome: sourceRecovery ? blockDeliveryOutcome : undefined,
         pendingBlock,
         queuedFinal: result.ok,
-        routedFinalCount: isRoutedReplyDelivered(result) ? 1 : 0,
+        routedFinalCount: routedOutcome === "delivered" ? 1 : 0,
         routedOutcome,
         ...(result.reason === "channel_transform"
           ? { suppressionReason: "channel_transform" as const }
@@ -551,16 +548,13 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     };
   };
 
+  const restrictedRuntime =
+    replyOptions?.operatorAuthority?.participationCeiling ||
+    admittedSessionSettingsRestrictRuntime(replyOptions?.admittedSessionSettings);
   let takeover:
     | { payload: ReplyPayload; deliveryId: string; recordProcessed: () => void }
     | undefined;
-  if (
-    state.allowInboundHandlers &&
-    !admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings) &&
-    hookRunner?.hasHooks("before_dispatch")
-  ) {
-    // This outer lookup key is resolved from the routed context; fields inside
-    // sessionStoreEntry.entry cannot redirect hook or requester lineage.
+  if (state.allowInboundHandlers && !restrictedRuntime && hookRunner?.hasHooks("before_dispatch")) {
     const beforeDispatchSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
     const pluginSubagentRequester = createPluginSubagentRequesterContext({
       sessionKey: beforeDispatchSessionKey,
@@ -621,13 +615,10 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     }
   }
 
-  if (
-    !takeover &&
-    state.dispatchKind === "acp" &&
-    admittedSessionSettingsRestrictRuntime(params.replyOptions?.admittedSessionSettings)
-  ) {
-    const error =
-      "This session's bound runtime cannot enforce its permission or tool policy; use an embedded runtime for this restricted conversation.";
+  if (!takeover && state.dispatchKind === "acp" && restrictedRuntime) {
+    const error = replyOptions?.operatorAuthority?.participationCeiling
+      ? PARTICIPATION_RUNTIME_ERROR
+      : "This session's bound runtime cannot enforce its permission or tool policy; use an embedded runtime for this restricted conversation.";
     takeover = {
       payload: { text: error, isError: true },
       deliveryId: "restricted-runtime-takeover",
@@ -635,6 +626,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         state.recordProcessed("error", { reason: "restricted_runtime_takeover", error }),
     };
   }
+  takeover ??= await resolveAcpQuestionTakeover(state);
   if (takeover) {
     const { queuedFinal, routedFinalCount } =
       takeover.payload.text && !state.suppressDelivery
@@ -659,10 +651,12 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
   if (acpRefusal) {
     return acpRefusal;
   }
-  const replyDispatchTakeover = await runReplyDispatchHook(state, {
-    shouldSendToolSummaries,
-    shouldSendToolSummariesAsync,
-  });
+  const replyDispatchTakeover = replyOptions?.operatorAuthority?.participationCeiling
+    ? undefined
+    : await runReplyDispatchHook(state, {
+        shouldSendToolSummaries,
+        shouldSendToolSummariesAsync,
+      });
   if (replyDispatchTakeover?.handled) {
     commitInboundDedupeIfClaimed();
     completeDispatchReplyOperation();

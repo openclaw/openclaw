@@ -1,4 +1,3 @@
-// Onboard command tests cover guided setup entrypoints, setup aliases, and CLI messaging.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
@@ -29,24 +28,6 @@ const mocks = vi.hoisted(() => ({
       id: "anthropic",
       label: "Anthropic",
       auth: [
-        {
-          id: "setup-token",
-          label: "Setup token",
-          kind: "token",
-          wizard: { choiceId: "setup-token" },
-          run: vi.fn(),
-          runNonInteractive: vi.fn(),
-          validateNonInteractive: vi.fn(
-            async (ctx: ProviderAuthMethodNonInteractiveValidationContext) => {
-              if (ctx.opts.tokenExpiresIn === "nope") {
-                ctx.runtime.error("Invalid --token-expires-in: invalid duration");
-                ctx.runtime.exit(1);
-                return false;
-              }
-              return Boolean(ctx.opts.token);
-            },
-          ),
-        },
         {
           id: "api-key",
           label: "API key",
@@ -107,8 +88,8 @@ vi.mock("../config/config.js", () => ({
   resolveGatewayPort: () => 18_789,
 }));
 
-vi.mock("./config-preflight-snapshot.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./config-preflight-snapshot.js")>()),
+vi.mock("../config/io.factory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/io.factory.js")>()),
   readConfigSnapshotBeforeEngineSelection: async () => ({
     issues: [],
     ...(await mocks.readConfigFileSnapshot()),
@@ -149,44 +130,6 @@ async function expectAuthPreflightError(
   expect(runtime.error).toHaveBeenCalledWith(getMessage());
   expect(mocks.handleReset).not.toHaveBeenCalled();
   expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
-}
-
-const localResetProviderCases = [{ providerId: "ollama", methodId: "local" }] as const;
-
-function mockLocalResetPreflight(params: {
-  providerId: (typeof localResetProviderCases)[number]["providerId"];
-  methodId: (typeof localResetProviderCases)[number]["methodId"];
-  validationResult: boolean;
-}) {
-  const validateNonInteractive = vi.fn(
-    async (ctx: ProviderAuthMethodNonInteractiveValidationContext) => {
-      if (!params.validationResult) {
-        ctx.runtime.error("Local provider preflight failed");
-        ctx.runtime.exit(1);
-      }
-      return params.validationResult;
-    },
-  );
-  const runNonInteractive = vi.fn(async () => ({}));
-
-  mocks.resolvePluginProviders.mockReturnValueOnce([
-    {
-      id: params.providerId,
-      label: params.providerId === "ollama" ? "Ollama" : "LM Studio",
-      auth: [
-        {
-          id: params.methodId,
-          label: "Local provider",
-          kind: "custom",
-          run: vi.fn(async () => ({ profiles: [] })),
-          runNonInteractive,
-          validateNonInteractive,
-        },
-      ],
-    },
-  ]);
-
-  return { runNonInteractive, validateNonInteractive };
 }
 
 describe("setupWizardCommand", () => {
@@ -235,25 +178,6 @@ describe("setupWizardCommand", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
-  });
-
-  it("logs ASCII-safe Windows guidance before setup", async () => {
-    const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-
-    try {
-      const runtime = await runSetup({});
-
-      expect(runtime.log).toHaveBeenCalledWith(
-        [
-          "Windows detected - OpenClaw runs great on WSL2!",
-          "Native Windows might be trickier.",
-          "Quick setup: wsl --install (one command, one reboot)",
-          "Guide: https://docs.openclaw.ai/windows",
-        ].join("\n"),
-      );
-    } finally {
-      platformSpy.mockRestore();
-    }
   });
 
   it.each([["classic JSON", { reset: true, classic: true, json: true }]] as const)(
@@ -383,8 +307,6 @@ describe("setupWizardCommand", () => {
   });
 
   it("refuses a full state reset when config is unreadable", async () => {
-    // readConfigFileSnapshot always returns a sourceConfig object, so an
-    // unreadable config is only recognizable through readError.
     mocks.readConfigFileSnapshot.mockResolvedValue({
       exists: true,
       valid: false,
@@ -418,17 +340,19 @@ describe("setupWizardCommand", () => {
     );
   });
 
-  it("fails fast for invalid --reset-scope", async () => {
+  it.each(["invalid", ""])("rejects --reset-scope %j before reset", async (scope) => {
     const runtime = await runSetup({
       reset: true,
-      resetScope: "invalid" as never,
+      resetScope: scope as never,
     });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });
@@ -479,6 +403,10 @@ describe("setupWizardCommand", () => {
 
   it.each([
     ["unsupported flow", { flow: "bogus" as never }, "Invalid --flow"],
+    ["empty import provider", { importFrom: "" }, "--import-from is required"],
+    ["blank import provider", { importFrom: "   ", json: true }, "--import-from is required"],
+    ["empty import source", { importSource: "" }, "--import-source"],
+    ["blank import source", { importFrom: "hermes", importSource: "   " }, "--import-source"],
     ["out-of-range Gateway port", { gatewayPort: 70_000 }, "Invalid --gateway-port"],
     ["unsupported Gateway auth", { gatewayAuth: "bogus" as never }, "Invalid --gateway-auth"],
     [
@@ -628,6 +556,23 @@ describe("setupWizardCommand", () => {
   });
 
   it.each([
+    { authChoice: "", nonInteractive: true },
+    { authChoice: "   ", nonInteractive: true },
+    { authChoice: "", nonInteractive: true, openaiApiKey: "o" },
+    { authChoice: "", nonInteractive: false },
+    { authChoice: "", nonInteractive: false, openaiApiKey: "o" },
+  ])("rejects blank auth choice before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining(`Auth choice "${opts.authChoice}"`),
+    );
+  });
+
+  it.each([
     {
       name: "validates dependent auth-choice options before reset",
       opts: { authChoice: "token", token: "value" },
@@ -688,51 +633,48 @@ describe("setupWizardCommand", () => {
     },
   );
 
-  it.each(
-    localResetProviderCases.map(({ providerId, methodId }, index) => ({
-      providerId,
-      methodId,
-      validationResult: index === 0,
-    })),
-  )(
-    "preflights $providerId before reset and setup (accepted: $validationResult)",
-    async (params) => {
-      const { providerId, validationResult } = params;
-      const { runNonInteractive, validateNonInteractive } = mockLocalResetPreflight(params);
-      const runtime = await runSetup({
-        reset: true,
-        nonInteractive: true,
-        acceptRisk: true,
-        authChoice: providerId,
-      });
-      expect(runNonInteractive).not.toHaveBeenCalled();
-      expect(mocks.handleReset).toHaveBeenCalledTimes(validationResult ? 1 : 0);
-      expect(mocks.runNonInteractiveSetup).toHaveBeenCalledTimes(validationResult ? 1 : 0);
-      if (!validationResult) {
-        expect(validateNonInteractive).toHaveBeenCalledOnce();
-        expect(runtime.error).toHaveBeenCalledWith("Local provider preflight failed");
-        expect(runtime.exit).toHaveBeenCalledWith(1);
-        return;
-      }
-      expect(validateNonInteractive).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          authChoice: providerId,
-          config: {},
-          baseConfig: {},
-          opts: expect.objectContaining({ reset: true, nonInteractive: true }),
-          runtime,
-        }),
-      );
-      const validationCall = validateNonInteractive.mock.invocationCallOrder.at(0);
-      const resetCall = mocks.handleReset.mock.invocationCallOrder.at(0);
-      const setupCall = mocks.runNonInteractiveSetup.mock.invocationCallOrder.at(0);
-      if (validationCall === undefined || resetCall === undefined || setupCall === undefined) {
-        throw new Error("Expected local provider validation, reset, and onboarding setup");
-      }
-      expect(validationCall).toBeLessThan(resetCall);
-      expect(resetCall).toBeLessThan(setupCall);
-    },
-  );
+  it("preflights Ollama before reset and setup", async () => {
+    const validateNonInteractive = vi.fn(async () => true);
+    const runNonInteractive = vi.fn(async () => ({}));
+    mocks.resolvePluginProviders.mockReturnValueOnce([
+      {
+        id: "ollama",
+        label: "Ollama",
+        auth: [
+          {
+            id: "local",
+            label: "Local provider",
+            kind: "custom",
+            run: vi.fn(async () => ({ profiles: [] })),
+            runNonInteractive,
+            validateNonInteractive,
+          },
+        ],
+      },
+    ]);
+
+    const runtime = await runSetup({
+      reset: true,
+      nonInteractive: true,
+      acceptRisk: true,
+      authChoice: "ollama",
+    });
+
+    expect(runNonInteractive).not.toHaveBeenCalled();
+    expect(validateNonInteractive).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: expect.objectContaining({ reset: true, nonInteractive: true }),
+        runtime,
+      }),
+    );
+    expect(mocks.handleReset).toHaveBeenCalledOnce();
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+    expect(validateNonInteractive).toHaveBeenCalledBefore(mocks.handleReset);
+    expect(mocks.handleReset).toHaveBeenCalledBefore(mocks.runNonInteractiveSetup);
+  });
 
   it("validates a provider-specific API key before reset", async () => {
     vi.stubEnv("ANTHROPIC_API_KEY", "");
@@ -844,6 +786,27 @@ describe("setupWizardCommand", () => {
     );
   });
 
+  it.each([
+    { importFrom: "", nonInteractive: true },
+    { importFrom: "   ", nonInteractive: false },
+    { importSource: "", nonInteractive: true },
+    { importSource: "   ", nonInteractive: false },
+  ])("rejects blank import options before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+  });
+
+  it("runs local setup when import flags are omitted", async () => {
+    const runtime = await runSetup({ nonInteractive: true, acceptRisk: true });
+
+    expect(runtime.exit).not.toHaveBeenCalled();
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+  });
+
   it("rejects migration import before reset because provider input is not preplanned", async () => {
     const runtime = await runSetup({
       reset: true,
@@ -863,12 +826,14 @@ describe("setupWizardCommand", () => {
   it.each([
     ["--agent-name", { agentName: "robby" }],
     ["--team", { team: true }],
+    ["--gateway-bind-display", { gatewayBindDisplay: "lan" as const }],
+    ["--team --gateway-bind-display", { team: true, gatewayBindDisplay: "lan" as const }],
     ["--skip-ui", { skipUi: true }],
     ["--suppress-gateway-token-output", { suppressGatewayTokenOutput: true }],
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
-    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime);
+    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime, expect.any(Object));
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 

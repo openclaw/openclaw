@@ -14,6 +14,10 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { SessionWorkStartChangedError } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
+import {
+  AgentDatabaseAdmissionError,
+  createAgentDatabaseInspectionRefusal,
+} from "../state/agent-database-admission.js";
 import * as profileReader from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../state/user-profile-openclaw-id.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
@@ -36,6 +40,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import { invalidateOperatorRolePolicy } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
 import { makeContextParams } from "./server-request-context.test-support.js";
@@ -73,10 +78,10 @@ function createOperatorRunFixture() {
   };
   const params: Parameters<typeof runOpenAiCompatibleAgentCommand>[0] = {
     message: "Continue my work",
+    agentId: "main",
     sessionKey: "agent:main:visitor-work",
     runId: "compat-request",
     messageChannel: "webchat",
-    senderIsOwner: false,
     operatorScopes: ["operator.sessions.write"],
     requestAuth: {
       authMethod: "trusted-proxy",
@@ -188,7 +193,7 @@ describe("OpenAI-compatible operator run authority", () => {
               requestAuth: authenticated.requestAuth,
               senderIsOwner: false,
             }),
-          ).resolves.toEqual({ allowed: true });
+          ).resolves.toEqual({ allowed: true, sessionKey: fixture.params.sessionKey });
           expect(sharingProfiles.mock.calls[0]?.[0]?.internal?.openclawIdPrincipal).toBe(principal);
           fixture.params.requestAuth = authenticated.requestAuth;
           fixture.params.operatorScopes = authenticated.operatorScopes;
@@ -227,7 +232,6 @@ describe("OpenAI-compatible operator run authority", () => {
           assert(authority, "Expected retained membership authority");
           res.destroy();
           req.destroy();
-          // Replacing membership affects a new start, not this admitted child.
           membership.clear();
           const replacement = { ...principal, peerKey: `iroh:${"22".repeat(32)}` };
           membership.set(replacement.peerKey, replacement);
@@ -238,6 +242,46 @@ describe("OpenAI-compatible operator run authority", () => {
           setOpenClawIdTunnelPrincipalResolver(undefined);
           setOpenClawIdTunnelPrincipalLookup(undefined);
         }
+      });
+    },
+  );
+
+  it("carries the authenticated profile into requester-scoped MCP runs", async () => {
+    await withOpenClawTestState({ label: "compat-requester-profile" }, async () => {
+      const fixture = createOperatorRunFixture();
+      fixture.params.requestAuth.user = "visitor@example.test";
+      fixture.params.message = "Use the account of someone-else@example.test";
+      vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+      await runOpenAiCompatibleAgentCommand(fixture.params);
+
+      const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
+      expect(options?.runContext?.mcpRequesterProfileId).toBe(fixture.person.id);
+      expect(options?.messageChannel).toBe("webchat");
+      expect(options?.runContext?.accountId).toBeUndefined();
+    });
+  });
+
+  it.each(["missing user", "missing profile", "token", "password"] as const)(
+    "does not invent a personal requester for %s authentication",
+    async (kind) => {
+      await withOpenClawTestState({ label: "compat-requester-missing" }, async () => {
+        const fixture = createOperatorRunFixture();
+        fixture.params.requestAuth.user = "visitor@example.test";
+        if (kind === "missing user") {
+          fixture.params.requestAuth.user = undefined;
+        } else if (kind === "missing profile") {
+          fixture.params.requestAuth.authenticatedUserProfile = undefined;
+        } else {
+          fixture.params.requestAuth.authMethod = kind;
+          fixture.params.requestAuth.operatorRoleActor = { kind: "system" };
+        }
+        vi.mocked(agentCommandFromGatewayIngress).mockResolvedValue(completedResult);
+
+        await runOpenAiCompatibleAgentCommand(fixture.params);
+
+        const options = vi.mocked(agentCommandFromGatewayIngress).mock.calls[0]?.[0];
+        expect(options?.runContext?.mcpRequesterProfileId).toBeUndefined();
       });
     },
   );
@@ -316,14 +360,11 @@ describe("OpenAI-compatible operator run authority", () => {
             fixture.host.current = createGatewayRequestContext(makeContextParams());
           } else {
             const restricted: OpenClawConfig = {
-              gateway: {
-                roles: {
-                  default: "blocked",
-                  definitions: {
-                    blocked: { sessions: { others: "none" }, agents: [], scopes: [] },
-                  },
-                },
-              },
+              gateway: gatewayWithRole("blocked", {
+                sessions: { others: "none" },
+                agents: [],
+                scopes: [],
+              }),
             };
             committed = restricted;
           }
@@ -434,23 +475,33 @@ describe("OpenAI-compatible operator run authority", () => {
     });
   });
 
-  it.each(["owner", "system"] as const)(
-    "preserves %s authority without requiring a person-bound Gateway capture",
-    async (actor) => {
+  it.each([
+    { authMethod: "token", scopes: ["operator.admin", "operator.write"], owner: true },
+    { authMethod: "none", scopes: ["operator.write"], owner: false },
+  ] as const)(
+    "admits the $authMethod owner credential as the owner principal with its own scopes",
+    async ({ authMethod, scopes, owner }) => {
       await withOpenClawTestState({ label: "compat-run-owner" }, async () => {
         const fixture = createOperatorRunFixture();
-        fixture.params.resolveGatewayContext = undefined;
-        fixture.params.senderIsOwner = true;
-        fixture.params.requestAuth.operatorAccessAuthority = undefined;
-        if (actor === "owner") {
-          fixture.params.requestAuth.authenticatedUserProfile!.profileId = "gateway-owner";
-        } else {
-          fixture.params.requestAuth.operatorRoleActor = { kind: "system" };
-        }
+        const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+        fixture.params.operatorScopes = scopes;
+        fixture.params.requestAuth = {
+          authMethod,
+          trustDeclaredOperatorScopes: authMethod === "none",
+          ...(authMethod === "token" ? { operatorRoleActor: { kind: "system" as const } } : {}),
+          authenticatedUserProfile: gatewayProfile(
+            profile.id,
+            "Synthetic owner",
+            profile.updatedAt,
+          ),
+        };
         vi.mocked(agentCommandFromGatewayIngress).mockImplementation(async (options) => {
-          expect(options.operatorAuthority).toBeUndefined();
-          expect(options.abortSignal).toBe(fixture.request.signal);
-          expect(options.senderIsOwner).toBe(true);
+          expect(options.operatorAuthority).toMatchObject({
+            profileId: "gateway-owner",
+            scopes,
+            grant: { owner, skillAuthoring: true, questionReplace: true },
+          });
+          expect(options.senderIsOwner).toBe(owner);
           return completedResult;
         });
         await expect(runOpenAiCompatibleAgentCommand(fixture.params)).resolves.toBe(
@@ -490,10 +541,10 @@ describe("OpenAI-compatible command admission", () => {
       });
       const pending = runOpenAiCompatibleAgentCommand({
         message: "probe",
+        agentId: "main",
         sessionKey: "agent:main:main",
         runId: "http-run",
         messageChannel: "webchat",
-        senderIsOwner: true,
         requestAuth: {
           authMethod: "token",
           trustDeclaredOperatorScopes: false,
@@ -562,6 +613,15 @@ describe("OpenAI-compatible agent error envelopes", () => {
       "Couldn't connect securely to the AI service. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
       "CERT_REVOKED",
     ],
+    [
+      new FailoverError("The svc server stopped during startup (exit code 1).", {
+        reason: "route_unavailable",
+        code: "local_service_failed",
+      }),
+      503,
+      "The svc server stopped during startup (exit code 1).",
+      "local_service_failed",
+    ],
     [AbortSignal.abort().reason, 500, "agent run was cancelled", undefined],
     [
       new FailoverError("This operation was aborted", { reason: "timeout" }),
@@ -591,5 +651,34 @@ describe("OpenAI-compatible agent error envelopes", () => {
       status,
       error: { message, type: status === 409 ? "invalid_request_error" : "api_error", code },
     });
+  });
+
+  const databaseRefusal = (pending: boolean) =>
+    new AgentDatabaseAdmissionError(
+      createAgentDatabaseInspectionRefusal({
+        agentId: "main",
+        paths: ["/synthetic/db"],
+        reason: "inspection",
+        pending,
+      }),
+    );
+
+  it("maps an agent database that is still starting to a retryable 503", () => {
+    const expected = {
+      status: 503,
+      error: {
+        message: "Agent database is starting. Please retry.",
+        type: "service_unavailable",
+        code: "agent_database_starting",
+      },
+    };
+    expect(resolveOpenAiCompatibleAgentError(databaseRefusal(true))).toEqual(expected);
+    expect(
+      resolveOpenAiCompatibleAgentError(new Error("run failed", { cause: databaseRefusal(true) })),
+    ).toEqual(expected);
+  });
+
+  it("keeps a permanent agent database refusal an internal error", () => {
+    expect(resolveOpenAiCompatibleAgentError(databaseRefusal(false)).status).toBe(500);
   });
 });

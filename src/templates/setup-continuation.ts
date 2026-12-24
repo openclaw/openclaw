@@ -14,7 +14,6 @@ import type { GatewayTemplateAddApplyResult } from "./gateway-add-result.js";
 import { finishTemplateDependencies } from "./setup-dependencies.js";
 import type { TemplateReadResult } from "./types.js";
 
-/** The ordinary session owns this one-shot continuation, not an installed Template ledger. */
 export async function continueTemplateSetup(
   input: ChatTemplateAddInput,
   agentIdInput: string,
@@ -75,8 +74,6 @@ export async function continueTemplateSetup(
     };
   };
   if (!pendingSetup) {
-    // A stale Retry can outlive the consumed setup receipt. Reconcile the
-    // existing conversation instead of falling through to a fresh Add.
     return input.resume && !entry.initializationPending ? result() : undefined;
   }
   let setup = pendingSetup;
@@ -86,9 +83,8 @@ export async function continueTemplateSetup(
     }
     return undefined;
   }
+  input.onSetupResumed?.(agentId);
   try {
-    // Hold the existing agent lease through source completion. A concurrent Retry
-    // cannot start another setup while the first still owns tools or publication.
     return await withOpenClawStateLeaseAsync(
       {
         scope: "core:agent-deletion",
@@ -111,7 +107,6 @@ export async function continueTemplateSetup(
           throw new Error("The Template conversation changed before setup; it was left intact.");
         }
         if (!currentEntry.templateSetup) {
-          // The consumed receipt cannot prove success, even if our pre-lease report was empty.
           report = undefined;
           return result();
         }
@@ -119,8 +114,6 @@ export async function continueTemplateSetup(
           throw new Error("The Template setup continuation changed; it was left intact.");
         }
         const agent = { agentId, sessionKey };
-        // One ordinary session receipt owns both branches. Keep its agent lease until
-        // installation and the source turn settle; Retry cannot duplicate live work.
         let checkpoints = Promise.resolve();
         const save = (update: (current: typeof setup) => typeof setup) => {
           const saved = checkpoints.then(async () => {
@@ -150,8 +143,6 @@ export async function continueTemplateSetup(
           checkpoints = saved;
           return saved;
         };
-        // An absent inventory on an older receipt is not an empty manifest. Bind the
-        // exact release once; a later edit to the agent's CLAW.md cannot remove required work.
         let required = setup.requiredAutomationIds;
         if (!required) {
           if (!setup.source.version) {
@@ -182,7 +173,6 @@ export async function continueTemplateSetup(
           return required.filter((id) => !keys.has(`template:${agentId}:${id}`));
         };
         if (setup.openingComplete && (await missingAutomations()).length) {
-          // A resumed checkpoint (including one from an older Gateway) is not a scheduler receipt.
           await save(({ openingComplete: _complete, ...current }) => current);
         }
         const runOpening = async (onModelRequested?: () => void) => {
@@ -191,7 +181,6 @@ export async function continueTemplateSetup(
           } finally {
             onModelRequested?.();
           }
-          // Record the settled turn. The scheduler, not its visible reply, proves completion below.
           await save((current) => ({ ...current, openingComplete: true }));
         };
         const openingIncludesReport = !setup.dependenciesPending && !setup.openingComplete;
@@ -211,9 +200,6 @@ export async function continueTemplateSetup(
             });
             return resolved.value;
           };
-          // The user is waiting for the greeting. Preparing the opening turn and installing
-          // dependencies both contend for the Gateway's main thread, so installation starts
-          // once that turn has sent its first model request, or has ended without one.
           const openingRequested = Promise.withResolvers<void>();
           const [opening, dependencies] = await Promise.allSettled([
             setup.openingComplete ? Promise.resolve() : runOpening(openingRequested.resolve),
@@ -237,7 +223,6 @@ export async function continueTemplateSetup(
         }
         assertCurrent();
         if (!setup.openingComplete) {
-          // A failed first turn retries with the settled report, without reinstalling anything.
           await runOpening();
         }
         if (

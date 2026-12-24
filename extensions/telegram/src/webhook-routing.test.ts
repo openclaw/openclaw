@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { describe, expect, it, vi } from "vitest";
 import { telegramReservedGatewayPaths } from "./test-support/webhook-fixtures.js";
 import { startTelegramWebhook } from "./webhook.js";
@@ -28,7 +29,13 @@ describe("Telegram webhook routes", () => {
     "rejects $path with legacy listener $legacyWebhook",
     async ({ path, legacyWebhook, error }) => {
       await expect(
-        startTelegramWebhook({ token: "tok", secret: "secret", path, legacyWebhook }),
+        startTelegramWebhook({
+          buildContext: buildChannelInboundEventContext,
+          token: "tok",
+          secret: "secret",
+          path,
+          legacyWebhook,
+        }),
       ).rejects.toThrow(error);
       expect(createTelegramBot).not.toHaveBeenCalled();
     },

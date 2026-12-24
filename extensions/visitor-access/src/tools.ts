@@ -129,7 +129,6 @@ export function createVisitorTools(context: OpenClawPluginToolContext<2>): AnyAg
     parameters,
     outputSchema,
     async execute(_id, raw) {
-      // Bind once; a retained tool cannot inherit a replacement service's lifetime.
       runtime ??= visitorRuntimeStore.tryGetRuntime();
       if (!runtime) {
         return {

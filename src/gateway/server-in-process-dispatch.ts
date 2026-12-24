@@ -9,6 +9,7 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { PreparedQuestionCallerRead } from "../agents/harness/host-private-capabilities.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { registerDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-execution-liveness.js";
+import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { GatewayMethodRegistry } from "./methods/registry.js";
@@ -19,20 +20,23 @@ import type { GatewayRequestOptions } from "./server-methods/types.js";
 export type { GatewayMethodDispatchResponse } from "./server-in-process-dispatch.types.js";
 
 type InProcessGatewayDispatchOptions = {
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
+  parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestOptions["context"];
   expectFinal?: boolean;
   isWebchatConnect?: GatewayRequestOptions["isWebchatConnect"];
   methodRegistry?: GatewayMethodRegistry;
   onAccepted?: (payload: unknown) => void;
-  /** Observes handler settlement separately from the non-cancelling response deadline. */
   onExecution?: (execution: Promise<void>) => void;
+  onHandlerStart?: () => void;
   onSignalAbort?: () => Promise<void> | void;
   requestIdPrefix?: string;
   prepareDispatchCurrent?: () => Promise<void>;
   assertPreparationCurrent?: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
   sessionMutationCommitGuard?: () => void;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   assertCreatedInputSourceCurrent?: () => void;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -62,9 +66,7 @@ export function unwrapGatewayMethodDispatchResponse(
 }
 
 type DispatchDeadline = {
-  /** Wall-clock deadline for diagnostic liveness (consumed with Date.now()). */
   readonly diagnosticDeadlineMs: number;
-  /** Monotonic deadline and clock for timeout computation (consumed by setTimeout). */
   readonly monotonicDeadlineMs: number;
 };
 
@@ -85,7 +87,6 @@ function resolveDispatchAbortError(method: string, signal: AbortSignal): Error {
     : createAbortError(`gateway request aborted for ${method}`, { cause: signal.reason });
 }
 
-/** Reject before a cancelled in-process request can invoke method work. */
 export function throwIfGatewayDispatchAborted(method: string, signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw resolveDispatchAbortError(method, signal);
@@ -150,7 +151,6 @@ async function waitForDispatch<T>(
   }
 }
 
-/** Applies the same non-cancelling deadline used by in-process Gateway dispatch. */
 export async function waitForGatewayDispatch<T>(
   method: string,
   promise: Promise<T>,
@@ -170,7 +170,6 @@ export async function waitForGatewayDispatch<T>(
   );
 }
 
-/** Dispatches one request through the ordinary Gateway router without opening a transport. */
 export async function dispatchGatewayRequestInProcessRaw(
   method: string,
   params: unknown,
@@ -205,6 +204,8 @@ export async function dispatchGatewayRequestInProcessRaw(
               req,
               requestEntry: entry,
               client: options.client,
+              parentHttpRequestAuthority: options.parentHttpRequestAuthority,
+              sessionSendCompletionOwner: options.sessionSendCompletionOwner,
               isWebchatConnect: options.isWebchatConnect ?? (() => false),
               respond: (ok, payload, error, meta) => {
                 const response = { ok, payload, error, ...(meta ? { meta } : {}) };
@@ -220,8 +221,10 @@ export async function dispatchGatewayRequestInProcessRaw(
               },
               context: options.context,
               methodRegistry: options.methodRegistry,
+              onHandlerStart: options.onHandlerStart,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
+              expectedSessionMutationTarget: options.expectedSessionMutationTarget,
               ...(options.hasCurrentClientAuthority
                 ? { hasCurrentClientAuthority: options.hasCurrentClientAuthority }
                 : {}),

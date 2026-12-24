@@ -13,43 +13,128 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
-/** Archived sessions match by title only and stay few, so they never crowd out live results. */
+const SESSION_CANDIDATE_LIMIT = 25;
 const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 
-/** Start both reads; the optional archive lookup must not delay live results. */
+export type PaletteSessionListSource = "live" | "archived";
+type SessionList = ApplicationContext["sessions"]["list"];
+
 export function listCommandPaletteSessions(
-  sessions: Pick<ApplicationContext["sessions"], "list">,
+  list: (
+    source: PaletteSessionListSource,
+    options: Parameters<SessionList>[0],
+  ) => ReturnType<SessionList>,
   search: string,
 ) {
   const options = {
     ...SESSION_SEARCH_SCOPE,
     source: "command-palette",
     search,
-    limit: SESSION_SEARCH_LIMIT,
+    limit: SESSION_CANDIDATE_LIMIT,
   } as const;
   return {
-    live: sessions.list(options),
-    // Best effort: a failed lookup only omits archived rows until the next search.
-    archived: sessions
-      .list({ ...options, archivedFilter: "archived", searchTitlesOnly: true })
-      .catch(() => null),
+    live: list("live", options),
+    titles: (prefix: string) =>
+      list("live", { ...options, search: prefix, searchTitlesOnly: true }),
+    archived: list("archived", {
+      ...options,
+      limit: SESSION_SEARCH_LIMIT,
+      archivedFilter: "archived",
+      searchTitlesOnly: true,
+    }).catch(() => null),
   };
 }
+
+type TranscriptPage = SessionsSearchResult & { sessions: readonly GatewaySessionRow[] };
+
+function matchesWord(word: string, term: string) {
+  if (word.startsWith(term)) {
+    return true;
+  }
+  if (term.length < 5 || Math.abs(word.length - term.length) > 1) {
+    return false;
+  }
+  let i = 0;
+  while (word[i] === term[i]) {
+    i++;
+  }
+  if (word.length !== term.length) {
+    return word.length > term.length
+      ? word.slice(i + 1) === term.slice(i)
+      : word.slice(i) === term.slice(i + 1);
+  }
+  return (
+    word.slice(i + 1) === term.slice(i + 1) ||
+    (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
+  );
+}
+
+export async function searchPaletteWords(
+  search: string,
+  titles: ReturnType<typeof listCommandPaletteSessions>["titles"],
+  messages: (query: string) => Promise<TranscriptPage | null>,
+) {
+  const terms = [...new Set(normalizeSessionSearchText(search).split(" "))];
+  if (
+    terms.length > 3 ||
+    terms.some((term) => !/^\p{L}{3,}$/u.test(term)) ||
+    (terms.length === 1 && terms[0]!.length < 5)
+  ) {
+    return null;
+  }
+  const prefixes = [
+    ...new Set(
+      terms.map((term) => (term.length < 5 ? term : term.slice(0, Math.ceil(term.length / 2)))),
+    ),
+  ];
+  const [listed, ...responses] = await Promise.all([
+    titles(prefixes[0]!).catch(() => null),
+    ...prefixes.map(messages),
+  ]);
+  const pages = responses.filter((page) => page !== null);
+  const matches = (text: string, term: string) =>
+    normalizeSessionSearchText(text)
+      .split(" ")
+      .some((word) => matchesWord(word, term));
+  const visibleRows =
+    listed?.sessions.filter((row) =>
+      terms.every((term) => matches(resolveSessionDisplayName(row.key, row), term)),
+    ) ?? [];
+  const hits = Map.groupBy(
+    pages.flatMap((page) => page.results),
+    (hit) => JSON.stringify([hit.sessionKey, hit.sessionId]),
+  );
+  const results = [...hits.values()].flatMap((group) => {
+    const clues = terms.map((term) => group.find((hit) => matches(hit.snippet, term)));
+    return clues.every((hit) => hit !== undefined) ? [clues[0]!] : [];
+  });
+  const keys = new Set(results.map((hit) => hit.sessionKey));
+  return {
+    visibleRows,
+    transcriptResult: {
+      results,
+      sessions: pages.flatMap((page) => page.sessions ?? []).filter((row) => keys.has(row.key)),
+      indexing: pages.some((page) => page.indexing),
+      truncated: results.length > 0 && pages.some((page) => page.truncated),
+    },
+  };
+}
+
+type SessionItem = CommandPaletteItem & { titleMatch?: boolean };
 
 export function buildCommandPaletteSessionItems(params: {
   visibleRows: readonly GatewaySessionRow[];
   visibleKeys: ReadonlySet<string>;
-  transcriptResult: (SessionsSearchResult & { sessions: readonly GatewaySessionRow[] }) | null;
+  transcriptResult: TranscriptPage | null;
+  activeId?: string | null;
   archivedRows?: readonly GatewaySessionRow[];
   search: string;
-}): CommandPaletteItem[] {
+}): SessionItem[] {
   const { visibleRows, visibleKeys, transcriptResult } = params;
   const normalizedSearch = normalizeSessionSearchLiteral(params.search);
   const titleSearch = normalizeSessionSearchText(params.search);
-  // Session titles are sentences, so where the words fall says little about intent:
-  // only an exact match outranks recency.
   const match = (values: readonly unknown[], titles: readonly unknown[]) => {
     const fields = values.map(normalizeSessionSearchLiteral).filter(Boolean);
     const titleFields = titleSearch ? titles.map(normalizeSessionSearchText) : [];
@@ -73,18 +158,27 @@ export function buildCommandPaletteSessionItems(params: {
     (hit) => hit.sessionKey,
   );
   const rowsByKey = new Map(visibleRows.map((row) => [row.key, row] as const));
-  for (const row of transcriptResult?.sessions ?? []) {
-    if (!rowsByKey.has(row.key)) {
+  const transcriptTitles = new Map<string, string>();
+  for (const { derivedTitle, ...row } of transcriptResult?.sessions ?? []) {
+    const listed = rowsByKey.get(row.key);
+    if (!listed) {
       rowsByKey.set(row.key, row);
     }
+    if (
+      derivedTitle &&
+      (!listed || (listed.sessionId === row.sessionId && row.sessionId && !listed.derivedTitle))
+    ) {
+      transcriptTitles.set(row.key, derivedTitle);
+    }
   }
-  const live = [...rowsByKey.values()]
+  const ranked = [...rowsByKey.values()]
     .map((row) => {
       const label = resolveSessionDisplayName(row.key, row);
-      const titles = [label, row.label, row.subject, row.category];
-      const { exact, found } = match(
+      const titles = [label, row.label, row.subject];
+      const title = match(titles, titles);
+      const details = match(
         [
-          ...titles,
+          row.category,
           row.key,
           row.kind,
           row.model,
@@ -94,19 +188,20 @@ export function buildCommandPaletteSessionItems(params: {
           row.createdActor?.label,
           row.createdActor?.id,
         ],
-        titles,
+        [row.category],
       );
+      const found = title.found || details.found;
       const transcriptHit = transcriptHitByKey.get(row.key);
       return {
         row,
         label,
-        exact,
+        exact: title.exact || details.exact,
+        titleMatch: title.found,
         found,
         inMessages: Boolean(transcriptHit) && !found,
         transcriptHit,
       };
     })
-    // The server's own match keeps a row a session result even without a local match.
     .filter(({ row, found, transcriptHit }) => visibleKeys.has(row.key) || found || transcriptHit)
     .toSorted(
       (left, right) =>
@@ -115,23 +210,58 @@ export function buildCommandPaletteSessionItems(params: {
           ? (right.transcriptHit?.score ?? 0) - (left.transcriptHit?.score ?? 0)
           : 0) ||
         exactThenRecent(left, right),
-    )
+    );
+  if (titleSearch && visibleRows.length > SESSION_SEARCH_LIMIT) {
+    let best = -1;
+    let fewestWords = Infinity;
+    const newest = ranked.findIndex((item) => !item.exact);
+    for (const [index, item] of ranked.entries()) {
+      if (item.exact || !item.titleMatch) {
+        continue;
+      }
+      const title = normalizeSessionSearchText(item.label);
+      const words = title.split(" ").length;
+      if (words < fewestWords && ` ${title} `.includes(` ${titleSearch} `)) {
+        best = index;
+        fewestWords = words;
+      }
+    }
+    if (best >= SESSION_SEARCH_LIMIT && newest + 1 < SESSION_SEARCH_LIMIT) {
+      ranked.splice(newest + 1, 0, ...ranked.splice(best, 1));
+    }
+  }
+  if (params.activeId && ranked.length > SESSION_SEARCH_LIMIT) {
+    const selected = ranked.findIndex(
+      ({ row, titleMatch }) =>
+        titleMatch && visibleKeys.has(row.key) && `session-${row.key}` === params.activeId,
+    );
+    if (selected >= SESSION_SEARCH_LIMIT) {
+      ranked[SESSION_SEARCH_LIMIT - 1] = ranked[selected]!;
+    }
+  }
+  const live = ranked
     .slice(0, SESSION_SEARCH_LIMIT)
-    .map<CommandPaletteItem>(({ row, label, inMessages, transcriptHit }) => ({
-      id: `session-${row.key}`,
-      label,
-      icon: "messageSquare",
-      category: inMessages ? "messages" : "chats",
-      action: `${SESSION_ACTION_PREFIX}${row.key}`,
-      session: row,
-      description:
-        inMessages && transcriptHit
-          ? clampText(
-              transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
-              SESSION_SEARCH_SNIPPET_MAX_CHARS,
-            )
-          : undefined,
-    }));
+    .map<SessionItem>(({ row, label, titleMatch, inMessages, transcriptHit }) => {
+      const derivedTitle = transcriptTitles.get(row.key);
+      const session = derivedTitle ? { ...row, derivedTitle } : row;
+      return {
+        id: `session-${row.key}`,
+        label: derivedTitle ? resolveSessionDisplayName(row.key, session) : label,
+        icon: "messageSquare",
+        category: inMessages ? "messages" : "chats",
+        titleMatch,
+        messageHit: inMessages ? transcriptHit : undefined,
+        action: `${SESSION_ACTION_PREFIX}${row.key}`,
+        session,
+        description:
+          inMessages && transcriptHit
+            ? clampText(
+                transcriptHit.snippet.replace(/\s+/gu, " ").trim(),
+                SESSION_SEARCH_SNIPPET_MAX_CHARS,
+              )
+            : undefined,
+      };
+    });
   const archived = (params.archivedRows ?? [])
     .filter((row) => !rowsByKey.has(row.key))
     .map((row) => {

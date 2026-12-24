@@ -1,44 +1,3 @@
-/**
- * Synthetic owner benchmark for cold selection and its commit protection scans.
- * Prepare once (full current agent schema, synthetic metadata and transcript rows):
- *   node --import ./scripts/tsx.mjs scripts/perf/session-cold-selection.ts \
- *     --prepare --state-dir "$PWD/.local/cold-selection-fixture"
- * Then run alternating baseline/candidate processes against the unchanged fixture:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-cold-selection.ts \
- *     --state-dir "$PWD/.local/cold-selection-fixture" --iterations 20 \
- *     [--owner-module /absolute/frozen-selection.ts] [--eligibility-module /absolute/frozen-eligibility.ts] \
- *     [--protection] [--allocation | --sql | --holds]
- * --mutation [--worker-module /absolute/frozen-worker.ts] prepares one real archive
- * outside measurement and exercises the real cold-batch mutation. An outer owner
- * transaction rolls each successful swap back, keeping each iteration identical.
- * Mutation timing includes rollback, not physical commit/fsync; committed correctness
- * belongs to the focused owner tests. Preparation is the same for both revisions.
- * --holds instruments native exec on the target database only. Each outer transaction
- * starts after a successful BEGIN returns and ends just before successful COMMIT or
- * ROLLBACK execution. Savepoints are ignored. Hold wall/thread CPU exclude BEGIN waits
- * and end execution; endExecMs reports the latter separately. finishMs is performance
- * time immediately after end execution. Exactly one complete hold per operation is
- * required. This diagnostic pass is separate from uninstrumented owner timing.
- * Freeze changed owner modules with their relative imports resolved to absolute source paths.
- * Allocation and SQL instrumentation are separate passes, never timing evidence.
- * Selection includes its production read transaction; protection measures both helpers
- * inside the production snapshot wrapper. SQL row counts are rows delivered to JS,
- * not SQLite scan counts. Query plans identify full scans; use a VM-step probe for
- * internal row visits. Fixture generation and imports are outside measurement.
- * CPU/allocation cover this isolate, not a Gateway or reclamation-worker transport.
- * Cold markers are synthetic metadata: this fixture must never be used for restoration.
- * --cleanup-pending 0 (or 1 for 1%) adds retained headers and cleaned navigation
- * rows to every cold archive, with leftover bodies at the end of selected windows.
- * Hot siblings provide database size without copying operator data. Each measured
- * selection resumes the preceding discovery cursor, as the maintenance owner does.
- * --entry measures retained-window entry deletion instead of cold selection. Prepare
- * with --entry --sessions 10000 --hot 1 --events 1 --windows 16 --body-bytes 1024;
- * measure with --entry [--entry-module <frozen-entry-store.ts>]. Each operation deletes
- * the final logical entry with its retained generations, then rolls back. This measures
- * the real deletion owner and SQL hold, excluding worker transport and durable commit.
- * --history uses that same fixture to reclaim one unreferenced historical window;
- * the commit callback rolls back before commit, preserving the fixture for every run.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -49,6 +8,7 @@ import { DatabaseSync, StatementSync } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -56,6 +16,7 @@ const { values } = parseArgs({
     "state-dir": { type: "string" },
     sessions: { type: "string", default: "10000" },
     hot: { type: "string", default: "128" },
+    recent: { type: "string" },
     events: { type: "string", default: "1000" },
     "body-bytes": { type: "string", default: "1024" },
     iterations: { type: "string", default: "20" },
@@ -72,6 +33,9 @@ const { values } = parseArgs({
     windows: { type: "string", default: "16" },
     "entry-module": { type: "string" },
     "cleanup-pending": { type: "string" },
+    "protected-prefix": { type: "string" },
+    "incoming-references": { type: "string" },
+    "max-transcripts": { type: "string" },
   },
 });
 assert(values["state-dir"], "--state-dir is required");
@@ -96,10 +60,13 @@ const positive = (input: string) => {
 type Fixture = {
   sessions: number;
   hot: number;
+  recent?: number;
   events: number;
   bodyBytes: number;
   windows?: number;
   cleanupPending?: number;
+  protectedPrefix?: number;
+  incomingReferences?: number;
 };
 process.env.OPENCLAW_STATE_DIR = root;
 process.env.OPENCLAW_HOME = path.join(root, "home");
@@ -124,7 +91,12 @@ try {
     );
     const fixture: Fixture = {
       sessions: positive(values.sessions),
+      protectedPrefix: values["protected-prefix"] ? positive(values["protected-prefix"]) : 0,
+      incomingReferences: values["incoming-references"]
+        ? positive(values["incoming-references"])
+        : 0,
       hot: positive(values.hot),
+      ...(values.recent !== undefined ? { recent: positive(values.recent) } : {}),
       events: positive(values.events),
       bodyBytes: positive(values["body-bytes"]),
       ...(values.entry ? { windows: positive(values.windows) } : {}),
@@ -132,7 +104,11 @@ try {
         ? { cleanupPending: Number(values["cleanup-pending"]) }
         : {}),
     };
-    assert(fixture.hot <= fixture.sessions);
+    const prefix = fixture.protectedPrefix ?? 0;
+    const incoming = fixture.incomingReferences ?? 0;
+    assert((fixture.recent ?? 0) + prefix <= fixture.hot && fixture.hot <= fixture.sessions);
+    assert(incoming <= fixture.sessions - fixture.hot);
+    assert(!incoming || (prefix > 0 && incoming >= prefix));
     assert(fixture.cleanupPending === undefined || [0, 1].includes(fixture.cleanupPending));
     const { prepareColdTranscriptPayload } =
       await import("../../src/config/sessions/transcript-payload.js");
@@ -140,10 +116,10 @@ try {
       agent.runOpenClawAgentWriteTransaction(({ db }) => {
         // sqlite-allow-raw -- Synthetic fixture insertion into the real admitted schema.
         const node = db.prepare(
-          "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid) VALUES(?,?,?,1,1)",
+          "INSERT INTO session_nodes(session_key,current_session_id,entry_json,updated_at,entry_valid,has_optional_references) VALUES(?,?,?,?,1,?)",
         );
         const window = db.prepare(
-          "INSERT INTO session_windows(session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES(?,?,1,1,1)",
+          "INSERT INTO session_windows(session_id,session_key,created_at,updated_at,transcript_updated_at) VALUES(?,?,1,?,?)",
         );
         const watermark = db.prepare(
           "INSERT INTO transcript_rewrite_watermarks(session_id,generation,updated_at) VALUES(?,?,1)",
@@ -168,18 +144,31 @@ try {
         for (let index = start; index < Math.min(start + 100, fixture.sessions); index++) {
           const sessionId = id(index);
           const key = `agent:main:${sessionId}`;
+          const hotIndex = index - (fixture.sessions - fixture.hot);
+          const updatedAt = hotIndex >= 0 && hotIndex < (fixture.recent ?? 0) ? 100 : 1;
+          const offset = hotIndex - (fixture.recent ?? 0);
           node.run(
             key,
             sessionId,
             JSON.stringify({
               sessionId,
-              updatedAt: 1,
+              updatedAt,
+              ...(index < incoming
+                ? {
+                    previousSessionId: id(
+                      fixture.sessions - fixture.hot + (fixture.recent ?? 0) + (index % prefix),
+                    ),
+                  }
+                : {}),
+              ...(!incoming && offset >= 0 && offset < prefix ? { resumeAfterRestart: {} } : {}),
               ...(values.entry
                 ? { label: "synthetic metadata ".repeat(Math.ceil(fixture.bodyBytes / 19)) }
                 : {}),
             }),
+            updatedAt,
+            Number(index < incoming),
           );
-          window.run(sessionId, key);
+          window.run(sessionId, key, updatedAt, updatedAt);
           watermark.run(sessionId, `generation-${index}`);
           if (index < fixture.sessions - fixture.hot) {
             const hash = index.toString(16).padStart(64, "0");
@@ -212,7 +201,7 @@ try {
         if (start === 0) {
           for (let index = 1; index < (fixture.windows ?? 1); index++) {
             const target = id(fixture.sessions - 1);
-            window.run(`${target}-history-${index}`, `agent:main:${target}`);
+            window.run(`${target}-history-${index}`, `agent:main:${target}`, 1, 1);
           }
         }
       }, options);
@@ -221,6 +210,10 @@ try {
     console.log(JSON.stringify({ prepared: fixture }));
   } else {
     const fixture = JSON.parse(readFileSync(manifestPath, "utf8")) as Fixture;
+    assert(
+      !fixture.recent || !(values.protection || values.mutation || values.entry || values.history),
+      "Recent windows require selection mode",
+    );
     const owner: typeof import("../../src/config/sessions/session-cold-storage-selection.js") =
       await import(
         values["owner-module"]
@@ -245,7 +238,11 @@ try {
         liveSessionKeys: [],
         cooledSessionIds: [],
         beforeMs: 100,
-        maxTranscripts: fixture.cleanupPending === undefined ? fixture.hot : 128,
+        maxTranscripts: values["max-transcripts"]
+          ? positive(values["max-transcripts"])
+          : fixture.cleanupPending === undefined
+            ? fixture.hot
+            : 128,
         maxBytes: 64 * 1024 * 1024,
       };
     const worker:
@@ -293,6 +290,8 @@ try {
         "Prepare historical windows with --entry --windows 2 or more",
       );
     }
+    const startIndex = (fixture.recent ?? 0) + (fixture.protectedPrefix ?? 0);
+    const expected = ids.slice(startIndex, startIndex + input.maxTranscripts);
     const run = () => {
       if (reclaim && historySnapshot) {
         try {
@@ -389,7 +388,10 @@ try {
       } else {
         const result = owner.selectSessionColdBatch(input);
         assert(result.found);
-        assert.equal(result.value.plans.length, Math.min(fixture.hot, input.maxTranscripts));
+        assert.deepEqual(
+          result.value.plans.map((plan) => plan.sessionId),
+          expected,
+        );
         input.cleanupCursor = result.value.cleanupCursor;
       }
     };
@@ -500,12 +502,7 @@ try {
     globalThis.gc?.();
     const inspector = new Session();
     if (values.allocation) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 32768);
     }
     const iterations = values.sql ? 1 : positive(values.iterations);
     const before = process.memoryUsage();
@@ -539,8 +536,7 @@ try {
     const gc = collections.filter((event) => event.start >= start && event.start < start + wallMs);
     let sampledAllocationBytes: number | undefined;
     if (values.allocation) {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      sampledAllocationBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      sampledAllocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
       inspector.disconnect();
     }
     while (restorers.length) {

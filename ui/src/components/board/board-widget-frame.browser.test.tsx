@@ -30,7 +30,6 @@ it("keeps expanded sandboxOrigin guidance reachable in a compact card", async ()
   body.className = "board-widget__body";
   body.style.cssText = "height: 80px; width: 320px";
   document.body.append(body);
-  // No authored sandboxOrigin, and the sandbox frame never announces readiness.
   const widget = { ...grantedFrameWidgetFixture(), sandboxOrigin: undefined };
   const owner = createFrameOwner(() => widget, {
     connected: () => body.isConnected,
@@ -55,7 +54,6 @@ it("keeps expanded sandboxOrigin guidance reachable in a compact card", async ()
   notice.querySelector("details")!.open = true;
   const hint = notice.querySelector("details p")!;
   expect(hint.textContent).toContain("mcp.apps.sandboxOrigin");
-  // The remedy is taller than the card; the reader must be able to scroll to it.
   expect(notice.scrollHeight).toBeGreaterThan(notice.clientHeight);
   expect(getComputedStyle(notice).overflowY).toBe("auto");
   expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(

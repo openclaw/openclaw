@@ -18,18 +18,25 @@ export function createPresenceReset(
   presence: SystemPresence[],
   version: number,
 ): PresenceReset {
-  // Projection preserves source ordering; only watched-session fields change.
   return { reset: true, version, presence, keys: source.map(getSystemPresenceKey) };
 }
 
-type PresenceDelivery = {
+export function createPresenceDeliverySnapshot(
+  keys: string[],
+  presence: SystemPresence[],
+  version: number,
+): PresenceDeliverySnapshot {
+  const rows = new Map<string, SystemPresence>();
+  keys.forEach((key, index) => rows.set(key, presence[index]!));
+  return { version, rows };
+}
+
+export type PresenceDelivery = {
   fragment: Buffer;
   snapshot: PresenceDeliverySnapshot;
   mode: "delta" | "reset";
 };
 
-// Source and projected rosters are immutable publication snapshots. Weak keys end
-// preparation with that publication and never retain a recipient's old baselines.
 const publications = new WeakMap<
   SystemPresence[],
   {
@@ -38,8 +45,7 @@ const publications = new WeakMap<
     audiences: WeakMap<
       SystemPresence[],
       {
-        reset: string | PresenceDelivery;
-        resetBytes: number;
+        reset?: string | PresenceDelivery;
         snapshot: PresenceDeliverySnapshot;
         deltas: WeakMap<PresenceDeliverySnapshot, PresenceDelivery>;
       }
@@ -48,7 +54,43 @@ const publications = new WeakMap<
 >();
 const PAYLOAD_PREFIX = ',"payload":';
 
-/** Prepare from the live recipient projection; commit only after socket.send accepts the frame. */
+export type PreparePresenceProjection = (
+  presence: SystemPresence[],
+) => (client: GatewayWsClient) => SystemPresence[];
+
+export function createPresenceBroadcast(
+  payload: { presence: SystemPresence[] },
+  prepare: PreparePresenceProjection | undefined,
+  encode: (name: "payload", value: unknown) => string,
+) {
+  if (!prepare) {
+    throw new Error("presence recipient projection unavailable");
+  }
+  const ownedPayload =
+    Object.isFrozen(payload) &&
+    Reflect.ownKeys(payload).length === 1 &&
+    Object.getOwnPropertyDescriptor(payload, "presence")?.value !== undefined;
+  const project = prepare(payload.presence);
+  let fragments: Map<SystemPresence[], Buffer> | undefined;
+  return (client: GatewayWsClient, stateVersion?: { presence?: number }) => {
+    const projected = ownedPayload ? undefined : { ...payload, presence: project(client) };
+    const presence = projected?.presence ?? project(client);
+    const version = acceptsPresenceDeltas(client) ? stateVersion?.presence : undefined;
+    if (version !== undefined) {
+      return preparePresenceDelivery(client, payload.presence, presence, version);
+    }
+    if (projected && (Object.keys(projected).length !== 1 || "toJSON" in projected)) {
+      return encode("payload", projected);
+    }
+    let fragment = fragments?.get(presence);
+    if (!fragment) {
+      fragment = Buffer.from(encode("payload", projected ?? { presence }));
+      (fragments ??= new Map()).set(presence, fragment);
+    }
+    return fragment;
+  };
+}
+
 export function preparePresenceDelivery(
   client: GatewayWsClient,
   source: SystemPresence[],
@@ -63,13 +105,8 @@ export function preparePresenceDelivery(
   const { keys, audiences } = publication;
   let audience = audiences.get(presence);
   if (!audience) {
-    const rows = new Map<string, SystemPresence>();
-    keys.forEach((key, index) => rows.set(key, presence[index]!));
-    const reset = `${PAYLOAD_PREFIX}${JSON.stringify({ reset: true, version, presence, keys })}`;
     audience = {
-      reset,
-      resetBytes: Buffer.byteLength(reset),
-      snapshot: { version, rows },
+      snapshot: createPresenceDeliverySnapshot(keys, presence, version),
       deltas: new WeakMap(),
     };
     audiences.set(presence, audience);
@@ -80,21 +117,26 @@ export function preparePresenceDelivery(
     return delivery;
   }
   const { snapshot } = audience;
+  const resetText = () => JSON.stringify({ reset: true, version, presence, keys });
   if (previous) {
     const { rows } = snapshot;
     const delta: PresenceDelta = {
       base: previous.version,
       version,
       upsert: [],
-      remove: [...previous.rows.keys()].filter((key) => !rows.has(key)),
+      remove: [],
       order: keys,
     };
+    for (const key of previous.rows.keys()) {
+      if (!rows.has(key)) {
+        delta.remove.push(key);
+      }
+    }
     for (const [key, row] of rows) {
       const before = previous.rows.get(key);
       if (!before) {
         delta.upsert.push({ key, presence: row });
       } else if (before !== row) {
-        // Compare the projected wire fields; undefined is omitted by JSON.
         const previousFields: Record<string, unknown> = before;
         const currentFields: Record<string, unknown> = row;
         const set: Partial<SystemPresence> = {};
@@ -119,7 +161,15 @@ export function preparePresenceDelivery(
       }
     }
     const deltaJSON = JSON.stringify(delta);
-    if (Buffer.byteLength(deltaJSON) < audience.resetBytes - PAYLOAD_PREFIX.length) {
+    const deltaBytes = Buffer.byteLength(deltaJSON);
+    const reset = audience.reset;
+    if (
+      deltaBytes < presence.length * '{"ts":0,"text":""}'.length ||
+      deltaBytes <
+        (typeof reset === "object"
+          ? reset.fragment.length - PAYLOAD_PREFIX.length
+          : Buffer.byteLength(reset ?? (audience.reset = resetText())))
+    ) {
       delivery = {
         fragment: Buffer.from(`${PAYLOAD_PREFIX}${deltaJSON}`),
         snapshot,
@@ -128,9 +178,12 @@ export function preparePresenceDelivery(
     }
   }
   if (!delivery) {
-    // A delta-only publication needs the reset's wire size, but never its encoded bytes.
-    if (typeof audience.reset === "string") {
-      audience.reset = { fragment: Buffer.from(audience.reset), snapshot, mode: "reset" };
+    if (typeof audience.reset !== "object") {
+      audience.reset = {
+        fragment: Buffer.from(`${PAYLOAD_PREFIX}${audience.reset ?? resetText()}`),
+        snapshot,
+        mode: "reset",
+      };
     }
     delivery = audience.reset;
   }

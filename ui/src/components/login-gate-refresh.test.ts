@@ -35,7 +35,6 @@ beforeEach(() => {
   reload = vi.fn();
   probe = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
   vi.stubGlobal("fetch", probe);
-  // Exercise production retry/probe/election; replace only final navigation.
   vi.spyOn(recovery, "retryStaleChunkReloadWhenReachable").mockImplementation((deps) =>
     retry({ ...deps, reload }),
   );
@@ -109,7 +108,6 @@ it.each([
 ])("cancels a pending probe on %s", async (_name, props) => {
   const { element, finish } = await pendingRefresh();
   element.props = { ...element.props, ...props };
-  // Final navigation must see changed properties before Solid renders them.
   finish();
   await expectCancelled();
 });

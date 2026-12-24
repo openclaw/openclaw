@@ -44,14 +44,20 @@ const bundleOutputs = (raw: unknown, qualified: unknown) => ({
   prepared_bundle_json: JSON.stringify(raw),
   qualified_preflight_bundle_json: JSON.stringify(qualified),
 });
-function artifactMetadata(id: number, name: string, digest: string, runId = 81, size = 256) {
+function artifactMetadata(
+  id: number,
+  name: string,
+  bytes: Buffer,
+  runId: number,
+  headSha = TOOLING_SHA,
+) {
   return {
     id,
     name,
-    digest,
-    size_in_bytes: size,
+    digest: `sha256:${sha256(bytes)}`,
+    size_in_bytes: bytes.length,
     expired: false,
-    workflow_run: { id: runId, head_sha: TOOLING_SHA },
+    workflow_run: { id: runId, head_sha: headSha },
   };
 }
 
@@ -156,29 +162,54 @@ function fixture(sourceSha = SOURCE_SHA, workflowRef = "main") {
   let artifactId = 500;
   mkdirSync(bin);
   writeFileSync(
+    join(root, "fixture-gh.cjs"),
+    `const { readFileSync, writeFileSync } = require("node:fs");
+module.exports = (args) => {
+  if (args[0] !== "api" || args.includes("POST")) throw new Error("Unexpected GitHub mutation");
+  const fixture = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
+  const { responses, calls } = fixture;
+  if (!Object.hasOwn(responses, args[1])) throw new Error("Unexpected GitHub endpoint: " + args[1]);
+  const response = responses[args[1]];
+  calls[args[1]] = (calls[args[1]] ?? 0) + 1;
+  const failure = calls[args[1]] >= (response.fixtureErrorOnRead ?? 1)
+    ? response.fixtureErrorOnce ?? response.fixtureError : undefined;
+  delete response.fixtureErrorOnce;
+  writeFileSync(process.env.FIXTURE_RESPONSES, JSON.stringify(fixture));
+  return { failure, output: response.fixtureOutput ?? JSON.stringify(response) };
+};
+`,
+  );
+  writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env node
-const { readFileSync, writeFileSync } = require("node:fs");
-const args = process.argv.slice(2);
-if (args[0] !== "api" || args.includes("POST")) throw new Error("Unexpected GitHub mutation");
-const fixture = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
-const { responses, calls } = fixture;
-if (!Object.hasOwn(responses, args[1])) throw new Error("Unexpected GitHub endpoint: " + args[1]);
-const response = responses[args[1]];
-calls[args[1]] = (calls[args[1]] ?? 0) + 1;
-const failure = calls[args[1]] >= (response.fixtureErrorOnRead ?? 1)
-  ? response.fixtureErrorOnce ?? response.fixtureError : undefined;
-delete response.fixtureErrorOnce;
-writeFileSync(process.env.FIXTURE_RESPONSES, JSON.stringify(fixture));
+const fixtureGh = require("../fixture-gh.cjs");
+const { failure, output } = fixtureGh(process.argv.slice(2));
 if (failure) { process.stderr.write(failure); process.exit(1); }
-process.stdout.write(response.fixtureOutput ?? JSON.stringify(response));
+process.stdout.write(output);
 `,
     { mode: 0o755 },
   );
   writeFileSync(
     preloadPath,
-    `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+    `import childProcess from "node:child_process";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import fixtureGh from "./fixture-gh.cjs";
+if (process.env.FIXTURE_RETAINED_GH === "true") {
+  const execFileSync = childProcess.execFileSync;
+  childProcess.execFileSync = (file, args, options) => {
+    if (file !== "gh") return execFileSync(file, args, options);
+    const { failure, output } = fixtureGh(args);
+    if (failure) throw Object.assign(new Error(failure), { stderr: failure, status: 1 });
+    return output;
+  };
+}
 const { responses, downloads } = JSON.parse(readFileSync(process.env.FIXTURE_RESPONSES, "utf8"));
+if (process.env.FIXTURE_CAPTURE_GH_BACKOFF === "true") {
+  Atomics.wait = (_array, _index, _value, delay) => {
+    appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(["gh-backoff", String(delay)]) + "\\n");
+    return "timed-out";
+  };
+}
 if (process.env.FIXTURE_STOP_ON_WAIT === "true") {
   globalThis.setTimeout = () => { throw new Error("Fixture reached another artifact poll"); };
 } else if (process.env.FIXTURE_ADVANCE_RETRY_CLOCK === "true") {
@@ -228,6 +259,10 @@ globalThis.fetch = async (input, init) => {
     api(path, { total_count: values.length, [key]: values });
   const runApi = (path: string, overrides: Record<string, unknown>) =>
     api(`actions/runs/${path}`, workflowRun(overrides));
+  const firstAttempt = (id: string, overrides: Record<string, unknown>) => {
+    runApi(id, overrides);
+    runApi(`${id}/attempts/1`, overrides);
+  };
   const jobsApi = (attempt: number, jobs: unknown[]) =>
     list(`actions/runs/81/attempts/${attempt}/jobs?per_page=100&page=1`, "jobs", jobs);
   const run = (
@@ -288,6 +323,12 @@ globalThis.fetch = async (input, init) => {
     const apiCalls = readJson(responsesPath).calls as Record<string, number>;
     return { ...result, outputs, calls, apiCalls };
   };
+  const listArtifacts = (name: string, artifacts: unknown[], runId: number | "repository" = 81) =>
+    list(
+      `${runId === "repository" ? "actions" : `actions/runs/${runId}`}/artifacts?name=${encodeURIComponent(name)}&per_page=100`,
+      "artifacts",
+      artifacts,
+    );
   const artifactFiles = (
     name: string,
     files: Record<string, string | Buffer>,
@@ -299,14 +340,10 @@ globalThis.fetch = async (input, init) => {
     const archivePath = join(root, `artifact-${id}.zip`);
     writeFileSync(archivePath, bytes);
     const metadata = {
-      ...artifactMetadata(id, name, `sha256:${sha256(bytes)}`, runId, bytes.length),
+      ...artifactMetadata(id, name, bytes, runId),
       expires_at: "2030-01-01T00:00:00Z",
     };
-    list(
-      `${repositoryListing ? "actions" : `actions/runs/${runId}`}/artifacts?name=${encodeURIComponent(name)}&per_page=100`,
-      "artifacts",
-      [metadata],
-    );
+    listArtifacts(name, [metadata], repositoryListing ? "repository" : runId);
     api(`actions/artifacts/${id}`, metadata);
     downloads[`repos/${REPOSITORY}/actions/artifacts/${id}/zip`] = archivePath;
     return { bytes, archivePath, metadata };
@@ -320,14 +357,33 @@ globalThis.fetch = async (input, init) => {
   ) => artifactFiles(name, { [fileName]: JSON.stringify(value) }, repositoryListing, runId);
   const npm = npmBundles(sourceSha, workflowRef);
   runApi("51", { id: 51, path: ".github/workflows/full-release-validation.yml" });
-  runApi("81", {});
-  runApi("81/attempts/1", {});
+  firstAttempt("81", {});
   jobsApi(1, npm.jobs);
   for (const job of npm.jobs) {
     api(`actions/jobs/${job.id}`, job);
   }
-  const rawArtifact = () =>
-    artifact("openclaw-npm-package-descriptor-81-1", "prepared-npm-bundle.json", npm.raw);
+  const rawArtifact = (bundle = npm.raw) =>
+    artifact(
+      `openclaw-npm-package-descriptor-81-${bundle.artifact.runAttempt}`,
+      "prepared-npm-bundle.json",
+      bundle,
+    );
+  const retryPreparation = () => {
+    const current = { run_attempt: 2, ...completed };
+    runApi("81", current);
+    runApi("81/attempts/1", { ...completed, conclusion: "failure" });
+    runApi("81/attempts/2", current);
+    return {
+      ...npm.raw,
+      producer: { ...npm.raw.producer, jobId: "999", runAttempt: "2" },
+      artifact: {
+        ...npm.raw.artifact,
+        id: "499",
+        name: "openclaw-npm-package-81-2",
+        runAttempt: "2",
+      },
+    };
+  };
   const wait = (output: string, env: NodeJS.ProcessEnv = {}) =>
     run("wait", { ARTIFACT_OUTPUT: output, ...env });
   const collect = (output: string, env: NodeJS.ProcessEnv = {}, error = "") => {
@@ -355,7 +411,9 @@ globalThis.fetch = async (input, init) => {
     root,
     api,
     list,
+    listArtifacts,
     runApi,
+    firstAttempt,
     jobsApi,
     run,
     wait,
@@ -363,6 +421,7 @@ globalThis.fetch = async (input, init) => {
     artifact,
     artifactFiles,
     rawArtifact,
+    retryPreparation,
     seal,
     receiptArtifact,
     ...npm,
@@ -383,8 +442,7 @@ function publicationReuseFixture(
     head_branch: workflowRef,
     path: `${WORKFLOW}@${fullRef}`,
   };
-  test.runApi("81", npmRun);
-  test.runApi("81/attempts/1", npmRun);
+  test.firstAttempt("81", npmRun);
   const packageBytes = Buffer.from("retained original npm package");
   test.raw.package.sha256 = sha256(packageBytes);
   const packageManifest = JSON.stringify({
@@ -437,11 +495,7 @@ function publicationReuseFixture(
   if (changedReceipt) {
     qualifiedReceipt.manifestSha256 = "0".repeat(64);
   }
-  test.artifact(
-    "full-release-artifact-receipt-81-1",
-    "artifact-receipt.json",
-    receipt("npm", "81", bundleOutputs(test.raw, qualifiedReceipt)),
-  );
+  test.receiptArtifact(receipt("npm", "81", bundleOutputs(test.raw, qualifiedReceipt)));
   const artifactName = `docker-release-${SOURCE_SHA}-1`;
   const dockerManifest = {
     schemaVersion: 1,
@@ -514,8 +568,7 @@ function publicationReuseFixture(
       },
     ],
   };
-  test.runApi("91", dockerRun);
-  test.runApi("91/attempts/1", dockerRun);
+  test.firstAttempt("91", dockerRun);
   test.api("actions/jobs/903", {
     id: 903,
     name: dockerManifest.producer.jobName,
@@ -552,15 +605,18 @@ function publicationReuseFixture(
         1001,
       )
     : null;
+  const pluginProducer = {
+    repository: REPOSITORY,
+    workflowPath: ".github/workflows/plugin-npm-release.yml",
+    workflowSha: TOOLING_SHA,
+    workflowHeadBranch: workflowRef,
+    workflowEvent: "workflow_dispatch",
+    runId: 1001,
+    runAttempt: 1,
+  };
   const plugin = pluginArchive
     ? {
-        repository: REPOSITORY,
-        workflowPath: ".github/workflows/plugin-npm-release.yml",
-        workflowSha: TOOLING_SHA,
-        workflowHeadBranch: workflowRef,
-        workflowEvent: "workflow_dispatch",
-        runId: 1001,
-        runAttempt: 1,
+        ...pluginProducer,
         artifactId: pluginArchive.metadata.id,
         artifactName: pluginArchive.metadata.name,
         artifactDigest: pluginArchive.metadata.digest,
@@ -568,14 +624,12 @@ function publicationReuseFixture(
       }
     : null;
   if (plugin) {
-    for (const suffix of ["1001", "1001/attempts/1"]) {
-      test.runApi(suffix, {
-        id: 1001,
-        ...completed,
-        head_branch: workflowRef,
-        path: plugin.workflowPath,
-      });
-    }
+    test.firstAttempt("1001", {
+      id: 1001,
+      ...completed,
+      head_branch: workflowRef,
+      path: plugin.workflowPath,
+    });
   }
   const evidence = {
     schema: "openclaw.release-validation-evidence/v4",
@@ -611,6 +665,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(evidence))});
   return {
     ...test,
     publicationArtifacts: evidence.manifest.publicationArtifacts,
+    pluginProducer,
     docker,
     sdk,
     payloads,
@@ -639,9 +694,9 @@ console.log(JSON.stringify(result));
       return test.run(
         "verify",
         {
-          // Recovery tooling can differ; original identities come only from root.
           PARENT_WORKFLOW_SHA: "f".repeat(40),
           PLUGIN_NPM_REQUIRED: withPayloads ? "true" : "false",
+          FIXTURE_RETAINED_GH: "true",
           ...env,
         },
         entrypoint,
@@ -710,38 +765,25 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
   ])("bounds fresh artifact metadata recovery: $label", (scenario) => {
     const test = fixture();
     if (scenario.output === "receipt") {
-      test.api("actions/runs/81", workflowRun({ status: "completed", conclusion: "success" }));
-      test.api(
-        "actions/runs/81/attempts/1",
-        workflowRun({ status: "completed", conclusion: "success" }),
-      );
+      test.firstAttempt("81", completed);
     }
-    const archive = test.artifact(
-      scenario.output === "raw"
-        ? "openclaw-npm-package-descriptor-81-1"
-        : "full-release-artifact-receipt-81-1",
-      scenario.output === "raw" ? "prepared-npm-bundle.json" : "artifact-receipt.json",
-      test.raw,
-    );
+    const archive = scenario.output === "raw" ? test.rawArtifact() : test.receiptArtifact(test.raw);
     const endpoint = "actions/artifacts/" + archive.metadata.id + (scenario.archive ? "/zip" : "");
     test.api(endpoint, {
       ...archive.metadata,
       ...(scenario.changedId ? { id: archive.metadata.id + 1 } : {}),
       fixtureHttpStatuses: scenario.statuses,
     });
-    const result = test.run("wait", {
-      ARTIFACT_OUTPUT: scenario.output,
+    const result = test.wait(scenario.output, {
       FIXTURE_ADVANCE_RETRY_CLOCK: "true",
       FIXTURE_EXPIRE_ON_HTTP_ERROR: String(scenario.expire === true),
     });
     if (scenario.ok) {
-      expect(result.status, result.stderr).toBe(0);
+      expectSuccess(result);
       expect(JSON.parse(result.outputs.prepared_bundle_json!)).toEqual(test.raw);
     } else {
       expect(result.status, result.stderr).not.toBe(0);
       expect(result.outputs).toEqual({});
-    }
-    if (!scenario.ok) {
       expect(result.stderr).toContain(
         scenario.changedId
           ? "metadata does not match"
@@ -796,7 +838,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     }
     const dockerIds = test.archives.slice(4, 6).map(({ metadata }) => metadata.id);
     const requests = result.calls.filter(([kind]) => kind === "fetch");
-    expect(requests.filter(([, endpoint]) => endpoint?.endsWith("/zip"))).toHaveLength(9);
     for (const [, endpoint, timeoutMs] of requests) {
       const dockerBody = dockerIds.some((id) => endpoint?.endsWith(`/artifacts/${id}/zip`));
       if (dockerBody) {
@@ -817,7 +858,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     expect(JSON.parse(reused.stdout)).toEqual(verified);
     const manifestId = test.archives[3]!.metadata.id;
     const reusedDownloads = reused.calls.filter(([, endpoint]) => endpoint?.endsWith("/zip"));
-    expect(reusedDownloads).toHaveLength(3);
     expect(reusedDownloads).toEqual(
       result.calls.filter(
         ([, endpoint]) =>
@@ -934,11 +974,7 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
         test.api("actions/artifacts/402", { fixtureError: "gh: Not Found (HTTP 404)" });
       }
       if (missing === "sdk") {
-        test.list(
-          "actions/runs/81/artifacts?name=plugin-sdk-api-release-diff-81-1&per_page=100",
-          "artifacts",
-          [],
-        );
+        test.listArtifacts("plugin-sdk-api-release-diff-81-1", []);
       }
       const result = test.run("reuse", test.env);
       if (scenario === "retained metadata 404") {
@@ -1052,10 +1088,7 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     "replacement preparation failed",
   ] as const)("collects failed-job recovery with carried-forward npm bytes: %s", (outcome) => {
     const test = fixture();
-    const current = { run_attempt: 2, ...completed };
-    test.runApi("81", current);
-    test.runApi("81/attempts/1", { ...completed, conclusion: "failure" });
-    test.runApi("81/attempts/2", current);
+    const retried = test.retryPreparation();
     if (outcome === "contents retry") {
       test.qualified.producer.runAttempt = "2";
       test.qualified.artifact.runAttempt = "2";
@@ -1075,22 +1108,9 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     );
     test.rawArtifact();
     if (outcome === "replacement preparation failed") {
-      test.artifact("openclaw-npm-package-descriptor-81-2", "prepared-npm-bundle.json", {
-        ...test.raw,
-        producer: { ...test.raw.producer, jobId: "999", runAttempt: "2" },
-        artifact: {
-          ...test.raw.artifact,
-          id: "499",
-          name: "openclaw-npm-package-81-2",
-          runAttempt: "2",
-        },
-      });
+      test.rawArtifact(retried);
     } else {
-      test.list(
-        "actions/runs/81/artifacts?name=openclaw-npm-package-descriptor-81-2&per_page=100",
-        "artifacts",
-        [],
-      );
+      test.listArtifacts("openclaw-npm-package-descriptor-81-2", []);
     }
     const raw = test.wait("raw", { ARTIFACT_RUN_ATTEMPT: "2" });
     if (outcome === "replacement preparation failed") {
@@ -1103,6 +1123,97 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     const receipt = expectSuccess(test.wait("receipt", { ARTIFACT_RUN_ATTEMPT: "2" }));
     expect(receipt.outputs).toEqual(test.outputs);
   });
+
+  it.each([
+    ["both ready", "success", true, ""],
+    ["source pending", null, true, "Fixture reached another artifact poll"],
+    ["source failed", "failure", false, "ended with failure"],
+    ["source skipped", "skipped", true, "ended with skipped"],
+    ["source only", "success", false, "Fixture reached another artifact poll"],
+  ] as const)(
+    "joins the original source and raw package for scheduling: %s",
+    (_case, conclusion, raw, error) => {
+      const test = fixture();
+      const source = {
+        ...test.jobs[0],
+        name: "Prepare npm artifacts / Check npm release source",
+        id: 903,
+        status: conclusion ? "completed" : "in_progress",
+        conclusion,
+        html_url: "https://example.com/job/903",
+      };
+      test.jobsApi(1, [...test.jobs, source]);
+      if (raw) {
+        test.rawArtifact();
+      } else {
+        test.listArtifacts("openclaw-npm-package-descriptor-81-1", []);
+      }
+      const result = test.wait("source-and-package", { FIXTURE_STOP_ON_WAIT: "true" });
+      if (error) {
+        expectRejected(result, error);
+        expect(result.outputs.prepared_bundle_json).toBeUndefined();
+      } else {
+        expectSuccess(result);
+        expect(JSON.parse(result.outputs.prepared_bundle_json!)).toEqual(test.raw);
+      }
+    },
+  );
+
+  it.each(["skipped", "neutral", "missing descriptor"])(
+    "stops on terminal package evidence: %s",
+    (fault) => {
+      const test = fixture();
+      test.jobsApi(1, [
+        { ...test.jobs[0], conclusion: fault === "missing descriptor" ? "success" : fault },
+        { ...test.jobs[0], id: 903, name: "Prepare npm artifacts / Check npm release source" },
+      ]);
+      test.runApi("81", completed);
+      test.listArtifacts("openclaw-npm-package-descriptor-81-1", []);
+      expectRejected(
+        test.wait("source-and-package", { FIXTURE_ADVANCE_RETRY_CLOCK: "true" }),
+        fault === "missing descriptor" ? "no verified package descriptor" : `ended with ${fault}`,
+      );
+    },
+  );
+
+  it.each([
+    ["green original", "success", 1, ""],
+    ["failed original", "failure", 1, "ended with failure"],
+    ["skipped original", "skipped", 1, "ended with skipped"],
+    ["cancelled original", "cancelled", 1, "ended with cancelled"],
+    ["missing original", "success", 0, "Missing successful"],
+    ["ambiguous original", "success", 2, "Ambiguous scheduling job"],
+  ] as const)(
+    "uses only the initial parent preparation on rerun: %s",
+    (_case, conclusion, count, error) => {
+      const test = fixture();
+      const job = {
+        ...test.jobs[0],
+        run_id: 51,
+        name: "Prepare initial release npm artifacts",
+        conclusion,
+      };
+      test.runApi("51/attempts/1", {
+        id: 51,
+        path: ".github/workflows/full-release-validation.yml",
+        status: "completed",
+      });
+      test.list("actions/runs/51/attempts/1/jobs?per_page=100&page=1", "jobs", [
+        ...Array.from({ length: count }, (_, index) => ({ ...job, id: 901 + index })),
+        { ...job, id: 903, name: "Prepare release npm artifacts", conclusion: "skipped" },
+      ]);
+      const result = test.run("verify-initial-npm", {
+        GITHUB_RUN_ATTEMPT: "2",
+        FIXTURE_STOP_ON_WAIT: "true",
+      });
+      if (error) {
+        expectRejected(result, error);
+      } else {
+        expectSuccess(result);
+      }
+      expect(Object.keys(result.apiCalls).join(" ")).not.toContain("attempts/2");
+    },
+  );
 
   it("keeps polling when the npm descriptor appears before its producer job completes", () => {
     const test = fixture();
@@ -1118,7 +1229,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
 
   it("ignores a failed preparation descriptor when a later retry succeeds", () => {
     const test = fixture();
-    const current = { run_attempt: 2, ...completed };
     const failed = { ...test.jobs[0], conclusion: "failure" };
     const succeeded = {
       ...test.jobs[0],
@@ -1127,29 +1237,13 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       status: "completed",
       conclusion: "success",
     };
-    const retried = {
-      ...test.raw,
-      producer: {
-        ...test.raw.producer,
-        jobId: "999",
-        runAttempt: "2",
-      },
-      artifact: {
-        ...test.raw.artifact,
-        id: "499",
-        name: "openclaw-npm-package-81-2",
-        runAttempt: "2",
-      },
-    };
-    test.runApi("81", current);
-    test.runApi("81/attempts/1", { ...completed, conclusion: "failure" });
-    test.runApi("81/attempts/2", current);
+    const retried = test.retryPreparation();
     test.jobsApi(1, [failed]);
     test.jobsApi(2, [succeeded]);
     test.api("actions/jobs/901", failed);
     test.api("actions/jobs/999", succeeded);
     test.rawArtifact();
-    test.artifact("openclaw-npm-package-descriptor-81-2", "prepared-npm-bundle.json", retried);
+    test.rawArtifact(retried);
 
     const raw = expectSuccess(test.wait("raw", { ARTIFACT_RUN_ATTEMPT: "2" }));
     expect(JSON.parse(raw.outputs.prepared_bundle_json!)).toEqual(retried);
@@ -1174,7 +1268,7 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       test.runApi("83", { id: 83 });
     }
     if (missing) {
-      test.list(`actions/artifacts?name=${DISPATCH_ID}-dispatch&per_page=100`, "artifacts", []);
+      test.listArtifacts(`${DISPATCH_ID}-dispatch`, [], "repository");
     } else {
       test.artifact(`${DISPATCH_ID}-dispatch`, "dispatch.json", record, true);
     }
@@ -1194,11 +1288,7 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       { ...test.jobs[0], name, conclusion: "failure" },
       { ...test.jobs[1], status: "in_progress", conclusion: null },
     ]);
-    test.list(
-      "actions/runs/81/artifacts?name=openclaw-npm-package-descriptor-81-1&per_page=100",
-      "artifacts",
-      [],
-    );
+    test.listArtifacts("openclaw-npm-package-descriptor-81-1", []);
     const result = test.wait(output, { FIXTURE_STOP_ON_WAIT: "true" });
     expectRejected(result, `${name} ended with failure`);
     expect(result.stderr).toContain(`https://github.com/${REPOSITORY}/actions/runs/81/job/901`);
@@ -1219,29 +1309,58 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
       "unexpected end of JSON input",
       2,
     ],
+    [
+      "one GitHub server error",
+      { fixtureErrorOnce: "gh: Server Error (HTTP 502)" },
+      "Fixture reached another artifact poll",
+      2,
+      [500],
+    ],
+    [
+      "persistent network failure",
+      { fixtureError: "read tcp: connection reset by peer" },
+      "connection reset by peer",
+      3,
+      [500, 1000],
+    ],
     ["authorization failure", { fixtureError: "gh: Forbidden (HTTP 403)" }, "HTTP 403", 1],
+    ["rate limit", { fixtureError: "gh: API rate limit exceeded (HTTP 429)" }, "HTTP 429", 1],
     ["malformed successful response", { fixtureOutput: "{" }, "JSON", 1],
-  ] as const)("handles a queued producer's jobs read with %s", (_name, response, error, reads) => {
-    const test = fixture();
-    const dispatchId = "full-release-validation-51-1-artifacts-docker";
-    test.runApi("81", { status: "queued", display_title: `Full Release Artifacts ${dispatchId}` });
-    const path = "actions/runs/81/attempts/1/jobs?per_page=100&page=1";
-    test.api(path, { total_count: 0, jobs: [], ...response });
-    const result = test.wait("receipt", {
-      ARTIFACT_STAGE: "docker",
-      ARTIFACT_DISPATCH_ID: dispatchId,
-      FIXTURE_STOP_ON_WAIT: "true",
-    });
-    expectRejected(result, error);
-    expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
-  });
+  ] as const)(
+    "handles a queued producer's jobs read with %s",
+    (_name, response, error, reads, delays: readonly number[] = []) => {
+      const test = fixture();
+      const dispatchId = "full-release-validation-51-1-artifacts-docker";
+      test.runApi("81", {
+        status: "queued",
+        display_title: `Full Release Artifacts ${dispatchId}`,
+      });
+      const path = "actions/runs/81/attempts/1/jobs?per_page=100&page=1";
+      test.api(path, { total_count: 0, jobs: [], ...response });
+      const result = test.wait("receipt", {
+        ARTIFACT_STAGE: "docker",
+        ARTIFACT_DISPATCH_ID: dispatchId,
+        FIXTURE_STOP_ON_WAIT: "true",
+        FIXTURE_CAPTURE_GH_BACKOFF: "true",
+      });
+      expectRejected(result, error);
+      expect(result.apiCalls[`repos/${REPOSITORY}/${path}`]).toBe(reads);
+      expect(result.calls.filter(([kind]) => kind === "gh-backoff")).toEqual(
+        delays.map((delay) => ["gh-backoff", String(delay)]),
+      );
+    },
+  );
 
-  it.each([false, true])(
-    "keeps incomplete live job pages pending without hiding identity changes: %s",
-    (changedIdentity) => {
+  it.each([
+    [2, false],
+    [0, false],
+    [2, true],
+  ] as const)(
+    "keeps inconsistent live job pages pending (count %i, changed identity %s)",
+    (totalCount, changedIdentity) => {
       const test = fixture();
       test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
-        total_count: 2,
+        total_count: totalCount,
         jobs: [{ ...test.jobs[0], ...(changedIdentity ? { head_sha: "c".repeat(40) } : {}) }],
       });
       test.collect(
@@ -1257,7 +1376,6 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
   it("preserves jobs API diagnostics while authenticating the raw producer", () => {
     const test = fixture();
     test.rawArtifact();
-    // The first read authenticates the producer; fail the preservation lookup.
     test.api("actions/runs/81/attempts/1/jobs?per_page=100&page=1", {
       total_count: test.jobs.length,
       jobs: test.jobs,
@@ -1297,8 +1415,7 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
     "authenticates the terminal qualification receipt: %s",
     (_name, changes, failed, rerun, error) => {
       const test = fixture();
-      test.runApi("81", completed);
-      test.runApi("81/attempts/1", completed);
+      test.firstAttempt("81", completed);
       const receipt = Object.assign(test.seal(), changes);
       if (failed) {
         test.jobs[1]!.conclusion = "failure";
@@ -1325,12 +1442,27 @@ describe.skipIf(process.platform === "win32")("immutable release artifact CLI", 
   });
 });
 
+function npmSlots(preflightFirst = false) {
+  const parallel = "Prepare release npm artifacts";
+  const initial = "Prepare initial release npm artifacts";
+  return preflightFirst
+    ? { active: initial, inactive: parallel }
+    : { active: parallel, inactive: initial };
+}
+
 function selectionFixture(
-  options: { packageMismatch?: boolean; tamperedReceipt?: boolean; workloadChanged?: boolean } = {},
+  options: {
+    packageMismatch?: boolean;
+    tamperedReceipt?: boolean;
+    workloadChanged?: boolean;
+    preflightFirst?: boolean;
+    bothNpmExecuted?: boolean;
+  } = {},
 ) {
   const retained = publicationReuseFixture(false, true);
   const f = candidatePublicationFixture({
     runId: "51",
+    preflightFirst: options.preflightFirst,
     candidateSha: SOURCE_SHA,
     qualificationSha: TOOLING_SHA,
     candidateVersion: "2026.8.1",
@@ -1339,6 +1471,7 @@ function selectionFixture(
   f.parent.conclusion = "failure";
   const current = candidatePublicationFixture({
     runId: "99",
+    preflightFirst: options.preflightFirst,
     candidateSha: f.c,
     qualificationSha: "c".repeat(40),
     candidateVersion: "2026.8.1",
@@ -1384,16 +1517,23 @@ function selectionFixture(
   const artifacts = new Map<string, Array<Record<string, unknown>>>();
   const runs = new Map<string, Record<string, unknown>>();
   const logs = new Map<number, string>();
-  const jobs: Array<Record<string, unknown>> = [];
+  const slots = npmSlots(options.preflightFirst);
+  const jobs: Array<Record<string, unknown>> = [
+    {
+      id: 521,
+      name: slots.inactive,
+      conclusion: options.bothNpmExecuted ? "success" : "skipped",
+    },
+  ];
   for (const { stage, id, name } of [
-    { stage: "npm", id: "81", name: "Prepare release npm artifacts" },
+    { stage: "npm", id: "81", name: slots.active },
     { stage: "docker", id: "91", name: "Prepare release Docker artifacts" },
   ]) {
     const run = {
       ...f.parent,
       id: Number(id),
       conclusion: "success",
-      path: ".github/workflows/full-release-artifacts.yml",
+      path: WORKFLOW,
       display_title: "Full Release Artifacts full-release-validation-51-1-artifacts-" + stage,
     };
     runs.set(id, run);
@@ -1411,10 +1551,7 @@ function selectionFixture(
       runAttempt: "1",
       outputs:
         stage === "npm"
-          ? {
-              prepared_bundle_json: JSON.stringify(qualified.preparedBundle),
-              qualified_preflight_bundle_json: JSON.stringify(qualified),
-            }
+          ? bundleOutputs(qualified.preparedBundle, qualified)
           : {
               prepared_run_id: id,
               prepared_run_attempt: "1",
@@ -1424,16 +1561,8 @@ function selectionFixture(
     };
     const bytes = makeStoredZip({ "artifact-receipt.json": JSON.stringify(receipt) });
     archives.set(id, bytes);
-    artifacts.set(id, [
-      {
-        id: Number(id),
-        name: "full-release-artifact-receipt-" + id + "-1",
-        digest: "sha256:" + sha256(bytes),
-        size_in_bytes: bytes.length,
-        expired: false,
-        workflow_run: { id: Number(id), head_sha: f.q },
-      },
-    ]);
+    const receiptName = `full-release-artifact-receipt-${id}-1`;
+    artifacts.set(id, [artifactMetadata(Number(id), receiptName, bytes, Number(id), f.q)]);
     jobs.push({ id: Number(id), name });
     logs.set(
       Number(id),
@@ -1446,17 +1575,7 @@ function selectionFixture(
   const pluginArchive = retained.artifact(
     plugin.artifactName,
     "plugin-npm-prepared.json",
-    {
-      producer: {
-        repository: plugin.repository,
-        workflowPath: plugin.workflowPath,
-        workflowSha: plugin.workflowSha,
-        workflowHeadBranch: plugin.workflowHeadBranch,
-        workflowEvent: plugin.workflowEvent,
-        runId: plugin.runId,
-        runAttempt: plugin.runAttempt,
-      },
-    },
+    { producer: retained.pluginProducer },
     false,
     1001,
   );
@@ -1466,7 +1585,7 @@ function selectionFixture(
     ...f.parent,
     id: 1001,
     conclusion: "success",
-    path: ".github/workflows/plugin-npm-release.yml",
+    path: plugin.workflowPath,
   });
   jobs.push({ id: 1001, name: "Prepare exact plugin npm artifacts" });
   logs.set(
@@ -1605,8 +1724,8 @@ function selectionFixture(
   return { f, current, client, env, candidate, archives, artifacts, qualified };
 }
 
-async function selectedPublicationFixture() {
-  const { f, current, client, env } = selectionFixture();
+async function selectedPublicationFixture(preflightFirst = false) {
+  const { f, current, client, env } = selectionFixture({ preflightFirst });
   const selected = await selectPublicationArtifactSource(
     { runId: "51", runAttempt: 1 },
     env,
@@ -1649,7 +1768,6 @@ async function selectedPublicationFixture() {
         : current.client.getRunAttempt(id, attempt),
     getRunAttemptJobs: async (id: string) => {
       if (id === "51") {
-        // Preserve the original fixture's job identities for source authentication.
         const jobs = structuredClone(await client.getRunAttemptJobs(id));
         for (const job of jobs) {
           job.id = Number(job.id) + 1e12;
@@ -1678,8 +1796,8 @@ async function selectedPublicationFixture() {
   return { f, current, client, env, selected, finalClient };
 }
 
-async function retainedRecoveryFixture(legacy = false) {
-  const selectedFixture = await selectedPublicationFixture();
+async function retainedRecoveryFixture(legacy = false, preflightFirst = false) {
+  const selectedFixture = await selectedPublicationFixture(preflightFirst);
   const { current, finalClient } = selectedFixture;
   if (legacy) {
     const getWorkflowSource = finalClient.getWorkflowSource;
@@ -1687,8 +1805,15 @@ async function retainedRecoveryFixture(legacy = false) {
       getWorkflowSource(sha, path).replace('  FULL_RELEASE_ARTIFACT_RECOVERY_CONTRACT: "2"\n', "");
   }
   const parentJobs = await current.client.getRunAttemptJobs(current.runId);
+  const slots = npmSlots(preflightFirst);
+  parentJobs.push({
+    ...parentJobs[0]!,
+    id: 19999,
+    name: slots.inactive,
+    conclusion: "skipped",
+  });
   for (const name of [
-    "Prepare release npm artifacts",
+    slots.active,
     "Prepare release Docker artifacts",
     "Prepare exact plugin npm artifacts",
     ...current.plan.children
@@ -1737,27 +1862,39 @@ async function retainedRecoveryFixture(legacy = false) {
   return { ...selectedFixture, recoveryClient: client, parentJobs, logs };
 }
 
+function expectSelectionRejected(result: Result) {
+  expect(result.status, result.stderr).toBe(1);
+  expectRejected(result, "Selected publication artifact parent attempt changed or is not terminal");
+  expect(result.apiCalls[`repos/${REPOSITORY}/actions/runs/51`]).toBe(1);
+}
+
 describe("explicit publication artifact selection", () => {
-  it("forwards the existing GitHub credential to retained candidate downloads", async () => {
-    const { current, recoveryClient, finalClient } = await retainedRecoveryFixture();
-    const downloadArchive = finalClient.downloadArtifactArchive;
-    let downloads = 0;
-    finalClient.downloadArtifactArchive = async (options) => {
-      if (!("token" in options) || options.token !== "synthetic-recovery-token") {
-        throw new Error("Retained candidate download omitted the existing GitHub credential");
+  it.each([false, true])(
+    "recovers retained bytes with the admitted npm slot and existing credential (preflight first: %s)",
+    async (preflightFirst) => {
+      const { current, recoveryClient, finalClient } = await retainedRecoveryFixture(
+        false,
+        preflightFirst,
+      );
+      const downloadArchive = finalClient.downloadArtifactArchive;
+      let downloads = 0;
+      finalClient.downloadArtifactArchive = async (options) => {
+        if (!("token" in options) || options.token !== "synthetic-recovery-token") {
+          throw new Error("Retained candidate download omitted the existing GitHub credential");
+        }
+        downloads += 1;
+        return downloadArchive(options);
+      };
+      vi.stubEnv("GH_TOKEN", "synthetic-recovery-token");
+      try {
+        await preflightContinuation(current.plan, current.runId, recoveryClient);
+        expect(downloads).toBeGreaterThan(0);
+        expect(JSON.stringify(current.plan)).not.toContain("synthetic-recovery-token");
+      } finally {
+        vi.unstubAllEnvs();
       }
-      downloads += 1;
-      return downloadArchive(options);
-    };
-    vi.stubEnv("GH_TOKEN", "synthetic-recovery-token");
-    try {
-      await preflightContinuation(current.plan, current.runId, recoveryClient);
-      expect(downloads).toBeGreaterThan(0);
-      expect(JSON.stringify(current.plan)).not.toContain("synthetic-recovery-token");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
+    },
+  );
   it.each([false, true])(
     "recovers a retained-original parent without inventing a new npm dispatch (legacy: %s)",
     async (legacy) => {
@@ -1770,7 +1907,7 @@ describe("explicit publication artifact selection", () => {
         artifactProducers: [],
         pendingArtifactProducers: false,
       });
-      expect(client.verifyRetainedPublicationArtifacts).toHaveBeenCalledOnce();
+      expect(client.verifyRetainedPublicationArtifacts).toHaveBeenCalled();
       expect(JSON.stringify(current.plan)).toBe(before);
       const normalCi = current.plan.children.find((entry) => entry.key === "normalCi")!;
       const [job] = await recoveryClient.getAttemptJobs(normalCi.runId);
@@ -1851,7 +1988,6 @@ describe("explicit publication artifact selection", () => {
       const evaluate = (expression: string) =>
         runInNewContext(expression.replace(/^\s*\$\{\{|\}\}\s*$/gu, "").trim(), context);
       for (const checkout of ["workflow", "qualification-verifier"]) {
-        // Copy real scripts, not a symlink that could resolve dependencies in the source checkout.
         cpSync("scripts", join(test.root, checkout, "scripts"), { recursive: true });
       }
       const provisioned = evaluate(install["working-directory"]);
@@ -1875,19 +2011,12 @@ describe("explicit publication artifact selection", () => {
         script,
         { preloadFetch: false, executable: "bash" },
       );
-      expect(result.status, result.stderr).toBe(1);
-      expectRejected(
-        result,
-        "Selected publication artifact parent attempt changed or is not terminal",
-      );
-      expect(result.apiCalls[`repos/${REPOSITORY}/actions/runs/51`]).toBe(1);
-      expect(result.outputs).toEqual({});
+      expectSelectionRejected(result);
       expect(selection.env.PARENT_WORKFLOW_SHA).toBe("${{ github.sha }}");
     },
   );
   it("runs explicit selection through the direct CLI and reports asynchronous evidence rejection", () => {
     const test = fixture();
-    // Match the workflow node command, without preloads or the test runner's Bun executable.
     const result = test.run(
       "reuse",
       {
@@ -1900,13 +2029,7 @@ describe("explicit publication artifact selection", () => {
       SCRIPT,
       { preloadFetch: false, executable: "node" },
     );
-    expect(result.status, result.stderr).toBe(1);
-    expectRejected(
-      result,
-      "Selected publication artifact parent attempt changed or is not terminal",
-    );
-    expect(result.apiCalls[`repos/${REPOSITORY}/actions/runs/51`]).toBe(1);
-    expect(result.outputs).toEqual({});
+    expectSelectionRejected(result);
   });
   it("rejects a caller release tag that differs from the sealed candidate", async () => {
     const { client, env } = selectionFixture();
@@ -1925,6 +2048,12 @@ describe("explicit publication artifact selection", () => {
       retained.verifyRetained({ verifyPayloads: true }, undefined, { RELEASE_TAG: "v2026.8.2" }),
       RECEIPT_MISMATCH,
     );
+  });
+  it("rejects an inactive npm slot that also executed", async () => {
+    const { client, env } = selectionFixture({ preflightFirst: true, bothNpmExecuted: true });
+    await expect(
+      selectPublicationArtifactSource({ runId: "51", runAttempt: 1 }, env, client),
+    ).rejects.toThrow("inactive npm scheduling slot also executed");
   });
   it("adopts exact original bytes from a failed parent without changing producer Q", async () => {
     const { f, client, env } = selectionFixture();

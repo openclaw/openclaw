@@ -11,7 +11,6 @@ const sourceWorker = resolveRuntimeWorkerUrl(workerDeclaration);
 
 export async function prepareCandidateAuthorityRuntime(root: string) {
   let installedRoot: string | undefined;
-  // Standalone Vitest/watch keeps its documented source execution path.
   if (!sourceWorker.pathname.endsWith(".ts")) {
     const preparedRoot = fileURLToPath(new URL("../../", sourceWorker));
     await fs.promises.cp(path.join(preparedRoot, "dist"), path.join(root, "dist"), {
@@ -38,8 +37,6 @@ export async function prepareCandidateAuthorityRuntime(root: string) {
       await link(source, entry.name, (await fs.promises.stat(source)).isDirectory());
     }
     await link(root, "openclaw", true);
-    // Doctor resolves its loaded module's package before argv/cwd. A package
-    // boundary prevents it from finding and rebuilding the source checkout's UI.
     await fs.promises.copyFile(path.resolve("package.json"), path.join(root, "package.json"));
     installedRoot = root;
   }
@@ -67,7 +64,6 @@ export async function prepareCandidateAuthorityRuntime(root: string) {
   };
 }
 
-/** The installed-package adapters load real candidate owners; only their I/O is observed. */
 export function writeCandidateAuthorityEntrypoints(params: {
   runtime: Awaited<ReturnType<typeof prepareCandidateAuthorityRuntime>>;
   root: string;
