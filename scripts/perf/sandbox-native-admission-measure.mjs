@@ -460,6 +460,7 @@ async function measured(name, sessionKey, expected) {
     row && row.workspaceSource === "managed-worktree",
     "Managed-worktree registration missing",
   );
+  assert.equal(row.sessionKey, expected.sessionKey, "Private runtime session registration changed");
   assert.equal(row.workspaceDir, expected.workspaceDir);
   assert(
     row.lastUsedAtMs >= startedAtMs,
@@ -773,6 +774,7 @@ for line in sys.stdin:
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
       }
       await assertPreserved(saved);
+      const allCommands = commands().filter((command) => command.trace === gatewayTrace);
       const row = {
         type: "sample",
         backend,
@@ -783,7 +785,8 @@ for line in sys.stdin:
         readyResources,
         first,
         warm,
-        allCounts: counts(commands().filter((command) => command.trace === gatewayTrace)),
+        allCounts: counts(allCommands),
+        allEngineMs: allCommands.reduce((total, command) => total + command.ms, 0),
         load: os.loadavg(),
       };
       samples.push(row);
@@ -904,12 +907,7 @@ for line in sys.stdin:
     await fs.rm(path.join(proof, "measure"));
   }
   const summary = {};
-  const operations = new Set(
-    samples.flatMap((sample) =>
-      [sample.first, ...sample.warm].flatMap((turn) => Object.keys(turn.counts)),
-    ),
-  );
-  operations.delete("inspect");
+  const operations = new Set(samples.flatMap((sample) => Object.keys(sample.allCounts)));
   for (const arm of samples.length ? ["before", "after"] : []) {
     const a = samples.filter((x) => x.arm === arm);
     summary[arm] = {
@@ -926,6 +924,7 @@ for line in sys.stdin:
       firstRssMiB: stats(a.map((x) => x.first.rssMiB)),
       warmRssMiB: stats(a.flatMap((x) => x.warm.map((y) => y.rssMiB))),
       peakRssMiB: stats(a.map((x) => x.warm.at(-1).peakRssMiB)),
+      allEngineMs: stats(a.map((x) => x.allEngineMs)),
       firstEngineMs: stats(a.map((x) => x.first.engineMs)),
       warmEngineMs: stats(a.flatMap((x) => x.warm.map((y) => y.engineMs))),
       firstInspects: stats(a.map((x) => x.first.counts.inspect ?? 0)),
@@ -936,6 +935,10 @@ for line in sys.stdin:
     };
     for (const operation of operations) {
       const name = operation[0].toUpperCase() + operation.slice(1);
+      summary[arm][`all${name}Calls`] = stats(a.map((x) => x.allCounts[operation] ?? 0));
+      if (operation === "inspect") {
+        continue;
+      }
       summary[arm][`first${name}Calls`] = stats(a.map((x) => x.first.counts[operation] ?? 0));
       summary[arm][`warm${name}Calls`] = stats(
         a.flatMap((x) => x.warm.map((y) => y.counts[operation] ?? 0)),
