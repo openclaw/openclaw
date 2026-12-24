@@ -388,6 +388,13 @@ export async function runWithMemoryHistoryImportAdmission<T>(
     agentId: params.agentId,
     context,
     assertCurrent,
+  }).catch(async (error: unknown) => {
+    const { OperatorRefusalError } = await import("../operator-refusal.js");
+    if (error instanceof OperatorRefusalError) {
+      const { memoryImportResult } = await import("../../agents/knowledge-scribe-scope.js");
+      memoryImportResult.getStore()?.(false, error.message);
+    }
+    throw error;
   });
   try {
     const signal = AbortSignal.any([

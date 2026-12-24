@@ -2532,7 +2532,7 @@ const enSettings = {
         "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
       guide: "How Knowledge works",
       importDetails:
-        "Each agent uses its own model to import saved memories. Your original notes stay in place.",
+        "Each agent’s model imports saved memories and, when enabled, reads past conversations once. Your original notes and chats stay in place.",
       privateChats: "Past private chats aren’t searched automatically.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
