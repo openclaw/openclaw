@@ -104,7 +104,7 @@ type AssembledConnect = {
   authApprovalRuntimeToken: string | undefined;
   authAgentRuntimeIdentityToken: string | undefined;
   resolvedDeviceToken: string | undefined;
-  storedScopes: string[] | undefined;
+  savedAuth: DeviceAuthTokenRecord | null;
   storedToken: string | undefined;
   usingStoredDeviceToken: boolean | undefined;
   persistenceFailed?: boolean;
@@ -259,6 +259,7 @@ export class GatewayClient {
         const assemble = (storedAuth: DeviceAuthTokenRecord | null) => {
           authority.assertCurrent();
           const signedAtMs = challengeTs ?? Date.now();
+          const signInAuth = storedAuth?.persistenceOnly ? null : storedAuth;
           const selectedAuth = selectGatewayConnectAuth({
             token: this.opts.token,
             bootstrapToken: this.opts.bootstrapToken,
@@ -269,8 +270,8 @@ export class GatewayClient {
               ? undefined
               : this.opts.approvalRuntimeToken,
             agentRuntimeIdentityToken: this.opts.agentRuntimeIdentityToken,
-            storedToken: storedAuth?.token,
-            storedScopes: storedAuth?.scopes,
+            storedToken: signInAuth?.token,
+            storedScopes: signInAuth?.scopes,
             pendingDeviceTokenRetry: this.pendingDeviceTokenRetry,
             trustedDeviceTokenRetry: this.isTrustedDeviceRetryEndpoint(),
           });
@@ -399,7 +400,7 @@ export class GatewayClient {
             authApprovalRuntimeToken,
             authAgentRuntimeIdentityToken,
             resolvedDeviceToken,
-            storedScopes,
+            savedAuth: storedAuth,
             storedToken,
             usingStoredDeviceToken,
           };
@@ -451,8 +452,8 @@ export class GatewayClient {
           const tokenRole = authInfo.role ?? role;
           const connectionScopes = authInfo.scopes ?? [];
           const storedScopes =
-            tokenRole === role && authInfo.deviceToken === assembled.storedToken
-              ? assembled.storedScopes
+            tokenRole === role && authInfo.deviceToken === assembled.savedAuth?.token?.trim()
+              ? assembled.savedAuth.scopes
               : undefined;
           const usedSharedAuth = authInfo.method === "token" || authInfo.method === "password";
           const scopes =

@@ -1709,6 +1709,7 @@ describe("GatewayClient connect auth payload", () => {
       loadOriginDeviceTokenMock.mockReturnValue(stored);
       const client = createClientWithIdentity("device-1", () => {}, {
         deviceAuthScope: "wss://one.example/rpc",
+        ...(method === "token" ? { token: "explicit-token" } : {}),
       });
       const { ws, connect } = await startClientAndConnect({ client });
       ws.receive({
