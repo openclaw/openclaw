@@ -1515,6 +1515,30 @@ describe("processGatewayAllowlist", () => {
     expectNoCalls(commitAuthorizationMock, runExecProcessMock, followupMock);
   });
 
+  it.runIf(process.platform !== "win32").each([false, true])(
+    "preserves full-policy timeout execution (headless=%s)",
+    async (headless) => {
+      const command = "node --version";
+      const { invocationPath } = await configurePlanBackedCommand({ command });
+      mockHostPolicy({ hostSecurity: "full", hostAsk: "always", askFallback: "full" });
+      approvalRouteFixture.inline = headless;
+      approvalDecisionMock.mockResolvedValue(null);
+
+      const result = await runGatewayAllowlist({
+        command,
+        security: "full",
+        ask: "always",
+        ...(headless ? { trigger: "cron" } : { turnSourceChannel: "webchat" }),
+      });
+
+      expect(result.deniedResult).toBeUndefined();
+      expect(result.execCommandOverride).toBe(
+        headless ? undefined : `'${invocationPath}' --version`,
+      );
+      expectAuthorization({ source: "ask-fallback", security: "full" });
+    },
+  );
+
   it.each([false, true])(
     "binds a full-policy timeout to the allowlist plan (headless=%s)",
     async (headless) => {

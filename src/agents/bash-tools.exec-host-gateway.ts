@@ -916,7 +916,7 @@ export async function processGatewayAllowlist(
                 decision === null
                   ? fallbackSecurity === "allowlist"
                     ? fallbackEnforcedCommand
-                    : enforcedCommand
+                    : (boundApprovedCommand ?? enforcedCommand)
                   : humanApprovedCommand,
               ),
       };
