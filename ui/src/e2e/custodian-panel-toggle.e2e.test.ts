@@ -332,7 +332,11 @@ suite.define(() => {
       await seedChatSettings(page, suite.server.baseUrl, {
         chatSplitLayout: splitColumns(sessions, 0),
       });
-      await installMockGateway(page, { ...custodianScenario, sessions });
+      await installMockGateway(page, {
+        ...custodianScenario,
+        sessions,
+        featureMethods: [...(custodianScenario.featureMethods ?? []), "sessions.create"],
+      });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, WORK_SESSION_KEY));
       const draft = page.locator("main .agent-chat__composer-combobox textarea:visible");
       await expect.poll(() => draft.count()).toBe(1);
@@ -359,6 +363,13 @@ suite.define(() => {
       await sheet.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
       await close.tap();
       expect(await draft.inputValue()).toBe("Keep the original schedule");
+      await page.evaluate(
+        (name) => window.dispatchEvent(new CustomEvent(name, { detail: { open: true } })),
+        CUSTODIAN_PANEL_TOGGLE_EVENT,
+      );
+      await sheet.getByText("Channel repaired.").waitFor();
+      await page.keyboard.press("Meta+Shift+O");
+      await page.locator(".new-session-page__message").waitFor();
     });
   });
 

@@ -208,7 +208,7 @@ export function createAssistantPanel(
   }
 
   function inputsChanged(key: keyof AssistantPanelProps): void {
-    if (sheet && dockLayout.open && key === "pageSessionKey") {
+    if (sheet && dockLayout.open && (key === "pageSessionKey" || key === "pageRouteId")) {
       setOpen(false);
     }
     if (!mounted || pendingRefresh) {
