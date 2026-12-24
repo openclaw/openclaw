@@ -118,10 +118,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const finalDeliveries: Array<Awaited<ReturnType<typeof state.sendFinalPayload>>> = [];
   const sentFinalPayloadDedupeKeys = new Set<string>();
   let deferredTtsTextPending = explicitSilence ? "" : state.progressState.accumulatedBlockTtsText;
-  const spokenMessageIndexes = new Set<number | undefined>();
-  const readPendingBlockSpeech = () =>
+  const sentMessageIndexes = new Set<number | undefined>();
+  const unspokenBlockSpeech: string[] = [];
+  const readBlockSpeech = (include: (assistantMessageIndex: number | undefined) => boolean) =>
     state.progressState.blockTtsRanges
-      .filter((range) => !spokenMessageIndexes.has(range.assistantMessageIndex))
+      .filter((range) => include(range.assistantMessageIndex))
       .map(({ start, end }) => state.progressState.accumulatedBlockTtsText.slice(start, end))
       .join("");
   let continuationSettlementAttempted = false;
@@ -213,9 +214,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         (finalReply.queuedFinal || finalReply.routedFinalCount > 0) &&
         deferredTtsTextPending
       ) {
-        // This answer was sent with its own speech, so only the other messages still need theirs.
-        spokenMessageIndexes.add(metadata.assistantMessageIndex);
-        deferredTtsTextPending = readPendingBlockSpeech();
+        // This answer was sent on its own, so only the other messages are still pending. If it went
+        // out without audio, its streamed speech gets one more try.
+        const sentIndex = metadata.assistantMessageIndex;
+        if (!finalReply.spoken && !sentMessageIndexes.has(sentIndex)) {
+          unspokenBlockSpeech.push(readBlockSpeech((index) => index === sentIndex));
+        }
+        sentMessageIndexes.add(sentIndex);
+        deferredTtsTextPending = readBlockSpeech((index) => !sentMessageIndexes.has(index));
       }
       queuedFinal ||= finalReply.queuedFinal;
       routedFinalCount += finalReply.routedFinalCount;
@@ -314,7 +320,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
     throwIfDispatchOperationAborted();
   }
-  if (!suppressDelivery && !channelTransformSuppressed && deferredTtsTextPending.trim()) {
+  const pendingSpeech = [
+    ...unspokenBlockSpeech.map((text) => ({ text, answerSent: true })),
+    { text: deferredTtsTextPending, answerSent: false },
+  ];
+  for (const { text: pendingText, answerSent } of pendingSpeech) {
+    if (suppressDelivery || channelTransformSuppressed || !pendingText.trim()) {
+      continue;
+    }
     const { autoMode, config: ttsConfig } = await resolveTtsSettingsSnapshotAsync({
       cfg,
       preparedTtsPreferences: state.preparedTtsPreferences,
@@ -326,10 +339,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     const taggedBlockSpeech =
       autoMode === "tagged" &&
       state.cleanBlockTtsDirectiveText &&
-      extractTtsDirectiveFacts(deferredTtsTextPending).facts;
+      extractTtsDirectiveFacts(pendingText).facts;
     if (
       taggedBlockSpeech ||
-      (ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
+      (!answerSent && ttsConfig.mode === "final" && (replies.length === 0 || deferFinalTtsText))
     ) {
       const sendTtsFinal = async (payload: ReplyPayload) => {
         const finalReply = await state.sendFinalPayload(payload, {
@@ -343,11 +356,11 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
         throwIfDispatchOperationAborted();
         const ttsSyntheticReply = await state.maybeApplyTtsWithFinalizationLease(
-          { text: deferredTtsTextPending },
+          { text: pendingText },
           "final",
         );
         throwIfDispatchOperationAborted();
-        if (ttsSyntheticReply.mediaUrl && !deferFinalTtsText) {
+        if (ttsSyntheticReply.mediaUrl && (answerSent || !deferFinalTtsText)) {
           const spokenText = ttsSyntheticReply.spokenText ?? ttsSyntheticReply.text;
           const audio = {
             mediaUrl: ttsSyntheticReply.mediaUrl,
@@ -363,13 +376,14 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
               : audio,
           );
         } else if (
-          ttsSyntheticReply.mediaUrl ||
-          (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-          needsTtsFallback(
-            Boolean(state.cleanBlockTtsDirectiveText),
-            cleanDeferredFinalText(deferredTtsTextPending),
-            ttsSyntheticReply.text,
-          )
+          !answerSent &&
+          (ttsSyntheticReply.mediaUrl ||
+            (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
+            needsTtsFallback(
+              Boolean(state.cleanBlockTtsDirectiveText),
+              cleanDeferredFinalText(pendingText),
+              ttsSyntheticReply.text,
+            ))
         ) {
           await sendTtsFinal(ttsSyntheticReply);
         }
@@ -380,8 +394,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         logVerbose(
           `dispatch-from-config: accumulated block TTS failed: ${formatErrorMessage(err)}`,
         );
-        const deferredVisibleText = cleanDeferredFinalText(deferredTtsTextPending);
-        if (deferFinalTtsText && deferredVisibleText.trim()) {
+        const deferredVisibleText = cleanDeferredFinalText(pendingText);
+        if (!answerSent && deferFinalTtsText && deferredVisibleText.trim()) {
           await sendTtsFinal({ text: deferredVisibleText });
         }
       }

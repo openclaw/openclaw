@@ -63,14 +63,30 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
     return "";
   });
 
+  // Both forms that show their words are read in one pass, so the words keep their written order.
+  replaceOutsideCodeRegionParts(
+    parts.map((part) => part.cleanedText),
+    /\[\[\s*tts\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*\]\]|\[\[\s*tts\s*:\s*([^\]]+)\]\]/gi,
+    (match, [wrapped, inline], _offset, _source, partIndex) => {
+      const visible =
+        typeof wrapped === "string"
+          ? extractTtsDirectiveFacts(wrapped).cleanedText.trim()
+          : resolveTtsDirectiveBody(String(inline));
+      if (visible) {
+        const facts = (expectDefined(parts[partIndex], "TTS directive start part").facts ??= {
+          tagged: true,
+        });
+        facts.visibleText = joinVisibleSpeech(facts.visibleText, visible);
+      }
+      return match;
+    },
+  );
+
   const plainBlockRegex = /\[\[\s*tts\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*\]\]/gi;
   replaceStage(plainBlockRegex, ([inner], next) => {
     const visible = String(inner).trim();
     if (next.text == null) {
       next.text = visible;
-    }
-    if (visible) {
-      next.visibleText = joinVisibleSpeech(next.visibleText, visible);
     }
     return visible;
   });
@@ -80,7 +96,6 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
     const spoken = resolveTtsDirectiveBody(String(body));
     if (spoken) {
       next.text ??= spoken;
-      next.visibleText = joinVisibleSpeech(next.visibleText, spoken);
       return spoken;
     }
     const tokens = String(body).split(/\s+/).filter(Boolean);

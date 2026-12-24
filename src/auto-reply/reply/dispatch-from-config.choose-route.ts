@@ -299,6 +299,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     pendingBlock?: boolean;
     queuedFinal: boolean;
     routedFinalCount: number;
+    /** The payload was sent with audio made from its speech, not only with text. */
+    spoken?: boolean;
     suppressionReason?: NormalizeReplySkipReason;
     dispatcherOutcome?: Promise<ReplyDispatchDeliveryOutcome>;
     routedOutcome?: ReplyDispatchDeliveryOutcome;
@@ -483,6 +485,10 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
             normalizedPayload,
           )
         : undefined);
+    const spoken =
+      appliedTtsPayload !== ttsInputPayload &&
+      Boolean(appliedTtsPayload.spokenText) &&
+      resolveSendableOutboundReplyParts(normalizedPayload).hasMedia;
     const routeFinalPayload = (finalPayload: ReplyPayload) =>
       state.routeReplyToOriginating(finalPayload, {
         abortSignal,
@@ -519,6 +525,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         pendingBlock,
         queuedFinal: result.ok,
         routedFinalCount: routedOutcome === "delivered" ? 1 : 0,
+        spoken,
         routedOutcome,
         ...(result.reason === "channel_transform"
           ? { suppressionReason: "channel_transform" as const }
@@ -544,6 +551,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       pendingBlock,
       queuedFinal,
       routedFinalCount: 0,
+      spoken,
       ...(queuedFinal && dispatcherOutcome ? { dispatcherOutcome } : {}),
     };
   };

@@ -149,6 +149,60 @@ it.each([
   expect(delivered.filter((payload) => payload.mediaUrl)).toHaveLength(voices.length);
 });
 
+it.each([
+  { name: "succeeds", retry: true, voices: 1 },
+  { name: "fails too", retry: false, voices: 0 },
+])(
+  "retries an earlier answer's speech that was only sent as text: retry $name",
+  async (testCase) => {
+    const { retry, voices } = testCase;
+    const synthesize = vi.mocked(ttsSynthesis.textToSpeechCore);
+    synthesize.mockResolvedValueOnce({ success: false, error: "speech service failed" });
+    if (!retry) {
+      synthesize.mockResolvedValueOnce({ success: false, error: "speech service failed" });
+    }
+    await dispatchReplyFromConfig({
+      ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+      cfg: { tts: { auto: "tagged", provider: "openai" } },
+      dispatcher,
+      replyResolver: async (_ctx, opts) => {
+        for (const [assistantMessageIndex, text] of [speech, "Sweet dreams."].entries()) {
+          await opts?.onBlockReply?.(
+            setReplyPayloadMetadata(
+              { text: `[[tts:text]]${text}[[/tts:text]]` },
+              { assistantMessageIndex },
+            ),
+          );
+        }
+        return [
+          setReplyPayloadMetadata(
+            {},
+            {
+              assistantMessageIndex: 0,
+              precedingInputAnswer: true,
+              tts: { tagged: true, text: speech },
+            },
+          ),
+          setReplyPayloadMetadata({ text: "See you tomorrow." }, { assistantMessageIndex: 2 }),
+        ];
+      },
+    });
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+
+    expect(synthesize.mock.calls.map(([request]) => request.text)).toEqual([
+      speech,
+      speech,
+      "Sweet dreams.",
+    ]);
+    expect(delivered.flatMap((payload) => (payload.text ? [payload.text] : []))).toEqual([
+      speech,
+      "See you tomorrow.",
+    ]);
+    expect(delivered.filter((payload) => payload.mediaUrl)).toHaveLength(voices + 1);
+  },
+);
+
 it.each([true, false])(
   "does not replay all-mode block speech (directive parsing: %s)",
   async (enabled) => {
