@@ -57,6 +57,14 @@ it("follows live goal state across a yield and opens the same goal", () => {
   expect(button.querySelector(".text-shimmer")).not.toBeNull();
   button.click();
   expect(onOpen).toHaveBeenCalledExactlyOnceWith(button);
+  const goalContext = {
+    selectedSession: { key: "main", kind: "direct" as const, updatedAt: 1, goal },
+    waitingApproval: true,
+  };
+  view.update({ goal: { ...initial, goalRunState: "continuing", goalContext } });
+  expect(
+    view.button("Waiting for approval: Verify the release").querySelector(".text-shimmer"),
+  ).toBeNull();
   view.update({ goal: { ...initial, goalRunState: "waiting" } });
   expect(view.button("Waiting: Verify the release").querySelector(".text-shimmer")).toBeNull();
   view.update({ goal: { ...initial, goalRunState: "idle" } });

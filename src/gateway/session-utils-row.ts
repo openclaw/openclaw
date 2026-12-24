@@ -621,6 +621,7 @@ export function readSessionRowYieldWait(
   const target = { sessionKey: row.key, agentId, storePath, entry, goalTarget };
   const subagent = readLiveSessionSubagentYieldWait(target);
   let goalRunState: GatewaySessionRow["goalRunState"];
+  let goalWaitingChildren: number | undefined;
   if (entry?.goal?.status === "active") {
     if (
       active ||
@@ -629,13 +630,13 @@ export function readSessionRowYieldWait(
     ) {
       goalRunState = "continuing";
     } else {
-      goalRunState =
-        background.waiting || subagent || hasLiveRequesterChildWait(target, { now })
-          ? "waiting"
-          : "idle";
+      const children = new Set<string>();
+      hasLiveRequesterChildWait(target, { now }, children);
+      goalWaitingChildren = children.size || undefined;
+      goalRunState = background.waiting || subagent || goalWaitingChildren ? "waiting" : "idle";
     }
   }
-  return { background, subagent, goalRunState };
+  return { background, subagent, goalRunState, goalWaitingChildren };
 }
 
 export function presentSessionRow(
@@ -688,6 +689,8 @@ export function presentSessionRow(
   });
   if (row.goal?.status === "active") {
     row.goalRunState = options.active || row.hasActiveRun ? "continuing" : yieldWait.goalRunState;
+    row.goalWaitingChildren =
+      row.goalRunState === "waiting" ? yieldWait.goalWaitingChildren : undefined;
   }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??

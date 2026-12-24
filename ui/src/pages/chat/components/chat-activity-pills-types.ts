@@ -22,6 +22,7 @@ export type ChatActivityPillsProps = {
   goal?: {
     value: SessionGoal;
     goalRunState?: GatewaySessionRow["goalRunState"];
+    goalContext?: Partial<import("../chat-view.tsx").ChatProps>;
     pending?: ChatGoalPending;
     onOpen: OpenActivity;
   };

@@ -433,6 +433,7 @@ export function renderChatComposerView(
                   <ChatGoal
                     goal={goal()}
                     goalRunState={props.selectedSession?.goalRunState}
+                    goalContext={props}
                     sessionId={props.currentSessionId ?? undefined}
                     resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}

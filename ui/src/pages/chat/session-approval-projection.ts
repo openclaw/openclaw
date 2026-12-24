@@ -16,7 +16,7 @@ import {
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import type { SessionApprovalReplayState } from "./chat-state-contract.ts";
 
-function approvalStreamMatchesSession(
+export function approvalStreamMatchesSession(
   streamSessionKey: string,
   sessionKey: string,
   selectedAgentId?: string,

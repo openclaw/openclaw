@@ -399,6 +399,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
               personActivity: chatProps.personActivity,
             }),
             goal: {
+              goalContext: chatProps,
               connected: chatProps.connected,
               resumeBusy: chatProps.goalResumeBusy,
               canAct:

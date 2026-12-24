@@ -22,7 +22,7 @@ import { formatUiError } from "../../../lib/format-error.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/details-goal.css";
-import { formatGoalRunStateLabel } from "../chat-goals.ts";
+import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
 import { ChatGoalActions, ChatGoalBody, ChatGoalMetrics } from "./chat-composer-goal.tsx";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
@@ -30,6 +30,7 @@ registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 export type ChatDetailsGoalProps = {
   goal?: SessionGoal;
   goalRunState?: GatewaySessionRow["goalRunState"];
+  goalContext?: Parameters<typeof formatGoalRunStateLabel>[1];
   sessionId?: string;
   presented: boolean;
   connected: boolean;
@@ -271,7 +272,7 @@ export function ChatDetailsGoal(props: ChatDetailsGoalProps) {
         >
           <Show when={props.goal?.status === "active" && !resuming()}>
             <div role="status" class="agent-chat__goal-detail-note">
-              {formatGoalRunStateLabel(props.goalRunState)}
+              {formatGoalRunStateLabel(props.goalRunState, props.goalContext)}
             </div>
           </Show>
           <ChatGoalBody goal={props.goal!} resuming={resuming()} />

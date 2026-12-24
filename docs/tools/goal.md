@@ -162,8 +162,9 @@ The goal appears above the composer with its status, objective, and elapsed time
 Hover a paused or blocked label to read its note. For an active goal:
 
 - **Continuing** means a turn is queued or running.
-- **Waiting** means the session is waiting for a child result, background command,
-  or message.
+- **Waiting** names the hold: subagents that still owe a result (with a count),
+  a background command, a message, your answer, or approval. Provider review shows
+  **Session paused as a precaution** or **Session stopped as a precaution**.
 - **Paused until next reply** means no automatic turn is scheduled. Send a message or
   select **Resume** to continue. The goal is still active.
 
