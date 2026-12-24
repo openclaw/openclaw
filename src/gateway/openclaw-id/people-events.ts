@@ -19,7 +19,9 @@ export function startOpenClawIdPeopleEvents(params: {
       [...params.clients].map(async (client) => ({
         client,
         currentOwner: await params.service.prepareOwnerClientCheck(
-          resolveOpenClawIdClientChannel(client),
+          resolveRemoteAccessSetupRoute(client)
+            ? "local_operator"
+            : resolveOpenClawIdClientChannel(client),
           resolveOpenClawIdClientPeerKey(client),
         ),
       })),
@@ -38,7 +40,7 @@ export function startOpenClawIdPeopleEvents(params: {
             (client.connect.role ?? "operator") === "operator" &&
             authorizeOperatorScopesForMethod("openclawId.people", client.connect.scopes ?? [])
               .allowed &&
-            (currentOwner() || resolveRemoteAccessSetupRoute(client) === "personal_admin"),
+            currentOwner(),
         )
         .map(({ client }) => client.connId),
     );
