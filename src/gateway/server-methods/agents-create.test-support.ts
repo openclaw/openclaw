@@ -1,9 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { getActiveGatewayRootWorkCount } from "../../process/gateway-work-admission.js";
 import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
+import * as utils from "../../utils.js";
 import {
   agentConfig,
   expectRespondErrorContaining,
@@ -233,6 +235,21 @@ export function registerAgentCreateTests({
       );
     });
 
+    it("marks a file-valued workspace as refused before creation", async () => {
+      using _ = vi.spyOn(utils, "resolveUserPath").mockImplementation((value) => value);
+      const workspace = fileURLToPath(import.meta.url);
+      const respond = await create({ name: "invalid-ws", workspace });
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining(workspace),
+          details: { mutationAccepted: false },
+        }),
+      );
+      expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    });
     it("rejects invalid params (missing name)", async () => {
       const respond = await create({ workspace: "/tmp/ws" });
       expectRespondErrorContaining(respond, "invalid");

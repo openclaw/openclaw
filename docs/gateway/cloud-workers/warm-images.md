@@ -116,6 +116,8 @@ If both the current and previous snapshots are pinned, unpin one before you publ
 
 API clients can call `crabbox.images.list`, or pass `includePreparedDetails: true` to `environments.list` or `environments.status`.
 
+If a capture is still pending and its profile has no allocation for the source lease, check whether the owning Gateway is still capturing. Compare the lease ID and start time in `openclaw crabbox warm-images --json` with the Crabbox catalog. A missing allocation alone does not mean the capture stopped.
+
 ### Recover a paused capture
 
 A capture is paused when OpenClaw cannot tell whether the provider finished it. OpenClaw retries once the machine is gone and clears most cases itself. A capture that is only slow does not need recovery.

@@ -53,6 +53,8 @@ Define MCP servers under `mcp.servers`. You can also manage them with `openclaw 
 }
 ```
 
+To share [the built-in agent’s tool trace](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls) with a trusted server, map its name to an origin in the Gateway config, for example `mcp.traceparentOrigins.remote: "https://example.com"`. This is off by default.
+
 Keys under `mcp.servers.<name>`:
 
 | Key                                        | Default       | Description                                                                                                                                                         |
@@ -164,13 +166,11 @@ Config changes apply without a restart, unless the plugin says it needs one. Aft
 
 Keys under `plugins.entries.<id>`:
 
-| Key             | Default                      | Description                                                                                                                              |
-| --------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`       | per plugin                   | Turn the plugin on or off.                                                                                                               |
-| `config`        | unset                        | The plugin's own settings.                                                                                                               |
-| `apiKey`        | unset                        | API key, for plugins that support it.                                                                                                    |
-| `env`           | unset                        | Environment variables for the plugin.                                                                                                    |
-| `memoryBackend` | depends on the memory plugin | Load this memory plugin as a source for the active one. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends). |
+| Key             | Default                      | Description                                                                                                                                                     |
+| --------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`       | per plugin                   | Turn the plugin on or off.                                                                                                                                      |
+| `config`        | unset                        | The plugin's own settings, including credentials such as `apiKey` when the plugin defines them. There is no separate `apiKey` or `env` field on a plugin entry. |
+| `memoryBackend` | depends on the memory plugin | Load this memory plugin as a source for the active one. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).                        |
 
 These keys grant a plugin more access. Set them only for plugins you trust:
 
@@ -178,7 +178,7 @@ These keys grant a plugin more access. Set them only for plugins you trust:
 | ------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hooks.allowPromptModification` | allowed         | `false` stops the plugin from changing prompts.                                                                                                                       |
 | `hooks.allowConversationAccess` | asks at install | Let an installed plugin read conversation content. `false` always denies. When unset, a plugin that declares this need gets access when you approve its capabilities. |
-| `hooks.allowModelRequest`       | `false`         | Let the plugin rewrite or withhold the final model request. Also applies to bundled plugins.                                                                          |
+| `hooks.allowModelRequest`       | `false`         | Let the plugin rewrite or block chat prompts and background model requests OpenClaw sends. Also applies to bundled plugins.                                           |
 | `subagent.allowModelOverride`   | `false`         | Let it choose the provider and model for background subagents.                                                                                                        |
 | `subagent.allowedModels`        | unset           | Models it may choose for subagents.                                                                                                                                   |
 | `llm.allowModelOverride`        | `false`         | Let it choose the model for its own completions.                                                                                                                      |

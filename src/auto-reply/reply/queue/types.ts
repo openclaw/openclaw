@@ -107,6 +107,8 @@ export type QueuedThreadStarter = {
 };
 
 export type InternalFollowupRun = FollowupRun & {
+  voiceTranscript?: string;
+  restoredVoicePrompt?: true;
   turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
     queuedThreadStarter?: QueuedThreadStarter;
   };

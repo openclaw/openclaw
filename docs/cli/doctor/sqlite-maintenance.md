@@ -266,6 +266,11 @@ It does not reverse schema migrations or replace a pre-update backup. Run it
 before `openclaw update cleanup` deletes the originals. An older file-backed
 version cannot see sessions created only in SQLite.
 
+Restoring also brings back chats you deleted. If a session with the same ID was
+created in the meantime, the restored files cannot be imported and the Gateway
+does not start. Stop it and move those files out of the agent's `sessions`
+folder.
+
 If you upgrade again, run `inspect` and `dry-run` before importing.
 
 ## Related

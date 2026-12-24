@@ -12,6 +12,7 @@ import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 import { resolveExecutablePath } from "./executable-path.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
 import { tryReadJson } from "./json-files.js";
+import type { NodeNpm } from "./node-npm.js";
 import { resolveNpmCommand } from "./npm-command.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
@@ -50,6 +51,7 @@ export type NpmMetadataCommandRunner = (
     cwd?: string;
     env?: NodeJS.ProcessEnv;
     maxOutputBytes?: number;
+    signal?: AbortSignal;
   },
 ) => Promise<{
   stdout: string;
@@ -57,21 +59,25 @@ export type NpmMetadataCommandRunner = (
   code: number | null;
 }>;
 
-/**
- * Read release metadata through npm so the effective registry, scope and credential
- * configuration applies, the same transport `npm pack` and managed target selection use.
- * Hosts without an npm executable keep the direct public-registry fallback.
- */
 export function createNpmMetadataCommandRunner(
-  params: { npm?: string } = {},
+  params: { npm?: NodeNpm; node?: string; env?: NodeJS.ProcessEnv } = {},
 ): NpmMetadataCommandRunner | undefined {
-  const npm = params.npm ? [params.npm] : resolveNpmCommand([]);
-  if (!params.npm && !process.versions.bun && !resolveExecutablePath("npm")) {
-    return undefined;
+  const node = params.node ?? process.execPath;
+  const baseEnv = withNodeRuntimePath(params.env ?? process.env, params.npm?.node ?? node);
+  let command: string[];
+  if (params.npm) {
+    command = [params.npm.command];
+  } else if (process.versions.bun) {
+    command = resolveNpmCommand([]);
+  } else {
+    const resolved = resolveExecutablePath("npm", { env: baseEnv });
+    if (!resolved) {
+      return undefined;
+    }
+    command = [resolved];
   }
-  const baseEnv = withNodeRuntimePath(process.env, params.npm ?? process.execPath);
   return (argv, options) =>
-    runCommandWithTimeout([...npm, ...argv.slice(1)], { ...options, baseEnv });
+    runCommandWithTimeout([...command, ...argv.slice(1)], { ...options, baseEnv });
 }
 
 function parseNpmPackageTargetMetadata(
@@ -238,6 +244,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         cwd: params.cwd,
         env: params.env,
         maxOutputBytes: 1024 * 1024,
+        signal: params.signal,
       },
     );
     if (res.code !== 0) {

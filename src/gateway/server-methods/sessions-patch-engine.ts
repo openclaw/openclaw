@@ -658,7 +658,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 const groupStore = {
                   includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
+                  onLifecycleCommitted: () => {
+                    afterLifecycleCommit.forEach((apply) => apply());
+                    params.onLabelCommitted?.();
+                  },
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,
@@ -696,6 +699,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   if (outcome.ok && outcome.applied) {
                     modelSelection.refreshSessionPatchQueuedSelection({
                       cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
                       entry: outcome.entry,
                       directClient,
                       patch: target.fullPatch,
@@ -780,6 +784,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   return {
     ok: true as const,
     archivedSessionsCommitted,
+    operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],
     preparedByIndex,

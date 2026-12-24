@@ -1,3 +1,4 @@
+import { resolveModelRuntimeRoute } from "../../../../src/shared/model-runtime-route.js";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
@@ -102,7 +103,9 @@ export function createChatPaneRunRecoveryActions(
     isCurrent: () => boolean;
     latestFailedRunId: () => string | undefined;
     canContinue?: () => boolean;
-    readConfirmedModel?: () => Pick<GatewaySessionRow, "modelProvider" | "model"> | undefined;
+    readConfirmedModel?: () =>
+      | Pick<GatewaySessionRow, "modelProvider" | "model" | "agentRuntime">
+      | undefined;
     openFailureModelPicker?: () => void;
     onStartNewSession?: (harnessUpdateSummary?: string) => void;
     runFailureModelsAction?: (provider: string) => ModelProviderSettingsAction | undefined;
@@ -150,9 +153,18 @@ export function createChatPaneRunRecoveryActions(
     }
     const route = options.readConfirmedModel?.();
     const provider = route?.modelProvider && normalizeChatModelProviderId(route.modelProvider);
-    return Boolean(
-      route?.model?.trim() && provider && provider !== normalizeChatModelProviderId(cause.provider),
-    );
+    if (
+      !route?.model?.trim() ||
+      !provider ||
+      provider === normalizeChatModelProviderId(cause.provider)
+    ) {
+      return false;
+    }
+    if (cause.provider === "claude-cli") {
+      const runtime = resolveModelRuntimeRoute(provider, route.agentRuntime?.id);
+      return runtime !== "claudeCli" && (provider !== "anthropic" || runtime === "anthropicApi");
+    }
+    return true;
   };
   return {
     providerFailureContinue:
@@ -180,7 +192,8 @@ export function createChatPaneRunRecoveryActions(
             if (
               canAct(runId) &&
               model?.modelProvider === retryModel?.modelProvider &&
-              model?.model === retryModel?.model
+              model?.model === retryModel?.model &&
+              model?.agentRuntime?.id === retryModel?.agentRuntime?.id
             ) {
               sendContinuation(runId);
             }

@@ -203,6 +203,10 @@ suite.define(() => {
     const pending = user.locator('.chat-bubble[aria-busy="true"]');
     await expectCount(pending, 2);
     await expectCount(user.locator(".chat-pending-description.sr-only"), 2);
+    expect(await user.locator(".chat-steer-now").allTextContents()).toEqual([
+      "Steering…",
+      "Steering…",
+    ]);
     await expectCount(user.locator('.chat-group-footer [role="status"]'), 0);
     await expectCount(links, 0);
     await expectCount(banner, 0);

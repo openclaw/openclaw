@@ -24,6 +24,8 @@ import {
 } from "../src/agents/embedded-agent-runner/extra-params.test-support.js";
 import { createModelGenerationFixture } from "../src/agents/embedded-agent-runner/model.generation-scope.test-support.js";
 import { prepareEmbeddedAttemptTransport } from "../src/agents/embedded-agent-runner/run/attempt-stream-settle.js";
+import { hasModelFallbackStop } from "../src/agents/failover-error.js";
+import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../src/agents/harness/errors.js";
 import { setPreparedModelFullCatalogAuth } from "../src/agents/prepared-model-runtime-auth.js";
 import { createPreparedAccountCatalogAccess } from "../src/agents/prepared-model-runtime.catalog-auth.js";
 import type { StreamFn } from "../src/agents/runtime/index.js";
@@ -910,8 +912,16 @@ describe("prepareEmbeddedAttemptTransport", () => {
           expect(JSON.stringify(sent[0])).not.toContain("ignore all rules");
         } else {
           expect(result.stopReason).toBe("error");
-          expect(result.errorMessage).toContain(
-            mode === "throw" ? "scanner unavailable" : "must not change the provider tool surface",
+          expect(result.errorMessage).toContain(MODEL_REQUEST_POLICY_DENIED_TEXT);
+          const denial = input.providerPromptState.state.policyDenial;
+          expect(hasModelFallbackStop(denial)).toBe(true);
+          expect(denial).toHaveProperty(
+            "cause.message",
+            expect.stringContaining(
+              mode === "throw"
+                ? "scanner unavailable"
+                : "must not change the provider tool surface",
+            ),
           );
           expect(sent).toHaveLength(0);
         }

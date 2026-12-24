@@ -67,6 +67,9 @@ openclaw skills workshop restore deploy-staging --version <version-id>
 Restoring saves the current copy first, so you can undo an undo. A new skill has no earlier version,
 so archive it instead.
 
+OpenClaw skips `node_modules` directories when restoring a skill. If the scripts use npm packages,
+reinstall them from the restored `package.json` before running the scripts.
+
 ## Drafts
 
 To review background learning before it applies, set
@@ -92,8 +95,27 @@ Each agent can have 50 waiting drafts. After that, reviews save nothing new.
 In `auto` mode, OpenClaw archives a learned skill that was not read, viewed, or changed for 30 days.
 You can restore it any time.
 
-Cleanup works only for agents on OpenClaw's own runtime. It is off for Codex agents, because OpenClaw
-cannot see which skills they read.
+A recorded read is a `read` or `skills_read` call, or a successful shell command
+that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
+`exec` or the Codex app-server shell. A skill you select for a Codex turn also
+counts as a use; reading it later in the same turn does not count again.
+
+On Windows, `exec` reads are recognized in the shell that runs them: PowerShell
+`Get-Content`, `gc`, `type` or `cat` with one plain path on the Gateway, and
+`type` on a Windows node, which runs commands through `cmd.exe`. Codex reports
+its own reads, including PowerShell `Get-Content`. Commands with variables,
+pipes, wildcards or several statements are not counted.
+
+Cleanup runs for agents on the embedded OpenClaw harness and on Codex
+app-server. It is off for sandboxed agents and other harnesses, whose skill
+reads OpenClaw does not fully observe.
+
+Cleanup only trusts days it observed. Each agent has a start of continuous
+observation: the first turn run by the OpenClaw or Codex harness, unsandboxed,
+with usage tracking on. Any other turn, such as one on another harness or in a
+sandbox, restarts it. Nothing is archived until 30 days after that start, so
+after an upgrade or a switch back from another harness, skills get a full 30
+observed days before they can be archived.
 
 ## Skill diet
 

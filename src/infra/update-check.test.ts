@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,6 +10,7 @@ import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-ver
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { useMockHttp } from "../test-utils/mock-http.js";
 import {
+  createNpmMetadataCommandRunner,
   fetchNpmPackageTargetStatus,
   type NpmMetadataCommandRunner,
 } from "./update-check-package-target.js";
@@ -18,6 +20,7 @@ import {
   resolveExtendedStablePackage,
   resolveNpmChannelTag,
 } from "./update-check.js";
+import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 const mockHttp = useMockHttp();
 const registryUrl = (target: string) => `https://registry.npmjs.org/openclaw/${target}`;
@@ -69,23 +72,59 @@ it.each([
   {
     name: "update status",
     run: async () =>
-      (await checkUpdateStatus({ root: null, includeRegistry: true })).registry?.latestVersion,
+      (
+        await checkUpdateStatus({
+          root: null,
+          includeRegistry: true,
+          signal: new AbortController().signal,
+        })
+      ).registry?.latestVersion,
   },
 ])("allows slow registry metadata for $name", async ({ name, run }) => {
   vi.useFakeTimers();
   if (name === "update status") {
-    const viewCalls: string[][] = [];
-    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
-      viewCalls.push(argv);
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 299_000);
-      });
-      return { stdout: JSON.stringify({ version: "2026.8.33" }), stderr: "", code: 0 } as never;
-    });
+    const viewCalls: Array<{ argv: string[]; timeoutMs?: number; signal?: AbortSignal }> = [];
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(
+      async (argv, optionsOrTimeout) => {
+        const options = typeof optionsOrTimeout === "object" ? optionsOrTimeout : undefined;
+        viewCalls.push({ argv, timeoutMs: options?.timeoutMs, signal: options?.signal });
+        return await new Promise((resolve, reject) => {
+          const signal = options?.signal;
+          if (!signal) {
+            reject(new Error("Registry command has no cancellation signal"));
+            return;
+          }
+          const timeout = setTimeout(
+            () => resolve({ stdout: "", stderr: "timed out", code: null } as never),
+            options?.timeoutMs ?? 0,
+          );
+          const success = setTimeout(() => {
+            clearTimeout(timeout);
+            resolve({
+              stdout: JSON.stringify({ version: "2026.8.33" }),
+              stderr: "",
+              code: 0,
+            } as never);
+          }, 299_000);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timeout);
+              clearTimeout(success);
+              reject(new Error("Registry command aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+    );
     const result = run();
     await vi.advanceTimersByTimeAsync(598_000);
     await expect(result).resolves.toBe("2026.8.33");
-    expect(viewCalls.some((argv) => argv.includes("view"))).toBe(true);
+    expect(viewCalls).toHaveLength(1);
+    expect(viewCalls[0]?.argv).toContain("view");
+    expect(viewCalls[0]?.timeoutMs).toBe(UPDATE_NETWORK_TIMEOUT_MS);
+    expect(viewCalls[0]?.signal).toBeInstanceOf(AbortSignal);
     return;
   }
   vi.stubGlobal(
@@ -364,6 +403,47 @@ it("reads registry status through npm so the configured registry applies", async
   expect(fetchSpy).not.toHaveBeenCalled();
 });
 
+it("forwards the caller signal to the npm metadata command", async () => {
+  const controller = new AbortController();
+  const signals: Array<AbortSignal | undefined> = [];
+  vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(
+    async (_argv, optionsOrTimeout) => {
+      signals.push(typeof optionsOrTimeout === "object" ? optionsOrTimeout.signal : undefined);
+      return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+    },
+  );
+
+  await registryStatus({ signal: controller.signal });
+
+  expect(signals).toEqual([controller.signal]);
+});
+
+it("uses the npm executable beside Node when PATH omits its directory", async () => {
+  await withTestDir({ prefix: "openclaw-update-check-node-npm-" }, async (root) => {
+    const nodeDir = path.join(root, "node");
+    const node = path.join(nodeDir, process.platform === "win32" ? "node.exe" : "node");
+    const npmName = process.platform === "win32" ? "npm.cmd" : "npm";
+    await fs.mkdir(nodeDir);
+    await fs.writeFile(node, "");
+    await fs.writeFile(path.join(nodeDir, npmName), "", { mode: 0o755 });
+    const calls: string[][] = [];
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv) => {
+      calls.push(argv);
+      return { stdout: JSON.stringify({ version: "2026.12.21" }), stderr: "", code: 0 } as never;
+    });
+
+    const runner = createNpmMetadataCommandRunner({
+      node,
+      env: { PATH: path.join(root, "empty"), PATHEXT: ".CMD" },
+    });
+
+    expect(runner).toBeTypeOf("function");
+    assert(runner);
+    await runner(["npm", "view", "openclaw@latest"], { timeoutMs: 1000 });
+    expect(calls[0]?.[0]).toBe(path.join(nodeDir, npmName));
+  });
+});
+
 it("does not query the exact package after cancellation during selector lookup", async () => {
   const controller = new AbortController();
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
@@ -402,16 +482,23 @@ it.each([
     selector: "extended-stable",
     version,
     nodeEngine: null,
+    ...(name === "openclaw" ? { schemaVersions: legacySchemaVersions } : {}),
     packageSpec: `${name}@${version}`,
   });
 });
 
-it("keeps the Node requirement of the exact extended-stable release", async () => {
+it("keeps the Node requirement and database limits of the exact extended-stable release", async () => {
   registryReply("extended-stable", { json: { version: "2026.6.33" } });
-  registryReply("2026.6.33", { json: packageMetadata("2026.6.33", ">=999") });
+  const schemaVersions = { state: 40, agent: 42 };
+  registryReply("2026.6.33", {
+    json: { ...packageMetadata("2026.6.33", ">=999"), openclaw: { schemaVersions } },
+  });
   await expect(
     resolveNpmChannelTag({ channel: "extended-stable", timeoutMs: 1000 }),
-  ).resolves.toMatchObject({ version: "2026.6.33", metadata: { nodeEngine: ">=999" } });
+  ).resolves.toMatchObject({
+    version: "2026.6.33",
+    metadata: { nodeEngine: ">=999", schemaVersions },
+  });
 });
 
 it.each([

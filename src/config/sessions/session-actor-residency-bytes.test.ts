@@ -79,7 +79,7 @@ function makeActorState(
       hasBoard: false,
       participants: [],
       members: [],
-      pendingInputs: [],
+      hasUnconsumedInputs: false,
       completionKeys: [],
       transcript: {
         watermark: { generation: null, maxSeq: rows > 0 ? rows - 1 : null },

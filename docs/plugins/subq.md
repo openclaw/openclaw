@@ -24,11 +24,13 @@ OpenClaw currently lists no SubQ Decision model. SubQ models will appear in the
 
 ## Install and configure
 
-This external plugin is not published yet. Until it is, use a source checkout
-containing `extensions/subq`, install its dependencies, and build OpenClaw. The
-packaged plugin needs OpenClaw `2026.10.3` or newer.
+Update OpenClaw first: the plugin needs an OpenClaw version at least as new as its own.
+Then install it:
 
-After publication, install it with `openclaw plugins install @openclaw/subq`.
+```bash
+openclaw plugins install @openclaw/subq
+```
+
 Create a SubQ API key at [console.subq.ai](https://console.subq.ai/) and store it
 in **Settings → Secrets**. Merge this configuration with your existing settings;
 preserve other entries in `plugins.allow`:

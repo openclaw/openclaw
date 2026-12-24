@@ -324,19 +324,17 @@ In custom units:
 - Set an explicit heap limit with native-memory headroom. Only the managed
   installer sizes the heap for you.
 
-Host shutdown can cut the Gateway's five-minute drain short, because it also stops
-`user@<uid>.service` (Ubuntu 24.04 allows it five seconds). Doctor and Gateway
-status warn when that timeout is below 90 seconds. Check it with
-`systemctl show user@$(id -u).service -p TimeoutStopUSec`, and raise it in
-`/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`:
+Doctor and Gateway status flag `user@<uid>.service` timeouts under 90s
+(Ubuntu 24.04: 5s):
+`systemctl show user@$(id -u).service -p TimeoutStopUSec`.
 
-```ini
-[Service]
-TimeoutStopSec=90
-```
+In `/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`,
+set `TimeoutStopSec=90` under `[Service]`. Use `330` for a 5-minute
+drain (slower shutdown). Run `sudo systemctl daemon-reload`.
 
-Use `330` for the full drain at the cost of slower shutdowns. Then run
-`sudo systemctl daemon-reload`.
+WSL 2.6.2+, `/etc/wsl.conf`, `[boot]`: `systemd=true` and
+`initTimeout=90000` (default 10000ms; 330000 for 330s). Restart WSL.
+Windows may stop the VM early.
 
 ### distrobox and Toolbx
 

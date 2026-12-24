@@ -60,7 +60,7 @@ Gateway token or password, and each keeps its own permissions:
 
 - OpenClaw ID connections use the device's owner, operator, or viewer role. Viewers are read-only. Members cannot manage People.
 - Tailscale Serve and Cloudflare Access users keep their Gateway permissions. A proxy on `127.0.0.1` does not make them the local owner.
-- To turn on remote access, connect directly on the Gateway host, not through a proxy. After that, an OpenClaw ID owner device can also manage People, owner devices, and invites.
+- To turn on remote access, sign in as an admin through a personal sign-in such as Tailscale Serve or Cloudflare Access, or [connect over SSH](#set-up-openclaw-id-over-ssh). After that, an OpenClaw ID owner device can also manage People, owner devices, and invites.
 - To link or unlink your OpenClaw ID in **Settings → Profile → Identity**, sign in another way, such as Tailscale.
 
 <Warning>
@@ -70,6 +70,14 @@ Gateway token or password, and each keeps its own permissions:
 The Gateway cannot tell an SSH port forward from a local process. Anyone with SSH access to
 the host has local-machine authority. Do not expose a plain TCP forward to people you do not
 trust.
+
+### Set up OpenClaw ID over SSH
+
+Use this on a server when you have no personal sign-in. An SSH forward counts as a local connection.
+
+1. On your computer, run `ssh -N -L 18789:127.0.0.1:18789 user@gateway-host`. Use your Gateway's port on both sides, because the link in the next step includes it.
+2. On the Gateway host, run `openclaw dashboard --json --browser-only`.
+3. Within ten minutes, open its `browserUrl` in your computer's browser, then turn on remote access. Treat the link like a password.
 
 <a id="openclaw-id-from-a-source-checkout" />
 
