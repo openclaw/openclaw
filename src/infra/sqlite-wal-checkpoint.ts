@@ -171,7 +171,7 @@ export function enableMacosCheckpointFullfsync(db: DatabaseSync): void {
     return;
   }
   try {
-    db.exec("PRAGMA checkpoint_fullfsync = 1;");
+    db.exec("PRAGMA checkpoint_fullfsync = 1;"); // sqlite-allow-raw -- macOS checkpoint durability belongs to the WAL owner.
   } catch {}
 }
 
