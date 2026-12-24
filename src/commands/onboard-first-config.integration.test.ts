@@ -13,6 +13,23 @@ import {
 } from "../state/first-local-config-write.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { VERSION } from "../version.js";
+import { ensureOnboardingAgent } from "./onboard-agent.js";
+
+it("persists the fresh choice in the first agent commit without an enclosing plugin lease", async () => {
+  await withOpenClawTestState({ label: "fresh-wizard-agent" }, async (state) => {
+    await ensureOnboardingAgent({
+      config: { gateway: { mode: "local" } },
+      workspace: state.workspaceDir,
+      firstAgent: { name: "main" },
+      skipBootstrap: true,
+    });
+    const saved = await createConfigIO({ env: state.env, observe: false }).readConfigFileSnapshot({
+      observe: false,
+    });
+    expect(saved.sourceConfig.meta?.migrations?.webFetchProvider).toBe(true);
+    expect(saved.sourceConfig.tools?.web?.fetch?.provider).toBeUndefined();
+  });
+});
 
 const local = { gateway: { mode: "local" }, wizard: { lastRunVersion: VERSION } } as const;
 

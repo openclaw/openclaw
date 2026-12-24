@@ -153,7 +153,19 @@ export async function ensureOnboardingAgent(params: {
   const created =
     params.firstLocalConfigWrite || before.exists
       ? await createFirst(params.firstLocalConfigWrite)
-      : await withFirstLocalConfigWrite(createFirst, before, process.env, params.config);
+      : await withFirstLocalConfigWrite(
+          async (firstWrite) => {
+            if (!firstWrite) {
+              return createFirst();
+            }
+            const { withPluginLifecycleLease } =
+              await import("../plugins/plugin-lifecycle-lease.js");
+            return withPluginLifecycleLease({}, () => createFirst(firstWrite));
+          },
+          before,
+          process.env,
+          params.config,
+        );
   if (created.status === "error") {
     throw new Error(created.message);
   }
