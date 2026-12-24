@@ -902,6 +902,13 @@ describe("workboard card list revisions", () => {
     try {
       await writer.upsertBoard({ id: "ops", name: "Operations" });
       await writer.update(card.id, { status: "done" });
+      const sessionRefresh = await listCards({
+        sessionKey: "another-session",
+        sinceRevision: session.revision,
+      });
+      expect(sessionRefresh.boards).toContainEqual(
+        expect.objectContaining({ id: "ops", name: "Operations" }),
+      );
       const refreshed = await listBoards();
       expect(refreshed.boards).toContainEqual(
         expect.objectContaining({ id: "ops", name: "Operations", byStatus: { done: 1 } }),
@@ -968,8 +975,9 @@ describe("workboard card list revisions", () => {
     await list({ after: { id: "card-099" } }, false);
   });
 
-  it("keeps session-filtered payloads and revision receipts separate from full card lists", async () => {
-    const { store } = createWorkboardSqliteTestHarness();
+  it("skips unchanged session reads without reusing other scopes or stale cards", async () => {
+    const { store, stores } = createWorkboardSqliteTestHarness();
+    const reads = vi.spyOn(stores.cards, "entries");
     const first = await store.create({ title: "First session", sessionKey: "session-one" });
     const second = await store.create({ title: "Second session", sessionKey: "session-two" });
     const listCards = captureCardsList(store);
@@ -978,17 +986,19 @@ describe("workboard card list revisions", () => {
     expect(filtered.cards.map((card: { id: string }) => card.id)).toEqual([first.id]);
     expect(filtered.revision.sessionKey).toBe("session-one");
     expect(store.sessionsRevision).toEqual(sessionsBefore);
-    const repeated = await listCards({
-      sessionKey: "session-one",
-      sinceRevision: filtered.revision,
-    });
-    expect(repeated).toEqual({ unchanged: true, revision: filtered.revision });
+    reads.mockClear();
+    const refresh = { sessionKey: "session-one", sinceRevision: filtered.revision };
+    expect(await listCards(refresh)).toEqual({ unchanged: true, revision: filtered.revision });
+    expect(reads).not.toHaveBeenCalled();
     expect(
       (await listCards({ sessionKey: "session-two", sinceRevision: filtered.revision })).cards.map(
         (card: { id: string }) => card.id,
       ),
     ).toEqual([second.id]);
     expect((await listCards({ sinceRevision: filtered.revision })).cards).toHaveLength(2);
+    expect((await listCards({ ...refresh, boardId: "other" })).cards).toEqual([]);
+    await store.update(first.id, { title: "Updated" });
+    expect((await listCards(refresh)).cards).toMatchObject([{ id: first.id, title: "Updated" }]);
     await listCards({ sessionKey: " " }, false);
   });
 

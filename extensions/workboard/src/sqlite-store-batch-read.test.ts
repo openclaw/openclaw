@@ -23,6 +23,7 @@ import {
 import { runPostgresGroupedRollback } from "./test/postgres-fixture.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { sqliteOnly as test } from "./test/sqlite-only.js";
+import { WORKBOARD_SCHEMA_V4 } from "./workboard-schema.js";
 
 const sqliteStatements = vi.hoisted(() => ({
   count: 0,
@@ -611,6 +612,32 @@ describe("Workboard SQLite schema admission", () => {
     expect(
       verified.prepare("SELECT id FROM workboard_schema_migrations ORDER BY id").all(),
     ).toEqual(initialMigrationIds);
+  });
+
+  test("finds version 4 session links after a batched upgrade and reopen", async () => {
+    const dbPath = databasePath();
+    {
+      using db = new DatabaseSync(dbPath);
+      db.exec(WORKBOARD_SCHEMA_V4);
+      db.exec(`INSERT INTO workboard_schema_migrations VALUES ('schema-4', 1);
+        INSERT INTO workboard_cards (id,board_id,title,status,priority,position,created_at,updated_at,session_key,execution_session_key)
+          VALUES ('c','ops','Card','done','normal',1,1,1,' Agent:Main:Key ','orphan');
+        WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<257)
+          INSERT INTO workboard_card_events (id,card_id,ordinal,kind,at,session_key)
+          SELECT printf('e%03d',n),'c',n,'created',1,'Agent:Main:catalog:Case'||n FROM history;`);
+    }
+    await reopen(dbPath);
+    const stores = createWorkboardSqliteStores({ dbPath, workerModuleUrl });
+    try {
+      const linked = async (sessionKey: string) =>
+        (await stores.cards.entries({ kind: "session-links", sessionKey })).map(({ key }) => key);
+      expect(await linked("agent:main:key")).toEqual(["c"]);
+      expect(await linked("agent:main:catalog:Case257")).toEqual(["c"]);
+      expect(await linked("agent:main:catalog:case257")).toEqual([]);
+      expect(await linked("orphan")).toEqual([]);
+    } finally {
+      await stores.close();
+    }
   });
 
   test("migrates a version 2 workboard table to STRICT without losing rows", async () => {

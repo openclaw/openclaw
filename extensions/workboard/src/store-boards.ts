@@ -99,6 +99,34 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     return readCards(this.store, boardId === undefined ? undefined : { kind: "board", boardId });
   }
 
+  currentCardList(board: unknown, sessionKey: string | undefined, since: Record<string, unknown>) {
+    return this.runOperation(async () => {
+      const boardId = normalizeBoardId(board);
+      const summaries = this.boardList;
+      if (!summaries || since.boardId !== boardId || since.sessionKey !== sessionKey) {
+        return undefined;
+      }
+      const { boards } = await summaries;
+      if (
+        this.refreshWriteReceipt() === undefined ||
+        summaries !== this.boardList ||
+        since.epoch !== this.cardsRevision.epoch ||
+        since.revision !== this.cardsRevision.revision
+      ) {
+        return undefined;
+      }
+      return { boards, revision: this.cardListRevision(boardId, sessionKey) };
+    });
+  }
+
+  private cardListRevision(boardId?: string, sessionKey?: string) {
+    return {
+      ...this.cardsRevision,
+      ...(boardId === undefined ? {} : { boardId }),
+      ...(sessionKey === undefined ? {} : { sessionKey }),
+    };
+  }
+
   listCards(
     board: unknown,
     sessionKey?: string,
@@ -112,7 +140,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     return this.runOperation(() => {
       const boardId = normalizeBoardId(board);
       const writeToken = this.refreshWriteReceipt();
-      const revision = this.cardsRevision;
+      const revision = this.cardListRevision(boardId, sessionKey);
       const cacheable = sessionKey === undefined && after === undefined;
       const cached = cacheable ? this.cardLists.get(boardId) : undefined;
       if (cached) {
@@ -132,11 +160,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
               : {}),
             boards,
             statuses: WORKBOARD_STATUSES,
-            revision: {
-              ...revision,
-              ...(boardId === undefined ? {} : { boardId }),
-              ...(sessionKey === undefined ? {} : { sessionKey }),
-            },
+            revision,
           };
           return result;
         })
