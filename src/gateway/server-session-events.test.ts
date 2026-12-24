@@ -280,6 +280,25 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     });
   });
 
+  it("requests a full refresh for a changed message without sending its body", async () => {
+    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
+    const { broadcastToConnIds, handler } = createHandler(false);
+    await handler({
+      target: transcriptTarget("/tmp/changed-sessions.sqlite"),
+      messageId: "existing-answer",
+    });
+    expectBroadcast(
+      broadcastToConnIds,
+      {
+        sessionKey: "agent:main:main",
+        phase: "message",
+        reason: "message.refresh",
+      },
+      "sessions.changed",
+    );
+    expectAbsentFields(broadcastToConnIds.mock.calls[0]?.[1], "message messageId messageSeq");
+  });
+
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {
     const { broadcastToConnIds, handler } = routedHandler(
       { "agent:main:main": ["conn-targeted", "conn-shared"] },

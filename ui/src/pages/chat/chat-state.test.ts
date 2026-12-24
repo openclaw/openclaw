@@ -831,7 +831,9 @@ describe("canonical session message recovery", () => {
       sessionKey: otherSession ? "agent:other:main" : state.sessionKey,
       agentId: otherSession ? "other" : "main",
       phase: "message",
-      ...(identified ? { messageId: "already-authoritative-user", messageSeq: 3 } : {}),
+      ...(identified
+        ? { messageId: "already-authoritative-user", messageSeq: 3 }
+        : { reason: "message.refresh" }),
     });
     if (!connected) {
       expect(state.chatMessages).toEqual([selectedUser]);

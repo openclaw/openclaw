@@ -403,8 +403,9 @@ function handleSessionsChangedEvent(
     source.messageId === undefined &&
     source.messageSeq === undefined
   ) {
-    // An existing turn may have changed without advancing the append cursor.
-    setChatHistoryCursor(state, undefined);
+    if (source.reason === "message.refresh") {
+      setChatHistoryCursor(state, undefined);
+    }
     invalidateChatBranches(state);
     refreshChatEventHistory(state, presented, true);
     return true;

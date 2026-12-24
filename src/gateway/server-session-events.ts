@@ -686,6 +686,10 @@ async function handleTranscriptUpdateBroadcast(
           ...(eventAgentId ? { agentId: eventAgentId } : {}),
           phase: "message",
           ts: Date.now(),
+          // A known message can change in place without advancing the append cursor.
+          ...(update.message === undefined && update.messageId
+            ? { reason: "message.refresh" }
+            : {}),
           ...(!historyReset && typeof update.messageId === "string"
             ? { messageId: update.messageId }
             : {}),
