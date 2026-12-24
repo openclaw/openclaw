@@ -602,9 +602,9 @@ export function abortChatRunById(
   }
   if (!queuedOwner) {
     ops.agentRunSeq.delete(runId);
-  }
-  if (removed?.clientRunId && removed.clientRunId !== runId) {
-    ops.agentRunSeq.delete(removed.clientRunId);
+    if (removed?.clientRunId) {
+      ops.agentRunSeq.delete(removed.clientRunId);
+    }
   }
   if (cancellationFailure) {
     throw cancellationFailure.error;
