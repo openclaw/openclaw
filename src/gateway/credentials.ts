@@ -33,7 +33,11 @@ export class GatewaySecretRefUnavailableError extends Error {
   readonly code = GATEWAY_SECRET_REF_UNAVAILABLE_ERROR_CODE;
   readonly path: string;
 
-  constructor(path: string, reason?: "provider-unavailable") {
+  constructor(
+    path: string,
+    readonly reason?: "provider-unavailable",
+    readonly missingEnvVar?: string,
+  ) {
     const messageLines =
       reason === "provider-unavailable"
         ? [

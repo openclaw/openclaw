@@ -198,6 +198,33 @@ describe("resolveGatewayCredentialsWithSecretInputs provider errors", () => {
     expectProviderUnavailableMessage(error, canary);
   });
 
+  it.each([
+    { name: "missing", env: {}, names: true },
+    { name: "empty", env: { GATEWAY_TOKEN_VARIABLE: "" }, names: true },
+    { name: "missing and not allowed", env: {}, allowlist: ["OTHER"], names: false },
+    { name: "missing from an unconfigured provider", env: {}, provider: "other", names: false },
+  ])(
+    "names the variable only when setting it is enough ($name)",
+    async ({ env, allowlist, provider = "default", names }) => {
+      const id = "GATEWAY_TOKEN_VARIABLE";
+      const error = await resolveGatewayCredentialsWithSecretInputs({
+        config: {
+          ...(allowlist
+            ? { secrets: { providers: { default: { source: "env", allowlist } } } }
+            : {}),
+          gateway: {
+            mode: "local",
+            auth: { mode: "token", token: { source: "env", provider, id } },
+          },
+        },
+        env,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(GatewaySecretRefUnavailableError);
+      expect(error).toHaveProperty("missingEnvVar", names ? id : undefined);
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "distinguishes an exec provider failure from a missing key",
     async () => {

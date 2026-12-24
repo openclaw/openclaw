@@ -1,5 +1,6 @@
 import {
   cloneConfigWithResolutionFacts,
+  hasUnresolvedConfigPath,
   resolveConfigSecretRef,
 } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -10,6 +11,7 @@ import {
 import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
+  isMissingSecretRefResolutionError,
   isProviderScopedSecretResolutionError,
   isSecretResolutionError,
 } from "../secrets/resolve-errors.js";
@@ -55,7 +57,7 @@ async function resolveConfiguredGatewaySecretInput(params: {
       value: ref ?? configuredValue,
       env: params.env,
       normalize: trimToUndefined,
-      onResolveRefError: (error) => {
+      onResolveRefError: (error, failedRef) => {
         if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
           throw error;
         }
@@ -69,7 +71,13 @@ async function resolveConfiguredGatewaySecretInput(params: {
         ) {
           throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
         }
-        throw new GatewaySecretRefUnavailableError(params.path);
+        const missingEnvVar =
+          failedRef.source === "env" &&
+          (hasUnresolvedConfigPath(params.config, params.path) ||
+            isMissingSecretRefResolutionError({ ref: failedRef, error }))
+            ? failedRef.id
+            : undefined;
+        throw new GatewaySecretRefUnavailableError(params.path, undefined, missingEnvVar);
       },
     });
   const value =
