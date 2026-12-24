@@ -712,6 +712,19 @@ describe("Gateway provider desktop consumers", () => {
     await desktop.close("ended");
   });
 
+  it("retires a failed viewer-only helper before reopening the native desktop", async () => {
+    f.config.desktop = { host: { enabled: true, native: true } };
+    const request = { signal: new AbortController().signal, assertCurrent() {} };
+    const first = await f.service.openDesktop(request);
+    f.physicalClose.mockRejectedValueOnce(new Error("driver shutdown failed"));
+    await expect(first.close("viewer-hidden")).rejects.toThrow("driver shutdown failed");
+    const next = await f.service.openDesktop(request);
+    expect(f.children[0]?.close).toHaveBeenCalledOnce();
+    f.calls({ start: 2, open: 2 });
+    await expect(next.snapshot(request.signal)).resolves.toMatchObject(screenshot);
+    await next.close("viewer-hidden");
+  });
+
   it("reuses the prepared helper and active agent execution, without acquiring a VNC desktop", async () => {
     f.config.desktop = { host: { enabled: true } };
     await f.service.status();

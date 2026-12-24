@@ -267,6 +267,28 @@ export function createGatewayComputerService(options: {
           throw new Error("Gateway desktop consumer closed");
         }
       };
+      const release = async (reason: string) => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        try {
+          if (!runtime.closed && child.isCurrent()) {
+            await child.invoke({
+              command: "desktop.close",
+              params: { desktopId, reason: reason.slice(0, 64) },
+              assertCurrent: () => assertRuntime(runtime),
+            });
+          }
+        } catch (error) {
+          // A failed provider close blocks all further acquisitions in this helper.
+          await retireForShutdown(runtime);
+          throw error;
+        } finally {
+          runtime.desktopConsumers--;
+          scheduleIdle(runtime);
+        }
+      };
       assertCurrent();
       runtime.desktopConsumers++;
       clearTimeout(runtime.idleTimer);
@@ -278,21 +300,9 @@ export function createGatewayComputerService(options: {
           assertCurrent,
         });
       } catch (error) {
-        if (!runtime.closed && child.isCurrent()) {
-          await child
-            .invoke({
-              command: "desktop.close",
-              params: { desktopId, reason: "open-cancelled" },
-              assertCurrent: () => assertRuntime(runtime),
-            })
-            .catch(() => {
-              log.warn(
-                "Gateway desktop open cleanup failed; helper shutdown retains cleanup ownership",
-              );
-            });
-        }
-        runtime.desktopConsumers--;
-        scheduleIdle(runtime);
+        await release("open-cancelled").catch(() => {
+          log.warn("Gateway desktop open cleanup failed; retiring the helper");
+        });
         throw error;
       }
       return {
@@ -317,24 +327,7 @@ export function createGatewayComputerService(options: {
           });
           return parseComputerActResult(result);
         },
-        close: async (reason) => {
-          if (closed) {
-            return;
-          }
-          closed = true;
-          try {
-            if (!runtime.closed && child.isCurrent()) {
-              await child.invoke({
-                command: "desktop.close",
-                params: { desktopId, reason: reason.slice(0, 64) },
-                assertCurrent: () => assertRuntime(runtime),
-              });
-            }
-          } finally {
-            runtime.desktopConsumers--;
-            scheduleIdle(runtime);
-          }
-        },
+        close: release,
       };
     },
     async reconcileRuntimePolicy() {
