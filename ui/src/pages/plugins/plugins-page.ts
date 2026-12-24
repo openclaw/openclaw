@@ -262,16 +262,28 @@ export function createPluginsPage(options: {
     onComplete: (result, refreshInspection) => {
       const selected = surface === "settings" ? activeRoutePluginId() : null;
       const owner = selected && state.result?.plugins.find((plugin) => plugin.id === selected);
-      replaceResult(result);
-      // A loader can replace the row that owns a pending inspection. Its old
-      // receipt cannot publish against the new inventory, even for the same ID.
+      // Detail, catalog and tool reads share the selected row's lifetime. Retain
+      // that object for an identical loader snapshot, never for a changed install.
+      const incoming = owner && result.plugins.find((plugin) => plugin.id === selected);
+      const reuse =
+        !refreshInspection &&
+        owner &&
+        incoming &&
+        state.result?.generation === result.generation &&
+        JSON.stringify(owner) === JSON.stringify(incoming);
+      replaceResult(
+        reuse && owner !== incoming
+          ? {
+              ...result,
+              plugins: result.plugins.map((entry) => (entry === incoming ? owner : entry)),
+            }
+          : result,
+      );
       if (
         surface === "settings" &&
         (refreshInspection ||
           !details.inspection.receipt() ||
-          (owner &&
-            !state.result?.plugins.includes(owner) &&
-            (!state.detail?.inspection || state.detail.catalogLoading || state.detail.release)))
+          (owner && !state.result?.plugins.includes(owner)))
       ) {
         void showDetails(selected);
       }

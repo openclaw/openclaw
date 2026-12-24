@@ -986,3 +986,51 @@ it("restarts a selected inspection when loader inventory replaces its row", asyn
   expect(page.textContent).not.toContain("Stale details");
   expect(inspections).toBe(2);
 });
+
+it("keeps pending tool details when the loader returns an equivalent installed row", async () => {
+  const tools = deferred<unknown>();
+  const plugin = createPlugin({ origin: "global", version: "1.2.3" });
+  const fixture = pageFixture({
+    "plugins.inspect": () =>
+      createInspectResult({
+        plugin,
+        declared: { ...createInspectResult().declared, tools: ["workboard_review"] },
+      }),
+    "tools.catalog": () => tools.promise,
+  });
+  fixture.emit(fixture.client, true, {
+    hello: gatewayHelloForMethods(["plugins.inspect", "plugins.list", "tools.catalog"]),
+  });
+  const path = "/settings/plugins/workboard";
+  const { page } = await fixture.mount(path, createResult(plugin));
+  await waitForText(page, "workboard_review");
+  const gateway = fixture.context.gateway;
+  page.routeData = {
+    location: fixture.route(path).location,
+    inventory: {
+      gateway,
+      gatewaySnapshot: gateway.snapshot,
+      generation: gateway.snapshot.pluginCapabilities?.generation,
+      signal: new AbortController().signal,
+      result: Promise.resolve({ value: createResult(structuredClone(plugin)) }),
+    },
+  };
+  await settlePlugins();
+  tools.resolve({
+    groups: [
+      {
+        pluginId: plugin.id,
+        tools: [
+          {
+            id: "workboard_review",
+            label: "Review tasks",
+            fullDescription: "Check workboard assignments.",
+          },
+        ],
+      },
+    ],
+  });
+  await waitForText(page, "Review tasks");
+  expect(fixture.calls("plugins.inspect")).toHaveLength(1);
+  expect(fixture.calls("tools.catalog")).toHaveLength(1);
+});
