@@ -234,9 +234,13 @@ async function filesCall(action, params) {
   const peer = filesPeer;
   assert(peer, "Files client is unavailable");
   await new Promise((resolve, reject) => {
-    peer.child.stdin.write(`${JSON.stringify({ action, params })}\n`, (error) =>
-      error ? reject(error) : resolve(),
-    );
+    peer.child.stdin.write(`${JSON.stringify({ action, params })}\n`, (error) => {
+      if (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      } else {
+        resolve();
+      }
+    });
   });
   let timeout;
   try {
