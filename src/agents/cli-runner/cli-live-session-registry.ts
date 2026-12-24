@@ -58,6 +58,7 @@ const liveSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessions = new Map<string, CliLiveSessionRecord>();
 const unconfirmedExits = new Set<CliLiveSessionRecord>();
 const pendingExitCleanups = new Set<Promise<void>>();
+const disposalCleanups = new Set<Promise<void>[]>();
 let exitRecheck: NodeJS.Timeout | undefined;
 let exitRecheckUntil = 0;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
@@ -473,6 +474,9 @@ async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> 
   retiringSessionHandles.delete(record.handle);
   const cleanup = Promise.resolve().then(() => record.cleanup?.());
   pendingExitCleanups.add(cleanup);
+  for (const cleanups of disposalCleanups) {
+    cleanups.push(cleanup);
+  }
   try {
     admitWaitingStarts();
     await cleanup;
@@ -573,18 +577,23 @@ export async function disposeAllCliLiveSessions(): Promise<void> {
   for (const entry of waiters.splice(0)) {
     entry.ready.reject(new Error("CLI live sessions are shutting down."));
   }
-  const results = await Promise.allSettled([
-    ...pendingExitCleanups,
-    recheckUnconfirmedExits(),
-    ...Array.from(retiringSessions, ([key, record]) => settleRetirement(key, record)),
-    ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
-  ]);
-  while (pendingExitCleanups.size) {
-    results.push(...(await Promise.allSettled(pendingExitCleanups)));
-  }
-  const failure = results.find((result) => result.status === "rejected");
-  if (failure) {
-    throw failure.reason;
+  const cleanups = [...pendingExitCleanups];
+  disposalCleanups.add(cleanups);
+  try {
+    const results = await Promise.allSettled([
+      recheckUnconfirmedExits(),
+      ...Array.from(retiringSessions, ([key, record]) => settleRetirement(key, record)),
+      ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
+    ]);
+    while (cleanups.length) {
+      results.push(...(await Promise.allSettled(cleanups.splice(0))));
+    }
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw failure.reason;
+    }
+  } finally {
+    disposalCleanups.delete(cleanups);
   }
 }
 

@@ -652,6 +652,41 @@ describe("generic plugin-owned live session registry", () => {
     }
   });
 
+  it("keeps a late cleanup rejection while another owner is still closing", async () => {
+    const confirmed = createDeferred();
+    const failure = new Error("resource release failed");
+    const cleanup = vi.fn(async () => {
+      throw failure;
+    });
+    const original = await registeredOwner({ cleanup });
+    const other = await registeredOwner({ deferExit: true });
+    const lost = new Error("exit not yet confirmed");
+    original.waitForExit.mockRejectedValueOnce(lost).mockReturnValueOnce(confirmed.promise);
+    vi.useFakeTimers();
+    try {
+      original.session.close("idle");
+      await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
+      const settled = vi.fn();
+      const disposal = disposeAllCliLiveSessions().then(settled, settled);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(other.close).toHaveBeenCalledOnce();
+      expect(cleanup).not.toHaveBeenCalled();
+      confirmed.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(settled).not.toHaveBeenCalled();
+      other.exited.resolve();
+      await disposal;
+      expect(settled).toHaveBeenCalledExactlyOnceWith(failure);
+      await disposeAllCliLiveSessions();
+      expect(cleanup).toHaveBeenCalledOnce();
+    } finally {
+      confirmed.resolve();
+      other.exited.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["before", "during"] as const)(
     "joins late resource cleanup confirmed %s disposal without keeping the slot",
     async (when) => {
