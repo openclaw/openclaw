@@ -101,6 +101,16 @@ Ask the agent to list, inspect, update, run, or remove automations. What it can 
 - An agent-turn job needs `operator.write` authority to run. If it is missing, save or enable the job while signed in as its owner with that scope.
 - Owner status is checked again before each change. If access is denied or expires, ask again as an owner or administrator, or use the **Automations** page.
 
+### When plans change
+
+- **Purpose.** When the agent creates an automation, it records in the job's **Description** why you want it and what would make it pointless. Each run sees that text.
+- **You change your mind.** Say so in any private chat. The agent there knows your active automations by name and Description. In the same reply it updates or turns off the one your message affects, and tells you.
+- **Groups.** Group chats never get this list. In a private chat, each person's list has only their own automations.
+- **The goal is met.** The automation turns itself off after that run and tells you why. Ongoing work, such as a daily brief, keeps running. A quiet check does not count as finished.
+- **Turn it back on.** Ask the agent, or use **Automations**.
+
+The list is part of the chat's instructions. OpenClaw sends it once and again only when an automation is added, turned off, or gets a new name or Description. Chats that run on the Codex harness do not get the list.
+
 ### CLI management
 
 An automation created with the CLI for a conversation can be listed, enabled, disabled, rescheduled, run, or removed from that chat. Other chats cannot manage it, but its owner or creator can edit it anywhere. Changing what it runs from a chat can narrow its permissions to that chat's account.
