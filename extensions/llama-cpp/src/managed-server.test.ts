@@ -646,17 +646,23 @@ it.each(["missing", "truncated"] as const)(
   },
 );
 
-it("cancels the projector download when its last caller leaves", async () => {
+it("settles projector download cleanup before its last caller leaves", async () => {
   const cacheDir = tempDirs.make("llama-cpp-projector-abort-");
   const controller = new AbortController();
   const started = createDeferred<AbortSignal | undefined>();
   const finish = createDeferred<void>();
+  const events: string[] = [];
   onTestFinished(() => finish.resolve());
   using download = vi
     .spyOn(llamaServerInstall, "downloadVerifiedFile")
     .mockImplementation(async ({ signal }) => {
       started.resolve(signal);
-      await racePromiseWithAbortSignal(finish.promise, signal);
+      try {
+        await racePromiseWithAbortSignal(finish.promise, signal);
+      } finally {
+        await setImmediate();
+        events.push("cleaned up");
+      }
     });
   const load = ensureLlamaCppModel({
     source: LLAMA_CPP_EMBEDDING_PROJECTOR,
@@ -667,6 +673,8 @@ it("cancels the projector download when its last caller leaves", async () => {
   const signal = await started.promise;
   controller.abort(new Error("index interrupted"));
   await expect(load).rejects.toMatchObject({ cause: controller.signal.reason });
+  events.push("caller rejected");
+  expect(events).toEqual(["cleaned up", "caller rejected"]);
   expect(signal?.aborted).toBe(true);
   expect(download).toHaveBeenCalledOnce();
 });

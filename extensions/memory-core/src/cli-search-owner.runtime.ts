@@ -19,9 +19,9 @@ export async function runMemorySearchWithOwner(
     },
     target: "memory search",
     databaseEngine: "configured",
-    runLocal: async () => {
+    runLocal: async ({ signal }) => {
       const { runMemorySearch } = await import("./cli.runtime.js");
-      await runMemorySearch(query, opts, hostOptions);
+      await runMemorySearch(query, opts, hostOptions, signal);
       return undefined;
     },
   });

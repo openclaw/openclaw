@@ -857,6 +857,41 @@ it.each([false, true])(
   },
 );
 
+it.each(["preparation", "search"])(
+  "closes an interrupted offline search during %s without reporting results",
+  async (phase) => {
+    const owner = await import("openclaw/plugin-sdk/cli-state-owner");
+    const runWithOwner = owner.runWithLocalStateOwner;
+    const controller = new AbortController();
+    vi.spyOn(owner, "runWithLocalStateOwner").mockImplementationOnce((options) =>
+      runWithOwner({
+        ...options,
+        runLocal: (scope) => options.runLocal({ ...scope, signal: controller.signal }),
+      }),
+    );
+    const close = vi.fn(async () => {});
+    const search = vi.fn(async () => {
+      controller.abort();
+      controller.signal.throwIfAborted();
+      return [];
+    });
+    getMemorySearchManager.mockImplementationOnce(async () => {
+      if (phase === "preparation") {
+        controller.abort();
+      }
+      return { manager: { search, close, status: () => memoryStatus() } };
+    });
+    const output = spyRuntimeJson(defaultRuntime);
+    await run("search example --json");
+    expect(getMemorySearchManager).toHaveBeenCalledWith(
+      expect.objectContaining({ purpose: "cli", signal: controller.signal }),
+    );
+    expect(search).toHaveBeenCalledTimes(phase === "search" ? 1 : 0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(output).not.toHaveBeenCalled();
+  },
+);
+
 it("propagates search failure and rebuild notice after closing the manager", async () => {
   const warning = "Memory index rebuilt; embedding provider cost may apply.";
   const notice: { sequence: number; warning?: string } = { sequence: 0 };

@@ -150,9 +150,14 @@ export async function runMemorySearch(
   query: string,
   opts: MemorySearchCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   await withMemoryCommand({
     commandName: "memory search",
+    signal,
     options: opts,
     requiresMemorySlot: true,
     purpose: "cli",
@@ -165,8 +170,14 @@ export async function runMemorySearch(
         query,
         maxResults: opts.maxResults,
         minScore: opts.minScore,
+      }).catch((error: unknown) => {
+        if (!signal?.aborted) {
+          throw error;
+        }
       });
-      renderMemorySearch(result, opts.json);
+      if (result && !signal?.aborted) {
+        renderMemorySearch(result, opts.json);
+      }
     },
   });
 }

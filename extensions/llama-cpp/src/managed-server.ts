@@ -439,6 +439,7 @@ export async function ensureLlamaCppModel(params: {
       modelPromises.delete(destination);
       if (params.signal?.aborted) {
         load.controller.abort(params.signal.reason);
+        await load.promise.catch(() => undefined);
       }
     }
   }
