@@ -1,6 +1,6 @@
-import http, { createServer, type IncomingMessage } from "node:http";
+import { createServer } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   formatIrohEndpointKey,
   generateEd25519Signer,
@@ -13,11 +13,11 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
-import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { readStoredClaw, writeStoredClaw } from "./openclaw-id/claw-store.js";
 import { MEMBER_ROLE_PRESETS } from "./openclaw-id/member-role-presets.test-support.js";
 import { linkedClaw } from "./openclaw-id/openclaw-id.test-support.js";
 import { startGatewayServerCore } from "./server-start.js";
+import { observeOpenClawIdPeers } from "./server.openclaw-id-peers.test-support.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
@@ -35,7 +35,6 @@ const ROLES: Record<string, GatewayOperatorRoleDefinition> = {
     scopes: ["operator.sessions.read", "operator.sessions.write"],
     sandbox: "required",
   },
-  // Same membership shape without the sandbox requirement, to separate the write rule.
   "session-guest-unsandboxed": {
     sessions: { others: "invited" },
     agents: ["main"],
@@ -106,26 +105,7 @@ async function runScenario(mode: Mode, signal: AbortSignal) {
   for (const member of Object.values(members)) {
     peers.set(member.origin, formatIrohEndpointKey((await generateEd25519Signer()).publicKey));
   }
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
-  const intercepted = vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
-    this: http.Server,
-    event,
-    ...args
-  ) {
-    if (event === "upgrade" || event === "request") {
-      const req = args[0] as IncomingMessage;
-      const peerKey = req.headers.origin ? peers.get(req.headers.origin) : undefined;
-      if (peerKey) {
-        markGatewayIngressTransport(req, {
-          kind: "openclaw-id-tunnel",
-          peerKey,
-          clientIp: "fd7a:115c:a1e0::1",
-        });
-      }
-    }
-    return emit.call(this, event, ...args);
-  });
+  const intercepted = observeOpenClawIdPeers(peers);
   try {
     await state.writeConfig({
       agents: {
@@ -187,14 +167,12 @@ async function runScenario(mode: Mode, signal: AbortSignal) {
         ),
       ).toMatchObject({ ok: true });
     }
-    // A saved binding makes Gateway start publish the token-binding owner without a live tunnel.
     await claw.authority.bindToken(
       "seed-member-browser",
       "operator",
       peers.get(members.guest.origin)!,
     );
     server = await startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false });
-    // Human mentions require a signed-in Control UI chat connection.
     const owner = await connectGatewayClient({
       url: `ws://127.0.0.1:${port}`,
       token,
@@ -221,7 +199,6 @@ async function runScenario(mode: Mode, signal: AbortSignal) {
     );
     const connectMember = async (origin: string) => {
       let client: Client | undefined;
-      // The OpenClaw ID service publishes its token-binding owner after Gateway startup.
       for (let attempt = 0; !client; attempt += 1) {
         try {
           client = await openMemberConnection(origin);
@@ -346,7 +323,6 @@ async function runScenario(mode: Mode, signal: AbortSignal) {
       await settle(guest.client.request("chat.history", { sessionKey: invitedKey, limit: 5 }))
     ).ok;
 
-    // Explicit membership isolates checks 1 and 2 from the mention-picker result.
     for (const profileId of [
       guest.profileId,
       guest2.profileId,
@@ -408,7 +384,6 @@ async function runScenario(mode: Mode, signal: AbortSignal) {
   }
 }
 
-// Members get permissions from their OpenClaw ID linked Gateway profile role.
 it.for<Mode>([
   "enforcement-off",
   "enforcement-on-permissive-default",
@@ -417,7 +392,6 @@ it.for<Mode>([
   "OpenClaw ID members invited by mention follow their profile role (%s)",
   async (mode, { signal }) => {
     const report = await runScenario(mode, signal);
-    // Mention recipients use the same profile role as their live connections.
     expect(report.mentionable, "mention picker").toEqual({
       guest: true,
       guest2: true,
@@ -438,21 +412,19 @@ it.for<Mode>([
       writer2: { invited: true, other: false, otherAgent: false },
     });
 
-    // Scope, agent and sandbox ceilings remain unchanged.
     expect(report.visibleAfterExplicitAdd).toEqual({
       guest: { invited: true, other: false, otherAgent: false },
       guest2: { invited: true, other: false, otherAgent: false },
-      // Invited into the other agent's session too: visible, but its turns are refused below.
       writer: { invited: true, other: false, otherAgent: true },
     });
     expect(report.guestHistory).toBe(true);
-    expect(report.check1GuestSandboxedTurn).toBe("Session-scoped writes require your own session.");
+    expect(report.check1GuestSandboxedTurn).toMatch(/requires a sandboxed session/);
     expect(report.check1GuestUnsandboxedTurn).toBe(
       "Session-scoped writes require your own session.",
     );
     expect(report.check2WriterInvitedTurn).toBe("accepted");
     expect(report.check2SandboxedWriterInvitedTurn).toMatch(/requires a sandboxed session/);
     expect(report.check2WriterOtherSessionTurn).toMatch(/was not found/);
-    expect(report.check2WriterOtherAgentTurn).toMatch(/cannot create sessions for agent "other"/);
+    expect(report.check2WriterOtherAgentTurn).toMatch(/did not start a session with agent "other"/);
   },
 );

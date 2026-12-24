@@ -26,7 +26,6 @@ export type SqliteTableContractReader = ((tableName: string) => SqliteTableContr
   readView?: (viewName: string) => SqliteViewCatalog | undefined;
 };
 
-/** Retain native catalog parsing only for the caller's bounded admission lifetime. */
 export function openSqliteWritableSchema(database: DatabaseSync): () => void {
   database.enableDefensive?.(false);
   try {
@@ -60,7 +59,6 @@ export function withSqliteWritableSchema<T>(database: DatabaseSync, operation: (
   }
 }
 
-/** The migration owner retains its transaction and exclusive maintenance custody. */
 export function replaceSqliteTableDefinition(
   database: DatabaseSync,
   table: string,
@@ -83,7 +81,6 @@ export function replaceSqliteTableDefinition(
   }
 }
 
-/** Read bounded native header facts without walking the freelist or any table. */
 export function readSqlitePageHeader(database: DatabaseSync) {
   return {
     pages: database.prepare("PRAGMA page_count").get()?.page_count,
@@ -91,7 +88,13 @@ export function readSqlitePageHeader(database: DatabaseSync) {
   };
 }
 
-/** Reuse actual catalog facts only within one unchanged read transaction on this connection. */
+export function readSqliteImageSizeBytes(database: DatabaseSync): number {
+  return (
+    Number(database.prepare("PRAGMA page_count;").get()?.page_count) *
+    Number(database.prepare("PRAGMA page_size;").get()?.page_size)
+  );
+}
+
 export function createSqliteTableContractReader(
   database: DatabaseSync,
   viewNames: readonly string[] = [],
@@ -157,7 +160,6 @@ export function createSqliteTableContractReader(
   );
 }
 
-/** Preserve admission's historical column-order and automatic-index-name compatibility. */
 export function sqliteSchemaContractFromCatalog(
   catalog: SqliteSchemaCatalog,
 ): ReadonlyMap<string, SqliteTableContract> {
@@ -189,12 +191,10 @@ type IndexFactsRow = Omit<IndexRow, "name"> & { index_name: string } & (
 type ColumnRow = SqliteColumnCatalog & { table_name: string };
 type ForeignKeyRow = SqliteForeignKeyCatalog & { table_name: string };
 
-/** Read one native catalog in five statements, independent of its table count. */
 function readSqliteSchemaCatalog(
   database: DatabaseSync,
   options: { viewNames?: readonly string[]; virtualTableNames?: readonly string[] } = {},
 ): SqliteSchemaCatalog {
-  // Selecting the original columns preserves catalog authorizer behavior, including empty stores.
   const objects = database
     .prepare("SELECT type, name, tbl_name, sql FROM main.sqlite_schema ORDER BY name")
     // SAFETY: SQLite owns these catalog columns and their fixed string/null types.
@@ -210,7 +210,6 @@ function readSqliteSchemaCatalog(
   const tableOptions = database.prepare("PRAGMA table_list").all() as (SqliteTableListRow & {
     type: string;
   })[];
-  // Unrelated virtual tables may require an extension that this connection does not load.
   const deferredVirtualTables = tableOptions
     .filter(
       (row) =>
@@ -220,7 +219,6 @@ function readSqliteSchemaCatalog(
         !options.virtualTableNames.includes(row.name),
     )
     .map((row) => row.name);
-  // A table/view in either schema can shadow a table-valued PRAGMA. Native PRAGMAs cannot be shadowed.
   const shadowed = tableOptions.some((row) =>
     [
       "pragma_index_list",
@@ -276,7 +274,6 @@ function readSqliteSchemaCatalog(
       }
     }
   }
-  // Unrelated views may reference removed tables; only declared views need column inspection.
   const columnObjectClause = !options.viewNames
     ? "t.type IN ('table', 'view')"
     : options.viewNames.length > 0

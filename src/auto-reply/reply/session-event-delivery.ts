@@ -2,6 +2,13 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { ReplyPayload } from "../../shared/reply-payload.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -38,8 +45,6 @@ async function prepareSessionEventDelivery(
     if (params.replyKind !== "final") {
       return routeReply({ ...params, ...destination });
     }
-    // Dispatch already applied final lane policy and normalized this payload.
-    // Preserve admitted reasoning without enabling raw tool or block reasoning.
     const { createStructuredOutboundPayloadPlan } =
       await import("../../infra/outbound/payloads.js");
     const [plan] = createStructuredOutboundPayloadPlan([payload]);
@@ -50,7 +55,6 @@ async function prepareSessionEventDelivery(
   };
 }
 
-/** One delivery projection survives every callback of an admitted event attempt. */
 export function createSessionEventReplyDelivery(params: {
   options: SessionEventOptions;
   agentId: string;
@@ -62,47 +66,109 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   sourceReplyDelivered: () => boolean;
+  onDelivered?: () => void;
 }) {
+  const job = params.options.scheduledAutomation?.job;
+  const runStartedAt = job?.state.runningAtMs ?? Date.now();
+  let labeled = false;
   const state: {
     delivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
     deliveryError?: string;
     summary?: string;
+    readonly channelRoute: DeliveryContext | undefined;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
     deliveryAttempted: false,
     deliveryAmbiguous: false,
+    get channelRoute() {
+      const target = params.target();
+      const route = params.route() ?? target?.deliveryContext;
+      return params.options.deliver === false ||
+        target?.deliver === false ||
+        !route?.channel ||
+        route.channel === INTERNAL_MESSAGE_CHANNEL
+        ? undefined
+        : route;
+    },
     async deliver(payload, kind) {
       await params.prepareCurrent();
       if (kind === "final" && payload.text) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
+      const route = state.channelRoute;
+      const metadata = getReplyPayloadMetadata(payload);
+      const terminalAnswer =
+        kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        payload.isError !== true &&
+        (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
+        !metadata?.runFailureReply &&
+        !metadata?.terminalProviderError;
+      if (!route) {
+        if (
+          terminalAnswer &&
+          params.options.deliver !== false &&
+          params.target()?.deliver !== false &&
+          metadata?.localTranscriptDeliveryConfirmed === true &&
+          !metadata.pendingFinalDeliveryCompletion
+        ) {
+          params.assertEffectCurrent();
+          params.onDelivered?.();
+        }
+        return;
+      }
       if (
-        params.options.deliver === false ||
-        params.target()?.deliver === false ||
+        (params.options.source === "cron_failure_repair" && payload.isCompactionNotice === true) ||
         (params.options.suppressErrorDelivery && payload.isError === true) ||
         (kind === "final" && params.sourceReplyDelivered())
       ) {
         return;
       }
-      const route = params.route();
-      if (!route?.channel || route.channel === INTERNAL_MESSAGE_CHANNEL) {
-        // Internal/WebChat transcript results are not evidence of a transport send.
-        return;
-      }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
+      if (job?.payload.kind === "agentTurn") {
+        const { resolveStaleCronDeliveryError } =
+          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+        const stale = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt,
+        });
+        if (stale) {
+          state.deliveryError = stale;
+          return;
+        }
+      }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();
         params.options.scheduledAutomation?.assertDeliveryCurrent?.();
       };
+      const replyToId =
+        params.options.source === "restart" ? params.options.restartReplyToId : undefined;
+      const routedPayload = replyToId
+        ? setReplyPayloadMetadata(
+            copyReplyPayloadMetadata(payload, { ...payload, replyToId, replyToCurrent: undefined }),
+            { replyToIdExplicit: true },
+          )
+        : payload;
+      let deliveryPayload = routedPayload;
+      if (job && !labeled) {
+        const { labelCronDeliveryPayloads } =
+          await import("../../cron/isolated-agent/delivery-payload-normalization.js");
+        [deliveryPayload = routedPayload] = labelCronDeliveryPayloads(
+          [routedPayload],
+          job,
+          getSessionEventRuntimeConfig(),
+        );
+        labeled = deliveryPayload !== routedPayload;
+      }
       const result = await deliverReply({
         cfg: getSessionEventRuntimeConfig(),
         agentId: params.agentId,
         sessionKey: params.sessionKey,
-        payload,
+        payload: deliveryPayload,
         replyKind: kind,
         abortSignal: params.signal,
         beforeDeliver: async () => {
@@ -112,12 +178,14 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
+      if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
+        params.onDelivered?.();
+      }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {
         if (!params.options.scheduledAutomation) {
           throw new Error(result.error ?? "Session event delivery failed");
         }
-        // Cron records transport failure separately from completed agent work.
         state.deliveryError = result.error ?? "Session event delivery failed";
       }
     },

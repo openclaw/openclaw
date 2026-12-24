@@ -1,9 +1,9 @@
-// Register dispatch fixtures before loading the real speech decision owner.
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
@@ -52,10 +52,7 @@ beforeEach(() => {
     provider: "openai",
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { channel: "telegram", mode: "final", canonical: false },

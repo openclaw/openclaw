@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  PluginSdkApiAcknowledgementError,
   createPluginSdkApiDiffSet,
   encodePluginSdkApiArtifact,
   decodePluginSdkApiArtifact,
@@ -319,6 +320,54 @@ describe("Plugin SDK API release evidence", () => {
     expect(() => validate("v2026.8.2", "c".repeat(40))).toThrow(
       "dist-tag target does not match the release SHA",
     );
+  });
+
+  it("offers the reviewed comparison again when a qualified acknowledgement is stale", () => {
+    const receipt = evidence([{ change: "added", exportName: "newHelper" }]);
+    const digest = receipt.digest.slice(0, 8);
+    const validate = () =>
+      validatePluginSdkApiReleaseEvidence({
+        acknowledgement: `${digest}@v2026.7.1`,
+        evidence: receipt,
+        expectedHeadSha: headSha,
+        expectedWorkflowSha: workflowSha,
+      });
+    expect(validate).toThrow(PluginSdkApiAcknowledgementError);
+    expect(validate).toThrow(
+      expect.objectContaining({ digest, correction: `${digest}@v2026.8.1` }),
+    );
+  });
+
+  it("publishes a moved predecessor only when the qualified predecessor is acknowledged", () => {
+    const receipt = evidence([{ change: "added", exportName: "newHelper" }]);
+    const reviewed = receipt.digest.slice(0, 8);
+    const validate = (acknowledgement: string, currentSelectorRef = "v2026.8.1-1") =>
+      validatePluginSdkApiReleaseEvidence({
+        acknowledgement,
+        currentSelectorRef,
+        currentSelectorSha: currentSelectorRef === "v2026.8.1" ? baseSha : "c".repeat(40),
+        evidence: receipt,
+        expectedHeadSha: headSha,
+        expectedWorkflowSha: workflowSha,
+        targetRef: "v2026.8.2",
+      });
+
+    expect(() => validate(reviewed)).toThrow(
+      "predecessor no longer matches the npm dist-tag (v2026.8.1 qualified, v2026.8.1-1 current); acknowledge <digest>@v2026.8.1",
+    );
+    expect(validate(`${reviewed}@v2026.8.1`)).toEqual({
+      acknowledgement: reviewed,
+      digest: receipt.digest,
+      hasChanges: true,
+      predecessorDrift: { qualifiedRef: "v2026.8.1", currentRef: "v2026.8.1-1" },
+      status: "checked",
+    });
+    expect(() => validate("@v2026.8.1")).toThrow(`require acknowledgement digest ${reviewed}`);
+    expect(() => validate(`${reviewed}@v2026.8.1-1`)).toThrow(
+      "names v2026.8.1-1, but the evidence compares against v2026.8.1",
+    );
+    expect(() => validate(`${reviewed}@`)).toThrow("must be <digest> or <digest>@<tag>");
+    expect(validate(`${reviewed}@v2026.8.1`, "v2026.8.1")).not.toHaveProperty("predecessorDrift");
   });
 
   it("requires the selected channel's predecessor and acknowledgement", () => {

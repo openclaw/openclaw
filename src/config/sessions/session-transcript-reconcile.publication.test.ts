@@ -144,7 +144,6 @@ it("publishes a cold compressed multi-chunk branch without host data SQL", async
   expect(fixtures.row(db, "SELECT count(*) AS count FROM session_transcript_fts_rows")).toEqual({
     count: 521,
   });
-  // Check both directions: content alone can hide missing identities or stale FTS rows.
   fixtures.expectRows(
     db,
     `SELECT m.id FROM session_transcript_fts_rows m

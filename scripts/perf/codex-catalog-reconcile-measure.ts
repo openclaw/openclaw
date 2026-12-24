@@ -1,9 +1,3 @@
-// Real catalog reconciliation and filesystem scanner; synthetic native catalog rows.
-// Prepare once with --state-dir <isolated-dir> --prepare, then measure with
-// --state-dir <isolated-dir> --operations 2000 --output <result.json>.
-// Use --owner <captured-owner.ts> for a baseline, keeping its dependency runtime
-// identical. Alternate baseline/candidate order for five pairs; collect CPU/GC
-// without instrumentation and allocation separately with --allocations.
 import assert from "node:assert/strict";
 import { writeSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -261,7 +255,7 @@ try {
   console.log(JSON.stringify(report));
 } finally {
   path.relative = originalRelative;
-  scanner.close();
+  await scanner.close();
   observer.disconnect();
   loop.disable();
   if (values.allocations) {

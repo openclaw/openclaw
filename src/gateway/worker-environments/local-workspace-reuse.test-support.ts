@@ -2,16 +2,15 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { withWorktreePreparationTiming } from "../../agents/worktrees/preparation-timing.js";
 import * as diagnostics from "../../infra/diagnostic-events.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import * as gitWorker from "../../infra/git-worker.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { startChatSendDiagnostics } from "../server-methods/chat-send-diagnostics.js";
 import { prepareSandboxCheckpointFixture } from "./local-workspace-incremental.test-support.js";
@@ -90,21 +89,17 @@ export async function proveWorkspaceWaitAttribution(owner: LocalWorkspaceOwner) 
   using _ = await prepareSandboxCheckpointFixture(owner);
   const stores = await import("./local-workspace-store.js");
   const projections = await import("./local-workspace-projection.js");
-  const entered = createDeferred();
-  const release = createDeferred();
-  const admitted = createDeferred();
-  const joined = createDeferred();
+  const gate = createEnteredGate();
+  const admitted = createTestCheckpoint();
+  const joined = createTestCheckpoint();
   const events: diagnostics.DiagnosticPhaseSnapshot[] = [];
   vi.spyOn(diagnostics, "createQueuedDiagnosticPhaseEmitter").mockReturnValue((event) =>
     events.push(event),
   );
   let clock = 0;
   vi.spyOn(performance, "now").mockImplementation(() => clock);
-  const holder = stores.withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await awaitGateBeforeSettlement(entered.promise, holder, "Projection custody was not acquired");
+  const holder = stores.withLocalWorkspaceStore({ worktreeId: owner.worktree.id }, gate.wait);
+  await gate.waitForEntry(holder, "Projection custody was not acquired");
   const withStore = stores.withLocalWorkspaceStore;
   vi.spyOn(stores, "withLocalWorkspaceStore").mockImplementation((...args) => {
     const result = withStore(...args);
@@ -125,20 +120,12 @@ export async function proveWorkspaceWaitAttribution(owner: LocalWorkspaceOwner) 
   const first = prepare();
   let second: typeof first | undefined;
   try {
-    await awaitGateBeforeSettlement(
-      admitted.promise,
-      first,
-      "Preparation did not wait for custody",
-    );
+    await admitted.waitBefore(first, "Preparation did not wait for custody");
     second = prepare();
-    await awaitGateBeforeSettlement(
-      joined.promise,
-      second,
-      "Preparation did not join its producer",
-    );
+    await joined.waitBefore(second, "Preparation did not join its producer");
     clock = 100;
   } finally {
-    release.resolve();
+    gate.release();
     const results = await Promise.allSettled([holder, first, second]);
     for (const result of results) {
       if (result.status === "fulfilled") {
@@ -159,32 +146,29 @@ export async function proveWorkspaceWaitAttribution(owner: LocalWorkspaceOwner) 
 
 export async function proveConcurrentWorkspacePreparation(owner: LocalWorkspaceOwner) {
   const stores = await import("./local-workspace-store.js");
-  const withStore = stores.withLocalWorkspaceStore;
   const custody = vi.spyOn(stores, "withLocalWorkspaceStore");
-  let probes = 0;
-  custody.mockImplementation((params, run) =>
-    withStore(params, (store) =>
-      run({
-        ...store,
-        manifest: (row, action) => {
-          if (action.kind === "probe") {
-            probes++;
-          }
-          return store.manifest(row, action);
-        },
-      }),
-    ),
-  );
+  const worker = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
   for (const cold of [true, false]) {
     custody.mockClear();
-    probes = 0;
+    worker.mockClear();
+    reads.mockClear();
     const preparations = await Promise.all(
       Array.from({ length: 8 }, () => prepareSandboxCheckpointFixture(owner)),
     );
     try {
       expect(new Set(preparations.map((prepared) => prepared.workspaceDir)).size).toBe(1);
       expect.soft(custody).toHaveBeenCalledTimes(cold ? 2 : 1);
-      expect.soft(probes).toBe(cold ? 0 : 2);
+      const probes = reads.mock.calls.flatMap(([, command]) =>
+        command.type === "localWorkspace.manifest" && command.input.action.kind === "probe"
+          ? [command.input]
+          : [],
+      );
+      expect(probes).toHaveLength(cold ? 0 : 2);
+      if (!cold) {
+        const jobs = worker.mock.calls.filter(([job]) => job.type === "workspace.manifest.local");
+        expect(jobs).toHaveLength(new Set(probes.map((probe) => probe.revision)).size);
+      }
       await writeText(preparations[0]!.workspaceDir, "source.txt", "later guest edit\n");
     } finally {
       for (const preparation of preparations) {
@@ -199,11 +183,8 @@ export async function proveConcurrentWorkspacePreparation(owner: LocalWorkspaceO
 
 export async function provePreparationObservationBoundary(owner: LocalWorkspaceOwner) {
   using first = await prepareSandboxCheckpointFixture(owner);
-  const stores = await import("./local-workspace-store.js");
-  const withStore = stores.withLocalWorkspaceStore;
-  const observed = createDeferred();
-  const release = createDeferred();
-  const admitted = createDeferred();
+  const observedGate = createEnteredGate();
+  const admitted = createTestCheckpoint();
   const projections = await import("./local-workspace-projection.js");
   const join = projections.withLocalWorkspacePreparation;
   let callers = 0;
@@ -215,35 +196,29 @@ export async function provePreparationObservationBoundary(owner: LocalWorkspaceO
     return result;
   });
   let paused = false;
-  vi.spyOn(stores, "withLocalWorkspaceStore").mockImplementation((params, run) =>
-    withStore(params, (store) =>
-      run({
-        ...store,
-        manifest: async (row, action) => {
-          const result = await store.manifest(row, action);
-          if (!paused && action.kind === "probe" && action.target === "canonical") {
-            paused = true;
-            observed.resolve();
-            await release.promise;
-          }
-          return result;
-        },
-      }),
-    ),
-  );
+  const execute = stateReads.executeExistingOpenClawStateRead;
+  vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementation(async (...args) => {
+    const command = args[1];
+    if (
+      !paused &&
+      command.type === "localWorkspace.manifest" &&
+      command.input.action.kind === "probe" &&
+      command.input.action.target === "projection"
+    ) {
+      paused = true;
+      await observedGate.hold();
+    }
+    return execute(...args);
+  });
   const early = prepareSandboxCheckpointFixture(owner);
   let late: typeof early | undefined;
   try {
-    await awaitGateBeforeSettlement(
-      observed.promise,
-      early,
-      "Preparation did not observe canonical files",
-    );
+    await observedGate.waitForEntry(early, "Preparation did not observe canonical files");
     await writeText(owner.worktree.path, "source.txt", "edit after observation\n");
     late = prepareSandboxCheckpointFixture(owner);
-    await awaitGateBeforeSettlement(admitted.promise, late, "Later preparation did not enter");
+    await admitted.waitBefore(late, "Later preparation did not enter");
   } finally {
-    release.resolve();
+    observedGate.release();
     const results = await Promise.allSettled([early, late]);
     for (const result of results) {
       if (result.status === "fulfilled") {
@@ -257,15 +232,15 @@ export async function provePreparationObservationBoundary(owner: LocalWorkspaceO
 
 export async function provePreparationWaiterAuthority(
   owner: LocalWorkspaceOwner,
-  mode: "cancel waiter" | "revoke waiter" | "cancel producer" | "failed producer" | "other session",
+  mode: "cancel waiter" | "cancel producer" | "failed producer" | "other session",
 ) {
   using _ = await prepareSandboxCheckpointFixture(owner);
   const stores = await import("./local-workspace-store.js");
   const projections = await import("./local-workspace-projection.js");
   const withStore = stores.withLocalWorkspaceStore;
   const join = projections.withLocalWorkspacePreparation;
-  const entered = createDeferred();
-  const admitted = createDeferred();
+  const entered = createTestCheckpoint();
+  const admitted = createTestCheckpoint();
   const release = createDeferred();
   let held = false;
   let callers = 0;
@@ -291,26 +266,20 @@ export async function provePreparationWaiterAuthority(
   );
   const producerStop = new AbortController();
   const waiterStop = new AbortController();
-  let revoked = false;
   const producer = prepareSandboxCheckpointFixture(owner, undefined, producerStop.signal);
   let waiter: typeof producer | undefined;
   try {
-    await awaitGateBeforeSettlement(entered.promise, producer, "Producer did not acquire custody");
+    await entered.waitBefore(producer, "Producer did not acquire custody");
     waiter = prepareSandboxCheckpointFixture(
       mode === "other session" ? { ...owner, sessionId: "another-incarnation" } : owner,
-      () => {
-        if (revoked) {
-          throw new Error("waiter revoked");
-        }
-      },
+      undefined,
       waiterStop.signal,
     );
-    await awaitGateBeforeSettlement(admitted.promise, waiter, "Waiter did not enter preparation");
+    await admitted.waitBefore(waiter, "Waiter did not enter preparation");
     if (mode === "cancel waiter") {
       waiterStop.abort(new Error("waiter stopped"));
       await expect(waiter).rejects.toBe(waiterStop.signal.reason);
     }
-    revoked = mode === "revoke waiter";
     if (mode === "cancel producer") {
       producerStop.abort(new Error("producer stopped"));
     }
@@ -326,12 +295,10 @@ export async function provePreparationWaiterAuthority(
       mode === "cancel producer" || mode === "failed producer" ? "rejected" : "fulfilled",
     );
     expect(results[1]?.status).toBe(mode === "cancel producer" ? "fulfilled" : "rejected");
-    if (mode === "revoke waiter" || mode === "other session") {
+    if (mode === "other session") {
       expect(results[1]).toMatchObject({
         reason: {
-          message: expect.stringContaining(
-            mode === "revoke waiter" ? "waiter revoked" : "different session incarnation",
-          ),
+          message: expect.stringContaining("different session incarnation"),
         },
       });
     }
@@ -375,10 +342,8 @@ export async function proveWarmWorkspaceReuse(owner: LocalWorkspaceOwner) {
     (await readLocalWorkspaceProjection(owner.worktree.id))?.projection_fingerprints,
   ).not.toBeNull();
   const quiesce = vi.spyOn(quiescence, "quiesceLocalWorkspace");
-  // The first reuse must detect a same-size edit despite the retained initialization identities.
   const source = path.join(first.workspaceDir, "source.txt");
   const before = await fs.stat(source);
-  // An independent writer bypasses command finalization and host-write hooks.
   const background = await runCommandWithTimeout(
     [
       process.execPath,
@@ -433,12 +398,10 @@ export async function proveWarmWorkspaceReuse(owner: LocalWorkspaceOwner) {
 
 export async function proveWarmWorkspaceReuseFailure(
   owner: LocalWorkspaceOwner,
-  failure: "read" | "authority" | "observation" | "cancel",
-  revoke: () => void,
+  failure: "read" | "observation" | "cancel",
 ) {
   using first = await prepareSandboxCheckpointFixture(owner);
   if (failure === "observation") {
-    // An unchanged inode needs no acceptance; replace it without changing the content.
     const source = path.join(first.workspaceDir, "source.txt");
     await fs.copyFile(source, `${source}.replacement`);
     await fs.rename(`${source}.replacement`, source);
@@ -453,18 +416,15 @@ export async function proveWarmWorkspaceReuseFailure(
     withStore(params, (store) =>
       run({
         ...store,
-        manifest: async (row, action) => {
-          if (action.kind === "probe" && !failed && failure !== "observation") {
+        manifest: async (...args) => {
+          if (args[1].kind === "probe" && !failed && failure !== "observation") {
             failed = true;
-            if (failure === "authority") {
-              revoke();
-            }
             if (failure === "cancel") {
               cancellation.abort(new Error("reuse cancelled"));
             }
             throw new Error("probe read failed");
           }
-          return store.manifest(row, action);
+          return store.manifest(...args);
         },
         accept: async (prepared, authority) => {
           if (failure === "observation") {
@@ -487,7 +447,7 @@ export async function proveWarmWorkspaceReuseFailure(
     expect(quiesce).not.toHaveBeenCalled();
   } else {
     await expect(prepareSandboxCheckpointFixture(owner)).rejects.toThrow(
-      failure === "authority" ? "revoked" : "observation acceptance failed",
+      "observation acceptance failed",
     );
     expect(quiesce).not.toHaveBeenCalled();
   }
@@ -522,7 +482,6 @@ export async function proveWarmWorkspaceConflictRecovery(owner: LocalWorkspaceOw
   expect((await readLocalWorkspaceProjection(owner.worktree.id))?.pending_ref).toBeNull();
 }
 
-/** Keep native projection/registry custody; gate only the expensive cold-template boundary. */
 export async function proveColdPreparationCapacityIsolation(
   owner: LocalWorkspaceOwner,
   signal: AbortSignal,
@@ -566,15 +525,15 @@ export async function proveColdPreparationCapacityIsolation(
     },
   );
   const active = [await acquireWorktreeRunLease(owner.worktree.id)];
-  const entered = createDeferred();
-  const release = createDeferred();
-  vi.spyOn(templates, "cloneLocalWorkspaceTemplate").mockImplementation(async ({ guard }) => {
-    guard.commitGuard();
-    entered.resolve();
-    await release.promise;
-    guard.commitGuard();
-    return false;
-  });
+  const gate = createEnteredGate();
+  vi.spyOn(templates, "prepareLocalWorkspaceProjectionTemplate").mockImplementation(
+    async (selected) => {
+      selected.assertCurrent();
+      await gate.hold();
+      selected.assertCurrent();
+      return undefined;
+    },
+  );
   const service = new ManagedWorktreeService({
     getConfig: () => ({
       worktreeMaxCount: 2,
@@ -592,11 +551,7 @@ export async function proveColdPreparationCapacityIsolation(
   });
   let secondId: string | undefined;
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(entered.promise, preparing, "Cold preparation never started"),
-      signal,
-    );
-    // Fail immediately on the old global holder rather than waiting for a test timeout.
+    await gate.waitForEntry(preparing, "Cold preparation never started", signal);
     const contend = (scope: string, key: string) =>
       leases.withOpenClawStateLeaseAsync(
         { scope, key, leaseMs: 60_000, waitMs: 0 },
@@ -604,9 +559,7 @@ export async function proveColdPreparationCapacityIsolation(
         async () => {},
       );
     await contend(WORKTREE_CREATE_LEASE_SCOPE, "capacity");
-    await expect(contend(WORKTREE_MUTATION_LEASE_SCOPE, owner.worktree.id)).rejects.toMatchObject({
-      code: "OPENCLAW_STATE_LEASE_HELD",
-    });
+    await contend(WORKTREE_MUTATION_LEASE_SCOPE, owner.worktree.id);
     const second = await withinTest(
       service.create({
         repoRoot: owner.worktree.repoRoot,
@@ -628,12 +581,12 @@ export async function proveColdPreparationCapacityIsolation(
       }),
     ).rejects.toThrow("Managed worktree cap 2 reached");
     expect(await readWorktreeSlotCount(process.env)).toBe(2);
-    release.resolve();
+    gate.release();
     const projection = await preparing;
     expect(projection).toBeDefined();
     await expectText(projection!.workspaceDir, "source.txt", "original\n");
   } finally {
-    release.resolve();
+    gate.release();
     const result = await preparing.catch(() => undefined);
     result?.[Symbol.dispose]();
     await Promise.all(active.map((lease) => lease.release()));

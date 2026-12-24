@@ -1,4 +1,3 @@
-// Matrix tests cover target-id shape predicates.
 import { describe, expect, it } from "vitest";
 import { isMatrixInviteAutoJoinTarget, isMatrixRoomId } from "./target-ids.js";
 

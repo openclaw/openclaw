@@ -1,12 +1,19 @@
 {
   "id": "tencent",
   "categories": ["models"],
+  "homepage": "https://www.tencentcloud.com/",
+  "privacyPolicyUrl": "https://www.tencentcloud.com/document/product/301/17345",
+  "termsOfServiceUrl": "https://www.tencentcloud.com/document/product/301/9248",
   "activation": {
     "onStartup": false
   },
   "enabledByDefault": true,
   "providerCatalogEntry": "./provider-discovery.ts",
   "providers": ["tencent-tokenhub", "tencent-tokenplan"],
+  "providerNames": {
+    "tencent-tokenhub": "Tencent TokenHub",
+    "tencent-tokenplan": "Tencent TokenPlan"
+  },
   "modelCatalog": {
     "modelsDev": {
       "tencent-tokenhub": "tencent-tokenhub",

@@ -1,12 +1,14 @@
 import {
-  gatewayOperatorAccessError,
   readGatewayOperatorAccessCause,
   type GatewayOperatorAccessCause,
 } from "../../packages/gateway-protocol/src/connect-error-details.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OperatorAccessDecision } from "../infra/operator-access-decision.js";
-import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import {
+  GatewayOperatorAccessDeniedError,
+  GatewayOperatorAccessUnavailableError,
+} from "../infra/operator-authority-error.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { assertBoundGatewayAccessDecision } from "../plugins/gateway-access-policy-registration.js";
@@ -27,12 +29,7 @@ import { resolveOperatorRolePolicyForAssignment } from "./operator-role-policy.j
 export const GATEWAY_OPERATOR_ACCESS_DENIED_MESSAGE =
   "Gateway access is not active for this account; ask a Gateway administrator to grant or restore access.";
 
-export class GatewayOperatorAccessDeniedError extends Error {
-  constructor(readonly accessCause: GatewayOperatorAccessCause = "policy-check-failed") {
-    super(gatewayOperatorAccessError(accessCause).message);
-    this.name = "GatewayOperatorAccessDeniedError";
-  }
-}
+export { GatewayOperatorAccessDeniedError };
 
 export { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 const log = createSubsystemLogger("gateway/access");
@@ -45,8 +42,6 @@ function unavailablePolicy(error: unknown, pluginId?: string) {
   return new GatewayOperatorAccessUnavailableError();
 }
 
-// A retained signal keeps its identity check alive without pinning abandoned HTTP captures.
-// An abort listener on AbortSignal.any would itself keep the composite signal alive in Node.
 const profileAccessChecks = new WeakMap<AbortSignal, () => void>();
 const profileAccessCleanup = new FinalizationRegistry<() => void>((release) => release());
 
@@ -57,9 +52,7 @@ function watchProfileAccess(reference: WeakRef<() => void>, token: object): () =
       try {
         check();
         return;
-      } catch {
-        // The identity check publishes revocation before throwing.
-      }
+      } catch {}
     }
     release();
   });
@@ -85,8 +78,8 @@ function currentAccessPolicies() {
 type GatewayOperatorAccessSource = {
   profileId?: string;
   openclawIdAccountIds?: readonly string[];
-  /** Attested connection or retained source; never inferred from profile identities. */
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
+  grant?: GatewayAccessGrantRef | null;
 };
 
 export function hasGatewayOperatorAccessPolicies(
@@ -148,7 +141,6 @@ function pluginProfile(
   };
 }
 
-/** Bind additional access to this exact authenticated person and the original policy lifetimes. */
 export function resolveGatewayOperatorAccessAuthority(
   profileId: string,
   config: OpenClawConfig,
@@ -192,8 +184,6 @@ export function resolveGatewayOperatorAccessAuthority(
         if (currentVersion !== profileVersion) {
           const current = resident.readCurrentFacts();
           const currentEmails = new Set(current.emails);
-          // A merge or alias replacement cannot transfer a captured grant to its successor.
-          // Display/avatar changes preserve admitted work.
           if (
             current.profileId !== profileId ||
             (usesGithubAssignments && current.githubLogin !== profile.githubLogin) ||
@@ -215,7 +205,6 @@ export function resolveGatewayOperatorAccessAuthority(
   );
 }
 
-/** Worker-prepared person facts retain their owner's memory-only identity lifetime. */
 export function resolvePreparedGatewayOperatorAccessAuthority(
   profile: Readonly<{
     profileId: string;
@@ -238,6 +227,9 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
     openclawIdAccountIds: profile.openclawIdAccountIds,
   };
   const policies = currentAccessPolicies();
+  if (options.grant && !policies.some(({ pluginId }) => pluginId === options.grant?.pluginId)) {
+    throw new GatewayOperatorAccessUnavailableError();
+  }
   if (
     !options.requireLivePolicySet &&
     policies.length === 0 &&
@@ -272,7 +264,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
       : undefined;
   };
   const invalidate = (cause: GatewayOperatorAccessCause) => {
-    // A later invitation, alias restoration, or profile repair cannot revive this capture.
     denial ??= new GatewayOperatorAccessDeniedError(sourceFailure() ?? cause);
     invalidated.abort(denial);
     return denial;
@@ -289,8 +280,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
       throw invalidate("profile-invalidated");
     }
   };
-  // Observe before plugin callbacks: an alias can move away and back during authorization.
-  // The separately scoped listener and finalizer hold no strong reference to this capture.
   const token = {};
   const releaseProfiles = watchProfileAccess(new WeakRef(assertProfileCurrent), token);
   profileAccessCleanup.register(assertProfileCurrent, releaseProfiles, token);
@@ -298,11 +287,22 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
     assertProfileCurrent();
     let requiredPolicyConfirmed = !requiredPlugin;
     authorities = policies.flatMap(({ policy, pluginId }) => {
-      const authority = policy.authorize({
+      const input = {
         config,
         profile: pluginProfile(profile, role.assignedRole),
         requiredByRole: pluginId === requiredPlugin,
-      });
+      };
+      let authority: PluginGatewayAccessAuthority | undefined;
+      if (options.grant && pluginId === options.grant.pluginId) {
+        authority = policy.resume
+          ? policy.resume({ ...input, grantId: options.grant.grantId })
+          : policy.authorize(input);
+        if (!authority || authority.grantId !== options.grant.grantId) {
+          throw new GatewayOperatorAccessDeniedError("grant-revoked");
+        }
+      } else {
+        authority = policy.authorize(input);
+      }
       if (authority && pluginId === requiredPlugin) {
         requiredPolicyConfirmed = true;
       }
@@ -312,8 +312,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
               pluginId,
               authority,
               assertCurrent: () => authority.assertCurrent(),
-              // A durable grant denotes one uninterrupted source. Unclassified captures
-              // cannot share a decision; person/config/policy inputs remain independent.
               decision: authority.grantId
                 ? {
                     policy,
@@ -379,8 +377,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
               throw invalidate(cause ?? "grant-revoked");
             }
             const unavailable = unavailablePolicy(error, pluginId);
-            // An exception is not a policy decision. Recompute the original grant before
-            // invalidating it; a healthy replacement never authorizes the failed operation.
             const policy = policies.find((entry) => entry.pluginId === pluginId)!.policy;
             let current: PluginGatewayAccessAuthority | undefined;
             let evaluated = false;
@@ -395,9 +391,7 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
                   ? policy.resume({ ...input, grantId: authority.grantId })
                   : policy.authorize(input);
               evaluated = true;
-            } catch {
-              // A second unavailable evaluation still says nothing about the grant.
-            }
+            } catch {}
             assertProfileCurrent();
             if (
               evaluated &&
@@ -416,7 +410,6 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
         throw invalidate("policy-check-failed");
       }
     };
-    // Retaining only the composed signal must also retain its policy sources.
     profileAccessChecks.set(signal, assertCurrent);
     assertCurrent();
     const original = authorities.length === 1 ? authorities[0] : undefined;
@@ -442,108 +435,10 @@ export function resolvePreparedGatewayOperatorAccessAuthority(
     if (error instanceof GatewayOperatorAccessUnavailableError) {
       throw error;
     }
-    // Policy errors can contain private configuration; only a closed cause crosses ingress.
     throw error instanceof GatewayOperatorAccessDeniedError
       ? invalidate(error.accessCause)
       : unavailablePolicy(error);
   }
-}
-
-/**
- * Recheck current facts, returning the original grant's live authority for retained work.
- * `options.openclawIdPrincipal` is the run's OpenClaw ID principal. A linked owner device
- * was admitted as the owner, outside its person's access policies, and resumes the same way;
- * the caller checks that its principal is current.
- */
-export function resumeGatewayOperatorAccessGrant(
-  profile: UserProfileAccessFacts,
-  config: OpenClawConfig,
-  grant: GatewayAccessGrantRef | null,
-  inputOptions: GatewayOperatorAccessSource & { retained?: PluginGatewayAccessAuthority } = {},
-): PluginGatewayAccessAuthority | undefined {
-  if (inputOptions.openclawIdPrincipal?.kind === "owner" && grant === null) {
-    return undefined;
-  }
-  const options = {
-    ...inputOptions,
-    profileId: profile.profileId,
-    openclawIdAccountIds: profile.openclawIdAccountIds,
-  };
-  const policies = currentAccessPolicies();
-  const role = resolveAccessPolicyRole(
-    profile.profileId,
-    profile.assignedRole,
-    config,
-    profile.githubLogin ?? null,
-    options,
-  );
-  const requiredPlugin = role.policy?.accessPolicyPlugin;
-  if (requiredPlugin && requiredPlugin !== grant?.pluginId) {
-    // A newly required policy cannot replace the original request's recorded basis.
-    throw new GatewayOperatorAccessDeniedError("policy-set-changed");
-  }
-  let policyProfile: ReturnType<typeof pluginProfile> | undefined;
-  let resumed: PluginGatewayAccessAuthority | undefined;
-  if (grant) {
-    const policy = policies.find(({ pluginId }) => pluginId === grant.pluginId)?.policy;
-    if (!policy?.resume) {
-      throw new GatewayOperatorAccessUnavailableError();
-    }
-    let authority: PluginGatewayAccessAuthority | undefined;
-    try {
-      // The admitted authority owns live grant checks; resuming again creates a second owner.
-      authority =
-        options.retained ??
-        policy.resume({
-          config,
-          profile: (policyProfile ??= pluginProfile(profile, role.assignedRole)),
-          grantId: grant.grantId,
-          requiredByRole: requiredPlugin === grant.pluginId,
-        });
-    } catch {
-      // Startup and unavailable observations are not evidence that a grant ended.
-      throw new GatewayOperatorAccessUnavailableError();
-    }
-    if (!authority || authority.grantId !== grant.grantId) {
-      throw new GatewayOperatorAccessDeniedError("grant-revoked");
-    }
-    resumed = authority;
-  }
-  for (const { pluginId, policy } of policies) {
-    if (pluginId === grant?.pluginId) {
-      continue;
-    }
-    let authority: PluginGatewayAccessAuthority | undefined;
-    try {
-      authority = policy.authorize({
-        config,
-        profile: (policyProfile ??= pluginProfile(profile, role.assignedRole)),
-        requiredByRole: requiredPlugin === pluginId,
-      });
-    } catch {
-      throw new GatewayOperatorAccessUnavailableError();
-    }
-    if (authority) {
-      // A newly applicable policy needs a fresh request bound to that dependency.
-      throw new GatewayOperatorAccessDeniedError("policy-set-changed");
-    }
-  }
-  if (resumed?.signal.aborted) {
-    throw new GatewayOperatorAccessDeniedError("grant-revoked");
-  }
-  try {
-    resumed?.assertCurrent();
-  } catch (error) {
-    if (resumed?.signal.aborted || error instanceof GatewayOperatorAccessDeniedError) {
-      throw new GatewayOperatorAccessDeniedError("grant-revoked");
-    }
-    // Re-evaluate a failed retained assertion once; an unavailable check cannot end its grant.
-    if (options.retained) {
-      resumeGatewayOperatorAccessGrant(profile, config, grant, { ...options, retained: undefined });
-    }
-    throw new GatewayOperatorAccessUnavailableError();
-  }
-  return resumed;
 }
 
 export function hasCurrentGatewayOperatorAccess(

@@ -26,7 +26,6 @@ function readScope(context: ApplicationContext, assetId: string) {
   });
   const transport = new URL(gatewayWebSocketTransportUrl(gateway.connection.gatewayUrl));
   transport.protocol = transport.protocol.replace(/^ws/u, "http");
-  // A remote WebSocket pathname is not an HTTP resource mount.
   const basePath = transport.origin === location.origin ? context.resourceBasePath : "";
   const url = new URL(buildControlUiUserBackgroundPath(assetId, basePath), transport.origin).href;
   return {
@@ -43,7 +42,6 @@ function readScope(context: ApplicationContext, assetId: string) {
   };
 }
 
-/** Opaque in-memory comparison key; contains credentials and must never be persisted or logged. */
 export function backgroundImageReadIdentity(
   context: ApplicationContext,
   assetId: string,
@@ -51,7 +49,6 @@ export function backgroundImageReadIdentity(
   return readScope(context, assetId)?.identity ?? null;
 }
 
-/** Shared by the pane renderer and Appearance thumbnail. Caller owns and revokes the returned Blob URL. */
 export async function readBackgroundImage(
   context: ApplicationContext,
   assetId: string,

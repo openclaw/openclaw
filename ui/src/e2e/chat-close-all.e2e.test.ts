@@ -46,7 +46,6 @@ suite.define(() => {
     await page.getByText("All changes are ready.", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Panel position", exact: true }).click();
     await page.locator('[data-value="close-all"]').filter({ visible: true }).click();
-    // Closing the preview is only the first step; its Files host must also retire.
     await page.getByText("Quick access", { exact: true }).filter({ visible: true }).waitFor();
     expect(await page.locator(".sidebar-file-view:visible").count()).toBe(0);
     expect(await page.locator(".workspace-desktop:visible").count()).toBe(0);

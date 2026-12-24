@@ -147,6 +147,7 @@ export async function runCiGitStep(options: {
   revParseResult?: FetchResult;
   diffResult?: number;
   commandResults?: Record<string, { code: FetchResult; output?: string }>;
+  pluginComparisons?: Record<string, { status: string } | { error: string }>;
   workflowRuns?: {
     id: number;
     run_attempt: number;
@@ -201,7 +202,6 @@ export async function runCiGitStep(options: {
     options.workflow || options.action === "mantis-validate-trusted-ref" || publisher;
   const clock = {
     ...options,
-    // Policy tests can accelerate escalation while lifecycle tests retain real grace.
     realDrain:
       options.realDrain ??
       (options.cancelDuringCleanup || options.scenario?.startsWith("cancel-") || undefined),
@@ -245,6 +245,14 @@ export async function runCiGitStep(options: {
       if (options.performance) {
         performanceFixture = preparePerformanceFixture(root, options.performance);
       }
+      if (publisher) {
+        publisherFixture = prepareGeneratedPublisherFixture(
+          root,
+          options.publisher?.baseChangePath ?? null,
+          options.publisher,
+          "workspace",
+        );
+      }
       env = stepEnvironment(step, {
         ...(step.name === "Prepare Git owner" ? { CHECKOUT_KIND: "prepare" } : {}),
         PUBLISH_ACTION_PATH: path.resolve(".github/actions/publish-generated-pr"),
@@ -256,6 +264,7 @@ export async function runCiGitStep(options: {
         PR_BODY: "fixture",
         GENERATED_PATHS: "generated",
         INVALIDATION_PATHS: "source",
+        PUBLISH_MODE: "publish",
         OVERLAP_POLICY: "defer",
         AUTO_MERGE: "false",
         BASE_SHA: base,
@@ -264,20 +273,13 @@ export async function runCiGitStep(options: {
         BASE_ACTION_PATH: path.join(actions, "ensure-base-commit"),
         OWNER_ACTION_PATH: path.join(actions, "git-owner"),
         ...performanceFixture?.env,
+        ...publisherFixture?.env,
         ...options.env,
       });
       const workspace = path.join(root, "workspace");
       if (publisher) {
-        publisherFixture = prepareGeneratedPublisherFixture(
-          root,
-          options.publisher?.baseChangePath ?? null,
-          options.publisher,
-          "workspace",
-        );
         env = {
           ...env,
-          ...publisherFixture.env,
-          ...options.env,
           PUBLISH_ACTION_PATH: path.resolve(".github/actions/publish-generated-pr"),
           GITHUB_STEP_SUMMARY: path.join(root, "github-summary"),
           FAKE_REAL_GIT: execFileSync("which", ["git"], { encoding: "utf8" }).trim(),
@@ -290,7 +292,6 @@ export async function runCiGitStep(options: {
       }
       if (docsPublish) {
         env.GITHUB_SHA = candidate;
-        // Never let a caller's credential reach fixture command reports.
         env.OPENCLAW_DOCS_SYNC_TOKEN = "fixture-docs-token";
         env.OPENCLAW_DOCS_MDX_CACHE = path.join(root, "docs-mdx-cache.json");
         mkdirSync(path.join(workspace, "clawhub-source/.git"), { recursive: true });
@@ -304,8 +305,6 @@ export async function runCiGitStep(options: {
         }
       }
       if (externalOwner && !selectedSourceBootstrap) {
-        // Workflow bodies normally follow actions/checkout. Selected-source bootstrap
-        // creates the checkout itself; later selected steps inherit one.
         for (const directory of [
           workspace,
           ...(!publisher && step["working-directory"]
@@ -321,6 +320,10 @@ export async function runCiGitStep(options: {
           );
         }
         if (pluginRelease) {
+          write(
+            path.join(workspace, ".release-tooling/scripts/plugin-release-branch-admission.py"),
+            read("scripts/plugin-release-branch-admission.py"),
+          );
           write(path.join(workspace, "package.json"), '{"version":"2026.8.33"}\n');
         }
       }
@@ -372,8 +375,6 @@ def main():`,
           if (!options.realClock || options.virtualBackoff) {
             throw new Error("Backoff cancellation requires the real owner clock");
           }
-          // Existing callers exec Python into the supervised shell's PID.
-          // A non-exec caller would require separate shell propagation proof.
           if (!step.run.includes('exec python3 -I -S "$CI_GIT_OWNER" --policy')) {
             throw new Error("Backoff cancellation requires an exec-owned Python policy");
           }
@@ -381,7 +382,6 @@ def main():`,
           if (source.split(boundary).length !== 2) {
             throw new Error("Missing unique Git owner backoff cancellation boundary");
           }
-          // Claim before acknowledgment so a dropped first signal cannot be retried.
           source = source.replace(
             boundary,
             `${boundary}
@@ -448,6 +448,7 @@ def main():`,
           revParseResult: options.revParseResult,
           diffResult: options.diffResult,
           commandResults: options.commandResults,
+          pluginComparisons: options.pluginComparisons,
           workflowRuns: options.workflowRuns,
           workflowJobs: options.workflowJobs,
           docsAgent,
@@ -480,7 +481,6 @@ def main():`,
           throw new Error("Missing Git owner preparation body");
         }
         write("prepare.sh", prepareRun);
-        // Model the runner's environment handoff, not shell evaluation of paths with spaces.
         run = `bash --noprofile --norc -eo pipefail "$TMPDIR/prepare.sh"
 export CI_GIT_OWNER
 CI_GIT_OWNER="$(sed -n 's/^CI_GIT_OWNER=//p' "$GITHUB_ENV")"
@@ -497,10 +497,8 @@ ${run}`;
       }
       if (options.prepare) {
         const prepare = readCiCheckoutStep("security-fast", "Prepare Git owner");
-        // Policy fixtures need only the supervisor, without a candidate checkout.
         const prepareEnv = stepEnvironment(prepare, { CHECKOUT_KIND: "prepare" });
         write("prepare.sh", renderGitTestClock(prepare.run, clock));
-        // Run the actual prepare body in its own shell: its exec must not replace the caller.
         run = `CHECKOUT_KIND=${prepareEnv.CHECKOUT_KIND} bash --noprofile --norc -eo pipefail "$TMPDIR/prepare.sh"\n${run}`;
       }
       if (options.checkoutBeforeStep) {
@@ -526,8 +524,6 @@ ${run}`;
 fi
 `
             : "";
-        // Observe immediately after each owner invocation; Python policies separately
-        // expose output/summary writes through the audit hook, and exit is always censused.
         run = `${mapfileShim}performance_owner_pending=false
 performance_owner_boundary() {
   local command="$1"

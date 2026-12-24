@@ -28,6 +28,7 @@ type Scenario = {
   surface?: "cli" | "gateway";
   isLocalGateway?: boolean;
   revokeDuringPreparation?: boolean;
+  cold?: boolean;
 };
 
 async function runCustomSetup(scenario: Scenario) {
@@ -92,6 +93,13 @@ async function runCustomSetup(scenario: Scenario) {
       requests.push({ stream: body.stream === true, pathname, authorized });
       expect(body.model).toBe(model);
       expect(await fs.readFile(configPath, "utf8")).toBe(initialBytes);
+      if (scenario.cold) {
+        const snapshot = configModule.getRuntimeConfigSnapshot();
+        expect(snapshot?.models?.providers?.prior?.baseUrl).toBe(
+          initialConfig.models?.providers?.prior?.baseUrl,
+        );
+        expect(snapshot?.models?.providers).not.toHaveProperty("fixture-custom");
+      }
       if (!body.stream) {
         response.writeHead(200, { "content-type": "application/json" });
         response.end("{}");
@@ -137,13 +145,7 @@ async function runCustomSetup(scenario: Scenario) {
     "skip",
   ];
   const prompter = createWizardPrompter({
-    confirm: vi.fn(async ({ message }) => {
-      if (message === "Does this model support image input?") {
-        return false;
-      }
-      expect(message).toBe("Connection verified. Activate this saved sign-in?");
-      return true;
-    }),
+    confirm: vi.fn(async ({ initialValue }) => initialValue === true),
     text: vi.fn(async (params) => {
       if (scenario.outcome === "prompt-cancel" && textAnswers.length === 2) {
         throw new WizardCancelledError("cancelled");
@@ -170,7 +172,9 @@ async function runCustomSetup(scenario: Scenario) {
   cleanupTasks.push(async () => {
     configModule.clearRuntimeConfigSnapshot();
   });
-  await configModule.captureRuntimeConfigAsyncReader()();
+  if (!scenario.cold) {
+    await configModule.captureRuntimeConfigAsyncReader()();
+  }
   const { activateSetupInference } = await import("../system-agent/setup-inference.js");
   const { runManualStage } = await import("./onboard-guided-manual.js");
   const activationResults: unknown[] = [];
@@ -267,6 +271,9 @@ async function runCustomSetup(scenario: Scenario) {
     prompter,
     runtime,
     activate: async (params) => {
+      if (scenario.cold) {
+        expect(configModule.getRuntimeConfigSnapshot()).toBeNull();
+      }
       const result = await activateSetupInference({
         ...params,
         surface: scenario.surface ?? "cli",
@@ -325,10 +332,10 @@ describe("guided custom provider activation", () => {
   it.each<Scenario>([
     { protocol: "openai" as const },
     { protocol: "openai-responses" as const, secretRef: true },
-    { protocol: "anthropic" as const },
+    { protocol: "anthropic" as const, cold: true },
     { protocol: "openai" as const, authless: true },
     { protocol: "openai", surface: "gateway", isLocalGateway: true },
-    { protocol: "anthropic", surface: "gateway", isLocalGateway: true },
+    { protocol: "anthropic", surface: "gateway", isLocalGateway: true, cold: true },
   ])(
     "verifies and persists $protocol with its selected credential shape",
     { timeout: 300_000 },

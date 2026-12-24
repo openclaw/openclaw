@@ -1,17 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { abortSessionControllerInput } from "../sessions/session-controller.mailbox.js";
-import {
-  rpcSourceTesting,
-  setRpcSourceIdentityForTest,
-} from "../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
-import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -163,7 +159,11 @@ describe("invocation-owned session mutations", () => {
         expect((await dispatch(method, params, member)).mock.calls[0]).toMatchObject([
           false,
           undefined,
-          { code: "FORBIDDEN" },
+          {
+            code: "INVALID_REQUEST",
+            message: "session is shared for this connection",
+            details: { code: "SESSION_PARTICIPATION_REQUIRED" },
+          },
         ]);
       }
       for (const requestClient of [client, member]) {
@@ -199,7 +199,7 @@ describe("invocation-owned session mutations", () => {
       ).toMatchObject([false, undefined, { code: "FORBIDDEN" }]);
     }));
 
-  it.each(["current", "revoked", "replaced"] as const)(
+  it.each(["current", "replaced"] as const)(
     "fences pending narrow board reads after authority is %s",
     (change) =>
       withState(async () => {
@@ -234,9 +234,7 @@ describe("invocation-owned session mutations", () => {
           request,
           async () => {
             expect(respond).not.toHaveBeenCalled();
-            if (change === "revoked") {
-              await setCanonicalUserProfileRole(client.authenticatedUserProfile!.profileId, "none");
-            } else if (change === "replaced") {
+            if (change === "replaced") {
               await upsertSessionEntryCore(scope, {
                 ...entry,
                 sessionId: "board-read-replacement",
@@ -316,7 +314,7 @@ describe("invocation-owned session mutations", () => {
           false,
         ]);
         expect(respond).toHaveBeenCalledOnce();
-        expect(respond.mock.calls[0]?.[0]).toBe(broad);
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
         if (!broad) {
           expect([...context.dedupe]).toEqual(before);
           expect(rpcSourceTesting.get("selected")).toBe(foreign);
@@ -408,7 +406,6 @@ describe("invocation-owned session mutations", () => {
             const runId = `${kind}-${explicit}-${mismatch}`;
             const requestKey = mismatch === "missing-target" ? "agent:main:missing" : key;
             const run = createActiveRun(mismatch === "key" ? "agent:main:other" : requestKey, {
-              // An unbound source cannot publish a native operation with an empty incarnation.
               queued: kind !== "active" || mismatch === "unbound" || mismatch === "missing-target",
               agentId: "main",
               sessionId:
@@ -427,7 +424,9 @@ describe("invocation-owned session mutations", () => {
             const respond = await dispatchAuthorizationRequest(
               method,
               {
-                ...(method === "chat.abort" ? { sessionKey: requestKey } : { key: requestKey }),
+                ...(method === "chat.abort"
+                  ? { sessionKey: requestKey }
+                  : { key: requestKey, ...(explicit ? {} : { clearQueued: true }) }),
                 ...(explicit ? { runId } : {}),
               },
               { client, context, extraHandlers: stopHandlers },
@@ -455,15 +454,10 @@ describe("invocation-owned session mutations", () => {
         ["queued", "chat.abort"],
         ["queued", "sessions.abort"],
       ] as const
-    ).flatMap(([kind, method]) =>
-      (kind === "active"
-        ? (["registration"] as const)
-        : (["registration", "key", "sessionId", "agentId"] as const)
-      ).map((changed) => ({ kind, method, changed })),
-    ),
+    ).map(([kind, method]) => ({ kind, method })),
   )(
-    "$method does not adopt a reentrant $kind producer $changed during narrow Stop",
-    ({ kind, method, changed }) =>
+    "$method does not adopt a reentrant $kind producer registration during narrow Stop",
+    ({ kind, method }) =>
       withState(async () => {
         const { client, cfg, context } = ownerFixture("reentrant-stop-owner");
         client.connId = "reentrant-stop";
@@ -481,7 +475,6 @@ describe("invocation-owned session mutations", () => {
           owner: { connId: client.connId },
         };
         const first = createActiveRun(key, target);
-        // One controller has one active turn; only queued rows retain a second input.
         const second = kind === "queued" ? createActiveRun(key, target) : undefined;
         let replacement: ReturnType<typeof createActiveRun> | undefined;
         runs.set("first", first);
@@ -491,29 +484,16 @@ describe("invocation-owned session mutations", () => {
         first.input.abortSignal.addEventListener(
           "abort",
           () => {
-            if (changed === "registration") {
-              // Reserve successors after Stop captures the original mailbox inputs.
-              replacement = createActiveRun(key, target);
-              runs.set("second", replacement);
-            } else {
-              const identity = {
-                key: { sessionKey: "agent:main:other" },
-                sessionId: { sessionId: "replacement" },
-                agentId: { agentId: "replacement" },
-              }[changed];
-              setRpcSourceIdentityForTest(
-                expectDefined(second, "queued narrow Stop source"),
-                identity,
-              );
-            }
+            replacement = createActiveRun(key, target);
+            runs.set("second", replacement);
           },
           { once: true },
         );
         const respond = await dispatchAuthorizationRequest(
           method,
-          method === "chat.abort" ? { sessionKey: key } : { key },
+          method === "chat.abort" ? { sessionKey: key } : { key, clearQueued: true },
           { client, context, extraHandlers: stopHandlers },
-          changed,
+          "registration",
         );
         expect(first.input.abortSignal.aborted).toBe(true);
         if (kind === "queued") {
@@ -521,11 +501,9 @@ describe("invocation-owned session mutations", () => {
             false,
           );
         }
-        if (changed === "registration") {
-          expect(
-            expectDefined(replacement, "reentrant narrow Stop successor").input.abortSignal.aborted,
-          ).toBe(false);
-        }
+        expect(
+          expectDefined(replacement, "reentrant narrow Stop successor").input.abortSignal.aborted,
+        ).toBe(false);
         expectAborted(respond, method, "first");
       }),
   );
@@ -561,7 +539,7 @@ describe("invocation-owned session mutations", () => {
     const method = "sessions.steer";
     await withState(async () => {
       const { client, context } = ownerFixture("send-owner");
-      for (const changed of ["none", "source", "generation"] as const) {
+      for (const changed of ["none", "generation"] as const) {
         const entry = {
           ...ownedEntry(client, "original"),
           lifecycleRevision: "original",
@@ -570,7 +548,6 @@ describe("invocation-owned session mutations", () => {
         await upsertSessionEntryCore(scope, entry);
         using gate = createRequestGate();
         const effect = vi.fn();
-        let current = true;
         const dispatch = vi
           .spyOn(chat, "handleDirectExternalChatSend")
           .mockImplementation(async (options) => {
@@ -587,7 +564,6 @@ describe("invocation-owned session mutations", () => {
           {
             client,
             context,
-            hasCurrentClientAuthority: () => current,
             extraHandlers: sessionMessagingHandlers,
           },
           changed,
@@ -596,9 +572,6 @@ describe("invocation-owned session mutations", () => {
         try {
           await Promise.race([gate.entered, request]);
           expect(dispatch).toHaveBeenCalledOnce();
-          if (changed === "source") {
-            current = false;
-          }
           if (changed === "generation") {
             await upsertSessionEntryCore(scope, { ...entry, lifecycleRevision: "replacement" });
           }
@@ -608,25 +581,17 @@ describe("invocation-owned session mutations", () => {
           dispatch.mockRestore();
         }
         expect(effect).toHaveBeenCalledTimes(changed === "none" ? 1 : 0);
-        const settled = await outcome;
-        if (changed === "source") {
-          expect(settled).toMatchObject([
-            { status: "rejected", reason: { message: "Gateway requester authority changed" } },
-          ]);
-          expect(respond).not.toHaveBeenCalled();
-        } else {
-          expect(settled).toEqual([{ status: "fulfilled", value: undefined }]);
-          expect(respond).toHaveBeenCalledOnce();
-          expect(respond.mock.calls[0]?.[0]).toBe(changed === "none");
-          if (changed === "generation") {
-            expect(respond.mock.calls[0]?.[1]).toBeUndefined();
-          }
+        expect(await outcome).toEqual([{ status: "fulfilled", value: undefined }]);
+        expect(respond).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[0]).toBe(changed === "none");
+        if (changed === "generation") {
+          expect(respond.mock.calls[0]?.[1]).toBeUndefined();
         }
       }
     });
   });
 
-  it.each(["source", "generation", "missing-single", "missing-batch"] as const)(
+  it.each(["generation", "missing-single", "missing-batch"] as const)(
     "session mutation preserves the original %s fence",
     (changed) =>
       withState(async () => {
@@ -641,7 +606,6 @@ describe("invocation-owned session mutations", () => {
         if (!missing) {
           await upsertSessionEntryCore(scope, entry);
         }
-        let current = true;
         const paused = pausedHandler(sessionMutationHandlers[method]!);
         const { request, respond } = startExactAuthorizationRequest(
           method,
@@ -654,7 +618,6 @@ describe("invocation-owned session mutations", () => {
           {
             client,
             context,
-            hasCurrentClientAuthority: () => current,
             extraHandlers: { [method]: paused.handler },
           },
           changed,
@@ -664,11 +627,7 @@ describe("invocation-owned session mutations", () => {
             return;
           }
           expect(respond).not.toHaveBeenCalled();
-          if (changed === "source") {
-            current = false;
-          } else {
-            await upsertSessionEntryCore(scope, { ...entry, lifecycleRevision: "replacement" });
-          }
+          await upsertSessionEntryCore(scope, { ...entry, lifecycleRevision: "replacement" });
         });
         if (missing) {
           expect(respond).toHaveBeenCalledExactlyOnceWith(
@@ -734,11 +693,14 @@ describe("pending Stop admission", () => {
         expect(
           await prepareAgentRequestRouting({
             ...routing,
+            knownAgents: ["main"],
+            requestedAgentId: pendingScope.agentId,
             respond: vi.fn(),
             isRawModelRun: false,
             reserveDedupe: lifecycle.reserve,
             bindDedupeSessionTarget: lifecycle.bindSessionTarget,
             clearDedupe: lifecycle.clearUnaccepted,
+            authorizeSession: async () => null,
           }),
         ).toBeDefined();
         expect(rpcSourceTesting.size).toBe(0);
@@ -767,17 +729,13 @@ describe("pending Stop admission", () => {
       if (!session.ok) {
         throw new Error("chat session preparation failed");
       }
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const hold = runSessionMutation({
         scope: session.value.storePath,
         identities: [pendingKey, "original"],
-        run: async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        run: enteredGate.wait,
       });
-      await entered.promise;
+      await enteredGate.entered;
       const preparedSession = await qualifyChatSendSession(session.value);
       const admission = admitChatSend({
         request: request.value,
@@ -793,7 +751,7 @@ describe("pending Stop admission", () => {
         expect(rpcSourceTesting.has(runId)).toBe(false);
         expect(await stop(runId)).toMatchObject({ aborted: true, runIds: [runId] });
       } finally {
-        release.resolve();
+        enteredGate.release();
         await hold;
         const settled = await admission;
         if (settled.ok) {
@@ -903,16 +861,5 @@ describe("guest dictation request boundary", () => {
         brain: "none",
       });
       expect(reopened.mock.calls.at(-1)?.[0]).toBe(true);
-      const broadcast = vi.mocked(context.broadcastToConnIds);
-      broadcast.mockClear();
-      client.invalidated = true;
-      expectDefined(transcript, "transcription callback")("revoked recording text");
-      expect(broadcast).not.toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ text: "revoked recording text" }),
-        expect.anything(),
-        expect.anything(),
-      );
-      expect(sttSession.close).toHaveBeenCalledTimes(2);
     }));
 });

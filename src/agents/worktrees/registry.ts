@@ -16,7 +16,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { worktreeRegistryPublication } from "./registry-publication.js";
-import { rowToRecord } from "./registry-read.kernel.js";
+import { rowToRecord, WORKTREE_RECORD_COLUMNS } from "./registry-read.kernel.js";
 import { runWorktreeRunEndCommand } from "./registry-run-end.js";
 import type { WorktreeRegistryPatch } from "./registry-run-end.worker.js";
 import {
@@ -98,7 +98,6 @@ function readRegistry<T>(
     : withExistingOpenClawStateDatabaseReadOnly(operation, { env });
 }
 
-// Doctor/startup planning may release schema custody before these native business writes.
 function runRegistryMigration(
   write: (db: EngineConnection) => number,
   { env }: { env: NodeJS.ProcessEnv },
@@ -120,8 +119,6 @@ export function discardLegacyRegistryWorktrees(
     (db) => {
       const removed = executeSqliteQuerySync(
         db,
-        // Delete only the owner rows captured in the migration receipt. A row that
-        // appears after planning belongs to the next Doctor run.
         kyselyFor(db)
           .deleteFrom("worktrees")
           .where("provisioned_paths_json", "is", null)
@@ -142,8 +139,6 @@ export function rewriteRegistryWorktreePathsForMigration(
   if (rewrites.length === 0) {
     return 0;
   }
-  // Only the state-migration owner may rewrite persisted worktree identity paths.
-  // Runtime updates deliberately keep `path` outside their patch surface.
   return runRegistryMigration(
     (db) =>
       rewrites.reduce((count, rewrite) => {
@@ -154,7 +149,7 @@ export function rewriteRegistryWorktreePathsForMigration(
             .set({ path: rewrite.toPath })
             .where("id", "=", rewrite.id)
             .where("path", "=", rewrite.fromPath)
-            .returningAll(),
+            .returning(WORKTREE_RECORD_COLUMNS),
         ).rows;
         worktreeRegistryPublication.rows(db, changed);
         return count + changed.length;
@@ -209,7 +204,6 @@ export function updateRegistryWorktree(
   );
 }
 
-/** Persist use at run boundaries, sharing the five-minute write limit across processes. */
 export async function recordRegistryWorktreeActivity(
   env: NodeJS.ProcessEnv,
   record: ManagedWorktreeRecord,
@@ -254,7 +248,6 @@ export function deleteRegistryWorktree(
   );
 }
 
-/** Batch lock-primitive read: one JSON binding avoids per-claim SQL and SQLite bind limits. */
 export function createWorktreeRemovalClaimsGuard(
   env: NodeJS.ProcessEnv,
   worktreeIds: readonly string[],
@@ -274,7 +267,6 @@ export function releaseWorktreeRunLeaseRow(
   worktreeId: string,
   token: string,
 ): void {
-  // Process exit cannot await the worker. Runtime cleanup uses its async command.
   const mutation = captureWorktreeRegistryMutation(
     captureWorktreeRunEndContext(env),
     [{ id: worktreeId, fields: ["leases"] }],
@@ -292,7 +284,6 @@ export function releaseWorktreeRunLeaseRow(
   }
 }
 
-/** Check removal custody before a session mutation waits for checkout allocation. */
 export function assertWorktreeRemovalAvailable(
   env: NodeJS.ProcessEnv,
   worktreeId: string,

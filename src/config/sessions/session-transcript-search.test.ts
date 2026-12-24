@@ -1,4 +1,3 @@
-/** SQLite-native transcript search: in-transaction indexing, reconcile, and query bounds. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,6 +39,7 @@ import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
+import { SESSION_SEARCH_SCAN_WINDOW } from "./session-transcript-search-policy.js";
 import { searchSessionTranscripts as searchSessionTranscriptsAsync } from "./session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
 import {
@@ -85,7 +85,6 @@ async function appendUserMessage(sessionId: string, sessionKey: string, text: st
   });
 }
 
-// Keep projection fixtures deterministic; the worker suite covers host scheduling.
 function searchSessionTranscripts(params: SessionTranscriptSearchParams) {
   const { found, ...result } = searchSessionTranscriptsReadOnlySync(params);
   const indexing =
@@ -98,7 +97,12 @@ function searchSessionTranscripts(params: SessionTranscriptSearchParams) {
 
 function search(
   query: string,
-  options: { limit?: number; sessionKeys?: string[]; match?: "prefix" } = {},
+  options: {
+    limit?: number;
+    sessionKeys?: string[];
+    match?: "prefix";
+    recentWindow?: boolean;
+  } = {},
 ) {
   return searchSessionTranscripts({
     agentId: "main",
@@ -107,6 +111,7 @@ function search(
     ...(options.limit !== undefined ? { limit: options.limit } : {}),
     ...(options.sessionKeys ? { sessionKeys: options.sessionKeys } : {}),
     ...(options.match ? { match: options.match } : {}),
+    ...(options.recentWindow ? { recentWindow: true } : {}),
   });
 }
 
@@ -135,6 +140,100 @@ function agentDatabase() {
 }
 
 describe("searchSessionTranscripts", () => {
+  it("locates only native phrase occurrences in the bounded interactive excerpt", async () => {
+    const scope = transcriptScope("inspection", "agent:main:inspection");
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "🚉 TOML parser accepted the beta settings." },
+          { type: "text", text: "Found the marker beside beta.toml in 西東京市." },
+          { type: "text", text: "An unrelated visit to 大阪府庁." },
+          { type: "text", text: "明日はＪＲ東日本の運行を確認します" },
+          { type: "text", text: `${"context ".repeat(80)}İ🚉\u0000生成ａｉ活用の事例です` },
+        ],
+      },
+    });
+    for (const [query, expected] of [
+      ["beta.toml", [1]],
+      ["parser mark", [0, 1]],
+      ["parser 東京", [0, 1]],
+      ["東京 阪府", [1, 2]],
+      ["parser 東京 阪府", [0, 1, 2]],
+      ["ＪＲ東日本", [3]],
+      ["ｊＲ東日本", [3]],
+      ["ＡＩ活用", [4]],
+      ["Ａｉ活用", [4]],
+      ["ａｉ活用", [4]],
+      ["ＡＩ活用 ｊＲ東日本", [3, 4]],
+      ["ＡＩ活用 ｊＲ大阪", undefined],
+    ] as const) {
+      const { hits } = searchSessionTranscripts({
+        ...scope,
+        query,
+        match: "prefix",
+        includeMatchLines: true,
+      });
+      expect(hits.map((hit) => hit.matchLines)).toEqual(expected ? [expected] : []);
+      if (expected && query.includes("活用")) {
+        expect(hits[0]?.snippet).toContain("İ🚉 生成ａｉ活用の事例です");
+      }
+    }
+  });
+
+  it.each([
+    { query: "cafe", match: undefined, word: "café" },
+    { query: "caf", match: "prefix", word: "caféteria" },
+    { query: "blue-cafe", match: undefined, word: "blue\u0001café" },
+  ] as const)(
+    "keeps the native match for $query in a long preview",
+    async ({ query, match, word }) => {
+      const suffix = `note\u0001: ${word}\u0001 at the station.`;
+      const text = `omitted\n${"context ".repeat(55)}decaféteria\u0001 ${"LongFilename ".repeat(43)}\n${suffix}`;
+      await appendUserMessage("trip", "agent:main:main", text);
+      const result = await searchSessionTranscriptsAsync({
+        agentId: "main",
+        env: env(),
+        query,
+        includeMatchLines: true,
+        ...(match && { match }),
+      });
+      expect(result.hits).toHaveLength(1);
+      const snippet = result.hits[0]!.snippet;
+      expect(result.hits[0]?.matchLines).toEqual([2]);
+      expect(snippet.endsWith(suffix)).toBe(true);
+      expect(snippet.length).toBeLessThanOrEqual(501);
+    },
+  );
+
+  it("gives a long matching token room before adding left context", async () => {
+    const word = "z".repeat(420);
+    await appendUserMessage(
+      "trip",
+      "agent:main:main",
+      `${"q".repeat(230)} ${word} after the bridge`,
+    );
+    const { hits } = await searchSessionTranscriptsAsync({
+      agentId: "main",
+      env: env(),
+      query: word,
+    });
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.snippet).toContain(word);
+    expect(hits[0]!.snippet.length).toBeLessThanOrEqual(501);
+  });
+
+  it("keeps the CJK match when its leading context boundary falls inside an emoji", async () => {
+    const tail = `${"路".repeat(159)}青森站`;
+    await appendUserMessage("rail", "agent:main:main", `${"İ".repeat(190)}🚉${tail}`);
+    const result = await searchSessionTranscriptsAsync({
+      agentId: "main",
+      env: env(),
+      query: "青森",
+    });
+    expect(result.hits.map((hit) => hit.snippet)).toEqual([`… ${tail}`]);
+  });
+
   it.each([
     ["明天下午开项目评审会议讨论排期", "会议"],
     ["明日は東京で会議を開きます", "東京"],
@@ -178,16 +277,22 @@ describe("searchSessionTranscripts", () => {
       }
       await appendTranscriptMessage(
         { agentId, env: env(), sessionId: "session-1", sessionKey, storePath },
-        { message: { role: "user", content: [{ type: "text", text: "readonly search needle" }] } },
+        {
+          message: {
+            role: "user",
+            content: [{ type: "text", text: "readonly search needle 生成ａｉ活用の事例です" }],
+          },
+        },
       );
       const databasePath = storePath ?? resolveOpenClawAgentSqlitePath({ agentId, env: env() });
       await closeOpenClawAgentDatabasesAsync();
       closeOpenClawAgentDatabasesForTest();
 
-      expect(
-        searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query: "needle", storePath })
-          .hits,
-      ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      for (const query of ["needle", "ＡＩ活用"]) {
+        expect(
+          searchSessionTranscriptsReadOnlySync({ agentId, env: env(), query, storePath }).hits,
+        ).toEqual([expect.objectContaining({ sessionKey, sessionId: "session-1" })]);
+      }
       expect(isOpenClawAgentDatabaseOpen(databasePath)).toBe(false);
     },
   );
@@ -369,7 +474,7 @@ describe("searchSessionTranscripts", () => {
               messageId: `${id}-${String(index).padStart(3, "0")}`,
               text: `needle common payload${index < 10 ? "" : ` ${"padding ".repeat(40)}`}${index === 79 ? "sparse" : ""}`,
               role: index % 2 ? "assistant" : "user",
-              timestamp: String(Math.floor(index / 4)),
+              timestamp: index === 0 ? null : String(Math.floor(index / 4)),
             })),
           );
         }
@@ -380,7 +485,6 @@ describe("searchSessionTranscripts", () => {
       { agentId: "main", env: env() },
     );
 
-    // The native method is always invoked with its captured connection below.
     // oxlint-disable-next-line typescript/unbound-method
     const prepare = DatabaseSync.prototype.prepare;
     const statements: Array<{
@@ -394,7 +498,6 @@ describe("searchSessionTranscripts", () => {
     ) {
       const statement = prepare.call(this, query);
       if (query.includes("snippet(")) {
-        // Older Node bindings execute Kysely reads through iterate() instead of all().
         for (const method of ["all", "iterate"] as const) {
           const execute = statement[method].bind(statement);
           vi.spyOn(statement, method).mockImplementation(
@@ -432,7 +535,6 @@ describe("searchSessionTranscripts", () => {
         const captured = statements[0]!;
         const { db, query, bindings } = captured;
         const literal = options.match === "prefix" ? '"need"*' : `"${options.query ?? "needle"}"`;
-        // The previous query is the equivalence oracle; it still pays the unbounded snippet cost.
         const baseline = prepare
           .call(
             db,
@@ -446,7 +548,7 @@ describe("searchSessionTranscripts", () => {
             AND f.session_id NOT IN (SELECT session_id FROM session_transcript_index_state WHERE needs_rebuild!=0)
             ${options.sessionId ? "AND f.session_id=?" : ""}
             ${options.role ? "AND f.role=?" : ""}
-          ORDER BY ${options.order === "recent" ? "f.timestamp DESC, f.rowid DESC" : "rank ASC, f.timestamp DESC, f.message_id ASC"}
+          ORDER BY ${options.order === "recent" ? "coalesce(CAST(f.timestamp AS REAL), 0) DESC, f.rowid DESC" : "rank ASC, coalesce(CAST(f.timestamp AS REAL), 0) DESC, f.message_id ASC"}
           LIMIT ?`,
           )
           .all(
@@ -473,7 +575,7 @@ describe("searchSessionTranscripts", () => {
           snippets++;
           return value;
         });
-        const counted = query.replace(/(snippet\([^)]*\))/u, "count_search_snippet($1)");
+        const counted = query.replace(/(snippet\([^)]*\))/gu, "count_search_snippet($1)");
         expect(prepare.call(db, counted).all(...bindings)).toHaveLength(baseline.length);
         expect(snippets).toBe(baseline.length);
         expect(snippets).toBeLessThanOrEqual(options.limit + 1);
@@ -486,11 +588,12 @@ describe("searchSessionTranscripts", () => {
             expect.stringContaining("MATERIALIZE hits"),
             expect.stringMatching(/SEARCH mapped USING INTEGER PRIMARY KEY/),
             expect.stringMatching(/session_windows.*\(session_id=\?\)/),
-            expect.stringMatching(/VIRTUAL TABLE INDEX .*:=M5/),
+            expect.stringMatching(/VIRTUAL TABLE INDEX .*:M5></),
+            expect.stringMatching(/SEARCH hits USING AUTOMATIC COVERING INDEX \(fts_rowid=\?\)/),
           ]),
         );
+        expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:=M5/.test(line))).toEqual([]);
         expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:M5$/.test(line))).toHaveLength(1);
-        // SQLite bytecode must reject the key set before requesting any outer FTS content.
         const bytecode = prepare.call(db, `EXPLAIN ${query}`).all(...bindings);
         const matchScan = bytecode.find((row) => row.opcode === "VFilter" && row.p4 === "M5")!;
         const firstContent = bytecode.find(
@@ -500,32 +603,60 @@ describe("searchSessionTranscripts", () => {
         if (options.role || options.order === "recent") {
           expect(Number(firstContent?.addr)).toBeGreaterThan(Number(scopeCheck.addr));
         } else {
-          // Ranking rejects losing scores without loading their FTS content columns.
           expect(firstContent).toBeUndefined();
         }
       }
-      statements.length = 0;
-      await searchSessionTranscriptsFiltered(
-        { agentId: "main", env: env(), query: "needle", sessionKeys, limit: 3 },
-        { agentId: "main", env: env() },
-        {
-          consumeInput() {},
-          notify() {},
-          async request(keys) {
-            return { input: Array.isArray(keys) ? keys.map(() => true) : [], consumed() {} };
+      const batches: number[] = [];
+      const filtered = (
+        allow: boolean,
+        order?: SessionTranscriptSearchParams["order"],
+        sessionId?: string,
+      ) =>
+        searchSessionTranscriptsFiltered(
+          { agentId: "main", env: env(), query: "needle", sessionKeys, limit: 3, order, sessionId },
+          { agentId: "main", env: env() },
+          {
+            consumeInput() {},
+            notify() {},
+            async request(keys) {
+              if (!Array.isArray(keys)) {
+                throw new Error("Expected a batch of session keys");
+              }
+              batches.push(keys.length);
+              return { input: keys.map(() => allow), consumed() {} };
+            },
           },
-        },
-        () => {},
+          () => {},
+        );
+
+      spy.mockClear();
+      expect(await filtered(false, undefined, "missing")).toMatchObject({
+        hits: [],
+        truncated: false,
+      });
+      expect(batches).toEqual([]);
+      expect(spy.mock.calls.some(([query]) => query.includes("session_transcript_fts_rows"))).toBe(
+        false,
       );
+
+      statements.length = 0;
+      expect(await filtered(false)).toMatchObject({ hits: [], truncated: false });
+      expect(statements).toHaveLength(0);
+      expect(batches[0]).toBe(4);
+      expect(batches.length).toBeLessThan(10);
+      expect(batches.reduce((sum, size) => sum + size, 0)).toBe(160);
+
+      const allowed = await filtered(true);
+      expect(allowed.hits).toHaveLength(3);
+      expect(allowed.truncated).toBe(true);
       const { db, query, bindings } = statements[0]!;
       let snippets = 0;
       db.function("count_filtered_snippet", (value) => {
         snippets++;
         return value;
       });
-      const counted = query.replace(/(snippet\([^)]*\))/u, "count_filtered_snippet($1)");
+      const counted = query.replace(/(snippet\([^)]*\))/gu, "count_filtered_snippet($1)");
       const cursor = prepare.call(db, counted).iterate(...bindings);
-      // Reading four candidates must evaluate four snippets, rather than every match.
       try {
         for (let row = 0; row < 4; row++) {
           expect(cursor.next().done).toBe(false);
@@ -534,9 +665,100 @@ describe("searchSessionTranscripts", () => {
         cursor.return?.();
       }
       expect(snippets).toBe(4);
+
+      const recent = await filtered(true, "recent");
+      expect(recent.hits.map((hit) => hit.messageId)).toEqual([
+        "generation-079",
+        "generation-078",
+        "generation-077",
+      ]);
+      expect(recent).toEqual(
+        searchSessionTranscriptsReadOnlySync({
+          agentId: "main",
+          env: env(),
+          query: "needle",
+          sessionKeys,
+          limit: 3,
+          order: "recent",
+        }),
+      );
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("keeps the newest relevance tie after a run of denied matches", async () => {
+    const options = { agentId: "main", env: env() };
+    await appendUserMessage("off", "agent:main:off", "anchor");
+    await appendUserMessage("on", "agent:main:on", "anchor");
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      createSessionTranscriptFtsInserter(
+        db,
+        "off",
+      )(
+        Array.from({ length: 7 }, (_, index) => ({
+          messageId: `off-${index}`,
+          text: "needle",
+          role: "user",
+          timestamp: "1",
+        })),
+      );
+      createSessionTranscriptFtsInserter(
+        db,
+        "on",
+      )(
+        [9, 8, 7, 10].map((value) => ({
+          messageId: `on-${value}`,
+          text: `needle ${"filler ".repeat(20)}`,
+          role: "user",
+          timestamp: String(value),
+        })),
+      );
+    }, options);
+    const result = await searchSessionTranscriptsFiltered(
+      { ...options, query: "needle", limit: 1 },
+      options,
+      {
+        consumeInput() {},
+        notify() {},
+        async request(keys) {
+          if (!Array.isArray(keys)) {
+            throw new Error("Expected a batch of session keys");
+          }
+          return { input: keys.map((key) => key === "agent:main:on"), consumed() {} };
+        },
+      },
+      () => {},
+    );
+    expect(result).toMatchObject({ hits: [{ messageId: "on-10" }], truncated: true });
+  });
+
+  it("reads the last authorized snippet from the same snapshot as its match", async () => {
+    await appendUserMessage("snapshot", "agent:main:snapshot", "original needle");
+    const options = { agentId: "main", env: env() };
+    const params = { ...options, query: "needle" };
+    const before = searchSessionTranscriptsReadOnlySync(params);
+    expect(before.hits[0]?.snippet).toBe("original needle");
+    using writer = new DatabaseSync(openOpenClawAgentDatabase(options).path);
+    const result = await searchSessionTranscriptsFiltered(
+      params,
+      options,
+      {
+        consumeInput() {},
+        notify() {},
+        async request(keys) {
+          expect(keys).toEqual(["agent:main:snapshot"]);
+          writer.exec(
+            "UPDATE session_transcript_fts SET text = 'new needle' WHERE session_id = 'snapshot'",
+          );
+          return { input: [true], consumed() {} };
+        },
+      },
+      () => {},
+    );
+
+    expect(result).toEqual(before);
+    expect(searchSessionTranscriptsReadOnlySync(params).hits[0]?.snippet).toBe("new needle");
   });
 
   it("hides dirty search rows after their transcript is gone while preserving other sessions", async () => {
@@ -547,7 +769,6 @@ describe("searchSessionTranscripts", () => {
       "UPDATE session_transcript_index_state SET needs_rebuild = 1 WHERE session_id = 'stale'; DELETE FROM transcript_events WHERE session_id = 'stale'",
     );
 
-    // A retained window can hold stale FTS rows even when no hot transcript needs reconciliation.
     expect(listSessionsNeedingTranscriptIndexReconcile(db)).toEqual([]);
     const params = { agentId: "main", env: env(), query: "needle" };
     expect(searchSessionTranscripts({ ...params, sessionId: "stale" })).toMatchObject({
@@ -558,6 +779,81 @@ describe("searchSessionTranscripts", () => {
       hits: [{ sessionId: "current", snippet: expect.stringContaining("visible needle") }],
       indexing: false,
     });
+  });
+
+  it("ranks and scans only the newest window of visible transcript rows", async () => {
+    const filler = "routine status update ".repeat(40);
+    await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
+      messageEvent("best", null, {
+        role: "user",
+        content: [{ type: "text", text: "needle needle 明天开会" }],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("recent", "agent:main:recent"),
+      Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+        messageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `${filler} needle ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("needle");
+    const sessionKeys = ["agent:main:archive", "agent:main:recent"];
+    const recentWindow = true;
+
+    const ranked = search("needl", { match: "prefix", limit: 25, sessionKeys, recentWindow });
+    expect(ranked.hits).toHaveLength(25);
+    expect(ranked.hits.every((hit) => hit.sessionKey === "agent:main:recent")).toBe(true);
+    expect(ranked.truncated).toBe(true);
+    expect(
+      search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
+    ).toEqual([expect.objectContaining({ messageId: "best" })]);
+
+    const substring = search("开会", { sessionKeys, recentWindow });
+    expect(substring.hits).toEqual([]);
+    expect(substring.truncated).toBe(true);
+    expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
+
+    expect(search("needl", { match: "prefix", limit: 25, sessionKeys }).hits[0]).toEqual(
+      expect.objectContaining({ messageId: "best" }),
+    );
+    expect(search("开会", { sessionKeys }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
+    expect(search("needle 开会", { sessionKeys, recentWindow })).toEqual(
+      expect.objectContaining({ hits: [], truncated: true }),
+    );
+  });
+
+  it("reaches an older substring match through an indexed word in the same conversation", async () => {
+    await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
+      messageEvent("best", null, {
+        role: "user",
+        content: [{ type: "text", text: "projectalpha 明天开会" }],
+      }),
+      ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+        messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `routine status update ${index}` }],
+        }),
+      ),
+    ] as unknown as TranscriptEvent[]);
+    await waitForSearchReconcile("projectalpha");
+    const sessionKeys = ["agent:main:chat"];
+    const recentWindow = true;
+
+    expect(search("开会", { sessionKeys, recentWindow })).toEqual(
+      expect.objectContaining({ hits: [], truncated: true }),
+    );
+    expect(search("projectalpha 开会", { sessionKeys, recentWindow }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
+    expect(search("projectalpha 开会", { recentWindow }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
   });
 
   it("rejects empty and oversized queries", () => {
@@ -689,7 +985,6 @@ describe("searchSessionTranscripts", () => {
     await appendUserMessage("session-1", "agent:main:main", "anchor row");
     await appendUserMessage("session-2", "agent:main:sibling", "anchor sibling");
     const db = agentDatabase();
-    // Simulate derived rows left by an out-of-band writer with foreign keys disabled.
     db.exec(`
       PRAGMA foreign_keys = OFF;
       INSERT INTO session_transcript_active_events

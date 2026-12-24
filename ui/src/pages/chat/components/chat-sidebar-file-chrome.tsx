@@ -89,7 +89,6 @@ export function DesktopFileNavigation(props: {
 export function DesktopFileChrome(props: FileReaderChromeProps) {
   const id = createUniqueId();
   const searchMenus: Partial<Record<"wide" | "compact", MenuHandle>> = {};
-  // Resolve on Escape: container layout can change while Find is open.
   const searchTrigger = () =>
     Object.values(searchMenus)
       .map((handle) => handle.overlay.trigger)

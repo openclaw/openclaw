@@ -10,6 +10,7 @@ import {
   createUsagePageFixture,
   loadUsagePage,
   settleUsageTimers,
+  usageButton,
   usageCalls,
   textOf,
   cacheSnapshot,
@@ -34,6 +35,39 @@ function usageRequest(
     method === "usage.status" ? provider() : usage(params),
   );
 }
+
+it("does not repeat a manual refresh while only provider usage is pending", async () => {
+  vi.useFakeTimers();
+  focusDocument();
+  const provider = deferred<{ updatedAt: number; providers: never[] }>();
+  let holdProvider = false;
+  const request = usageRequest(
+    () => cacheSnapshot("fresh").result,
+    () => (holdProvider ? provider.promise : { updatedAt: 1, providers: [] }),
+  );
+  const { page } = await loadUsagePage(request);
+  await settleUsageTimers(page);
+  request.mockClear();
+
+  holdProvider = true;
+  const refreshing = page.refresh();
+  await settleUsageTimers(page);
+  expect(page.read().data.loading).toBe(false);
+  void page.refresh();
+  expect(usageCalls(request)).toHaveLength(1);
+  expect(usageCalls(request, "usage.status")).toHaveLength(1);
+  expect(refreshButton(page).disabled).toBe(true);
+  expect(refreshButton(page).getAttribute("aria-busy")).toBe("true");
+
+  holdProvider = false;
+  provider.resolve({ updatedAt: 2, providers: [] });
+  await refreshing;
+  await settleUsageTimers(page);
+  expect(refreshButton(page).disabled).toBe(false);
+  refreshButton(page).click();
+  expect(usageCalls(request)).toHaveLength(2);
+  expect(usageCalls(request, "usage.status")).toHaveLength(2);
+});
 
 it("retires usage before a restricted reconnect can refresh the mounted page", async () => {
   vi.useFakeTimers();
@@ -60,37 +94,44 @@ it("retires usage before a restricted reconnect can refresh the mounted page", a
 });
 
 describe("UsagePage cache convergence", () => {
-  it("shows an exhausted empty page as partial and clears its message after refresh", async () => {
-    const message =
-      "Usage request exceeded its 15-second budget; narrow the date range or select a session.";
-    let result: SessionsUsageResult = {
-      ...cacheSnapshot("partial").result,
-      partial: { reason: "time-budget", message },
-    };
-    const request = usageRequest(() => result);
-    const { page } = await loadUsagePage(request);
-    expect(page.querySelector(".callout.danger")).toBeNull();
-    expect(
-      page.querySelector(".usage-partial-notice:not(.usage-partial-notice--off)")?.textContent,
-    ).toContain(message);
-    expect(page.textContent).not.toContain("Select a date range and click Refresh");
+  it.each(["partial", "stale"] as const)(
+    "shows the %s usage notice until a fresh reply arrives",
+    async (status) => {
+      const message =
+        status === "partial"
+          ? "Usage request exceeded its 15-second budget; narrow the date range or select a session."
+          : "Some usage is still being summarized.";
+      let result: SessionsUsageResult = cacheSnapshot(status).result;
+      if (status === "partial") {
+        result.partial = { reason: "time-budget", message };
+      }
+      const { page } = await loadUsagePage(usageRequest(() => result));
+      expect(page.querySelector(".callout.danger")).toBeNull();
+      expect(textOf(page, ".usage-partial-notice:not(.usage-partial-notice--off)")).toContain(
+        message,
+      );
+      expect(page.textContent).not.toContain("Select a date range and click Refresh");
 
-    result = cacheSnapshot("fresh").result;
-    refreshButton(page).click();
-    await vi.advanceTimersByTimeAsync(0);
-    await page.updateComplete;
-    expect(page.querySelector(".usage-partial-notice")?.classList).toContain(
-      "usage-partial-notice--off",
-    );
-  });
+      result = cacheSnapshot("fresh").result;
+      refreshButton(page).click();
+      await settleUsageTimers(page);
+      expect(page.querySelector(".usage-partial-notice")?.classList).toContain(
+        "usage-partial-notice--off",
+      );
+    },
+  );
 
   beforeEach(() => {
     vi.useFakeTimers();
     focusDocument();
   });
-  it.each([false, true])(
-    "retains committed totals and coalesces publications (hidden: %s)",
-    async (hidden) => {
+  it.each([
+    { hidden: false, providerExpired: false },
+    { hidden: true, providerExpired: false },
+    { hidden: true, providerExpired: true },
+  ])(
+    "retains committed totals and coalesces publications (hidden: $hidden, provider expired: $providerExpired)",
+    async ({ hidden, providerExpired }) => {
       const visibility = vi.spyOn(document, "visibilityState", "get");
       let snapshot = cacheSnapshot(hidden ? "fresh" : "stale");
       const request = usageRequest(() => snapshot.result);
@@ -116,7 +157,7 @@ describe("UsagePage cache convergence", () => {
       if (hidden) {
         publication.usageUpdatedAt += 1;
         context.publishUsage(publication);
-        await vi.advanceTimersByTimeAsync(35_000);
+        await vi.advanceTimersByTimeAsync(providerExpired ? 300_001 : 35_000);
         expect(usageCalls(request)).toHaveLength(1);
         visibility.mockReturnValue("visible");
         window.dispatchEvent(new Event("focus"));
@@ -125,6 +166,7 @@ describe("UsagePage cache convergence", () => {
 
       expect(page.querySelector(".usage-cache-warning")).toBeNull();
       expect(usageCalls(request)).toHaveLength(2);
+      expect(usageCalls(request, "usage.status")).toHaveLength(providerExpired ? 2 : 1);
       context.publishUsage(publication);
       await vi.advanceTimersByTimeAsync(35_000);
       expect(usageCalls(request)).toHaveLength(2);
@@ -158,7 +200,6 @@ describe("UsagePage cache convergence", () => {
 
       expect(Boolean(page.querySelector(".usage-loading-card"))).toBe(!committed);
       expect(Boolean(page.querySelector(".usage-overview-card"))).toBe(committed);
-      // Badges keep their slots; uncomputed totals show placeholders, never values.
       expect(
         [...page.querySelectorAll(".usage-summary-strip .usage-metric-badge strong")].every(
           (node) => node.textContent === "—",
@@ -216,12 +257,68 @@ describe("UsagePage cache convergence", () => {
     },
   );
 
+  it("replaces an unfinished date edit with one immediate preset read", async () => {
+    vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
+    const request = usageRequest(() => cacheSnapshot("fresh").result);
+    const { page } = await loadUsagePage(request);
+    changeUsageControl(
+      page.querySelector<HTMLInputElement>("input.usage-date-input")!,
+      "2026-08-01",
+    );
+    request.mockClear();
+    usageButton(page, "7d", ".usage-presets button").click();
+    await settleUsageTimers(page);
+    expect(usageCalls(request).map(([, params]) => params)).toEqual([
+      expect.objectContaining({ startDate: "2026-08-01", endDate: "2026-08-07" }),
+    ]);
+    await settleUsageTimers(page, 400);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    "a preset covers older publications without dropping the provider poll (new publication: %s)",
+    async (newPublication) => {
+      vi.setSystemTime(new Date("2026-08-07T12:00:00Z"));
+      const fresh = cacheSnapshot("fresh").result;
+      const oldRead = deferred<SessionsUsageResult>();
+      const presetRead = deferred<SessionsUsageResult>();
+      let nextUsage: Promise<SessionsUsageResult> = Promise.resolve(fresh);
+      let providerRefreshing = true;
+      const request = usageRequest(
+        () => nextUsage,
+        () => ({ updatedAt: Date.now(), providers: [], refreshing: providerRefreshing }),
+      );
+      const { page, context } = await loadUsagePage(request);
+      nextUsage = oldRead.promise;
+      page.read().callbacks.filters.onSelectDay("2026-08-07", false, ["2026-08-07"]);
+      context.publishUsage({ usageUpdatedAt: 1 });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(usageCalls(request, "usage.status")).toHaveLength(1);
+      request.mockClear();
+
+      nextUsage = presetRead.promise;
+      usageButton(page, "7d", ".usage-presets button").click();
+      if (newPublication) {
+        context.publishUsage({ usageUpdatedAt: 2 });
+      }
+      nextUsage = Promise.resolve(fresh);
+      providerRefreshing = false;
+      oldRead.resolve(fresh);
+      presetRead.resolve(fresh);
+      await settleUsageTimers(page);
+      expect(usageCalls(request, "usage.status")).toHaveLength(1);
+      expect(usageCalls(request).map(([, params]) => params)).toEqual(
+        Array.from({ length: newPublication ? 2 : 1 }, () =>
+          expect.objectContaining({ startDate: "2026-08-01", endDate: "2026-08-07" }),
+        ),
+      );
+      expect(page.read().filters.selectedDays).toEqual([]);
+    },
+  );
+
   it("preserves failure until publication after changing the query's date", async () => {
     let snapshot = cacheSnapshot("partial");
-    const request = usageRequest(() => ({
-      ...snapshot.result,
-      creatorOptions: [{ key: "user:one" }],
-    }));
+    const request = usageRequest(() => snapshot.result);
     const { context, page } = await loadUsagePage(request);
     context.publishUsage({ usageUpdatedAt: 1, usageRefreshFailed: true });
     await page.updateComplete;
@@ -297,6 +394,7 @@ describe("UsagePage cache convergence", () => {
       }
       await settleUsageTimers(page);
       expect(usageCalls(request)).toHaveLength(3);
+      expect(usageCalls(request, "usage.status")).toHaveLength(2);
       expect(page.querySelector(".usage-cache-warning")).toBeNull();
       expect(page.read().data.error).toBeNull();
       context.publishUsage({ usageUpdatedAt: 2 });
@@ -447,13 +545,10 @@ describe("UsagePage provider usage outcome", () => {
   );
 
   it("keeps a failed session read stale after provider plans load", async () => {
-    const request = vi.fn(async (method: string): Promise<unknown> =>
-      method === "usage.status" ? { updatedAt: 1, providers: [] } : cacheSnapshot("fresh").result,
-    );
+    const request = usageRequest(() => cacheSnapshot("fresh").result);
     const { page } = await createUsagePageFixture(request, false);
     page.routeData = {
       ...createPendingUsageRouteData(page.context.gateway, "2026-08-07"),
-      // The route's session read failed, so it carries no loaded timestamp.
       loadedAtMs: null,
       error: "usage unavailable",
     };
@@ -461,7 +556,6 @@ describe("UsagePage provider usage outcome", () => {
     await vi.waitFor(() => expect(usageCalls(request, "usage.status")).toHaveLength(1));
     await page.updateComplete;
     const sessionReads = usageCalls(request, "sessions.usage").length;
-    // Provider plans finishing must not mark the failed session read fresh.
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() =>
       expect(usageCalls(request, "sessions.usage").length).toBeGreaterThan(sessionReads),
@@ -495,14 +589,12 @@ describe("UsagePage provider usage outcome", () => {
       const { page } = await createUsagePageFixture(request, false);
       page.routeData = {
         ...createPendingUsageRouteData(page.context.gateway, "2026-08-07"),
-        // A preload leaves fresh session usage; the page still reads provider plans itself.
         loadedAtMs: loadSource === "preload" ? Date.now() : null,
       };
       await page.updateComplete;
       if (loadSource === "direct") {
         await page.refresh();
       }
-      // Provider plans load on the page for both entry paths.
       await vi.waitFor(() => {
         if (failed) {
           expect(page.read().data.providerUsageUnavailable).toBe(true);

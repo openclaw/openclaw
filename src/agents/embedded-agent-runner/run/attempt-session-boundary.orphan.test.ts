@@ -1,7 +1,7 @@
 import path from "node:path";
 import { assert, describe, expect, it, vi } from "vitest";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/openai-responses-compaction-replay.js";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/provider-replay-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -24,6 +24,7 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
 } from "../../../config/sessions/transcript-write-context.js";
+import { createWorkerWorkspaceConflictTranscriptHandlers } from "../../../gateway/worker-workspace-conflict-transcript.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -45,6 +46,7 @@ import {
   createSessionManager,
 } from "./attempt-session-boundary.test-support.js";
 import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
+import { preparePersistedCurrentUserTurn } from "./pre-persisted-user-turn.js";
 
 // mock-isolation: Observe the real transcript worker's ownership and handoff ordering.
 vi.mock("node:worker_threads", async () =>
@@ -267,13 +269,52 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           expect(before.input?.some((item) => item.type === "reasoning")).toBe(true);
           expect((await prepareEmbeddedAttemptSessionBoundary(input)).orphanRepair).toBeDefined();
           const after = request();
-          // Orphan assembly owns the final user input; all earlier provider bytes stay intact.
           expect(JSON.stringify(after.input)).toBe(JSON.stringify(before.input!.slice(0, -1)));
           expect(manager.getBranch().some((entry) => entry.type === "custom")).toBe(true);
         },
       );
     },
   );
+
+  it("keeps an unanswered turn current across a skipped-file notice until a reply", async () => {
+    await withPersistedOrphanBoundary(
+      { parent: false, metadata: false, idempotencyKey: "workspace:user", selectedOwner: true },
+      async ({ manager, orphanId, target }) => {
+        const entry = manager.getEntry(orphanId);
+        assert(entry?.type === "message" && entry.message.role === "user");
+        const message = entry.message;
+        const recorder = createUserTurnTranscriptRecorder({
+          target: { ...target, sessionEntry: undefined },
+          message,
+        });
+        const { reportNote } = createWorkerWorkspaceConflictTranscriptHandlers(target, () => {});
+        const prepare = () =>
+          preparePersistedCurrentUserTurn({
+            sessionManager: manager,
+            message,
+            recorder,
+            runId: "workspace",
+          });
+        await reportNote("Skipped large.bin", "first");
+        const replay = await prepare();
+        assert(typeof replay === "function");
+        const admit = await replay();
+        assert.isDefined(admit);
+        const admitted = vi.fn();
+        await admit(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            stopReason: "stop",
+            errorMessage: undefined,
+            content: [{ type: "text", text: "The command ran." }],
+          }),
+        );
+        await reportNote("Skipped another.bin", "second");
+        expect(await prepare()).toBe("already-delivered");
+      },
+    );
+  });
 
   it.each(["tail", "before-metadata", "before-later-orphan"] as const)(
     "keeps an excluded recovery notice visible through later turns: %s",
@@ -520,8 +561,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           observeMessage((message: SessionTranscriptReconcileWorkerMessage) => {
             claiming = message.type === "plan-start" && message.plan.sessionId === target.sessionId;
           });
-          // Hold the real worker after the owner claims the dirty projection.
-          // No fixture sleeps or database mutation decides the ordering.
           port.postMessage = (message: unknown, transferList) => {
             const options = Array.isArray(transferList) ? { transfer: transferList } : transferList;
             if (claiming && !releaseWorker) {
@@ -586,9 +625,10 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it.each([false, true])(
-    "repairs only a different durable user leaf: %s",
-    async (differentLeaf) => {
+  it.each(["current", "orphan", "human-addressed"] as const)(
+    "rewinds only an orphaned user prompt: %s",
+    async (leaf) => {
+      const differentLeaf = leaf !== "current";
       const currentUser = {
         role: "user" as const,
         content: "current prompt",
@@ -617,6 +657,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
                 content: "old prompt",
                 idempotencyKey: "previous-run:user",
                 timestamp: 1,
+                ...(leaf === "human-addressed" ? { __openclaw: { humanAddressed: true } } : {}),
               }
             : currentUser,
         }),
@@ -644,7 +685,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         setActiveSessionSystemPrompt: vi.fn(),
       });
       expect(resetLeafAsync).not.toHaveBeenCalled();
-      if (!differentLeaf) {
+      if (leaf !== "orphan") {
         expect(boundary.orphanRepair).toBeUndefined();
         expect(branchAsync).not.toHaveBeenCalled();
         expect(setNextUserMessagePersistence).not.toHaveBeenCalled();
@@ -682,7 +723,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           );
           const reopened = SessionManager.openBounded(target, { maxBytes: 4096, maxEvents: 20 });
           expect(reopened.getBranch().filter((entry) => entry.id === orphanId)).toEqual([original]);
-          // A failed continuation may persist its own input before producing an assistant.
           const announcement: PersistedUserTurnMessage = {
             role: "user",
             content: input.attempt.prompt,
@@ -703,11 +743,21 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     );
   });
 
-  it.each(["new request", "orphan wake", "restart"])(
-    "keeps accepted input visible through the next turn: %s",
-    async (nextInput) => {
+  it.each([
+    ["new request", undefined],
+    ["orphan wake", undefined],
+    ["restart", undefined],
+    ["restart", { kind: "inter_session", sourceTool: "subagent_settle" }],
+  ] as const)(
+    "keeps accepted input in context through %s (prior provenance: %j)",
+    async (nextInput, orphanProvenance) => {
       await withPersistedOrphanBoundary(
-        { parent: true, metadata: true, idempotencyKey: "accepted-user:user" },
+        {
+          parent: true,
+          metadata: true,
+          idempotencyKey: "accepted-user:user",
+          orphanProvenance,
+        },
         async ({ input, manager, orphanId, target }) => {
           const original = manager.getEntry(orphanId);
           const before = loadTranscriptEventsSync(target);
@@ -743,6 +793,34 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
+  // An owner's send to a delegated worker is recorded as external_user.
+  it.each(["inter_session", "external_user"] as const)(
+    "keeps a session message in place through an internal retry: %s",
+    async (kind) => {
+      await withPersistedOrphanBoundary(
+        {
+          parent: true,
+          metadata: true,
+          idempotencyKey: "peer-message:user",
+          orphanProvenance: { kind, sourceTool: "sessions_send" },
+        },
+        async ({ input, target }) => {
+          const before = loadTranscriptEventsSync(target);
+          input.attempt.prompt = "continue the current turn";
+          Object.assign(input.attempt, { skipPreparedUserTurnMessage: true });
+
+          const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
+
+          expect(boundary.orphanRepair).toBeUndefined();
+          expect(loadTranscriptEventsSync(target)).toEqual(before);
+          expect(input.activeSession.agent.state.messages).toMatchObject([
+            { role: "user", content: "orphan wake", idempotencyKey: "peer-message:user" },
+          ]);
+        },
+      );
+    },
+  );
+
   it("keeps one canonical user turn through an internal retry", async () => {
     await withPersistedOrphanBoundary(
       {
@@ -762,7 +840,6 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           getPersistedMessage: () => persistedUser,
         } as NonNullable<typeof input.attempt.userTurnTranscriptRecorder>;
         const boundary = await prepareEmbeddedAttemptSessionBoundary(input);
-        // Prompt assembly owns this input, but later turns still need the durable user.
         expect(input.activeSession.agent.state.messages).toEqual([]);
         expect(boundary.orphanRepair?.contextEnginePrompt).toContain("orphan wake");
         expect(boundary.orphanRepair?.contextEnginePrompt).toContain(input.attempt.prompt);

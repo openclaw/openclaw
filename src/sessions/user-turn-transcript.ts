@@ -18,12 +18,11 @@ import {
 } from "../config/sessions/session-input-actor.js";
 import {
   composeSessionSourceAssertion,
-  runWithSessionSourceScope,
-  prepareSessionSourceAuthority,
-  type SessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { cancelSelfSnooze, isOriginalVisibleUserInput } from "./session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import {
   getUserTurnTranscriptAdmissionOwner,
@@ -35,6 +34,8 @@ import { persistUserTurnInput, stageUserTurnPendingInput } from "./user-turn-tra
 import { createUserTurnProcessingCompletion } from "./user-turn-transcript-processing.js";
 import {
   capturePersistedModelPromptProjection,
+  createAudioApiKeyFailureCapture,
+  confirmPersistedRecording,
   confirmPersistedSteerTargetRunId,
   preparePersistedModelPromptProjection,
 } from "./user-turn-transcript-updates.js";
@@ -58,6 +59,8 @@ import {
 } from "./user-turn-transcript.persistence.js";
 import type {
   CreateUserTurnTranscriptRecorderParams,
+  NativeSteerInputIdentity,
+  UserTurnCommittedEntry,
   UserTurnTranscriptAdmissionReceipt,
   UserTurnOriginalInputCommit,
   UserTurnTranscriptPersistResult,
@@ -82,6 +85,26 @@ export {
   restorePreparedUserTurnOperationalMetaForRuntime,
 };
 
+export type DeferredUserTurnAdmission = {
+  target?: UserTurnTranscriptTarget;
+  sessionLifecyclePatch?: NonNullable<
+    Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]
+  >["sessionLifecyclePatch"];
+  onPersisted?: (entry: NonNullable<UserTurnTranscriptPersistResult["sessionEntry"]>) => void;
+};
+
+const deferredAdmissionBinders = new WeakMap<
+  UserTurnTranscriptRecorder,
+  (admission: DeferredUserTurnAdmission) => void
+>();
+
+export function bindDeferredUserTurnAdmission(
+  recorder: UserTurnTranscriptRecorder,
+  admission: DeferredUserTurnAdmission = {},
+): void {
+  deferredAdmissionBinders.get(recorder)?.(admission);
+}
+
 export function createUserTurnTranscriptRecorder(
   params: CreateUserTurnTranscriptRecorderParams,
 ): UserTurnTranscriptRecorder {
@@ -100,6 +123,7 @@ export function createUserTurnTranscriptRecorder(
   let resolvedMessagePromise: Promise<PersistedUserTurnMessage | undefined> | undefined;
   let persistedMessageNotified = false;
   let originalInputCommitted = false;
+  let inputAlreadyAccepted = params.inputAlreadyAccepted === true;
   let resolvedSourceMessage: PersistedUserTurnMessage | undefined;
   let runtimePersistedMessage: PersistedUserTurnMessage | undefined;
   let sentToProvider = false;
@@ -110,7 +134,6 @@ export function createUserTurnTranscriptRecorder(
   let replacementText: string | undefined;
   let confirmedSteerTargetRunId: string | undefined;
   let pendingInput: Awaited<ReturnType<typeof stageUserTurnPendingInput>>;
-  // The committed input keeps its run identity across later preparation attempts.
   let acceptedPendingInputRunId: string | undefined;
   let acceptedPendingInputId: string | undefined;
   let staging: Promise<boolean> | undefined;
@@ -141,7 +164,6 @@ export function createUserTurnTranscriptRecorder(
       projectUserTurnRequesterOrigin(replacement, requesterOrigin),
       confirmedSteerTargetRunId,
     );
-    // Native mirrors must reuse this admission even when no transport supplied a key.
     return next && !next.idempotencyKey
       ? { ...next, idempotencyKey: buildRunUserTurnIdempotencyKey(logicalTurnId) }
       : next;
@@ -151,9 +173,7 @@ export function createUserTurnTranscriptRecorder(
     if (params.onPersistenceError) {
       try {
         params.onPersistenceError(error);
-      } catch {
-        // Diagnostics cannot change an already committed transcript outcome.
-      }
+      } catch {}
       return;
     }
     void import("../globals.js")
@@ -227,20 +247,13 @@ export function createUserTurnTranscriptRecorder(
   const notifyOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     const sourceMessage = commit.message;
     const metadata = sourceMessage["__openclaw"];
-    if (
-      originalInputCommitted ||
-      blocked ||
-      sourceMessage.display === false ||
-      sourceMessage.excludeFromContext === true ||
-      (sourceMessage.provenance && sourceMessage.provenance.kind !== "external_user") ||
-      metadata?.lateMedia === true ||
-      metadata?.beforeAgentRunBlocked !== undefined
-    ) {
+    if (originalInputCommitted || blocked || !isOriginalVisibleUserInput(sourceMessage)) {
       return;
     }
     originalInputCommitted = true;
-    // Collection commits one framed message, but each source owns its sender and
-    // selections. A rewritten aggregate no longer attests those original bytes.
+    if (!inputAlreadyAccepted && !acceptedPendingInputId && !params.pendingInputSources?.length) {
+      cancelSelfSnooze(commit.anchor);
+    }
     if (
       params.pendingInputSources &&
       metadata?.humanMentions?.length &&
@@ -272,10 +285,8 @@ export function createUserTurnTranscriptRecorder(
       "logicalTurnId" in receipt ? receipt : { ...receipt, logicalTurnId, role: "user" };
     admissionReceipt = admission;
     admittedMessage = persistedMessage;
-    const run = async () => admissionHandler?.(admission);
-    // Runtime writes must queue behind the transcript writer instead of reentering it.
+    const run = async () => audioKeyFailures.afterAdmission(admissionHandler?.(admission));
     admissionWrite = detached ? runInDetachedAsyncContext(run) : run();
-    // The turn owner awaits this write; an early rejection must not be unobserved.
     admissionWrite.catch(() => undefined);
     return admissionWrite;
   };
@@ -292,13 +303,59 @@ export function createUserTurnTranscriptRecorder(
     }
   };
 
-  // Steering resolves its message at enqueue; the target run is stamped on the committed row.
-  const stampPersistedSteerTargetRunId = async (targetRunId: string) =>
+  const audioKeyFailures = createAudioApiKeyFailureCapture({
+    admission: () => (blocked ? undefined : admissionReceipt),
+    admitting: () => admissionWrite,
+    onCommitted: refreshAdmission,
+    onError: handlePersistenceError,
+  });
+
+  const stampSteer = async (runId: string, identity?: NativeSteerInputIdentity) =>
     admissionReceipt &&
-    confirmPersistedSteerTargetRunId({ admission: admissionReceipt, targetRunId }).then(
+    confirmPersistedSteerTargetRunId(admissionReceipt, runId, identity).then(
       (confirmed) => confirmed && refreshAdmission(confirmed.admission, confirmed.message),
-      handlePersistenceError,
+      identity ? undefined : handlePersistenceError,
     );
+
+  const admitRuntimeMessage = (
+    receipt: TranscriptEntryAnchor | UserTurnTranscriptAdmissionReceipt,
+    persistedMessage: PersistedUserTurnMessage,
+    appended: boolean,
+  ): Promise<void> => {
+    if (appended) {
+      notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
+    }
+    const admission = recordAdmission(receipt, persistedMessage, true);
+    const runId = confirmedSteerTargetRunId;
+    if (!runId) {
+      return admission;
+    }
+    const stamped = admission.then(async () => {
+      await runInDetachedAsyncContext(() => stampSteer(runId));
+    });
+    admissionWrite = stamped;
+    stamped.catch(() => undefined);
+    return stamped;
+  };
+
+  const resolveRuntimeAdmission = async (
+    persistedMessage: PersistedUserTurnMessage,
+    appended: boolean,
+    committed: UserTurnCommittedEntry,
+  ): Promise<void> => {
+    const result = await resolveCommittedUserTurnTranscript(
+      {
+        appended,
+        message: persistedMessage,
+        messageId: committed.entryId,
+        sessionEntry: undefined,
+      },
+      { ...committed.target, sessionEntry: undefined, logicalTurnId },
+    );
+    if (result && !admissionReceipt) {
+      await admitRuntimeMessage(result.admission, result.message, appended);
+    }
+  };
 
   const waitForRuntimePersistence = async () => {
     if (runtimePersistencePromise) {
@@ -308,7 +365,6 @@ export function createUserTurnTranscriptRecorder(
         handlePersistenceError(error);
       }
     }
-    // A failed durable admission reaches the turn owner before provider dispatch.
     await admissionWrite;
   };
 
@@ -318,15 +374,15 @@ export function createUserTurnTranscriptRecorder(
       await selfPersistencePromise;
     }
     assertCurrent();
-    const admission = admissionReceipt;
-    if (blocked || !admission || !admittedMessage) {
+    if (blocked || !admissionReceipt || !admittedMessage) {
       throw new Error("Model prompt projection requires a live, persisted user turn");
     }
     return {
-      admission,
+      admission: admissionReceipt,
       message: admittedMessage,
       text,
       assertCurrent,
+      externalDispatch: sentToProvider && admissionOwner.promptProjection !== "captures",
       assertWritable: () => {
         assertCurrent();
         if (blocked || sentToProvider) {
@@ -338,10 +394,13 @@ export function createUserTurnTranscriptRecorder(
   };
 
   let inputActorBinding: SessionInputActorBinding | undefined;
+  let deferredAdmission: DeferredUserTurnAdmission | undefined;
+  let inputApproved = false;
   const persistPreparedWithoutActor = async (
     options: NonNullable<Parameters<UserTurnTranscriptRecorder["persistApproved"]>[0]> & {
       waitForRuntime: boolean;
       skipWhenBlocked: boolean;
+      excludeFromContext?: true;
       message?: PersistedUserTurnMessage;
     },
   ): Promise<UserTurnTranscriptPersistResult | undefined> => {
@@ -354,6 +413,9 @@ export function createUserTurnTranscriptRecorder(
     }
     if (options.waitForRuntime) {
       await waitForRuntimePersistence();
+      if (deferredAdmission && !inputApproved && !recorder.hasPersisted()) {
+        return undefined;
+      }
     }
     if (selfPersistencePromise) {
       const existingPromise = selfPersistencePromise;
@@ -361,8 +423,6 @@ export function createUserTurnTranscriptRecorder(
       if (existingResult || !options.retryIfUnpersisted) {
         return persistedResult ?? existingResult;
       }
-      // A guarded store write can lose a session-generation race without appending.
-      // Explicit retry callers may re-resolve the target, but concurrent ownership stays shared.
       if (selfPersistencePromise !== existingPromise) {
         return await selfPersistencePromise;
       }
@@ -386,11 +446,17 @@ export function createUserTurnTranscriptRecorder(
         }
         return result;
       }
-      const resolvedMessage = options.message ?? (await resolveMessageForPersistence());
-      if (!resolvedMessage) {
+      const messageToPersist = options.message ?? (await resolveMessageForPersistence());
+      if (!messageToPersist) {
         return undefined;
       }
-      const target = await resolveUserTurnTranscriptTarget(options.target ?? params.target);
+      const resolvedMessage = options.excludeFromContext
+        ? { ...messageToPersist, excludeFromContext: true as const }
+        : messageToPersist;
+      const activeDeferredAdmission = deferredAdmission;
+      const target = await resolveUserTurnTranscriptTarget(
+        options.target ?? activeDeferredAdmission?.target ?? params.target,
+      );
       if (!target) {
         return undefined;
       }
@@ -422,9 +488,14 @@ export function createUserTurnTranscriptRecorder(
             ...resolvedTarget,
             logicalTurnId,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
-            sessionTurnMutation: params.sessionTurnMutation,
-            expectedSessionId: options.expectedSessionId || resolvedTarget.expectedSessionId,
-            sessionLifecyclePatch: options.sessionLifecyclePatch ?? params.sessionLifecyclePatch,
+            expectedSessionId:
+              options.expectedSessionId ||
+              activeDeferredAdmission?.target?.sessionId ||
+              resolvedTarget.expectedSessionId,
+            sessionLifecyclePatch:
+              options.sessionLifecyclePatch ??
+              (blocked ? undefined : activeDeferredAdmission?.sessionLifecyclePatch) ??
+              params.sessionLifecyclePatch,
             expectedSessionState: options.expectedSessionState ?? params.expectedSessionState,
             updateMode: candidateUpdateMode,
             beforeMessageWrite: params.beforeMessageWrite ?? resolvedTarget.beforeMessageWrite,
@@ -451,8 +522,6 @@ export function createUserTurnTranscriptRecorder(
               notifyMessagePersisted(committed.message);
             },
           });
-        // Queued input prepares current custody before its worker transaction;
-        // consumed input can still mirror its committed bytes after custody closes.
         if (pendingInput?.state === "queued" && pendingInput.runAsync) {
           return await pendingInput.runAsync(persist);
         }
@@ -469,8 +538,6 @@ export function createUserTurnTranscriptRecorder(
             })
           : undefined;
       if (lateMediaMessage) {
-        // Durable admission fixes the original bytes, including while projection
-        // capture is preparing dispatch. New media belongs to a separate turn (#99495).
         if (!runtimePersisted && !persistedResult && message) {
           const admittedResult = await persistMessage(message, updateMode);
           if (admittedResult) {
@@ -492,6 +559,9 @@ export function createUserTurnTranscriptRecorder(
       const result = await persistMessage(resolvedMessage, updateMode);
       if (result) {
         persistedResult = result;
+        if (result.sessionEntry && !blocked) {
+          activeDeferredAdmission?.onPersisted?.(result.sessionEntry);
+        }
         await recordAdmission(result.admission, result.message);
         notifyMessagePersisted(result.message);
       }
@@ -505,8 +575,6 @@ export function createUserTurnTranscriptRecorder(
       }
       return result;
     } catch (error) {
-      // Approved custody retries only its idempotent write under the same live
-      // owner. A cached rejection must not poison a later definitive fallback.
       if ((committedInput || pendingInput) && selfPersistencePromise === persistencePromise) {
         selfPersistencePromise = undefined;
       }
@@ -515,27 +583,13 @@ export function createUserTurnTranscriptRecorder(
     }
   };
   const persistPrepared = (options: Parameters<typeof persistPreparedWithoutActor>[0]) => {
-    const persist = () =>
-      withSessionInputActor(inputActorBinding, () => persistPreparedWithoutActor(options));
-    const guard: SessionSourceAssertion | undefined = params.sessionTurnMutation?.assertCurrent;
-    if (!guard?.prepareSessionSourceScope || (!options.message && persistedResult)) {
-      return persist();
-    }
-    // Goal admission may enter a worker-owned database runtime. Prepare sharing
-    // predicates before that boundary, rather than recursively reading its writer.
-    const source = Object.assign(() => guard(), {
-      async prepareSessionSourceScope() {
-        const prepared = await prepareSessionSourceAuthority(guard);
-        return { ...prepared, scopedSources: new Map([[guard, prepared]]) };
-      },
-    });
-    return runWithSessionSourceScope(source, persist);
+    return withSessionInputActor(inputActorBinding, () => persistPreparedWithoutActor(options));
   };
   const recorder: UserTurnTranscriptRecorder = {
     get message() {
       return message;
     },
-    // Runtime replay consumes the committed hook decision; persistence still resolves late media.
+    recordAudioApiKeyFailures: audioKeyFailures.record,
     resolveMessage: async () =>
       recorder.getPersistedMessage?.() ?? (await resolveMessageForPersistence()),
     assertOriginalInputCommit: params.assertOriginalInputCommit
@@ -570,15 +624,15 @@ export function createUserTurnTranscriptRecorder(
           pendingInput = await stageUserTurnPendingInput(recorder, target, {
             ...options,
             runId,
-            // A retained ID without a receipt means this recorder confirmed relinquishment.
             reattachInputId: acceptedPendingInputId,
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,
-            retryCancelled: options.retryCancelled || params.sessionTurnMutation?.kind === "goal",
+            retryCancelled: options.retryCancelled,
             replaySourceSessionKeys: params.pendingInputReplaySourceSessionKeys,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             onCommitted: adopt,
+            inputAlreadyAccepted,
             prepareMessageAfterIdempotencyCheck: (next) =>
               preparePersistedUserTurnMessageForTranscriptWrite(
                 projectUserTurnRequesterOrigin(next, stagedOrigin),
@@ -593,7 +647,16 @@ export function createUserTurnTranscriptRecorder(
           }
           adopt(pendingInput);
           return pendingInput.state !== "consumed";
-        })();
+        })().catch((error: unknown) => {
+          if (
+            recorder.prepareQueuedMessage &&
+            !pendingInput &&
+            !hasSqliteWorkerOutcomeUnknown(error)
+          ) {
+            staging = undefined;
+          }
+          throw error;
+        });
         return staging;
       }),
     getPendingInputMessage: () => pendingInput?.message,
@@ -611,17 +674,15 @@ export function createUserTurnTranscriptRecorder(
       resolvedMessagePromise = undefined;
       admissionOwner.invalidateSubmittedText();
     },
-    confirmSteerTargetRunIdForPersistence: async (targetRunId) => {
-      const normalizedTargetRunId = normalizePersistedSteerTargetRunId(targetRunId);
-      if (!normalizedTargetRunId || confirmedSteerTargetRunId === normalizedTargetRunId) {
+    confirmSteerTargetRunIdForPersistence: async (targetRunId, identity) => {
+      const runId = normalizePersistedSteerTargetRunId(targetRunId);
+      if (!runId || (confirmedSteerTargetRunId === runId && !identity)) {
         return;
       }
-      confirmedSteerTargetRunId = normalizedTargetRunId;
+      confirmedSteerTargetRunId = runId;
       message = applyMessageOverrides(message);
       resolvedMessagePromise = undefined;
-      // Before the commit, the runtime commit chain stamps the row; acceptance never waits.
-      // A harness that self-persists only after queueMessage resolves would miss the stamp.
-      await stampPersistedSteerTargetRunId(normalizedTargetRunId);
+      await stampSteer(runId, identity);
     },
     getPersistedMessage: () =>
       admittedMessage ?? runtimePersistedMessage ?? persistedResult?.message,
@@ -633,19 +694,36 @@ export function createUserTurnTranscriptRecorder(
     setAdmissionHandler: (handler) => {
       admissionHandler = handler;
     },
-    markSentToProvider: () => {
+    markSentToProvider: (assertCurrent) => {
       if (sentToProvider) {
         return;
       }
+      assertCurrent?.();
       sentToProvider = true;
-      if (!params.onInputSubmitted) {
+      const rewrite = admissionOwner.rewriteRecording;
+      delete admissionOwner.rewriteRecording;
+      if (params.onInputSubmitted) {
+        try {
+          void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
+        } catch (error) {
+          handlePersistenceError(error);
+        }
+      }
+      const revision = admittedMessage?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+      if (blocked || !revision || !admissionReceipt || !admittedMessage?.excludeFromContext) {
         return;
       }
-      try {
-        void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
-      } catch (error) {
-        handlePersistenceError(error);
-      }
+      admissionWrite = confirmPersistedRecording(
+        admissionReceipt,
+        revision,
+        assertCurrent,
+        rewrite,
+      ).then((result) => {
+        if (result) {
+          refreshAdmission(result.admission, result.message);
+          notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
+        }
+      }, handlePersistenceError);
     },
     markRuntimePersistencePending: (pending) => {
       runtimePersistencePromise = pending;
@@ -654,20 +732,12 @@ export function createUserTurnTranscriptRecorder(
       runtimePersistedMessage = persistedMessage;
       runtimePersisted = true;
       if (persistedMessage && receipt) {
-        if (persistence?.appended === true) {
-          notifyOriginalInputCommitted({ message: persistedMessage, anchor: receipt });
-        }
-        // Settled by waitForRuntimePersistence.
-        const admission = recordAdmission(receipt, persistedMessage, true);
-        const targetRunId = confirmedSteerTargetRunId;
-        if (targetRunId) {
-          // The stamp joins the admission write that the turn owner already awaits; it is a
-          // no-op when the committed row already names this run.
-          admissionWrite = admission.then(() =>
-            runInDetachedAsyncContext(() => stampPersistedSteerTargetRunId(targetRunId)),
-          );
-          admissionWrite.catch(() => undefined);
-        }
+        void admitRuntimeMessage(receipt, persistedMessage, persistence?.appended === true);
+      } else if (persistedMessage && persistence?.committed && !admissionReceipt) {
+        const { appended, committed } = persistence;
+        admissionWrite = runInDetachedAsyncContext(() =>
+          resolveRuntimeAdmission(persistedMessage, appended, committed),
+        ).catch(handlePersistenceError);
       }
       if (persistedMessage && persistedResult) {
         persistedResult = {
@@ -683,16 +753,25 @@ export function createUserTurnTranscriptRecorder(
     hasPersisted: () =>
       committedInput !== undefined || persistedResult !== undefined || runtimePersisted,
     isBlocked: () => blocked,
-    // An admission write from runtime persistence must also settle before provider dispatch.
     hasRuntimePersistencePending: () =>
       runtimePersistencePromise !== undefined || admissionWrite !== undefined,
     waitForRuntimePersistence,
-    persistApproved: async (options) =>
-      await persistPrepared({
+    persistApproved: async (options) => {
+      inputApproved = true;
+      return await persistPrepared({
         ...options,
         waitForRuntime: false,
         skipWhenBlocked: true,
-      }),
+      });
+    },
+    persistHandledReply: async () =>
+      deferredAdmission && !recorder.hasPersisted()
+        ? await persistPrepared({
+            waitForRuntime: false,
+            skipWhenBlocked: true,
+            excludeFromContext: true,
+          })
+        : undefined,
     persistBlocked: async (blockedMessage, options) => {
       blocked = true;
       return await persistPrepared({
@@ -713,7 +792,13 @@ export function createUserTurnTranscriptRecorder(
   registerUserTurnInputActor(recorder, (binding) => {
     inputActorBinding = binding;
   });
-  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, {
+  deferredAdmissionBinders.set(recorder, (admission) => {
+    deferredAdmission = admission;
+  });
+  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
+    markInputAccepted: () => {
+      inputAlreadyAccepted = true;
+    },
     onOriginalInputCommitted: (anchor) => {
       const sourceMessage = pendingInput?.message ?? resolvedSourceMessage ?? message;
       if (sourceMessage) {

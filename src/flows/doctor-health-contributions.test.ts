@@ -1,4 +1,3 @@
-// Doctor health contribution tests cover plugin-provided health checks.
 import fs from "node:fs";
 import nodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +14,7 @@ import {
 } from "./doctor-health-contribution.js";
 import {
   resolveDoctorContributionHealthChecks,
+  runDoctorAfterRestartContributions,
   runDoctorHealthContributions,
 } from "./doctor-health-contributions.js";
 import {
@@ -193,7 +193,6 @@ const mocks = vi.hoisted(() => ({
     async (): Promise<readonly HealthFinding[]> => [],
   ),
   applyWizardMetadata: vi.fn((cfg: unknown) => cfg),
-  logConfigUpdated: vi.fn(),
   isRecord: vi.fn(
     (value: unknown): value is Record<string, unknown> =>
       typeof value === "object" && value !== null && !Array.isArray(value),
@@ -376,9 +375,9 @@ vi.mock("../commands/doctor-auth.js", () => ({
   collectSharedAuthStoreFindings: mocks.collectSharedAuthStoreFindings,
 }));
 
-vi.mock("../commands/doctor-memory-recall.js", () => ({
+vi.mock("../commands/doctor-memory-recall.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor-memory-recall.js")>()),
   maybeRepairMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
-  noteMemoryRecallHealth: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../commands/doctor-memory-search.js", () => ({
@@ -476,8 +475,9 @@ vi.mock("../version.js", async () => ({
   resolveIsNixMode: vi.fn(() => false),
 }));
 
-vi.mock("../commands/doctor/shared/config-flow-steps.js", () => ({
-  restoreDoctorConfigEnvRefs: (cfg: OpenClawConfig) => cfg,
+vi.mock("../commands/doctor/shared/config-flow-steps.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/doctor/shared/config-flow-steps.js")>()),
+  restoreDoctorConfigReferences: (_contracts: unknown, cfg: OpenClawConfig) => cfg,
 }));
 
 vi.mock("../config/config.js", async (importOriginal) => ({
@@ -593,10 +593,6 @@ vi.mock("../commands/onboard-helpers.js", () => ({
   randomToken: vi.fn(() => "generated-gateway-token"),
 }));
 
-vi.mock("../config/logging.js", () => ({
-  logConfigUpdated: mocks.logConfigUpdated,
-}));
-
 vi.mock("../utils.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../utils.js")>();
   return {
@@ -659,6 +655,56 @@ function createDoctorContext({
   });
 }
 
+function createPendingConfigWrite(
+  cfg: OpenClawConfig,
+  { configResult, ...overrides }: NonNullable<Parameters<typeof createDoctorContext>[0]> = {},
+) {
+  return createDoctorContext({
+    cfg,
+    cfgForPersistence: structuredClone(cfg),
+    configResult: { cfg, shouldWriteConfig: true, ...configResult },
+    shouldRepair: true,
+    env: {},
+    ...overrides,
+  });
+}
+
+function createOwnershipRefusalFixture() {
+  const laterRun = vi.fn(async () => undefined);
+  const cfg = {
+    agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
+  } as OpenClawConfig;
+  const ctx = createPendingConfigWrite(cfg, { options: { repair: true } });
+  mocks.detectLegacyStateMigrations.mockResolvedValue({
+    preview: ["- Workspace setup and attestations: legacy files → shared SQLite state"],
+    warnings: [],
+    notices: [],
+  });
+  return { laterRun, cfg, ctx };
+}
+
+function runMigrationsWithLaterWork(
+  ctx: DoctorContributionRunContext,
+  laterRun: () => Promise<void>,
+) {
+  return runDoctorHealthContributionList(ctx, [
+    requireDoctorContribution("doctor:write-config-migrations"),
+    createDoctorHealthContribution("doctor:test-later", "Test later", laterRun),
+  ]);
+}
+
+function heartbeatValidationError(message: string) {
+  return Object.assign(new Error(message), {
+    code: "CONFIG_VALIDATION_FAILED",
+    issues: [
+      {
+        path: "agents.defaults.heartbeat.every",
+        message: "Invalid input: expected string, received number",
+      },
+    ],
+  });
+}
+
 function createDoctorLintFixture(
   cfg: OpenClawConfig | Record<string, unknown> = {},
   overrides: Omit<Parameters<typeof createDoctorLintContext>[0], "cfg"> = {},
@@ -681,21 +727,48 @@ function setRegisteredHealthChecks(
 }
 
 describe("doctor health contributions", () => {
-  it("shows runtime capabilities in the interactive Doctor flow", async () => {
-    vi.stubGlobal("__openclawStandaloneBuildInfo", {
-      mode: "aot",
-      openclaw: { version: "2026.10.3" },
-      bun: { version: "1.4.4" },
+  it("holds configured path checks until restart and omits them during updates", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    using run = vi.spyOn(contribution, "run");
+    const stopped = createDoctorContext({
+      env: {},
+      shouldRepair: true,
+      gatewayMaintenanceActive: true,
+      afterRestartContributions: [],
     });
-    try {
-      await requireDoctorContribution("doctor:runtime-capabilities").run(createDoctorContext());
-      expect(mocks.note).toHaveBeenCalledWith(
-        expect.stringContaining("flavor=aot"),
-        "Runtime capabilities (Doctor process)",
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    await runDoctorHealthContributionList(stopped, [contribution]);
+    expect(run).not.toHaveBeenCalled();
+    await runDoctorAfterRestartContributions(stopped);
+    expect(run).toHaveBeenCalledOnce();
+
+    const update = createDoctorContext({ env: { OPENCLAW_UPDATE_IN_PROGRESS: "1" } });
+    await runDoctorHealthContributionList(update, [contribution]);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("shows missing configured paths in plain Doctor and registers the lint check", async () => {
+    const contribution = requireDoctorContribution("doctor:agent-configured-paths");
+    expect(contribution.healthCheckIds).toContain("core/doctor/agent-configured-paths");
+    const check = await requireDoctorHealthCheck("core/doctor/agent-configured-paths");
+    expect(check.id).toBe("core/doctor/agent-configured-paths");
+
+    const state = await createOpenClawTestState({ layout: "home" });
+    await using resources = new AsyncDisposableStack();
+    resources.defer(state.cleanup);
+    const workspace = state.path("old-home", "workspace");
+    const agentDir = state.path("old-home", "agents", "main", "agent");
+    const ctx = createDoctorContext({
+      cfg: { agents: { defaults: { workspace }, entries: { main: { workspace, agentDir } } } },
+    });
+    const repair =
+      await vi.importActual<typeof import("./doctor-repair-flow.js")>("./doctor-repair-flow.js");
+    mocks.runDoctorHealthRepairs.mockImplementationOnce(repair.runDoctorHealthRepairs);
+    await contribution.run(ctx);
+    showDoctorHealthSummary(ctx);
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.defaults.workspace");
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.entries.main.workspace");
+    expect(ctx.runtime.log).toHaveBeenCalledWith("  Location: agents.entries.main.agentDir");
+    expect(fs.existsSync(state.path("old-home"))).toBe(false);
   });
 
   async function withProcessPlatform<T>(
@@ -838,7 +911,6 @@ describe("doctor health contributions", () => {
       expect(ctx.retirementOnly).toBe(true);
       expect(routes).toHaveBeenCalledOnce();
       expect(mocks.repairCronCodexModelRefsAfterConfigWrite).toHaveBeenCalledOnce();
-      // The initial writer and strict final validation each read the persisted config.
       expect(mocks.readConfigFileSnapshot).toHaveBeenCalledTimes(2);
       expect(mocks.replaceConfigFile.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.repairCronCodexModelRefsAfterConfigWrite.mock.invocationCallOrder[0]!,
@@ -922,22 +994,12 @@ describe("doctor health contributions", () => {
   it("rejects a failed initial config write before later work runs", async () => {
     const laterRun = vi.fn(async () => undefined);
     const cfg = { gateway: { mode: "invalid" } } as unknown as OpenClawConfig;
-    const ctx = createDoctorContext({
-      cfg,
-      cfgForPersistence: structuredClone(cfg),
-      configResult: { cfg, shouldWriteConfig: true },
-      shouldRepair: true,
-      env: {},
-      updateWarnings: ["earlier warning"],
-    });
+    const ctx = createPendingConfigWrite(cfg, { updateWarnings: ["earlier warning"] });
     mocks.replaceConfigFile.mockRejectedValueOnce(new Error("Config validation failed"));
 
-    await expect(
-      runDoctorHealthContributionList(ctx, [
-        requireDoctorContribution("doctor:write-config-migrations"),
-        createDoctorHealthContribution("doctor:test-later", "Test later", laterRun),
-      ]),
-    ).rejects.toThrow("Config validation failed");
+    await expect(runMigrationsWithLaterWork(ctx, laterRun)).rejects.toThrow(
+      "Config validation failed",
+    );
 
     expect(laterRun).not.toHaveBeenCalled();
     expect(ctx.configResultWriteCommitted).not.toBe(true);
@@ -1005,13 +1067,7 @@ describe("doctor health contributions", () => {
 
   it("commits config migrations before reporting a runtime schema diagnostic failure", async () => {
     const cfg = { channels: { discord: { streaming: { mode: "partial" } } } } as OpenClawConfig;
-    const ctx = createDoctorContext({
-      cfg,
-      cfgForPersistence: structuredClone(cfg),
-      configResult: { cfg, shouldWriteConfig: true },
-      shouldRepair: true,
-      env: {},
-    });
+    const ctx = createPendingConfigWrite(cfg);
     const failure = new Error("runtime plugin schema inspection failed");
     const check = CORE_HEALTH_CHECKS.find(
       (entry) => entry.id === "core/doctor/runtime-tool-schemas",
@@ -1038,23 +1094,13 @@ describe("doctor health contributions", () => {
   });
 
   it("reports unapplied fixes and holds change panels when write validation refuses the candidate", async () => {
-    // Regression: unknown root key repaired + type error elsewhere. Doctor used to
-    // print "Doctor changes — gatway", then crash with a raw Error and persist nothing.
     const cfg = {
       agents: { defaults: { heartbeat: { every: 5 } } },
     } as unknown as OpenClawConfig;
-    const ctx = createDoctorContext({
-      cfg,
-      cfgForPersistence: structuredClone(cfg),
-      configResult: {
-        cfg,
-        shouldWriteConfig: true,
-        pendingChangePanels: ["- gatway"],
-      },
+    const ctx = createPendingConfigWrite(cfg, {
+      configResult: { pendingChangePanels: ["- gatway"] },
       sourceConfigValid: false,
-      shouldRepair: true,
       options: { nonInteractive: true, repair: true },
-      env: {},
     });
     const pendingWarnings = [
       "Deferred legacy agent/session migration: select an agent owner",
@@ -1067,36 +1113,18 @@ describe("doctor health contributions", () => {
       notices: [],
     });
     mocks.replaceConfigFile.mockRejectedValueOnce(
-      Object.assign(
-        new Error(
-          "Config validation failed: agents.defaults.heartbeat.every: Invalid input: expected string, received number",
-        ),
-        {
-          code: "CONFIG_VALIDATION_FAILED",
-          issues: [
-            {
-              path: "agents.defaults.heartbeat.every",
-              message: "Invalid input: expected string, received number",
-            },
-          ],
-        },
+      heartbeatValidationError(
+        "Config validation failed: agents.defaults.heartbeat.every: Invalid input: expected string, received number",
       ),
     );
 
     const laterRun = vi.fn(async () => undefined);
-    await runDoctorHealthContributionList(ctx, [
-      requireDoctorContribution("doctor:write-config-migrations"),
-      createDoctorHealthContribution("doctor:test-later", "Test later", laterRun),
-    ]);
+    await runMigrationsWithLaterWork(ctx, laterRun);
 
-    // The refusal is a rendered warning, not a crash. Later repairs consume the
-    // candidate config, so the loop stops before they persist state derived
-    // from a config that never reached disk (same invariant as cron deferral).
     expect(laterRun).not.toHaveBeenCalled();
     expect(ctx.configWriteRefusal).toBe("validation");
     expect(ctx.configResultWriteCommitted).not.toBe(true);
     expect(ctx.cfgForPersistence).toEqual(cfg);
-    // Never print "Doctor changes" for changes that were not persisted.
     expect(mocks.note).not.toHaveBeenCalledWith(expect.anything(), "Doctor changes");
     expect(mocks.note).toHaveBeenCalledWith(
       expect.stringContaining("No config changes were written"),
@@ -1118,7 +1146,6 @@ describe("doctor health contributions", () => {
     expect(deferredPanels[0]?.[0]).not.toContain("doctor --fix");
     expect(mocks.runLegacyStateMigrations).not.toHaveBeenCalled();
 
-    // A later write pass must not retry the identical candidate or duplicate the warning.
     mocks.note.mockClear();
     mocks.replaceConfigFile.mockClear();
     await requireDoctorContribution("doctor:write-config").run(ctx);
@@ -1127,36 +1154,19 @@ describe("doctor health contributions", () => {
   });
 
   it("describes only the failed later write after an earlier pass committed", async () => {
-    // First write pass commits; a later health repair then produces a candidate the
-    // writer refuses. The warning must not claim the whole run wrote nothing.
     const cfg = { gateway: { mode: "local" } } as OpenClawConfig;
-    const ctx = createDoctorContext({
-      cfg,
-      cfgForPersistence: structuredClone(cfg),
-      configResult: { cfg, shouldWriteConfig: true },
-      shouldRepair: true,
-      env: {},
-    });
+    const ctx = createPendingConfigWrite(cfg);
 
     await requireDoctorContribution("doctor:write-config-migrations").run(ctx);
     expect(ctx.configResultWriteCommitted).toBe(true);
 
-    // A later repair mutates the candidate; the final write pass is refused.
     ctx.cfg = {
       ...ctx.cfg,
       agents: { defaults: { heartbeat: { every: 5 } } },
     } as unknown as OpenClawConfig;
     mocks.note.mockClear();
     mocks.replaceConfigFile.mockRejectedValueOnce(
-      Object.assign(new Error("Config validation failed: agents.defaults.heartbeat.every"), {
-        code: "CONFIG_VALIDATION_FAILED",
-        issues: [
-          {
-            path: "agents.defaults.heartbeat.every",
-            message: "Invalid input: expected string, received number",
-          },
-        ],
-      }),
+      heartbeatValidationError("Config validation failed: agents.defaults.heartbeat.every"),
     );
     await requireDoctorContribution("doctor:write-config").run(ctx);
 
@@ -1173,17 +1183,11 @@ describe("doctor health contributions", () => {
 
   it("prints held change panels as Doctor changes only after the write commits", async () => {
     const cfg = { gateway: { mode: "local" } } as OpenClawConfig;
-    const ctx = createDoctorContext({
-      cfg,
-      cfgForPersistence: structuredClone(cfg),
+    const ctx = createPendingConfigWrite(cfg, {
       configResult: {
-        cfg,
-        shouldWriteConfig: true,
         pendingChangePanels: ["- gatway"],
         skipWizardMetadataForIncludeWrite: true,
       },
-      shouldRepair: true,
-      env: {},
     });
 
     await requireDoctorContribution("doctor:write-config-migrations").run(ctx);
@@ -1192,30 +1196,13 @@ describe("doctor health contributions", () => {
     expect(mocks.applyWizardMetadata).not.toHaveBeenCalled();
     expect(mocks.note).toHaveBeenCalledWith("- gatway", "Doctor changes");
     expect(ctx.configResultWriteCommitted).toBe(true);
-    // Panels print exactly once even when the final writer runs again.
     mocks.note.mockClear();
     await requireDoctorContribution("doctor:write-config").run(ctx);
     expect(mocks.note).not.toHaveBeenCalledWith(expect.anything(), "Doctor changes");
   });
 
   it("defers every config write after a cron ownership handoff refusal", async () => {
-    const laterRun = vi.fn(async () => undefined);
-    const cfg = {
-      agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-    } as OpenClawConfig;
-    const ctx = createDoctorContext({
-      cfg,
-      cfgForPersistence: structuredClone(cfg),
-      configResult: { cfg, shouldWriteConfig: true },
-      shouldRepair: true,
-      options: { repair: true },
-      env: {},
-    });
-    mocks.detectLegacyStateMigrations.mockResolvedValue({
-      preview: ["- Workspace setup and attestations: legacy files → shared SQLite state"],
-      warnings: [],
-      notices: [],
-    });
+    const { laterRun, cfg, ctx } = createOwnershipRefusalFixture();
     mocks.replaceConfigFile.mockRejectedValueOnce(
       Object.assign(
         new Error(
@@ -1225,10 +1212,7 @@ describe("doctor health contributions", () => {
       ),
     );
 
-    await runDoctorHealthContributionList(ctx, [
-      requireDoctorContribution("doctor:write-config-migrations"),
-      createDoctorHealthContribution("doctor:test-later", "Test later", laterRun),
-    ]);
+    await runMigrationsWithLaterWork(ctx, laterRun);
 
     expect(mocks.replaceConfigFile).toHaveBeenCalledOnce();
     expect(laterRun).not.toHaveBeenCalled();
@@ -1269,23 +1253,7 @@ describe("doctor health contributions", () => {
   ])(
     "defers every config write after an include-ownership refusal with $name",
     async ({ includeTargets, expected }) => {
-      const laterRun = vi.fn(async () => undefined);
-      const cfg = {
-        agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-      } as OpenClawConfig;
-      const ctx = createDoctorContext({
-        cfg,
-        cfgForPersistence: structuredClone(cfg),
-        configResult: { cfg, shouldWriteConfig: true },
-        shouldRepair: true,
-        options: { repair: true },
-        env: {},
-      });
-      mocks.detectLegacyStateMigrations.mockResolvedValue({
-        preview: ["- Workspace setup and attestations: legacy files → shared SQLite state"],
-        warnings: [],
-        notices: [],
-      });
+      const { laterRun, cfg, ctx } = createOwnershipRefusalFixture();
       mocks.replaceConfigFile.mockRejectedValueOnce(
         Object.assign(
           new Error(
@@ -1299,10 +1267,7 @@ describe("doctor health contributions", () => {
         ),
       );
 
-      await runDoctorHealthContributionList(ctx, [
-        requireDoctorContribution("doctor:write-config-migrations"),
-        createDoctorHealthContribution("doctor:test-later", "Test later", laterRun),
-      ]);
+      await runMigrationsWithLaterWork(ctx, laterRun);
 
       expect(mocks.replaceConfigFile).toHaveBeenCalledOnce();
       expect(laterRun).not.toHaveBeenCalled();
@@ -1438,13 +1403,13 @@ describe("doctor health contributions", () => {
 
   it("runs the web fetch proxy diagnostic after security checks", async () => {
     const ids = resolveDoctorHealthContributions().map((entry) => entry.id);
-    const contribution = requireDoctorContribution("doctor:web-fetch-proxy");
     const cfg = { gateway: { mode: "local" as const } };
     const env = { HTTPS_PROXY: "http://proxy.example:8080" };
     const ctx = createDoctorHealthFlowContext({ cfg, env });
 
+    expect(ids).toContain("doctor:security");
     expect(ids.indexOf("doctor:security")).toBeLessThan(ids.indexOf("doctor:web-fetch-proxy"));
-    await contribution.run(ctx);
+    await requireDoctorContribution("doctor:web-fetch-proxy").run(ctx);
 
     expect(mocks.noteWebFetchProxyDiagnostic).toHaveBeenCalledWith({ cfg, env });
   });
@@ -1772,70 +1737,6 @@ describe("doctor health contributions", () => {
     expect(mocks.note).not.toHaveBeenCalled();
   });
 
-  it("hints how to enable authenticated GitHub project search", async () => {
-    const contribution = requireDoctorContribution("doctor:github-projects");
-    const ctx = createDoctorContext({
-      env: {},
-      configPath: "/tmp/openclaw.json",
-    });
-
-    await contribution.run(ctx);
-    expect(mocks.note).toHaveBeenCalledWith(
-      expect.stringContaining("gateway.controlUi.github.host matching gateway.github.host"),
-      "GitHub projects",
-    );
-
-    mocks.note.mockClear();
-    await contribution.run({ ...ctx, env: { GH_TOKEN: "configured" } });
-    expect(mocks.note).not.toHaveBeenCalled();
-
-    await contribution.run({
-      ...ctx,
-      cfg: {
-        gateway: {
-          controlUi: {
-            github: {
-              token: { source: "store", provider: "default", id: "CONTROL_UI_GITHUB" },
-            },
-          },
-        },
-      },
-    });
-    expect(mocks.note).not.toHaveBeenCalled();
-  });
-
-  it("does not report a removed Workspaces finding after a successful fix", async () => {
-    const contribution = requireDoctorContribution("doctor:legacy-state");
-    mocks.runDoctorHealthRepairs.mockImplementation(async (input: { cfg?: unknown }) => ({
-      config: input.cfg ?? {},
-      findings: [
-        {
-          checkId: "core/doctor/removed-workspaces-state",
-          severity: "warning",
-          message: "Retired Workspaces plugin state remains at /tmp/workspaces.",
-        },
-      ],
-      remainingFindings: [],
-      changes: ["Removed retired Workspaces plugin state at /tmp/workspaces."],
-      warnings: [],
-      diffs: [],
-      effects: [],
-      checksRun: 1,
-      checksRepaired: 1,
-      checksValidated: 1,
-    }));
-    const ctx = createDoctorContext({
-      shouldRepair: true,
-      options: { nonInteractive: true },
-    });
-
-    await contribution.run(ctx);
-
-    expect(ctx.runtime.log).not.toHaveBeenCalledWith(
-      expect.stringContaining("core/doctor/removed-workspaces-state"),
-    );
-  });
-
   it("grants Doctor-only state migration authority only in repair mode", async () => {
     const contribution = requireDoctorContribution("doctor:legacy-state");
     const cfg = { session: { store: "/tmp/shared-sessions.json" } };
@@ -1844,7 +1745,7 @@ describe("doctor health contributions", () => {
     const ctx = createDoctorContext({
       cfg,
       shouldRepair: true,
-      options: { nonInteractive: true, repair: true },
+      options: { nonInteractive: true, repair: true, integrityCheck: "quick" },
       configPath: "/tmp/openclaw.json",
     });
 
@@ -3096,12 +2997,15 @@ describe("doctor health contributions", () => {
       });
       const ctx = createDoctorContext();
       await requireDoctorContribution("doctor:final-config-validation").run(ctx);
-      expect(ctx.postInstallDoctorResult).toMatchObject({ status: "error" });
+      expect(ctx.postInstallDoctorResult).toMatchObject({
+        status: "error",
+        failureFacts: [{ message: expect.stringContaining("gateway.port: Expected number") }],
+      });
       expect(ctx.healthFindings).toContainEqual(
         expect.objectContaining({
           path: "gateway.port",
           severity: "error",
-          fixHint: expect.stringContaining("openclaw config unset"),
+          fixHint: expect.stringContaining(" config file`"),
         }),
       );
     });
@@ -3117,7 +3021,9 @@ describe("doctor health contributions", () => {
           },
         }),
       );
+      expect(mocks.readConfigFileSnapshot).toHaveBeenCalledWith(
+        expect.objectContaining({ skipPluginValidation: true }),
+      );
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -8,18 +8,11 @@ import {
 } from "./session-actor-memory-publication.test-support.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory metadata opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory metadata allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory metadata opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory metadata allocated a worker"));
 
 const sessionKey = "agent:main:dashboard:incognito-metadata";
 const sessionId = "session-1";
@@ -272,7 +265,6 @@ describe("memory actor metadata storage", () => {
       ["current", 2],
       ["assistant", 3],
     ]);
-    // Maintenance rewrites re-append copies; an original-file copy keeps its side.
     const trimmed = await hydrate(storage);
     const source = (id: string) => {
       const event = trimmed.events.find((item) => isIndexedSessionEntry(item) && item.id === id);

@@ -1,5 +1,24 @@
-/** Host-held occurrence authority; never serialized into a tool or transport request. */
+import type { CronStandingGrantAuthority } from "./standing-grant-authority.types.js";
+import { CronRunReceiptRevisionError } from "./store/run-receipt.types.js";
+
 export type CronCompletionDeliveryFence = {
+  standingGrantAuthority?: CronStandingGrantAuthority;
   beforeAttempt: () => Promise<void>;
   assertCurrent: () => void;
+  recordWithheld?: (outcome: {
+    runId: string;
+    sessionKey?: string;
+    error: string;
+  }) => Promise<void>;
 };
+export class CronDeliveryAuthorityError extends CronRunReceiptRevisionError {
+  constructor(
+    receiptId: string,
+    message: string,
+    readonly jobId: string,
+    readonly fence: CronCompletionDeliveryFence,
+    reason?: CronRunReceiptRevisionError["reason"],
+  ) {
+    super(receiptId, message, reason);
+  }
+}

@@ -99,7 +99,7 @@ it("remeasures labels only when their contents, order, width, or locale change",
     notifyResize();
     frame(0);
     expect(chips.map((chip) => chip.hidden)).toEqual([false, true]);
-    expect(overflow.title).toBe("beta");
+    expect(overflow.getAttribute("aria-label")).toBe("1 more labels: beta");
 
     requestFrame.mockClear();
     setCard((current) => ({ ...current, labels: ["beta", "alpha"] }));
@@ -107,7 +107,7 @@ it("remeasures labels only when their contents, order, width, or locale change",
     expect(requestFrame).toHaveBeenCalledTimes(1);
     expect([...labels.querySelectorAll(".workboard-card__label")]).toEqual([chips[1], chips[0]]);
     frame(0);
-    expect(overflow.title).toBe("alpha");
+    expect(overflow.getAttribute("aria-label")).toBe("1 more labels: alpha");
     expect(chips.map((chip) => chip.hidden)).toEqual([true, false]);
 
     requestFrame.mockClear();
@@ -119,7 +119,6 @@ it("remeasures labels only when their contents, order, width, or locale change",
     vi.spyOn(currentChips[1]!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 60, 24));
     expect(requestFrame).toHaveBeenCalledTimes(1);
     frame(0);
-    expect(overflow.title).toBe("gamma");
     expect(overflow.getAttribute("aria-label")).toBe("1 more labels: gamma");
 
     requestFrame.mockClear();

@@ -14,7 +14,7 @@ import (
 
 const (
 	localizedLinkPostprocessPending = "pending"
-	localizedLinkPostprocessVersion = "locale-links-v1"
+	localizedLinkPostprocessVersion = "locale-links-v2"
 )
 
 func processFile(ctx context.Context, translator docsTranslator, tm *TranslationMemory, docsRoot, filePath, srcLang, tgtLang string) (bool, string, error) {

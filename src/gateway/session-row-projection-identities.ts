@@ -27,10 +27,28 @@ import {
 import { readSessionTranscriptBoundedMessageTailPageAsync } from "./session-transcript-readers.js";
 import { resolveGatewaySessionDisplayName } from "./session-utils-display.js";
 
+export function firstReferenced(
+  ref: string,
+  rows: ReadonlyMap<string, Row>,
+  byKey: ReadonlyMap<string, ReadonlySet<string>>,
+  storePaths: Iterable<string>,
+) {
+  const ids = byKey.get(ref);
+  if (ids?.size === 1) {
+    return rows.get(ids.values().next().value!);
+  }
+  return (
+    ids &&
+    first(
+      [...ids].flatMap((id) => rows.get(id) ?? []),
+      storePaths,
+    )
+  );
+}
+
 type Contribution = { key: string; storePath: string; actor: SessionSharingIdentity };
 const isSentinel = (key: string) => key === "global" || key === "unknown";
 
-/** Retain only creator facts, not superseded rows or their materialized graphs. */
 export function createSessionRowCreatorIndex() {
   const inOwner = AsyncLocalStorage.snapshot();
   const byCreator = new Map<string, Map<string, Contribution>>();
@@ -55,7 +73,6 @@ export function createSessionRowCreatorIndex() {
       ) {
         return;
       }
-      // Even a creatorless sentinel can hide a later store's creator.
       if (isSentinel((next ?? previous)!.key)) {
         invalidate();
       }
@@ -108,7 +125,6 @@ export function createSessionRowCreatorIndex() {
             sentinels.add(identity(winner));
           }
         }
-        // Match combined-store precedence, then SQLite's binary session-key order.
         const later = (candidate: Contribution, previous: Contribution | undefined) =>
           !previous ||
           selectedPaths.get(candidate.storePath)! > selectedPaths.get(previous.storePath)! ||
@@ -173,7 +189,6 @@ export function createSessionRowCreatorIndex() {
   };
 }
 
-/** Capability policy consumes only the receipt-updated metadata projection. */
 export function createSessionRowCapabilityReader(owner: {
   state: () => { disposed: boolean; topologyDirty: boolean };
   lookup: (query: Lookup) => Row | undefined;
@@ -207,7 +222,6 @@ export function createSessionRowCapabilityReader(owner: {
         candidates.find((candidate) => candidate.sharingEntry?.sessionId === sessionId) ??
         candidates.find((candidate) => candidate.sharingEntry?.sessionId.trim() === sessionId);
     }
-    // Known absence is authoritative. A row awaiting metadata preparation is not absent.
     return row && (!row.storedEntry || row.sharingEntry !== row.storedEntry)
       ? undefined
       : { entry: row?.storedEntry };
@@ -225,7 +239,6 @@ export function indexSessionRow(
   deleting = false,
   previous?: Row,
 ) {
-  // Replacement keeps the same physical identity; unchanged memberships keep their position.
   if (previous === row) {
     return;
   }
@@ -248,7 +261,6 @@ export function indexSessionRow(
     } else if (!values) {
       map.set(key, (singleton ??= new Set([id])));
     } else if (values.size === 1) {
-      // Singleton buckets share storage across aliases; only collisions need a mutable set.
       if (!values.has(id)) {
         map.set(key, new Set([...values, id]));
       }
@@ -258,32 +270,70 @@ export function indexSessionRow(
   }
   function replaceIndex(map: Map<string, Set<string>>, key: string | undefined, oldKey?: string) {
     if (previous && key === oldKey) {
-      return;
+      return false;
     }
     if (oldKey) {
       updateIndex(map, oldKey, true);
     }
     updateIndex(map, key);
+    return true;
   }
   if (!previous) {
     updateIndex(byStore, row.storeTarget.storePath);
     updateIndex(byAgent, row.agentId);
     updateIndex(byKey, `key:${row.key}`);
     updateIndex(byKey, logicalSessionRowIdentity(row.agentId, row.key));
-    // Only raw sentinel parents resolve by physical store; ordinary parents resolve logically.
     if (row.key === "global" || row.key === "unknown") {
       updateIndex(byKey, physical(row.storeTarget.storePath, row.key));
     }
   }
-  replaceIndex(
+  const sessionIndexChanged = replaceIndex(
     byKey,
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
+  const familyIds = row.entry?.usageFamilySessionIds;
+  const previousFamilyIds = previous?.entry?.usageFamilySessionIds;
+  if (
+    (familyIds?.length || previousFamilyIds?.length) &&
+    (deleting || familyIds !== previousFamilyIds || sessionIndexChanged)
+  ) {
+    const next = new Set(deleting ? undefined : familyIds);
+    const before = new Set(deleting ? familyIds : previousFamilyIds);
+    if (row.entry) {
+      (deleting ? before : next).delete(row.entry.sessionId);
+    }
+    if (previous?.entry) {
+      before.delete(previous.entry.sessionId);
+    }
+    for (const sessionId of before) {
+      if (!next.has(sessionId)) {
+        updateIndex(byKey, `usage-history:${sessionId}`, true);
+      }
+    }
+    for (const sessionId of next) {
+      if (!before.has(sessionId)) {
+        updateIndex(byKey, `usage-history:${sessionId}`);
+      }
+    }
+  }
+  const sidebarIndex = (candidate: Row | undefined) => {
+    const entry = candidate?.entry;
+    const parent = entry?.$sidebarParentKey;
+    return parent ? `sidebar:${parent}` : undefined;
+  };
+  replaceIndex(byKey, sidebarIndex(row), sidebarIndex(previous));
+  replaceIndex(
+    byKey,
+    row.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
+    previous?.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
+  );
+  const label = (row.storedEntry ?? row.entry)?.label;
+  const oldLabel = (previous?.storedEntry ?? previous?.entry)?.label;
+  replaceIndex(byKey, label && `label:${label}`, oldLabel && `label:${oldLabel}`);
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {
-      // Eight characters is the shortest URL id; the resolver filters longer prefixes and ties.
       updateIndex(byKey, `url-id:${uuid.toLowerCase().replaceAll("-", "").slice(0, 8)}`);
     }
     const slug = (candidate: Row | undefined) => {
@@ -307,7 +357,6 @@ export function indexSessionRow(
   }
 }
 
-/** A bare run ID can recover only an uncontested single-session startup snapshot. */
 export function createRestoredCompletionIndex(isReady: () => boolean) {
   type Completion = Pick<NonNullable<Row["storedEntry"]>, "sessionId" | "startedAt" | "endedAt"> & {
     agentId: string;
@@ -319,7 +368,6 @@ export function createRestoredCompletionIndex(isReady: () => boolean) {
   let candidate: Completion | undefined;
   return {
     restore(rows: Iterable<Row>) {
-      // Another session's latest row can already have overwritten a reuse of this ID.
       for (const row of rows) {
         const entry = row.storedEntry;
         if (
@@ -373,7 +421,6 @@ export function createRestoredCompletionIndex(isReady: () => boolean) {
     if (page.newestContiguousEventCount !== page.totalMessages) {
       return undefined;
     }
-    // Only the initiating user input identifies the exact wire ID of a normalized row.
     let inputKey: string | undefined;
     for (const { event } of page.events) {
       const message = asOptionalRecord(asOptionalRecord(event)?.message);

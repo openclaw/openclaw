@@ -13,9 +13,7 @@ export function createGatewayWorkerPlacementChangePublisher(params: {
   const warnPlacementChangeFailure = (error: unknown): void => {
     try {
       params.warn(`Worker placement session change reporting failed: ${formatErrorMessage(error)}`);
-    } catch {
-      // Reporting failures must never replace a committed placement outcome.
-    }
+    } catch {}
   };
   return async <T>(operation: () => Promise<T>): Promise<T> => {
     let context: ReturnType<NonNullable<typeof params.getSessionChangeContext>>;
@@ -68,7 +66,6 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
     if (pending) {
       return;
     }
-    // Catalog creation, machine options, and OS discovery can publish together.
     pending = Promise.resolve().then(async () => {
       try {
         while (profiles.size || nodes.size) {
@@ -119,9 +116,7 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
               params.warn(
                 `Worker placement metadata change reporting failed: ${formatErrorMessage(error)}`,
               );
-            } catch {
-              // Best-effort reporting must not leak a rejected background operation.
-            }
+            } catch {}
           }
         }
       } finally {

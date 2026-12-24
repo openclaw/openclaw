@@ -6,7 +6,6 @@ import type { Root } from "./fs-safe.js";
 import type { LegacyAuditLogSource } from "./state-migrations.audit-logs.types.js";
 import type { LegacyMigrationMoveUnavailableError } from "./state-migrations.no-replace-move.js";
 
-/** Destination-first names reserved by the audit migration, in recovery order. */
 export async function legacyAuditMoveCandidates(
   root: Root,
   source: LegacyAuditLogSource,

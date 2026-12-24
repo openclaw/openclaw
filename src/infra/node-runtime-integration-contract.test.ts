@@ -1,4 +1,3 @@
-// Cross-language fixture pins the authority handoff shared with the Rust node runtime.
 import fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import type fixtureData from "../../test/fixtures/node-runtime-integration-contract.json";

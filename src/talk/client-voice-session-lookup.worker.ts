@@ -1,7 +1,7 @@
 import { expressionBuilder, sql } from "kysely";
 import { jsonPathValue, jsonValid } from "../infra/database-engine/json-values.js";
 import { iterateSqliteQuerySync } from "../infra/kysely-sync.js";
-import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import type {
   OpenClawAgentDatabase,
   OpenClawAgentDatabaseOptions,
@@ -19,17 +19,23 @@ function voiceSessionField(
   db: EngineConnection,
   field: "status" | "agentId" | "sessionKey" | "origin" | "voiceSessionId",
 ) {
-  // The sole writer uses JSON.stringify, so stored fields have unique object keys.
-  // Literal JSON paths preserve the canonical partial-index expressions.
   const eb = expressionBuilder<DB, "cache_entries">();
+  const value = eb.ref("value_json");
+  if (isPostgresSqlConnection(db)) {
+    const member = /* kysely-allow-raw: Fixed voice-session field from the canonical index. */ sql`(${value}::json -> ${sql.lit(field)})`;
+    return /* kysely-allow-raw: Match the generated PostgreSQL string extraction. */ sql<
+      string | null
+    >`CASE WHEN ${value} IS JSON THEN
+        CASE WHEN json_typeof(${member}) = 'string' THEN ${member} #>> '{}' END
+      END`;
+  }
   return eb
     .case()
-    .when(jsonValid(db, eb.ref("value_json")))
-    .then(jsonPathValue(db, eb.ref("value_json"), sql.lit(`$.${field}`)))
+    .when(jsonValid(db, value))
+    .then(jsonPathValue(db, value, sql.lit(`$.${field}`)))
     .end();
 }
 
-/** The partial indexes exclude closed/invalid JSON before any payload reaches the decoder. */
 function lookupOpenVoiceSessions(
   database: Pick<OpenClawAgentDatabase, "db">,
   input: VoiceSessionLookup,
@@ -59,7 +65,6 @@ function lookupOpenVoiceSessions(
     const record = parseStoredVoiceSessionRecord(row.value_json);
     if (record) {
       matches.push({ voiceSessionId: record.voiceSessionId, sessionKey: record.sessionKey });
-      // Invalid records do not count toward legacy ambiguity.
       if (input.kind === "legacy" && matches.length === 2) {
         break;
       }
@@ -68,7 +73,6 @@ function lookupOpenVoiceSessions(
   return matches;
 }
 
-/** Decode candidates inside the existing agent history reader. */
 export function readOpenVoiceSessions(
   options: OpenClawAgentDatabaseOptions,
   input: VoiceSessionLookup,

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { GatewayRestartPreparationError } from "../../infra/restart-intent-error.js";
+import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import {
   createGatewayServiceRunArgs as createServiceRunArgs,
@@ -84,7 +86,6 @@ vi.mock("./lifecycle-audit.js", () => ({
   },
 }));
 
-// The runtime mock consumes the initialized lifecycle harness, not an early static import.
 const { ExitError } = await import("../../runtime.js");
 const { runServiceRestart, runServiceStart, runServiceStop, runServiceUninstall } =
   await import("./lifecycle-core.js");
@@ -288,31 +289,60 @@ it("fails restart with the container hint when no service is installed", async (
   expect(hasInstalledDefinition).toHaveBeenCalledWith({ env: process.env });
 });
 
-it("runs the service mutation guard before restarting a loaded service", async () => {
-  const beforeServiceMutation = vi.fn();
+it.each(["start", "restart"] as const)(
+  "releases custody reopened by the native %s preflight before dispatch",
+  async (action) => {
+    let custodyHeld = false;
+    const beforeServiceMutation = vi.fn(async () => {
+      custodyHeld = false;
+    });
+    const nativeDispatch = async (args: Parameters<typeof service.start>[0]) => {
+      custodyHeld = true;
+      await args.beforeMutation?.();
+      if (custodyHeld) {
+        throw new Error("Native preflight retained database custody at dispatch.");
+      }
+    };
+    service.start.mockImplementation(nativeDispatch);
+    service.restart.mockImplementation(async (args) => {
+      await nativeDispatch(args);
+      return { outcome: "completed" };
+    });
 
-  await restart({ beforeServiceMutation });
+    await (action === "start" ? start : restart)({ beforeServiceMutation });
 
-  expect(beforeServiceMutation).toHaveBeenCalledTimes(1);
-  expect(beforeServiceMutation.mock.invocationCallOrder[0]).toBeLessThan(
-    service.restart.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
-  );
-});
+    expect(beforeServiceMutation).toHaveBeenCalledTimes(action === "restart" ? 2 : 1);
+    if (action === "restart") {
+      expect(beforeServiceMutation.mock.invocationCallOrder[0]).toBeLessThan(
+        service.restart.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY,
+      );
+    }
+  },
+);
 
-it("aborts loaded-service mutation when the service guard rejects", async () => {
-  const repairLoadedService = vi.fn();
-
-  await expect(
-    restart({
-      beforeServiceMutation: () => {
-        throw new Error("service mutation denied");
-      },
-      repairLoadedService,
-    }),
-  ).rejects.toThrow("service mutation denied");
-
-  expectNoCalls(writeGatewayRestartIntentSync, repairLoadedService, service.restart);
-});
+it.each([false, true])(
+  "aborts native mutation when custody release rejects (async=%s)",
+  async (async) => {
+    const repairLoadedService = vi.fn();
+    await expect(
+      restart({
+        beforeServiceMutation: () => {
+          const error = new Error("state custody could not be released");
+          if (async) {
+            return Promise.reject(error);
+          }
+          throw error;
+        },
+        repairLoadedService,
+      }),
+    ).rejects.toThrow("__exit__:1");
+    expectNoCalls(repairLoadedService, service.restart);
+    expect(readJsonLog()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("state custody could not be released"),
+    });
+  },
+);
 
 it("repairs managed port drift before restarting", async () => {
   service.readRuntime.mockResolvedValue({ status: "running", pid: 1234 });
@@ -375,6 +405,34 @@ it("skips drift warning when disabled", async () => {
   expect(payload.warnings).toBeUndefined();
 });
 
+it.each([
+  { status: "running", state: "active", subState: "running" },
+  { status: "unknown", state: "activating", subState: "auto-restart" },
+])("stops a disabled systemd unit in $subState before unmanaged recovery", async (runtime) => {
+  mockProcessPlatform("linux");
+  service.isLoaded.mockResolvedValue(false);
+  service.readRuntime.mockResolvedValue(runtime);
+  const onNotLoaded = vi.fn(async () => null);
+
+  await runServiceStop({ ...createServiceRunArgs(), onNotLoaded });
+
+  expect(service.stop).toHaveBeenCalledOnce();
+  expect(onNotLoaded).not.toHaveBeenCalled();
+  expect(readJsonLog()).toMatchObject({ result: "stopped", service: { loaded: false } });
+});
+
+it("does not fall back after uncertain systemd runtime inspection cleanup", async () => {
+  mockProcessPlatform("linux");
+  service.isLoaded.mockResolvedValue(false);
+  service.readRuntime.mockRejectedValue(new CommandProcessCleanupError());
+  const onNotLoaded = vi.fn(async () => null);
+
+  await expect(runServiceStop({ ...createServiceRunArgs(), onNotLoaded })).rejects.toThrow(
+    "__exit__:1",
+  );
+  expectNoCalls(service.stop, onNotLoaded);
+});
+
 it("runs a requested managed stop even when the service is not loaded", async () => {
   const onNotLoaded = vi.fn(async () => ({
     result: "stopped" as const,
@@ -423,7 +481,8 @@ it("reports startup recovery instead of install hints when restart cannot verify
   const payload = readJsonLog();
   expect(payload.hints).toEqual([
     "openclaw gateway status --deep",
-    "Fix the reported startup failure, then run `openclaw gateway start` to wait for readiness without restarting the process.",
+    "If the Gateway is reachable, run `openclaw gateway restart --safe` to have it restart itself after active work drains.",
+    "Otherwise, fix the reported startup failure, then run `openclaw gateway start` to wait for readiness without restarting the process.",
   ]);
   expect(service.restart).not.toHaveBeenCalled();
 });
@@ -508,6 +567,34 @@ it("prints one warning line when an already-running Node service needs repair", 
   expect(repairWarnings[0]).toContain("run `openclaw node install --force` to apply.");
   expect(service.start).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "starts after the stale Gateway exits, preserving a live successor: %s",
+  async (successor) => {
+    mockProcessPlatform("darwin");
+    vi.stubEnv("OPENCLAW_PROFILE", "retired-start-test");
+    command([process.execPath, "/removed/openclaw/dist/index.js", "gateway"]);
+    service.readRuntime
+      .mockResolvedValueOnce({ status: "running", pid: 4242 })
+      .mockResolvedValue(
+        successor ? { status: "running", pid: process.pid } : { status: "stopped" },
+      );
+    vi.spyOn(await import("../../infra/ports-inspect.js"), "inspectPortUsage").mockResolvedValue({
+      port: 29123,
+      status: "free",
+      listeners: [],
+      hints: [],
+    });
+    const repair = vi.fn(async () => ({ result: "started" as const }));
+    await start({
+      repairLoadedService: repair,
+      postStartCheck: async ({ runningPid }) =>
+        runningPid === 4242 ? { exitedPort: 29123 } : { pid: process.pid },
+    });
+    expect(readJsonLog().result).toBe(successor ? "already-running" : "started");
+    expect(repair).toHaveBeenCalledTimes(successor ? 0 : 1);
+  },
+);
 
 it("repairs loaded services with port drift during start before reporting success", async () => {
   command(["openclaw", "gateway", "--port", "18789"]);
@@ -682,6 +769,18 @@ it("never reports recovery success after a failed post-check", async () => {
   expect(lifecycleTestRuntime.error.mock.calls).toEqual([]);
   expect(lifecycleTestRuntime.writeJson).toHaveBeenCalledOnce();
   expect(service.restart).not.toHaveBeenCalled();
+});
+
+it("includes retained service warnings in JSON uninstall output", async () => {
+  missingService();
+  const message = "The old service is still running.";
+  service.uninstall.mockImplementationOnce(async ({ warn }) => warn?.(message));
+  await runServiceUninstall({
+    ...createServiceRunArgs(),
+    stopBeforeUninstall: true,
+    assertNotLoadedAfterUninstall: true,
+  });
+  expect(readJsonLog()).toMatchObject({ result: "uninstalled", warnings: [message] });
 });
 
 const failureHint = "Run openclaw gateway status --deep to inspect the service, then retry.";

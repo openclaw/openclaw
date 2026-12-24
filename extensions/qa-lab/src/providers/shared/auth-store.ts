@@ -6,18 +6,17 @@ import {
 } from "openclaw/plugin-sdk/provider-auth";
 
 export async function writeQaAuthProfiles(params: {
-  agentId: string;
+  agentId: string | undefined;
   profiles: Record<string, AuthProfileCredential>;
   replace?: boolean;
   stateDir: string;
 }): Promise<void> {
-  const agentDir = path.join(params.stateDir, "agents", params.agentId, "agent");
-  // Surface pending legacy-source errors before the locked updater, whose
-  // public failure contract is intentionally nullable.
+  const agentDir = path.join(params.stateDir, "agents", params.agentId ?? "main", "agent");
   await readQaAuthProfiles(agentDir);
   const updated = await updateAuthProfileStoreWithLock({
     agentDir,
     stateDir: params.stateDir,
+    sharedStoreWrite: params.agentId === undefined,
     saveOptions: {
       filterExternalAuthProfiles: false,
       syncExternalCli: false,
