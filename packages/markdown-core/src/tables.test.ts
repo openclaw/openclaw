@@ -42,12 +42,26 @@ describe("convertMarkdownTables", () => {
     expect(rendered.endsWith(references)).toBe(true);
   });
 
-  it("keeps images without alt text in bullets and skips blank cells", () => {
+  it("keeps unlabeled images only for bullet renderers that can show them", () => {
     const chart = "![](https://example.com/chart.png)";
     const source = `| Chart | Notes |\n| --- | --- |\n| Q1 | ${chart} |\n| ${chart} | &nbsp; |`;
-    expect(convertMarkdownTables(source, "bullets")).toBe(
+    expect(convertMarkdownTables(source, "bullets")).toBe("**Q1**");
+    expect(convertMarkdownTables(source, "bullets", { preserveImageMarkdown: true })).toBe(
       `**Q1**\n• Notes: ${chart}\n\n**${chart}**`,
     );
+  });
+
+  it("keeps image tracking out of table source metadata", () => {
+    const chart = "![](https://example.com/chart.png)";
+    const source = `| Chart |\n| --- |\n| ${chart} |`;
+    const [parsed] = ir.markdownToIRWithMeta(source, { tableMode: "block" }).tables;
+    expect(parsed && ir.getMarkdownTableSource(parsed)).toStrictEqual({
+      start: 0,
+      end: source.length,
+      prefix: "",
+      headers: ["Chart"],
+      rows: [[chart]],
+    });
   });
 
   it.each([

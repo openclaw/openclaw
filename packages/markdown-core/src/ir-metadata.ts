@@ -1,7 +1,9 @@
 import type { HtmlTagToken } from "./html-tags.js";
-import type { MarkdownIR } from "./ir.js";
+import type { MarkdownIR, MarkdownTableMeta } from "./ir.js";
 
 export const RAW_HTML_TOKEN_TYPE = "markdown_core_html";
+
+export const imageCellsByTable = new WeakMap<MarkdownTableMeta, ReadonlySet<string>>();
 
 export type MarkdownHtmlMetadata = {
   htmlTags?: HtmlTagToken[];

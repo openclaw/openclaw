@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import MarkdownIt, { type Env, type MarkdownIt as MarkdownItParser } from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
+import { imageCellsByTable } from "./ir-metadata.js";
 import { mergeStyleSpans } from "./ir-spans.js";
 import { getMarkdownTableSource, markdownToIRWithMeta, type MarkdownStyleSpan } from "./ir.js";
 import { renderMarkdownWithMarkers } from "./render.js";
@@ -246,7 +247,11 @@ function renderRowLabel(markdown: string, parser: MarkdownItParser, env: Env): s
   return fallback;
 }
 
-export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode): string {
+export function convertMarkdownTables(
+  markdown: string,
+  mode: MarkdownTableMode,
+  options: { preserveImageMarkdown?: boolean } = {},
+): string {
   if (!markdown || mode === "off" || !markdown.includes("|")) {
     return markdown;
   }
@@ -270,8 +275,9 @@ export function convertMarkdownTables(markdown: string, mode: MarkdownTableMode)
       const fence = "`".repeat(fenceLength);
       rendered = `${fence}\n${text}${fence}`;
     } else {
+      const images = options.preserveImageMarkdown ? imageCellsByTable.get(table) : undefined;
       const bulletCell = (text: string, value = text) => ({
-        text: text || source.imageCells?.has(value) ? value : "",
+        text: text || images?.has(value) ? value : "",
       });
       const headers = table.headers.map((text, column) => bulletCell(text, source.headers[column]));
       const rows = table.rows.map((row, index) =>

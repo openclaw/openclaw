@@ -19,6 +19,7 @@ import {
   copyMarkdownListItem,
   copyHtmlTags,
   defineMetadata,
+  imageCellsByTable,
   RAW_HTML_TOKEN_TYPE,
   sliceListMarker,
   type MarkdownHtmlMetadata,
@@ -141,7 +142,6 @@ type MarkdownTableSource = {
   prefix: string;
   headers: string[];
   rows: string[][];
-  imageCells?: ReadonlySet<string>;
 };
 type MarkdownTableWithSource = MarkdownTableMeta & { source?: MarkdownTableSource };
 
@@ -836,6 +836,9 @@ function collectTableBlock(
   };
   state.collectedTables.push(table);
   if (tableState.sourceLines) {
+    if (tableState.imageCells) {
+      imageCellsByTable.set(table, tableState.imageCells);
+    }
     const [first, after] = tableState.sourceLines;
     const { lines, starts } = (state.sourceIndex ??= indexSourceLines(state.source));
     const column = state.env.tableSourceColumns?.get(first) ?? 0;
@@ -845,7 +848,6 @@ function collectTableBlock(
       prefix: (lines[first] ?? "").slice(0, column).replace(/[^\t >]/gu, " "),
       headers: tableState.sourceHeaders,
       rows: tableState.sourceRows,
-      imageCells: tableState.imageCells,
     });
   }
 }
