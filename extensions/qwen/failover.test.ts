@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { classifyQwenFailoverReason } from "./failover.js";
 
 describe("Qwen quota error semantics", () => {
+  it.each(["Arrearage", "AllocationQuota.FreeTierOnly"])(
+    "identifies a 403 %s as billing by its structured reason",
+    (code) => {
+      const failure = { status: 403, errorMessage: "Access denied" };
+      expect(classifyQwenFailoverReason({ ...failure, code })).toBe("billing");
+      expect(classifyQwenFailoverReason({ ...failure, errorType: code })).toBe("billing");
+      expect(classifyQwenFailoverReason({ ...failure, status: 401, code })).toBeUndefined();
+    },
+  );
+
   it("distinguishes transient quotas, exhausted credit, and errors owned by shared failover", () => {
     const cases: [
       Parameters<typeof classifyQwenFailoverReason>[0],
@@ -28,6 +38,9 @@ describe("Qwen quota error semantics", () => {
     }
     const errorMessage = messages[0]!;
     for (const context of [
+      { status: 403, code: "InvalidApiKey", errorMessage: "Incorrect API key provided." },
+      { status: 403, code: "AllocationQuota.FreeTierOnlyExtra", errorMessage },
+      { status: 403, errorMessage: "Arrearage" },
       { status: 403, code: "insufficient_quota", errorMessage },
       { status: 429, code: "unrecognized_code", errorMessage },
       { status: 429, errorMessage },
