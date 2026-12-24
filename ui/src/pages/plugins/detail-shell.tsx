@@ -102,6 +102,7 @@ export function renderPluginDetailShell(props: {
   recommendations?: JSX.Element;
   recoveryLayout?: boolean;
   afterPanel?: JSX.Element;
+  deferredRecommendations?: JSX.Element;
   panel: JSX.Element;
   notices?: JSX.Element;
 }): JSX.Element {
@@ -179,6 +180,7 @@ export function renderPluginDetailShell(props: {
         {props.sidebar ? (
           <aside class="plugin-catalog-detail__sidebar">{props.sidebar}</aside>
         ) : undefined}
+        {props.deferredRecommendations}
       </div>
     </section>
   );

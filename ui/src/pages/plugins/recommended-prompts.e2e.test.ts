@@ -869,23 +869,37 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
-  it.each([400, 1280])(
-    "keeps installed prose independent of a populated sidebar at %ipx",
-    async (width) => {
+  it.each([
+    [400, "saved"],
+    [1280, "saved"],
+    [400, "none"],
+    [820, "none"],
+    [1280, "none"],
+    [400, "recovered"],
+    [1280, "recovered"],
+  ] as const)(
+    "keeps installed prose independent of a populated sidebar at %ipx: %s",
+    async (width, examples) => {
       const context = await newContext({ width, height: 1400 });
       const page = await context.newPage();
-      const plugin = cachedInstalled([prompts[1]]);
-      const remote = publishedRelease(plugin.version, [prompts[1]]);
+      const saved = examples === "saved" ? [prompts[1]] : [];
+      const published = examples === "none" ? [] : [prompts[1]];
+      const plugin =
+        examples === "recovered"
+          ? { ...installed, recommendedPrompts: undefined, clawhubFamily: "bundle-plugin" as const }
+          : cachedInstalled(saved);
+      const remote = publishedRelease(plugin.version, published);
+      const inspection = {
+        ...calendarInspection,
+        plugin,
+        overview: { readme: "# Local guide\n\nChoose a shared calendar to plan your week." },
+      };
       const gateway = await installMockGateway(page, {
         featureMethods: methods,
         methodResponses: {
           ...responses(plugin),
           "plugins.list": inventory([plugin]),
-          "plugins.inspect": {
-            ...calendarInspection,
-            plugin,
-            overview: { readme: "# Local guide\n\nChoose a shared calendar to plan your week." },
-          },
+          "plugins.inspect": inspection,
           "plugins.catalog.get": {
             ...remote,
             plugin: {
@@ -923,7 +937,9 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         await guide.waitFor({ timeout: 5000 });
         await summary.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        const dir = capture ? createControlUiE2eArtifactDir(`full-rail-${width}`) : undefined;
+        const dir = capture
+          ? createControlUiE2eArtifactDir(`full-rail-${examples}-${width}`)
+          : undefined;
         const measure = async (stage: string) => {
           await settleLaunch(page);
           if (dir) {
@@ -942,12 +958,20 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           };
         };
         const before = await measure("pending");
+        expect(await recommendation(page).count()).toBe(saved.length);
+        if (examples === "recovered") {
+          await gateway.setMethodResponse("plugins.inspect", {
+            ...inspection,
+            plugin: cachedInstalled(published),
+          });
+        }
         await gateway.resolveDeferred("plugins.catalog.get");
         await page.getByRole("link", { name: /Security audit/iu }).waitFor({ timeout: 5000 });
         const after = await measure("resolved");
         if (dir) {
           writeFileSync(`${dir}/geometry.json`, JSON.stringify({ before, after }));
         }
+        expect(await recommendation(page).count()).toBe(published.length);
         expect(after.rail!.height).toBeGreaterThan(before.rail!.height);
         expect(after.summary).toEqual(before.summary);
         expect(after.guide).toEqual(before.guide);

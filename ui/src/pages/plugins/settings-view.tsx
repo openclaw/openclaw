@@ -391,6 +391,15 @@ function PluginOverview(props: DetailProps): JSX.Element {
         previous.packageName === next.packageName,
     },
   );
+  // Only examples available at first inspection can precede local documentation.
+  const firstInspection = createMemo(
+    () => ({
+      owner: layout(),
+      inspected: Boolean(props.inspection),
+      examples: Boolean(props.prompts?.length),
+    }),
+    { equals: (previous, next) => previous.owner === next.owner && previous.inspected },
+  );
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
@@ -577,12 +586,17 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         afterPanel={
           <Show when={recoveryLayout()}>
-            <Show when={!layout().examples && (props.prompts?.length || props.catalogLoading)}>
+            <Show when={!layout().examples && firstInspection().examples}>
               <div style={{ "block-size": "8rem", "overflow-y": "auto" }}>{renderExamples()}</div>
             </Show>
             <Show when={!layout().earlySummary}>
               <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
             </Show>
+          </Show>
+        }
+        deferredRecommendations={
+          <Show when={recoveryLayout() && !layout().examples && !firstInspection().examples}>
+            {renderExamples()}
           </Show>
         }
         titleAction={
