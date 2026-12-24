@@ -39,7 +39,7 @@ read_when:
   </Accordion>
 
   <Accordion title="Where should AGENTS.md / SOUL.md / USER.md / MEMORY.md live?">
-    In the root of the **agent workspace**. Daily notes go in `memory/YYYY-MM-DD.md`. If you have an old lowercase `memory.md`, `openclaw doctor --fix` can merge it into `MEMORY.md`.
+    In the root of the **agent workspace**. Daily notes go in `memory/YYYY-MM-DD.md`. OpenClaw does not load a lowercase root `memory.md`. If both `memory.md` and `MEMORY.md` exist, `openclaw doctor --fix` can merge them. If you only have `memory.md`, rename it to `MEMORY.md` yourself. On a case-insensitive disk, rename it to a temporary name first, then to `MEMORY.md`.
 
     The default workspace is `~/.openclaw/workspace`. To change it:
 
@@ -56,7 +56,7 @@ read_when:
   </Accordion>
 
   <Accordion title="Can I make SOUL.md bigger?">
-    Yes. By default, each file is cut at `20000` characters, and all startup files together at `60000`. To raise the limits:
+    Yes. By default, each file is cut at `20000` characters, and all startup files together at `60000`. `USER.md` has a fixed 4,000-character cap that these settings cannot raise. To raise the limits for other files:
 
     ```json5
     {
