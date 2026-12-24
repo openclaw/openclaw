@@ -14,7 +14,11 @@ import { sha256File, syncDirectory } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { extractErrorCode } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
+import {
+  readSnapshotExportEnvelope,
+  writePostgresExportEnvelope,
+  type PostgresExportEnvelope,
+} from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
 import { createGitBackupRowTransform } from "./git-backup-sanitizer.js";
 import { fingerprintPostgresGeneration, inspectPostgresGeneration } from "./postgres-generation.js";
@@ -323,6 +327,8 @@ async function shouldReportDeferredCapture(
   schema: string,
   storeId: string,
   reportIfLocked: boolean,
+  staged: string | undefined,
+  directory: string,
 ) {
   const table = `"${schema}".openclaw_schema_meta`;
   try {
@@ -332,12 +338,28 @@ async function shouldReportDeferredCapture(
     );
     return rows.length === 1 && rows[0]!.store_id === storeId;
   } catch (error) {
-    if (extractErrorCode(error) === "55P03") {
-      return reportIfLocked;
+    if (extractErrorCode(error) !== "55P03") {
+      throw error;
     }
-    throw error;
   } finally {
     await client.query("ROLLBACK");
+  }
+  if (!staged) {
+    return reportIfLocked;
+  }
+  try {
+    const envelope = await readSnapshotExportEnvelope(staged, path.basename(directory));
+    return (
+      envelope.engine === "postgres" &&
+      envelope.manifest.schema === schema &&
+      envelope.manifest.source.storeId === storeId &&
+      isDeepStrictEqual(
+        envelope.manifest.artifacts["anchor.sqlite"],
+        await artifact(path.join(staged, "anchor.sqlite")),
+      )
+    );
+  } catch {
+    return reportIfLocked;
   }
 }
 
@@ -405,8 +427,27 @@ async function dropRetiredCapture(
       await client.query(`DROP ${type} ${names.join(", ")} RESTRICT`);
     }
   }
+  const deletionCounts = async () => {
+    const { rows } = await client.query<{ schemas: string; memberships: string }>(
+      `SELECT pg_catalog.pg_stat_get_xact_tuples_deleted('pg_catalog.pg_namespace'::regclass)::text AS schemas,
+              pg_catalog.pg_stat_get_xact_tuples_deleted('pg_catalog.pg_publication_namespace'::regclass)::text AS memberships`,
+    );
+    return rows[0]!;
+  };
+  const before = await deletionCounts();
   await assertCurrent();
-  await client.query(`DROP SCHEMA ${namespace} RESTRICT`);
+  await client.query(`SAVEPOINT capture_schema; DROP SCHEMA ${namespace} RESTRICT`);
+  const after = await deletionCounts();
+  if (before.memberships !== after.memberships) {
+    await client.query("ROLLBACK TO SAVEPOINT capture_schema");
+    await assertCaptureHasNoExternalDependents(client, schema);
+    throw new Error("Keeping PostgreSQL capture: publication membership changed during retirement");
+  }
+  if (BigInt(after.schemas) !== BigInt(before.schemas) + 1n) {
+    throw new Error(
+      "Keeping PostgreSQL capture: cannot verify schema retirement. Check PostgreSQL track_counts.",
+    );
+  }
 }
 
 export async function pruneOrphanedPostgresCaptures(
@@ -494,7 +535,16 @@ export async function pruneOrphanedPostgresCaptures(
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
       if (manualOnly && (existing || automatic)) {
         const reportIfLocked = manualOnly === "update" && !singleConnection;
-        if (await shouldReportDeferredCapture(client, schema, params.storeId, reportIfLocked)) {
+        if (
+          await shouldReportDeferredCapture(
+            client,
+            schema,
+            params.storeId,
+            reportIfLocked,
+            pending?.isDirectory() ? retired : undefined,
+            directory,
+          )
+        ) {
           deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
         }
         continue;

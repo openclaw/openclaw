@@ -1049,6 +1049,70 @@ it.skipIf(!connection)("preserves explicit publication membership when retiring 
   }),
 );
 
+it.skipIf(!connection)(
+  "rolls back retirement if a publication adds the schema just before its drop",
+  (context) =>
+    withSeededWorkboard(async (seeded) => {
+      const { client } = seeded;
+      if ((await client.query("SHOW is_superuser")).rows[0].is_superuser !== "on") {
+        context.skip("Publishing a whole schema requires a PostgreSQL superuser");
+      }
+      const old = await captureDoctorServer(seeded);
+      const staged = expectedRetirementPath(old.directory, old.schema);
+      await fs.rename(old.directory, staged);
+      const publisher = new Client({ connectionString: connection });
+      const publication = `reporting_${randomUUID().replaceAll("-", "")}`;
+      const warn = vi.fn();
+      await publisher.connect();
+      try {
+        await publisher.query(`SET lock_timeout = '2s'; CREATE PUBLICATION ${publication}`);
+        let published = false;
+        await pruneOrphanedPostgresCaptures(client, {
+          namespace: seeded.namespace,
+          storeId: seeded.storeId,
+          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          async assertCurrent() {
+            if (
+              !published &&
+              !(
+                await client.query("SELECT to_regclass($1) AS rel", [
+                  `${old.schema}.workboard_cards`,
+                ])
+              ).rows[0].rel
+            ) {
+              await publisher.query(
+                `ALTER PUBLICATION ${publication} ADD TABLES IN SCHEMA "${old.schema}"`,
+              );
+              published = true;
+            }
+          },
+          warn,
+        });
+        expect(published).toBe(true);
+        expect(
+          (
+            await publisher.query(
+              "SELECT 1 FROM pg_publication_tables WHERE pubname = $1 AND schemaname = $2 AND tablename = 'workboard_cards'",
+              [publication, old.schema],
+            )
+          ).rowCount,
+        ).toBe(1);
+        expect((await fs.readdir(staged)).toSorted()).toEqual(["anchor.sqlite", "manifest.json"]);
+        expect(warn).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledWith(
+          staged,
+          expect.objectContaining({ message: expect.stringContaining(publication) }),
+        );
+      } finally {
+        await publisher
+          .query(`DROP PUBLICATION IF EXISTS ${publication}`)
+          .finally(() => publisher.end());
+      }
+      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      expect(await schemaExists(client, old.schema)).toBe(false);
+    }),
+);
+
 it.skipIf(!connection)("retires healthy expired copies despite a broken orphan", () =>
   withSeededWorkboard(async (seeded) => {
     const expired = await captureDoctorServer(seeded);
@@ -1231,6 +1295,7 @@ it
   .skipIf(!connection)
   .each([
     "initial prune",
+    "locked staged update",
     "verification with signal",
     "verification without signal",
     "verification without a work connection",
@@ -1267,12 +1332,17 @@ it
           phase === "verification with signal" ? createSqliteReadOnlyWorkerScope() : undefined;
         let saved: Awaited<ReturnType<typeof capture>>;
         try {
-          if (phase === "initial prune") {
+          if (phase === "initial prune" || phase === "locked staged update") {
             const interrupted = await capture();
             older.push(interrupted);
             staged = expectedRetirementPath(interrupted.directory, interrupted.schema);
             await fs.rename(interrupted.directory, staged);
             await limit();
+            if (phase === "locked staged update") {
+              await admin.query(
+                `BEGIN; LOCK TABLE "${interrupted.schema}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+              );
+            }
           } else if (phase === "after verification") {
             check.mockImplementationOnce(async (...args) => {
               await verify(...args);
@@ -1289,7 +1359,15 @@ it
               return verify(config, manifest, scope ? signal : undefined);
             });
           }
-          saved = await (scope ? scope.run(run) : run());
+          if (phase === "locked staged update") {
+            try {
+              saved = await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, capture);
+            } finally {
+              await admin.query("ROLLBACK");
+            }
+          } else {
+            saved = await (scope ? scope.run(run) : run());
+          }
           expect(await present(expired.directory)).toBe(true);
           if (staged) {
             expect(await present(path.join(staged, "manifest.json"))).toBe(true);
@@ -1308,8 +1386,14 @@ it
           check.mockRestore();
           await scope?.close();
         }
-        expect(saved.cleanupWarnings[0]).toContain(noSlot ? "no connection" : "second connection");
-        expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
+        if (phase === "locked staged update") {
+          expect(saved.cleanupWarnings[0]).toContain("standalone Doctor");
+        } else {
+          expect(saved.cleanupWarnings[0]).toContain(
+            noSlot ? "no connection" : "second connection",
+          );
+          expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
+        }
         expect(saved.changes).toEqual([
           expect.stringContaining("Saved pre-migration PostgreSQL backup"),
         ]);
