@@ -286,7 +286,7 @@ const extractedItem = Type.Object(
 
 const PUNCTUATION = ".,;:!?'\"“”‘’";
 const WORD_GAP = `(?:[^\\S\\r\\n\\u2028\\u2029]|[${PUNCTUATION}])`;
-const LINE_WRAP = "(?<!^[^\\S\\r\\n]*#{1,6}\\s[^\\r\\n]*)\\r?\\n";
+const LINE_WRAP = "(?<!^[^\\S\\r\\n]*#{1,6}\\s[^\\r\\n]*)\\r?\\n(?![^\\S\\r\\n]*#{1,6}\\s)";
 
 function sourcePassage(source: string, quotation: string) {
   if (source.includes(quotation)) {
@@ -300,10 +300,8 @@ function sourcePassage(source: string, quotation: string) {
     `(?<=(?:^|\\s)[${PUNCTUATION}]*)${words.map(escapeRegExp).join(`(?:${WORD_GAP}+(?:${LINE_WRAP}${WORD_GAP}*)?|${LINE_WRAP}${WORD_GAP}*)`)}[.!?]?(?=[${PUNCTUATION}]*(?:\\s|$))`,
     "gimu",
   );
-  const found = new Map(
-    Array.from(source.matchAll(passage), ([text]) => [text.replace(/\s+/gu, " "), text]),
-  );
-  return found.size === 1 ? [...found.values()][0] : undefined;
+  const found = new Set(Array.from(source.matchAll(passage), ([text]) => text));
+  return found.size === 1 ? [...found][0] : undefined;
 }
 
 export const memoryNoteExtraction = {
