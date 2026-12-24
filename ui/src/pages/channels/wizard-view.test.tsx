@@ -354,4 +354,17 @@ describe("ChannelWizard", () => {
     );
     expect(container.querySelector(".channels-wizard__links")).toBeNull();
   });
+
+  it("offers the channel link while waiting and drops it from the confirmation", () => {
+    const externalUrl = "https://t.me/my_bot?start=code";
+    const link = (type: "progress" | "confirm") =>
+      renderWizard(
+        wizardStep({ id: type, type, message: "Telegram", externalUrl }, { channel: "telegram" }),
+        { channelLabel: () => "Telegram" },
+      ).container.querySelector<HTMLAnchorElement>(".channels-wizard__links a");
+
+    expect(link("progress")?.textContent).toBe("Open Telegram");
+    expect(link("progress")?.href).toBe(externalUrl);
+    expect(link("confirm")).toBeNull();
+  });
 });
