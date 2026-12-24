@@ -12,6 +12,7 @@ export type RealtimeServerEvent = {
   type?: string;
   reason?: string;
   item_id?: string;
+  delegation_item_id?: string;
   previous_item_id?: string | null;
   call_id?: string;
   name?: string;

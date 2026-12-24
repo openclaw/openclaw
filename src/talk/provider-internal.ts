@@ -16,6 +16,7 @@ import type {
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
 } from "./provider-types.js";
+import type { TalkDelegationConsultDelivery } from "./talk-events.js";
 
 const INTERNAL_REALTIME_VOICE_PROVIDER = Symbol.for("openclaw.internal.realtime-voice-provider.v1");
 
@@ -54,6 +55,7 @@ export type InternalRealtimeVoiceBrowserSessionCreateRequest =
   RealtimeVoiceBrowserSessionCreateRequest & {
     agentId: string;
     ownerConnId?: string;
+    onDelegationConsultDelivery?: (delivery: TalkDelegationConsultDelivery) => void;
     workspaceDir: string;
     initialItems: Array<{
       role: "user" | "assistant";

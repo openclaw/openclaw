@@ -13,7 +13,10 @@ function createDelegationHarness(
   options: Parameters<typeof buildDelegationHarness>[0] = {},
   responseText = "Done",
 ) {
-  const runAgentConsult = vi.fn<ConsultRunner>(async () => ({ text: responseText }));
+  const runAgentConsult = vi.fn<ConsultRunner>(async () => ({
+    text: responseText,
+    runId: "forecast-consult-run",
+  }));
   const onTranscript = vi.fn(options.onTranscript);
   const harness = buildDelegationHarness({
     model: "gpt-live-1",
@@ -46,12 +49,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function createFrameHarness(text = "Done") {
-  return createDelegationHarness({ handleDelegationInput: () => "consult" }, text);
-}
-
-it("uses public transcript deltas for metadata-only delegations and returns plain commentary", async () => {
-  const h = createFrameHarness("The forecast is sunny.");
+it("correlates the public consult answer but not a later repeat prompt", async () => {
+  const onDelegationConsultDelivery = vi.fn();
+  const h = createDelegationHarness(
+    { handleDelegationInput: () => "consult", onDelegationConsultDelivery },
+    "The forecast is sunny.",
+  );
   h.transcript("input", "Check the ", 0, 200);
   h.transcript("output", "I can help.", 100, 300);
   h.transcript("input", "forecast.", 200, 400);
@@ -84,6 +87,10 @@ it("uses public transcript deltas for metadata-only delegations and returns plai
     type: "session.commentary.append",
     delegation_id: "item_without_user",
     content: "Ask the user to repeat their request; no user transcript was received.",
+  });
+  expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
+    delegationItemId: "item_public",
+    runId: "forecast-consult-run",
   });
 });
 

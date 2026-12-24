@@ -216,7 +216,7 @@ export type RealtimeVoiceProviderCapabilities = {
 export type RealtimeVoiceAgentConsultRunner = (params: {
   prompt: string;
   signal?: AbortSignal;
-}) => Promise<{ text: string }>;
+}) => Promise<{ text: string; runId?: string }>;
 
 export type RealtimeVoiceGatewayControl = Omit<
   RealtimeVoiceBridgeCallbacks,

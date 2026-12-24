@@ -50,8 +50,10 @@ function final(peer: Peer, id: string, role: "user" | "assistant", text: string)
 function createCall(
   onTranscript?: (entry: RealtimeTalkTranscript) => void,
   expectedCloseError?: Error,
+  model?: string,
 ) {
   let conversation = createRealtimeTalkConversationState();
+  const transcripts: RealtimeTalkTranscript[] = [];
   let nextVoiceSession = 0;
   const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
   let transcriptResult = (_params: Record<string, unknown>): unknown => ({ ok: true });
@@ -67,17 +69,24 @@ function createCall(
       ? {
           provider: "openai",
           transport: "webrtc",
+          model,
           voiceSessionId: `voice-${++nextVoiceSession}`,
           clientSecret: "test-secret",
         }
       : { ok: true };
   });
-  let chatListener: ((event: { event: string; payload?: unknown }) => void) | undefined;
-  const addEventListener = (listener: typeof chatListener) => {
-    chatListener = listener;
+  type Listener = (event: { event: string; payload?: unknown }) => void;
+  const listeners = new Set<Listener>();
+  const addEventListener = (listener: Listener) => {
+    listeners.add(listener);
     return () => {
-      chatListener = undefined;
+      listeners.delete(listener);
     };
+  };
+  const dispatch = (event: Parameters<Listener>[0]) => {
+    for (const listener of listeners) {
+      listener(event);
+    }
   };
   const onStatus = vi.fn();
   const session = new RealtimeTalkSession(
@@ -89,6 +98,7 @@ function createCall(
         conversation = orderRealtimeTalkConversation(conversation, orders);
       },
       onTranscript: (entry) => {
+        transcripts.push(entry);
         conversation = updateRealtimeTalkConversation(conversation, entry);
         onTranscript?.(entry);
       },
@@ -103,11 +113,13 @@ function createCall(
     request,
     requests,
     onStatus,
+    transcripts,
+    dispatch,
     answerTranscripts: (answer: typeof transcriptResult) => {
       transcriptResult = answer;
     },
     finishConsult: (text: string) =>
-      chatListener?.({
+      dispatch({
         event: "chat",
         payload: {
           runId: consultRunResult().runId,
@@ -126,9 +138,9 @@ function createCall(
   };
 }
 
-async function start(expectedCloseError?: Error) {
+async function start(expectedCloseError?: Error, model?: string) {
   const close = vi.spyOn(Peer.prototype, "close");
-  const call = createCall(undefined, expectedCloseError);
+  const call = createCall(undefined, expectedCloseError, model);
   await call.session.start();
   return { ...call, peer: requirePeer(), close };
 }
@@ -187,7 +199,7 @@ describe("browser Talk provider item ordering", () => {
     },
   );
 
-  it("tags only the reply that speaks a consult result and shows no caption for it", async () => {
+  it("tags only the reply that speaks a tool consult result", async () => {
     const call = await start();
     const runId = consultRunResult().runId;
     const turn = (id: string, transcript: string) =>
@@ -218,7 +230,7 @@ describe("browser Talk provider item ordering", () => {
     response("filler", "done");
     response("delivery", "created");
     emit(call.peer, { type: "output_transcript.added", item: { text: "I found five" } });
-    expect(call.texts().join()).not.toContain("I found five");
+    expect(call.transcripts.at(-1)?.consultDelivery).toEqual({ runId });
     turn("t-2", "I found five files: AGENTS and USER, both Markdown.");
     response("delivery", "done");
     turn("t-3", "Anything else?");
@@ -230,11 +242,6 @@ describe("browser Talk provider item ordering", () => {
       ["I found five files: AGENTS and USER, both Markdown.", { runId }],
       ["Anything else?", undefined],
     ]);
-    expect(call.texts()).toEqual([
-      "Sure, I'll take a look in the workspace folder.",
-      "Let me check.",
-      "Anything else?",
-    ]);
   });
 
   it.each([
@@ -243,7 +250,8 @@ describe("browser Talk provider item ordering", () => {
   ])(
     "tags the GPT Live turn after a delegation result when the acknowledgement $name",
     async ({ ackDoneBeforeAppend }) => {
-      const call = await start();
+      const call = await start(undefined, "gpt-live-1.2");
+      const runId = "consult-run-for-delegation";
       const turn = (
         phase: "created" | "done",
         id: string,
@@ -253,12 +261,17 @@ describe("browser Talk provider item ordering", () => {
       const ack = "Sure, I\u2019ll check what\u2019s there.";
       const delivery =
         "I found five files: AGENTS, BOOTSTRAP, IDENTITY, SOUL, and USER, all Markdown files. There are also two hidden folders: .git and .openclaw.";
-      const appendResult = () =>
+      const appendResult = (delegationItemId: string) =>
         emit(call.peer, {
           type: "delegation.context.appended",
-          delegation_item_id: "item_delegation",
+          delegation_item_id: delegationItemId,
           start_ms: 13400,
           end_ms: 13600,
+        });
+      const bind = (delegationItemId: string, voiceSessionId = "voice-1") =>
+        call.dispatch({
+          event: "talk.event",
+          payload: { type: "consult.delivery", voiceSessionId, delegationItemId, runId },
         });
       turn("created", "turn_user", "user", " Can you");
       emit(call.peer, {
@@ -277,35 +290,47 @@ describe("browser Talk provider item ordering", () => {
       turn("created", "turn_ack", "assistant", " Sure, I\u2019ll");
       if (ackDoneBeforeAppend) {
         turn("done", "turn_ack", "assistant", ` ${ack}`);
-        appendResult();
+        bind("item_delegation");
+        appendResult("item_delegation");
       } else {
-        appendResult();
+        appendResult("item_delegation");
         turn("done", "turn_ack", "assistant", ` ${ack}`);
       }
       // As recorded, the delivery's first words arrive before its turn.created.
       emit(call.peer, { type: "output_transcript.added", item: { text: " I found" } });
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual(
+        ackDoneBeforeAppend ? { runId } : undefined,
+      );
       turn("created", "turn_delivery", "assistant", " I found");
+      if (!ackDoneBeforeAppend) {
+        bind("item_delegation");
+      }
       emit(call.peer, { type: "output_transcript.added", item: { text: " five files" } });
+      expect(call.transcripts.at(-1)?.consultDelivery).toEqual({ runId });
       turn("done", "turn_delivery", "assistant", ` ${delivery}`);
+      bind("item_expired", "other-voice-session");
+      appendResult("item_expired");
+      emit(call.peer, { type: "output_transcript.added", item: { text: " Could you" } });
+      expect(call.transcripts.at(-1)?.consultDelivery).toBeUndefined();
+      turn("created", "turn_repeat", "assistant", " Could you");
+      turn("done", "turn_repeat", "assistant", " Could you repeat that?");
+      bind("item_expired");
+      appendResult("item_expired");
       turn("created", "turn_thanks", "user", " Thanks");
       turn("done", "turn_thanks", "user", " Thanks.");
       turn("created", "turn_welcome", "assistant", " You\u2019re welcome.");
       turn("done", "turn_welcome", "assistant", " You\u2019re welcome.");
 
-      await waitForFast(() => expect(call.writes()).toHaveLength(5));
+      await waitForFast(() => expect(call.writes()).toHaveLength(6));
       expect(call.writes().map(({ params }) => [params.text, params.consultDelivery])).toEqual([
         ["Can you check what files are in your workspace folder?", undefined],
         [ack, undefined],
-        [delivery, {}],
+        [delivery, { runId }],
+        ["Could you repeat that?", undefined],
         ["Thanks.", undefined],
         ["You\u2019re welcome.", undefined],
       ]);
-      expect(call.texts().map((text) => text.trim())).toEqual([
-        "Can you check what files are in your workspace folder?",
-        ack,
-        "Thanks.",
-        "You\u2019re welcome.",
-      ]);
+      expect(call.texts().map((text) => text.trim())).toContain("Could you repeat that?");
     },
   );
 

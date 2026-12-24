@@ -10,7 +10,10 @@ import type {
   RealtimeVoiceGatewayControl,
   RealtimeVoiceProviderCapabilities,
 } from "openclaw/plugin-sdk/realtime-voice";
-import type { RealtimeVoiceAgentConsultTranscriptEntry } from "openclaw/plugin-sdk/realtime-voice-provider";
+import type {
+  InternalRealtimeVoiceBrowserSessionCreateRequest,
+  RealtimeVoiceAgentConsultTranscriptEntry,
+} from "openclaw/plugin-sdk/realtime-voice-provider";
 import { readRequestBodyWithLimit } from "openclaw/plugin-sdk/webhook-request-guards";
 import { type RawData, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
@@ -58,7 +61,10 @@ const OPENAI_QUICKSILVER_SESSION_TTL_MS = 30 * 60_000;
 const OPENAI_QUICKSILVER_MAX_SDP_BYTES = 256 * 1024;
 const OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS = 30_000;
 
-type OpenAIQuicksilverSessionRequest = {
+type OpenAIQuicksilverSessionRequest = Pick<
+  InternalRealtimeVoiceBrowserSessionCreateRequest,
+  "onDelegationConsultDelivery"
+> & {
   initialItems?: RealtimeVoiceAgentConsultTranscriptEntry[];
   ownerConnId?: string;
 } & (
@@ -535,6 +541,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           onTranscript: publicApi
             ? offer.request.gatewayControl?.onTranscript
             : nativeControl?.onTranscript,
+          onDelegationConsultDelivery: offer.request.onDelegationConsultDelivery,
           onSessionStarted: (expiresAt) => {
             if (session && expiresAt !== undefined) {
               const upstreamTtlMs = expiresAt * 1000 - Date.now();

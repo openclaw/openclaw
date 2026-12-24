@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { REALTIME_VOICE_DESCRIBE_VIEW_TOOL_NAME } from "../../../../../src/talk/describe-view-tool.js";
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
+import { TALK_DELEGATION_CONSULT_DELIVERY } from "../../../../../src/talk/talk-events.js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { RealtimeTalkMediaStreamMeter } from "./audio.ts";
@@ -33,6 +34,7 @@ import {
 
 const MAX_REALTIME_TOOL_ARGUMENT_BYTES = 256_000;
 const MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
+const MAX_DELEGATION_DELIVERIES = 1_024;
 const utf8Encoder = new TextEncoder();
 
 export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
@@ -46,9 +48,10 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
   private responseCreatePending = false;
   private pendingConsultDelivery: string | undefined;
   private consultDelivery: string | undefined;
-  private delegationDeliveryArmed = false;
-  private delegationDeliveryTurnId: string | undefined;
-  private assistantTurnOpen = false;
+  private readonly delegationDeliveries = new Map<string, string | null>();
+  private stopDelegationDeliveryEvents?: () => void;
+  private pendingDelegationDeliveryId?: string;
+  private assistantTurn?: { id: string; delegationId?: string };
   private readonly responseOutcomes = new RealtimeTalkResponseOutcomeOwner(
     MAX_COMPLETED_TOOL_CALL_IDS,
   );
@@ -80,6 +83,17 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
     this.closed = false;
     this.starting = true;
     this.startupError = null;
+    if (
+      this.ctx.voiceSessionId &&
+      this.session.provider === "openai" &&
+      this.session.model?.toLowerCase().startsWith("gpt-live-")
+    ) {
+      this.stopDelegationDeliveryEvents = this.ctx.client.addEventListener((event) => {
+        if (event.event === "talk.event") {
+          this.recordDelegationDelivery(event.payload);
+        }
+      });
+    }
     const peer = new RTCPeerConnection();
     this.peer = peer;
     this.audio = document.createElement("audio");
@@ -241,9 +255,11 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       this.responseCreatePending = false;
       this.pendingConsultDelivery = undefined;
       this.consultDelivery = undefined;
-      this.delegationDeliveryArmed = false;
-      this.delegationDeliveryTurnId = undefined;
-      this.assistantTurnOpen = false;
+      this.stopDelegationDeliveryEvents?.();
+      this.stopDelegationDeliveryEvents = undefined;
+      this.delegationDeliveries.clear();
+      this.pendingDelegationDeliveryId = undefined;
+      this.assistantTurn = undefined;
     }
   }
 
@@ -316,13 +332,29 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
         );
         return;
       case "delegation.context.appended":
-        this.delegationDeliveryArmed = true;
+        if (
+          typeof event.delegation_item_id === "string" &&
+          event.delegation_item_id &&
+          this.assistantTurn?.delegationId !== event.delegation_item_id &&
+          this.delegationDeliveries.get(event.delegation_item_id) !== null
+        ) {
+          this.discardPendingDelegationDelivery(event.delegation_item_id);
+          this.pendingDelegationDeliveryId = event.delegation_item_id;
+        }
         return;
       case "turn.created":
-        if (event.turn?.role === "assistant") {
-          this.delegationDeliveryTurnId = this.delegationDeliveryArmed ? event.turn.id : undefined;
-          this.delegationDeliveryArmed = false;
-          this.assistantTurnOpen = true;
+        if (
+          event.turn?.role === "assistant" &&
+          event.turn.id &&
+          event.turn.id !== this.assistantTurn?.id
+        ) {
+          if (this.assistantTurn?.delegationId) {
+            this.setDelegationDelivery(this.assistantTurn.delegationId, null);
+          }
+          this.assistantTurn = { id: event.turn.id, delegationId: this.pendingDelegationDeliveryId };
+          this.pendingDelegationDeliveryId = undefined;
+        } else if (event.turn?.role === "user") {
+          this.discardPendingDelegationDelivery();
         }
         return;
       case "turn.done": {
@@ -333,7 +365,12 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
             return;
           }
           if (role === "assistant") {
-            this.assistantTurnOpen = false;
+            if (this.assistantTurn && this.assistantTurn.id === event.turn?.id) {
+              if (this.assistantTurn.delegationId) {
+                this.setDelegationDelivery(this.assistantTurn.delegationId, null);
+              }
+              this.assistantTurn = undefined;
+            }
             this.ctx.callbacks.onStatus?.("listening");
           }
         }
@@ -468,27 +505,60 @@ export class WebRtcSdpRealtimeTalkTransport implements RealtimeTalkTransport {
       }
       entry = { role, text, final, itemId };
     }
-    // Every event of the turn that speaks a consult result is tagged, so it never shows
-    // as a caption beside the consult reply it repeats.
     if (role === "assistant" && this.consultDelivery) {
       entry.consultDelivery = { runId: this.consultDelivery };
       if (final) {
         this.consultDelivery = undefined;
       }
-    } else if (
-      role === "assistant" &&
-      (this.delegationDeliveryTurnId !== undefined
-        ? !final || itemId === this.delegationDeliveryTurnId
-        : // The delivery's first words can arrive before its turn.created.
-          !final && this.delegationDeliveryArmed && !this.assistantTurnOpen)
-    ) {
-      entry.consultDelivery = {};
-      if (final) {
-        this.delegationDeliveryTurnId = undefined;
+    } else if (role === "assistant") {
+      const delegationId = this.assistantTurn
+        ? !final || itemId === this.assistantTurn.id
+          ? this.assistantTurn.delegationId
+          : undefined
+        : !final
+          ? this.pendingDelegationDeliveryId
+          : undefined;
+      const runId = delegationId ? this.delegationDeliveries.get(delegationId) : undefined;
+      if (runId) {
+        entry.consultDelivery = { runId };
       }
     }
     this.ctx.callbacks.onTranscript?.(entry);
     return !this.closed;
+  }
+
+  private recordDelegationDelivery(payload: unknown): void {
+    if (
+      !this.closed &&
+      isRecord(payload) &&
+      payload.type === TALK_DELEGATION_CONSULT_DELIVERY &&
+      payload.voiceSessionId === this.ctx.voiceSessionId &&
+      typeof payload.delegationItemId === "string" &&
+      payload.delegationItemId &&
+      typeof payload.runId === "string" &&
+      payload.runId &&
+      !this.delegationDeliveries.has(payload.delegationItemId)
+    ) {
+      this.setDelegationDelivery(payload.delegationItemId, payload.runId);
+    }
+  }
+
+  private discardPendingDelegationDelivery(nextId?: string): void {
+    const pending = this.pendingDelegationDeliveryId;
+    if (pending && pending !== nextId) {
+      this.setDelegationDelivery(pending, null);
+      this.pendingDelegationDeliveryId = undefined;
+    }
+  }
+
+  private setDelegationDelivery(delegationId: string, runId: string | null): void {
+    this.delegationDeliveries.set(delegationId, runId);
+    if (this.delegationDeliveries.size > MAX_DELEGATION_DELIVERIES) {
+      for (const oldest of this.delegationDeliveries.keys()) {
+        this.delegationDeliveries.delete(oldest);
+        break;
+      }
+    }
   }
 
   private extractErrorDetail(error: unknown): string {

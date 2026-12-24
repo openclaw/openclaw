@@ -195,6 +195,7 @@ async function rpc(method: string, params: Record<string, unknown>) {
 async function createRunner(
   getVoiceSessionId: () => string | undefined,
   runAuthority?: Awaited<ReturnType<typeof retainTalkClientRunAuthority>>,
+  includeDeliveryRunId = false,
 ) {
   return createTalkClientAgentConsultRunner({
     runAuthority,
@@ -205,6 +206,7 @@ async function createRunner(
     authority: resolveTalkAgentConsultAuthority(client),
     getVoiceSessionId,
     initialItems: [],
+    includeDeliveryRunId,
     runIdPrefix: "talk-realtime-relay-consult",
   });
 }
@@ -218,7 +220,7 @@ async function consult(
 ) {
   const callId = expectDefined(voiceSessionId, "voice session");
   let currentCallId: string | undefined = callId;
-  const runner = await createRunner(() => currentCallId);
+  const runner = await createRunner(() => currentCallId, undefined, adoptCompletionClaims);
   try {
     if (adoptCompletionClaims) {
       runner.runPrompt.adoptCompletionClaims();
@@ -325,10 +327,12 @@ it.each([false, true])(
         meta: { ...result.meta, agentMeta: { ...result.meta.agentMeta, terminalReceipt } },
       };
     });
-    await expect(consult("CLI_SPOKEN_QUESTION", true)).resolves.toEqual({
-      text: "CLI_SPOKEN_ANSWER",
-    });
+    const result = await consult("CLI_SPOKEN_QUESTION", true);
     expect(runCliAgent).toHaveBeenCalledOnce();
+    expect(result).toEqual({
+      text: "CLI_SPOKEN_ANSWER",
+      runId: expectDefined(runCliAgent.mock.calls[0]?.[0].runId, "consult run ID"),
+    });
     expect(runEmbeddedAgent).not.toHaveBeenCalled();
   },
 );
@@ -462,8 +466,10 @@ it.each(["abort", "voice"] as const)(
   async (invalidate) => {
     await prepare({});
     runCliAgent.mockImplementation(async () => answer("CLI_STALE_ANSWER", "claude-cli"));
-    await expect(consult("CLI_STALE_QUESTION", true, invalidate)).resolves.toEqual({
+    const result = await consult("CLI_STALE_QUESTION", true, invalidate);
+    expect(result).toEqual({
       text: "CLI_STALE_ANSWER",
+      runId: expectDefined(runCliAgent.mock.calls[0]?.[0].runId, "consult run ID"),
     });
   },
 );

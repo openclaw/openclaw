@@ -104,6 +104,7 @@ export function createTalkClientAgentConsultRunner(params: {
   getVoiceSessionId: () => string | undefined;
   getVoiceSessionSource?: () => ClientVoiceSessionSource | undefined;
   initialItems: Array<{ role: "user" | "assistant"; text: string }>;
+  includeDeliveryRunId?: boolean;
   runIdPrefix?: string;
   surface?: string;
   registerRun?: (params: { runId: string; assertCurrent: () => void }) => Promise<{
@@ -251,7 +252,8 @@ export function createTalkClientAgentConsultRunner(params: {
     if (!admission) {
       throw new GatewayDrainingError();
     }
-    return await admission
+    let deliveryRunId: string | undefined;
+    const result = await admission
       .run(() =>
         consultRealtimeVoiceAgentInSessionRuntime({
           cfg: config,
@@ -299,6 +301,12 @@ export function createTalkClientAgentConsultRunner(params: {
             };
           },
           abortSignal: signal,
+          onSpeakableAnswer:
+            params.includeDeliveryRunId && owner?.source === "native-delegation"
+              ? (runId) => {
+                  deliveryRunId = runId;
+                }
+              : undefined,
           onRunStarted: async ({ runId, sessionId, timeoutMs }) => {
             currentSessionId = sessionId;
             let registeredRun:
@@ -448,6 +456,7 @@ export function createTalkClientAgentConsultRunner(params: {
         registeredSource = undefined;
         admission.release();
       });
+    return deliveryRunId ? { ...result, runId: deliveryRunId } : result;
   };
   const isOwnerCurrent = (
     owner: PromptOwner,

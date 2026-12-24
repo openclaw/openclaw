@@ -218,6 +218,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       const requestedVoiceSessionId = normalizeOptionalString(params.voiceSessionId);
       const ownsProvider =
         wantsGatewayControl || providerCapabilities?.handlesAgentConsult === true;
+      const tracksDelegationDelivery = !clientControl && controlSource === "delegation";
       const activeVoiceSessionId = requestedVoiceSessionId ?? randomUUID();
       let logicalSessionCreated = false;
       let unregisterVoiceSession: (() => void) | undefined;
@@ -339,6 +340,7 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         getVoiceSessionId: () => activeVoiceSessionId,
         getVoiceSessionSource: () => (logicalSessionCreated ? voiceSessionSource : undefined),
         initialItems,
+        includeDeliveryRunId: tracksDelegationDelivery,
       });
       const gatewayControlOwner = createTalkClientGatewayControlOwner({
         voiceSessionId: activeVoiceSessionId,
@@ -465,6 +467,9 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
         ...(effectiveBrain === "none"
           ? {}
           : { runAgentConsult: gatewayControlOwner.runAgentConsult }),
+        ...(tracksDelegationDelivery
+          ? { onDelegationConsultDelivery: gatewayControlOwner.publishDelegationConsultDelivery }
+          : {}),
         ...controlRequest,
         ...(tools.length > 0 ? { tools } : {}),
         ...launchOptions,

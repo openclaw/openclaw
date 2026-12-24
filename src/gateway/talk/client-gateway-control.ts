@@ -29,7 +29,11 @@ import {
   createRealtimeVoiceSessionHarness,
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
-import type { TalkEvent } from "../../talk/talk-events.js";
+import {
+  TALK_DELEGATION_CONSULT_DELIVERY,
+  type TalkDelegationConsultDeliveryEvent,
+  type TalkEvent,
+} from "../../talk/talk-events.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
@@ -417,6 +421,19 @@ export function createTalkClientGatewayControlOwner(
       params.assertConnectionOpen?.();
     },
     runAgentConsult,
+    publishDelegationConsultDelivery: (delivery) => {
+      try {
+        assertActive();
+      } catch {
+        return;
+      }
+      const payload: TalkDelegationConsultDeliveryEvent = {
+        type: TALK_DELEGATION_CONSULT_DELIVERY,
+        voiceSessionId: params.voiceSessionId,
+        ...delivery,
+      };
+      params.context.broadcastToConnIds("talk.event", payload, new Set([params.connId]));
+    },
     sendSpeech: (text) => {
       assertActive();
       if (!ready || !commands?.sendUserMessage) {

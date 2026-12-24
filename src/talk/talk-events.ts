@@ -10,6 +10,15 @@ export { TALK_EVENT_TYPES };
 
 export type TalkEventType = (typeof TALK_EVENT_TYPES)[number];
 
+export const TALK_DELEGATION_CONSULT_DELIVERY = "consult.delivery";
+
+export type TalkDelegationConsultDelivery = { delegationItemId: string; runId: string };
+
+export type TalkDelegationConsultDeliveryEvent = TalkDelegationConsultDelivery & {
+  type: typeof TALK_DELEGATION_CONSULT_DELIVERY;
+  voiceSessionId: string;
+};
+
 export type TalkMode = ProtocolTalkEvent["mode"];
 
 export type TalkTransport = ProtocolTalkEvent["transport"];

@@ -9,6 +9,7 @@ import {
   rawDataToString,
   toErrorObject,
   truncateUtf16Safe,
+  type InternalRealtimeVoiceBrowserSessionCreateRequest,
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { RawData } from "ws";
@@ -52,7 +53,11 @@ type InternalAgentConsultRequest = Parameters<RealtimeVoiceAgentConsultRunner>[0
 };
 
 interface LifecycleBoundAgentConsultRunner {
-  (request: InternalAgentConsultRequest): Promise<{ text: string; yielded?: true }>;
+  (request: InternalAgentConsultRequest): Promise<{
+    text: string;
+    yielded?: true;
+    runId?: string;
+  }>;
   adoptCompletionClaims?: () => void;
   claimAppend?: () => boolean;
   claimFailureAppend?: () => boolean;
@@ -60,7 +65,10 @@ interface LifecycleBoundAgentConsultRunner {
   steer?: RealtimeVoiceAgentConsultRunner;
 }
 
-type OpenAIQuicksilverDelegationControllerOptions = {
+type OpenAIQuicksilverDelegationControllerOptions = Pick<
+  InternalRealtimeVoiceBrowserSessionCreateRequest,
+  "onDelegationConsultDelivery"
+> & {
   getSocket: () => OpenAIQuicksilverSocket | undefined;
   logger: Pick<PluginLogger, "debug" | "warn">;
   model: string;
@@ -463,6 +471,7 @@ export class OpenAIQuicksilverDelegationController {
   ): Promise<void> {
     let text: string;
     let failed = false;
+    let runId: string | undefined;
     const runner = this.options.runAgentConsult;
     try {
       if (this.options.handleDelegationInput) {
@@ -481,6 +490,9 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
+      if (!result.yielded && text.trim()) {
+        runId = result.runId;
+      }
     } catch (error) {
       if (
         signal.aborted ||
@@ -530,6 +542,8 @@ export class OpenAIQuicksilverDelegationController {
     }
     if (!this.sendAppend(text, "speakable", delegationId)) {
       this.revokeRequesterFinal();
+    } else if (runId && delegationId === delegation.id) {
+      this.options.onDelegationConsultDelivery?.({ delegationItemId: delegationId, runId });
     }
   }
 
