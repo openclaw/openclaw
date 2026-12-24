@@ -422,7 +422,7 @@ export function readCompactedModelContextNavigation(
           }
         }
       };
-      loadRows(window);
+      loadRows(window.filter((row) => row.event_seq !== seq));
       // Before the first reply after a compaction, the model (and a fork's latest message)
       // is still named by an earlier row. Walk back to it instead of reading everything.
       const earlier = new Map(pending);

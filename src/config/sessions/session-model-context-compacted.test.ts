@@ -907,7 +907,8 @@ it.each([
     });
     expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
     expect(actual[1]!.navigationRows).toBe(0);
-    if (kind === "checkpoint" || kind === "page") {
+    // A reset after the anchor does not apply to the anchored read.
+    if (["checkpoint", "page", "reset", "reuse"].includes(kind)) {
       expect(actual[0]!.navigationRows).toBe(3);
       expect(actual[0]!.dependencyChecks).toBe(0);
       if (kind === "page") {
