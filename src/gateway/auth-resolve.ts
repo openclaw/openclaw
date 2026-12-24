@@ -1,5 +1,8 @@
 // Combines configured auth, overrides, environment credentials, and Tailscale policy.
-import { copyConfigResolutionFactsExcept } from "../config/resolution-facts.js";
+import {
+  copyConfigResolutionFactsExcept,
+  hasUnresolvedConfigPath,
+} from "../config/resolution-facts.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type {
   GatewayAuthConfig,
@@ -49,6 +52,32 @@ export function mergeGatewayAuthConfig(
     }
   }
   return merged;
+}
+
+/** Keep a generated fallback only while it still owns the active runtime token. */
+export function resolveReloadAuthOverride(params: {
+  candidate: OpenClawConfig;
+  source: OpenClawConfig | null;
+  runtime: OpenClawConfig | null;
+  generated: string | undefined;
+  mode: ResolvedGatewayAuthMode;
+  override?: GatewayAuthConfig;
+}): GatewayAuthConfig | undefined {
+  const hasConfiguredToken = (config: OpenClawConfig | null) =>
+    config?.gateway?.auth?.token !== undefined &&
+    !hasUnresolvedConfigPath(config, "gateway.auth.token");
+  if (
+    !params.generated ||
+    hasConfiguredToken(params.candidate) ||
+    hasConfiguredToken(params.source) ||
+    params.runtime?.gateway?.auth?.token !== params.generated
+  ) {
+    return params.override;
+  }
+  return mergeGatewayAuthConfig(params.override, {
+    ...(params.candidate.gateway?.auth?.mode === undefined ? { mode: params.mode } : {}),
+    token: params.generated,
+  });
 }
 
 /** Apply auth mode and Tailscale policy to credentials already selected by their owner. */

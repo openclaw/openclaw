@@ -8,6 +8,7 @@ import {
 import { resolveControlUiAllowedOrigins } from "../config/gateway-control-ui-origins.js";
 import { assertGatewayConfigEnvSelectionUnchanged } from "../config/gateway-env-selection.js";
 import {
+  getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
   readConfigFileSnapshotWithPluginMetadata,
   setAppliedRuntimeConfigSnapshot,
@@ -50,7 +51,7 @@ import {
 } from "../state/artifact-preserving-state-reads.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../state/openclaw-state-ownership-preflight.js";
-import { mergeGatewayAuthConfig } from "./auth-resolve.js";
+import { resolveReloadAuthOverride } from "./auth-resolve.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
 import { listCoreGatewayMethodNames } from "./methods/core-method-policy.js";
 import { createMemberRolePresetActivation } from "./openclaw-id/member-role-presets.js";
@@ -394,9 +395,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
       }
     }
   }
-  const reloadAuthOverride = authBootstrap.generatedToken
-    ? mergeGatewayAuthConfig(resolvedStartupAuthOverride, { token: authBootstrap.generatedToken })
-    : resolvedStartupAuthOverride;
   setDiagnosticsEnabledForProcess(isDiagnosticsEnabled(cfgAtStart));
   setGatewayRestartPolicy({ allowExternal: isRestartEnabled(cfgAtStart) });
   setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
@@ -405,10 +403,14 @@ async function prepareGatewayServerBootstrapSelected(input: {
     : undefined;
   const applyFixedGatewayOverlays = (config: OpenClawConfig): OpenClawConfig => {
     const runtimeConfig = applyGatewayAuthOverridesForStartupPreflight(config, {
-      auth:
-        authBootstrap.generatedToken && config.gateway?.auth?.mode === undefined
-          ? { mode: authBootstrap.auth.mode, ...reloadAuthOverride }
-          : reloadAuthOverride,
+      auth: resolveReloadAuthOverride({
+        candidate: config,
+        source: getRuntimeConfigSourceSnapshot(),
+        runtime: getRuntimeConfigSnapshot(),
+        generated: authBootstrap.generatedToken,
+        mode: authBootstrap.auth.mode,
+        override: resolvedStartupAuthOverride,
+      }),
       tailscale: startupTailscaleOverride,
     });
     if (
