@@ -54,6 +54,7 @@ const SEMANTIC_CONFIG_MUTATION_HELPER_FILES = new Set([
   "src/auto-reply/reply/config-mutations.ts",
   "src/gateway/server-methods/agents-config-mutations.ts",
   "src/gateway/server-methods/config-write-flow.ts",
+  "src/gateway/server-methods/plugin-install-provider-setup.ts",
   "src/gateway/server-methods/skills-config-mutations.ts",
 ]);
 

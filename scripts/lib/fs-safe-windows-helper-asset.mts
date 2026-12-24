@@ -3,7 +3,7 @@ import path from "node:path";
 import type { TsdownPlugin } from "tsdown";
 import { exactIdFilter } from "./rolldown-id-filter.mts";
 
-const NATIVE_MANIFEST_REQUIRE = 'require("../package.json")';
+const NATIVE_MANIFEST_REQUIRE = 'getModuleRequire()("../package.json")';
 
 export function resolveFsSafePackageManifest(rootDir = process.cwd()): string {
   return fs.realpathSync(path.resolve(rootDir, "node_modules/@openclaw/fs-safe/package.json"));
@@ -53,11 +53,14 @@ export function createFsSafeWindowsHelperAssetPlugin(
         if (code.split(NATIVE_MANIFEST_REQUIRE).length !== 2) {
           this.error("fs-safe native manifest lookup changed; update the sealed build transform");
         }
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+        const { name, optionalDependencies } = JSON.parse(
+          fs.readFileSync(manifestPath, "utf8"),
+        ) as {
+          name: string;
           optionalDependencies: Record<string, string>;
         };
         return code.replace(NATIVE_MANIFEST_REQUIRE, () =>
-          JSON.stringify({ optionalDependencies: manifest.optionalDependencies }),
+          JSON.stringify({ name, optionalDependencies }),
         );
       },
     },

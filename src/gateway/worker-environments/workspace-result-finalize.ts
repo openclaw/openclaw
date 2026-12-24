@@ -7,10 +7,13 @@ import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-poli
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { withSessionPlacementComputer } from "../../agents/session-placement-computer.js";
 import { withSessionSkillResources } from "../../agents/session-placement-skill-resources.js";
-import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  SessionTranscriptWriterClaimReboundError,
+  withSessionTranscriptWriteAssertion,
+} from "../../config/sessions/transcript-write-context.js";
 import {
   attachErrorDiagnostic,
   formatErrorMessageForDisplay,
@@ -295,43 +298,51 @@ export async function reconcileWorkspaceAfterTurn(params: {
           stagedResultRef: recordedStagedResultRef,
           workspace: params.workspace,
           report: async (report) => {
-            const manager = await withSessionTranscriptHydrationCaller("workspace-result", () =>
-              SessionManager.openAsync(transcriptTarget),
+            const committedConflict =
+              "cleared" in report
+                ? undefined
+                : {
+                    ...report,
+                    summary: formatWorkspaceConflictSummary(
+                      report.paths,
+                      report.stagedResultRef,
+                      report.totalCount,
+                    ),
+                  };
+            const appended = await withSessionTranscriptWriteAssertion(
+              transcriptTarget,
+              assertResultCurrent,
+              () =>
+                appendSessionTranscriptReport(transcriptTarget, {
+                  kind: "custom",
+                  customTypes: [],
+                  selectReport: () =>
+                    committedConflict
+                      ? {
+                          customType: WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
+                          content: committedConflict.summary,
+                          display: true,
+                          details: {
+                            paths: committedConflict.paths,
+                            stagedResultRef: committedConflict.stagedResultRef,
+                            totalCount: committedConflict.totalCount,
+                          },
+                        }
+                      : {
+                          customType: WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
+                          content:
+                            "A later cloud workspace result superseded the previous conflict.",
+                          display: false,
+                        },
+                }),
             );
-            assertResultCurrent();
-            await withSessionTranscriptWriteAssertion(transcriptTarget, assertResultCurrent, () =>
-              withSessionManagerWrite(manager, async () => {
-                assertResultCurrent();
-                if ("cleared" in report) {
-                  await manager.appendCustomMessageEntryAsync(
-                    WORKSPACE_CONFLICT_CLEARED_TRANSCRIPT_TYPE,
-                    "A later cloud workspace result superseded the previous conflict.",
-                    false,
-                  );
-                  return;
-                }
-                const committedConflict = {
-                  ...report,
-                  summary: formatWorkspaceConflictSummary(
-                    report.paths,
-                    report.stagedResultRef,
-                    report.totalCount,
-                  ),
-                };
-                await manager.appendCustomMessageEntryAsync(
-                  WORKSPACE_CONFLICT_TRANSCRIPT_TYPE,
-                  committedConflict.summary,
-                  true,
-                  {
-                    paths: committedConflict.paths,
-                    stagedResultRef: committedConflict.stagedResultRef,
-                    totalCount: committedConflict.totalCount,
-                  },
-                );
-                assertResultCurrent();
-                workspaceConflict = committedConflict;
-              }),
-            );
+            if (!appended.ok) {
+              throw new SessionTranscriptWriterClaimReboundError(appended.error);
+            }
+            if (committedConflict) {
+              assertResultCurrent();
+              workspaceConflict = committedConflict;
+            }
           },
         });
         await params.publishAcceptedWorkspace?.(params.turnClaim);
@@ -388,26 +399,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
     );
   }
   return workspaceConflict;
-}
-
-function appendWorkspaceConflict(
-  result: EmbeddedAgentRunResult,
-  workspaceConflict: WorkspaceConflictReport,
-): EmbeddedAgentRunResult {
-  const payloads = result.payloads ? [...result.payloads] : [];
-  const textIndex = payloads.findLastIndex((payload) => typeof payload.text === "string");
-  if (textIndex === -1) {
-    payloads.push({ text: workspaceConflict.summary });
-  } else {
-    const payload = payloads[textIndex]!;
-    payloads[textIndex] = {
-      ...payload,
-      text: payload.text
-        ? `${payload.text}\n\n${workspaceConflict.summary}`
-        : workspaceConflict.summary,
-    };
-  }
-  return { ...result, payloads };
 }
 
 export async function executeRemoteExecTurn(params: {
@@ -697,5 +688,14 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  return appendWorkspaceConflict(result, workspaceConflict);
+  const payloads = result.payloads ?? [];
+  const notice = {
+    text: workspaceConflict.summary,
+    ...(payloads.length > 0 ? { isStatusNotice: true } : {}),
+  };
+  return {
+    ...result,
+    payloads: [notice, ...payloads],
+    meta: { ...result.meta, workspaceConflictNotice: workspaceConflict.summary },
+  };
 }

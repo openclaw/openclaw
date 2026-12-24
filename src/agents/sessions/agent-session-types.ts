@@ -90,6 +90,7 @@ export interface AgentSessionConfig {
   extensionRunnerRef?: { current?: ExtensionRunner };
   withSessionWriteSettlement?: AgentSessionWriteSettlementRunner;
   preserveSignedThinkingBeforeCompaction?: boolean;
+  rejectedCompactionRequests?: ReadonlyMap<string, Error>;
   resolveCompactionThinkingLevel?: (
     model: Model & { compactionThinkingDefault?: ThinkLevel },
   ) => ThinkingLevel;

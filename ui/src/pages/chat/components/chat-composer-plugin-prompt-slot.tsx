@@ -8,6 +8,7 @@ const ComposerPluginPrompt = lazy(() => import("./chat-composer-plugin-prompt.ts
 
 export function ComposerPluginPromptSlot(props: {
   text: string;
+  input: () => HTMLTextAreaElement | undefined;
   mentions?: readonly HumanMention[];
   disabled: boolean;
 }) {
@@ -20,7 +21,7 @@ export function ComposerPluginPromptSlot(props: {
     <Show when={prefix()} keyed>
       {(pluginId) => (
         <ChatLazyBoundary>
-          <ComposerPluginPrompt pluginId={pluginId} text={props.text} />
+          <ComposerPluginPrompt pluginId={pluginId} text={props.text} input={props.input} />
         </ChatLazyBoundary>
       )}
     </Show>

@@ -15,6 +15,7 @@ export const formatRelativeTimestamp = withLocale(format.formatRelativeTimestamp
 export const formatTimeMs = withLocale(format.formatTimeMs);
 export const formatNumber = withLocale(format.formatNumber);
 export const formatCost = withLocale(format.formatCost);
+export const formatCostLowerBound = withLocale(format.formatCostLowerBound);
 export const formatUsd = withLocale(format.formatUsd);
 export const formatDateTimeRangeMs = withLocale(format.formatDateTimeRangeMs);
 export const formatMs = withLocale(format.formatMs);

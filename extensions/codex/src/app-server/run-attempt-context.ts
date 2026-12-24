@@ -200,6 +200,7 @@ export async function prepareCodexAttemptContext(
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
+      workspaceBootstrapContext.sharedAgentsInstructions,
       workspaceBootstrapContext.sharedPersonaInstructions,
       workspaceBootstrapContext.memoryInstructions,
       workspaceBootstrapContext.sessionProjectGuidance,

@@ -121,7 +121,7 @@ it.each([
           type: "gateway_credentials_required",
           message: [
             "gateway url override requires explicit credentials",
-            "Fix: pass --token or --password with --url (or gatewayToken in tools).",
+            "Fix: with --url, also pass --token or --password. In tools, pass gatewayToken.",
             "For the default local or SSH-tunneled Gateway, remove --url to use the configured target.",
             `Config: ${configPath}`,
           ].join("\n"),

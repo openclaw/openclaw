@@ -16,7 +16,7 @@ import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-re
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
-import { readCompactCronInventory } from "../lib/cron/inventory.ts";
+import { readCompactCronInventory } from "../lib/cron/inventory-source.ts";
 import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";

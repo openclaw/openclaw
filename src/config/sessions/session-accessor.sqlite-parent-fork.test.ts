@@ -186,6 +186,45 @@ it.each(["command", "delivery-mirror"])(
   },
 );
 
+it("keeps the completed compaction but not a compaction inside an active tool turn", () => {
+  const history = createHistory();
+  history.turn("retired");
+  history.turn("kept");
+  history.events.push(
+    {
+      type: "thinking_level_change",
+      id: "level",
+      parentId: "kept-assistant",
+      thinkingLevel: "high",
+    },
+    { type: "custom", id: "snapshot", parentId: "level", customType: "model-snapshot" },
+  );
+  const boundary = {
+    type: "compaction",
+    id: "cut",
+    parentId: "snapshot",
+    timestamp: "2026-10-07T00:00:01.000Z",
+    firstKeptEntryId: "kept-user",
+    summary: "Earlier conversation",
+    tokensBefore: 100,
+  };
+  history.events.push(boundary);
+  history.turn("active", true);
+  history.events.push({ ...boundary, id: "busy-cut", parentId: "active-assistant" });
+  const source = resolveParentForkSourceTranscript(history.events, "last-completed")!;
+  expect(source.appendParentId).toBe("cut");
+  const child = buildForkedChildTranscriptEvents({
+    parentSessionFile: "parent-transcript",
+    source,
+    targetSessionId: "child",
+  });
+  expect(buildSessionContext(child.filter(isIndexedSessionEntry)).messages).toMatchObject([
+    { role: "compactionSummary", summary: boundary.summary },
+    { role: "user", content: "kept question" },
+    { role: "assistant", content: [{ type: "text", text: "kept answer" }] },
+  ]);
+});
+
 it("does not count retained unanswered input against an empty fork", () => {
   const history = createHistory();
   history.events.push(

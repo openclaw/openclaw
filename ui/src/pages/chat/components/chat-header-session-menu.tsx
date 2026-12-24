@@ -38,9 +38,12 @@ import type { ChatSessionVersionsMobileProps } from "./chat-session-versions-mob
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
-const Content = lazy(() => import("./chat-header-session-menu-content.tsx"), {
-  export: "ChatHeaderSessionMenuContent",
-});
+export const HeaderSessionMenuContent = lazy(
+  () => import("./chat-header-session-menu-content.tsx"),
+  {
+    export: "ChatHeaderSessionMenuContent",
+  },
+);
 
 export type CompactMenuView = CompactSessionMenuView | "sharing" | "view" | "versions";
 export type HeaderMenuVersions = {
@@ -213,7 +216,7 @@ function ChatHeaderSessionMenuShell(
               },
             ])}
           >
-            <Content
+            <HeaderSessionMenuContent
               menuProps={presentation()}
               host={host}
               controls={controls}

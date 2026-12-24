@@ -77,6 +77,7 @@ function expectPublished(update: unknown) {
 
 const transcriptRace = vi.hoisted(() => ({
   competingMessage: undefined as unknown,
+  publishByIdentity: vi.fn(),
   publish: vi.fn(),
   beforeFacts: vi.fn<(keys: readonly string[]) => Promise<void>>().mockResolvedValue(undefined),
   beforeAppend: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -87,7 +88,7 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
     await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>();
   return {
     ...actual,
-    publishSessionTranscriptUpdateByIdentity: transcriptRace.publish,
+    publishSessionTranscriptUpdateByIdentity: transcriptRace.publishByIdentity,
   };
 });
 
@@ -105,6 +106,10 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
         transcriptRace.competingMessage = undefined;
         return await run({
           ...locked,
+          publishCommittedUpdate: async (update) => {
+            await locked.publishCommittedUpdate(update);
+            transcriptRace.publish({ update });
+          },
           readMessageFacts: async (factParams) => {
             await transcriptRace.beforeFacts(factParams.idempotencyKeys);
             const staleFacts = await locked.readMessageFacts(factParams);
@@ -129,18 +134,14 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
 afterEach(() => {
   resetGlobalHookRunner();
   transcriptRace.competingMessage = undefined;
+  transcriptRace.publishByIdentity.mockReset();
   transcriptRace.publish.mockReset();
   transcriptRace.beforeFacts.mockReset().mockResolvedValue(undefined);
   transcriptRace.beforeAppend.mockReset().mockResolvedValue(undefined);
 });
 
 it("publishes each committed assistant before a later mirror append can stall", async () => {
-  const transcriptRuntime = await vi.importActual<
-    typeof import("openclaw/plugin-sdk/session-transcript-runtime")
-  >("openclaw/plugin-sdk/session-transcript-runtime");
-  transcriptRace.publish.mockImplementation(
-    transcriptRuntime.publishSessionTranscriptUpdateByIdentity,
-  );
+  transcriptRace.publishByIdentity.mockRejectedValue(new Error("Session reader queue full"));
   const target = await createTarget("commit-publication");
   const reachedSecond = Promise.withResolvers<void>();
   const releaseSecond = Promise.withResolvers<void>();
@@ -159,7 +160,7 @@ it("publishes each committed assistant before a later mirror append can stall", 
   try {
     await reachedSecond.promise;
     expect(await readMirrorMessages(target)).toEqual([{ role: "assistant", text: "first" }]);
-    expectPublished({ assistantItemIds: ["first"], messageSeq: 1 });
+    expectPublished({ assistantItemIds: ["first"], anchor: { displaySeq: 1 } });
   } finally {
     releaseSecond.resolve();
     await mirror;
@@ -167,6 +168,11 @@ it("publishes each committed assistant before a later mirror append can stall", 
   expect(await readMirrorMessages(target)).toEqual([
     { role: "assistant", text: "first" },
     { role: "assistant", text: "second" },
+  ]);
+  expect(transcriptRace.publishByIdentity).not.toHaveBeenCalled();
+  expect(transcriptRace.publish).toHaveBeenCalledTimes(2);
+  expect(transcriptRace.publish.mock.calls[1]).toMatchObject([
+    { update: { assistantItemIds: ["second"], anchor: { displaySeq: 2 } } },
   ]);
 });
 
@@ -234,7 +240,7 @@ it("adopts a competing indexed user without duplicating writes or slowing assist
   expectPublished({
     lifecycleRevision: "committed-mirror-lifecycle",
     message: { role: "assistant" },
-    messageSeq: 2,
+    anchor: { displaySeq: 2 },
   });
 });
 

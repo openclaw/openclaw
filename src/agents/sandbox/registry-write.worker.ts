@@ -6,7 +6,7 @@ import { importSandboxRegistryRow } from "./registry-import.worker.js";
 import {
   acquireSandboxRegistryLockInDatabase,
   releaseSandboxRegistryLockInDatabase,
-} from "./registry-lock.kernel.js";
+} from "./registry-lock.worker.js";
 import { withSandboxRegistryWorkerReceipt } from "./registry-publication.js";
 import {
   beginSandboxRegistryRemovalInDatabase,

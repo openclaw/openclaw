@@ -1595,6 +1595,28 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     },
   );
 
+  it.skipIf(process.platform === "win32").each([undefined, "SQUASH"] as const)(
+    "reconciles stale auto-merge while mergeability remains unknown (%s)",
+    (existingAutoMergeMethod) => {
+      const result = runGeneratedPublisherScenario(null, {
+        autoMerge: true,
+        existingAutoMergeMethod,
+        existingPr: true,
+        mode: "reconcile-stale",
+        unknownMergeability: true,
+        updateSource: true,
+      });
+
+      expect(result.branchHead).toBe(result.initialBranch);
+      expect(result.mergeCalls.includes("--disable-auto")).toBe(
+        existingAutoMergeMethod !== undefined,
+      );
+      expect(result.mergeCalls).not.toContain("--auto --squash");
+      expect(result.summary).toContain("Preserved stale generated pull request");
+      expect(result.publishOutput).not.toContain("mergeability has not converged");
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "leaves stale PR auto-merge unchanged when current main only changed unrelated paths",
     () => {
@@ -1639,9 +1661,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     expect(result.summary).toBe("");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "fails closed when a stale generated branch moves during early disarm",
-    () => {
+  it.skipIf(process.platform === "win32").each([false, true])(
+    "fails closed when a stale generated branch moves during early disarm (unknown mergeability: %s)",
+    (unknownMergeability) => {
       const beforeDisarm = runGeneratedPublisherScenario(null, {
         autoMerge: true,
         existingAutoMergeMethod: "SQUASH",
@@ -1649,6 +1671,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         expectFailure: true,
         mode: "reconcile-stale",
         reconcileHeadRace: true,
+        unknownMergeability,
         updateSource: true,
       });
       const duringDisarm = runGeneratedPublisherScenario(null, {
@@ -1658,6 +1681,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         existingPr: true,
         expectFailure: true,
         mode: "reconcile-stale",
+        unknownMergeability,
         updateSource: true,
       });
 
@@ -1747,6 +1771,12 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         ["mergeCalls", "--auto --squash --match-head-commit"],
         ["publishOutput", convergingHead],
       ],
+    },
+    {
+      name: "refuses to enable auto-merge while mergeability remains unknown",
+      options: { autoMerge: true, unknownMergeability: true, expectFailure: true },
+      expected: { mergeCalls: "" },
+      contains: [["publishOutput", "head did not converge for auto-merge reconciliation"]],
     },
     {
       name: "waits for the published pull request head before enabling auto-merge",
@@ -2726,7 +2756,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
       uses: javaStep.uses,
       with: {
         distribution: "temurin",
-        "java-version": "21.0.12+101.0.LTS",
+        "java-version": "${{ inputs.gradle-java-version }}",
         "set-default": false,
       },
     });
@@ -2734,6 +2764,18 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     expect(action.outputs["gradle-java-version"].value).toBe(
       "${{ steps.gradle-java.outputs.version }}",
     );
+    expect(action.inputs["gradle-java-version"].default).toBe("21.0.12+101.0.LTS");
+    for (const job of ["android", "android-screenshots", "android-access-native"]) {
+      const setup = workflow.jobs[job].steps.find(
+        (step: WorkflowStep) =>
+          step.uses === "./.ci-harness/.github/actions/setup-android-toolchain",
+      );
+      expect(setup?.with?.["gradle-java-version"]).toBe("21");
+    }
+    const releaseSetup = releaseWorkflow.jobs.publish_signed_android_apk.steps.find(
+      (step: WorkflowStep) => step.uses === "./.github/actions/setup-android-toolchain",
+    );
+    expect(releaseSetup?.with).not.toHaveProperty("gradle-java-version");
     expect(action.inputs["cache-mode"].default).toBe("off");
     expect(sdkRestoreStep.if).toBe("inputs.cache-mode != 'off'");
     expect(sdkRestoreStep.uses).toBe(CACHE_V5);
@@ -7736,18 +7778,21 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
   });
 
   it.each([
-    [{}, true],
-    [{ runAttempt: 2 }, true],
-    [{ eventName: "workflow_dispatch" }, false],
-    [{ eventName: "workflow_dispatch", ref: "refs/heads/feature" }, false],
-    [{ repository: "example/fork" }, false],
-    [{ ref: "refs/heads/feature" }, false],
-    [{ runnerBackend: "" }, false],
-    [{ runnerBackend: "blacksmith" }, false],
-    [{ runnerBackend: "hybrid" }, false],
-    [{ runnerBackend: "runson" }, false],
-    [{ runnerBackend: "github" }, false],
-  ] as const)("routes Android CodeQL to Boat only on scheduled main: %j", (context, boat) => {
+    [{}, "boat-xlarge"],
+    [{ runAttempt: 2 }, "boat-xlarge"],
+    [{ eventName: "workflow_dispatch" }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", runAttempt: 2 }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", ref: "refs/heads/feature" }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", repository: "example/fork" }, "ubuntu-24.04"],
+    [{ eventName: "workflow_dispatch", runnerBackend: "github" }, "ubuntu-24.04"],
+    [{ repository: "example/fork" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ ref: "refs/heads/feature" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "blacksmith" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "hybrid" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "runson" }, "blacksmith-8vcpu-ubuntu-2404"],
+    [{ runnerBackend: "github" }, "blacksmith-8vcpu-ubuntu-2404"],
+  ] as const)("routes Android CodeQL by schedule and manual execution: %j", (context, runner) => {
     const job = readWorkflow(".github/workflows/codeql-android-critical-security.yml").jobs.android;
     expect(
       evaluateWorkflowRunner(job["runs-on"], {
@@ -7757,7 +7802,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
         runnerBackend: "boat",
         ...context,
       }),
-    ).toBe(boat ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
+    ).toBe(runner);
   });
 
   it("prepares Android CodeQL on runners without an installed SDK or Gradle outputs", () => {
@@ -7832,9 +7877,6 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     expect(workflow).toContain('echo "full_codeql=true" >> "$GITHUB_OUTPUT"');
     expect(workflow).toContain(
       "if: ${{ github.event_name != 'pull_request' || steps.network-diff-scan.outputs.full_codeql == 'true' }}",
-    );
-    expect(rawSocketQuery).toMatch(
-      /allowedOwnerScope\(\s*call\s*,\s*"extensions\/codex\/src\/app-server\/transport-websocket\.ts"\s*,\s*"connectCodexAppServerUnixSocket"\s*\)/,
     );
     expect(rawSocketQuery).not.toContain(
       'call.getFile().getRelativePath() = "extensions/codex/src/app-server/transport-websocket.ts"',

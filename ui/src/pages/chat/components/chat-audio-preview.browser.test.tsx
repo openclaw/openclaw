@@ -67,6 +67,10 @@ it.each([390, 1100])("plays unflagged incoming audio inline at %s px", async (wi
     expect(bounds.right).toBeLessThanOrEqual(width);
     expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
     await page.screenshot({ path: `.artifacts/audio-preview/${width}-after.png` });
+    await userEvent.click(page.getByRole("button", { name: "Mute", exact: true }));
+    expect(media.muted).toBe(true);
+    await userEvent.click(page.getByRole("button", { name: "Unmute", exact: true }));
+    expect(media.muted).toBe(false);
     await userEvent.click(play);
     await waitForSolid(() => expect(media.currentTime).toBeGreaterThan(0), { timeout: 5_000 });
     await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
@@ -79,6 +83,32 @@ it.each([390, 1100])("plays unflagged incoming audio inline at %s px", async (wi
     cleanupSolid();
     URL.revokeObjectURL(src);
     delete document.documentElement.dataset.themeMode;
+  }
+});
+
+it("keeps file controls on an upload sent as native audio after history reload", async () => {
+  const url = URL.createObjectURL(audioFixture());
+  try {
+    const file = {
+      url,
+      fileName: "Chimes.wav",
+      contentType: "audio/wav",
+      nativeAudio: true,
+      audioUpload: true,
+      origin: "file",
+    };
+    const message = { role: "user", content: "", __openclaw: { media: [file] } };
+    const { attachments } = projectMessageMedia(message, []);
+    const view = mountSolid(() => (
+      <AssistantAttachments attachments={attachments} options={{}} inlinePlayback={false} />
+    ));
+    await expect.element(page.getByText(file.fileName)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Mute", exact: true }));
+    expect(view.container.querySelector("audio")?.muted).toBe(true);
+    await userEvent.click(page.getByRole("button", { name: "Unmute", exact: true }));
+  } finally {
+    cleanupSolid();
+    URL.revokeObjectURL(url);
   }
 });
 
@@ -125,11 +155,16 @@ it.each([390, 1100])(
         audioCaption,
       );
       await page.screenshot({ path: `.artifacts/audio-preview/${width}-caption.png` });
+      expect(page.getByRole("button", { name: /^(un)?mute$/i }).all()).toHaveLength(0);
       await expect.element(page.getByText(audioCaption)).toBeVisible();
       await userEvent.click(play);
       await waitForSolid(() => expect(media.currentTime).toBeGreaterThan(0));
       await userEvent.click(page.getByRole("button", { name: "Pause", exact: true }));
       expect(media.paused).toBe(true);
+      const seek = view.container.querySelector<HTMLInputElement>('input[type="range"]')!;
+      seek.value = "1";
+      seek.dispatchEvent(new Event("input", { bubbles: true }));
+      expect(media.currentTime).toBeCloseTo(1, 1);
     } finally {
       cleanupSolid();
       URL.revokeObjectURL(url);

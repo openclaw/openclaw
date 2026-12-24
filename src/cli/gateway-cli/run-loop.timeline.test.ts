@@ -12,6 +12,23 @@ const cleanupOwner = await import("./run-loop-cleanup.js");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(unstubEnvsAndRestoreMocks);
 
+it("records a fence for a CLI update restart without an explicit run ID", async () => {
+  fixture.consumeGatewayRestartIntentPayload.mockResolvedValueOnce({
+    force: true,
+    reason: "update.run",
+  });
+  await fixture.withRunningGateway(async ({ captureSignal, start, exited }) => {
+    captureSignal("SIGUSR2")();
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    captureSignal("SIGINT")();
+    await expect(exited).resolves.toBe(0);
+  });
+  expect(fixture.recordUpdateRestartFence).toHaveBeenCalledExactlyOnceWith(
+    undefined,
+    expect.any(Number),
+  );
+});
+
 it("records the update restart fence on the wall clock the update ledger uses", async () => {
   const wallClock = Date.now.bind(Date);
   vi.spyOn(Date, "now").mockImplementation(() => wallClock() + 10_000);

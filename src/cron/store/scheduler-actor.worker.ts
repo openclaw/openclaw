@@ -225,6 +225,7 @@ function armActor(
   snapshot: CronSchedulerSnapshot,
   jobs: CronJob[],
   nowMs: number,
+  refreshOnly: boolean,
 ): number | undefined {
   clearTimeout(actor.timer);
   actor.timer = undefined;
@@ -243,12 +244,20 @@ function armActor(
       continue;
     }
     enabled = true;
+    const retryAtMs = job.state.admissionDeferred?.retryAtMs;
     if (
+      job.state.queuedAtMs !== undefined &&
+      job.state.restartResume?.phase === "pending" &&
+      retryAtMs !== undefined &&
+      (refreshOnly || retryAtMs > nowMs)
+    ) {
+      nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, Math.max(nowMs, retryAtMs));
+    } else if (
       !hasActiveCronRun(job, false) &&
       !waitsForStartupBatch(actor, job) &&
       hasScheduledNextRunAtMs(job.state.nextRunAtMs)
     ) {
-      const dueAtMs = Math.max(job.state.nextRunAtMs, job.state.admissionDeferred?.retryAtMs ?? 0);
+      const dueAtMs = Math.max(job.state.nextRunAtMs, retryAtMs ?? 0);
       nextWakeAtMs = Math.min(nextWakeAtMs ?? Infinity, cronTimerWakeAtMs(dueAtMs, nowMs));
     }
   }
@@ -290,6 +299,14 @@ function boundedCatchup(
     config.startupDeferredMissedAgentJobDelayMs ??
       DEFAULT_STARTUP_DEFERRED_MISSED_AGENT_JOB_DELAY_MS,
   );
+  const isLateLiveSlot = (job: CronJob) => {
+    const dueAtMs = job.state.nextRunAtMs;
+    return (
+      dueAtMs !== undefined &&
+      dueAtMs <= nowMs &&
+      (lateWake || (options?.liveSinceMs !== undefined && dueAtMs >= options.liveSinceMs))
+    );
+  };
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
       const active = listActiveCronRunReceiptJobIdsInDatabase(db, storeKey);
@@ -342,7 +359,7 @@ function boundedCatchup(
         if (
           config.cronConfig?.skipMissedJobs &&
           isRecurringTimeSchedule(job.schedule) &&
-          !(lateWake && job.state.nextRunAtMs !== undefined && job.state.nextRunAtMs <= nowMs)
+          !isLateLiveSlot(job)
         ) {
           if (
             recomputeJobNextRunAtMs({ state, job, nowMs, deferredNotifications: notifications })
@@ -354,15 +371,6 @@ function boundedCatchup(
         }
       }
       missed.sort((left, right) => (left.state.nextRunAtMs ?? 0) - (right.state.nextRunAtMs ?? 0));
-      const isLateLiveSlot = (job: CronJob) => {
-        const dueAtMs = job.state.nextRunAtMs;
-        return (
-          options?.liveSinceMs !== undefined &&
-          dueAtMs !== undefined &&
-          dueAtMs >= options.liveSinceMs &&
-          dueAtMs <= nowMs
-        );
-      };
       const deferAgentWork = (job: CronJob) =>
         options?.deferAgentWork === true && isAgentWork(job) && !isLateLiveSlot(job);
       const eligible = missed.filter((job) => !deferAgentWork(job));
@@ -480,7 +488,7 @@ export function runCronSchedulerInWorker(
     input.nowMs ??
     (command.type === "cron.schedulerRefresh" ? command.input.options?.nowMs : undefined) ??
     Date.now();
-  const monotonicMs = input.monotonicMs ?? performance.now();
+  const { monotonicMs } = input;
   const wallDeltaMs = actor.lastWallMs === undefined ? 0 : nowMs - actor.lastWallMs;
   const elapsedMonotonicMs =
     actor.lastMonotonicMs === undefined ? 0 : monotonicMs - actor.lastMonotonicMs;
@@ -506,7 +514,6 @@ export function runCronSchedulerInWorker(
     if (userTimezone !== actor.activeHoursUserTimezone) {
       const options = {
         activeHoursUserTimezone: userTimezone,
-        previousActiveHoursUserTimezone: actor.activeHoursUserTimezone,
       };
       if (currentJobs().some((job) => needsCronTimerMaintenance(job, nowMs, options))) {
         collectChanges(
@@ -657,7 +664,14 @@ export function runCronSchedulerInWorker(
     }
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
-  result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);
+  result.nextWakeAtMs = armActor(
+    input.storeKey,
+    actor,
+    snapshot,
+    currentJobs(),
+    nowMs,
+    command.type === "cron.schedulerRefresh",
+  );
   if (
     jobs.size === 0 &&
     !actor.startupBatch &&

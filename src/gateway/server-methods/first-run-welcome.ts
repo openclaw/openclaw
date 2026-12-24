@@ -21,6 +21,7 @@ import {
 } from "../../shared/first-run-welcome.js";
 import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
+import { firstRunWelcomeSessionKey } from "../first-run-welcome-session.js";
 import { resolveGatewayOperatorRoleActor } from "../operator-role-policy.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { resolveOperatorSessionCreation } from "../session-creation-provenance.js";
@@ -57,7 +58,7 @@ export const openFirstRunWelcome = defineValidatedGatewayHandler(
         rowMode: "compact",
       },
     });
-    const sessionKey = `agent:${agentId}:dashboard:welcome`;
+    const sessionKey = firstRunWelcomeSessionKey(agentId);
     if (roster.count) {
       const saved =
         roster.count === 1 && roster.sessions[0]?.key === sessionKey
@@ -147,7 +148,7 @@ export const startFirstRunWelcome = defineValidatedGatewayHandler(
     const agentId = tryResolveSoleAgentId(cfg);
     if (
       !agentId ||
-      sessionKey !== `agent:${agentId}:dashboard:welcome` ||
+      sessionKey !== firstRunWelcomeSessionKey(agentId) ||
       isReservedSystemAgentId(agentId)
     ) {
       respond(true, { started: false });

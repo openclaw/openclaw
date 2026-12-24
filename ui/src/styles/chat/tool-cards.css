@@ -1104,13 +1104,11 @@
   }
 }
 
-@supports (background-clip: text) or (-webkit-background-clip: text) {
-  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-    .chat-activity-group__label--live.text-shimmer {
-      animation:
-        chat-activity-headline-enter 160ms ease-out,
-        text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
-    }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .chat-activity-group__label--live.text-shimmer {
+    animation:
+      chat-activity-headline-enter 160ms ease-out,
+      text-shimmer var(--text-shimmer-duration) var(--text-shimmer-easing) infinite;
   }
 }
 
@@ -1240,6 +1238,42 @@ openclaw-chat-tool-output {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
+}
+
+.chat-sign-in {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+
+.chat-sign-in .field {
+  flex: 1 1 15rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-sign-in .filters {
+  flex: 1 0 100%;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+.chat-sign-in .btn--ghost {
+  margin-inline-end: auto;
+  text-wrap: balance;
+}
+
+.chat-sign-in .primary {
+  flex-shrink: 0;
+}
+
+.chat-permission-card.filters .chat-sign-in {
+  margin-top: 0;
+  margin-inline-start: auto;
+}
+
+.chat-permission-card__heading {
+  overflow-wrap: anywhere;
 }
 
 .chat-permission-card__heading svg {

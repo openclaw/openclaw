@@ -1,9 +1,12 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
+import { hasSessionAutoModelSelection } from "../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveAgentConfig } from "./agent-scope.js";
+import type { ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import {
   createModelVisibilityPolicyWithFallbacks,
@@ -50,6 +53,48 @@ export function createModelVisibilityPolicy(
     allowManifestNormalization: params.allowManifestNormalization ?? false,
     allowPluginNormalization: params.allowPluginNormalization ?? false,
   });
+}
+
+export function needsSelectionCatalog(
+  visibility: ModelVisibilityPolicy,
+  primary: ModelRef | undefined,
+) {
+  return (
+    !visibility.allowAny &&
+    visibility.hasProviderWildcards &&
+    (!primary || !visibility.allowsByWildcard(primary))
+  );
+}
+
+export function allowsStoredModelOverride(
+  visibility: ModelVisibilityPolicy,
+  model: ModelRef,
+  directEntry: Parameters<typeof hasSessionAutoModelSelection>[0],
+) {
+  return (
+    visibility.allows(model) ||
+    (hasSessionAutoModelSelection(directEntry) &&
+      directEntry?.modelOverride?.trim() === model.model &&
+      (!directEntry.providerOverride?.trim() ||
+        normalizeProviderId(directEntry.providerOverride) === normalizeProviderId(model.provider)))
+  );
+}
+
+export function resolveStoredModelReset(params: {
+  visibility: ModelVisibilityPolicy;
+  model: ModelRef;
+  entry?: Parameters<typeof hasSessionAutoModelSelection>[0];
+  locked?: boolean;
+  stale?: boolean;
+  authoritative: boolean;
+}): "keep" | "defer" | "reset" {
+  if (
+    params.locked ||
+    (!params.stale && allowsStoredModelOverride(params.visibility, params.model, params.entry))
+  ) {
+    return "keep";
+  }
+  return params.stale || params.authoritative ? "reset" : "defer";
 }
 
 export type { ModelVisibilityPolicy };

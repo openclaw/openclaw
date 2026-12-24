@@ -1,3 +1,4 @@
+import { lazyModule } from "solid-js";
 import { DEFAULT_SETTINGS_ROUTE } from "../app-navigation.ts";
 import { routeIdFromPath, isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -5,6 +6,8 @@ import type { ShellOwner } from "./app-host.tsx";
 import type { ApplicationContext } from "./context.ts";
 import { connectControlUiFavicon } from "./control-ui-favicon-status.runtime.ts";
 import { trackForegroundActivity } from "./foreground-activity.ts";
+
+const chatMenuWarmup = lazyModule(() => import("../pages/chat/chat-menu-warmup.ts"));
 
 function canPreload(): boolean {
   // SAFETY: Network Information is optional and is not in TypeScript's DOM library.
@@ -160,12 +163,9 @@ export function connectShellIdle(
         }
         seen.add(href);
         const link = document.createElement("link");
-        const entryOnly = key === "chat-session-menu" || key === "sidebar-menus";
-        link.rel = file.endsWith(".css") || entryOnly ? "preload" : "modulepreload";
+        link.rel = file.endsWith(".css") ? "preload" : "modulepreload";
         if (file.endsWith(".css")) {
           link.as = "style";
-        } else if (entryOnly) {
-          link.as = "script";
         }
         link.crossOrigin = "";
         link.fetchPriority = "low";
@@ -194,6 +194,16 @@ export function connectShellIdle(
             links.set(link, finish);
             document.head.append(link);
           }),
+        );
+      }
+      if (key === "chat-next") {
+        loads.push(
+          chatMenuWarmup
+            .preload()
+            .then(({ warmChatMenus }) =>
+              warmChatMenus(context.config.current.openclawIdEnabled === true),
+            )
+            .catch(() => undefined),
         );
       }
       await trackForegroundActivity(Promise.all(loads));

@@ -653,6 +653,14 @@ export async function collectDoctorPreviewNotes(params: {
     })),
   );
 
+  const { repairGoogleAdaptiveConfig } = await import("./google-adaptive-config-repair.js");
+  const googleAdaptivePreview = await repairGoogleAdaptiveConfig(params.cfg, { env });
+  if (googleAdaptivePreview.changes.length > 0) {
+    warnings.push(
+      `Saved "adaptive" thinking on affected Google models should be migrated to preserve prior thinking levels. Run "${params.doctorFixCommand}" to migrate automatically.`,
+    );
+  }
+
   const { repairMergedGatewayOwnerProfile } =
     await import("../../../state/user-profiles-owner-migration.js");
   warnings.push(...repairMergedGatewayOwnerProfile({ env, shouldRepair: false }).warnings);
