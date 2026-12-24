@@ -1,8 +1,4 @@
-import {
-  resolveThinkingDefaultForModel,
-  resolveThinkingSelectionForModel,
-  type ThinkingCatalogResolver,
-} from "../auto-reply/thinking.js";
+import { prepareThinkingPolicy, type ThinkingCatalogResolver } from "../auto-reply/thinking.js";
 import {
   normalizeThinkLevel,
   type ThinkLevel,
@@ -107,23 +103,23 @@ export function resolveConfiguredThinkingDefaultCore(params: {
   );
 }
 
-export function resolveThinkingDefaultCore(params: ThinkingDefaultParams): ThinkLevel {
-  const configured = resolveConfiguredThinkingDefaultCore(params);
-  if (configured) {
-    return configured;
-  }
-  return resolveThinkingDefaultForModel({
+export function prepareModelThinkingPolicy(params: ThinkingDefaultParams) {
+  return prepareThinkingPolicy({
     ...params,
     catalog: params.catalog ?? buildThinkingCatalog(params),
   });
 }
 
+export function resolveThinkingDefaultCore(params: ThinkingDefaultParams): ThinkLevel {
+  return (
+    resolveConfiguredThinkingDefaultCore(params) ??
+    prepareModelThinkingPolicy(params).select().requestedLevel
+  );
+}
+
 export function resolveThinkingSelectionCore(
   params: ThinkingDefaultParams & { level?: ThinkLevel; agentRuntime: string | null | undefined },
 ) {
-  return resolveThinkingSelectionForModel({
-    ...params,
-    level: params.level ?? resolveConfiguredThinkingDefaultCore(params),
-    catalog: params.catalog ?? buildThinkingCatalog(params),
-  });
+  const level = params.level ?? resolveConfiguredThinkingDefaultCore(params);
+  return prepareModelThinkingPolicy(params).select(level);
 }

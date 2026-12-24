@@ -138,6 +138,8 @@ Path rules:
 
 On Talk 21 and later, the agent sees the quoted message's text and author, subject to the context-visibility policy. Quoted files contribute only their caption or filename.
 
+For new incoming replies, the Control UI shows the visible parent’s Talk message ID above the reply. The label contains only the ID and channel name.
+
 ## Inbound file shares
 
 Share the file into the Talk conversation. Uploading it only to Nextcloud Files does not notify the bot.

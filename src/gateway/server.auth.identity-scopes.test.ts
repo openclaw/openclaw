@@ -1071,7 +1071,7 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
   },
 );
 
-test("reads private backgrounds under the native sign-in used over Serve", async () => {
+test("keeps Serve backgrounds scoped to the verified profile", async () => {
   const login = "background@example.com";
   testTailscaleWhois.value = { login, name: "Background reader" };
   await configureTailscale();
@@ -1108,9 +1108,17 @@ test("reads private backgrounds under the native sign-in used over Serve", async
         fetch(url, { headers: { ...headers, authorization: `Bearer ${deviceToken}` } });
       expect((await read()).status).toBe(200);
       if (!token) {
-        expect((await fetch(url, { headers })).status).toBe(403);
-        testTailscaleWhois.value = { login: "other@example.com", name: "Other reader" };
+        expect((await fetch(url, { headers })).status).toBe(200);
+
+        const other = "other@example.com";
+        testTailscaleWhois.value = { login: other, name: "Other reader" };
         expect((await read()).status).toBe(401);
+        const admin = await tailscale(other, { prePairDevice: false, scopes: ["operator.admin"] });
+        expectScopes(admin.connected, ["operator.admin"]);
+        const foreign = await fetch(url, {
+          headers: { ...headers, "tailscale-user-login": other },
+        });
+        expect(foreign.status).toBe(404);
       }
     }
   });

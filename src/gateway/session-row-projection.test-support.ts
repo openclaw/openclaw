@@ -32,6 +32,7 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import { createSessionRowChildVisibility } from "./session-row-child-visibility.js";
+import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
 import { createSessionRowModelFactsReader } from "./session-row-projection-materialize.js";
 import {
   create as createSessionRow,
@@ -302,6 +303,7 @@ export function createSessionRowProjectionFixture(params: {
     return sortSessionRows(selected, query.sortBy);
   };
   const projection: SessionRowProjection = {
+    configRefresh: false,
     readRestoredCompletion: () => undefined,
     readSidebarMoveAncestors: () =>
       readLinkedAncestorIds(
@@ -419,8 +421,15 @@ export function createSessionRowProjectionFixture(params: {
     },
     ensureMaterialized: () => Promise.resolve(),
     prepareSelection: () => undefined,
-    withSelectionPreparation: (consume) => consume(),
+    withSelectionPreparation: (consume, environmentId) =>
+      environmentId
+        ? createSessionRowPlacementProjection(undefined, () => undefined).withDeviceFilter(
+            environmentId,
+            consume,
+          )
+        : consume(),
     needsSelectionPreparation: () => false,
+    needsEntryPreparation: () => false,
     prepareMembership: () => Promise.resolve(),
     needsMembershipPreparation: () => false,
     sessionGroupTargets: () => {

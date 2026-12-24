@@ -66,6 +66,25 @@ vi.mock("../../../../src/node-host/node-worker-supervisor.js", () => ({
   createNodeWorkerSupervisor: () => ({ initialize: async () => {}, close: async () => {} }),
 }));
 
+const review = vi.hoisted(() => ({
+  steps: [] as { step: string; clients: number }[],
+  clientCount: (): number => 0,
+}));
+vi.mock("../../../../src/node-host/startup-state-readiness.js", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("../../../../src/node-host/startup-state-readiness.js")
+  >()),
+  ensureNodeHostStateReady: async () => {
+    review.steps.push({ step: "credentials", clients: review.clientCount() });
+  },
+}));
+vi.mock("../../../../src/node-host/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/node-host/config.js")>()),
+  configureNodeHost: async () => {
+    review.steps.push({ step: "config", clients: review.clientCount() });
+  },
+}));
+
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   beforeEach(({ onTestFinished: afterTest }) => afterTest(cleanup)),
 );
@@ -113,6 +132,59 @@ function settlementFixture() {
     },
   };
 }
+
+it.each([
+  { commands: ["system.run"], prepared: ["credentials", "config"] },
+  { commands: [], prepared: [] },
+])("prepares state before the first connection for $commands", async ({ commands, prepared }) => {
+  review.steps.length = 0;
+  const operator = new GatewayClient({});
+  transport.clients.at(-1)!.request.mockResolvedValue({
+    nodes: [
+      {
+        nodeId: "paired-fixture-node",
+        approvalState: "approved",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+        commands,
+      },
+    ],
+  });
+  const clientsBefore = transport.clients.length;
+  review.clientCount = () => transport.clients.length - clientsBefore;
+  const host = await createPairedNodeWorkerHost({
+    gateway: {
+      wsUrl: "ws://fixture.invalid",
+      token: "fixture-token",
+      runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
+    },
+    operator,
+    root: tempDirs.make("openclaw-paired-node-state-"),
+    pluginRuntime: {
+      manifest: { caps: [], commands },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: () => ({
+        invoke: async () => {},
+        handleInput: () => {},
+        cancel: () => {},
+        setLocalMcpAllowed: () => {},
+        cancelAll: async () => {},
+        tryPauseForUpdate: async () => true,
+        localAgentSessionConfig: () => undefined,
+        resumeAfterUpdate: () => {},
+        updateGatewayConnection: () => {},
+        close: async () => {},
+      }),
+    },
+  });
+  onTestFinished(async () => await host.stop());
+  expect(review.steps).toEqual(prepared.map((step) => ({ step, clients: 0 })));
+  expect(review.clientCount()).toBeGreaterThan(0);
+});
 
 it("gates inventory on current hello, propagates failures, and retires removed nodes", async () => {
   const operator = new GatewayClient({});

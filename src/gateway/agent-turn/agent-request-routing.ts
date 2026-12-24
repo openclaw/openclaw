@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+  type ErrorShape,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { isExecApprovalFollowupSessionRebound } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import {
   resolveExistingSessionKeyForRequest,
@@ -8,6 +12,7 @@ import {
 import { resolveExplicitAgentSessionKey } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { emitDiagnosticEvent } from "../../infra/diagnostic-events.js";
+import { isPendingChatRecovery } from "../../infra/operator-authority-error.js";
 import { resolveAgentExplicitRecipientSession } from "../../infra/outbound/agent-delivery.js";
 import { classifySessionKeyShape } from "../../routing/session-key.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
@@ -52,6 +57,9 @@ export async function prepareAgentRequestRouting(params: {
     sessionId?: string;
   }) => void;
   clearDedupe: () => void;
+  authorizeSession: (
+    loaded: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
+  ) => Promise<ErrorShape | null | undefined>;
   assertCurrent?: () => void;
 }) {
   const rejectInvalidRequest = (message: string): undefined => {
@@ -161,6 +169,7 @@ export async function prepareAgentRequestRouting(params: {
   let loaded: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>> | undefined;
   if (requestedSessionKey) {
     params.reserveDedupe(requestedSessionKey, agentId);
+    let recoveryPending: Error | undefined;
     try {
       if (agentId) {
         await waitForAgentInputAdmission(agentId, {
@@ -168,6 +177,12 @@ export async function prepareAgentRequestRouting(params: {
           sessionKey: requestedSessionKey,
           signal: params.admissionSignal,
           owner: params.context.resolveGatewayContext?.()?.agentDatabaseStartup,
+          rejectWhileAccessUnavailable: true,
+        })?.catch((error: unknown) => {
+          if (!(error instanceof Error) || !isPendingChatRecovery(error)) {
+            throw error;
+          }
+          recoveryPending = error;
         });
       }
       loaded = await loadGatewaySessionEntryReadOnlyInWorker({
@@ -178,6 +193,15 @@ export async function prepareAgentRequestRouting(params: {
         excludeInternalEffects: true,
         assertActive: params.assertCurrent,
       });
+      if (recoveryPending) {
+        const refusal = await params.authorizeSession(loaded);
+        if (refusal) {
+          params.clearDedupe();
+          params.respond(false, undefined, refusal);
+          return undefined;
+        }
+        throw recoveryPending;
+      }
       const unavailable = respondUnavailableAgentSession({
         loaded,
         requestedSessionId,

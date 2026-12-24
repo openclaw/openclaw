@@ -291,6 +291,7 @@ it("warns once per node and distinct withheld command set across reconnects", as
   const commands = ["ollama.chat", "ollama.models"];
   expect(await connect("withheld-a", commands)).toEqual(commands);
   expect(await connect("withheld-a", commands.toReversed())).toEqual(commands.toReversed());
+  expect(await connect("self-update", ["node.update.v1"])).toEqual(["node.update.v1"]);
   expect(await connect("withheld-a", [...commands, "ollama.chat"])).toEqual([
     ...commands,
     "ollama.chat",

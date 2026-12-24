@@ -33,10 +33,11 @@ import { copyToolGrant } from "../../tool-policy-shared.js";
 import { resolveLiveToolResultMaxChars } from "../../tool-result-limits.js";
 import { createToolTerminalObserver } from "../../tool-terminal-outcome.js";
 import { preparePluginHarnessWorkspace, resolveHarnessWorkspace } from "../../workspace-sandbox.js";
+import { appendRecreatedNotice, settleRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { log } from "../logger.js";
 import { remapExplicitSkillSelectionPath, remapSkillReferencePaths } from "../sandbox-skills.js";
 import { preparePluginHarnessSkills } from "../skill-runtime.js";
-import { mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import { readDispatchAccessPrograms } from "./access-program.js";
 import { createAttemptContinuationRetryCount } from "./attempt-continuation-retry.js";
 import { withPreparedEmbeddedGatewayTools } from "./attempt-gateway-tools.js";
@@ -102,8 +103,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
+  const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
+  delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
@@ -154,6 +155,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   if (!input.startupStagesEmitted) {
     startupStages.mark(EMBEDDED_RUN_ATTEMPT_DISPATCH_STAGE.prompt);
   }
+  const preparedThinking =
+    runtime.thinking.kind === "resolved"
+      ? prepareEmbeddedThinking(runtime.thinking.level, effectiveModel)
+      : undefined;
   const runtimePlan = buildAgentRuntimePlan({
     provider,
     modelId,
@@ -170,10 +175,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     workspaceDir,
     agentDir,
     agentId: workspaceResolution.agentId,
-    thinkingLevel:
-      runtime.thinking.kind === "native"
-        ? undefined
-        : mapThinkingLevelForProvider(runtime.thinking.level, effectiveModel),
+    thinkingLevel: preparedThinking?.providerThinkingLevel,
     extraParamsOverride: { ...params.streamParams, fastMode: attemptFastMode },
     cyberAccessPrograms,
     permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
@@ -305,6 +307,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   assertRequiredPlacementSandbox(sessionId, Boolean(nativePlacement?.sandbox));
   assertActiveRun();
   const pluginWorkspace = placement?.workspace;
+  const runtimeContextFragments = appendRecreatedNotice(params, pluginWorkspace?.workspaceNotice);
   const continuationRetryCount = createAttemptContinuationRetryCount(
     params,
     runtime,
@@ -445,7 +448,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
         }
       : undefined;
   const attemptBase = {
-    ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
+    ...(preserveActiveTurn && { preserveActiveTurn }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
     projectMemoryBudget: runInput.projectMemoryBudget,
     bindWatchdogAttempt: attemptControls.bindWatchdogAttempt,
@@ -660,7 +663,14 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     deferTerminalLifecycle: params.deferTerminalLifecycle ?? params.deferTerminalLifecycleEnd,
     onDeferredLifecycleOwner: params.onDeferredLifecycleOwner,
     onDeferredLifecycleAbort: params.onDeferredLifecycleAbort,
-    onExecutionPhase: params.onExecutionPhase,
+    onExecutionPhase: pluginWorkspace
+      ? (info) => {
+          if (info.phase === "turn_accepted" || info.phase === "model_call_started") {
+            settleRecreatedNotice(params.sessionKey, { ...params, runtimeContextFragments });
+          }
+          params.onExecutionPhase?.(info);
+        }
+      : params.onExecutionPhase,
     ...promptAdditions,
     extraSystemPromptTurnContext: params.extraSystemPromptTurnContext,
     preparedTtsPreferences: params.preparedTtsPreferences,
@@ -719,7 +729,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     forceMessageTool: params.forceMessageTool,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
     internalEvents: params.internalEvents,
-    runtimeContextFragments: params.runtimeContextFragments,
+    runtimeContextFragments,
     bootstrapPromptWarningSignaturesSeen: input.bootstrapPromptWarningSignaturesSeen,
     bootstrapPromptWarningSignature: input.bootstrapPromptWarningSignaturesSeen.at(-1),
     suppressNextUserMessagePersistence,
@@ -759,6 +769,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
       : {
           ...attemptBase,
           thinkLevel: runtime.thinking.level,
+          ...(!runtime.pluginHarnessOwnsTransport ? { preparedThinking } : {}),
           ...(runtime.pluginHarnessOwnsTransport &&
           params.thinkLevel !== undefined &&
           params.thinkingExplicit !== false
@@ -848,6 +859,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   continuationRetryCount.applyTo(rawAttempt);
   return {
     dispatchedAttempt: { rawAttempt, preparedAttempt: attemptParams },
+    runtime,
+    providerThinkingLevel: preparedThinking?.providerThinkingLevel,
     runtimePlan,
     startupStagesEmitted: true,
   };

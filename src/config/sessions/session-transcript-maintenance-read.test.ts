@@ -207,7 +207,7 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
         operation: "code-mode-store",
         leafEntryId: leaf.id,
       }).store;
-    expect(replay()?.writes.get("key")).toEqual({ value: body, networkContent: true });
+    expect(replay()?.writes.get(null)?.get("key")).toEqual({ value: body, networkContent: true });
 
     const legacyPayload = prepareTranscriptPayload(database.db, JSON.stringify(compressed));
     assert(legacyPayload.navigation_json);
@@ -263,7 +263,9 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
     );
     try {
       expect(replay()).toEqual({
-        writes: new Map([["key", { value: body + isolated.id, networkContent: true }]]),
+        writes: new Map([
+          [null, new Map([["key", { value: body + isolated.id, networkContent: true }]])],
+        ]),
         incremental: false,
       });
       expect(reads.counts.bodies).toBe(2);
@@ -385,7 +387,7 @@ it("reads only append work and rejects later checkpoints across branches and adm
         checkpoint: previous,
       });
     const first = read(oldLeaf);
-    expect(first.store?.writes.get("key")).toEqual({
+    expect(first.store?.writes.get(null)?.get("key")).toEqual({
       value: "before admission",
       networkContent: true,
     });
@@ -412,7 +414,9 @@ it("reads only append work and rejects later checkpoints across branches and adm
       );
       const future = read(futureLeaf, checkpoint(afterMessage, user));
       expect(future.store).toEqual({
-        writes: new Map([["key", { value: "after admission", networkContent: true }]]),
+        writes: new Map([
+          [null, new Map([["key", { value: "after admission", networkContent: true }]])],
+        ]),
         incremental: true,
       });
       const fenced = runWithSessionTranscriptReadFence(
@@ -420,11 +424,15 @@ it("reads only append work and rejects later checkpoints across branches and adm
         () => read(oldLeaf, checkpoint(future, futureLeaf)),
       );
       expect(fenced.store).toEqual({
-        writes: new Map([["key", { value: "before admission", networkContent: true }]]),
+        writes: new Map([
+          [null, new Map([["key", { value: "before admission", networkContent: true }]])],
+        ]),
         incremental: false,
       });
       expect(fenced.version?.rawSeq).toBe(anchor.rawSeq - 1);
-      expect(read(futureLeaf, checkpoint(fenced, oldLeaf)).store?.writes.get("key")).toEqual({
+      expect(
+        read(futureLeaf, checkpoint(fenced, oldLeaf)).store?.writes.get(null)?.get("key"),
+      ).toEqual({
         value: "after admission",
         networkContent: true,
       });
@@ -437,8 +445,13 @@ it("reads only append work and rejects later checkpoints across branches and adm
       const branch = read(branchLeaf, checkpoint(future, futureLeaf));
       expect(branch.store).toEqual({
         writes: new Map([
-          ["key", { value: "before admission", networkContent: true }],
-          ["branch", { value: "selected", networkContent: false }],
+          [
+            null,
+            new Map([
+              ["key", { value: "before admission", networkContent: true }],
+              ["branch", { value: "selected", networkContent: false }],
+            ]),
+          ],
         ]),
         incremental: false,
       });
@@ -452,8 +465,13 @@ it("reads only append work and rejects later checkpoints across branches and adm
       const exhausted = read(latestLeaf, checkpoint(branch, branchLeaf));
       expect(exhausted.store).toEqual({
         writes: new Map([
-          ["key", { value: "after long suffix", networkContent: true }],
-          ["branch", { value: "selected", networkContent: false }],
+          [
+            null,
+            new Map([
+              ["key", { value: "after long suffix", networkContent: true }],
+              ["branch", { value: "selected", networkContent: false }],
+            ]),
+          ],
         ]),
         incremental: false,
       });

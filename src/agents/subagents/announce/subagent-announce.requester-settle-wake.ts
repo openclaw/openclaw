@@ -4,6 +4,7 @@ import { getRuntimeConfig } from "../../../config/config.js";
 import { runWithMainThreadTaskStep } from "../../../infra/main-thread-stall.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
 import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
+import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
@@ -69,6 +70,7 @@ import {
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
   isRequesterSettleDeliveryClosed,
+  isStaleRequesterWake,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -343,6 +345,15 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     const requesterEntry = requester.entry;
     if (!hasUsableSessionEntry(requesterEntry)) {
       return false;
+    }
+    if (params.isRecovering && settledBatch.some(params.isRecovering)) {
+      const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
+      if (stale.length > 0) {
+        if (params.isSourceCurrent() && isBatchCurrent()) {
+          await completeBatch(stale, selectedState);
+        }
+        return false;
+      }
     }
 
     const completionRows = currentCompletionRows(settledBatch);
@@ -645,6 +656,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (
       !settledDelivery.delivered &&
       (delivery.reason === "gateway_restarting" ||
+        // Shutdown can reject a prepared dispatch without labeling it as a restart.
+        // Leave it pending so recovery does not replay a result already added to history.
+        isGatewayRestartDraining() ||
         (await settleRevokedBatch()) ||
         delivery.path === "queued")
     ) {

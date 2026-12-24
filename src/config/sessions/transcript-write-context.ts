@@ -500,9 +500,9 @@ export function captureOwnedTranscriptWriteAssertion(
   );
 }
 
-export function captureOwnedTranscriptSenderAssertion(sessionKey: string) {
+export function captureOwnedTranscriptSenderAssertion(receiverSessionKey: string) {
   const target = ownedTranscriptWriteContext.getStore()?.sessionTarget;
-  return target?.sessionKey === sessionKey
+  return target && target.sessionKey !== receiverSessionKey
     ? captureOwnedTranscriptWriteAssertion(target)
     : undefined;
 }
@@ -521,6 +521,33 @@ export function withOwnedSessionTranscriptWriterFence<T extends SessionTranscrip
     return { ...scope, ...fence, expectedOwner: { ...expectedOwner } };
   }
   return fence ? { ...scope, ...fence } : scope;
+}
+
+export type SessionTranscriptWriterValidation = Pick<
+  SessionTranscriptWriteTarget,
+  "expectedLifecycleRevision" | "expectedWriterRunId" | "expectedOwner"
+>;
+
+export function getEffectiveSessionTranscriptWriterValidation(
+  scope: SessionTranscriptWriteTarget,
+): SessionTranscriptWriterValidation | undefined {
+  const fenced = withOwnedSessionTranscriptWriterFence(scope);
+  if (
+    fenced.expectedWriterRunId === undefined &&
+    fenced.expectedLifecycleRevision === undefined &&
+    fenced.expectedOwner === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(fenced.expectedWriterRunId !== undefined
+      ? { expectedWriterRunId: fenced.expectedWriterRunId }
+      : {}),
+    ...(fenced.expectedLifecycleRevision !== undefined
+      ? { expectedLifecycleRevision: fenced.expectedLifecycleRevision }
+      : {}),
+    ...(fenced.expectedOwner !== undefined ? { expectedOwner: { ...fenced.expectedOwner } } : {}),
+  };
 }
 
 export async function runWithOwnedSessionTranscriptWrite<T>(

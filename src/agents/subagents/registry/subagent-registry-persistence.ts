@@ -411,6 +411,90 @@ async function commitRows<T>(
   });
 }
 
+export function createSubagentRetirementBatch(context: OpenClawStateWorkerContext) {
+  const start = () => {
+    const postimages = new Map<string, SubagentRunRecord>();
+    const guards = new Map<string, () => void>();
+    const failures = new Map<string, unknown>();
+    const assertCurrent = () => {
+      for (const [runId, guard] of guards) {
+        try {
+          guard();
+        } catch (error) {
+          failures.set(runId, error);
+        }
+      }
+      if (failures.size) {
+        throwCollectedErrors([...failures.values()], "Subagent retirement guards failed");
+      }
+    };
+    const committed = Promise.resolve().then(() => {
+      pending = undefined;
+      return commitRows(
+        { value: undefined, postimages },
+        context,
+        {
+          assertDatabase: () => assertSubagentRegistryWriteSourceCurrent(context),
+          assertCurrent,
+        },
+        subagentRuns,
+      );
+    });
+    return { postimages, guards, failures, committed };
+  };
+  let pending: ReturnType<typeof start> | undefined;
+  return {
+    context,
+    async commit<T>(
+      this: void,
+      planned: SubagentRunMutation<T>,
+      authority: SubagentRegistryWriteAuthority,
+    ) {
+      const row = planned.postimages?.values().next().value;
+      if (
+        !row ||
+        planned.postimages?.size !== 1 ||
+        planned.terminalEvents ||
+        planned.terminalRows ||
+        planned.rekeys
+      ) {
+        return commitRows(planned, context, authority, subagentRuns);
+      }
+      let receipt: SubagentRunMutationReceipt<undefined>;
+      for (;;) {
+        const batch = (pending ??= start());
+        batch.guards.set(row.runId, authority.assertCurrent);
+        batch.postimages.set(row.runId, row);
+        try {
+          receipt = await batch.committed;
+          break;
+        } catch (error) {
+          if (
+            !(error instanceof SubagentRegistryWriteError) ||
+            error.outcome !== "not-committed" ||
+            !batch.failures.size
+          ) {
+            throw error;
+          }
+          if (batch.failures.has(row.runId)) {
+            throw new SubagentRegistryWriteError("not-committed", batch.failures.get(row.runId));
+          }
+        }
+      }
+      const committed = receipt.postimages?.get(row.runId);
+      if (!committed) {
+        throw new SubagentRegistryCommitReceiptError(new Error("Missing retirement row"));
+      }
+      return {
+        value: planned.value,
+        postimages: new Map([[row.runId, committed]]),
+      };
+    },
+  };
+}
+
+export type SubagentRetirementBatch = ReturnType<typeof createSubagentRetirementBatch>;
+
 export async function mutateSubagentRuns<P extends SubagentRunMutation<unknown>>(
   selectedRunIds: readonly string[],
   plan: (rows: ReadonlyMap<string, SubagentRunRecord>) => P,

@@ -21,6 +21,7 @@ import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+import * as gateway from "./tools/in-process-gateway.js";
 
 vi.mock("../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tts/tts-settings.js")>()),
@@ -173,6 +174,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(await prompt("workspace:another-agent")).not.toContain(hint);
     expect(await prompt(website.id)).not.toContain(hint);
     expect(await prompt(undefined, [])).not.toContain(hint);
+    vi.spyOn(gateway, "getInProcessGatewayToolContext").mockReturnValue({
+      startupRequiredAgentId: "main",
+    } as ReturnType<typeof gateway.getInProcessGatewayToolContext>);
+    expect(await prompt(undefined, ["session_project", "sessions_create"])).toContain(
+      "call sessions_create with its projectId",
+    );
+    expect(await prompt()).toContain("call session_project with action move");
   });
 
   it.each([
