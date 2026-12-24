@@ -5,12 +5,18 @@ describe("normalizeActiveSummary", () => {
   it.each([
     "The search returned unrelated notes. NONE",
     "I found only an old preference\r\n  NONE.  ",
+    "The notes do not help. **NONE**",
+    "The notes do not help.\n\n`NONE`",
+    "The notes do not help.\n*NONE*.",
+    "The notes do not help.\nNONE:",
   ])("respects a final standalone NONE response: %s", (summary) => {
     expect(normalizeActiveSummary(summary)).toBeNull();
   });
 
   it.each([
     "The user's preferred value is NONE.",
+    "The user set the fallback to **NONE**",
+    "Allowed values are `AUTO` and `NONE`.",
     "Fallback values: NONE",
     "The file is named profile.NONE",
     "Remaining allergies: none.",

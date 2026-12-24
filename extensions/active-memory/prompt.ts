@@ -265,7 +265,7 @@ export function normalizeActiveSummary(rawReply: string): string | null {
   if (
     NO_RECALL_VALUES.has(singleLine.toLowerCase()) ||
     // A helper may explain its decision before giving the requested NONE on its own.
-    /(?:^|\n[ \t]*|[.!?]\s+)NONE[.!]?$/u.test(trimmed) ||
+    /(?:^|\n[ \t]*|[.!?]\s+)[*_`]*NONE[*_`.!:]*$/u.test(trimmed) ||
     TIMEOUT_BOILERPLATE_PATTERNS.some((pattern) => pattern.test(singleLine)) ||
     ASSISTANT_CHITCHAT_PATTERNS.some((pattern) => pattern.test(singleLine))
   ) {
