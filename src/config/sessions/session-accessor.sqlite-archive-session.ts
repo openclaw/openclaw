@@ -4,13 +4,8 @@ import path from "node:path";
 import { MessageChannel, type Worker } from "node:worker_threads";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import {
-  createWorkerIdleTimers,
-  isWorkerIdleForPressure,
-  WorkerTaskError,
-} from "@openclaw/worker-runtime";
+import { createWorkerIdleTimers, isWorkerIdleForPressure } from "@openclaw/worker-runtime";
 import { markWorkerRetirement } from "../../infra/worker-cpu.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
@@ -31,8 +26,7 @@ import type {
 } from "./session-accessor.sqlite-archive-types.js";
 import {
   joinSqliteArchiveWorkerCleanup,
-  SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
-  watchSqliteWorkerSettlement,
+  startSqliteArchiveDeadline,
 } from "./session-accessor.sqlite-archive-worker-lifetime.js";
 import type {
   SqliteMutationWorkerTransport,
@@ -204,17 +198,13 @@ class ArchiveSession {
       createWorker,
       (connection) =>
         new Promise<SqliteArchiveSessionResponse>((resolve, reject) => {
-          const deadline = setTimeout(() => {
-            connection.failure ??= new WorkerTaskError(
-              "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
-              "timeout",
-            );
-            createSubsystemLogger("session-sqlite").warn(connection.failure.message);
-            watchSqliteWorkerSettlement(connection.exited);
-            void connection.worker.terminate().catch(() => {});
-          }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+          const deadline = startSqliteArchiveDeadline(
+            connection.worker,
+            connection.exited,
+            (error) => (connection.failure ??= error),
+          );
           const cleanup = () => {
-            clearTimeout(deadline);
+            deadline.clear();
             connection.worker.off("message", receive);
             connection.worker.off("exit", exit);
           };

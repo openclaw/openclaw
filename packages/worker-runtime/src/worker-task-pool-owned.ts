@@ -2,6 +2,7 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createRetainedOperation, type RetainedOperation } from "./retained-operation.js";
+import { startRunningDeadline } from "./running-deadline.js";
 import { WorkerTaskError } from "./worker-task-error.js";
 import type {
   Slot,
@@ -295,17 +296,15 @@ export function armWorkerTaskTimeout<Input, Output>(
   if (timeoutMs === undefined || (from && (task.options.timeoutFrom ?? "enqueue") !== from)) {
     return;
   }
-  clearTimeout(task.timer);
-  const now = performance.now();
-  task.deadline = Math.min(
+  const callerRemainingMs =
     task.options.hostTimeout !== "owner" && task.options.timeoutMs !== undefined
-      ? (task.deadline ??
-          (task.options.timeoutFrom === "dispatch" ? now : task.enqueuedAt) +
-            resolveTimerTimeoutMs(task.options.timeoutMs, 60_000))
-      : Infinity,
-    now + resolveTimerTimeoutMs(timeoutMs, 60_000),
+      ? task.deadline?.remainingMs()
+      : undefined;
+  task.deadline?.clear();
+  task.deadline = startRunningDeadline(
+    Math.min(callerRemainingMs ?? Infinity, resolveTimerTimeoutMs(timeoutMs, 60_000)),
+    () => onTimeout(task),
   );
-  task.timer = setTimeout(onTimeout, Math.max(0, task.deadline - now), task);
 }
 
 export function expireWorkerTasks<Input, Output>(
@@ -313,10 +312,9 @@ export function expireWorkerTasks<Input, Output>(
   slots: ReadonlySet<Slot<Input, Output>>,
   expire: (task: Task<Input, Output>) => void,
 ): void {
-  const now = performance.now();
   const pending = [...queue, ...[...slots].flatMap((slot) => (slot.task ? [slot.task] : []))];
   for (const task of pending) {
-    if (!task.done && task.deadline !== undefined && now >= task.deadline) {
+    if (!task.done && task.deadline?.expired()) {
       expire(task);
     }
   }

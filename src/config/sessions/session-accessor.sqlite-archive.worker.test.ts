@@ -5,11 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import type { Compilable } from "kysely";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { freezeProcess } from "../../../test/helpers/process-freeze.js";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { recordAcpParentStreamEventsForTest as recordAcpParentStreamEvents } from "../../agents/subagents/spawn/acp-parent-stream-store.sqlite.test-support.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { listUsageCountedTranscriptStats } from "../../infra/session-cost-usage-collection.test-support.js";
+import * as workerCpu from "../../infra/worker-cpu.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -32,6 +34,7 @@ import {
   replaceSessionEntry,
 } from "./session-accessor.js";
 import { writeTranscriptArchive } from "./session-accessor.sqlite-archive-artifact.js";
+import { withSqliteTranscriptArchiveSession } from "./session-accessor.sqlite-archive-session.js";
 import { materializeSessionStateDeletePlans } from "./session-accessor.sqlite-archive.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
 import { deleteMaterializedSessionStatePlans } from "./session-accessor.sqlite-lifecycle-state.js";
@@ -199,6 +202,48 @@ describe("SQLite transcript archive worker", () => {
       zstdDecompressSync(Buffer.from(archive?.bytes ?? new Uint8Array())).toString("utf8"),
     ).toBe(jsonl(events));
   });
+
+  it.each([false, true])(
+    "archives a transcript through a process freeze (retained worker: %s)",
+    async (retained) => {
+      const sessionId = "frozen-archive-session";
+      await seed(sessionId);
+      const plans = [plan(sessionId)];
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      let frozen = 0;
+      const freeze = () => {
+        frozen++;
+        freezeProcess(600_000);
+      };
+      const spawn = workerCpu.createCpuTrackedWorker;
+      const creation = vi
+        .spyOn(workerCpu, "createCpuTrackedWorker")
+        .mockImplementation((...args) => {
+          const worker = spawn(...args);
+          if (retained) {
+            const post = worker.postMessage.bind(worker);
+            vi.spyOn(worker, "postMessage").mockImplementationOnce((message, transfer) => {
+              post(message, transfer);
+              freeze();
+            });
+          } else {
+            queueMicrotask(freeze);
+          }
+          return worker;
+        });
+      try {
+        const archive = () => materializeSessionStateDeletePlans(plans);
+        const materialized = await (retained
+          ? withSqliteTranscriptArchiveSession(database(), archive)
+          : archive());
+        expect(frozen).toBe(1);
+        expect(materialized[0]?.archive?.bytes.byteLength).toBeGreaterThan(0);
+      } finally {
+        creation.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("caps private sessions across the archive byte limit without truncating their archives", async () => {
     const largeContent = "x".repeat(33 * 1024 * 1024);

@@ -3,6 +3,7 @@ import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { expect, it, vi } from "vitest";
+import { freezeProcess } from "../../../test/helpers/process-freeze.js";
 import * as lookup from "../../gateway/session-utils-store-lookup.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
@@ -501,6 +502,30 @@ it("bounds the capacity wait and keeps the pool's retry hint", async () => {
     await expect(pending).rejects.toBe(overloaded);
     expect(run).toHaveBeenCalledTimes(1);
     await outcome;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps waiting for capacity through a process freeze", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const capacity = createDeferredCore();
+    const run = vi
+      .fn()
+      .mockResolvedValue("read")
+      .mockRejectedValueOnce(
+        new WorkerTaskError("worker task capacity reached", "overloaded", {
+          capacityAvailable: capacity.promise,
+        }),
+      );
+    const pending = preparation.runSessionReadWithCapacityWait(run);
+    void pending.catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    freezeProcess(60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    capacity.resolve();
+    await expect(pending).resolves.toBe("read");
   } finally {
     vi.useRealTimers();
   }

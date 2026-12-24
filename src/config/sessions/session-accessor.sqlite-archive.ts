@@ -2,7 +2,6 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId, type Worker } from "node:worker_threads";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import { WorkerTaskError } from "@openclaw/worker-runtime";
 import {
   getDatabaseEngineInput,
   getDatabaseEngineSelection,
@@ -48,9 +47,8 @@ import type {
 } from "./session-accessor.sqlite-archive-types.js";
 import {
   joinSqliteArchiveWorkerCleanup,
+  startSqliteArchiveDeadline,
   trackSqliteArchiveWorkerCleanup,
-  watchSqliteWorkerSettlement,
-  SQLITE_ARCHIVE_TASK_TIMEOUT_MS,
 } from "./session-accessor.sqlite-archive-worker-lifetime.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import { sqliteSessionStateDeleteSnapshotsEqual } from "./session-accessor.sqlite-delete-snapshot.js";
@@ -157,19 +155,10 @@ function spawnSqliteTranscriptArchiveWorkerOperation<Result>(
   return new Promise((resolve, reject) => {
     let results: Result[] | undefined;
     let workerError: Error | undefined;
-    const deadline = setTimeout(() => {
-      workerError ??= new WorkerTaskError(
-        "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
-        "timeout",
-      );
-      createSubsystemLogger("session-sqlite").warn(workerError.message);
-      watchSqliteWorkerSettlement(
-        new Promise<void>((done) => {
-          worker.once("exit", () => done());
-        }),
-      );
-      void worker.terminate().catch(() => {});
-    }, SQLITE_ARCHIVE_TASK_TIMEOUT_MS);
+    const exited = new Promise<void>((done) => {
+      worker.once("exit", () => done());
+    });
+    const deadline = startSqliteArchiveDeadline(worker, exited, (error) => (workerError ??= error));
     worker.on("message", (message: { results: Result[]; type: string }) => {
       if (message.type === params.expectedMessageType) {
         (results ??= []).push(...message.results);
@@ -179,7 +168,7 @@ function spawnSqliteTranscriptArchiveWorkerOperation<Result>(
       workerError ??= toStringifiedError(error);
     });
     worker.once("exit", (code) => {
-      clearTimeout(deadline);
+      deadline.clear();
       worker.removeAllListeners();
       void Promise.resolve(joinSqliteArchiveWorkerCleanup(worker)).then(
         () => {

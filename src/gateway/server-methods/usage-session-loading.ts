@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { startRunningDeadline } from "@openclaw/worker-runtime";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { UsageOverviewLoad } from "../../infra/session-cost-usage-overview-load.js";
@@ -328,7 +329,7 @@ export async function runWithUsageRequestBudget<T>(
     caller.beginClose(parent.reason);
     data.beginClose(parent.reason);
   };
-  const timer = setTimeout(() => data.beginClose(exhausted), 15_000).unref();
+  const deadline = startRunningDeadline(15_000, () => data.beginClose(exhausted), { unref: true });
   parent.addEventListener("abort", cancel, { once: true });
   if (parent.aborted) {
     cancel();
@@ -362,7 +363,7 @@ export async function runWithUsageRequestBudget<T>(
   try {
     return await trackAsyncWork(() => caller.track(() => run(budget)));
   } finally {
-    clearTimeout(timer);
+    deadline.clear();
     if (options.cancelOnReply) {
       data.beginClose();
     }

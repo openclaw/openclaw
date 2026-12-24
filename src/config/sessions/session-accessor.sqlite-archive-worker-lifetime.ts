@@ -1,6 +1,11 @@
 import fs from "node:fs/promises";
 import type { Worker } from "node:worker_threads";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import {
+  startRunningDeadline,
+  WorkerTaskError,
+  type RunningDeadline,
+} from "@openclaw/worker-runtime";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 
 export const SQLITE_ARCHIVE_TASK_TIMEOUT_MS = 180_000;
@@ -8,7 +13,7 @@ export const SQLITE_WORKER_RETIREMENT_GRACE_MS = 5_000;
 
 export function watchSqliteWorkerSettlement(settlement: Promise<unknown>, taskTimeoutMs = 0): void {
   let pending = true;
-  const deadline = setTimeout(() => {
+  const recover = () => {
     void import("../../infra/gateway-native-worker-recovery.js")
       .then(({ requestGatewayNativeWorkerRecovery }) =>
         requestGatewayNativeWorkerRecovery({ isCurrent: () => pending }),
@@ -20,13 +25,35 @@ export function watchSqliteWorkerSettlement(settlement: Promise<unknown>, taskTi
             `Native SQLite worker recovery failed: ${toStringifiedError(error).message}. Restart the Gateway before retrying.`,
           ),
       );
-  }, taskTimeoutMs + SQLITE_WORKER_RETIREMENT_GRACE_MS);
-  deadline.unref();
+  };
+  const deadline = startRunningDeadline(
+    taskTimeoutMs + SQLITE_WORKER_RETIREMENT_GRACE_MS,
+    recover,
+    { unref: true },
+  );
   const settled = () => {
     pending = false;
-    clearTimeout(deadline);
+    deadline.clear();
   };
   void settlement.then(settled, settled);
+}
+
+export function startSqliteArchiveDeadline(
+  worker: Worker,
+  exited: Promise<unknown>,
+  recordFailure: (error: Error) => Error,
+): RunningDeadline {
+  return startRunningDeadline(SQLITE_ARCHIVE_TASK_TIMEOUT_MS, () => {
+    const failure = recordFailure(
+      new WorkerTaskError(
+        "Session archiving took longer than 3 minutes. Wait for it to stop, then retry; if it remains stuck, restart the Gateway.",
+        "timeout",
+      ),
+    );
+    createSubsystemLogger("session-sqlite").warn(failure.message);
+    watchSqliteWorkerSettlement(exited);
+    void worker.terminate().catch(() => {});
+  });
 }
 
 const cleanups = new WeakMap<Worker, Promise<void>>();

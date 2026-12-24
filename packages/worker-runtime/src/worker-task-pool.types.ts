@@ -1,5 +1,6 @@
 import type { Transferable, WorkerOptions } from "node:worker_threads";
 import type { RetainedOperation, RetainedOutcome } from "./retained-operation.js";
+import type { RunningDeadline } from "./running-deadline.js";
 import type { RetainedNativeWorker, WorkerLifecycle } from "./worker-lifecycle.js";
 import type { WorkerComputePermit } from "./worker-task-capacity.js";
 import type { WorkerTaskObservation } from "./worker-task-host.js";
@@ -99,8 +100,7 @@ export type Task<Input, Output> = Omit<PromiseWithResolvers<Output>, "resolve"> 
   exchangeSequence: number;
   input?: WorkerTaskInput<Input>;
   options: OwnedWorkerTaskOptions<Input>;
-  timer?: NodeJS.Timeout;
-  deadline?: number;
+  deadline?: RunningDeadline;
   abort: () => void;
   done: boolean;
   slot?: Slot<Input, Output>;

@@ -605,7 +605,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       return;
     }
     if (task.options.hostTimeout === "owner") {
-      clearTimeout(task.timer);
+      task.deadline?.clear();
       task.deadline = undefined;
     }
     const exchange = createWorkerHostExchange(task, message.value);
@@ -613,7 +613,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     this.dispatch();
     this.computeCapacity?.requestCheckpoints();
     const accept = (response: WorkerTaskResponse) => {
-      if (!task.done && task.deadline !== undefined && performance.now() >= task.deadline) {
+      if (!task.done && task.deadline?.expired()) {
         this.timeout(task);
       }
       if (task.done || slot.task !== task || slot.retiring) {

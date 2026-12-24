@@ -367,13 +367,11 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
       }
     }
 
-    const now = performance.now.bind(performance);
-    let hostWait = 0;
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + hostWait);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const slowUnavailable = vi
       .spyOn(projectionWriter, "readSessionTranscriptIndexStatus")
       .mockImplementationOnce(async () => {
-        hostWait = 120_000;
+        await vi.advanceTimersByTimeAsync(120_000);
         throw new Error("projection writer unavailable after admission wait");
       });
     try {
@@ -384,7 +382,7 @@ it("keeps scoped search bytes while disk SQL executes outside the caller thread"
       });
     } finally {
       slowUnavailable.mockRestore();
-      clock.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

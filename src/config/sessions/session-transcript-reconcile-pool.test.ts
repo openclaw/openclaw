@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import type { Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { freezeProcess } from "../../../test/helpers/process-freeze.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readGatewayLockProcessNamespace } from "../../infra/gateway-lock-payload.js";
 import * as nativeWorkerRecovery from "../../infra/gateway-native-worker-recovery.js";
@@ -314,10 +315,20 @@ it.each(["complete", "native-exit"] as const)(
   30_000,
 );
 
-it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-retirement"] as const)(
+const agentCloseEndings = [
+  "complete",
+  "process-freeze",
+  "native-exit",
+  "pool-timeout",
+  "task-timeout",
+  "stalled-retirement",
+] as const;
+
+it.each(agentCloseEndings)(
   "joins transcript lease settlement before closing an agent (%s)",
   async (ending) => {
     const { stateDir, env, options } = fixture("agent-close");
+    const completes = ending === "complete" || ending === "process-freeze";
     const events: string[] = [];
     using recovery = vi
       .spyOn(nativeWorkerRecovery, "requestGatewayNativeWorkerRecovery")
@@ -351,8 +362,12 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
         }
         return true;
       }, events);
-      if (ending === "task-timeout" || ending === "stalled-retirement") {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      if (
+        ending === "task-timeout" ||
+        ending === "stalled-retirement" ||
+        ending === "process-freeze"
+      ) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       }
       reconciliation = Promise.allSettled([reconcile(options)]);
       await gate.ready;
@@ -406,21 +421,26 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
         terminate.mockRestore();
         vi.useRealTimers();
       }
+      if (ending === "process-freeze") {
+        freezeProcess(600_000);
+        await vi.dynamicImportSettled();
+        vi.useRealTimers();
+      }
       closing = closeDatabase(database.path);
       if (ending === "native-exit") {
         await gate.terminate();
-      } else if (ending === "complete") {
+      } else if (completes) {
         gate.resume();
       }
       await expect(closing).resolves.toBe(true);
       const [result] = await reconciliation;
       expect(result).toEqual(
-        ending !== "complete"
+        !completes
           ? expect.objectContaining({ status: "rejected" })
           : { status: "fulfilled", value: { reconciledSessions: 1 } },
       );
       expect(events).toEqual(
-        ending !== "complete"
+        !completes
           ? ["release-task", "worker-release", "native-close"]
           : ["worker-release", "native-close"],
       );
