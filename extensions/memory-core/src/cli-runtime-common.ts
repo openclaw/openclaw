@@ -139,7 +139,7 @@ export async function withMemoryCommand(params: {
   allAgents?: boolean;
   signal?: AbortSignal;
   purpose?: MemoryManagerPurpose;
-  inspectSources?: boolean;
+  inspectSources?: Parameters<typeof getMemorySearchManager>[0]["inspectSources"];
   acquireLocalService?: AcquireConfiguredProviderLocalService;
   runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
   requiresMemorySlot?: boolean;

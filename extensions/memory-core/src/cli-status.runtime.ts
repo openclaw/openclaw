@@ -149,7 +149,7 @@ export async function runMemoryStatus(
     allAgents: true,
     signal,
     purpose: opts.index ? "cli" : "status",
-    inspectSources: true,
+    inspectSources: deep ? "deferred" : true,
     ...hostOptions,
     run: async ({ manager, cfg: agentCfg, agentId }) => {
       let embeddingProbe: MemoryEmbeddingProbeResult | undefined;
@@ -157,7 +157,9 @@ export async function runMemoryStatus(
       const syncFn = manager.sync ? manager.sync.bind(manager) : undefined;
       if (deep) {
         signal?.throwIfAborted();
-        const initialStatus = await readMemorySearchManagerStatus(manager);
+        const initialStatus = await readMemorySearchManagerStatus(manager, {
+          includeCounts: false,
+        });
         const hasVectorStoreProbe =
           initialStatus.backend === "builtin" &&
           typeof manager.probeVectorStoreAvailability === "function";

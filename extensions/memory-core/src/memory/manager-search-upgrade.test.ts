@@ -532,11 +532,15 @@ it("retains a partial-mode text index when a local runtime declines media", asyn
   using factory = vi
     .spyOn(embeddings, "createEmbeddingProvider")
     .mockImplementation(createEmbeddingProvider);
+  const media = path.join(fixture.paths.workspace, "media");
+  await fs.mkdir(media);
+  await fs.writeFile(path.join(media, "diagram.jpg"), "jpg");
   const cfg = fixture.createConfig({
     provider: "local",
     model: "local-embed",
     fallback: "none",
     cacheEnabled: false,
+    extraPaths: [{ path: media, pattern: "**/*.jpg" }],
     multimodal: { enabled: true, allowPartial: true },
   });
   const dbPath = await publishIndex(cfg);
@@ -562,6 +566,8 @@ it("retains a partial-mode text index when a local runtime declines media", asyn
     expect.objectContaining({
       skippedMultimodalModalities: ["image", "audio"],
       embeddingProbe: expect.objectContaining({ ok: true }),
+      status: expect.objectContaining({ files: 1, dirty: false }),
+      scan: expect.objectContaining({ totalFiles: 1 }),
     }),
   ]);
 });

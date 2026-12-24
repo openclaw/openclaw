@@ -85,6 +85,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   protected batch: MemoryEmbeddingBatchConfig;
   protected publishedDatabase: MemoryIndexDatabase;
   protected readonly cache: { enabled: boolean; maxEntries?: number };
+  private sourceInspectionPending = false;
   private syncing: Promise<void> | null = null;
   private syncingMemoryWatchGeneration = 0;
   private readonly sessionSyncQueue = new MemoryTargetedSessionSyncQueue({
@@ -99,7 +100,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     cfg: OpenClawConfig;
     agentId: string;
     purpose?: MemoryIndexManagerPurpose;
-    inspectSources?: boolean;
+    inspectSources?: boolean | "deferred";
     signal?: AbortSignal;
     acquireLocalService?: AcquireConfiguredProviderLocalService;
     runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
@@ -185,7 +186,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                 managerRegistry.track(manager, key);
                 await manager.memoryWatcherReady;
                 params.signal?.throwIfAborted();
-                if (params.inspectSources) {
+                if (params.inspectSources === "deferred" && manager.settings.allowPartialMedia) {
+                  manager.sourceInspectionPending = true;
+                } else if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
                 }
                 params.signal?.throwIfAborted();
@@ -320,6 +323,13 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
   }
 
+  private async inspectPendingSources(): Promise<void> {
+    if (this.sourceInspectionPending) {
+      await this.inspectDiagnosticSourceState();
+      this.sourceInspectionPending = false;
+    }
+  }
+
   async sync(params?: MemorySyncParams): Promise<void> {
     this.cliSignal?.throwIfAborted();
     if (this.purpose === "status") {
@@ -329,6 +339,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       return;
     }
     return await this.withManagerOperation(async () => {
+      await this.inspectPendingSources();
       if (hasTargetedSessionSyncParams(params) && this.sessionSyncQueue.hasPending) {
         return await this.sessionSyncQueue.enqueue(params);
       }
@@ -557,6 +568,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       if (options?.includeCounts === false) {
         return this.publishedStatus();
       }
+      await this.inspectPendingSources();
       const { agentId, path: databasePath } = this.publishedDatabase.writeOptions ?? {};
       if (!agentId || !databasePath) {
         throw new Error("Memory status requires its captured database target");
