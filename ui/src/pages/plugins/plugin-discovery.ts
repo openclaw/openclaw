@@ -1,3 +1,4 @@
+import { sleepWithAbort } from "@openclaw/retry";
 import { onCleanup } from "solid-js";
 import { comparePluginCatalogEntries } from "../../../../packages/plugin-package-contract/src/catalog-order.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -13,7 +14,7 @@ import type { PluginDiscoveryIntent, PluginDiscoverySelection } from "./discover
 import { createOverviewPreviews } from "./plugin-overview-previews.ts";
 
 export type { PluginDiscoveryIntent };
-export type PluginDiscoveryState = {
+export type PluginDiscoveryState = PluginDiscoverySelection & {
   result: PluginDiscoveryResult | null;
   readonly hasCurrentResult: boolean;
   error: string | null;
@@ -24,8 +25,6 @@ export type PluginDiscoveryState = {
   featured: readonly PluginDiscoveryEntry[];
   trending: readonly PluginDiscoveryEntry[];
   loadMoreError: string | null;
-  intent: PluginDiscoveryIntent;
-  category: string | null;
   query: string;
   readonly reads: {
     browse: Promise<PageReadResult> | null;
@@ -38,18 +37,13 @@ const CATALOG_PAGE_SIZE = 100;
 
 type CatalogPageArgs = readonly [
   client: GatewayBrowserClient,
-  intent: PluginDiscoveryIntent,
-  category: string | null,
+  selection: PluginDiscoverySelection,
   query: string,
 ];
 
 type CatalogPageLoad = PluginDiscoveryResult & {
   overview: boolean;
-  selection: {
-    intent: PluginDiscoveryIntent;
-    category: string | null;
-    query: string;
-  };
+  selection: PluginDiscoverySelection & { query: string };
 };
 
 type PluginDiscoveryGateway = {
@@ -81,6 +75,10 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     previews = null;
     overview = null;
   }
+  let retryNotBefore = 0;
+  function recordRetryFloor(page: PluginDiscoveryResult) {
+    retryNotBefore = page.retryAfterMs ? performance.now() + page.retryAfterMs : 0;
+  }
   let resultSelection: CatalogPageLoad["selection"] | null = null;
   let categoriesReady = false;
   let categoriesStarted = false;
@@ -96,6 +94,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
         state.result !== null &&
         resultSelection?.intent === state.intent &&
         resultSelection.category === state.category &&
+        resultSelection.capabilities === state.capabilities &&
         resultSelection.query === state.query.trim()
       );
     },
@@ -111,6 +110,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     loadMoreError: null,
     intent: "all",
     category: null,
+    capabilities: undefined,
     query: "",
     get reads() {
       return {
@@ -138,9 +138,9 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
   });
   const browseTask = createPageRequest(onChange, {
     task: (
-      [client, intent, category, query, manual]: readonly [...CatalogPageArgs, manual: boolean],
+      [client, selection, query, manual]: readonly [...CatalogPageArgs, manual: boolean],
       { signal },
-    ) => fetchAvailablePage({ client, intent, category, query, manual, signal }),
+    ) => fetchAvailablePage({ client, ...selection, query, manual, signal }),
     onComplete: applyPage,
     onError: (error) => {
       state.error = formatUiError(error);
@@ -148,26 +148,35 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
   });
   const loadMoreTask = createPageRequest(onChange, {
     task: (
-      [client, intent, category, query, cursor]: readonly [...CatalogPageArgs, cursor: string],
+      [client, selection, query, cursor]: readonly [...CatalogPageArgs, cursor: string],
       { signal },
-    ) => fetchAvailablePage({ client, intent, category, query, cursor, signal }),
+    ) => fetchAvailablePage({ client, ...selection, query, cursor, signal }),
     onComplete: (page) => {
       if (!state.result || state.result.nextCursor !== page.requestedCursor) {
         return;
       }
+      recordRetryFloor(page);
       const entries = new Map(state.result.items.map((item) => [item.id, item]));
       for (const item of page.items) {
         entries.set(item.id, item);
       }
       const items = [...entries.values()];
+      const incomplete =
+        state.result.capabilityFilterIncomplete === "unavailable"
+          ? "unavailable"
+          : (page.capabilityFilterIncomplete ?? state.result.capabilityFilterIncomplete);
       state.result = {
+        ...(page.nextCursor && page.remoteError ? { remoteError: page.remoteError } : {}),
+        ...(incomplete ? { capabilityFilterIncomplete: incomplete } : {}),
+        ...(page.manualContinuation ? { manualContinuation: true } : {}),
         items:
           state.intent === "all" && !committedQuery
             ? items.toSorted((left, right) =>
                 comparePluginCatalogEntries(left, right, state.category),
               )
             : items,
-        ...(page.nextCursor && (page.nextCursor !== page.requestedCursor || page.remoteError)
+        ...(page.nextCursor &&
+        (page.nextCursor !== page.requestedCursor || page.manualContinuation || page.remoteError)
           ? { nextCursor: page.nextCursor }
           : {}),
       };
@@ -200,11 +209,18 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       }
     }
     state.result = {
+      ...(page.nextCursor && page.remoteError ? { remoteError: page.remoteError } : {}),
       items: page.overview && previews ? previews.items : page.items,
+      ...(page.capabilityFilterIncomplete
+        ? { capabilityFilterIncomplete: page.capabilityFilterIncomplete }
+        : {}),
+      ...(page.manualContinuation ? { manualContinuation: true } : {}),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
     resultSelection = page.selection;
-    state.remoteError = page.remoteError ?? null;
+    recordRetryFloor(page);
+    state.remoteError = page.nextCursor ? null : (page.remoteError ?? null);
+    state.loadMoreError = page.nextCursor ? (page.remoteError ?? null) : null;
     if (page.overview) {
       overview = page.remoteError ? null : page;
       if (page.categories) {
@@ -219,23 +235,30 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
     }
   }
 
-  async function fetchAvailablePage(params: {
-    client: GatewayBrowserClient;
-    intent: PluginDiscoveryIntent;
-    category: string | null;
-    query: string;
-    manual?: boolean;
-    cursor?: string;
-    signal: AbortSignal;
-  }): Promise<CatalogPageLoad & { requestedCursor?: string }> {
-    const groupedOverview =
-      !params.cursor && isGroupedOverview(params.intent, params.category, params.query);
-    const page = await params.client.request<PluginDiscoveryResult>(
+  async function fetchAvailablePage(
+    params: PluginDiscoverySelection & {
+      client: GatewayBrowserClient;
+      query: string;
+      manual?: boolean;
+      cursor?: string;
+      signal: AbortSignal;
+    },
+  ): Promise<CatalogPageLoad & { requestedCursor?: string }> {
+    if (state.hasCurrentResult) {
+      const deadline = retryNotBefore;
+      for (let ms = deadline - performance.now(); ms > 0; ms = deadline - performance.now()) {
+        await sleepWithAbort(Math.ceil(ms), params.signal);
+      }
+      params.signal.throwIfAborted();
+    }
+    const groupedOverview = !params.cursor && isGroupedOverview(params, params.query);
+    const { nextCursor, ...page } = await params.client.request<PluginDiscoveryResult>(
       "plugins.catalog.browse",
       {
         intent: params.intent,
         ...(params.category ? { category: params.category } : {}),
         ...(params.query ? { query: params.query } : {}),
+        ...(params.capabilities ? { capabilities: params.capabilities } : {}),
         ...(params.manual ? { searchSource: "openclaw-control-ui" } : {}),
         ...(params.cursor ? { cursor: params.cursor } : {}),
         pageSize: CATALOG_PAGE_SIZE,
@@ -249,22 +272,27 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
           )
         : page.items;
     return {
+      ...page,
       items,
       overview: groupedOverview,
-      selection: { intent: params.intent, category: params.category, query: params.query },
-      ...(page.categories ? { categories: page.categories } : {}),
-      ...(page.nextCursor && !params.query ? { nextCursor: page.nextCursor } : {}),
-      ...(page.remoteError ? { remoteError: page.remoteError } : {}),
+      selection: {
+        intent: params.intent,
+        category: params.category,
+        capabilities: params.capabilities,
+        query: params.query,
+      },
+      ...(nextCursor && !params.query ? { nextCursor } : {}),
       ...(params.cursor ? { requestedCursor: params.cursor } : {}),
     };
   }
 
   function isGroupedOverview(
-    intent = state.intent,
-    category = state.category,
+    selection: PluginDiscoverySelection = state,
     query = committedQuery,
   ): boolean {
-    return intent === "all" && category === null && !query;
+    return (
+      selection.intent === "all" && selection.category === null && !selection.capabilities && !query
+    );
   }
 
   function disconnect(): void {
@@ -299,15 +327,25 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       onChange();
       return;
     }
-    await browseTask.run([client, state.intent, state.category, committedQuery, manual]);
+    await browseTask.run([client, currentSelection(), committedQuery, manual]);
+  }
+
+  function currentSelection(): PluginDiscoverySelection {
+    const { intent, category, capabilities } = state;
+    return { intent, category, capabilities };
   }
 
   function setSelection(selection: PluginDiscoverySelection): boolean {
-    if (state.intent === selection.intent && state.category === selection.category) {
+    if (
+      state.intent === selection.intent &&
+      state.category === selection.category &&
+      state.capabilities === selection.capabilities
+    ) {
       return false;
     }
     state.intent = selection.intent;
     state.category = selection.category;
+    state.capabilities = selection.capabilities;
     return true;
   }
 
@@ -364,7 +402,7 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
         return;
       }
       state.loadMoreError = null;
-      await loadMoreTask.run([client, state.intent, state.category, committedQuery, cursor]);
+      await loadMoreTask.run([client, currentSelection(), committedQuery, cursor]);
     },
     async ensureCategories(retry = false): Promise<void> {
       const client = gateway.getClient();
@@ -390,18 +428,23 @@ export function createPluginDiscovery(gateway: PluginDiscoveryGateway, onChange:
       const previousQuery = state.query.trim();
       const nextQuery = query.trim();
       const resetFilters =
-        Boolean(nextQuery) && (state.intent !== "all" || state.category !== null);
+        Boolean(nextQuery) &&
+        (state.intent !== "all" || (!state.capabilities && state.category !== null));
       state.query = query;
       if (nextQuery) {
         state.intent = "all";
-        state.category = null;
+        if (!state.capabilities) {
+          state.category = null;
+        }
       }
       cancelSearch();
       if (
         nextQuery === committedQuery &&
         !resetFilters &&
         (nextQuery === previousQuery ||
-          (resultSelection?.intent === state.intent && resultSelection.category === state.category))
+          (resultSelection?.intent === state.intent &&
+            resultSelection.category === state.category &&
+            resultSelection.capabilities === state.capabilities))
       ) {
         onChange();
         return;

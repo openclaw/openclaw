@@ -153,6 +153,7 @@ type ProjectedSessionRowChildLink = Omit<SessionChildLink, "entry"> & {
   parsedKey: ReturnType<typeof parseAgentSessionKey>;
   entry: ChildLinkEntry;
 };
+export type ProjectedSessionRowChildLinks = readonly ProjectedSessionRowChildLink[];
 const emptyChildLink = projectChildLinkEntry({ sessionId: "", updatedAt: 0 });
 // SAFETY: The compact producer emits the same keys even for absent facts.
 const childLinkFields = Object.keys(emptyChildLink) as (keyof ChildLinkEntry)[];
@@ -175,17 +176,21 @@ export function sameSessionRowChildLinkEntry(
   return true;
 }
 
-function sameSessionRowChildLink(link: SessionChildLink, previous: ProjectedSessionRowChildLink) {
+function sameSessionRowChildLink(
+  link: SessionChildLink | ProjectedSessionRowChildLink,
+  previous: ProjectedSessionRowChildLink,
+) {
   return (
-    link.key === previous.key &&
-    link.agentId === previous.agentId &&
-    link.storePath === previous.storePath &&
-    sameSessionRowChildLinkEntry(link.entry, previous.entry)
+    link === previous ||
+    (link.key === previous.key &&
+      link.agentId === previous.agentId &&
+      link.storePath === previous.storePath &&
+      sameSessionRowChildLinkEntry(link.entry, previous.entry))
   );
 }
 
 export function reuseSessionRowChildLinks(
-  links: readonly SessionChildLink[],
+  links: ProjectedSessionRowChildLinks,
   previous: readonly ProjectedSessionRowChildLink[] | undefined,
 ) {
   return previous?.length === links.length &&

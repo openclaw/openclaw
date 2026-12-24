@@ -53,7 +53,7 @@ type CronSchedulerCommand = {
   channelName?: string;
   paused?: boolean;
   nowMs?: number;
-  monotonicMs?: number;
+  monotonicMs: number;
   requests?: CronRunRequestContext[];
   snapshot?: CronSchedulerSnapshot;
 };

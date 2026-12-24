@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, For, Show } from "solid-js";
 import { analyzeConfigSchema } from "../../components/config-form.analyze.ts";
 import { ConfigNode } from "../../components/config-form.node.tsx";
@@ -41,7 +42,7 @@ function isSavingChannelConfig(channelId: string, props: ChannelsProps) {
 
 function channelConfigFieldLabel(props: ChannelsProps, path: Array<string | number>) {
   const keys = path.filter((segment): segment is string => typeof segment === "string");
-  const schema = props.config.configSchema as JsonSchema | null;
+  const schema = asNullableRecord(props.config.configSchema);
   return (
     localizedHintForPath(path, props.config.configUiHints)?.label ??
     resolveSchemaNode(schema, keys)?.title ??

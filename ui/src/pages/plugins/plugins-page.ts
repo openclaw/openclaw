@@ -41,7 +41,11 @@ import {
   pluginMutationBlockedReason,
   type PluginMutationAction,
 } from "./plugins-page-model.ts";
-import type { PluginsInventoryRead, PluginsRouteData } from "./route-data.ts";
+import {
+  isPluginPromptLink,
+  type PluginsInventoryRead,
+  type PluginsRouteData,
+} from "./route-data.ts";
 import type { PluginSettingsEditorProps } from "./settings-editor.tsx";
 import type { PluginSettingsTab } from "./settings-view.tsx";
 import { createPluginPreview } from "./skill-preview.tsx";
@@ -438,7 +442,7 @@ export function createPluginsPage(options: {
     }
     if (shouldRefreshAfterChange) {
       const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
-      if (catalogId && !state.detail && !details.catalog.receipt()) {
+      if (catalogId && !isHandoff() && !state.detail && !details.catalog.receipt()) {
         void showCatalogDetail(catalogId);
       }
       void refreshCatalog();
@@ -487,7 +491,7 @@ export function createPluginsPage(options: {
     if (surface === "settings" && detailPluginId !== state.detail?.pluginId) {
       void showDetails(detailPluginId, !refreshInventory);
     }
-    if (catalogId !== state.catalogDetail?.id) {
+    if (!isHandoff() && catalogId !== state.catalogDetail?.id) {
       void showCatalogDetail(catalogId);
     }
     if (inventory) {
@@ -496,10 +500,45 @@ export function createPluginsPage(options: {
     ensureInitialData(refreshInventory && !inventory);
   }
 
+  function isHandoff() {
+    return surface === "discovery" && isPluginPromptLink(routeData?.location, context.basePath);
+  }
+
+  // A desktop example is a one-shot chat launch. Only load the detail page if
+  // verification, activation or session creation needs the user's attention.
+  let consumedLink: PluginsRouteData["location"] | undefined;
   function consumePromptLink() {
-    if (surface === "discovery" && (state.result || state.error || readAccess === false)) {
-      void promptLaunch.consumePublishedLink(routeData?.location, activeRoutePluginId());
+    const location = routeData?.location;
+    if (
+      !location ||
+      !isHandoff() ||
+      consumedLink === location ||
+      !(state.result || state.error || readAccess === false) ||
+      !gateway.connected
+    ) {
+      return;
     }
+    const url = new URL(window.location.href);
+    if (url.pathname !== location.pathname || url.search !== location.search) {
+      return;
+    }
+    consumedLink = location;
+    // Keep the loading route in memory, but never let reload or Back replay
+    // an activation or session creation while its response is pending.
+    url.searchParams.delete("tryPrompt");
+    window.history.replaceState(window.history.state, "", url);
+    void promptLaunch.consumePublishedLink(location, activeRoutePluginId()).finally(() => {
+      const current = context.router.getState().location;
+      if (
+        !active ||
+        consumedLink !== location ||
+        current.pathname !== location.pathname ||
+        current.search !== location.search
+      ) {
+        return;
+      }
+      context.replace("plugins", { ...location, search: url.search });
+    });
   }
 
   function invalidateRequests(invalidateCatalog: boolean, retirePresentation = true) {
@@ -545,6 +584,7 @@ export function createPluginsPage(options: {
     if (
       result &&
       catalogId &&
+      !isHandoff() &&
       (state.detail ||
         state.catalogDetail?.result?.plugin.local.installed ||
         (!state.catalogDetail?.result && !details.catalog.receipt()) ||

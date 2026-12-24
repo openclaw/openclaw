@@ -4,7 +4,7 @@ import type { RouteLocation } from "@openclaw/uirouter";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { isSettingsTakeover } from "../app-navigation.ts";
-import { sameRouteLocation } from "../app-route-paths.ts";
+import { navigationUsesSessionRoster, sameRouteLocation } from "../app-route-paths.ts";
 import {
   createApplicationRouter,
   locationForRoute,
@@ -20,9 +20,10 @@ import { createAgentCapability } from "../lib/agents/index.ts";
 import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import { landDueMemberOnNewSession } from "../lib/openclaw-id/member-welcome.ts";
+import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
-import { parseAgentSessionKey } from "../lib/sessions/session-key.ts";
+import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
 import {
   isDefaultChatLanding,
@@ -37,6 +38,7 @@ import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
   createInitialApplicationLocationResolver,
+  createPluginLanding,
   isResolvedDefaultLanding,
   navigateApplicationLink,
   normalizeInitialApplicationLocation,
@@ -51,10 +53,14 @@ import {
   subscribeWarmBootConnection,
 } from "./bootstrap-warm-boot.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
+import { startBrowserTelemetryWhenEnabled } from "./browser-telemetry.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
-import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectReply,
+} from "./connection-bootstrap.ts";
 import type { MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
@@ -63,8 +69,10 @@ import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
+import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
+import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
@@ -112,17 +120,24 @@ export function bootstrapApplication(
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
+  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
-      getModelCatalogTarget: (gatewayUrl) =>
-        resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
+      getModelCatalogTarget: (gatewayUrl) => {
+        const { hello } = gateway.snapshot;
+        return resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl, {
+          visible: homeVisibleAtStartup(hello, initial.bootRecord),
+          mainKey: resolveUiConfiguredMainKey({ hello, agentsList: initial.bootRecord?.agents }),
+        });
+      },
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
@@ -142,7 +157,6 @@ export function bootstrapApplication(
   const stopBrowserAuthRecovery = startBrowserAuthRecovery(resourceBasePath, () =>
     isDocumentGateway() ? getGatewayAuth() : {},
   );
-  const connectionBootstrap = createConnectionBootstrapCoordinator();
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
   const bootRecord = initial.bootRecord;
@@ -163,7 +177,7 @@ export function bootstrapApplication(
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
   const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
   let resolveInitialFirstRunDecision: (() => void) | null = null;
-  const initialFirstRunDecision = deferInitialLocationUntilGateway
+  const initialFirstRunDecision = firstRunDefaultLanding
     ? new Promise<void>((resolve) => {
         resolveInitialFirstRunDecision = resolve;
       })
@@ -282,6 +296,10 @@ export function bootstrapApplication(
   });
   const scopeUpgrade = createScopeUpgradeCapability(gateway);
   const sessions = createSessionCapability(gateway, agentSelection, {
+    initialRosterVisible:
+      !startsApplicationRouter ||
+      (!usesBrowserDrawer(isMobileNavLayout()) &&
+        navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
     bootRecord,
     connectionBootstrap,
   });
@@ -298,6 +316,12 @@ export function bootstrapApplication(
         : null;
     },
     subscribe: config.subscribe,
+    scheduleBackground: (task) => {
+      const client = gateway.snapshot.client;
+      return client && pendingReconnectReply(client)
+        ? connectionBootstrap.run(task, task, { background: true })
+        : task();
+    },
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
@@ -408,8 +432,10 @@ export function bootstrapApplication(
       const ifNeeded = firstConfigConnection;
       firstConfigConnection = false;
       void config.refresh({ ifNeeded, signal: startupLifecycle.signal });
-      void connectionBootstrap.run("session-observer", () =>
-        sendSessionObserverVisibility(gateway.snapshot),
+      void connectionBootstrap.run(
+        "session-observer",
+        () => sendSessionObserverVisibility(gateway.snapshot),
+        { background: Boolean(pendingReconnectReply(client)) },
       );
     }
     if (!client.recoveryScopeReady || lastRecoveryClient === client) {
@@ -440,11 +466,25 @@ export function bootstrapApplication(
   const cancelPendingGatewayConnection = () => {
     pendingGatewayConnection = null;
   };
+  const pluginLanding =
+    firstRunDefaultLanding && !initial.startupLocationChanged
+      ? createPluginLanding({
+          startup: applicationLocation,
+          history,
+          basePath,
+          initialRoutingLocation,
+          setupDecision: initialFirstRunDecision,
+          resolveInitialLocation,
+          signal: startupLifecycle.signal,
+          replace: (route, location) => context.replace(route, location),
+        })
+      : undefined;
   const navigateWithMode = (
     routeId: RouteId,
     options: ApplicationNavigationOptions | undefined,
     requested: "push" | "replace",
   ) => {
+    pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
     if (!routerStarted) {
       pendingRouterStartNavigation = { location, mode: requested };
@@ -459,7 +499,7 @@ export function bootstrapApplication(
   };
   const navigateAndWait = (routeId: RouteId, options?: ApplicationNavigationOptions) =>
     navigateWithMode(routeId, options, "push");
-  const plugins = new ControlUiPluginRuntime(() => context);
+  const plugins = new ControlUiPluginRuntime(() => context, pluginLanding?.offer);
   const guestWelcome = startsApplicationRouter
     ? createGuestWelcome({
         gateway,
@@ -569,6 +609,8 @@ export function bootstrapApplication(
         },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
+        () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
+        () => startControlUiInteractionTiming(gateway, router, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
           let stopLanding: (() => void) | undefined;
@@ -612,6 +654,7 @@ export function bootstrapApplication(
           enabled: firstRunDefaultLanding,
           history,
           initialLocationReady: initialRoutingLocationReady,
+          onInitialDecision: () => resolveInitialFirstRunDecision?.(),
           ...(deferInitialLocationUntilGateway
             ? {
                 redirect: () =>
@@ -619,13 +662,12 @@ export function bootstrapApplication(
                     ...locationForRoute("model-providers", basePath),
                     search: "?firstRun=1",
                   }),
-                onInitialDecision: () => resolveInitialFirstRunDecision?.(),
               }
             : {}),
         }),
       );
       if (startsApplicationRouter) {
-        if (initialFirstRunDecision) {
+        if (deferInitialLocationUntilGateway && initialFirstRunDecision) {
           steps.push(() => initialFirstRunDecision);
         }
         steps.push(async () => {

@@ -14,7 +14,7 @@ Replace model IDs with exact names from `ollama list` or
 
 <AccordionGroup>
   <Accordion title="Local model with auto-discovery">
-    Ollama on the same machine as the Gateway, discovered automatically:
+    Ollama on the same machine as the Gateway:
 
     ```bash
     ollama serve
@@ -23,9 +23,6 @@ Replace model IDs with exact names from `ollama list` or
     openclaw models list --provider ollama
     openclaw models set ollama/gemma4
     ```
-
-    Leave `models.providers.ollama` unset to use the default local endpoint, or
-    configure a self-hosted endpoint; both keep discovery eligible.
 
   </Accordion>
 
@@ -72,8 +69,6 @@ Replace model IDs with exact names from `ollama list` or
   </Accordion>
 
   <Accordion title="Ollama Cloud only">
-    No local daemon, hosted models directly through the dedicated
-    `ollama-cloud` provider:
 
     ```bash
     export OLLAMA_API_KEY="your-ollama-api-key"
@@ -130,8 +125,7 @@ Replace model IDs with exact names from `ollama list` or
   </Accordion>
 
   <Accordion title="Multiple Ollama hosts">
-    Custom provider IDs when running more than one Ollama server; each gets its
-    own host, models, auth, and timeout.
+    Use a custom provider id for each Ollama server:
 
     ```json5
     {
@@ -168,29 +162,18 @@ Replace model IDs with exact names from `ollama list` or
     }
     ```
 
-    Native chat strips the active provider prefix: `ollama-large/qwen3.5:27b`
-    reaches Ollama as `qwen3.5:27b`. If the installed tag itself starts with
-    `ollama/`, keep that namespace after the provider: for example,
-    `openclaw models set ollama/ollama/team-vision:latest`. With a custom provider, chat tries a model
-    name starting with `ollama/` exactly as written. For example,
-    `ollama-fast/ollama/team-vision:latest` uses `ollama/team-vision:latest`
-    when installed. Only if Ollama reports that exact model missing does chat
-    retry without `ollama/`, so `ollama-fast/ollama/qwen2.5:0.5b` also works
-    when only `qwen2.5:0.5b` is installed.
+    OpenClaw removes the provider prefix before it calls Ollama:
+    `ollama-large/qwen3.5:27b` reaches Ollama as `qwen3.5:27b`. If the installed name
+    itself starts with `ollama/`, keep both, for example
+    `ollama/ollama/team-vision:latest`.
 
   </Accordion>
 
   <Accordion title="Small local model profile">
-    Local Ollama models automatically use structured [Tool Search](/tools/tool-search)
-    when `tools.toolSearch` is unset. This keeps optional capabilities available
-    while loading their schemas only when needed. Setup does not enable lean mode.
-    App, interactive CLI, and non-interactive setup use a 32,768-token runtime
-    context, or the model's native window if smaller. The advertised native window
-    is retained separately; known cloud routes keep their hosted context.
-    Large file reads use OpenClaw's context-based paging. The native adapter
-    preserves those text pages and their continuation instructions; structured
-    fallback data is bounded separately.
-    Bound any explicit context override to what the host can support:
+    Local Ollama models use [Tool Search](/tools/tool-search) automatically when
+    `tools.toolSearch` is unset. This keeps the prompt small. Setup uses a
+    32,768-token context, or the model's own window if smaller. Raise it only as far
+    as your hardware allows:
 
     ```json5
     {
@@ -222,15 +205,12 @@ Replace model IDs with exact names from `ollama list` or
     }
     ```
 
-    Explicit `tools.toolSearch` settings take precedence, including `false`.
-    Tool Search does not change Ollama's context or thinking mode. Ollama thinking
-    defaults to off; an explicit thinking setting can change that independently.
     If you previously enabled `localModelLean`, set it to `false` to restore
-    optional tools while retaining automatic Tool Search.
+    optional tools.
 
-    Use `compat.supportsTools: false` only when the model or server reliably
-    fails on tool schemas; it disables tool use entirely. For a deliberately
-    narrower agent, prefer `tools.profile` or a per-agent tool policy.
+    Set `compat.supportsTools: false` only when the model reliably fails on tool
+    schemas. It turns off all tools. For a narrower agent, prefer `tools.profile` or a
+    per-agent tool policy.
 
   </Accordion>
 </AccordionGroup>
@@ -250,12 +230,7 @@ Replace model IDs with exact names from `ollama list` or
 }
 ```
 
-Custom provider ids work the same way: for a ref using the active provider
-prefix, such as `ollama-spark/qwen3:32b`, OpenClaw strips that prefix before
-calling Ollama, sending `qwen3:32b`.
-
-For slow local models, prefer provider-scoped tuning before raising the whole
-agent runtime timeout:
+For slow local models, raise the provider timeout before the agent runtime timeout:
 
 ```json5
 {
@@ -276,10 +251,9 @@ agent runtime timeout:
 }
 ```
 
-`timeoutSeconds` covers the model HTTP request: connection setup, headers,
-body streaming, and the total guarded-fetch abort. `params.keep_alive` is
-forwarded as top-level `keep_alive` on native `/api/chat` requests; set it per
-model when first-turn load time is the bottleneck.
+`timeoutSeconds` sets the connect, first-event, and chunk-gap limits.
+`params.keep_alive` keeps the model loaded between turns, which avoids a slow first
+turn.
 
 ### Quick verification
 

@@ -42,6 +42,7 @@ import {
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import type { GatewayTurnModel } from "../session-turn-model.types.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import {
   withGatewaySessionEntry,
@@ -55,6 +56,7 @@ import {
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { readIncognitoActivePath } from "./chat-send-active-leaf.js";
 import { chatSendIncarnationChangedError } from "./chat-send-admission-errors.js";
+import type { ChatSendDiagnostics } from "./chat-send-diagnostics.js";
 import { chatSendPreparationConfig } from "./chat-send-preparation-config.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import { roundedChatSendTimingMs } from "./chat-server-timing.js";
@@ -103,6 +105,7 @@ export async function prepareChatSendSessionEntry(params: {
 async function loadChatSendSessionContext(params: {
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
+  diagnostics?: ChatSendDiagnostics;
 }) {
   const { request, context } = params;
   const { p, explicitOrigin, normalizedAttachments } = request;
@@ -137,6 +140,7 @@ async function loadChatSendSessionContext(params: {
     });
   }
   const sessionLoadStartedAtMs = performance.now();
+  const loadSessionDetail = params.diagnostics?.scope("detail.admission.load_session");
   const sessionLoadResult = await measureDiagnosticsTimelineSpan(
     "gateway.chat_send.load_session",
     () =>
@@ -162,7 +166,7 @@ async function loadChatSendSessionContext(params: {
         hasExplicitOrigin: explicitOrigin !== undefined,
       },
     },
-  );
+  ).finally(() => loadSessionDetail?.finish());
   assertConfigCurrent();
   const preparationFor = (config: OpenClawConfig) =>
     chatSendPreparationConfig(
@@ -221,6 +225,7 @@ export async function prepareChatSendSession(params: {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
   assertCurrent?: () => void;
+  diagnostics?: ChatSendDiagnostics;
 }) {
   const loaded = await loadChatSendSessionContext(params);
   if (!loaded.ok) {
@@ -271,7 +276,7 @@ export async function prepareChatSendSession(params: {
       return { ok: false as const, error: creationError };
     }
   }
-  const resolvedSessionModel = request.stopCommand
+  const resolvedSessionModel: GatewayTurnModel | undefined = request.stopCommand
     ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
   const timeoutMs = resolveAgentTimeoutMs({ cfg, overrideMs: p.timeoutMs });
@@ -297,6 +302,7 @@ export type LoadedChatSendSession = Extract<
 
 export type PreparedChatSendSession = LoadedChatSendSession & {
   sessionTarget: QualifiedSessionEntryAccessTarget;
+  physicalStorePath: string | undefined;
   releaseSessionStorage?: () => void;
   activeRunScopeKey: string;
   readSource?: CapturedSessionEntryReadSource;
@@ -319,6 +325,8 @@ export async function qualifyChatSendSession(
   return {
     ...loaded,
     sessionTarget: qualified,
+    // The captured source is absent until the agent database exists; the loader still names its path.
+    physicalStorePath: loaded.readSource?.path,
     releaseSessionStorage,
     activeRunScopeKey: qualified.canonicalKey,
     readSource: qualified.readSource,

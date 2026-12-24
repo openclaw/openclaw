@@ -51,11 +51,16 @@ export function hasTopLevelShellControlOperator(raw: string): boolean {
 
 type ShellSyntaxOptions = {
   rejectShellSyntax?: boolean;
+  allowLiteralTilde?: boolean;
   onUnquotedGlob?: (argvIndex: number) => void;
 };
 
 export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): string[] | null {
   return splitQuotedArgs(raw, "shell", false, options);
+}
+
+export function splitPromptArgs(raw: string): string[] {
+  return splitQuotedArgs(raw, "prompt") ?? raw.split(/\s+/u);
 }
 
 export function splitCommandArgs(raw: string, options: { allowUnclosedQuotes: true }): string[];
@@ -72,12 +77,12 @@ export function splitCommandArgs(
 
 function splitQuotedArgs(
   raw: string,
-  syntax: "shell" | "command",
+  syntax: "shell" | "command" | "prompt",
   allowUnclosedQuotes = false,
   options?: ShellSyntaxOptions,
 ): string[] | null {
   const rejectShellSyntax = options?.rejectShellSyntax;
-  const backslashEscapes = syntax === "shell";
+  const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
   let buf = "";
   let quote: "'" | '"' | undefined;
@@ -85,7 +90,7 @@ function splitQuotedArgs(
   let wordStarted = false;
 
   const pushToken = () => {
-    if (buf.length > 0 || (rejectShellSyntax && wordStarted)) {
+    if (buf.length > 0 || ((rejectShellSyntax || syntax === "prompt") && wordStarted)) {
       tokens.push(buf);
       buf = "";
     }
@@ -145,7 +150,11 @@ function splitQuotedArgs(
       }
       options.onUnquotedGlob(tokens.length);
     }
-    if (rejectShellSyntax && /[;&|<>$`\r\n(){}~]/u.test(ch)) {
+    if (
+      rejectShellSyntax &&
+      (/[;&|<>$`\r\n(){}]/u.test(ch) ||
+        (ch === "~" && (!options?.allowLiteralTilde || !wordStarted || /[=:]$/u.test(buf))))
+    ) {
       return null;
     }
     if (/\s/.test(ch)) {

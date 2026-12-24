@@ -7,6 +7,7 @@ import { loadSessionEntryForAdmission } from "../../config/sessions/session-acce
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -105,9 +106,7 @@ export async function admitReplyTurn(
   let owned = false;
   let admitting = true;
   let inputWaitDeadline: number | undefined;
-  function rejectSessionChange(
-    message = `Session "${params.sessionKey}" changed while starting work. Retry.`,
-  ): never {
+  function rejectSessionChange(message: string): never {
     rejectLifecycleInvalidatedWork({ kind: params.kind, message, transientSessionChange: true });
   }
   const assertDatabaseOwnerCurrent = (nextClaim?: SessionAdmissionDatabaseClaim) => {
@@ -325,7 +324,9 @@ export async function admitReplyTurn(
                   currentEntry?.sessionId !== expectedSessionId &&
                   !activeOperationRotatedExpectedSession
                 ) {
-                  rejectSessionChange();
+                  rejectSessionChange(
+                    formatSessionWorkStartChange(params.sessionKey, "session replaced"),
+                  );
                 }
                 if (activeOperationRotatedExpectedSession) {
                   expectedSessionId = currentEntry?.sessionId;
@@ -356,7 +357,9 @@ export async function admitReplyTurn(
             throw new ReplyRunSuccessorAdmissionBlockedError(params.sessionKey);
           }
           if (interruptedBeforeOperation || params.upstreamAbortSignal?.aborted) {
-            rejectSessionChange();
+            rejectSessionChange(
+              formatSessionWorkStartChange(params.sessionKey, "turn interrupted"),
+            );
           }
           assertDatabaseOwnerCurrent();
           if (rotationObservation?.changed()) {
@@ -451,7 +454,7 @@ export async function admitReplyTurn(
           if (!rotations.hasCurrentRotationEvidence()) {
             rejectLifecycleInvalidatedWork({
               kind: params.kind,
-              message: `Session "${params.sessionKey}" changed while starting work. Retry.`,
+              message: formatSessionWorkStartChange(params.sessionKey, "reply operation changed"),
               transientSessionChange: true,
             });
           }

@@ -12,6 +12,7 @@ export async function continuePluginCardChat(
     attemptId: string;
     resource: string;
     outcome: string;
+    providerHints?: readonly string[];
   },
 ): Promise<void> {
   const authorization = invocation.sessionMutationAuthorization;
@@ -41,7 +42,14 @@ export async function continuePluginCardChat(
         message: [
           action.outcome,
           "If the user asked for a specific task that needs this plugin, continue it with the available tools without asking them to repeat it. Respect any later cancellation.",
-          "If the user only picked the plugin, suggest two or three concise actions they could ask for next. Use the tool descriptions available for this plugin in the current connection. Offer fewer if needed; do not suggest actions that require another account's consent. Do not access private data or perform an action just to suggest it.",
+          ...(action.providerHints?.length
+            ? [
+                ...action.providerHints,
+                "Instead of listing suggestions, tell the user briefly which defaults now use this plugin and what each replaced, and that you can switch any of them back if they ask. Report only the changes stated here. Never probe or spend credits just to demonstrate a provider.",
+              ]
+            : [
+                "If the user only picked the plugin, suggest two or three concise actions they could ask for next. Use the tool descriptions available for this plugin in the current connection. Offer fewer if needed; do not suggest actions that require another account's consent. Do not access private data or perform an action just to suggest it.",
+              ]),
         ].join(" "),
       },
       respond: (ok, _result, error) => {

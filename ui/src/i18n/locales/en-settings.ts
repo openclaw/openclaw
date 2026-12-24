@@ -61,7 +61,6 @@ const enSettings = {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
     defaults: {
       title: "Agent defaults",
-      description: "Defaults every agent inherits unless overridden.",
     },
     copyId: "Copy ID",
     setDefault: "Set default",
@@ -292,11 +291,9 @@ const enSettings = {
       stateNotConfigured: "Not configured",
       details: "Details",
       setUp: registerModelProviderAuthEnglish.catalog.channels.hub.setUp,
-      guidedSetup: "Guided step-by-step setup",
       openDetails: "Open details",
       lastMessageAgo: "Last message {ago}",
       browseAllTitle: "More channels…",
-      browseAllSubtitle: "Browse all channels, including plugins you can install.",
       runSetup: "Run setup",
       adminRequired: "You can view channels, but only admins can change them.",
       adminRequiredTooltip: "Admin access required to change channels.",
@@ -766,6 +763,14 @@ const enSettings = {
     },
   },
   agentTools: {
+    sshMachines: "SSH machines",
+    sshAccess: "Machine access",
+    sshAll: "All saved machines",
+    sshSelected: "Selected only",
+    sshAllHint: "Includes machines you save later. Command rules still apply.",
+    sshNone: "No machines allowed. New machines stay off until you select them.",
+    sshSelectedHint: "Only machines you turn on are allowed. Command rules still apply.",
+    sshRemoved: "No longer saved. Turn off to remove from this list.",
     pluginSource: "Plugin",
     channelSource: "Channel: {id}",
     channel: "Channel",
@@ -963,7 +968,6 @@ const enSettings = {
       trustedProxy: "Authenticated via trusted proxy.",
       trustedProxyStatus: "Trusted proxy",
       sessionKey: "Default session",
-      sessionKeyHint: "Save the session to open in this browser without reconnecting.",
       saved: "Saved",
       unsavedHint: "Connection changes haven’t been applied.",
       applyReconnect: "Apply and reconnect",
@@ -1275,6 +1279,15 @@ const enSettings = {
       providerOllama: "Ollama",
       model: "Model",
       modelPlaceholder: "qwen3.8, gemma4:e4b or hf.co/org/model",
+      search: "Search llmman models",
+      searchPlaceholder: "Search Docker Hub and Hugging Face",
+      searching: "Searching…",
+      searchEmpty: "No models found.",
+      searchRetry: "Retry search",
+      searchDockerHub: "Docker Hub",
+      searchHuggingFace: "Hugging Face",
+      searchPulls: "{count} pulls",
+      searchFit: "{percent}% of the llmman server's model memory",
       button: "Pull",
       cancel: "Cancel",
       cancelling: "Cancelling…",
@@ -1395,6 +1408,8 @@ const enSettings = {
       replace: "Replace",
       replaceNamed: "Replace API key",
       replaceFor: "Replace the API key for {account}",
+      shared: "Shared with all agents",
+      agentOnly: "Only for {agent}",
       configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
       outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
@@ -1426,6 +1441,7 @@ const enSettings = {
       failed: "Could not verify access to {provider}.",
       latency: "Request round-trip: {ms} ms",
       status: {
+        skipped: "Not checked",
         ok: "Access verified",
         auth: "Authentication not verified",
         rate_limit: "Rate or capacity limit",
@@ -1595,17 +1611,15 @@ const enSettings = {
     installKind: {
       package: "Package",
       git: "Git checkout",
+      host: "Host-managed",
       immutable: "Immutable release",
       unknown: "Unknown",
     },
     page: {
       channel: "Release channel",
-      channelDescription: "Choose which OpenClaw release track this Gateway follows.",
       checkForUpdates: "Check for updates",
-      checkForUpdatesDescription: "Periodically check for new versions and show update notices.",
       automaticUpdates: "Automatic updates",
-      automaticUpdatesDescription:
-        "Schedule available updates automatically. Dev auto-updates apply to git checkouts.",
+      automaticUpdatesDescription: "Automatic Dev updates require a Git checkout.",
       schedule: "Update schedule",
       scheduleDescription:
         "Times use the Gateway host's timezone, not this browser's. This controls when an update starts; rollout delays, idle checks, and the countdown still apply.",
@@ -1636,6 +1650,9 @@ const enSettings = {
       checksDisabledAutomaticHint: "Turn on Check for updates to resume automatic updates.",
       statusTitle: "Update status",
       hostManaged: "Updates are managed by the app or host that runs this Gateway.",
+      managedBy: "Managed by {name}",
+      managedByHost: "Managed by your host",
+      hostUpdateHint: "Update this Gateway through the app or host that runs it.",
       commits: "Commits",
       statusUnavailable: "Update status unavailable",
       gitCommitAhead: "{count} commit ahead of tracked upstream",
@@ -2165,7 +2182,6 @@ const enSettings = {
         source: "Artwork",
         presentation: "Style",
         faded: "Faded",
-        fadedHint: "Fades into a quiet reading area.",
         "full-bleed": "Full bleed",
         "full-bleedHint": "Edge-to-edge artwork with text contrast protected.",
         placementOffHint: "Both pages are off. Adjust the preview above, then enable a page here.",
@@ -2183,7 +2199,7 @@ const enSettings = {
         newSession: "New session page",
         sessions: "Sessions",
         visibility: "Image visibility",
-        visibilityHint: "Adjust to preview. Esc to dismiss.",
+        visibilityHint: "Press Esc to close the preview.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
         profileRequired:
@@ -2511,33 +2527,23 @@ const enSettings = {
       unsuccessful: "Couldn’t switch to Knowledge",
       retry: "Try again",
       check: "Check your memory import",
+      refresh: "The switch was saved. Reload this page to see the import.",
       description:
         "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
       guide: "How Knowledge works",
       importDetails:
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
       privateChats: "Past private chats aren’t searched automatically.",
-      pending:
-        "Keep this page open while each agent imports its memories. This can take a few minutes.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
-      paths:
-        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
       sessions:
         "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:
-        "Memory Core is still on. Some notes are outside the long-term and dated notes this import can copy. Keep Memory Core to search them.",
-      deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
-      incomplete: "The import couldn’t finish. Try again when your agents are available.",
-      restored: "Memory Core is back on. {reason} Your originals are safe.",
-      restorePending:
-        "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
+        "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:
         "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
-      importFailed:
-        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
     },
     tabs: {
       overview: "Overview",

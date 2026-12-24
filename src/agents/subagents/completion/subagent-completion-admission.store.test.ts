@@ -24,11 +24,15 @@ import {
 } from "../registry/subagent-registry-persistence.js";
 import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
 import { readSubagentRun } from "../registry/subagent-registry.store.sqlite.js";
+import { copySubagentRunRuntimeOwner } from "../registry/subagent-run-generation.js";
 import {
   admitSubagentCompletionDelivery,
+  reconcileRetiredSubagentCancellation,
   settleSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
 } from "./subagent-completion-admission.store.js";
 import {
+  failedRecords,
   seedSubagentCompletionDelivery,
   seedSubagentCompletionOwner,
   withSubagentCompletionWorkerState,
@@ -198,6 +202,25 @@ describe("native subagent completion worker admission", () => {
     });
   });
 
+  it("reconciles an already-consumed pending history result", async () => {
+    await withAdmissionState(async ({ runId, owner, context }) => {
+      await updateCompletionOwner(runId, (current) => ({
+        ...current,
+        delivery: {
+          ...current.delivery!,
+          requesterDelivery: { state: "consumed", runId: "consumed-requester", at: Date.now() },
+        },
+      }));
+      expect(
+        await settleSubagentCompletionInHistory({
+          subagent: expectDefined(subagentRuns.get(runId), "consumed owner"),
+          context,
+        }),
+      ).toBe(true);
+      expect(owner()?.delivery?.status).toBe("delivered");
+    });
+  });
+
   it("commits queue and native owner atomically, then acknowledges replay without rewriting them", async () => {
     await withAdmissionState(async ({ input, database, admit, owner, runId }) => {
       await updateCompletionOwner(runId, (current) => ({ ...current, label: "before admission" }));
@@ -277,6 +300,32 @@ describe("native subagent completion worker admission", () => {
       ).rejects.toThrow(error);
       expect(await pending()).toEqual([]);
       expect(owner()).toEqual(before);
+    });
+  });
+
+  it("reconciles a retired cancellation only for the captured end time", async () => {
+    await withSubagentCompletionWorkerState(async (database) => {
+      const { subagent } = failedRecords("cancelled", { status: "error", error: "stopped" });
+      const now = Date.now();
+      const endedAt = now - 9 * 24 * 60 * 60_000;
+      subagent.execution.endedAt = endedAt;
+      subagent.cleanupCompletedAt = endedAt;
+      subagent.completion = { required: true };
+      subagent.delivery = { status: "pending" };
+      subagent.killReconciliation = { killedAt: endedAt };
+      seedSubagentCompletionOwner({ subagent, databaseOptions: { database } });
+
+      const stale = copySubagentRunRuntimeOwner(subagent, structuredClone(subagent));
+      stale.execution.endedAt = endedAt - 1;
+      expect(await reconcileRetiredSubagentCancellation(stale, now)).toBe(false);
+      expect(readSubagentRun(database, subagent.runId)?.killReconciliation).toEqual({
+        killedAt: endedAt,
+      });
+      expect(await reconcileRetiredSubagentCancellation(subagent, now)).toBe(true);
+      expect(
+        expectDefined(readSubagentRun(database, subagent.runId), "retired owner")
+          .killReconciliation,
+      ).toBeUndefined();
     });
   });
 

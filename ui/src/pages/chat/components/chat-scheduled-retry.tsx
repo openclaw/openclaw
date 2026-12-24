@@ -2,7 +2,6 @@ import { createMemo, createSignal, onSettled } from "solid-js";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { ChatPageHost } from "../chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "../chat-state-route.ts";
-import type { ChatProps } from "../chat-view-frame.ts";
 import { chatFailureRunId, hasDirectSessionRun } from "../run-lifecycle.ts";
 
 export function createChatPaneRetryTimer(
@@ -16,7 +15,7 @@ export function createChatPaneRetryTimer(
   },
   connection: () => unknown,
 ) {
-  const timer = createChatRetryTimer(() => {
+  const read = () => {
     const current = readState();
     if (!current) {
       return undefined;
@@ -36,38 +35,7 @@ export function createChatPaneRetryTimer(
       sending: current.chatSending || addingCollaborator,
       runError: current.chatRunError,
     };
-  }, connection);
-  onSettled(() => {
-    if (!state) {
-      return undefined;
-    }
-    state.cancelScheduledRetry = timer.cancel;
-    return () => {
-      state.cancelScheduledRetry = undefined;
-    };
-  });
-  return timer;
-}
-
-function createChatRetryTimer(
-  read: () =>
-    | (Pick<
-        ChatProps,
-        | "connected"
-        | "sessionKey"
-        | "currentSessionId"
-        | "currentAgentId"
-        | "draft"
-        | "ownsComposer"
-        | "modelSwitching"
-        | "selectedSession"
-        | "runActive"
-        | "sending"
-        | "runError"
-      > & { draftRevision: number })
-    | undefined,
-  connection: () => unknown,
-) {
+  };
   const readLifetime = () => {
     const props = read();
     if (!props) {
@@ -87,7 +55,7 @@ function createChatRetryTimer(
       props.selectedSession?.modelProvider,
       props.selectedSession?.model,
       props.selectedSession?.status,
-      props.selectedSession?.abortedLastRun,
+      props.selectedSession?.abortedLastRun === true,
       props.runError?.kind,
       props.runActive,
       props.sending,
@@ -111,6 +79,9 @@ function createChatRetryTimer(
     return undefined;
   });
   const cancel = () => {
+    if (state) {
+      state.autoRetryRunId = undefined;
+    }
     timeout.cancel();
     setArmed(undefined);
   };
@@ -139,11 +110,14 @@ function createChatRetryTimer(
         : undefined;
     },
   );
-  const schedule = (runId: string, resetAt: number, retry: () => void) => {
+  const prepare = (runId: string, resetAt: number, retry: () => void, automatic = false) => {
+    if (automatic && state?.autoRetryRunId !== runId) {
+      return undefined;
+    }
     const props = read();
     if (
       props &&
-      props.ownsComposer === true &&
+      props.ownsComposer &&
       props.connected &&
       !props.runActive &&
       !props.sending &&
@@ -151,12 +125,35 @@ function createChatRetryTimer(
       chatFailureRunId(props.runError, props.selectedSession) === runId &&
       resetAt > Date.now()
     ) {
-      setArmed({ runId, resetAt, lifetime: readLifetime(), retry });
+      const snapshot = readLifetime();
+      const skip = automatic && (props.draft || props.selectedSession?.abortedLastRun);
+      return () => {
+        if (automatic && state?.autoRetryRunId !== runId) {
+          return;
+        }
+        if (state) {
+          state.autoRetryRunId = undefined;
+        }
+        if (!skip) {
+          setArmed({ runId, resetAt, lifetime: snapshot, retry });
+        }
+      };
     }
+    return undefined;
   };
+  onSettled(() => {
+    if (!state) {
+      return undefined;
+    }
+    state.cancelScheduledRetry = cancel;
+    return () => {
+      state.cancelScheduledRetry = undefined;
+      state.autoRetryRunId = undefined;
+    };
+  });
   const timer = createMemo(() => ({
     runId: armed()?.runId,
-    schedule,
+    prepare,
     cancel,
   }));
   return {

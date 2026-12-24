@@ -112,6 +112,7 @@ vi.mock("../config/io.js", () => ({
   captureRuntimeConfigAsyncReader: () => async () => ({}),
 }));
 
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { callGateway } from "../gateway/call.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -366,7 +367,7 @@ describe("openclaw attach (action)", () => {
     "fences attach side effects when cancellation wins the %s response",
     async (method) => {
       const scope = new AsyncWorkScope();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const cancelled = new Error("attach command cancelled");
       responseGate = { method, entered: entered.resolve, release: release.promise };
@@ -383,11 +384,7 @@ describe("openclaw attach (action)", () => {
         (error: unknown) => ({ status: "cancelled", error }),
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          action,
-          "attach did not reach the held response",
-        );
+        await entered.waitBefore(action, "attach did not reach the held response");
         scope.beginClose(cancelled);
         release.resolve();
         await expect(

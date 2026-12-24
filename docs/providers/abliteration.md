@@ -27,12 +27,9 @@ auth, and config; Abliteration-specific values are below.
 
 ## Models
 
-The catalog is static; the plugin does not fetch the vendor catalog. Add other
-ids under `models.providers.abliteration.models`. The default, Abliterated
-Large Flash (onboarding alias `Abliterated Large Flash`), is the newest
-multimodal model and the cheapest in the catalog. Limits are in tokens; max
-output includes reasoning tokens. Prices are USD per million tokens, with no
-cache-write premium.
+The catalog is fixed. Add other ids under `models.providers.abliteration.models`.
+The default, Abliterated Large Flash, is the cheapest. Limits are in tokens; max
+output includes reasoning tokens. Prices are USD per million tokens.
 
 | Model id                        | Context   | Max output | Input       | In / out / cache read |
 | ------------------------------- | --------- | ---------- | ----------- | --------------------- |
@@ -47,8 +44,6 @@ cache-write premium.
 
 ## Thinking levels
 
-OpenClaw sends the native mode in the Chat Completions `reasoning_effort` field:
-
 | Model                   | OpenClaw level → native effort                                                                                               |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | Abliterated Large Flash | `off` → `none`, `low` → `low`, `high` → `high`, `max` → `max`                                                                |
@@ -57,7 +52,7 @@ OpenClaw sends the native mode in the Chat Completions `reasoning_effort` field:
 | Abliterated Large       | `off` → `none`, `high` → `high`, `max` → `max`                                                                               |
 
 Large v2 cannot disable reasoning: `off`, and any level missing from its map
-(such as `medium`), sends `reasoning_effort: "low"`. Reasoning uses the output
+(such as `medium`), sends `low`. Reasoning uses the output
 budget before the visible answer; if you get no answer or an output-limit stop,
 raise the output budget or pick a lower level. See
 [Thinking modes](/tools/thinking) and the vendor
@@ -65,11 +60,7 @@ raise the output budget or pick a lower level. See
 
 ## Caching, images, and tools
 
-- Prompt caching is automatic and best-effort. OpenClaw sends
-  `prompt_cache_key` as a routing hint; a hit is not guaranteed.
-  `prompt_cache_retention` is not supported. Requests are stateless (no
-  `store`). Streaming usage includes cached input and reasoning tokens when
-  reported. See the
+- Prompt caching is automatic and best-effort. `prompt_cache_retention` is not supported. See the
   [prompt-caching guide](https://docs.abliteration.ai/capabilities/prompt-caching.md).
 - `abliterated-model-large-flash` and `abliterated-model` accept up to four
   images across the request history, each up to 12 MB, in PNG, JPEG, WebP, or

@@ -1,21 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { cancelLayout, scheduleLayout } from "../../lib/layout-frame.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatView } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 const workingStatus = (container: HTMLElement) =>
   container.querySelector(".chat-working-indicator__status")?.textContent;
@@ -116,18 +108,36 @@ it("waits for startup progress rather than claiming preparation before the first
   ).toContain("sr-only");
 });
 
-it.each(["submitting", "sending", "waiting-model"] as const)(
-  "awaits %s without Stop",
-  async (sendState) => {
-    const container = renderChatView({
-      runActive: false,
-      canAbort: false,
-      stream: null,
-      queue: [
-        { id: "pending-send", sessionKey: "main", text: "Continue", createdAt: 1, sendState },
-      ],
-    });
-    await waitForSolid(() => expect(workingStatus(container)).toContain("Working"));
-    expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
-  },
-);
+it("does not claim work while a send waits on session settings", async () => {
+  const container = renderChatView({
+    runActive: false,
+    canAbort: false,
+    stream: null,
+    queue: [
+      {
+        id: "pending-send",
+        sessionKey: "main",
+        text: "Continue",
+        createdAt: 1,
+        sendState: "waiting-model",
+        sendSubmittedAtMs: 1,
+      },
+    ],
+  });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-group.user")?.textContent).toContain("Continue"),
+  );
+  expect(container.querySelector(".chat-working-indicator")).toBeNull();
+  expect(container.querySelector(".chat-queue__item")).toBeNull();
+});
+
+it.each(["submitting", "sending"] as const)("awaits %s without Stop", async (sendState) => {
+  const container = renderChatView({
+    runActive: false,
+    canAbort: false,
+    stream: null,
+    queue: [{ id: "pending-send", sessionKey: "main", text: "Continue", createdAt: 1, sendState }],
+  });
+  await waitForSolid(() => expect(workingStatus(container)).toContain("Working"));
+  expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
+});

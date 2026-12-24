@@ -5,6 +5,7 @@ import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/
 import type { RequestFrame } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -217,16 +218,13 @@ describe.each(["send", "steer", "redirect"] as const)("%s startup", (command) =>
     }
     const selectedSessionKey = fixture.host.sessionKey;
     const selectedMessages = fixture.host.chatMessages;
-    fixture.pending.handleResponse({
-      type: "res",
-      id: request.id,
-      ok: true,
-      payload: {
+    fixture.pending.handleResponse(
+      gatewaySuccessFrame(request.id, {
         status: selectionChanged ? "started" : "ok",
         runId: "accepted-after-stop",
         messageSeq: 1,
-      },
-    });
+      }),
+    );
     await fixture.sending;
 
     expect(fixture.host).toMatchObject({

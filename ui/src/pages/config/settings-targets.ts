@@ -101,12 +101,27 @@ export const SETTINGS_SEARCH_TARGETS = {
     hash: `#${SESSION_STORAGE_SETTINGS_TARGET_ID}`,
     searchKeys: [
       "configView.sessionStorage.automatic",
-      "configView.sessionStorage.afterDays",
       "configView.backups.title",
       "configView.backups.locations",
     ],
     aliases:
       "database disk size chats chat history transcripts storage cleanup archive compression retention backup offsite snapshot restore",
+  },
+  archiveOlderChats: {
+    routeId: "ai-agents",
+    labelKey: "configView.sessionStorage.enabled",
+    search: "?section=session",
+    hash: "#session.maintenance.coldStorage.enabled",
+    searchKeys: [],
+    aliases: "automatically archive old chats session.maintenance.coldStorage.enabled",
+  },
+  archiveAfterDays: {
+    routeId: "ai-agents",
+    labelKey: "configView.sessionStorage.afterDays",
+    search: "?section=session",
+    hash: "#session.maintenance.coldStorage.afterDays",
+    searchKeys: [],
+    aliases: "archive after inactive days session.maintenance.coldStorage.afterDays",
   },
   meetingCapture: {
     routeId: "communications",

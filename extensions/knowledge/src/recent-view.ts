@@ -500,7 +500,7 @@ export async function recent(ui: Page, n: number, target: HTMLElement) {
     pages.append(
       button(t(recentBack.length ? "knowledge.recent.newer" : "knowledge.recent.latest"), () => {
         s.recentCursor = recentBack.pop();
-        void load();
+        void load("page");
       }),
     );
   }
@@ -512,7 +512,7 @@ export async function recent(ui: Page, n: number, target: HTMLElement) {
           upperSequence: activity.upperSequence,
           beforeSequence: activity.nextBefore!,
         };
-        void load();
+        void load("page");
       }),
     );
   }

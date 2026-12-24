@@ -299,7 +299,10 @@ function createCandidate(params: {
             ? "prompt-only"
             : "executable";
   return {
-    sourceSegment: params.segment,
+    sourceSegment:
+      params.transport.kind === "shell-wrapper"
+        ? { ...params.segment, shellWrapper: params.transport.wrapperSegment }
+        : params.segment,
     sourceStep: params.step,
     transport: params.transport,
     trustMode,

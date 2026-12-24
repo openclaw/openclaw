@@ -231,6 +231,19 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     await activate(latest, false);
     await waitForChatScrollIdle(page);
     await queue(["Review narrow footer", "Check short canvas"]);
+    const queueList = page.locator('.chat-queue__scroll[data-scrollable="true"]');
+    const queueOffset = () => queueList.evaluate((element) => element.scrollTop);
+    await queueList.hover();
+    await page.mouse.wheel(0, 160);
+    await expect.poll(queueOffset).toBeGreaterThan(0);
+    await waitForChatScrollIdle(page);
+    const beforeQueueScroll = await thread.evaluate((element) => element.scrollTop);
+    for (let step = 0; step < 3; step++) {
+      await page.mouse.wheel(0, -160);
+      await expect.poll(queueOffset).toBe(0);
+    }
+    await waitForChatScrollIdle(page);
+    expect(await thread.evaluate((element) => element.scrollTop)).toBe(beforeQueueScroll);
     await composer.fill(draft);
     for (const paneHeight of [248, 200]) {
       await page.setViewportSize({ width, height: paneHeight });

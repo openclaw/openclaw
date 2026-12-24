@@ -59,6 +59,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = await evaluateShellAllowlistWithAuthorization({
       ...context,
       command: params.shellCommand,
+      transportArgv: params.argv,
       env: params.env,
       platform: process.platform,
     });
@@ -69,7 +70,12 @@ export async function evaluateSystemRunAllowlist(params: {
       env: params.env,
     });
     evaluation = {
-      ...(await evaluateExecAllowlist({ ...context, analysis })),
+      ...(await evaluateExecAllowlist({
+        ...context,
+        env: params.env,
+        analysis,
+        enforcePlannedArgv: params.security === "allowlist",
+      })),
       analysisOk: analysis.ok,
       segments: analysis.segments,
     };

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -137,33 +137,64 @@ it.each<[AudioCase, Expected]>([
   ],
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);
 
-it("keeps the profile when pinning an implicit video default", async () => {
-  authControl.forceMissingProvider = false;
-  authControl.store = {
-    version: 1,
-    profiles: { "google:work": { type: "api_key", provider: "google", key: "profile-key" } },
-  };
-  const keys: string[] = [];
-  await withTestDir({ prefix: "openclaw-video-profile-" }, async (agentDir) => {
-    const result = await runMediaFixture("video", "openclaw-video-profile", {
-      agentDir,
-      cfg: {
-        models: { providers: { google: { ...remoteProvider, apiKey: "provider-key" } } },
-        tools: { media: { models: [{ provider: "google", profile: "google:work" }] } },
-      },
-      request: { modelOverride: { provider: "google", model: "gemini-3-flash-preview" } },
-      providerRegistry: buildProviderRegistry({
-        google: {
-          id: "google",
-          capabilities: ["video"],
-          describeVideo: async ({ apiKey }) => {
-            keys.push(apiKey);
-            return { text: "A blue frame." };
+it.each([
+  { capability: "video", model: undefined, pin: "gemini-3-flash-preview", status: 200 },
+  { capability: "video", model: undefined, pin: "gemini-3-flash", status: 200 },
+  { capability: "audio", model: "gemini-3-flash-preview", pin: "gemini-3-flash", status: 200 },
+  { capability: "audio", model: "gemini-3-flash", pin: "gemini-3-flash", status: 429 },
+] as const)(
+  "keeps the profile and request settings for $capability pin $pin on HTTP $status",
+  async ({ capability, model, pin, status }) => {
+    vi.stubEnv("GEMINI_API_KEY", "environment-key");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    authControl.forceMissingProvider = false;
+    authControl.store = {
+      version: 1,
+      profiles: { "google:work": { type: "api_key", provider: "google", key: "profile-key" } },
+    };
+    const requests: Array<Pick<AudioTranscriptionRequest, "apiKey" | "headers">> = [];
+    const describe = async ({
+      apiKey,
+      headers,
+    }: Pick<AudioTranscriptionRequest, "apiKey" | "headers">) => {
+      requests.push({ apiKey, headers });
+      if (status === 429 && apiKey === "profile-key") {
+        throw new Error("HTTP 429 Too Many Requests");
+      }
+      return { text: "Media description." };
+    };
+    await withTestDir({ prefix: "openclaw-media-profile-" }, async (agentDir) => {
+      const result = await runMediaFixture(capability, "openclaw-media-profile", {
+        agentDir,
+        cfg: {
+          models: { providers: { google: { ...remoteProvider, apiKey: "provider-key" } } },
+          tools: {
+            media: {
+              models: [
+                {
+                  provider: "google",
+                  model,
+                  profile: "google:work",
+                  headers: { "x-media-route": "work" },
+                },
+              ],
+            },
           },
         },
-      }),
+        request: { modelOverride: { provider: "google", model: pin } },
+        providerRegistry: buildProviderRegistry({
+          google: {
+            id: "google",
+            capabilities: [capability],
+            transcribeAudio: describe,
+            describeVideo: describe,
+          },
+        }),
+      });
+      expect(requests).toEqual([{ apiKey: "profile-key", headers: { "x-media-route": "work" } }]);
+      expect(result.decision.outcome).toBe(status === 429 ? "failed" : "success");
     });
-    expect(result.decision.outcome).toBe("success");
-    expect(keys).toEqual(["profile-key"]);
-  });
-});
+  },
+);

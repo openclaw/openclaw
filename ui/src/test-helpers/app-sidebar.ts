@@ -76,7 +76,7 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
     const [method] = args;
-    if (method === "cron.list") {
+    if (method === "cron.list" || method === "cron.listSuspended") {
       return Promise.resolve({ jobs: [], total: 0 } as T);
     }
     if (method === "cron.status") {
@@ -168,6 +168,7 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
   return (
     (!scope.archivedFilter || scope.archivedFilter === "active") &&
     !scope.spawnedBy &&
+    !scope.excludeSubagentKeys &&
     scope.source !== "dashboard" &&
     !scope.ownerId &&
     !scope.involvingMe
@@ -186,6 +187,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     }
   };
   const pullRequestSummaries = new Map<string, SessionCatalogPullRequestSummary>();
+  const deletions = new Map<string, "pending" | "confirmed">();
+  let sidebarFacts = { key: "", revision: 0 };
   const archiveProvenance = createSessionRowProvenance();
   const archiveState = createSessionArchiveState(
     (key) => state.result?.sessions.find((row) => row.key === key),
@@ -320,7 +323,23 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     patchMany,
     acknowledgeHiddenRuns: (...args: Parameters<SessionCapability["acknowledgeHiddenRuns"]>) =>
       scopedSessions!.acknowledgeHiddenRuns(...args),
-    deletionState: () => undefined,
+    deletionState: (key: string) => deletions.get(key.trim()),
+    // Keyed by value like the session owner's revision.
+    get sidebarFactsRevision() {
+      const factsKey = [
+        ...[...pullRequestSummaries].map(
+          ([key, summary]) => `pr\0${key}\0${JSON.stringify(summary)}`,
+        ),
+        ...archiveState.facts(),
+        ...[...deletions].map(([key, deletion]) => `deletion\0${key}\0${deletion}`),
+      ]
+        .toSorted()
+        .join("\n");
+      if (factsKey !== sidebarFacts.key) {
+        sidebarFacts = { key: factsKey, revision: sidebarFacts.revision + 1 };
+      }
+      return sidebarFacts.revision;
+    },
     delete: deleteSession,
     deleteMany,
     list,
@@ -335,6 +354,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setNavigationRosterVisible: (visible: boolean) =>
+      scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
       scopedSessions!.subscribeList(...args),
     observeList: (...args: Parameters<SessionCapability["observeList"]>) =>
@@ -469,6 +490,15 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
     reconcileMutation,
     subscribeMessages,
     unsubscribeMessages,
+    /** Sets or clears a deletion the sidebar hides, as the session owner's deletions do. */
+    setDeletionState(key: string, deletion: "pending" | "confirmed" | undefined) {
+      if (deletion) {
+        deletions.set(key, deletion);
+      } else {
+        deletions.delete(key);
+      }
+      notify();
+    },
     publish,
     publishList(statePatch: Partial<SessionState>) {
       canonicalListRevision += 1;

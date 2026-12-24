@@ -142,6 +142,11 @@ export type PreparedModelPromptProjection = {
   onCommitted: (result: SessionMessageRewriteResult | null) => Promise<PersistedUserTurnMessage>;
 };
 
+export type VoiceTranscriptRedelivery = {
+  transcript: string;
+  restore: (original: string) => void;
+};
+
 export type UserTurnTranscriptRecorder = {
   readonly message: PersistedUserTurnMessage | undefined;
   recordAudioApiKeyFailures?: (
@@ -161,7 +166,13 @@ export type UserTurnTranscriptRecorder = {
   >;
   stageApproved?: (options: {
     runId: string;
+    voiceRedelivery?: VoiceTranscriptRedelivery;
     recoverySource?: import("../gateway/operator-run-recovery-source.codec.js").QueuedOperatorRecoverySource;
+    scriptWakeOrigin?: import("../auto-reply/reply/session-event-contract.js").ScriptWakeOrigin;
+    recoverQueuedInput?: Pick<
+      import("../config/sessions/session-pending-input.types.js").SessionPendingInputRow,
+      "input_id" | "request_hash" | "message_json"
+    >;
     retryCancelled?: boolean;
     storageTarget?: UserTurnPersistenceOptions["storageTarget"];
     lifecycleAdmission?: SessionInputLifecycleAdmission;
@@ -207,7 +218,7 @@ export type UserTurnTranscriptRecorder = {
   setAdmissionHandler?: (
     handler: (admission: UserTurnTranscriptAdmissionReceipt) => void | Promise<void>,
   ) => void;
-  markSentToProvider?: () => void;
+  markSentToProvider?: (assertCurrent?: () => void) => void;
   markRuntimePersistencePending: (pending: Promise<void>) => void;
   markRuntimePersisted: (
     message?: PersistedUserTurnMessage,

@@ -30,17 +30,14 @@ configuration is:
 }
 ```
 
-When disabled, the plugin contributes no reader, hovercard or agent tools, and
-GitHub links open externally. Capability updates remove the reader without a
-browser reconnect.
+When disabled, there is no reader, hovercard, or agent tool, and GitHub links open
+externally.
 
 ## Upgrading with an existing plugin allowlist
 
-A nonempty `plugins.allow` list is authoritative: if it omits `github`,
-hovercards and the reader stay unavailable. OpenClaw does **not** add a plugin
-to an existing allowlist during an upgrade or Doctor repair. Append `github` to
-your existing `plugins.allow` list, then enable GitHub in **Plugins**. Keep
-`plugins.deny` and explicit disabled entries consistent with your choice. To
+If you have a `plugins.allow` list without `github`, hovercards and the reader stay
+unavailable. Upgrades and Doctor do not add plugins to an existing list. Add
+`github` to `plugins.allow`, then enable GitHub in **Plugins**. To
 keep it off and silence the Doctor notice, set
 `plugins.entries.github.enabled: false`.
 
@@ -66,18 +63,12 @@ section.
 Pull requests show check runs and commit statuses for the exact head commit.
 The collapsed summary counts failed, in-progress, passed, and skipped or neutral
 runs and names up to two failed checks. Expand the summary to see the available
-checks. Partial responses never imply that all checks passed. These results describe CI, not approval or merge readiness. **Refresh**
-fetches the current PR and its checks again. Sections label previous results
-during refresh. When the PR head changes, the reader discards the old checks and diffs. Retryable errors
-appear in the affected section. Loss of access or identity clears the document.
+checks. These results describe CI, not approval or merge readiness. **Refresh**
+fetches the current PR and its checks again.
 
-Descriptions and replies render named emoji shortcodes such as
-`:white_check_mark:`. Code, URLs, unknown shortcodes, and emoticons stay
-literal. HTML comments stay hidden outside code examples. Markdown
-images and HTML image attachments display inline: the Gateway fetches public
-PNG, JPEG, GIF, and WebP attachments up to 2 MiB anonymously, without GitHub
-credentials, cookies, or referrer. Images that cannot load keep an external
-link. Remote content cannot run scripts or app widgets.
+Public PNG, JPEG, GIF, and WebP images up to 2 MiB display inline. The Gateway fetches
+them without GitHub credentials or cookies. Other images keep an external link.
+Remote content cannot run scripts or app widgets.
 
 ## Ask the agent to read an item
 
@@ -96,20 +87,15 @@ may require Actions read access even for a public job. The tool does not rerun
 jobs or download log archives. In the Control UI, job links open on GitHub.
 
 Sandboxed agents can use the tool without GitHub credentials or outbound network
-access in the sandbox. The Gateway uses the invoking agent's identity (see
-[Limits](#limits-and-unavailable-content)); the tool cannot select another
-agent or expose the credential.
+access in the sandbox. The Gateway makes the request with the agent's identity; see
+[Limits](#limits-and-unavailable-content).
 
 `github_read` and `github_search` are in the coding profile and the default
 sandbox tool allowlist. If you maintain a custom sandbox allowlist, add them to
-it. Explicit deny rules and plugin disablement still apply. Neither tool posts,
-edits, or merges GitHub content.
+it. Neither tool posts, edits, or merges GitHub content.
 
-A GitHub read or search does not prevent [model fallback](/concepts/model-failover).
-
-Inspect `partial`, `bodyTruncated`, `commentsTruncated`, `filesTruncated`, and
-individual comment, patch, and check markers: a bounded result does not mean the
-full discussion or diff was read.
+Check `partial`, `bodyTruncated`, `commentsTruncated`, and `filesTruncated` to see
+whether the agent read the full discussion and diff.
 
 ## Ask the agent to find issues or pull requests
 
@@ -140,24 +126,15 @@ when available. Search does not discover repositories or search private content.
   set, then the Gateway's native GitHub identity (`GH_TOKEN`/`GITHUB_TOKEN`,
   then its GitHub CLI login). Without a credential, they use GitHub's anonymous
   quota of 60 requests per hour per IP. Authenticated reads still return only
-  public repositories. Delivery of fresh and cached results requires current
-  access and identity. Agent tools also require current invocation authority.
-  When `gateway.github.host` selects an Enterprise host, public github.com reads
-  and searches use the anonymous quota. Attachment images remain anonymous.
+  public repositories. When `gateway.github.host` selects an Enterprise host, public
+  github.com reads and searches use the anonymous quota.
 - Each comment collection is limited to 20 entries; PR discussion and inline
   review comments have separate limits. Up to 30 changed files are shown.
 - PR checks show up to 100 results. Incomplete or unavailable checks keep a link
   to GitHub.
-- Long text and patches are bounded, and incomplete content is labeled.
-- Uncached hover previews have a two-second budget. Slow avatars or co-author
-  lookups are omitted; slow required metadata returns a retryable unavailable
-  error.
-- Hover previews are cached for one minute per GitHub identity, and author
-  avatars for five minutes. Expired previews can appear with a stale marker
-  while they refresh. Reopen a stale hovercard after 30 seconds to see the update.
-  An open card does not poll. **Refresh** waits for current metadata.
-- Preview reads that take 500 ms or longer log phase durations, without URLs,
-  item contents, or credentials.
+- Long text and patches are cut, and incomplete content is labeled.
+- Hover previews can be up to one minute old, or older when marked stale. Reopen a
+  stale hovercard after 30 seconds, or use **Refresh** for current data.
 - Rate limits, deleted items, and unavailable services show their explanation in
   the reader and hovercards, with GitHub's retry delay when available. Use
   **Retry**, **Refresh**, or **Open on GitHub**; the server's API quota is
@@ -172,12 +149,7 @@ GitHub uses the generic docked link-reader contribution in the
 
 When `gateway.github.host` selects an Enterprise host, the plugin also offers a
 session-scoped reader for that exact host. It uses the foreground session's
-repository and the selected GitHub App identity. The repository must already be
-admitted. In Factory GitHub auth mode, requests also require the signed-in
-operator's `session-item-read` proof. A pasted URL cannot select another
-repository or borrow another person's credentials.
+repository and the selected GitHub App identity. A pasted URL cannot select another
+repository. If GitHub redirects the repository, reopen the updated session target.
 
-Private previews finish under the authority of the request that opened them.
-Access denial stays an error. If GitHub redirects the repository, reopen the
-updated session target.
-Public `github.preview`, `github_read`, and `github_search` remain public-only.
+`github_read`, `github_search`, and public previews stay public-only.

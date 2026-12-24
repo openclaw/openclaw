@@ -83,13 +83,18 @@ it.each([false, true])(
     });
   },
 );
-it("preserves caller-owned recovery instructions in request notices", async () => {
+it("shows recovery instructions without redundant details", async () => {
   const error = "Session is busy; wait for the current run to finish.";
-  const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
+  const { container, publish } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
   await waitForSolid(() => {
     expect(container.querySelector(".chat-error .app-toast__message")?.textContent).toBe(error);
     expect(container.querySelector("details")).toBeNull();
   });
+  for (const errorDetail of [`${error}\n${error}`, error.replace("; ", ";\n  ")]) {
+    publish({ error, errorDetail });
+    flush();
+    expect(container.querySelector("details")).toBeNull();
+  }
 });
 it("keeps multiline request diagnostics behind a first-line summary", async () => {
   const message = "Worker enrollment failed\n  at enroll (worker.ts:42:1)";

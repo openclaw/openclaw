@@ -5,6 +5,11 @@ import {
   parseRetryAfterTextSeconds,
 } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import {
+  formatZonedTimestamp,
+  resolveReportedTimeZone,
+} from "../../infra/format-time/format-datetime.js";
+import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
   extractErrorHttpStatus,
@@ -107,8 +112,71 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
   return defined.length > 0 ? Math.max(...defined) : undefined;
 }
 
+const CLAUDE_LIMIT_RESET_RE =
+  /\byou['’]ve hit your (?:(?:(?<kind>[\w-]+) )?limit ·|individual usage limit · (?:ask your admin for a higher limit · )?your (?<plan>session|weekly|5-hour|opus|sonnet|fable) limit) resets (?:(?<weekday>sun|mon|tue|wed|thu|fri|sat) |(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?<day>\d{1,2})(?:st|nd|rd|th)?,? (?:at )?)?(?<hour>1[0-2]|0?[1-9])(?::(?<minute>[0-5]\d))? ?(?<period>am|pm)(?: \((?<zone>[a-z][\w+/-]*)\))?(?=[.,;!\r\n]|$)/i;
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const WEEKDAYS = "sun mon tue wed thu fri sat".split(" ");
+const DAY_MS = 86_400_000;
+
+function claudeResetSeconds(message: string | undefined, nowMs: number): number | undefined {
+  const parts = message?.match(CLAUDE_LIMIT_RESET_RE)?.groups;
+  if (!parts) {
+    return undefined;
+  }
+  const zone = parts.zone
+    ? resolveReportedTimeZone(parts.zone)
+    : Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!zone) {
+    return undefined;
+  }
+  const localNow = formatZonedTimestamp(new Date(nowMs), { timeZone: zone });
+  if (!localNow) {
+    return undefined;
+  }
+  const today = localNow.slice(0, 10);
+  const hour = (Number(parts.hour) % 12) + (parts.period?.toLowerCase() === "pm" ? 12 : 0);
+  const clock = `T${String(hour).padStart(2, "0")}:${parts.minute ?? "00"}`;
+  let days: string[];
+  if (parts.month && parts.day) {
+    const year = Number(today.slice(0, 4));
+    const month = MONTHS.indexOf(parts.month.slice(0, 3).toLowerCase()) + 1;
+    const date = `${String(month).padStart(2, "0")}-${parts.day.padStart(2, "0")}`;
+    days = [`${year}-${date}`, `${year + 1}-${date}`];
+  } else {
+    const midnight = Date.parse(today);
+    const weekday = WEEKDAYS.indexOf(parts.weekday?.toLowerCase() ?? "");
+    const offset = weekday < 0 ? 0 : (weekday - new Date(midnight).getUTCDay() + 7) % 7;
+    days = [offset, offset + (parts.weekday ? 7 : 1)].map((daysAhead) =>
+      new Date(midnight + daysAhead * DAY_MS).toISOString().slice(0, 10),
+    );
+  }
+  const kind = (parts.kind ?? parts.plan)?.toLowerCase();
+  const maxDelay = kind === "session" || kind === "5-hour" ? 5 * 60 * 60_000 : 35 * DAY_MS;
+  for (const day of days) {
+    const wallTime = day + clock;
+    for (const fold of ["earlier", "later"] as const) {
+      const reset = parseOffsetlessIsoDateTimeInTimeZone(wallTime, zone, fold);
+      if (!reset.ok) {
+        if (!parts.day && day === today && localNow.slice(11, 16) > clock.slice(1)) {
+          break;
+        }
+        return undefined;
+      }
+      const delay = Date.parse(reset.iso) - nowMs;
+      if (delay > 0) {
+        return delay <= maxDelay ? delay / 1000 : undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
 function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
-  return maxDefined(parseGoogleRetryDelaySeconds(message), proseRetrySeconds(message, nowMs));
+  return maxDefined(
+    parseGoogleRetryDelaySeconds(message),
+    proseRetrySeconds(message, nowMs),
+    claudeResetSeconds(message, nowMs),
+  );
 }
 
 export function resolveRetryAfterMs(

@@ -23,11 +23,8 @@ and config; Arcee-specific values are below.
 | Base URL      | `https://api.arcee.ai/api/v1`                           | `https://openrouter.ai/api/v1`     |
 | Default model | `arcee/trinity-large-thinking`                          | `arcee/trinity-large-thinking`     |
 
-Onboarding saves the connection without adding rows to
-`models.providers.arcee.models`; existing rows and aliases stay. With
-`models.mode: "replace"`, onboarding also adds the route's catalog defaults,
-because that mode disables automatic discovery. The public `applyArceeConfig`
-and `applyArceeOpenRouterConfig` helpers add catalog defaults in every mode.
+With `models.mode: "replace"`, onboarding also adds the route's catalog models,
+because that mode disables automatic discovery.
 
 ## Models
 
@@ -40,8 +37,5 @@ and `applyArceeOpenRouterConfig` helpers add catalog defaults in every mode.
 All models take text input and support streaming and structured output (JSON
 mode and JSON schema). Tools are disabled on Trinity Large Thinking.
 
-The OpenRouter route exposes `arcee/trinity-large-preview` and
-`arcee/trinity-large-thinking` with the same model refs. OpenClaw sends
-OpenRouter's `arcee-ai/*` runtime ids (for example
-`arcee-ai/trinity-large-thinking`). OpenRouter does not serve Trinity Mini; use
-the direct API for it.
+The OpenRouter route uses the same model refs, but does not serve Trinity Mini.
+Use the direct API for it.

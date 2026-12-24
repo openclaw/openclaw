@@ -165,7 +165,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "agents.defaults.workspace":
     "Default agent workspace for bootstrap and memory files. Also used as the working directory when agents.defaults.cwd is unset. Set this explicitly when running from wrappers so path resolution stays consistent.",
   "agents.defaults.workspaceFileMode":
-    "Legacy memory file mode retained for compatibility. The bundled writer retired with Dreaming. New session imports are private (0600); existing permissions are unchanged.",
+    "Legacy memory file mode. New session imports are private (0600). Existing permissions are unchanged.",
   "agents.entries.*.workspaceFileMode":
     "Legacy per-agent memory file mode. Bundled memory no longer uses this setting. New session imports are private (0600).",
   "agents.defaults.cwd":

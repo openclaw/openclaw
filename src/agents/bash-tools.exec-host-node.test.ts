@@ -156,7 +156,8 @@ vi.mock("../infra/command-analysis/inline-eval.js", () => ({
   detectInterpreterInlineEvalArgv: inlineEvalMock,
 }));
 
-vi.mock("../infra/node-shell.js", () => ({
+vi.mock("../infra/node-shell.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/node-shell.js")>()),
   buildNodeShellCommand: vi.fn(() => ["/bin/sh", "-lc", "bun ./script.ts"]),
 }));
 
@@ -944,6 +945,64 @@ describe("executeNodeHostCommand", () => {
     expect(hostPolicyMock).toHaveBeenCalledTimes(checkpoints);
     expect(observe).toHaveBeenCalledExactlyOnceWith({ kind: "not-dispatched" });
     expectNoSystemRun();
+  });
+
+  const sshNodes = { Lab: { host: "lab.example", user: "dev", port: 22 } };
+  const lab = { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false };
+
+  it.each([
+    ["removed", {}],
+    ["changed", { ssh: { Lab: { ...sshNodes.Lab, port: 2222 } } }],
+    ["blocked", { ssh: sshNodes, commands: { deny: ["system.run"] } }],
+  ] satisfies [string, import("../config/types.gateway.js").GatewayNodesConfig][])(
+    "does not dispatch when an SSH destination is %s during approval",
+    async (_, next) => {
+      const ssh = await import("./bash-tools.exec-ssh.js");
+      using run = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      using config = vi
+        .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+        .mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+      const decision = createDeferred<string | null>();
+      setHostPolicy("full", "always");
+      approvalDecisionMock.mockReturnValueOnce(decision.promise);
+      listNodesMock.mockResolvedValueOnce([lab]);
+      const result = await runNode({
+        requestedNode: lab.nodeId,
+        sshNodes,
+        approvalFollowupMode: "agent",
+      });
+      expect(result.details?.status).toBe("approval-pending");
+      config.mockReturnValue({ gateway: { nodes: next } });
+      decision.resolve("allow-once");
+      await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+      expect(run).not.toHaveBeenCalled();
+      expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
+    },
+  );
+
+  it.each([
+    { success: false, timedOut: true },
+    { success: false, hostKeyFailed: true, exitCode: null },
+  ])("keeps SSH outcome uncertain after approval for %j", async (payload) => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi.spyOn(ssh, "runSshMachineCommand");
+    run.mockResolvedValue(payload);
+    setHostPolicy("full", "always");
+    const observe = vi.fn();
+    using config = vi.spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig");
+    config.mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+    listNodesMock.mockResolvedValueOnce([lab]);
+    await runNode({
+      requestedNode: "ssh:Lab",
+      sshNodes,
+      approvalFollowupMode: "agent",
+      admitShellDispatch: async () => observe,
+    });
+    await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+    expect(followupMock.mock.calls[0]?.[1]).toContain("Exec outcome unknown (node=ssh:Lab");
+    expect(observe).not.toHaveBeenCalled();
   });
 
   it("keeps multiline direct node approval follow-up output intact", async () => {

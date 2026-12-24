@@ -308,3 +308,60 @@ console.log("identical split modules and valid metafile inputs");
     );
   },
 );
+
+it.skipIf(!hasBun)(
+  "initializes SDK values when a CommonJS plugin requires the same SDK code",
+  () => {
+    runBundleFixture(
+      "standalone-bundle-commonjs-sdk-",
+      (root) => `import fs from "node:fs";
+import path from "node:path";
+import { createStandaloneSdkRequirePlugin } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-imports.mjs", import.meta.url).href)};
+const root = ${JSON.stringify(root)};
+const outdir = path.join(root, "out");
+const write = (name, contents) => {
+  const filename = path.join(root, name);
+  fs.mkdirSync(path.dirname(filename), { recursive: true });
+  fs.writeFileSync(filename, contents);
+  return filename;
+};
+const entrypoints = [
+  write("dist/plugin-sdk/hints.js", 'export { hints } from "../hints.js";'),
+  write("dist/plugin-sdk/reply.js", 'import { hints } from "../hints.js"; export const first = () => hints[0];'),
+  write("dist/extensions/teams/index.cjs", 'const sdk = require("openclaw/plugin-sdk/reply"); Object.defineProperty(exports, "first", { enumerable: true, get: () => sdk.first });'),
+  write("dist/extensions/memory/index.js", 'export { joined } from "./joined.js";'),
+  write("dist/extensions/memory/joined.js", 'import { hints } from "openclaw/plugin-sdk/hints"; export const joined = hints.map((hint) => hint).join("|");'),
+];
+write("dist/hints.js", 'const last = "c"; export const hints = ["a", "b", last];');
+const built = await Bun.build({
+  root,
+  outdir,
+  entrypoints,
+  target: "bun",
+  format: "esm",
+  splitting: true,
+  naming: { entry: "[dir]/[name].[ext]", chunk: "chunks/[name]-[hash].[ext]" },
+  plugins: [
+    createStandaloneSdkRequirePlugin({
+      embeddedPaths: { "dist/plugin-sdk/reply.js": path.join(outdir, "dist/plugin-sdk/reply.js") },
+    }),
+    {
+      name: "sdk-imports",
+      setup(build) {
+        build.onResolve({ filter: /^openclaw\\/plugin-sdk\\// }, ({ path: specifier }) => ({
+          path: path.join(root, "dist", specifier.slice("openclaw/".length) + ".js"),
+        }));
+      },
+    },
+  ],
+});
+const chunks = await Promise.all(built.outputs.map(async (file) => [file.path, await file.text()]));
+const consumer = chunks.find(([, contents]) => contents.includes('.join("|")'))[0];
+const joined = Object.values(await import(consumer)).find((value) => typeof value === "string");
+const teams = await import(path.join(outdir, "dist/extensions/teams/index.js"));
+console.log(joined, teams.default.first());
+`,
+      "a|b|c a",
+    );
+  },
+);

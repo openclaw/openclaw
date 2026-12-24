@@ -16,10 +16,16 @@ import {
 } from "../agents/workspace-legacy-state.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
+import {
+  buildHiddenLauncherScript,
+  encodeWindowsLauncherScript,
+  resolveStartupEntryPath,
+} from "../daemon/schtasks-layout.js";
 import * as gatewayLocks from "../infra/gateway-lock.js";
 import { hasNodeErrorCode } from "../infra/path-guards.js";
 import type { RuntimeEnv } from "../runtime.js";
 import * as agentDatabaseRegistry from "../state/openclaw-agent-db-registry-listing.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -781,6 +787,42 @@ describe("cleanup path removals", () => {
       await expect(fs.readFile(notes, "utf8")).resolves.toBe("Retained workspace");
     },
   );
+
+  it("removes the Windows login item with its script on full reset", async () => {
+    const fixture = await cleanupFixture();
+    const env = { ...fixture.env, APPDATA: fixture.tmpRoot };
+    const scriptPath = path.join(fixture.stateDir, "gateway.cmd");
+    const launcher = resolveStartupEntryPath(env, "vbs");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(scriptPath, "@echo off");
+    await fs.writeFile(
+      launcher,
+      encodeWindowsLauncherScript({
+        format: "vbs",
+        content: buildHiddenLauncherScript({
+          description: "OpenClaw Gateway",
+          scriptPath,
+          taskSupervisor: true,
+        }),
+      }),
+    );
+
+    const reset = (dryRun: boolean) =>
+      withMockedWindowsPlatform(() =>
+        removeStateAndLinkedPaths({ ...fixture, env }, fixture.runtime, {
+          dryRun,
+          preserveInstallation: "cli",
+        }),
+      );
+    await reset(true);
+    await fs.access(launcher);
+    await reset(false);
+    await expect(fs.access(scriptPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(launcher)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(fixture.runtime.log).toHaveBeenCalledWith(
+      expect.stringContaining(path.basename(launcher)),
+    );
+  });
 
   it("keeps the canonical state lock visible until state removal completes", async () => {
     const { stateDir, env, remove } = await cleanupFixture();

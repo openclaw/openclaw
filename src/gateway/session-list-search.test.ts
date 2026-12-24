@@ -82,6 +82,7 @@ function searchFixture(
         source: { entry: targets.get(key)!.entry, readSourceEntry: () => undefined },
         ...extraFacts?.(key),
       }),
+    agentKeyRuntimeMayMatch: () => params.modelSearchMayMatch!("agent:"),
     modelSearchMayMatch: (search) =>
       modelFacts.prepareSessionRowModelSearch({
         cfg: params.cfg,
@@ -208,6 +209,9 @@ test("non-status vocabulary misses skip per-row run state and model facts", () =
     expect(getModelFacts).not.toHaveBeenCalled();
     expect(normalizeModelId).toHaveBeenCalledOnce();
     expect(display.mock.calls.length).toBeLessThanOrEqual(rows.length);
+    params.opts.search = rows.at(-1)![0];
+    expect(searchKeys(params)).toEqual([rows.at(-1)![0]]);
+    expect(getModelFacts).not.toHaveBeenCalled();
     normalizeModelId.mockClear();
     params.opts.search = "hidden-canonical";
     expect(searchKeys(params)).toEqual(rows.map(([key]) => key));
@@ -267,7 +271,10 @@ test("keeps model search vocabulary across display-only row updates", () => {
   const { params } = searchFixture([[key, entry]], { cfg });
   onTestFinished(() => reader.dispose());
   using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(preparations).not.toHaveBeenCalled();
   expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(false);
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, label: "new title", updatedAt: 2 });
@@ -275,6 +282,8 @@ test("keeps model search vocabulary across display-only row updates", () => {
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, model: "next-model" });
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(preparations).toHaveBeenCalledOnce();
   expect(reader.modelSearchMayMatch("next-model")).toBe(true);
   expect(reader.modelSearchMayMatch("first-model")).toBe(false);
   expect(preparations).toHaveBeenCalledTimes(2);
@@ -689,4 +698,83 @@ test("matches Unicode within a field without matching across field boundaries", 
       expect(searchKeys(params), search).toEqual(matched ? [key] : []);
     }
   }
+});
+
+test("searched activity windows stop at expired rows without normalizing them", () => {
+  const rows: [string, SessionEntry][] = [
+    ["agent:main:new", { sessionId: "new", updatedAt: now, label: "needle" }],
+    [
+      "agent:main:expired",
+      { sessionId: "expired", updatedAt: now - 60_001, label: "expired needle" },
+    ],
+  ];
+  const { params } = searchFixture(rows, {
+    opts: { search: "needle", activeMinutes: 1, sortBy: "activity" },
+    entriesSorted: true,
+  });
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  const result = filterSessionEntries(params, { offset: 0, limit: 10, ownerLimit: 0 });
+  expect(result.entries).toEqual([rows[0]]);
+  expect(result.totalCount).toBe(1);
+  expect(result.activityExpiresAt).toBe(now + 60_000);
+  expect(lower.mock.calls.map(([text]) => text)).not.toContain("expired needle");
+});
+
+test("search reuses title text across presentation updates to the same selection revision", () => {
+  const key = "agent:main:search";
+  const initial = { sessionId: "search", updatedAt: now, label: "First title" };
+  const rows: [string, SessionEntry][] = [[key, initial]];
+  const { params, targets } = searchFixture(rows, { opts: { search: "first title" } });
+  const revision = {};
+  let target = { ...targets.get(key)!, selectionFactsRevision: revision };
+  params.getTarget = () => target;
+  expect(searchKeys(params)).toEqual([key]);
+
+  const updated = { ...initial, outputTokens: 12 };
+  rows[0] = [key, updated];
+  target = { ...target, entry: updated };
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(lower.mock.calls).toEqual([["first title"]]);
+
+  const renamed = { ...updated, label: "Second title" };
+  rows[0] = [key, renamed];
+  target = { ...target, entry: renamed, selectionFactsRevision: {} };
+  expect(searchKeys(params)).toEqual([]);
+  params.opts = { search: "second title" };
+  expect(searchKeys(params)).toEqual([key]);
+});
+
+test("exact stored model references match without preparing row text", () => {
+  const key = "agent:main:model";
+  const { params } = searchFixture(
+    [
+      [
+        key,
+        { sessionId: "model", updatedAt: now, modelProvider: "fixture", model: "nested/model" },
+      ],
+    ],
+    { opts: { search: "FIXTURE/NESTED/MODEL" }, modelSearchMayMatch: () => false },
+  );
+  using lower = vi.spyOn(searchCase, "foldSearchCase");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(lower.mock.calls).toEqual([["FIXTURE/NESTED/MODEL"]]);
+
+  params.opts = { search: "fixture/nested/model", searchTitlesOnly: true };
+  expect(searchKeys(params)).toEqual([]);
+});
+
+test("idle search uses live activity without reading historical run state", () => {
+  const key = "agent:main:work";
+  const { params, rowContext } = searchFixture(
+    [[key, { sessionId: "work", updatedAt: now, status: "failed" }]],
+    { opts: { search: "idle" }, projectActiveRun: () => ({ active: false }) },
+  );
+  using readRun = vi.spyOn(rowContext.subagentRuns, "getSessionDisplayFacts");
+  expect(searchKeys(params)).toEqual([key]);
+  expect(readRun).not.toHaveBeenCalled();
+
+  params.opts = { search: "failed" };
+  expect(searchKeys(params)).toEqual([key]);
+  expect(readRun).toHaveBeenCalledOnce();
 });

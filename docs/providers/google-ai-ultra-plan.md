@@ -45,7 +45,7 @@ checked, and approve access. Sign-in waits up to 10 minutes.
     openclaw models auth login --provider google
     ```
 
-    Sign in with Google is the default method. Add `--set-default` to make `google/gemini-4-hydrogen` your default model, or pass `--method api-key` to add a Gemini API key instead. OpenClaw opens Google's sign-in page, or prints the link on a remote host, and also accepts the returned address (see [Signing in from another computer](#signing-in-from-another-computer)). On success it prints `Google AI Ultra plan connected (<email>)`.
+    Sign in with Google is the default method. Add `--set-default` to make `google/gemini-helium` your default model, or pass `--method api-key` to add a Gemini API key instead. OpenClaw opens Google's sign-in page, or prints the link on a remote host, and also accepts the returned address (see [Signing in from another computer](#signing-in-from-another-computer)). On success it prints `Google AI Ultra plan connected (<email>)`.
 
   </Tab>
 
@@ -77,9 +77,10 @@ The plan serves these models. A Gemini API key can also use them.
 
 | Model                 | Model ref                         | When to pick it                                              |
 | --------------------- | --------------------------------- | ------------------------------------------------------------ |
-| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Fast everyday work.                                          |
-| Gemini 4 Neon         | `google/gemini-4-neon`            | Default choice for coding, tool use, and balanced reasoning. |
-| Gemini 4 Carbon       | `google/gemini-4-carbon`          | Harder reasoning tasks.                                      |
+| Gemini Helium         | `google/gemini-helium`            | Plan default for everyday coding and interactive agent work. |
+| Gemini Hydrogen       | `google/gemini-4-hydrogen`        | Fast everyday work.                                          |
+| Gemini Neon           | `google/gemini-4-neon`            | Deeper reasoning for coding and tool use.                    |
+| Gemini Carbon         | `google/gemini-4-carbon`          | Harder reasoning tasks.                                      |
 | Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Short summaries, titles, and light tasks.                    |
 | Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Short summaries, titles, and light tasks.                    |
 
@@ -87,15 +88,15 @@ The plan serves these models. A Gemini API key can also use them.
 {
   agents: {
     defaults: {
-      model: { primary: "google/gemini-4-hydrogen" },
+      model: { primary: "google/gemini-helium" },
     },
   },
 }
 ```
 
-Hydrogen and Flash-Lite stretch your allowance; larger reasoning models use it
-faster. Other Gemini models, such as `google/gemini-4-argon`, show as unavailable
-without a Gemini API key. See [Google (Gemini)](/providers/google) and
+For everyday tasks, Helium, Hydrogen, and Flash-Lite stretch your allowance.
+Larger reasoning models use it faster. Other Gemini models, such as
+`google/gemini-4-argon`, show as unavailable without a Gemini API key. See [Google (Gemini)](/providers/google) and
 [Thinking](/tools/thinking).
 
 ## Plan and Gemini API key together
@@ -122,15 +123,13 @@ environment or provider config even when your auth order lists only the plan.
 With an explicit auth order, list a saved API-key profile or bind it with
 `models.providers.google.apiKey`.
 
-For web search, set `tools.web.search.provider` to `gemini` to select it
-explicitly; see [Gemini search](/tools/gemini-search). Google's pilot guide
-lists grounding as unsupported, but the plan endpoint currently accepts it; use
-an API key if Google refuses a plan search.
+For web search, set `tools.web.search.provider` to `gemini`; see
+[Gemini search](/tools/gemini-search). Google's pilot guide lists grounding as
+unsupported, so use an API key if Google refuses a plan search.
 
 ## Signing in from another computer
 
-Google returns the browser to `127.0.0.1` on the computer running the browser.
-OpenClaw finishes sign-in in one of these ways:
+Sign-in ends on a `127.0.0.1` page on the computer that runs the browser. To finish it, use one of these:
 
 1. **Same computer**, including the Control UI at a loopback address such as
    `http://127.0.0.1:18789` or through `ssh -L 18789:127.0.0.1:18789 user@gateway-host`.
@@ -159,13 +158,13 @@ model breakdown shows each model's share of usage, not separate limits.
 
 ## Limits and errors
 
-| Case                              | What you see                                                                | What to do                                                                                                                                   |
-| --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice. | Choose Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                                      |
-| Unsupported region                | A notice that plan access isn't available in your region.                   | Check [supported regions](https://aistudio.google.com/docs/available-regions). Turn off VPNs or proxies routing through unsupported regions. |
-| Monthly allowance used            | An allowance notice with Google's refresh countdown, when available.        | Wait for the refresh or use a Gemini API key. Switching plan models doesn't reset the allowance.                                             |
-| Short burst limit                 | A temporary rate-limit pause.                                               | Let OpenClaw retry with short backoff.                                                                                                       |
-| No eligible plan or account       | A notice that the account has no eligible Ultra plan.                       | Check your account and [Google's guide](https://ai.dev/connect), [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.          |
+| Case                              | What you see                                                                                                              | What to do                                                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice.                                               | Choose Helium, Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                              |
+| Unsupported region                | A notice that plan access isn't available in your region.                                                                 | Check [supported regions](https://aistudio.google.com/docs/available-regions). Turn off VPNs or proxies routing through unsupported regions. |
+| Monthly allowance used            | `You've used your Google AI Ultra plan allowance for Gemini in OpenClaw`, with Google's refresh countdown when available. | Wait for the refresh or use a Gemini API key. Switching plan models doesn't reset the allowance.                                             |
+| Short burst limit                 | A temporary rate-limit pause.                                                                                             | Wait; OpenClaw retries.                                                                                                                      |
+| No eligible plan or account       | `This Google account has no eligible Google AI Ultra plan`                                                                | Check your account and [Google's guide](https://ai.dev/connect), [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.          |
 
 ### Monthly plan allowance
 
@@ -176,14 +175,10 @@ refresh countdown when available (for example "It refreshes in 12 days, 4
 hours.") and does not retry. You can
 [claim the monthly Gemini API credits included with Ultra](https://aistudio.google.com/docs/google-ai-plans#claim-api-credits).
 
-Per-minute request limits are separate and retry with short backoff.
-
 ### Temporary request failures
 
-After sign-in or a plan upgrade, Google can report that a new permission has not
-taken effect. OpenClaw retries for about a minute; if it still fails, wait a few
-minutes. You do not need to sign in again. HTTP 503/504 failures and expired
-access tokens are retried automatically before a response starts.
+After sign-in or a plan upgrade, a new permission can take a few minutes to work.
+Wait and try again. You do not need to sign in again.
 
 ## Sign out or disconnect
 
@@ -208,13 +203,6 @@ asks you to sign in again at its next renewal.
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="You've used your Google AI Ultra plan allowance for Gemini in OpenClaw">
-    See [Monthly plan allowance](#monthly-plan-allowance).
-  </Accordion>
-
-  <Accordion title="This Google account has no eligible Google AI Ultra plan">
-    Check [Google's pilot guide](https://ai.dev/connect). Sign in with the right account, [upgrade to Ultra](https://ai.dev/ultra), or use a Gemini API key.
-  </Accordion>
 
   <Accordion title="Google sign-in finished without the Gemini permission">
     The **Use your Google Account to access generative AI capabilities** checkbox was cleared or the permission was removed. Sign in again and keep it checked.

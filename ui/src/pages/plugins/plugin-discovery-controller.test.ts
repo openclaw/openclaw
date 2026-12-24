@@ -12,6 +12,7 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import { pluginDiscoverySelectionFromSearch } from "./discovery-selection.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
 
 function entry(
@@ -458,6 +459,21 @@ it("retries a degraded overview when returning from search", async () => {
   expect(read().remoteError).toBeNull();
 });
 
+it("keeps capability and category filters when searching", async () => {
+  vi.useFakeTimers();
+  const { discovery, request } = setup([{ items: [] }, { items: [entry(1)] }]);
+  await discovery.select({ intent: "all", category: "web", capabilities: "web-search" });
+  await settleQuery(discovery, "pages");
+  expect(request.mock.lastCall?.[1]).toEqual({
+    intent: "all",
+    category: "web",
+    capabilities: "web-search",
+    query: "pages",
+    searchSource: "openclaw-control-ui",
+    pageSize: 100,
+  });
+});
+
 it("loads bounded pages only on expansion and preserves category pin ordering", async () => {
   const pinned = entry(1, { categoryRanks: { tools: 0 } });
   const popular = entry(2, { downloads: 100 });
@@ -473,12 +489,15 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
     { items: firstPage, nextCursor: "catalog-page-2" },
     { items: [promoted] },
   ]);
-  await discovery.select({ intent: "all", category: "tools" });
+  const selection = pluginDiscoverySelectionFromSearch(
+    "?category=tools&capabilities=web-fetch,unknown,web-fetch,tools",
+  );
+  await discovery.select(selection);
   expect(read().result?.items).toHaveLength(100);
   expect(read().result?.items.slice(0, 3)).toEqual([pinned, official, popular]);
   expect(request).toHaveBeenCalledExactlyOnceWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", pageSize: 100 },
+    { intent: "all", category: "tools", capabilities: "tools,web-fetch", pageSize: 100 },
     expect.anything(),
   );
   await discovery.loadMore();
@@ -487,9 +506,91 @@ it("loads bounded pages only on expansion and preserves category pin ordering", 
   expect(request).toHaveBeenCalledTimes(2);
   expect(request).toHaveBeenLastCalledWith(
     "plugins.catalog.browse",
-    { intent: "all", category: "tools", cursor: "catalog-page-2", pageSize: 100 },
+    {
+      intent: "all",
+      category: "tools",
+      capabilities: "tools,web-fetch",
+      cursor: "catalog-page-2",
+      pageSize: 100,
+    },
     expect.anything(),
   );
+});
+
+it.each(["continue", "refresh", "cancel"] as const)(
+  "honors the registry retry delay for %s",
+  async (action) => {
+    vi.useFakeTimers();
+    const { discovery, request } = setup([
+      {
+        items: [],
+        nextCursor: "unfinished",
+        manualContinuation: true,
+        remoteError: "Limited",
+        capabilityFilterIncomplete: "unavailable",
+        retryAfterMs: 9000,
+      },
+      { items: [entry(1)] },
+    ]);
+    await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
+    await vi.advanceTimersByTimeAsync(4000);
+    const retry = action === "refresh" ? discovery.refresh() : discovery.loadMore();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(request).toHaveBeenCalledTimes(1);
+    if (action === "cancel") {
+      discovery.disconnect();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    await retry;
+    expect(request).toHaveBeenCalledTimes(action === "cancel" ? 1 : 2);
+    if (action !== "cancel") {
+      expect(request.mock.lastCall?.[1]).toEqual({
+        intent: "all",
+        category: "web",
+        capabilities: "web-fetch",
+        pageSize: 100,
+        ...(action === "continue" ? { cursor: "unfinished" } : {}),
+      });
+    }
+  },
+);
+
+it("can continue an empty filtered window before and after results arrive", async () => {
+  const { discovery, read } = setup([
+    {
+      items: [entry(1)],
+      nextCursor: "a",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unsupported",
+    },
+    { items: [], nextCursor: "a", manualContinuation: true },
+    { items: [entry(1)], nextCursor: "b" },
+    {
+      items: [],
+      nextCursor: "c",
+      manualContinuation: true,
+      capabilityFilterIncomplete: "unavailable",
+    },
+    { items: [entry(2)] },
+  ]);
+  await discovery.select({ intent: "all", category: "web", capabilities: "web-fetch" });
+  expect(read().result?.manualContinuation).toBe(true);
+  await discovery.loadMore();
+  expect(read().result).toMatchObject({
+    items: [entry(1)],
+    nextCursor: "a",
+    manualContinuation: true,
+  });
+  await discovery.loadMore();
+  expect(read().result?.manualContinuation).toBeUndefined();
+  await discovery.loadMore();
+  expect(read().result?.manualContinuation).toBe(true);
+  expect(read().result?.items).toEqual([entry(1)]);
+  await discovery.loadMore();
+  expect(read().result).toEqual({
+    items: [entry(1), entry(2)],
+    capabilityFilterIncomplete: "unavailable",
+  });
 });
 
 it("replaces a first-page local placeholder with later published Media metadata", async () => {

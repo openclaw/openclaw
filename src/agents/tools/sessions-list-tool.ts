@@ -89,6 +89,7 @@ const SessionsListToolSchema = Type.Object({
 
 const SessionsListOutputSchema = Type.Object(
   {
+    batchInventory: Type.Optional(Type.Literal(true)),
     count: Type.Number(),
     sessions: Type.Array(SessionListRowSchema),
     hasMore: Type.Boolean(),
@@ -126,6 +127,7 @@ function projectInventoryActor(actor: NonNullable<SessionListRow["createdActor"]
 }
 
 export function createSessionsListTool(opts?: {
+  compact?: (page: unknown) => boolean;
   agentSessionKey?: string;
   sessionReadAgentOnly?: boolean;
   excludeSessionKey?: string;
@@ -194,8 +196,9 @@ export function createSessionsListTool(opts?: {
         : readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
       const archived = params.archived === "all" ? "all" : params.archived === true;
-      const relationship = readToolStringParam(params, "relationship", {
-        required: params.relationship !== undefined,
+      const profileParams = opts?.sessionReadAgentOnly ? {} : params;
+      const relationship = readToolStringParam(profileParams, "relationship", {
+        required: profileParams.relationship !== undefined,
       });
       if (relationship && !["owned", "created", "involving"].includes(relationship)) {
         throw new Error("relationship must be owned, created, or involving");
@@ -208,11 +211,11 @@ export function createSessionsListTool(opts?: {
           "relationship requires an authenticated requesting user; use an explicit ownerId or creatorId instead",
         );
       }
-      const ownerId = readToolStringParam(params, "ownerId", {
-        required: params.ownerId !== undefined,
+      const ownerId = readToolStringParam(profileParams, "ownerId", {
+        required: profileParams.ownerId !== undefined,
       });
-      const creatorId = readToolStringParam(params, "creatorId", {
-        required: params.creatorId !== undefined,
+      const creatorId = readToolStringParam(profileParams, "creatorId", {
+        required: profileParams.creatorId !== undefined,
       });
       const projectId = readToolStringParam(params, "projectId", {
         required: params.projectId !== undefined,
@@ -645,7 +648,13 @@ export function createSessionsListTool(opts?: {
         const retained = rows.flatMap((row, index) =>
           unavailableRows.has(row) || !visible[index]
             ? []
-            : [{ row, offset: sessions[index]!.offset }],
+            : [
+                {
+                  row,
+                  offset: sessions[index]!.offset,
+                  createdAt: sessions[index]!.entry.createdAt,
+                },
+              ],
         );
         const retainedRows = retained.map(({ row }) => row);
         let enrichmentOmitted = false;
@@ -675,6 +684,40 @@ export function createSessionsListTool(opts?: {
         const fits = (count: number) => fitsText(JSON.stringify(resultFor(count)));
         let count = retainedRows.length;
         let result = resultFor(count);
+        if (
+          opts?.compact?.({
+            ...result,
+            sessions: retained.map(({ row, createdAt }) => ({
+              key: row.key,
+              label: row.label,
+              displayName: row.displayName,
+              archived: row.archived,
+              updatedAt: row.updatedAt,
+              createdAt,
+            })),
+            listOffset: initialOffset,
+            archived,
+            fullInventory:
+              agentId === requesterAgentId &&
+              params.excludeSubagents === true &&
+              !allowedKinds &&
+              !activeMinutes &&
+              params.activeOnly !== true &&
+              !search &&
+              !label &&
+              !relationship &&
+              !ownerId &&
+              !creatorId &&
+              !projectId &&
+              !workspaceDir &&
+              typeof params.group !== "string" &&
+              typeof params.pinned !== "boolean" &&
+              typeof params.hasBoard !== "boolean",
+          })
+        ) {
+          const page = { ...result, sessions: [], batchInventory: true as const };
+          return textResult(JSON.stringify(page), page);
+        }
         let text = JSON.stringify(result);
         if (fitsText(text)) {
           return textResult(text, result);

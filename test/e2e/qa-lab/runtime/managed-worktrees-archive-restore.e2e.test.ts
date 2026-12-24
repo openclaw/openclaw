@@ -163,7 +163,7 @@ it(
       });
       const { files } = await client.request<SessionsFilesStatResult>("sessions.files.stat", {
         sessionKey: selection.key,
-        files: [{ path: note }],
+        files: [{ path: `./${note}` }],
       });
       const status = files[0]?.status;
       expect(["file", "missing"]).toContain(status);

@@ -864,6 +864,21 @@ export type SessionUsageSourceCheckpoint = {
   rollupFacts: string | null;
 };
 
+export function readNonSqliteSessionUsageUpdatesInDatabase(
+  db: EngineConnection,
+  checkProgress?: () => void,
+): Map<string, number> | undefined {
+  if (
+    isPostgresSqlConnection(db) ||
+    !hasSessionUsageTables(db) ||
+    !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
+    !tableHasColumn(db, "session_usage_sources", "checkpoint_mtime_ms")
+  ) {
+    return undefined;
+  }
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+}
+
 export function readSessionUsageSourceCheckpointsInDatabase(
   db: EngineConnection,
   rollupKeys?: readonly string[],
@@ -996,7 +1011,7 @@ export function readUsageFileKeysInRange(
 
 export function readSessionUsageArchiveUpdatesInDatabase(
   db: EngineConnection,
-  currentKey: (key: string) => string | undefined,
+  currentKey?: (key: string) => string | undefined,
   checkProgress?: () => void,
 ): Map<string, number> {
   const updates = new Map<string, number>();
@@ -1018,7 +1033,7 @@ export function readSessionUsageArchiveUpdatesInDatabase(
       if (scanned++ % 256 === 0) {
         checkProgress?.();
       }
-      if (currentKey(row.rollup_key)) {
+      if (!currentKey || currentKey(row.rollup_key)) {
         updates.set(row.rollup_key, row.rollup_updated_at);
       }
     }

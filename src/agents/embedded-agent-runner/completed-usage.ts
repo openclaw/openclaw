@@ -22,6 +22,7 @@ export async function mergeCompletedAgentUsage(params: {
     const priceUsage = async (usage: NormalizedUsage | undefined): Promise<NormalizedUsage> => {
       const costUsd = await estimateAggregateUsageCostAsync({
         usage,
+        includePartial: true,
         prepareCost: async () =>
           (await (pricing ??= captureModelCostPricing(params.config, params.agentDir))).resolve(
             candidate?.provider,
@@ -31,7 +32,7 @@ export async function mergeCompletedAgentUsage(params: {
       return {
         ...usage,
         cost: costUsd === undefined ? undefined : { ...usage?.cost, total: costUsd },
-        costStatus: costUsd === undefined ? "unavailable" : "complete",
+        costStatus: costUsd === undefined ? "unavailable" : (usage?.costStatus ?? "complete"),
       };
     };
     const usage = await priceUsage(candidate?.usage);
@@ -57,7 +58,7 @@ export function buildCompletedAgentUsageMeta(
   return {
     usage: aggregate ? { ...aggregate, contextUsage: { state: "unavailable" } } : undefined,
     diagnosticUsage: toNormalizedUsage(diagnosticUsage),
-    costUsd: usage.cost && usage.cost !== "unavailable" ? usage.cost.total : undefined,
+    costUsd: aggregate?.costStatus === "partial" ? undefined : aggregate?.cost?.total,
     assistantTurns: usage.assistantTurns,
     ...(usage.bridgeCalls ? { bridgeCalls: usage.bridgeCalls } : {}),
   };

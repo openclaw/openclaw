@@ -267,10 +267,12 @@ export async function resolveProviderExecutionAuth(params: {
 }): Promise<ProviderExecutionAuth> {
   const apiKeyAuth = (apiKey: string, source?: string): ProviderExecutionAuth => ({
     kind: "api-key",
-    apiKeys: collectProviderApiKeysForExecution({
-      provider: params.providerId,
-      primaryApiKey: apiKey,
-    }),
+    apiKeys: params.entry.profile
+      ? [apiKey]
+      : collectProviderApiKeysForExecution({
+          provider: params.providerId,
+          primaryApiKey: apiKey,
+        }),
     source,
   });
   const providerConfig = findNormalizedProviderValue(

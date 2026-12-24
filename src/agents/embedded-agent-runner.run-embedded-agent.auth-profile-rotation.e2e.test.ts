@@ -17,6 +17,7 @@ import { model as modelDefinition } from "./model-catalog-fixtures.test-support.
 import {
   buildEmbeddedRunnerAssistant as buildAssistant,
   makeEmbeddedRunnerAttempt as makeAttempt,
+  reasoningRetryCapabilities,
 } from "./test-helpers/embedded-agent-runner-e2e-fixtures.js";
 
 const runEmbeddedAttemptMock = vi.fn<(params: unknown) => Promise<EmbeddedRunAttemptResult>>();
@@ -153,10 +154,15 @@ afterEach(async () => {
   }
 });
 
+const copilotModelId = "mock-reasoning";
 const makeModel = (id: string, name: string) =>
-  modelDefinition(id, name, { contextWindow: 16_000, maxTokens: 2048 });
+  modelDefinition(id, name, {
+    contextWindow: 16_000,
+    maxTokens: 2048,
+    // Both the configured and resolved model must allow the settings retry.
+    ...(id === copilotModelId && reasoningRetryCapabilities("low")),
+  });
 
-const copilotModelId = "gpt-4o";
 const makeConfig = (opts?: {
   fallbacks?: string[];
   apiKey?: string;
@@ -176,7 +182,7 @@ const makeConfig = (opts?: {
           baseUrl: opts?.copilot ? "https://api.copilot.example" : "https://example.com",
           models: [
             opts?.copilot
-              ? makeModel(copilotModelId, "Copilot GPT-4o")
+              ? makeModel(copilotModelId, "Copilot reasoning fixture")
               : makeModel("mock-1", "Mock 1"),
           ],
         },
@@ -412,11 +418,16 @@ describe("runEmbeddedAgent auth profile rotation", () => {
         config: makeConfig({ copilot: true }),
         provider: "github-copilot",
         model: copilotModelId,
+        thinkLevel: "high",
         runId: "run:copilot-auth-exhausted",
       }),
       { reason: "auth", status: 401 },
     );
-    expect(runEmbeddedAttemptMock).toHaveBeenCalledTimes(3);
+    expect(
+      runEmbeddedAttemptMock.mock.calls.map(
+        ([attempt]) => requireRecord(attempt, "embedded attempt params").thinkLevel,
+      ),
+    ).toEqual(["high", "high", "low"]);
     expect(resolveCopilotApiTokenMock).toHaveBeenCalledTimes(2);
   });
 

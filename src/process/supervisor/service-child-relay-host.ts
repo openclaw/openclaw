@@ -178,6 +178,8 @@ export async function createServiceChildRelayAdapter(
   let requestedSignal: CommandTreeSignal | undefined;
   let deliveredSignal: CommandTreeSignal | undefined;
   let killed = false;
+  let forceReceived = false;
+  let retirementDeferred = false;
   const abortCommand = () => kill(commandOptions?.killSignal);
   let waitError: Error | undefined;
   const startup = createDeferredCore();
@@ -264,6 +266,7 @@ export async function createServiceChildRelayAdapter(
       return;
     }
     traceCleanup("cleanup-expired");
+    const expiredState = state;
     const error = createCleanupExpiryError(
       {
         closingReceipt: !closingReceipt,
@@ -290,6 +293,9 @@ export async function createServiceChildRelayAdapter(
     try {
       loseIdentity(error.message);
     } finally {
+      if (retirementDeferred) {
+        retireAnchor(child, anchorPid, expiredState, skipRetire, control, loseIdentity);
+      }
       control?.destroy();
       if (!params.ownedWorker) {
         lineage?.destroy();
@@ -323,6 +329,10 @@ export async function createServiceChildRelayAdapter(
         return;
       }
       traceCleanup("retirement-deadline");
+      if (forceReceived) {
+        retirementDeferred = true;
+        return;
+      }
       retireAnchor(child, anchorPid, state, skipRetire, control, loseIdentity);
     },
   });
@@ -527,6 +537,8 @@ export async function createServiceChildRelayAdapter(
       stdin?.destroy?.();
       recordExit(message.code, message.signal);
       traceCleanup("root-result-received");
+    } else if (message.type === "cancel-received") {
+      forceReceived = true;
     } else if (message.type === "stdin-closed") {
       stdin?.destroy?.();
     } else if (message.type === "worker-message" && params.ownedWorker) {

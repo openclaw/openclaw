@@ -474,19 +474,9 @@ final class ComputerWindowActionExecutor {
         guard params.action != .middleClick, params.action != .tripleClick else {
             return Self.backgroundEscalation(reason: "background_click_variant_unavailable")
         }
-        guard let identity = target.window.mutationIdentity else {
-            throw ComputerActionService.ComputerActionError.staleObservation
-        }
         do {
-            let result = try await self.withExecutionAuthority {
-                try await self.automation.clickWithOutcome(
-                    target: resolved.target,
-                    clickType: params.action.peekabooClickType,
-                    snapshotId: resolved.snapshotId,
-                    expectedWindowIdentity: identity,
-                    expectedWindowBounds: target.window.bounds)
-            }
-            return Self.result(from: result.outcome, background: true)
+            return try await self.backgroundClick(
+                resolved, type: params.action.peekabooClickType, target: target)
         } catch let failure as DesktopActionFailure {
             return Self.failureResult(failure, background: true)
         }
@@ -505,6 +495,9 @@ final class ComputerWindowActionExecutor {
                 target: target,
                 foreground: mode == .foreground)
             if !focusResult.ok { return focusResult }
+        }
+        if params.action == .type {
+            ComputerAgentCursor.hide()
         }
         do {
             let outcome: DesktopActionOutcome?
@@ -713,9 +706,11 @@ final class ComputerWindowActionExecutor {
         return try self.resolveElement(elementRef, observation: observation)
     }
 
+    private typealias ResolvedClick = (target: ClickTarget, point: CGPoint, snapshotId: String)
+
     private func clickTarget(
         _ params: OpenClawComputerActParams,
-        windowRef: String) throws -> (target: ClickTarget, point: CGPoint, snapshotId: String)
+        windowRef: String) throws -> ResolvedClick
     {
         let observation = try self.resolveObservation(params.observationId, windowRef: windowRef)
         if params.elementRef != nil {
@@ -768,18 +763,33 @@ final class ComputerWindowActionExecutor {
             try Self.postForegroundClick(at: element.bounds.centerPoint, action: .leftClick, modifiers: nil)
             return OpenClawComputerActResult(ok: true, effect: .unverifiable)
         }
+        return try await self.backgroundClick(
+            (.elementId(element.id), element.bounds.centerPoint, observation.snapshotId),
+            type: .single,
+            target: target)
+    }
+
+    private func backgroundClick(
+        _ resolved: ResolvedClick,
+        type: ClickType,
+        target: WindowTarget) async throws -> OpenClawComputerActResult
+    {
         guard let identity = target.window.mutationIdentity else {
             throw ComputerActionService.ComputerActionError.staleObservation
         }
         let result = try await self.withExecutionAuthority {
             try await self.automation.clickWithOutcome(
-                target: .elementId(element.id),
-                clickType: .single,
-                snapshotId: observation.snapshotId,
+                target: resolved.target,
+                clickType: type,
+                snapshotId: resolved.snapshotId,
                 expectedWindowIdentity: identity,
                 expectedWindowBounds: target.window.bounds)
         }
-        return Self.result(from: result.outcome, background: true)
+        let response = Self.result(from: result.outcome, background: true)
+        if response.ok {
+            ComputerAgentCursor.show(at: resolved.point, in: target.window.windowID)
+        }
+        return response
     }
 
     @discardableResult

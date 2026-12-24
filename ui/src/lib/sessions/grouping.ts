@@ -119,15 +119,10 @@ type SidebarGroupableRow = {
   owner?: GatewaySessionRow["owner"];
   workContext?: { path: string };
   kind?: string;
-  workSession?: boolean;
-  acpSession?: boolean;
 };
 
-function automaticSidebarSection(row: SidebarGroupableRow): "groups" | "work" | "ungrouped" {
-  if (row.kind === "group") {
-    return "groups";
-  }
-  return row.workSession || row.acpSession ? "work" : "ungrouped";
+function automaticSidebarSection(row: SidebarGroupableRow) {
+  return row.kind === "group" ? "groups" : "ungrouped";
 }
 
 export function sidebarReturnSection(
@@ -142,7 +137,7 @@ export function sidebarReturnSection(
   if (row.category?.trim()) {
     return section === "groups" && !row.pinned ? section : null;
   }
-  return fromPersonalPin && section !== "work" ? section : null;
+  return fromPersonalPin ? section : null;
 }
 
 export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
@@ -160,8 +155,7 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   const pinned: Row[] = [];
   const threads: Row[] = [];
   const groups: Row[] = [];
-  const coding: Row[] = [];
-  const automaticSections = { groups, work: coding, ungrouped: threads };
+  const automaticSections = { groups, ungrouped: threads };
   const grouped = new Map<string, SidebarSessionSection<Row>>();
   const knownGroups =
     grouping === "category" ? normalizeUniqueTrimmedStringList(options.knownGroups) : [];
@@ -234,7 +228,6 @@ export function groupSidebarSessionRows<Row extends SidebarGroupableRow>(
   if (groups.length > 0 || hasGroupsReturnTarget) {
     orderedSections.push({ id: "groups", groups: true, rows: groups });
   }
-  orderedSections.push({ id: "work", work: true, rows: coding });
   const catalogIds = normalizeUniqueTrimmedStringList(options.catalogIds);
   orderedSections.push(
     ...catalogIds.map((catalogId): SidebarSessionSection<Row> => ({

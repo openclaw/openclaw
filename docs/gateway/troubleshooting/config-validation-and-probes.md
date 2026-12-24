@@ -12,11 +12,7 @@ read_when:
 
 Use when Gateway startup fails with `Invalid config` or hot reload logs say it skipped an invalid edit.
 
-Startup automatically migrates legacy keys with known replacements in eligible single-file
-configs and continues only if the entire result validates, including plugins. It
-keeps the previous config in the `.bak` ring. Configs using `$include`, Nix-managed
-configs, configs written by a newer version, and configs that still fail validation
-require operator repair. See [Legacy config key migrations](/gateway/doctor#detailed-behavior-and-rationale).
+The Gateway does not start with an invalid config. At startup it first updates the legacy keys it can migrate safely. It does not do this for configs that use `$include`, are managed by Nix, or were written by a newer OpenClaw version. If the config is still invalid, run `openclaw doctor --fix`. If Nix or another tool manages your config, update it there and restart instead. While the Gateway is running, an invalid edit is skipped and the current config stays active.
 
 ```bash
 openclaw logs --follow
@@ -30,19 +26,15 @@ Look for:
 - `Invalid config at ...`
 - `config reload skipped (invalid config): ...`
 - `Config write rejected: ...`
-- A timestamped `openclaw.json.rejected.*` file beside the active config.
-- A timestamped `openclaw.json.clobbered.*` file if `doctor --fix` repaired a broken direct edit.
-- OpenClaw keeps the latest 32 `.clobbered.*` files for each config path and rotates older ones.
+- `openclaw.json.rejected.*`: a change that OpenClaw refused to save.
+- `openclaw.json.clobbered.*`: your broken file, saved by `doctor --fix` before it repaired the config. The latest 32 are kept.
 
 <AccordionGroup>
   <Accordion title="What happened">
-    - The config did not validate during startup, hot reload, or an OpenClaw-owned write.
-    - Gateway startup leaves legacy keys unchanged and refuses config that needs their repair, with an `openclaw doctor --fix` hint.
-    - Hot reload skips invalid external edits and keeps the current runtime config active.
-    - OpenClaw-owned writes reject invalid/destructive payloads before commit and save `.rejected.*`.
-    - `openclaw doctor --fix` owns legacy-key repair. It can also remove non-JSON prefixes or restore the last-known-good copy while preserving the rejected payload as `.clobbered.*`.
-    - When many repairs happen for one config path, OpenClaw rotates older `.clobbered.*` files so the newest repaired payload is still available.
-    - If OpenClaw cannot save the `.clobbered.*` copy, recovery is deferred with a warning and the active file stays unchanged. Retry recovery once the snapshot lock or storage problem is resolved.
+    - **At startup:** automatic migration was not enough, so the Gateway refuses to start and suggests `openclaw doctor --fix`.
+    - **While running:** an invalid edit is ignored.
+    - **When OpenClaw saves config:** an invalid or destructive change is refused and saved as `.rejected.*`.
+    - **With `openclaw doctor --fix`:** Doctor updates legacy keys, removes text before the JSON, or restores the last working config. If it cannot save a `.clobbered.*` copy first, it changes nothing. Fix the storage problem and retry.
 
   </Accordion>
   <Accordion title="Inspect and repair">
@@ -55,19 +47,19 @@ Look for:
     ```
   </Accordion>
   <Accordion title="Common signatures">
-    - `.clobbered.*` exists → doctor preserved a broken external edit while repairing the active config.
-    - `.rejected.*` exists → an OpenClaw-owned config write failed schema or clobber checks before commit.
-    - `Config write rejected:` → the write tried to drop required shape, shrink the file sharply, or persist invalid config.
-    - `config reload skipped (invalid config):` → a direct edit failed validation and was ignored by the running Gateway.
-    - `Invalid config at ...` → startup failed before Gateway services booted.
-    - `missing-meta-vs-last-good`, `gateway-mode-missing-vs-last-good`, or `size-drop-vs-last-good:*` → an OpenClaw-owned write was rejected because it lost fields or size compared with the last-known-good backup.
-    - `Config last-known-good promotion skipped` → the candidate contained redacted secret placeholders such as `***`.
+    - `.clobbered.*` exists → Doctor repaired the config and kept your broken version.
+    - `.rejected.*` exists → OpenClaw refused to save a change.
+    - `Config write rejected:` → the change was invalid, or would have removed a lot of the config.
+    - `config reload skipped (invalid config):` → your edit is invalid and was ignored.
+    - `Invalid config at ...` → the Gateway did not start.
+    - `gateway-mode-missing-vs-last-good` or `size-drop-vs-last-good:*` → the config lost `gateway.mode` or a lot of its size compared with the last working config. With `Config write rejected:`, the change was not saved. With `promotion skipped`, your edit can be in use and the previous good copy was kept.
+    - `Config last-known-good promotion skipped` → the config contains redacted secrets such as `***` (put the real values back), or it lost a lot compared with the last working config. If you did not make that change, open the copy named in the message, check that it has your settings, and copy it back.
 
   </Accordion>
   <Accordion title="Fix options">
-    An interactive startup can offer to run `openclaw doctor --fix` and retry once when automatic legacy-key migration is not enough. Non-interactive startup prints the repair command instead.
+    In an interactive terminal, startup can offer to run the repair for you.
 
-    1. Run `openclaw doctor --fix` to let doctor repair prefixed/clobbered config or restore last-known-good.
+    1. Run `openclaw doctor --fix`.
     2. Copy only the intended keys from `.clobbered.*` or `.rejected.*`, then apply them with `openclaw config set` or `config.patch`.
     3. Run `openclaw config validate` before restarting.
     4. If you edit by hand, keep the full JSON5 config, not just the partial object you wanted to change.
@@ -101,12 +93,12 @@ Look for:
 
 Warning meanings:
 
-- `ssh_tunnel_failed` → SSH setup failed, but the command still tried direct configured/loopback targets.
-- `multiple reachable gateway identities detected` → distinct gateways answered, or OpenClaw could not prove reachable targets are the same gateway. An SSH tunnel, proxy URL, or configured remote URL to the same gateway is treated as one gateway with multiple transports, even when transport ports differ.
-- `probe_scope_limited` → connect worked, but detail RPC is scope-limited; pair device identity or use credentials with `operator.read`.
-- `Gateway accepted the WebSocket connection, but follow-up read diagnostics failed` → connect worked, but the full diagnostic RPC set timed out or failed. Treat this as a reachable Gateway with degraded diagnostics; compare `connect.ok` and `connect.rpcOk` in `--json` output.
+- `ssh_tunnel_failed` → the SSH tunnel failed. The command still tried direct connections.
+- `multiple reachable gateway identities detected` → more than one Gateway answered, or OpenClaw could not tell whether they are the same one.
+- `probe_scope_limited` → connected, but without permission to read details. Pair the device or use credentials with `operator.read`.
+- `Gateway accepted the WebSocket connection, but follow-up read diagnostics failed` → the Gateway is reachable, but its diagnostics failed or timed out. Compare `connect.ok` and `connect.rpcOk` in the `--json` output.
 - `Capability: pairing-pending` or `gateway closed (1008): pairing required` → the gateway answered, but this client still needs pairing/approval before normal operator access.
-- Unresolved `gateway.auth.*` / `gateway.remote.*` SecretRef warning text → auth material was unavailable in this command path for the failed target.
+- Unresolved `gateway.auth.*` / `gateway.remote.*` SecretRef warning text → the command could not read the credential for that target.
 
 Related:
 

@@ -8,14 +8,8 @@ read_when:
 title: "GCP"
 ---
 
-Run a persistent OpenClaw Gateway on a Debian Compute Engine VM. This page
-covers GCP provisioning, network access, and machine operations; the shared
-[Docker VM runtime](/install/docker-vm-runtime) page owns container setup,
-persistence, custom binaries, verification, and updates.
-
-Pricing varies by machine type and region. Use at least 6 GB RAM for a source
-image build. On a smaller machine, use the official pre-built image described
-in [Docker VM runtime](/install/docker-vm-runtime).
+Run an OpenClaw Gateway on a Debian Compute Engine VM. This page covers the VM and network.
+[Docker VM runtime](/install/docker-vm-runtime) covers the container setup and updates.
 
 ## What you need
 
@@ -37,8 +31,6 @@ in [Docker VM runtime](/install/docker-vm-runtime).
     gcloud init
     gcloud auth login
     ```
-
-    You can perform the same steps in the Cloud Console.
 
   </Step>
 
@@ -126,14 +118,7 @@ in [Docker VM runtime](/install/docker-vm-runtime).
 ## Configure the Docker runtime
 
 On the VM, follow [Docker VM runtime](/install/docker-vm-runtime) from
-**Before you begin** through **Verify and administer the Gateway**. The
-maintained setup script uses these GCP host paths by default:
-
-```bash
-export OPENCLAW_CONFIG_DIR="$HOME/.openclaw"
-export OPENCLAW_WORKSPACE_DIR="$HOME/.openclaw/workspace"
-export OPENCLAW_AUTH_PROFILE_SECRET_DIR="$HOME/.openclaw-auth-profile-secrets"
-```
+**Before you begin** through **Verify and administer the Gateway**.
 
 If a source build ends with `Killed`, `ResourceExhausted`, or exit code 137,
 resize the VM before retrying.
@@ -179,7 +164,7 @@ Check that your account has Compute OS Login or Compute OS Admin Login permissio
 gcloud compute instances stop openclaw-gateway --zone=us-central1-a
 gcloud compute instances set-machine-type openclaw-gateway \
   --zone=us-central1-a \
-  --machine-type=e2-medium
+  --machine-type=e2-standard-2
 gcloud compute instances start openclaw-gateway --zone=us-central1-a
 ```
 

@@ -5,8 +5,7 @@ import { Duplex } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
@@ -34,13 +33,7 @@ const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 function runSqliteChild(pathname: string, source: string) {
   return spawnSync(process.execPath, ["--input-type=module", "-e", source, pathname], {
@@ -192,7 +185,7 @@ describe("schema-header native reader lifetime", () => {
         INSERT INTO schema_meta VALUES('primary','writer-7','agent','owner-7',7);
         PRAGMA user_version=7;
       `);
-      const receiptRelay = `${fixtureReceiptClientSource(receipts.endpoint)}
+      const receiptRelay = `${fixtureReceiptClientSource(getReceipts().endpoint)}
         import { parentPort } from "node:worker_threads";
         parentPort.on("message", (phase) => sendReceipt(${JSON.stringify(root)}, phase));
       `;
@@ -306,7 +299,7 @@ describe("schema-header native reader lifetime", () => {
           assertPhase,
         );
         return withinTest(
-          Promise.race([receipts.waitFor(root, phase), settledBeforeReceipt]),
+          Promise.race([getReceipts().waitFor(root, phase), settledBeforeReceipt]),
           signal,
         );
       };

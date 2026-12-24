@@ -72,7 +72,7 @@ function ReadAloudControl(props: { input: ReadAloudProps }) {
     stopPlayback?.();
     const runtime = currentDisplaySpeechConfig(context.runtimeConfig.state);
     if (!runtime || !Object.hasOwn(runtime, "tts")) {
-      void context.runtimeConfig.ensureDisplayLoaded().catch(() => undefined);
+      void context.runtimeConfig.ensureDisplayLoaded({ background: true }).catch(() => undefined);
     }
   });
   const available = createMemo(() => {
@@ -159,6 +159,7 @@ function ReadAloudPlayback(props: {
         }
       } finally {
         if (isCurrent()) {
+          playback.stop();
           resolving = false;
         }
       }

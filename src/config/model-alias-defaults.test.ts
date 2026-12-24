@@ -52,11 +52,14 @@ const customManifestRegistry = {
   diagnostics: [],
 } satisfies PluginManifestRegistry;
 
-it("preserves an authored Sonnet alias when the new default target is also present", () => {
-  const models = {
-    "anthropic/claude-sonnet-5": { alias: "Sonnet" },
-    "anthropic/claude-sonnet-5-5": {},
-  };
+it.each(["opus", "sonnet"])("defaults %s without taking over an authored alias", (alias) => {
+  const current = `anthropic/claude-${alias}-5-6`;
+  const pinned = `anthropic/claude-${alias}-5-5`;
+  expect(defaultModels({ [pinned]: {}, [current]: {} })).toEqual({
+    [pinned]: {},
+    [current]: { alias },
+  });
+  const models = { [pinned]: { alias: alias.toUpperCase() }, [current]: {} };
   expect(defaultModels(structuredClone(models))).toEqual(models);
 });
 

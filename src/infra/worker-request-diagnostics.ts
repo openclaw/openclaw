@@ -10,6 +10,11 @@ import {
 } from "./diagnostic-events.js";
 import { isDiagnosticFlagEnabled } from "./diagnostic-flags.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
+import { readProcessTimeMs } from "./process-clock.js";
 import { normalizeWorkerRequestClass } from "./sqlite-worker-request-class.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
 import type { WorkerRequestKind } from "./worker-request-kind.js";
@@ -33,6 +38,7 @@ export type WorkerRequestObservation = {
   threadId?: number;
   startedAt?: number;
   timing?: DiagnosticWorkerRequestFields["timing"];
+  lockHolderOperation?: string;
   recordTransactions?(count: number): void;
   started(
     this: void,
@@ -98,7 +104,8 @@ export function trackWorkerRequest(
 ): WorkerRequestObservation {
   const label = normalizeWorkerRequestClass(requestClass);
   const reservation = kind === "sqlite_writer" ? reservations.getStore() : undefined;
-  const enqueuedAt = performance.now();
+  const enqueuedAt = readProcessTimeMs();
+  const trace = getActiveDiagnosticTraceContext();
   const timing: DiagnosticWorkerRequestFields["timing"] =
     kind === "sqlite_writer" &&
     (detailedTiming ||
@@ -119,6 +126,7 @@ export function trackWorkerRequest(
     phase: DiagnosticWorkerRequestFields["phase"],
     queueWaitMs?: number,
     durationMs?: number,
+    lockHolderOperation?: string,
   ) => {
     if (!areDiagnosticsEnabledForProcess()) {
       return;
@@ -133,7 +141,7 @@ export function trackWorkerRequest(
     if (!hasInternalDiagnosticEventInterest("worker.request", true)) {
       return;
     }
-    emitTrustedDiagnosticEvent({
+    const event = {
       type: "worker.request",
       kind,
       requestClass: label,
@@ -142,7 +150,9 @@ export function trackWorkerRequest(
       ...(queueWaitMs === undefined ? {} : { queueWaitMs }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(completedTiming ? { timing: completedTiming } : {}),
-    });
+      ...(lockHolderOperation ? { lockHolderOperation } : {}),
+    } satisfies DiagnosticWorkerRequestFields;
+    runWithDiagnosticTraceContext(trace, () => emitTrustedDiagnosticEvent(event));
   };
   const dequeue = () => queued.set(kind, (queued.get(kind) ?? 0) - 1);
   queued.set(kind, (queued.get(kind) ?? 0) + 1);
@@ -161,7 +171,7 @@ export function trackWorkerRequest(
       if (completed || startedAt !== undefined) {
         return;
       }
-      startedAt = performance.now();
+      startedAt = readProcessTimeMs();
       if (timing && workerPerformance) {
         workerLoop = {
           performance: workerPerformance,
@@ -170,7 +180,7 @@ export function trackWorkerRequest(
         };
       }
       if (reservation) {
-        observation.startedAt = startedAt;
+        observation.startedAt = performance.now();
         observation.threadId = workerThreadId;
         reservation.active = observation;
         reservation.operations.add(
@@ -228,7 +238,8 @@ export function trackWorkerRequest(
       emit(
         "completed",
         undefined,
-        startedAt === undefined ? undefined : performance.now() - startedAt,
+        startedAt === undefined ? undefined : readProcessTimeMs() - startedAt,
+        observation.lockHolderOperation,
       );
     },
   };

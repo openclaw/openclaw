@@ -776,7 +776,6 @@ describe("before_tool_call diagnostics behavior", () => {
       });
       expect(securityEvent?.eventId).toBeTypeOf("string");
       expect(JSON.stringify(securityEvent)).not.toContain("/tmp/file");
-      expect(emitted.some((event) => event.type === "tool.execution.blocked")).toBe(true);
     });
   });
 

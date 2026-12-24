@@ -68,7 +68,15 @@ export function estimateAggregateUsageCost(params: {
 export async function estimateAggregateUsageCostAsync(params: {
   usage?: NormalizedUsage | null;
   prepareCost: () => Promise<ModelCostConfig | undefined>;
+  includePartial?: true;
 }): Promise<number | undefined> {
+  if (
+    params.includePartial &&
+    params.usage?.costStatus === "partial" &&
+    params.usage.usageReport?.state !== "unavailable"
+  ) {
+    return params.usage.cost?.total;
+  }
   return resolveAggregateUsageCost(params.usage, async (usage) =>
     estimateUnpricedAggregateUsageCost(usage, await params.prepareCost()),
   );

@@ -8,11 +8,12 @@ import type {
 } from "./exec-approvals-core.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import {
-  type ExecutableResolution,
+  isPosixScriptShell,
   realpathForExec,
+  resolveExternalLauncher,
+  resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
-import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
@@ -22,9 +23,11 @@ import {
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
+  APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   isSystemRunCommandTextBoundInterpreterInvocation,
+  resolveMutableShellStep,
   resolveSystemRunMutableFileOperandTarget,
-  unwrapSystemRunMutableFileOperandArgv,
+  unwrapArgvForMutableOperand,
   type SystemRunBindingFailure,
 } from "./system-run-mutable-file-operand.js";
 import {
@@ -36,7 +39,11 @@ import {
   normalizeStringArray,
   readNonBlankString,
 } from "./system-run-normalize.js";
-import { hasPosixShellStartupEnvironment } from "./system-run-shell-file-operand.js";
+import {
+  hasLiteralShellWords,
+  hasPosixShellStartupEnvironment,
+  isAmbiguousShellScriptPath,
+} from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
 
 export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
@@ -242,12 +249,14 @@ export type SystemRunMutableFileBinding = {
           kind: "mutable";
           snapshot: SystemRunApprovalFileOperand;
           executable: true;
+          literalArgv: boolean;
           invocationPath: string;
         }
       | {
           kind: "identity";
           snapshot: { argvIndex: number; path: string; sha256?: never };
           executable: true;
+          literalArgv: boolean;
           invocationPath: string;
         }
     )
@@ -344,7 +353,22 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinaryCommands: string[][] = [];
   for (const [index, segment] of params.segments.entries()) {
-    const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(segment.argv);
+    const step = params.shellCommand === false ? undefined : resolveMutableShellStep(segment.argv);
+    const shell = step && isPosixScriptShell(step.executable) ? step : undefined;
+    const effectiveArgv =
+      step && (shell || step.policyArgv === segment.argv)
+        ? step.argv
+        : unwrapArgvForMutableOperand(segment.argv).argv;
+    if (step?.blockedCommand === "unbound") {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot safely bind command dispatch. Retry the intended executable directly by absolute path with an explicit working directory. No approval request was created.",
+      };
+    }
+    if (shell && !hasLiteralShellWords(segment, shell)) {
+      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+    }
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";
     if (
@@ -375,6 +399,7 @@ async function prepareMutableFileBindingsForSegments(params: {
       segment.resolution?.execution.resolvedRealPath ?? segment.resolution?.execution.resolvedPath;
     if (
       executable &&
+      step?.blockedCommand !== "lookup" &&
       !looksLikeExplicitPathToken(executable) &&
       segment.resolution &&
       !resolvedExecutable
@@ -384,7 +409,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
       };
     }
-    ordinaryCommands.push(segment.argv);
+    ordinaryCommands.push(shell?.policyArgv ?? segment.argv);
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
@@ -417,36 +442,54 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   for (const segment of params.segments) {
-    const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
-    const plan = resolveExecWrapperTrustPlan(segment.sourceArgv ?? segment.argv);
-    let shellCommandPosition = params.shellCommand;
-    for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
-      if (
-        shellCommandPosition &&
-        (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")
-      ) {
-        if (wrapper === "exec") {
-          shellCommandPosition = false;
-        }
-        continue;
-      }
-      shellCommandPosition = false;
-      const argv = sourceArgv.slice(0, 1);
-      const execution = (
-        await resolveCommandResolutionFromArgv(argv, params.cwd, params.env, process.platform, {
-          useCache: false,
-        })
-      )?.execution;
-      if (!execution?.resolvedRealPath && !execution?.resolvedPath) {
-        return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a resolved executable" };
-      }
-      executions.push({ argv, execution });
+    const { launchers } =
+      segment.resolution?.shellLaunch ??
+      (await resolveExternalLaunchers({
+        ...params,
+        argv: segment.sourceArgv ?? segment.argv,
+        wrapperArgv: segment.shellWrapper?.argv,
+      }));
+    const external = [...launchers];
+    const effective = segment.resolution?.blockedWrapper && segment.resolution.effectiveArgv;
+    const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;
+    if (invocation?.uncertainCwd) {
+      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
-    executions.push({ argv: segment.argv, execution: segment.resolution?.execution });
-    for (const { argv, execution } of executions) {
-      const resolvedExecutable = execution?.resolvedRealPath ?? execution?.resolvedPath;
-      if (!execution || !resolvedExecutable) {
+    if (invocation?.unboundLauncher) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
+    if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
+      const innerLaunchers = invocation.launchers.slice(1);
+      if (
+        segment.resolution?.blockedWrapper !== "env" ||
+        (params.shellCommand && innerLaunchers.length > 0)
+      ) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      for (const name of [...innerLaunchers, invocation.argv[0] ?? ""]) {
+        external.push(await resolveExternalLauncher([name], params));
+      }
+    }
+    const primary = segment.resolution?.execution;
+    for (const execution of [...external, primary]) {
+      if (!execution) {
         continue;
+      }
+      const resolvedExecutable = execution.resolvedRealPath ?? execution.resolvedPath;
+      if (!resolvedExecutable) {
+        if (execution === primary && !isPosixScriptShell(execution.rawExecutable)) {
+          continue;
+        }
+        return {
+          ok: false,
+          message:
+            execution === primary || execution.rawExecutable.startsWith("~")
+              ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous or unresolved. Retry with the intended absolute executable path and an explicit working directory. No approval request was created."
+              : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+        };
+      }
+      if (await isAmbiguousShellScriptPath(execution.rawExecutable, params.cwd)) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
       const invocationPath = path.resolve(
         params.cwd ?? process.cwd(),
@@ -470,27 +513,24 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
               ".EXE;.CMD;.BAT;.COM",
           }
         : undefined;
+      const identity = {
+        executable: true as const,
+        literalArgv: !params.shellCommand,
+        argv: execution === primary ? [...segment.argv] : [execution.rawExecutable],
+        invocationPath,
+        pathSearch,
+      };
       if (await pathLooksMutableForShellPayload(resolvedExecutable)) {
         const snapshot = await snapshotFileOperandAtPath({ argvIndex: 0, filePath: realPath });
         if (!snapshot.ok) {
           return snapshot;
         }
-        operands.push({
-          kind: "mutable",
-          argv: [...argv],
-          snapshot: snapshot.snapshot,
-          executable: true,
-          invocationPath,
-          pathSearch,
-        });
+        operands.push({ ...identity, kind: "mutable", snapshot: snapshot.snapshot });
       } else {
         operands.push({
+          ...identity,
           kind: "identity",
-          argv: [...argv],
           snapshot: { argvIndex: 0, path: realPath },
-          executable: true,
-          invocationPath,
-          pathSearch,
         });
       }
     }
@@ -628,12 +668,14 @@ export async function revalidateSystemRunMutableFileBinding(params: {
       process.platform,
       {
         useCache: false,
+        ...(operand.literalArgv ? { literalArgv: true } : {}),
       },
     );
     const resolvedPath =
       resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
     if (
       !resolvedPath ||
+      (await isAmbiguousShellScriptPath(resolution?.execution.rawExecutable ?? "", params.cwd)) ||
       resolvedPath !== operand.snapshot.path ||
       path.resolve(
         params.cwd ?? process.cwd(),

@@ -132,6 +132,15 @@ describe("resolveFollowupDeliveryDecision", () => {
     },
   );
 
+  it("keeps a delivered answer to a steered command when the queued final is silent", async () => {
+    const turn = createTurn();
+    turn.queued.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
+    markReplyOperationUserReplyAccepted(turn.operation, "result-required");
+    const execution = createSettledExecution("NO_REPLY");
+    execution.outcome.result.sourceReplyDeliveryState = "delivered";
+    expect(await decide(turn, execution)).toMatchObject(silent);
+  });
+
   it.each([
     ["allow", "Queued answer", "second-message"],
     ["deny", "Queued answer", undefined],
@@ -1138,12 +1147,18 @@ describe("deliverFollowupDecision", () => {
     deliveryState.runtimeError.mockReset();
     deliveryState.routeReply.mockResolvedValue(result);
     const defaults = createDefaults(onBlockReply);
-    await deliverDecision({
+    const onObservedReplyDelivery = vi.fn();
+    const delivery = await deliverDecision({
       decision: { kind: "deliver", payloads: [{ text: "reply" }] },
       defaults: { ...defaults, opts: dispatcher ? defaults.opts : undefined },
       runId: "run-1",
+      onObservedReplyDelivery,
     });
     expect(onBlockReply).not.toHaveBeenCalled();
+    if (result.delivered) {
+      expect(delivery.kind).toBe("pending");
+      expect(onObservedReplyDelivery).toHaveBeenCalledExactlyOnceWith(false);
+    }
     if (!dispatcher) {
       expect(deliveryState.runtimeError).toHaveBeenCalledWith(
         expect.stringContaining("route-reply failed: offline"),

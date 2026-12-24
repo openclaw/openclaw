@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { readModelFallbackNotice } from "./model-fallback-notice.js";
 
 /**
  * The switch view a reply's request was served instead of the whole history, as the selector
@@ -13,6 +14,8 @@ export type ContextHandoffFact = {
   route: string;
   /** The same model returned after its prompt cache expired, instead of a switch. */
   idle?: true;
+  /** Prompt tokens of the last reply before the view, when it reported them. */
+  promptTokensBefore?: number;
 };
 
 export function readContextHandoffFact(message: unknown): ContextHandoffFact | undefined {
@@ -24,16 +27,20 @@ export function readContextHandoffFact(message: unknown): ContextHandoffFact | u
   ) {
     return undefined;
   }
+  const handoff = asOptionalRecord(record["__openclaw"])?.contextHandoff;
+  if (!handoff) {
+    return undefined;
+  }
   return readContextHandoff(
-    asOptionalRecord(record["__openclaw"])?.contextHandoff,
-    `${record.provider}/${record.model}`,
+    handoff,
+    readModelFallbackNotice(record)?.toModel ?? `${record.provider}/${record.model}`,
   );
 }
 
 /** A handoff record sent to `route`, from a saved reply or the run's live `model` event. */
 export function readContextHandoff(value: unknown, route: string): ContextHandoffFact | undefined {
   const fact = asOptionalRecord(value);
-  const omitted = fact?.omitted;
+  const { omitted, promptTokensBefore } = fact ?? {};
   if (typeof omitted !== "number" || !Number.isSafeInteger(omitted) || omitted < 0) {
     return undefined;
   }
@@ -42,5 +49,6 @@ export function readContextHandoff(value: unknown, route: string): ContextHandof
     omitted,
     route,
     ...(fact?.idle === true ? { idle: true as const } : {}),
+    ...(typeof promptTokensBefore === "number" && { promptTokensBefore }),
   };
 }

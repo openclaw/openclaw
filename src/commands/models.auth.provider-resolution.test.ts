@@ -23,12 +23,13 @@ import type {
 } from "../plugins/types.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
+import { resolveRequestedLoginProviderOrThrow } from "./models/auth-context.js";
 import { tryImportProviderCredential } from "./models/auth-credential-import.js";
-import { resolveRequestedLoginProviderOrThrow, runModelsAuthLoginFlowCore } from "./models/auth.js";
+import { runModelsAuthLoginFlowCore } from "./models/auth.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
-function makeProvider(params: { id: string; label?: string; aliases?: string[] }): ProviderPlugin {
-  return { ...params, label: params.label ?? params.id, auth: [] };
+function makeProvider(params: { id: string; aliases?: string[] }): ProviderPlugin {
+  return { ...params, label: params.id, auth: [] };
 }
 
 function credentialPlan(items: MigrationItem[], providerId = "fixture"): MigrationPlan {
@@ -38,7 +39,9 @@ function credentialPlan(items: MigrationItem[], providerId = "fixture"): Migrati
 function mockCredentialProvider(provider: MigrationProviderPlugin) {
   return vi
     .spyOn(migrationRuntime, "withPluginMigrationProviders")
-    .mockImplementation(async (_params, run) => run([provider]));
+    .mockImplementation(async (_params, run) =>
+      run([provider], [{ pluginId: "fixture-migration", origin: "global", provider }]),
+    );
 }
 
 type Defaults = NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>;

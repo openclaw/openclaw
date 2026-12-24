@@ -51,6 +51,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
   writer(this: void, database: DatabaseSync): Admission | undefined;
   suspended(this: void, database: DatabaseSync): boolean;
   hasPendingSchemaMutation(this: void, database: DatabaseSync): boolean;
+  noteWriteScopeAdvance?(this: void, record: Admission, previousRevision: number): void;
   publish(this: void, record: Admission, keys: readonly string[]): void;
 }) {
   function onSqliteDatabaseWriteSettled(
@@ -76,6 +77,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
       advanceSqliteDatabaseGeneration(record, "writeRevision");
       advanceSqliteDatabaseGeneration(record, "unscopedWriteRevision");
       advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
+      Atomics.notify(new Int32Array(references), 1);
       const listeners = owner.writeListeners.get(record);
       if (listeners) {
         notifyListeners(listeners, undefined);
@@ -148,14 +150,17 @@ export function createSqliteDatabaseWriteReceipts(owner: {
           Atomics.store(revision.state, 2, 1);
         }
         if (threadId === 0) {
-          advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
+          const previousRevision = advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
+          owner.noteWriteScopeAdvance?.(record, previousRevision);
         }
         changed = true;
       }
       if (pins) {
         pins.push(revision);
       }
-      retainSqliteDatabaseWriteScope(record, key, revision);
+      retainSqliteDatabaseWriteScope(record, key, revision, (previousRevision) =>
+        owner.noteWriteScopeAdvance?.(record, previousRevision),
+      );
     }
     if (changed) {
       advanceSqliteDatabaseGeneration(record, "publicationRevision");
@@ -210,7 +215,13 @@ export function createSqliteDatabaseWriteReceipts(owner: {
         for (const revision of pins) {
           Atomics.sub(revision.state, 2, 1);
         }
-        if (pins.length > 0 && !isRetired(record) && pruneSqliteDatabaseWriteScopes(record)) {
+        if (
+          pins.length > 0 &&
+          !isRetired(record) &&
+          pruneSqliteDatabaseWriteScopes(record, (previousRevision) =>
+            owner.noteWriteScopeAdvance?.(record, previousRevision),
+          )
+        ) {
           advanceSqliteDatabaseGeneration(record, "publicationRevision");
           owner.publish(record, []);
         }
@@ -265,7 +276,8 @@ export function createSqliteDatabaseWriteReceipts(owner: {
         }
       }
       if (changed) {
-        advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
+        const previousRevision = advanceSqliteDatabaseGeneration(record, "writeScopeRevision");
+        owner.noteWriteScopeAdvance?.(record, previousRevision);
         advanceSqliteDatabaseGeneration(record, "publicationRevision");
         owner.publish(record, keys);
       }
@@ -520,7 +532,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
   function readSqliteDatabaseRowTokenForPath(
     location: string,
     rows: readonly OpenClawStateWatchedRow[],
-  ): string | undefined {
+  ): string | { wait: (timeoutMs: number) => Promise<boolean> } | undefined {
     const record = owner.pathAdmission(location);
     if (!record || isRetired(record)) {
       return undefined;
@@ -528,8 +540,13 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     const keys = rows.map(([table, key]) => sqliteWatchedRowScope(table, key));
     ensureWriteScopes(record, keys);
     for (const references of record.references.values()) {
-      if (Atomics.load(new Int32Array(references), 1) > 0) {
-        return undefined;
+      const counts = new Int32Array(references);
+      const pending = Atomics.load(counts, 1);
+      if (pending > 0) {
+        return {
+          wait: async (timeoutMs) =>
+            (await Atomics.waitAsync(counts, 1, pending, timeoutMs).value) !== "timed-out",
+        };
       }
     }
     return scopedWriteToken(record, keys, undefined, 0, "unknownRowRevision");

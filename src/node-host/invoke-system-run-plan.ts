@@ -3,9 +3,16 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
+  buildCwdBoundHashedArgPattern,
+  isInstalledGitShell,
+  isPosixScriptShell,
+  isShellApplet,
+  isVerifiedShellApplet,
   realpathForExec,
   resolveCommandResolutionFromArgv,
+  resolveExternalLauncher,
 } from "../infra/exec-command-resolution.js";
 import {
   isBlockedShellWrapperCommand,
@@ -30,7 +37,13 @@ import {
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
-import type { SystemRunBindingFailure } from "../infra/system-run-mutable-file-operand.js";
+import {
+  APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
+  type SystemRunBindingFailure,
+  unwrapArgvForMutableOperand,
+} from "../infra/system-run-mutable-file-operand.js";
+import { pathLooksMutableForShellPayload } from "../infra/system-run-mutable-file-policy.js";
+import { isAmbiguousShellScriptPath } from "../infra/system-run-shell-file-operand.js";
 
 type SystemRunPrepareEnv =
   | {
@@ -118,7 +131,22 @@ export async function hardenApprovedExecutionPaths(params: {
     approvedCwdSnapshot: canonicalCwd.snapshot,
   };
 
-  const resolution = await resolveCommandResolutionFromArgv(params.argv, hardened.cwd);
+  if (await isAmbiguousShellScriptPath(params.argv[0] ?? "", hardened.cwd)) {
+    return {
+      ok: false,
+      message:
+        "SYSTEM_RUN_DENIED: the executable path is ambiguous. Retry with the intended absolute executable path and an explicit working directory.",
+    };
+  }
+  const resolution = await resolveCommandResolutionFromArgv(
+    params.argv,
+    hardened.cwd,
+    undefined,
+    process.platform,
+    {
+      literalArgv: true,
+    },
+  );
   if (
     params.argv.length === 0 ||
     params.shellCommand !== null ||
@@ -127,8 +155,14 @@ export async function hardenApprovedExecutionPaths(params: {
     return hardened;
   }
 
-  const pinnedExecutable =
-    resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
+  const execution = resolution?.execution;
+  const applet = execution && isShellApplet(execution);
+  if (applet && !(await isVerifiedShellApplet(execution))) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const pinnedExecutable = applet
+    ? execution.resolvedPath
+    : (execution?.resolvedRealPath ?? execution?.resolvedPath);
   if (!pinnedExecutable) {
     return {
       ok: false,
@@ -152,6 +186,7 @@ export async function buildSystemRunApprovalPlan(
     sessionKey?: unknown;
   },
   bindApproval = true,
+  allowlist: readonly ExecAllowlistEntry[] = [],
 ): Promise<{ ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure> {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
@@ -202,6 +237,33 @@ export async function buildSystemRunApprovalPlan(
     : { ok: true as const, snapshot: null };
   if (!mutableFileOperand.ok) {
     return mutableFileOperand;
+  }
+  if (mutableFileOperand.snapshot && command.shellPayload === null) {
+    const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
+    if (isPosixScriptShell(argv[0] ?? "")) {
+      for (const name of [...launchers, argv[0] ?? ""]) {
+        const execution = await resolveExternalLauncher([name], {
+          cwd: hardening.cwd,
+          shellCommand: false,
+        });
+        const { resolvedPath } = execution;
+        if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+          continue;
+        }
+        if (!launchers.length && resolvedPath && hardening.cwd) {
+          if (await isInstalledGitShell(execution)) {
+            continue;
+          }
+          const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
+          if (
+            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+          ) {
+            continue;
+          }
+        }
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+      }
+    }
   }
   return {
     ok: true,

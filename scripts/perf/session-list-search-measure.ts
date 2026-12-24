@@ -202,6 +202,16 @@ const typingPrefixes = Array.from({ length: typingQuery.length }, (_, index) =>
   typingQuery.slice(0, index + 1),
 ).filter((prefix) => !prefix.endsWith(" "));
 const scanQueries: Array<{ name: string; opts: SessionsListParams }> = [
+  {
+    name: "small-page-key-miss",
+    opts: {
+      search: "agent:main:dashboard:synthetic-key-miss",
+      rowMode: undefined,
+      archived: "all",
+      excludeSubagents: true,
+      limit: 3,
+    },
+  },
   { name: "typing", opts: { search: typingQuery } },
   { name: "title-words", opts: { search: "review multi stage" } },
   {

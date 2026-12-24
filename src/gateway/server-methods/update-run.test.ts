@@ -515,6 +515,15 @@ it("prepares package installs through the release path on the stable channel", a
   );
 });
 
+it("aborts preparation when the Gateway stops", async () => {
+  await invoke({});
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  const [params] = prepareUpdate.mock.calls[0] as unknown as [{ signal: AbortSignal }];
+  expect(params.signal.aborted).toBe(false);
+  await lifecycle.stop();
+  expect(params.signal.aborted).toBe(true);
+});
+
 it("prepares the channel saved by update --channel before the runtime config reloads", async () => {
   install.kind = "package";
   const configPath = resolveConfigPath();
