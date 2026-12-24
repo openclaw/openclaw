@@ -19,6 +19,7 @@ import { connectedElementRef, elementRef } from "../../lib/reactive/element-ref.
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import { orderSessionPullRequests } from "../../lib/session-pull-request-presentation.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
 import { ContentPresentation } from "../../lib/solid/presentation.ts";
 import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
@@ -90,6 +91,22 @@ type ChatViewInput = ChatTranscriptInput & {
   getScrollToLatestElement: () => HTMLButtonElement | null;
 };
 
+/** Ancestor chats also show child approvals, so the review link carries the chat being viewed. */
+function approvalReturnTarget(input: ChatViewInput): string | undefined {
+  if (!input.application) {
+    return undefined;
+  }
+  const { href, options } = sessionNavigationTarget({
+    context: input.application,
+    face: "chat",
+    sessionKey: input.props.sessionKey,
+    agentId: input.props.currentAgentId ?? undefined,
+    exactKey: true,
+  });
+  // Catalog chats need their query to reopen; let the approval source decide instead.
+  return href === options.pathname ? href : undefined;
+}
+
 function ChatFooterContent(
   input: ChatViewInput & {
     mobileComposition?: boolean;
@@ -144,6 +161,7 @@ function ChatFooterContent(
               props={{
                 approval: input.props.inlineApproval!,
                 sourceSession: input.frame.approvalSourceSession,
+                returnPath: approvalReturnTarget(input),
                 nodeDisplayName: input.props.approvalNodeNames?.get(
                   input.props.inlineApproval!.request.nodeId ?? "",
                 ),
@@ -301,6 +319,7 @@ function ChatComposerView(input: ChatViewInput) {
                 props={{
                   approval: input.props.inlineApproval!,
                   sourceSession: input.frame.approvalSourceSession,
+                  returnPath: approvalReturnTarget(input),
                   nodeDisplayName: input.props.approvalNodeNames?.get(
                     input.props.inlineApproval!.request.nodeId ?? "",
                   ),

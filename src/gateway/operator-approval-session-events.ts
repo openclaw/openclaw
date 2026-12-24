@@ -6,10 +6,7 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
-import {
-  resolveApprovalRecordSourceStreamKey,
-  resolveApprovalSourceStreamKey,
-} from "./approval-session-audience.js";
+import { resolveApprovalSourceStreamKey } from "./approval-session-audience.js";
 import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 import {
   canSubscribeOperatorApprovals,
@@ -80,6 +77,15 @@ type OperatorApprovalSessionEventRuntime = {
     client: GatewayClient | null,
   ) => Promise<PreparedSessionApprovalReplay>;
 };
+
+function resolveApprovalSourceStreamKeyForRecord(record: OperatorApprovalRecord): string | null {
+  return (
+    record.audienceSessionKeys[0] ??
+    (record.source.sessionKey
+      ? resolveApprovalSourceStreamKey(record.source.sessionKey, record.source.agentId)
+      : null)
+  );
+}
 
 export function createOperatorApprovalSessionEventRuntime(params: {
   clients: Iterable<GatewayClient>;
@@ -258,7 +264,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
     if (!approval || event.record.audienceSessionKeys.length === 0) {
       return;
     }
-    const sourceStreamKey = resolveApprovalRecordSourceStreamKey(event.record);
+    const sourceStreamKey = resolveApprovalSourceStreamKeyForRecord(event.record);
     const canReceive = approvalRecipient(event.record);
     const participationApprovalRecipient = isParticipationApprovalKind(event.record.kind)
       ? participationExecApprovalRecipient(manager, event.record.id)
@@ -340,7 +346,7 @@ export function createOperatorApprovalSessionEventRuntime(params: {
       }
       const approval = projectOperatorApprovalSnapshot(record, controlUiBasePath);
       if (approval?.status === "pending") {
-        const sourceSessionKey = resolveApprovalRecordSourceStreamKey(record);
+        const sourceSessionKey = resolveApprovalSourceStreamKeyForRecord(record);
         approvals.push({
           ...approval,
           ...(sourceSessionKey ? { sourceSessionKey } : {}),

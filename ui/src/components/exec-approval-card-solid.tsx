@@ -70,6 +70,8 @@ export type ExecApprovalCardProps = {
   approval: ExecApprovalRequest;
   sourceSession?: GatewaySessionRow;
   currentSessionKey?: string;
+  /** Chat path showing this card; the review page returns here instead of the source session. */
+  returnPath?: string;
   nodeDisplayName?: string;
   busy: boolean;
   connected: boolean;
@@ -540,7 +542,7 @@ function ExecApprovalCardContent(
           <>
             {renderPluginBody(active(), props.variant)}
             <Show when={active().kind === "plugin"}>
-              <a href={approvalReviewPath(active(), application?.basePath)}>
+              <a href={approvalReviewPath(active(), application?.basePath, props.returnPath)}>
                 {t("execApproval.details")}
               </a>
             </Show>
@@ -645,7 +647,7 @@ function ExecApprovalCardContent(
           >
             <a
               class="btn primary"
-              href={approvalReviewPath(active(), application?.basePath)}
+              href={approvalReviewPath(active(), application?.basePath, props.returnPath)}
               aria-disabled={!props.connected || busy() ? "true" : undefined}
               onClick={(event) => {
                 if (!props.connected || busy()) {

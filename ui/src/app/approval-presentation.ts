@@ -1,6 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { PluginApprovalPresentationScope } from "../../../packages/gateway-protocol/src/schema/approvals.ts";
 import { CONTROL_UI_DOCUMENT_ROUTE_PATHS, normalizeBasePath } from "../app-route-paths.ts";
+import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import {
   formatKeyboardShortcutParts,
@@ -9,14 +10,29 @@ import {
 } from "../lib/keyboard-shortcut-contract.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "./exec-approval.ts";
 
+const APPROVAL_RETURN_PARAM = "returnTo";
+
 export function approvalReviewPath(
   approval: Pick<ExecApprovalRequest, "id" | "urlPath">,
   basePath = "",
+  returnPath?: string,
 ): string {
-  return (
+  const path =
     approval.urlPath ??
-    `${normalizeBasePath(basePath)}${CONTROL_UI_DOCUMENT_ROUTE_PATHS.approval}/${encodeURIComponent(approval.id)}`
-  );
+    `${normalizeBasePath(basePath)}${CONTROL_UI_DOCUMENT_ROUTE_PATHS.approval}/${encodeURIComponent(approval.id)}`;
+  return returnPath
+    ? `${path}?${new URLSearchParams({ [APPROVAL_RETURN_PARAM]: returnPath }).toString()}`
+    : path;
+}
+
+/** Accepts only a normalized chat path under this mount, so a link cannot leave the Control UI. */
+export function approvalReturnPath(search: string, basePath: string): string | null {
+  const path = new URLSearchParams(search).get(APPROVAL_RETURN_PARAM);
+  if (!path?.startsWith("/") || sessionRefFromPath(path, basePath)?.namespace !== "chat") {
+    return null;
+  }
+  const url = new URL(path, "http://openclaw.local");
+  return url.origin === "http://openclaw.local" && url.pathname === path ? path : null;
 }
 
 export function grantsForSession(

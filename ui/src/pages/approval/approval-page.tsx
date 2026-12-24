@@ -21,6 +21,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/approval-result-validators.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { approvalReturnPath } from "../../app/approval-presentation.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import { loadSystemAgentApprovalEvidence } from "../../app/exec-approval.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -57,10 +58,11 @@ function approvalConversationHref(
   approval: ApprovalSnapshot,
   context: Pick<ApplicationContext, "basePath" | "gateway">,
 ): string | null {
-  const source = approval.status === "pending" ? undefined : approval.source;
-  const sessionKey = (
-    approval.status === "pending" ? approval.sourceSessionKey : source?.sessionKey
-  )?.trim();
+  const source =
+    approval.status === "pending"
+      ? { sessionKey: approval.sourceSessionKey, agentId: approval.presentation.agentId }
+      : approval.source;
+  const sessionKey = source?.sessionKey?.trim();
   if (!sessionKey) {
     return null;
   }
@@ -638,8 +640,13 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
       const severity = () => approvalSeverity(read().approval?.presentation);
       const conversationHref = () => {
         const approval = read().approval;
-        return approval ? approvalConversationHref(approval, context) : null;
+        return (
+          approvalReturnPath(globalThis.location.search, context.basePath) ??
+          (approval ? approvalConversationHref(approval, context) : null)
+        );
       };
+      // The label depends on the approval source; swapping it after load would shift the footer.
+      const awaitingSource = () => props.loading && !read().approval && !conversationHref();
       const retry = (className: string) => (
         <button
           type="button"
@@ -761,9 +768,13 @@ export const ApprovalPage = defineSolidBridge<ApprovalPageProps>(
               )}
             </div>
           </section>
-          {unavailable() || (conversationHref() && read().approval?.status !== "pending") ? null : (
+          {unavailable() ||
+          (conversationHref() &&
+            read().approval &&
+            read().approval?.status !== "pending") ? null : (
             <a
               class="approval-page__back-link"
+              style={{ visibility: awaitingSource() ? "hidden" : undefined }}
               href={conversationHref() ?? `${context.basePath}/chat`}
             >
               {conversationHref()

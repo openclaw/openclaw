@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ApprovalGetResult,
   ApprovalResolveResult,
@@ -733,6 +733,63 @@ it("returns a review opened from chat to its originating conversation", async ()
   expect(terminalLink?.getAttribute("href")).toBe(conversation);
   expect(text(page, ".approval-page__terminal")).not.toContain("You can close this page.");
   expect(backLink()).toBeNull();
+});
+
+it.each([
+  ["ops", "/chat/ops"],
+  ["main", "/chat/main"],
+])("returns a global %s approval to that agent's home at both statuses", async (agentId, href) => {
+  const presentation = { ...execPresentation, agentId };
+  const { page } = await createPage(
+    decisionRequest(
+      {
+        applied: true,
+        approval: { ...terminal(), presentation, source: { agentId, sessionKey: "global" } },
+      },
+      pendingApproval({ presentation, sourceSessionKey: "global" }),
+    ),
+  );
+  const link = (selector: string) =>
+    page.querySelector<HTMLAnchorElement>(selector)?.getAttribute("href");
+  await waitForSolid(() => expect(link(".approval-page__back-link")).toBe(href));
+  decision(page).click();
+  await waitForSolid(() => expect(link(".approval-page__terminal a.btn.primary")).toBe(href));
+});
+
+it.each([
+  ["/chat/ops/parent", "/chat/ops/parent"],
+  ["/chat/ops", "/chat/ops"],
+  ["https://evil.example/chat/ops", "/chat/ops/child"],
+  ["//evil.example/chat/ops", "/chat/ops/child"],
+  ["/chat/../config", "/chat/ops/child"],
+  ["/chat/%2e%2e/config", "/chat/ops/child"],
+  ["/chat/ops?draft=x", "/chat/ops/child"],
+  ["/config", "/chat/ops/child"],
+])("resolves the launching chat %s to %s", async (returnTo, href) => {
+  const sessionKey = "agent:ops:child";
+  history.replaceState(null, "", `/approve/x?${new URLSearchParams({ returnTo })}`);
+  onTestFinished(() => history.replaceState(null, "", "/"));
+  const { page } = await createPage(
+    decisionRequest(
+      { applied: true, approval: { ...terminal(), source: { agentId: "ops", sessionKey } } },
+      pendingApproval({ sourceSessionKey: sessionKey }),
+    ),
+  );
+  const link = (selector: string) =>
+    page.querySelector<HTMLAnchorElement>(selector)?.getAttribute("href");
+  await waitForSolid(() => expect(link(".approval-page__back-link")).toBe(href));
+  decision(page).click();
+  await waitForSolid(() => expect(link(".approval-page__terminal a.btn.primary")).toBe(href));
+});
+
+it("shows the footer link only once its destination is known", async () => {
+  const lookup = Promise.withResolvers<ApprovalGetResult>();
+  const { page } = await createPage(() => lookup.promise);
+  const backLink = () => page.querySelector<HTMLAnchorElement>(".approval-page__back-link");
+  expect(backLink()?.style.visibility).toBe("hidden");
+  lookup.resolve(get(pendingApproval({ sourceSessionKey: "agent:ops:work" })));
+  await waitForSolid(() => expect(backLink()?.textContent).toBe("Return to conversation"));
+  expect(backLink()?.style.visibility).toBe("");
 });
 
 it("keeps the close hint and generic chat link when the approval has no conversation", async () => {

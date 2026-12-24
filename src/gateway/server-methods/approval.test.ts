@@ -429,16 +429,26 @@ describe("unified approval handlers", () => {
     expect(scopedReviewer.result).toMatchObject({ canDecide: false });
   });
 
-  it("returns the originating session with a pending approval lookup", async () => {
-    const { managers, request } = createFixture();
-    const pending = await registerExec(managers.exec, { id: "lookup:source" });
-    const response = await request("approval.get", { id: pending.record.id });
-    expect(response.ok).toBe(true);
-    expect(validateApprovalGetResult(response.result)).toBe(true);
-    expect(response.result).toMatchObject({
-      approval: { id: pending.record.id, status: "pending", sourceSessionKey: "agent:main:child" },
-    });
-  });
+  it.each(["agent:main:child", "global"])(
+    "returns the same originating session %s before and after a decision",
+    async (sessionKey) => {
+      const { managers, request } = createFixture();
+      const { record } = await registerExec(managers.exec, {
+        id: "lookup:source",
+        request: { agentId: "work", sessionKey },
+      });
+      const pending = await request("approval.get", { id: record.id });
+      expect(validateApprovalGetResult(pending.result)).toBe(true);
+      expect(pending.result).toMatchObject({
+        approval: { status: "pending", sourceSessionKey: sessionKey },
+      });
+      expect((await request.resolve(record.id)).ok).toBe(true);
+      const terminal = await request("approval.get", { id: record.id });
+      expect(terminal.result).toMatchObject({
+        approval: { status: "denied", source: { agentId: "work", sessionKey } },
+      });
+    },
+  );
 
   it("returns mapped terminal history with attribution and a next cursor", async () => {
     const { managers, request } = createFixture();

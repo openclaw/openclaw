@@ -202,6 +202,24 @@ describe("exec approval card", () => {
     },
   );
 
+  it("carries the viewed chat to the review page", () => {
+    mountUpdatingCard(
+      approval({
+        id: "system-agent:child",
+        kind: "system-agent",
+        urlPath: "/control/approve/system-agent%3Achild",
+        proposalHash: "a".repeat(64),
+        expiresAtMs: Date.now() + 60_000,
+        request: { command: "Change config", allowedDecisions: ["allow-once", "deny"] },
+      }),
+      { returnPath: "/control/chat/ops/parent" },
+    );
+    const review = container.querySelector<HTMLAnchorElement>("a.btn.primary");
+    expect(review?.getAttribute("href")).toBe(
+      "/control/approve/system-agent%3Achild?returnTo=%2Fcontrol%2Fchat%2Fops%2Fparent",
+    );
+  });
+
   it.each(["inline", "modal", "sidebar"] as const)(
     "uses exact eligibility, not turn attribution, for the %s creator controls",
     (variant) => {
