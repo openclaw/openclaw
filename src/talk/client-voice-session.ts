@@ -4,10 +4,7 @@ import {
   publishTranscriptUpdate,
 } from "../config/sessions/session-accessor.js";
 import { appendExpectedSessionTranscriptTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import type {
-  SessionTranscriptReadScope,
-  SessionTranscriptWriteScope,
-} from "../config/sessions/session-accessor.types.js";
+import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.types.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
 import { runWithSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -16,6 +13,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
+import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -345,7 +343,7 @@ function appendVoiceTranscript(
             const appendReserved = async (
               record: ClientVoiceSessionRecord | undefined,
               entry: InternalSessionEntry | undefined,
-              target: SessionTranscriptWriteScope,
+              target: typeof sessionTarget,
               assertFresh: SessionSourceAssertion,
               workerTranscript = false,
             ) => {
@@ -372,26 +370,38 @@ function appendVoiceTranscript(
                   ...(duplicateMessageId ? { duplicateOf: duplicateMessageId } : {}),
                   now: Date.now(),
                 });
+              const eventId = voiceTranscriptEventId(normalized.voiceSessionId, normalized.entryId);
               const consultRunId = normalized.consultDelivery?.runId;
-              const consultReply =
+              if (
                 normalized.role === "assistant" &&
                 consultRunId &&
+                normalized.findConsultReply &&
+                target.storePath &&
                 record.consultRunIds.includes(consultRunId)
-                  ? await normalized
-                      .findConsultReply?.(transcriptTarget, consultRunId)
-                      .catch((error: unknown) => {
-                        console.warn(`[talk] consult reply lookup failed: ${String(error)}`);
-                        return undefined;
-                      })
-                  : undefined;
-              if (consultReply) {
-                await confirm(consultReply.id);
-                duplicateOf = consultReply.id;
-                return;
+              ) {
+                // A lost acknowledgement must not turn already saved speech into a duplicate.
+                let reply;
+                try {
+                  const identity = await prepareSessionTranscriptHydration({
+                    ...transcriptTarget,
+                    storePath: target.storePath,
+                  }).readMaintenance({ operation: "identity", eventId });
+                  if (identity.seq === undefined) {
+                    reply = await normalized.findConsultReply(transcriptTarget, consultRunId);
+                  }
+                } catch (error) {
+                  console.warn(`[talk] consult reply lookup failed: ${String(error)}`);
+                }
+                if (reply) {
+                  assertFresh();
+                  await confirm(reply.id);
+                  duplicateOf = reply.id;
+                  return;
+                }
               }
               const messageOptions = {
                 ...(normalized.config ? { config: normalized.config } : {}),
-                eventId: voiceTranscriptEventId(normalized.voiceSessionId, normalized.entryId),
+                eventId,
                 message: buildPersistedVoiceMessage({
                   role: normalized.role,
                   text: normalized.text,

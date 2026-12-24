@@ -178,8 +178,8 @@ describe("spoken copy of a consult reply", () => {
   }
 
   it.each([
-    ["a tool-call delivery in a separate", { runId }, false],
-    ["a tool-call delivery in the agent", { runId }, true],
+    ["a delegation delivery in a separate", { runId }, false],
+    ["a delegation delivery in the agent", { runId }, true],
   ] as const)(
     "keeps the consult reply once for %s store and reports the spoken copy as a duplicate",
     async (label, consultDelivery, agentStore) => {
@@ -245,18 +245,25 @@ describe("spoken copy of a consult reply", () => {
     expect(messages).toEqual(["earlier question", QUESTION, reply]);
   });
 
-  it("saves the spoken delivery when the consult reply lookup fails", async () => {
-    const { result, messages } = await speakAfterConsultReply(
-      "voice-consult-lookup-failure",
-      { role: "assistant", text: spoken, consultDelivery: { runId } },
-      false,
-      reply,
-      async () => {
-        throw new Error("transcript read unavailable");
-      },
-    );
+  it.each([false, true])(
+    "replays saved speech after a failed lookup when the reply becomes readable (agent store: %s)",
+    async (agentStore) => {
+      const retryLookup = vi.fn(findTalkConsultReply);
+      const { result, replay, messages } = await speakAfterConsultReply(
+        "voice-consult-lookup-failure",
+        { role: "assistant", text: spoken, consultDelivery: { runId } },
+        agentStore,
+        reply,
+        async () => {
+          throw new Error("transcript read unavailable");
+        },
+        retryLookup,
+      );
 
-    expect(result).toBeUndefined();
-    expect(messages).toEqual(["earlier question", QUESTION, reply, spoken]);
-  });
+      expect(result).toBeUndefined();
+      expect(replay).toBeUndefined();
+      expect(retryLookup).not.toHaveBeenCalled();
+      expect(messages).toEqual(["earlier question", QUESTION, reply, spoken]);
+    },
+  );
 });
