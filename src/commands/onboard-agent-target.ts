@@ -197,6 +197,7 @@ export function prepareAgentModelDefaults(
 ): OpenClawConfig {
   const entry = resolveMutableAgentEntry(config, target.agentId);
   const { model, ...modelDefaults } = splitAgentModelDefaults(entry ?? {}).modelDefaults;
+  const { fallbacks, ...selection } = typeof model === "object" ? model : {};
   return {
     ...config,
     agents: {
@@ -210,11 +211,15 @@ export function prepareAgentModelDefaults(
                 typeof model === "string"
                   ? model
                   : {
-                      ...model,
-                      fallbacks:
-                        model.fallbacks === "inherit"
-                          ? resolveAgentModelFallbackValues(config.agents?.defaults?.model)
-                          : model.fallbacks,
+                      ...selection,
+                      ...(Object.hasOwn(model, "fallbacks")
+                        ? {
+                            fallbacks:
+                              fallbacks === "inherit"
+                                ? resolveAgentModelFallbackValues(config.agents?.defaults?.model)
+                                : fallbacks,
+                          }
+                        : {}),
                     },
             }
           : {}),

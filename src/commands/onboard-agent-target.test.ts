@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveConfiguredModelFallbacks } from "../agents/model-selection-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { applyPrimaryModel } from "../plugins/provider-model-primary.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -94,7 +95,7 @@ describe("onboarding agent target", () => {
     },
   );
 
-  it.each(["explicit", "inherited"] as const)(
+  it.each(["explicit", "inherited", "strict"] as const)(
     "projects utility changes while keeping %s model fallbacks",
     (mode) => {
       const config = fleet(
@@ -103,7 +104,9 @@ describe("onboarding agent target", () => {
           OPS: {
             model: {
               primary: "openai/gpt-5.4",
-              fallbacks: mode === "explicit" ? ["openai/gpt-5.5"] : "inherit",
+              ...(mode === "strict"
+                ? {}
+                : { fallbacks: mode === "explicit" ? ["openai/gpt-5.5"] : ("inherit" as const) }),
             },
           },
         },
@@ -118,7 +121,9 @@ describe("onboarding agent target", () => {
         expect(projected.agents?.defaults?.utilityModel).toBe("local-utility/shared");
         expect(projected.agents?.defaults?.model).toEqual({
           primary: "openai/gpt-5.4",
-          fallbacks: mode === "explicit" ? ["openai/gpt-5.5"] : ["openai/shared-backup"],
+          ...(mode === "strict"
+            ? {}
+            : { fallbacks: mode === "explicit" ? ["openai/gpt-5.5"] : ["openai/shared-backup"] }),
         });
         return {
           ...projected,
@@ -136,6 +141,13 @@ describe("onboarding agent target", () => {
         OPS: { ...config.agents?.entries?.OPS, utilityModel: "local-utility/tiny" },
       });
       expect(updated.plugins?.entries?.["local-utility"]?.enabled).toBe(true);
+      expect(resolveConfiguredModelFallbacks({ cfg: updated, agentId: "ops" })).toEqual(
+        mode === "strict"
+          ? []
+          : mode === "explicit"
+            ? ["openai/gpt-5.5"]
+            : ["openai/shared-backup"],
+      );
     },
   );
 
