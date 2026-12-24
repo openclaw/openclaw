@@ -215,6 +215,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       message: failedAssistant?.errorMessage,
       errorCode: failedAssistant?.errorCode,
       errorType: failedAssistant?.errorType,
+      errorBody: failedAssistant?.errorBody,
       responseApi: failedAssistant?.api,
     });
     log.warn(

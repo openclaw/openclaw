@@ -447,18 +447,20 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             : [{ message: formatErrorMessage(failure.error) }];
         let fallbackThinking: ReturnType<typeof pickFallbackThinkingLevel>;
         for (const request of requests) {
-          fallbackThinking = pickFallbackThinkingLevel({
+          const candidate = pickFallbackThinkingLevel({
             ...request,
             model: effectiveModel,
             attempted: attemptedThinking,
             canRetry: policy.canRetry,
             retryOnLevel: policy.retryOnLevel,
           });
-          if (fallbackThinking) {
-            if (request.requestKey) {
+          if (candidate) {
+            // Keep the first offer, but a rebuilt summary can repeat either
+            // cold request. Remember each rejected body with its own error.
+            fallbackThinking ??= candidate;
+            if (request.requestKey && !rejectedCompactionRequests.has(request.requestKey)) {
               rejectedCompactionRequests.set(request.requestKey, request.message);
             }
-            break;
           }
         }
         if (fallbackThinking) {

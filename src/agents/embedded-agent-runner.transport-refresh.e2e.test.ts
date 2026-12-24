@@ -342,6 +342,7 @@ it.each([true, false])(
       },
     });
     const message = "Unsupported reasoning_effort. Supported values are: low.";
+    const failures: { errorBody?: string; errorCode?: string; errorType?: string }[] = [];
     const send = vi
       .fn<typeof fetch>(async () =>
         sseResponse([
@@ -357,7 +358,10 @@ it.each([true, false])(
         ]),
       )
       .mockResolvedValueOnce(
-        Response.json({ error: { message, type: "invalid_request_error" } }, { status: 400 }),
+        Response.json(
+          { error: { message, type: "invalid_request_error", param: "reasoning_effort" } },
+          { status: 400 },
+        ),
       );
     const runtime = createNodeLlmRuntime(createApiRegistry(), { buildModelFetch: () => send });
     registerBuiltInApiProviders(runtime.registry);
@@ -382,6 +386,10 @@ it.each([true, false])(
         },
       );
       const lastAssistant = await stream.result();
+      if (lastAssistant.stopReason === "error") {
+        const { errorBody, errorCode, errorType } = lastAssistant;
+        failures.push({ errorBody, errorCode, errorType });
+      }
       return makeEmbeddedRunnerAttempt({
         sessionIdUsed: sessionId,
         lastAssistant,
@@ -399,6 +407,9 @@ it.each([true, false])(
         code: "400",
         rawError: "400 " + message,
       });
+      expect(failures).toHaveLength(2);
+      expect(failures[0]?.errorBody).toContain('"param":"reasoning_effort"');
+      expect(failures[1]).toEqual(failures[0]);
     } else {
       expect((await result).payloads?.[0]?.text).toBe("recovered");
     }

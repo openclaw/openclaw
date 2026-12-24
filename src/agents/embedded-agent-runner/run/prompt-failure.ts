@@ -1,3 +1,4 @@
+import { projectProviderError } from "@openclaw/ai/internal/shared";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
@@ -286,7 +287,12 @@ export async function handleEmbeddedPromptFailure(input: {
           retryOnLevel: runtime.retryOnLevel,
         });
   if (fallbackThinking) {
+    // Keep the bounded provider projection, never the thrown SDK error or its request.
+    const { errorBody, errorCode, errorType } = projectProviderError(terminal.promptError);
     markRejectedThinkingRequest({
+      errorBody,
+      errorCode,
+      errorType,
       runId: runInput.runParams.runId,
       level: fallbackThinking,
       route: runtime.attemptedThinking,

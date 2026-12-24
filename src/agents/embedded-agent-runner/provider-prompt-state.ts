@@ -404,6 +404,7 @@ export function markRejectedThinkingRequest(params: {
   message?: string;
   errorCode?: string;
   errorType?: string;
+  errorBody?: string;
   responseApi?: string;
 }) {
   const attempt = providerPromptStates.get(params.runId)?.[thinkingAttempt];
@@ -420,6 +421,7 @@ export function markRejectedThinkingRequest(params: {
     error: Object.assign(new Error(params.message), {
       errorCode: params.errorCode,
       errorType: params.errorType,
+      errorBody: params.errorBody,
     }),
   };
 }

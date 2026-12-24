@@ -60,11 +60,13 @@ async function compactWithSentTools(
     bootstrapWorkspaceDir,
     failOver = false,
     rejectEffort = false,
+    alternateBodies = false,
     checkpoint = "current",
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
     rejectEffort?: boolean;
+    alternateBodies?: boolean;
     disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -176,13 +178,18 @@ async function compactWithSentTools(
     buildModelFetch: () => captureFetch,
   });
   const transport = createOpenAIResponsesTransportStreamFn();
+  let call = 0;
   const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
     runWithAiTransportHost(host, () =>
-      transport(activeModel, context, {
-        ...options,
-        ...(rejectEffort ? { reasoning: "high" } : {}),
-        apiKey: "synthetic",
-      }),
+      transport(
+        activeModel,
+        alternateBodies ? { ...context, systemPrompt: call++ % 2 ? "B" : "A" } : context,
+        {
+          ...options,
+          ...(rejectEffort ? { reasoning: "high" } : {}),
+          apiKey: "synthetic",
+        },
+      ),
     ),
   );
   vi.mocked(resolveEmbeddedAgentStream).mockReturnValue({
@@ -281,7 +288,12 @@ async function compactWithSentTools(
       ),
     );
     expect(body).toMatchObject({ reasoning: { effort: "high" } });
-    expect(second).toEqual(body);
+    if (alternateBodies) {
+      expect(second).toMatchObject({ reasoning: { effort: "high" } });
+      expect(second).not.toEqual(body);
+    } else {
+      expect(second).toEqual(body);
+    }
     expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     return {
       details: result.result?.details,
@@ -331,9 +343,12 @@ async function compactWithSentTools(
   return { details: result.result?.details, messages, body };
 }
 
-it("keeps the two cold attempts but blocks a byte-identical effort fallback", async () => {
-  await compactWithSentTools("manual", { rejectEffort: true });
-});
+it.each([false, true])(
+  "keeps both cold attempts but blocks each repeated body (alternating=%s)",
+  async (alternateBodies) => {
+    await compactWithSentTools("manual", { rejectEffort: true, alternateBodies });
+  },
+);
 
 it.each(["manual", "overflow"] as const)(
   "uses the agent's context and only project instructions on %s",
