@@ -5,7 +5,10 @@ import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports"
 import type { StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { requestBody } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import {
+  requestBody,
+  sseResponse,
+} from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
 import {
   createAssistant,
@@ -51,7 +54,7 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
-type CheckpointFailure = { message: string; param?: string; status?: number };
+type CheckpointFailure = { message: string; param?: string; status?: number; streamCode?: string };
 type RetryCase = {
   first?: CheckpointFailure;
   second: CheckpointFailure;
@@ -164,8 +167,21 @@ async function compactWithSentTools(
   const captureFetch: typeof fetch = async (input, init) => {
     requests.push(new Request(input, init));
     if (rejection && requests.length <= 2) {
-      const { status = 400, ...error }: CheckpointFailure =
-        requests.length === 1 ? (rejection.first ?? effortFailure) : rejection.second;
+      const {
+        status = 400,
+        streamCode,
+        ...error
+      }: CheckpointFailure = requests.length === 1
+        ? (rejection.first ?? effortFailure)
+        : rejection.second;
+      if (streamCode) {
+        return sseResponse([
+          {
+            type: "response.failed",
+            response: { error: { code: streamCode, ...error }, output: [] },
+          },
+        ]);
+      }
       const type = status === 429 ? "rate_limit_error" : "invalid_request_error";
       return Response.json({ error: { type, ...error } }, { status });
     }
@@ -432,6 +448,16 @@ it.each([
   [
     "rate limit with a field and offer",
     { second: { status: 429, ...structuredEffort }, outcome: "recovered" },
+  ],
+  [
+    "server failure after HTTP success",
+    {
+      second: {
+        streamCode: "server_error",
+        message: "503 Unsupported reasoning_effort. Supported values are: low.",
+      },
+      outcome: "recovered",
+    },
   ],
   ["busy", { second: { message: "busy" }, outcome: "recovered" }],
   [

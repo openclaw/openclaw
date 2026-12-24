@@ -5,7 +5,9 @@ import {
 } from "../../shared/assistant-error-format.js";
 import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
 import {
+  isOverloadedErrorMessage,
   isRateLimitErrorMessage,
+  isServerErrorMessage,
   isTimeoutErrorMessage,
   isUnsupportedReasoningEffortParameterError,
 } from "../failover/message-patterns.js";
@@ -20,7 +22,12 @@ export function readThinkingRejection(params: Partial<ApiRejection>) {
   }
   const error = parseApiErrorInfo(envelope) ?? params.rejection;
   const raw = error ? (error.message ?? "") : envelope;
-  if (isRateLimitErrorMessage(raw) || isTimeoutErrorMessage(raw)) {
+  if (
+    isRateLimitErrorMessage(raw) ||
+    isTimeoutErrorMessage(raw) ||
+    isOverloadedErrorMessage(raw) ||
+    isServerErrorMessage(raw)
+  ) {
     return undefined;
   }
   // Only a parent field or a missing field lets the message name the control.
