@@ -35,7 +35,6 @@ export type HostOutboundMediaAccess = OutboundMediaAccess & {
   openFile?: (filePath: string, options: { maxBytes: number }) => Promise<OpenResult | undefined>;
 };
 
-/** Channel segment of a channel-scoped session key (`agent:<id>:<channel>:<peer>`). */
 function sessionKeyChannel(sessionKey: string | undefined): string | undefined {
   const rest = parseAgentSessionKey(sessionKey)?.rest;
   return rest?.split(":")[0]?.trim().toLowerCase() || undefined;
@@ -52,12 +51,7 @@ type OutboundHostMediaPolicyContext = {
   requesterSenderName?: string | null;
   requesterSenderUsername?: string | null;
   requesterSenderE164?: string | null;
-  /** Owner authority on an internal surface; tools already skip the sender overlay there. */
   senderIsOwner?: boolean;
-  /**
-   * Surface the caller authenticated the requester on. Session-scoped staging omits the
-   * provider, and a main-session key has no channel segment to reconstruct it from.
-   */
   requesterSurface?: string;
 };
 
@@ -177,15 +171,6 @@ function resolveAgentScopedMediaAccess(
     agentId: params.agentId,
     sessionKey: params.sessionKey,
   });
-  // Denied readers must lose workspace roots as well as callbacks: loaders can
-  // otherwise fall back to native reads from those roots.
-  // An owner turn on an internal surface already skips the sender overlay for tools
-  // (senderPolicyMode "never"); its reply media must read under the same authority.
-  // The captured requester origin stays authoritative when present: an admitted owner
-  // staging a preserved external requester through WebChat must keep that requester's
-  // sender policy. Without an origin, prefer the surface the caller authenticated.
-  // Session-scoped staging omits the provider, so fall back to the route the sender
-  // policy resolver prefers.
   const requesterProvider =
     params.requesterSurface ??
     parseSessionDeliveryRoute(requester.sessionKey)?.channel ??
@@ -198,10 +183,6 @@ function resolveAgentScopedMediaAccess(
   });
   const groupPolicy = resolveRequesterConversationToolPolicy({
     ...requesterPolicyParams,
-    // The owner turn's tools resolve conversation policy with the same sender mode:
-    // skip the room's toolsBySender overlay while its ordinary tools policy still
-    // applies. Dropping only the standalone sender policy cannot undo a deny that
-    // already entered the group policy.
     senderPolicyMode: senderOverlayApplies ? "always" : "never",
   });
   const mediaReadAllowed = isToolAllowedByPolicies("read", [

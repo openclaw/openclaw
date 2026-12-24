@@ -71,6 +71,18 @@ async function writeMediaImage(state: OpenClawTestState, name: string) {
 
 const assistantText = (text = "Completed") =>
   makeAgentAssistantMessage({ content: [{ type: "text", text }] });
+const commentaryMediaMessage = () =>
+  makeAgentAssistantMessage({
+    content: [
+      {
+        type: "text",
+        text: "Before\nMEDIA:./probe.txt",
+        textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
+      },
+      { type: "toolCall", id: "next", name: "read", arguments: { path: "next.ts" } },
+    ],
+    stopReason: "toolUse",
+  });
 const displayedImage = (fields: Record<string, unknown> = {}) =>
   expect.arrayContaining([expect.objectContaining({ type: "image", ...fields })]);
 const managedImage = () =>
@@ -420,35 +432,65 @@ it("keeps the sender policy for a narrowed operator continuation's commentary me
     await fs.writeFile(path.join(state.workspaceDir, "probe.txt"), "probe.txt content");
     const client = createSessionMutationTestClient();
     client.connect.scopes = ["operator.admin"];
-    const turn = await runMediaTurn(
-      state,
-      makeAgentAssistantMessage({
-        content: [
-          {
-            type: "text",
-            text: "Before\nMEDIA:./probe.txt",
-            textSignature: JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
-          },
-          { type: "toolCall", id: "next", name: "read", arguments: { path: "next.ts" } },
-        ],
-        stopReason: "toolUse",
-      }),
-      {
-        client,
-        toolsBySenderDenyRead: true,
-        // Re-admitted continuation: connect.scopes still carry operator.admin, but the
-        // admitted grant is no longer owner, so the media read must not waive the policy.
-        options: {
-          operatorAuthority: createTestOperatorAuthority({ profileId: "narrowed", scopes: [] }),
-        },
+    const turn = await runMediaTurn(state, commentaryMediaMessage(), {
+      client,
+      toolsBySenderDenyRead: true,
+      // Re-admitted continuation: connect.scopes still carry operator.admin, but the
+      // admitted grant is no longer owner, so the media read must not waive the policy.
+      options: {
+        operatorAuthority: createTestOperatorAuthority({ profileId: "narrowed", scopes: [] }),
       },
-    );
+    });
     const { sessionKey, message } = turn;
     expectSuccess(turn);
     expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
     assert(Array.isArray(message?.openclawDisplayContent));
     expect(message.openclawDisplayContent).toContainEqual(
       expect.objectContaining({ type: "attachment_error" }),
+    );
+  }));
+
+it("keeps a preserved external requester's policy for agent-RPC commentary media", () =>
+  withOpenClawTestState({ label: "agent-run-media-preserved-origin" }, async (state) => {
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(state.workspaceDir, "probe.txt"), "probe.txt content");
+    const client = createSessionMutationTestClient();
+    client.connect.scopes = ["operator.admin"];
+    const turn = await runMediaTurn(state, commentaryMediaMessage(), {
+      client,
+      toolsBySenderDenyRead: true,
+      options: {
+        requesterOrigin: {
+          sessionKey: "agent:main:source",
+          messageProvider: "telegram",
+          senderId: "restricted",
+        },
+      },
+    });
+    const { sessionKey, message } = turn;
+    expectSuccess(turn);
+    expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
+    assert(Array.isArray(message?.openclawDisplayContent));
+    expect(message.openclawDisplayContent).toContainEqual(
+      expect.objectContaining({ type: "attachment_error" }),
+    );
+  }));
+
+it("stages agent-RPC commentary media for an admitted internal owner", () =>
+  withOpenClawTestState({ label: "agent-run-media-owner-control" }, async (state) => {
+    await fs.mkdir(state.workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(state.workspaceDir, "probe.txt"), "probe.txt content");
+    const client = createSessionMutationTestClient();
+    client.connect.scopes = ["operator.admin"];
+    const turn = await runMediaTurn(state, commentaryMediaMessage(), {
+      client,
+      toolsBySenderDenyRead: true,
+    });
+    const { message } = turn;
+    expectSuccess(turn);
+    assert(Array.isArray(message?.openclawDisplayContent));
+    expect(message.openclawDisplayContent).toContainEqual(
+      expect.objectContaining({ type: "attachment" }),
     );
   }));
 

@@ -2,6 +2,7 @@ import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-sourc
 import { isAudioFileName } from "@openclaw/media-core/mime";
 import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/src/schema/session-placement-state.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import {
@@ -64,7 +65,10 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "Surface"
   | "GatewayClientScopes"
   | "TurnGrant"
-> & { workerPermissions?: Pick<SessionEntry, "permissionMode"> };
+> & {
+  requesterOrigin?: RequesterOrigin;
+  workerPermissions?: Pick<SessionEntry, "permissionMode">;
+};
 
 type WebchatReplyMediaScope = {
   workerPermissions?: Pick<SessionEntry, "permissionMode">;
@@ -90,6 +94,7 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
     groupSpace: requester?.GroupSpace,
     messageProvider,
     requesterSurface: messageProvider,
+    requesterOrigin: requester?.requesterOrigin,
     senderIsOwner: isInternalMessageChannel(messageProvider) && admission.grant.owner,
   };
 }

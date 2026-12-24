@@ -146,9 +146,7 @@ type ReplyMediaSourcePreparationParams = {
   requesterSenderName?: string;
   requesterSenderUsername?: string;
   requesterSenderE164?: string;
-  /** Owner authority for this turn; owner-internal media reads skip the sender overlay. */
   senderIsOwner?: boolean;
-  /** Surface the caller authenticated; kept because a session key drops the provider. */
   requesterSurface?: string;
   sandboxRoot?: string;
   sandboxContainerWorkdir?: string;
