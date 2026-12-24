@@ -10,6 +10,7 @@ import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/s
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import { promptJson, withProcessRuntime } from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 const streamMock = vi.hoisted(() => ({ consume: vi.fn() }));
@@ -98,6 +99,7 @@ let sessionCount = 0;
 async function resumeAfterInterruptedRequest(
   steps: Step[],
   status?: { sessionOrigin?: "new" | "resume"; backendSessionId?: string },
+  session?: Pick<CompleteAcpRuntime, "ensureSession" | "getStatus">,
 ) {
   const agentId = "agent-1";
   sessionCount += 1;
@@ -162,6 +164,7 @@ async function resumeAfterInterruptedRequest(
       runtimeSessionName: "native-1",
       backend: "acpx",
     })),
+    ...session,
   } as unknown as CompleteAcpRuntime;
   let persisted = false;
   const attempt = {
@@ -208,6 +211,43 @@ async function resumeAfterInterruptedRequest(
   const text: string = streamMock.consume.mock.calls.at(-1)?.[0]?.turn?.text ?? "";
   return (marker: string) => text.split(marker).length - 1;
 }
+
+it("seeds a moved session with the intervening agent's reply and the current turn once", async () => {
+  await withProcessRuntime("acpx-moved-replay", async ({ runtime, directory }) => {
+    const sessionKey = "agent:agent-1:replay";
+    const target = {
+      sessionKey,
+      agent: "fixture",
+      mode: "persistent" as const,
+      bridgeSession: { sessionKey, native: true, contained: true },
+    };
+    const first = await runtime.ensureSession(target);
+    await promptJson(runtime, first, "EARLIER question", "run-a");
+    const count = await resumeAfterInterruptedRequest(
+      [
+        input("earlier", "EARLIER question", "run-a"),
+        reply("answer", "EARLIER answer", () => "run-a:acp:assistant"),
+        input("other", "OTHER question", "run-b"),
+        reply("other-answer", "OTHER agent answer", () => "run-b:assistant"),
+        input("current", "CURRENT question", "run-current"),
+      ],
+      undefined,
+      {
+        ensureSession: () => runtime.ensureSession({ ...target, cwd: directory }),
+        getStatus: runtime.getStatus.bind(runtime),
+      },
+    );
+    expect(
+      [
+        "EARLIER question",
+        "EARLIER answer",
+        "OTHER question",
+        "OTHER agent answer",
+        "CURRENT question",
+      ].map(count),
+    ).toEqual([1, 1, 1, 1, 1]);
+  });
+});
 
 it("does not resend steers the interrupted request received", async () => {
   const count = await resumeAfterInterruptedRequest([

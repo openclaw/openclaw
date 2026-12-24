@@ -416,6 +416,21 @@ it.each([[undefined], [[gatewayServer("turn-1")]]])(
   25_000,
 );
 
+it("starts a usable session after moving before the first prompt", async () => {
+  await withProcessRuntime(
+    "acpx-contained-move",
+    async ({ runtime, directory }) => {
+      const input = nativeInput();
+      const target = { ...input, bridgeSession: { ...input.bridgeSession, contained: true } };
+      const first = await runtime.ensureSession(target);
+      const next = await runtime.ensureSession({ ...target, cwd: directory });
+      expect(next.backendSessionId).not.toBe(first.backendSessionId);
+      expect(await promptJson(runtime, next, "after")).toMatchObject({ history: ["after"] });
+    },
+    { args: ["--persist-on-prompt"] },
+  );
+});
+
 it("fails the launch when a configured server already uses the Gateway tool server's name", async () => {
   await withProcessRuntime(
     "acpx-native-tools-collision",

@@ -17,7 +17,9 @@ let cli: string;
 
 function workspaceError(marker: string, dir: string) {
   const detail = expect.stringContaining(
-    marker === ".git" ? `inside the git repository at ${dir}` : ".agents must not exist",
+    marker === ".git"
+      ? `inside the git repository at ${dir}. Move the checkout away from this working path`
+      : ".agents must not exist",
   );
   return {
     name: "AgentHarnessPreflightError",
@@ -189,16 +191,26 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     );
   });
 
-  it("keeps the saved cwd when state links into a Git checkout", async () => {
+  it("uses the temp folder when state links into a Git checkout", async () => {
     const stateDir = path.join(root, "state");
     const data = path.join(root, "repo", "data");
     await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
     await fs.mkdir(data);
     await fs.symlink(data, stateDir, "dir");
-    const cwd = path.join(stateDir, "acpx", "agy-contained", "cwd");
+    const { cwd } = await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    expect(path.dirname(cwd)).toBe(resolvePreferredOpenClawTmpDir());
+  });
+
+  it("rejects a temporary folder whose parent resolves inside Git", async () => {
+    const repo = path.join(root, "repo");
+    await fs.mkdir(path.join(repo, ".git"), { recursive: true });
+    await fs.mkdir(path.join(repo, "data"));
+    const link = path.join(root, "link");
+    await fs.symlink(path.join(repo, "data"), link, "dir");
+    vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(link, "private"));
     await expect(
-      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
-    ).resolves.toMatchObject({ cwd });
+      prepareAgyContainedLaunch({ stateDir: repo, command: [cli, "acp"] }),
+    ).rejects.toThrow(`inside the git repository at ${repo}`);
   });
 
   it("refuses a symbolic link in place of the temporary working folder", async () => {
@@ -206,8 +218,12 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
     const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
     const { cwd } = await launch();
+    const other = await prepareAgyContainedLaunch({
+      stateDir: path.join(stateDir, "other"),
+      command: [cli, "acp"],
+    });
     await fs.rmdir(cwd);
-    await fs.symlink(root, cwd, "dir");
+    await fs.symlink(other.cwd, cwd, "dir");
     await expect(launch()).rejects.toMatchObject({
       message: expect.stringContaining("symbolic link"),
       userMessage: CONTAINMENT_USER_MESSAGE,

@@ -134,7 +134,9 @@ async function assertOutsideWorkspace(cwd: string): Promise<void> {
   }
   const repo = await findGitRoot(cwd);
   if (repo) {
-    throw containmentError(`${cwd} is inside the git repository at ${repo}.`);
+    throw containmentError(
+      `${cwd} is inside the git repository at ${repo}. Move the checkout away from this working path, then retry.`,
+    );
   }
 }
 
@@ -177,7 +179,7 @@ async function buildContainedRoot(root: string): Promise<string> {
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
   ]);
-  const inGit = await findGitRoot(root);
+  const inGit = (await findGitRoot(root)) ?? (await findGitRoot(await fs.realpath(root)));
   const cwd = inGit
     ? path.join(resolvePreferredOpenClawTmpDir(), `agy-contained-${sha256Hex(path.resolve(root))}`)
     : path.join(root, "cwd");
@@ -193,6 +195,10 @@ async function buildContainedRoot(root: string): Promise<string> {
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
   ]);
   await assertOutsideWorkspace(cwd);
+  const resolved = await fs.realpath(cwd);
+  if (resolved !== cwd) {
+    await assertOutsideWorkspace(resolved);
+  }
   return cwd;
 }
 
