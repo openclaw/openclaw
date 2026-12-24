@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, assert, expect, it } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createOpenClawCodingToolsAsync } from "../agents/agent-tools.js";
 import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
@@ -23,17 +23,14 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { loadGatewayStartupPluginPlan } from "./gateway-startup-plugin-loader.js";
 import { loadOpenClawPluginsAsync } from "./loader-runtime-load.js";
+import * as pluginLoader from "./loader.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
-import {
-  acquirePluginToolInspectionRegistry,
-  resolvePluginTools,
-  resolvePluginToolsSteps,
-} from "./tools.js";
+import { acquirePluginToolInspectionRegistry, resolvePluginTools } from "./tools.js";
 import { readToolTestEvents } from "./tools.test-support.js";
 import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
@@ -315,20 +312,26 @@ it("rejects a supplemental factory if its inspection ends before resolution resu
       loadContext,
       scopes: [toolScope(config, state.workspaceDir, ["selected_tool"])],
     });
-    const steps = resolvePluginToolsSteps(
-      {
-        ...toolScope(config, state.workspaceDir, ["extra_tool"]),
-        runtimeRegistry: inspection.registry,
-      },
-      "async",
-    );
-    const pending = steps.next();
-    assert(!pending.done);
-    await pending.value;
-    expect(readEvents(events, "register").map((event) => event.plugin)).toEqual(ids);
-    const released = inspection.release();
-    expect(() => steps.next()).toThrow("Plugin tool inspection has been released");
-    await released;
+    const load = pluginLoader.loadOpenClawPluginsAsync;
+    using supplementalLoad = vi
+      .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
+      .mockImplementation(async (options) => {
+        const registry = await load(options);
+        expect(readEvents(events, "register").map((event) => event.plugin)).toEqual(ids);
+        void inspection.release();
+        return registry;
+      });
+    await expect(
+      resolvePluginTools(
+        {
+          ...toolScope(config, state.workspaceDir, ["extra_tool"]),
+          runtimeRegistry: inspection.registry,
+        },
+        "async",
+      ),
+    ).rejects.toThrow("Plugin tool inspection has been released");
+    expect(supplementalLoad).toHaveBeenCalledOnce();
+    await inspection.release();
     expect(readEvents(events, "factory")).toHaveLength(0);
     expect(
       readEvents(events, "dispose")
