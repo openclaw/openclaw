@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import * as resourceProfile from "../infra/gateway-resource-profile.js";
 import * as hostMemory from "../infra/host-memory.js";
 import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
@@ -10,6 +11,10 @@ import {
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import {
+  withAgentDatabasePreparationContext,
+  type AgentDatabasePreparation,
+} from "../state/agent-database-preparation-context.js";
 import type { StateSchemaPublicationBlocker } from "../state/openclaw-state-schema-publication.js";
 import {
   createGatewaySchedulerClock,
@@ -249,6 +254,77 @@ describe("Gateway update run watcher", () => {
     expect(onChange).toHaveBeenLastCalledWith(undefined);
     expect(broadcast).toHaveBeenLastCalledWith("update.run.changed", currentRunEvent());
     expect(ledger.notice).not.toHaveBeenCalled();
+  });
+
+  describe("finished notice for a chat whose agent database is still being prepared", () => {
+    const finishedRun = (overrides: Partial<UpdateRunRecord> = {}) =>
+      createUpdateRunRecordFixture("5f0ff7a5-4f5e-4a0e-8a3a-1a1f3a0b7c11", {
+        trigger: "chat",
+        status: "succeeded",
+        origin: { sessionKey: "agent:alpha:main" },
+        steps: [{ step: "notice:ack", status: "completed" }],
+        ...overrides,
+      });
+    const startDuringStartup = (warn = vi.fn()) => {
+      const prepared = createDeferredCore();
+      const waiting = createDeferredCore();
+      const wait = vi.fn<AgentDatabasePreparation["waitForAgentPreparation"]>(
+        (_agentId, options) => {
+          waiting.resolve();
+          return racePromiseWithAbortSignal(prepared.promise, options!.signal!);
+        },
+      );
+      const owner: AgentDatabasePreparation = {
+        hasPendingAgents: true,
+        registerInputRecovery: vi.fn(),
+        isAgentInputRecoveryPending: () => false,
+        waitForAgentPreparation: wait,
+      };
+      watcher = withAgentDatabasePreparationContext(
+        () => owner,
+        () => startUpdateRunWatcher({ lifecycle, broadcast: vi.fn(), log: { warn } }),
+      );
+      return { prepared, waiting, wait, warn };
+    };
+
+    it("waits when a readiness check outside the startup context wakes it", async () => {
+      const { prepared, waiting, wait } = startDuringStartup();
+      ledger.run = finishedRun();
+      const sent = createDeferredCore();
+      ledger.notice.mockImplementationOnce(async () => sent.resolve());
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await Promise.race([waiting.promise, sent.promise]);
+      expect(wait).toHaveBeenCalledExactlyOnceWith("alpha", { signal: expect.any(AbortSignal) });
+      expect(ledger.notice).not.toHaveBeenCalled();
+      prepared.resolve();
+      await sent.promise;
+      expect(ledger.notice).toHaveBeenCalledExactlyOnceWith(ledger.run);
+    });
+
+    it("does not hold up the activating notice of a later update", async () => {
+      const { waiting } = startDuringStartup();
+      ledger.run = finishedRun();
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await waiting.promise;
+      const sent = createDeferredCore();
+      ledger.notice.mockImplementationOnce(async () => sent.resolve());
+      const later = beginRun();
+      later.phase = "activating";
+      later.origin = { sessionKey: "agent:alpha:main" };
+      wakeUpdateRunWatcher(later.runId);
+      await sent.promise;
+      expect(ledger.notice).toHaveBeenCalledExactlyOnceWith(later);
+    });
+
+    it("stops with the Gateway and leaves the notice for the next start", async () => {
+      const { waiting, warn } = startDuringStartup();
+      ledger.run = finishedRun();
+      wakeUpdateRunWatcher(ledger.run.runId);
+      await waiting.promise;
+      await watcher!.stop();
+      expect(ledger.notice).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+    });
   });
 
   it("joins an entered notice during shutdown and retires queued notices", async () => {

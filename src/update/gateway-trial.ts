@@ -218,13 +218,11 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
       return;
     }
     wakeUpdateRunWatcher(trial.runId);
-    if (finished.steps.some((step) => step.step === "notice:ack" && step.status === "completed")) {
-      const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
-      await (
-        await createUpdateRunNotifier(finished)
-      )(finished, "finished");
-    }
     return;
+  }
+  const finishedAgoMs = Date.now() - (run?.finishedAtMs ?? 0);
+  if (run?.verification.noticeDelivered === undefined && finishedAgoMs < 24 * 60 * 60_000) {
+    wakeUpdateRunWatcher(run?.runId);
   }
   if (trial && ["pending", "trial", "restoring"].includes(trial.phase)) {
     return;

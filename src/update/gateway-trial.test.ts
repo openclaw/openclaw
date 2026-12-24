@@ -106,11 +106,9 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 });
 vi.mock("../gateway/update-run-notice.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof UpdateNotices>()),
-  createUpdateRunNotifier:
-    async () => async (run: { runId: string; status: string }, kind: string) => {
-      notices.push({ runId: run.runId, kind, status: run.status });
-      return { delivered: true, owned: true };
-    },
+  notifyUpdateRunPhase: async (run: { runId: string; phase: string; status: string }) => {
+    notices.push({ runId: run.runId, kind: run.phase, status: run.status });
+  },
 }));
 
 vi.mock("../gateway/windows-boot-plugin-command.js", async (importOriginal) => ({
@@ -986,10 +984,61 @@ it.each([true, false])(
       createdAt: Date.now(),
       outcome: { status: "rolled-back", reason: "new build failed to start", at: Date.now() },
     });
-    await announceReady(null);
+    const scheduler = createTestGatewayScheduler();
+    const lifecycle = createGatewayUpdateLifecycle(scheduler);
+    const settled = Promise.withResolvers<void>();
+    const watcher = watcherModule.startUpdateRunWatcher({
+      lifecycle,
+      broadcast: (_event, payload) => {
+        if ((payload as { status?: string }).status === "failed") {
+          settled.resolve();
+        }
+      },
+      log: { warn: vi.fn() },
+    });
+    try {
+      await announceReady(null);
+      await settled.promise;
+      await vi.dynamicImportSettled();
+      if (acknowledged) {
+        await vi.waitFor(() => expect(notices).toHaveLength(1));
+      }
+    } finally {
+      await watcher.stop();
+      await lifecycle.stop();
+      await scheduler.stop();
+    }
     expect(notices).toEqual(
       acknowledged ? [{ runId: run.runId, kind: "finished", status: "failed" }] : [],
     );
+  },
+);
+
+it.each([
+  { noticeDelivered: undefined, hoursLater: 23, retried: true },
+  { noticeDelivered: undefined, hoursLater: 25, retried: false },
+  { noticeDelivered: true, hoursLater: 1, retried: false },
+  { noticeDelivered: false, hoursLater: 1, retried: false },
+])(
+  "retries an unsent outcome on a later start only for one day (delivered=$noticeDelivered, $hoursLater h)",
+  async ({ noticeDelivered, hoursLater, retried }) => {
+    await useState("openclaw-trial-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "chat" });
+    await writeTrial({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", at: Date.now() },
+    });
+    await announceReady(null);
+    if (noticeDelivered !== undefined) {
+      await writes.recordUpdateRunVerificationAsync(run.runId, { noticeDelivered });
+    }
+    expect(await readTrial()).toMatchObject({ reported: true });
+    const wake = vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockReturnValue(true);
+    const later = Date.now() + hoursLater * 60 * 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(later);
+    await announceReady(null);
+    expect(wake.mock.calls).toEqual(retried ? [[run.runId]] : []);
   },
 );
 
@@ -1178,7 +1227,6 @@ it.each([undefined, true, false])(
       );
       expect(await readTrial()).toMatchObject({ phase: "committed" });
       expect((await readTrial())?.reported).toBe(true);
-      expect(notices).toEqual([{ runId: run.runId, kind: "finished", status: "succeeded" }]);
       expect(reload).not.toHaveBeenCalled();
       const [argv, commandOptions] = vi.mocked(runCommandWithTimeout).mock.calls[0]!;
       expect(argv).toEqual(expect.arrayContaining(["update", bootPlugins, "--json"]));
@@ -1215,7 +1263,6 @@ it.each([undefined, true, false])(
       }),
     );
     expect(reload).toHaveBeenCalledExactlyOnceWith(targets);
-    expect(notices).toEqual([{ runId: run.runId, kind: "finished", status: "succeeded" }]);
     expect(await readTrial()).toMatchObject({ runId: "next-run", phase: "pending" });
     const summary = renderUpdateRunSummary(maintained!);
     const pluginStep = maintained?.steps.find(({ step }) => step === "plugins");
