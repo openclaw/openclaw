@@ -1,7 +1,7 @@
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
-import { button, el } from "./page-dom.js";
+import { attachMenu, button, el } from "./page-dom.js";
 import {
   accessText,
   andList,
@@ -17,8 +17,6 @@ import { icon, type IconName } from "./ui-icons.js";
 
 export { accessText, storeLabel, storeOf, type Names } from "./store-entries.js";
 
-/** Agent viewing selector and the viewed agent's store context (spec §8.1).
- * Selecting an agent only changes what is viewed. */
 export function storeBar(
   snapshot: Snapshot,
   viewing: string,
@@ -56,7 +54,6 @@ export function storeBar(
   return bar;
 }
 
-/** Reading-view placeholder for a store that is not ready to read. */
 export function storeNotice(
   entry: StoreEntry | undefined,
   state: string,
@@ -97,7 +94,6 @@ const SECTIONS: [SettingsSection, IconName][] = [
   ["status", "activity"],
   ["maintenance", "calendarClock"],
 ];
-/** Settings shell: section navigation plus a content slot the caller fills. */
 export function settingsShell(
   section: SettingsSection,
   go: (section: SettingsSection) => void,
@@ -131,7 +127,6 @@ export function settingsShell(
   return { root, slot };
 }
 
-/** Stores & sharing: assignments table and store inventory (spec §8.2). */
 export function storesSection(
   snapshot: Snapshot,
   viewing: string,
@@ -228,7 +223,6 @@ export function storesSection(
   return root;
 }
 
-// Change… menu. It renders in the top layer (popover), so the table never clips it.
 function changeMenu(
   snapshot: Snapshot,
   agentId: string,
@@ -242,7 +236,6 @@ function changeMenu(
     "knowledge-button knowledge-small",
   );
   trigger.setAttribute("aria-label", t("knowledge.stores.changeFor", { agent: names(agentId) }));
-  trigger.setAttribute("aria-haspopup", "menu");
   const entry = storeOf(snapshot, agentId),
     agent = snapshot.agents.find((a) => a.id === agentId)!;
   const options: [StoreChange["kind"], string, string, boolean][] = [];
@@ -285,8 +278,6 @@ function changeMenu(
     return wrap;
   }
   const menu = el("div", undefined, "knowledge-menu knowledge-surface");
-  menu.setAttribute("role", "menu");
-  menu.popover = "auto";
   for (const [mode, text, note, disabled] of options) {
     const item = button(
       "",
@@ -301,39 +292,11 @@ function changeMenu(
     item.append(el("span", text), el("small", note));
     menu.append(item);
   }
-  trigger.addEventListener("click", () => {
-    menu.togglePopover();
-    if (!menu.matches(":popover-open")) {
-      return;
-    }
-    // Anchor to the trigger; the top layer ignores table overflow clipping.
-    const box = trigger.getBoundingClientRect(),
-      width = Math.min(300, window.innerWidth - 16);
-    menu.style.width = `${width}px`;
-    menu.style.left = `${Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))}px`;
-    const below = box.bottom + 4,
-      height = menu.offsetHeight;
-    menu.style.top = `${below + height > window.innerHeight - 8 ? Math.max(8, box.top - height - 4) : below}px`;
-    menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-  });
-  menu.addEventListener("keydown", (event) => {
-    const items = [...menu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")],
-      at = items.findIndex((item) => item === document.activeElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
-    }
-  });
-  menu.addEventListener("toggle", (event) => {
-    if (event.newState === "closed" && menu.contains(document.activeElement)) {
-      trigger.focus();
-    }
-  });
+  attachMenu(trigger, menu);
   wrap.append(trigger, menu);
   return wrap;
 }
 
-/** Vault status facts for the viewed agent's store. */
 export function vaultFacts(rows: [string, string | Node][]) {
   const grid = el("dl", undefined, "knowledge-surface knowledge-facts");
   for (const [key, value] of rows) {
@@ -348,7 +311,6 @@ export function vaultFacts(rows: [string, string | Node][]) {
 }
 
 type Maintenance = FeatureOutput<FullOutputContract, "maintenance_status">;
-/** Scheduled maintenance: schedule, next and last pass, and each store's result (spec §11). */
 export function maintenanceSection(status: Maintenance, when: (iso: string) => string) {
   const root = el("div");
   const schedule = status.configError

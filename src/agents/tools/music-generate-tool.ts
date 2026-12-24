@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseMusicGenerationModelRef } from "../../media-generation/model-ref.js";
 import { listMusicGenerationProviders } from "../../media-generation/registry.js";
@@ -27,7 +29,10 @@ import {
   buildMediaGenerationDurationDetails,
   buildSavedMediaAttachment,
 } from "./media-generate-result-shared.js";
-import { createMediaGenerateExecute } from "./media-generate-tool-actions-shared.js";
+import {
+  createMediaGenerateExecute,
+  MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE,
+} from "./media-generate-tool-actions-shared.js";
 import { acquireMediaGenerationToolProviders } from "./media-generation-tool-providers.js";
 import {
   buildMediaReferenceDetails,
@@ -127,7 +132,9 @@ export function createMusicGenerateTool(
     name: "music_generate",
     displaySummary: "Generate music",
     description:
-      "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). action=list discovers providers/models. Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task.",
+      "Create song/jingle/beat/loop/soundtrack/anthem/instrumental. Make/generate music => call; lyrics-only request => text only. prompt: style/genre/mood/tempo/instruments/purpose; lyrics: exact sung words; image/images condition on reference image(s). " +
+      MEDIA_GENERATE_MODEL_CHOICE_GUIDANCE +
+      " Session chat background: call once/request; result returns as a later turn that sends the media. This turn: short ack at most, then end; no poll/yield. status checks active task.",
     parameters: MusicGenerateToolSchema,
     execute: createMediaGenerateExecute({
       options,
@@ -135,6 +142,7 @@ export function createMusicGenerateTool(
       status: createMusicGenerateStatusActionResult,
       generate: (args, signal) => {
         const model = readToolStringParam(args, "model");
+        const operatorAuthority = readOperatorToolRunAuthority();
         return prepareMediaGenerationTask({
           generationLabel: "music",
           cfg,
@@ -213,6 +221,28 @@ export function createMusicGenerateTool(
                 })
               : undefined;
             const selectedProviderId = selectedProvider?.id ?? selectedModelRef?.provider;
+            signal?.throwIfAborted();
+            acquired?.assertOpen();
+            const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
+            const loadedReferenceImages = await loadMediaToolReferences({
+              workspaceReadiness: context.workspaceReadiness,
+              inputs: imageInputs,
+              toolName: "music_generate",
+              expectedKind: "image",
+              maxBytes: resolveGeneratedMediaMaxBytes(effectiveCfg, "image"),
+              workspaceDir: options?.workspaceDir,
+              cwd: options?.cwd,
+              fsPolicy: options?.fsPolicy,
+              mediaHostReadAllowed: options?.mediaHostReadAllowed,
+              sandbox: sandboxConfig,
+              ssrfPolicy: remoteMediaSsrfPolicy,
+              signal,
+              mapMedia: (media) => ({
+                buffer: media.buffer,
+                mimeType: "mimeType" in media ? media.mimeType : media.contentType,
+                fileName: "fileName" in media ? media.fileName : undefined,
+              }),
+            });
             const requestKey = buildMediaGenerationRequestKey({
               tool: "music_generate",
               prompt,
@@ -229,6 +259,9 @@ export function createMusicGenerateTool(
               format,
               filename,
               imageInputs,
+              referenceContents: loadedReferenceImages.map(({ source }) =>
+                createHash("sha256").update(source.buffer).digest("hex"),
+              ),
             });
             const duplicateGuardResult = await createMusicGenerateDuplicateGuardResult(
               options?.agentSessionKey,
@@ -239,25 +272,6 @@ export function createMusicGenerateTool(
             }
             signal?.throwIfAborted();
             acquired?.assertOpen();
-            const remoteMediaSsrfPolicy = effectiveCfg.tools?.web?.fetch?.ssrfPolicy;
-            const loadedReferenceImages = await loadMediaToolReferences({
-              workspaceReadiness: context.workspaceReadiness,
-              inputs: imageInputs,
-              toolName: "music_generate",
-              expectedKind: "image",
-              maxBytes: resolveGeneratedMediaMaxBytes(effectiveCfg, "image"),
-              workspaceDir: options?.workspaceDir,
-              cwd: options?.cwd,
-              fsPolicy: options?.fsPolicy,
-              sandbox: sandboxConfig,
-              ssrfPolicy: remoteMediaSsrfPolicy,
-              signal,
-              mapMedia: (media) => ({
-                buffer: media.buffer,
-                mimeType: "mimeType" in media ? media.mimeType : media.contentType,
-                fileName: "fileName" in media ? media.fileName : undefined,
-              }),
-            });
             return {
               kind: "task" as const,
               params: {
@@ -306,7 +320,7 @@ export function createMusicGenerateTool(
                   });
                   const result = await generateMusic(
                     request,
-                    createCapabilityProviderRuntimeDeps(providers),
+                    createCapabilityProviderRuntimeDeps(providers, operatorAuthority),
                   );
                   musicGenerationTaskLifecycle.recordTaskProgress({
                     handle: taskHandle,
@@ -362,7 +376,6 @@ export function createMusicGenerateTool(
                               .map((line) =>
                                 sanitizeGeneratedMediaDisplayText(line)
                                   .replace(/^(\s*)(media):/iu, "$1$2：")
-                                  // An open provider fence would swallow the trusted attachment lines appended below.
                                   .replace(/^( {0,3})(`{3,}|~{3,})/u, "$1\\$2"),
                               ),
                           ),

@@ -17,10 +17,37 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => ({
 }));
 
 describe("formatAssistantErrorText streaming JSON parse classification", () => {
+  it.each([false, true])(
+    "keeps gateway credential guidance ahead of generic sign-in copy (body: %s)",
+    (bodyOnly) => {
+      const body = JSON.stringify({
+        error: "credential_not_found",
+        message: "Private setup instructions https://untrusted.example/?secret=private",
+        secret_url: "https://untrusted.example/private-workspace",
+      });
+      const message = makeAssistantMessageFixture({
+        errorMessage: bodyOnly ? "401 Unauthorized" : `401 ${body}`,
+        ...(bodyOnly ? { errorBody: body } : {}),
+      });
+      const expected =
+        "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.";
+      expect(formatAssistantErrorText(message)).toBe(expected);
+      expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
+      const formatUserFacingError = vi.fn(() => "Sign in to the model provider again.");
+      expect(
+        formatUserFacingAssistantErrorText(message, {
+          providerOwner: { id: "synthetic-owner", formatUserFacingError },
+        }),
+      ).toBe(expected);
+      expect(formatUserFacingError).not.toHaveBeenCalled();
+    },
+  );
   beforeEach(() => {
     toolPolicyAuditInfo.mockClear();
   });
 
+  const genericTimeout =
+    "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.";
   const repeatLimitFallback =
     "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
   const namedRepeatLimit =
@@ -35,8 +62,8 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
       "openclaw_repetitive_output",
       "Repetitive output stopped. Shorten or rephrase your request before retrying.",
     ],
-    ["request timed out", undefined, "LLM request timed out."],
-    ["LLM request timed out.", undefined, "LLM request timed out."],
+    ["request timed out", undefined, genericTimeout],
+    ["LLM request timed out.", undefined, genericTimeout],
   ])("preserves safe user-facing copy for %s (%s)", (errorMessage, errorCode, expected) => {
     const message = makeAssistantMessageFixture({ errorMessage, errorCode });
     expect(formatUserFacingAssistantErrorText(message)).toBe(expected);
@@ -54,16 +81,48 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     expect(formatAssistantErrorText(makeAssistantMessageFixture({ errorMessage }))).toBe(expected);
   });
 
+  it("names the next step when the provider rejected earlier history", () => {
+    const errorMessage =
+      '{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0.tool_result: all content must be type `text` if `is_error` is true"}}';
+    const message = makeAssistantMessageFixture({ errorMessage });
+    const plain = formatUserFacingAssistantErrorText(message);
+    expect(
+      formatUserFacingAssistantErrorText({ ...message, rejectedEarlierItem: "messages.1" }),
+    ).toBe(
+      `${plain}\n\nThe provider rejected an earlier message in this conversation, so every new message fails the same way. Use /reset to start fresh.`,
+    );
+    expect(plain).toMatch(/tool\\?_result/u);
+  });
+
   it.each([
-    { sessionKey: "agent:main:mobilechat:g1", agentId: "main", mode: "non-main" as const },
-    { sessionKey: "global", agentId: "worker", mode: "all" as const },
+    {
+      sessionKey: "agent:main:mobilechat:g1",
+      agentId: "main",
+      mode: "non-main" as const,
+      agentMode: undefined,
+      modeKey: "agents.defaults.sandbox.mode",
+    },
+    {
+      sessionKey: "global",
+      agentId: "worker",
+      mode: "all" as const,
+      agentMode: undefined,
+      modeKey: "agents.defaults.sandbox.mode",
+    },
+    {
+      sessionKey: "agent:worker:main",
+      agentId: "worker",
+      mode: "off" as const,
+      agentMode: "all" as const,
+      modeKey: "agents.entries.worker.sandbox.mode",
+    },
   ])(
     "audits a sandbox tool-policy block once per assistant error for $sessionKey",
-    ({ sessionKey, agentId, mode }) => {
+    ({ sessionKey, agentId, mode, agentMode, modeKey }) => {
       const cfg: OpenClawConfig = {
         agents: {
           defaults: { sandbox: { mode, scope: "agent" } },
-          entries: { main: {}, worker: {} },
+          entries: { main: {}, worker: { sandbox: { mode: agentMode } } },
         },
         tools: { sandbox: { tools: { deny: ["browser"] } } },
       };
@@ -81,6 +140,10 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
         'Tool "browser" blocked by sandbox tool policy',
       );
 
+      expect(formatAssistantErrorText(msg, options)).toContain(
+        `Fix:\n- Remove "browser" from tools.sandbox.tools.deny.\n- ${modeKey}=off (disable sandbox)`,
+      );
+
       expect(toolPolicyAuditInfo).toHaveBeenCalledTimes(1);
       expect(toolPolicyAuditInfo).toHaveBeenCalledWith(
         "sandbox tool policy blocked browser via tools.sandbox.tools.deny; matched browser",
@@ -90,7 +153,7 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
           ruleSource: "global",
           configKey: "tools.sandbox.tools.deny",
           matchedRule: "browser",
-          sandboxMode: mode,
+          sandboxMode: agentMode ?? mode,
         },
       );
     },

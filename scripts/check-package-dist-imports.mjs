@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Checks built package dist files for imports outside package boundaries.
 import fs from "node:fs";
 import path from "node:path";
 import { collectPackageDistImportErrors } from "./lib/package-dist-imports.mjs";
@@ -72,8 +71,6 @@ function collectFiles(rootDir) {
 
 const files = collectFiles(distRoot);
 const fileSet = new Set(files);
-// The composition archive owns these edges; lifecycle and pruning may remove
-// importers, but any retained importer must still have its runtime targets.
 const imports = cliArgs.importsFile
   ? JSON.parse(fs.readFileSync(cliArgs.importsFile, "utf8")).filter((edge) =>
       fileSet.has(edge.importerPath),

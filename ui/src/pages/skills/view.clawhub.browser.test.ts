@@ -120,7 +120,6 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   const cards = () => [...container.querySelectorAll<HTMLElement>("[data-skill-id]")];
   const card = (index: number) =>
     container.querySelector<HTMLElement>(`[data-skill-id="local:window-skill-${index}"]`)!;
-  // Installed skills open as their own list from the Installed chip.
   await page.getByRole("button", { name: "Installed", exact: true }).click();
   await waitForSolid(() => {
     expect(cards().length).toBeGreaterThan(4);
@@ -137,7 +136,6 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   const focused = card(boundary).querySelector<HTMLElement>(".plugin-catalog-card__status")!;
   focused.focus();
   await waitForSolid(() => expect(card(boundary + 1)).not.toBeNull());
-  // macOS WebKit visits buttons with Option-Tab under its default keyboard policy.
   const optionTab =
     navigator.platform.includes("Mac") &&
     navigator.userAgent.includes("AppleWebKit") &&
@@ -166,8 +164,6 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   };
   await expectEndVisible();
 
-  // A late text reflow must not hide the last skill after the user reaches the end.
-  // Do not scroll again after the rows grow: that would hide a lost end anchor.
   const lastRow = card(999).parentElement!;
   const initialRowHeight = lastRow.getBoundingClientRect().height;
   const contentHeight = card(999)
@@ -196,7 +192,7 @@ it("windows skill discovery while preserving keyboard traversal, notices, detail
   await expectEndVisible();
   setNotice(null);
   await expectEndVisible();
-  await page.getByRole("button", { name: "Open Window skill 0999 details", exact: true }).click();
+  await page.getByRole("link", { name: "Open Window skill 0999 details", exact: true }).click();
   expect(onDetailOpen).toHaveBeenLastCalledWith("window-skill-999");
 
   const search = container.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
@@ -238,7 +234,6 @@ describe("ClawHub detail content", () => {
       .element(page.getByRole("button", { name: "Add Guide", exact: true }))
       .toBeVisible();
     const body = container.querySelector<HTMLElement>(".skill-page .plugin-catalog-detail__main")!;
-    // The Add action sits in the page header, above the reading column.
     const actions = container.querySelector<HTMLElement>(
       ".skill-page .plugin-catalog-detail__actions",
     )!;

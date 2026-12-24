@@ -4,12 +4,14 @@ import type {
   SessionTranscriptWriteScope,
 } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import {
+  getSessionKysely,
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { replaceTranscriptSuffixEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-suffix-write.js";
 import { replaceSessionWithBranchedTranscriptInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import type { SessionMaintenanceOperations } from "../../config/sessions/session-manager-write-contract.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -31,7 +33,6 @@ export function executeSessionMaintenance(
   scope: SessionTranscriptWriteScope,
   context: SessionMaintenanceContext,
 ): SessionMaintenanceOperations[keyof SessionMaintenanceOperations]["output"] {
-  // The host retains reconciliation beyond this worker command's lifetime.
   let projectionNeedsReconcile = false;
   const projection = {
     scheduleProjectionReconcile: false,
@@ -83,7 +84,28 @@ export function executeSessionMaintenance(
     () => {},
     command.input.version,
     (stage) => context.admit(stage),
-    { messagesAlreadyRedacted: true, ...projection },
+    {
+      messagesAlreadyRedacted: true,
+      ...projection,
+      readReceiptCounts(db, resolved, eventIds) {
+        const rows = executeSqliteQuerySync(
+          db,
+          getSessionKysely(db)
+            .selectFrom("session_pending_inputs")
+            .select("consumed_event_id")
+            .select(({ fn }) => fn.countAll<number>().as("count"))
+            .where("session_key", "=", resolved.sessionKey)
+            .where("session_id", "=", resolved.sessionId)
+            .where("consumed_event_id", "in", sqliteStringSet(eventIds))
+            .groupBy("consumed_event_id"),
+        ).rows;
+        return new Map(
+          rows.flatMap((row) =>
+            row.consumed_event_id === null ? [] : [[row.consumed_event_id, row.count] as const],
+          ),
+        );
+      },
+    },
   );
   publish(command.input.entries, new Map(command.input.sources), (committed) => {
     version = committed;

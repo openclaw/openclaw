@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterAll, afterEach, expect, it } from "vitest";
+import { afterAll, afterEach, assert, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getCliProcessTestTimeout } from "../cli/cli-process-child.test-helpers.js";
 import { readConfigFileSnapshot } from "../config/io.runtime.js";
@@ -53,6 +53,64 @@ async function repairConfig(configPath: string) {
 }
 
 afterEach(() => closeOpenClawStateDatabaseForTest());
+
+it("preserves legacy X Search preferences and explicit plugin policy on repair", () =>
+  withDoctorConfigPreflightHome(async (home) => {
+    const options = {
+      enabled: false,
+      model: "legacy",
+      inlineCitations: false,
+      maxTurns: 4,
+      timeoutSeconds: 17,
+      cacheTtlMinutes: 0,
+    };
+    const configPath = await writeOpenClawConfig(home, {
+      gateway: { mode: "local" },
+      tools: { web: { x_search: options } },
+      plugins: {
+        entries: { xai: { enabled: false, config: { xSearch: { model: "selected" } } } },
+      },
+    });
+    const original = await read(configPath);
+    await repairConfig(configPath);
+    const first = await read(configPath);
+    const saved = JSON.parse(first);
+    expect(saved).toHaveProperty("plugins.entries.xai", {
+      enabled: false,
+      config: { xSearch: { ...options, model: "selected" } },
+    });
+    expect(saved).not.toHaveProperty("tools.web.x_search");
+    expect((await readConfigFileSnapshot()).valid).toBe(true);
+    expect((await repairConfig(configPath)).shouldWriteConfig).toBe(false);
+    expect(await read(configPath)).toBe(first);
+    // Doctor may rotate the original during a subsequent, independent config write.
+    const backups = (await fs.readdir(path.dirname(configPath))).filter((name) =>
+      name.startsWith(path.basename(configPath) + ".bak"),
+    );
+    const copies = await Promise.all(
+      backups.map((name) => read(path.join(path.dirname(configPath), name))),
+    );
+    const backup = copies.find((copy) => copy === original);
+    assert.isDefined(backup);
+    await fs.writeFile(configPath, backup);
+    expect(await read(configPath)).toBe(original);
+    await repairConfig(configPath);
+    expect(JSON.parse(await read(configPath))).toEqual({
+      ...saved,
+      wizard: { ...saved.wizard, lastRunAt: expect.any(String) },
+    });
+  }));
+
+it("refuses to overwrite a malformed X Search destination on repair", () =>
+  withDoctorConfigPreflightHome(async (home) => {
+    const configPath = await writeOpenClawConfig(home, {
+      tools: { web: { x_search: { enabled: false } } },
+      plugins: { entries: { xai: { config: { xSearch: false } } } },
+    });
+    const original = await read(configPath);
+    await expect(repairConfig(configPath)).rejects.toThrow("plugins.entries.xai.config.xSearch");
+    expect(await read(configPath)).toBe(original);
+  }));
 
 it("preserves the July TTS preference locator before retiring its config keys", () =>
   withCoreHome(async (home) => {
@@ -113,7 +171,6 @@ it(
       expect(Object.keys(saved.agents.entries)).toEqual(["main", "research"]);
       expect(saved.agents.defaults.systemAgent.agentId).toBe("main");
       expect(saved.meta.migrations.modelPolicyAllowlist).toBe(true);
-      // Preserve the fixture's pinned choices without model-retirement evidence.
       const allowedModels = ["anthropic/claude-sonnet-4-5", "anthropic/claude-opus-4-5"];
       expect(saved.agents.defaults.modelPolicy.allow).toEqual(allowedModels);
       expect(saved.memory.search).toEqual({ ...raw.agents.defaults.memorySearch });

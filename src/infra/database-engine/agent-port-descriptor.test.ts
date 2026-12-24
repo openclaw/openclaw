@@ -5,6 +5,7 @@ import { memoryTextSearchSchema } from "../../../packages/memory-host-sdk/src/ho
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION as currentVersion } from "../../state/openclaw-agent-db-contract.js";
 import { seedOpenClawAgentSchemaV21 } from "../../state/openclaw-agent-schema-v21.test-support.js";
+import { repairSessionWindowOrphans } from "../../state/openclaw-agent-session-window-repair.js";
 import { seedAgentV30Schema } from "../../state/schema-migration.test-support.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import {
@@ -19,6 +20,30 @@ import { loadSqliteVecExtension } from "./sqlite-vec.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const cacheRow = (scope: string, key: string, value_json: string) => ({ scope, key, value_json });
+
+it.each(["port", "orphan-window repair"])(
+  "names safe recovery when schema markers disagree during %s",
+  async (operation) => {
+    const descriptor = await loadAgentPortDescriptor();
+    using db = openNodeSqliteDatabase(":memory:");
+    db.exec(`${descriptor.sqlite}
+      PRAGMA user_version = ${currentVersion};
+      INSERT INTO schema_meta VALUES ('primary', 'agent', ${currentVersion - 1}, 'main', NULL, 1, 1);`);
+    await expect(
+      Promise.resolve().then(async () =>
+        operation === "port"
+          ? descriptor.inspectSqliteSource!(db)
+          : repairSessionWindowOrphans(db, "retained.sqlite", () => {}, true),
+      ),
+    ).rejects.toThrow(
+      /Agent schema markers disagree.*stop the Gateway.*preserve the state directory.*openclaw backup restore <archive\.tar\.gz> --target <fresh-directory>.*repair-and-recovery#agent-schema-markers-disagree/,
+    );
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(currentVersion);
+    expect(db.prepare("SELECT schema_version FROM schema_meta").get()?.schema_version).toBe(
+      currentVersion - 1,
+    );
+  },
+);
 
 it("backs up a schema-36 store without requiring the later cold archive chunk table", async () => {
   const descriptor = await loadAgentPortDescriptor(36);
@@ -281,4 +306,16 @@ it("ports retained cold navigation without decoding absent payloads", async () =
   const inspected = await inspectDatabasePort({ engine: "sqlite", db: source }, descriptor);
   expect(inspected.tables.session_transcript_active_events?.rows).toBe(1);
   expect(inspected.tables.session_transcript_active_event_facts).toBeUndefined();
+});
+
+it.each([45, 47, currentVersion])("projects the archive catalog at schema %i", async (version) => {
+  const descriptor = await loadAgentPortDescriptor(version);
+  const expected = version === currentVersion;
+  for (const name of ["trajectory_archive_runs", "trajectory_archive_state"]) {
+    expect(descriptor.tables.some((table) => table.name === name)).toBe(expected);
+    expect(descriptor.expectedCatalog.some((fact) => fact.table === name)).toBe(expected);
+    expect(descriptor.preData.includes(name)).toBe(expected);
+    expect(descriptor.sqlite.includes(name)).toBe(expected);
+  }
+  expect(descriptor.postData.includes("idx_agent_trajectory_archive_cursor")).toBe(expected);
 });

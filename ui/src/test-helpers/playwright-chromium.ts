@@ -1,5 +1,3 @@
-// Chromium selection for Playwright-driven UI tests and the browser Vitest project.
-// Kept free of app/test-fixture imports so Vitest config can load it cheaply.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -33,9 +31,6 @@ export function resolvePlaywrightChromiumExecutablePath(
   );
 }
 
-// Preinstalled browser caches (for example a shared PLAYWRIGHT_BROWSERS_PATH image)
-// can hold another Chromium revision than this Playwright pin. Prefer the newest one
-// over system browsers; its Linux layout moved from chrome-linux to chrome-linux64.
 function installedPlaywrightChromiumCandidates(defaultExecutablePath: string): string[] {
   const segments = defaultExecutablePath.split(path.sep);
   const revisionIndex = segments.findIndex((segment) => /^chromium-\d+$/u.test(segment));

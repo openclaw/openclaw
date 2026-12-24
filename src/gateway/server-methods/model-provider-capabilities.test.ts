@@ -3,33 +3,44 @@ import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
+import {
+  resolveProviderChannelLoginChoice,
+  resolveModelProviderCapabilities,
+} from "../../plugins/provider-login-options.js";
 
-it("offers Meta API keys and Muse device sign-in before the Muse runtime is installed or enabled", () => {
-  const rootDir = path.resolve("extensions/meta");
-  const loaded = loadPluginManifest(rootDir, false);
-  if (!loaded.ok) {
-    throw new Error(loaded.error);
-  }
-  const manifest = loaded.manifest;
+function bundledLookup(
+  pluginIds: string[],
+  config: OpenClawConfig,
+  providerAuthAliases?: Record<string, string>,
+) {
   const metadataSnapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
+    plugins: pluginIds.map((pluginId) => {
+      const rootDir = path.resolve("extensions", pluginId);
+      const loaded = loadPluginManifest(rootDir, false);
+      if (!loaded.ok) {
+        throw new Error(loaded.error);
+      }
+      const { manifest } = loaded;
+      return {
         id: manifest.id,
         rootDir,
-        origin: "bundled",
+        origin: "bundled" as const,
         providers: manifest.providers,
+        providerAuthAliases: providerAuthAliases ?? manifest.providerAuthAliases,
         providerAuthChoices: manifest.providerAuthChoices,
-      },
-    ],
+      };
+    }),
   });
-  const config: OpenClawConfig = {
+  return { config, metadataSnapshot, workspaceDir: path.resolve("workspace-fixture") };
+}
+
+function bundledCapabilities(pluginIds: string[], config: OpenClawConfig) {
+  return resolveModelProviderCapabilities(bundledLookup(pluginIds, config)).capabilities;
+}
+
+it("offers Meta API keys and Muse device sign-in before the Muse runtime is installed or enabled", () => {
+  const capabilities = bundledCapabilities(["meta"], {
     plugins: { entries: { meta: { enabled: true }, muse: { enabled: false } } },
-  };
-  const { capabilities } = resolveModelProviderCapabilities({
-    config,
-    metadataSnapshot,
-    workspaceDir: path.resolve("workspace-fixture"),
   });
 
   expect(capabilities.find((entry) => entry.provider === "meta")).toMatchObject({
@@ -46,4 +57,66 @@ it("offers Meta API keys and Muse device sign-in before the Muse runtime is inst
       }),
     ],
   });
+});
+
+it("tells the catalog which providers share a manifest group", () => {
+  const capabilities = bundledCapabilities(["google", "minimax"], {
+    plugins: { entries: { google: { enabled: true }, minimax: { enabled: true } } },
+  });
+  const groupOf = (provider: string) =>
+    capabilities.find((entry) => entry.provider === provider)?.groupId;
+
+  expect(groupOf("google")).toBe("google");
+  expect(groupOf("minimax")).toBe("minimax");
+  expect(groupOf("minimax-portal")).toBe("minimax");
+});
+
+it("offers each Qwen plan and region instead of an unqualified key", () => {
+  const capabilities = bundledCapabilities(["qwen"], {});
+  expect(capabilities.map((entry) => entry.quickApiKeySetup)).toEqual([false, false]);
+  expect(capabilities.flatMap((entry) => entry.loginOptions?.map((option) => option.id))).toEqual([
+    "qwen/qwen-api-key",
+    "qwen/qwen-api-key-cn",
+    "qwen/qwen-standard-api-key-cn",
+    "qwen/qwen-standard-api-key",
+    "qwen/qwen-token-plan-cn",
+    "qwen/qwen-token-plan",
+  ]);
+});
+
+it.each([
+  [undefined, false, true],
+  ["qwen", false, false],
+  ["qwen", true, false],
+  ["qwen-token-plan", true, true],
+] as const)("routes Qwen setup with endpoint %s and alias %s", (endpoint, aliased, inCatalog) => {
+  const id = aliased ? "qwen/qwen-token-plan-cn" : "qwen/qwen-standard-api-key-cn";
+  const lookup = bundledLookup(
+    ["qwen"],
+    endpoint
+      ? {
+          models: {
+            providers: { [endpoint]: { baseUrl: "https://example.test/qwen", models: [] } },
+          },
+        }
+      : {},
+    aliased ? { "qwen-token-plan": "qwen" } : undefined,
+  );
+  const options = resolveModelProviderCapabilities(lookup).capabilities.flatMap(
+    (entry) => entry.loginOptions ?? [],
+  );
+  expect(options.some((option) => option.id === id)).toBe(inCatalog);
+  const login = resolveProviderChannelLoginChoice(id, lookup, "handoff");
+  expect(login).toMatchObject({ status: "resolved", choice: { mode: "setup" } });
+  expect(login.status === "resolved" && Boolean(login.choice.appSetupWizardOnly)).toBe(!inCatalog);
+});
+
+it("offers llmman a quick API-key setup", () => {
+  const lookup = bundledLookup(["llmman"], {});
+  const login = resolveProviderChannelLoginChoice("llmman/llmman-api-key", lookup, "handoff");
+  expect(login).toMatchObject({ status: "resolved", choice: { mode: "setup" } });
+  expect(login).not.toMatchObject({ choice: { appSetupWizardOnly: true } });
+  expect(resolveModelProviderCapabilities(lookup).capabilities).toMatchObject([
+    { provider: "llmman", apiKeySupported: true, quickApiKeySetup: true },
+  ]);
 });

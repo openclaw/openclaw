@@ -52,7 +52,7 @@ export function createPwaIconStore(stateDir: string) {
     }
     const dir = await getDirectory();
     for (const name of files) {
-      const match = /^([0-9a-f]{64})\.(512|192|180)\.png$/u.exec(name);
+      const match = /^([0-9a-f]{64})\.(1024|512|192|180)\.png$/u.exec(name);
       if (match && !tokens.has(match[1]!)) {
         await dir.remove(name, { force: true });
       }

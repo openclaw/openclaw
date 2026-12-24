@@ -28,6 +28,7 @@ const CONTROL_UI_HTML_COMPRESSION_CACHE_MAX_ENTRIES = 4;
 const CONTROL_UI_CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".map": "application/json; charset=utf-8",
@@ -46,7 +47,6 @@ const CONTROL_UI_CONTENT_TYPES: Readonly<Record<string, string>> = {
 };
 
 export function isControlUiStaticAssetExtension(extension: string): boolean {
-  // Missing .html paths can be client-side routes; the other known types stay 404.
   return extension !== ".html" && Object.hasOwn(CONTROL_UI_CONTENT_TYPES, extension);
 }
 
@@ -88,7 +88,6 @@ function resolveControlUiRepresentation(
   asset: ControlUiRootAsset,
   encodings: readonly ControlUiRepresentationEncoding[],
 ): ControlUiRepresentation | null {
-  // A missing sidecar changes availability, not this request's encoding preferences.
   for (const selected of encodings) {
     if (selected === "identity") {
       return { file: asset.file };
@@ -140,7 +139,6 @@ function setControlUiFileHeaders(
   setControlUiEncodingHeaders(res, filePath, options?.encoding ?? "identity");
 }
 
-/** Revalidate no-cache static assets without generating entity tags. */
 function isControlUiFileUnmodified(
   req: IncomingMessage,
   lastModifiedMs: number,
@@ -149,7 +147,6 @@ function isControlUiFileUnmodified(
   if (req.method !== "GET" && req.method !== "HEAD") {
     return false;
   }
-  // Entity-tag conditions supersede dates; only "*" matches these ETag-free files.
   const ifNoneMatch = req.headers?.["if-none-match"];
   if (ifNoneMatch !== undefined) {
     return ifNoneMatch.trim() === "*";
@@ -162,8 +159,6 @@ function respondControlUiNotModified(
   options: { immutable?: boolean; cacheControl?: string; lastModifiedMs: number },
 ) {
   res.statusCode = 304;
-  // A 304 repeats the caching headers of the 200 it stands in for so caches
-  // refresh their freshness metadata alongside the validator.
   res.setHeader(
     "Cache-Control",
     options.cacheControl ?? (options.immutable ? CONTROL_UI_IMMUTABLE_CACHE_CONTROL : "no-cache"),
@@ -207,7 +202,6 @@ function serveControlUiAsset(
   res.end(body);
 }
 
-/** Return false only when the selected representation still needs its body read. */
 export function respondControlUiStaticAsset(
   req: IncomingMessage,
   res: ServerResponse,
@@ -232,7 +226,6 @@ export function respondControlUiStaticAsset(
     res.setHeader("Content-Security-Policy", buildPdfPreviewWorkerCspHeader(ingress));
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Content-Type", "application/javascript; charset=utf-8");
-    // Remote ancestor policy belongs to this ingress, not a shared immutable asset.
     if (ingress) {
       cacheControl = "private, no-store";
     }
@@ -272,9 +265,6 @@ function cachedCompressedControlUiHtml(
     return cached;
   }
 
-  // Index HTML is process-stable for a configured root. Keep its few rewritten
-  // variants single-flight and bounded so unauthenticated requests cannot fan
-  // out zlib work; large hashed assets use build-time sidecars instead.
   const compression = getOrCreatePromise(
     controlUiHtmlCompressionCache,
     key,

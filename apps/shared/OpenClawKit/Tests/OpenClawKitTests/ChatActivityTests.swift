@@ -11,13 +11,16 @@ struct ChatActivityTests {
         let child = OpenClawChatSessionEntry(
             key: "agent:main:subagent:paused", parentSessionKey: parentKey,
             status: "done", hasActiveRun: false, hasActiveSubagentRun: false, subagentRunState: "paused")
-        let parent = OpenClawChatSessionEntry(key: parentKey, childSessions: [child.key])
-        let rows = [parent] + (1...100).map { OpenClawChatSessionEntry(key: "other-" + String($0)) } + [child]
+        let linkedChat = OpenClawChatSessionEntry(
+            key: "agent:main:dashboard:notes", parentSessionKey: parentKey, hasActiveRun: false)
+        let children = [child, linkedChat]
+        let parent = OpenClawChatSessionEntry(key: parentKey, childSessions: children.map(\.key))
+        let rows = [parent] + (1...100).map { OpenClawChatSessionEntry(key: "other-" + String($0)) } + children
         let transport = TestChatTransport(historyResponses: [], listSessionsHook: { query in
             let page = Array(rows.prefix(query.limit ?? rows.count))
             return .init(ts: nil, path: nil, count: page.count, totalCount: rows.count,
                          hasMore: page.count < rows.count, defaults: nil, sessions: page)
-        }, listChildSessionsHook: { _ in .init(rows: [child], isComplete: true) })
+        }, listChildSessionsHook: { _ in .init(rows: children, isComplete: true) })
         let model = OpenClawChatViewModel(sessionKey: parentKey, transport: transport)
         func workingKeys() -> [String] {
             let input = model.activityInput(approvalPending: false, showsProgress: false)
@@ -73,6 +76,25 @@ struct ChatActivityTests {
     }
 
     #if os(iOS)
+    @MainActor @Test func `child change suspends direct wait link until roster refreshes`() async {
+        let parent = OpenClawChatSessionEntry(key: "parent", hasActiveSubagentRun: true)
+        let child = OpenClawChatSessionEntry(
+            key: "child", parentSessionKey: parent.key, status: "running", subagentRunState: "active")
+        let model = OpenClawChatViewModel(sessionKey: parent.key, transport: TestChatTransport(
+            historyResponses: [], listChildSessionsHook: { _ in .init(rows: [child], isComplete: true) }))
+        model.sessions = [parent]
+        let initial = model.activityChildrenRequest
+        await model.loadActivityChildren(initial)
+        #expect(model.transcriptSubagentWait?.child?.key == child.key)
+        model.observeActivityChildChange(.init(sessionKey: "other", parentSessionKey: parent.key, reason: "create"))
+        #expect(model.activityChildren.rows[child.key] != nil)
+        #expect(model.transcriptSubagentWait == ChatSubagentWait(child: nil))
+        await model.loadActivityChildren(initial)
+        #expect(model.transcriptSubagentWait == ChatSubagentWait(child: nil))
+        await model.loadActivityChildren(model.activityChildrenRequest)
+        #expect(model.transcriptSubagentWait?.child?.key == child.key)
+    }
+
     @Test func goalSheetOnlyShowsProgressForABudget() throws {
         func goal(budget: Double?, used: Double = 12000) -> OpenClawChatSessionGoal {
             OpenClawChatSessionGoal(
@@ -210,6 +232,23 @@ struct ChatActivityTests {
         #expect(ChatActivityRules.progress(self.plan([.completed, .completed])).badge?.label == "Completed")
     }
 
+    @Test func `only a failed reply marks the progress pill as a problem`() {
+        func tone(_ status: String) -> ChatActivityPill.Tone? {
+            let plan = ChatActivityPlan(
+                steps: [ProgressCardStep(step: "Step 1", status: .inProgress)],
+                note: nil,
+                runActive: false,
+                sessionStatus: status,
+                refreshPending: false)
+            return ChatActivityRules.progress(plan).badge?.tone
+        }
+        #expect(tone("failed") == .problem)
+        // Stopping is the person's choice; waiting is not finished, and neither is an error.
+        #expect(tone("aborted") == .muted)
+        #expect(tone("idle") == .muted)
+        #expect(tone("timeout") == .attention)
+    }
+
     @Test func `a plan note without steps never shows a cut sentence`() {
         let note = ChatActivityPlan(
             steps: [],
@@ -305,17 +344,18 @@ struct ChatActivityTests {
 
     @Test func `children keep launch order and read their state from the row`() {
         let parent = OpenClawChatSessionEntry(key: "agent:main:p")
-        var late = OpenClawChatSessionEntry(key: "agent:main:late", parentSessionKey: "agent:main:p", status: "running")
+        var late = OpenClawChatSessionEntry(
+            key: "agent:main:late", classification: "subagent", parentSessionKey: parent.key, status: "running")
         late.createdAt = 20
-        var early = OpenClawChatSessionEntry(key: "agent:main:early", spawnedBy: "agent:main:p", status: "failed")
+        var early = OpenClawChatSessionEntry(key: "subagent:early", spawnedBy: parent.key, status: "failed")
         early.createdAt = 10
-        let other = OpenClawChatSessionEntry(key: "agent:main:x", parentSessionKey: "agent:main:q", status: "running")
+        let other = OpenClawChatSessionEntry(key: "subagent:x", parentSessionKey: "agent:main:q", status: "running")
         let swarm = OpenClawChatSessionEntry(
-            key: "agent:main:s", parentSessionKey: "agent:main:p", status: "running", swarmGroupId: "swarm:p:research")
+            key: "subagent:s", parentSessionKey: parent.key, status: "running", swarmGroupId: "swarm:p:research")
         var activity = ChatActivityChildren()
         activity.observe(page: [late, other, early, parent, swarm], parentKey: parent.key, advertised: [])
         let children = activity.roster
-        #expect(children.map(\.key) == ["agent:main:early", "agent:main:late"])
+        #expect(children.map(\.key) == [early.key, late.key])
         #expect(children.map(\.state) == [.failed, .working])
     }
 
@@ -339,6 +379,7 @@ struct ChatActivityTests {
         <<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>
         nested
         <<<END_OPENCLAW_INTERNAL_CONTEXT>>>
+        Still inside the outer block.
         <<<END_OPENCLAW_INTERNAL_CONTEXT>>>
 
         Draft the packing list.
@@ -350,24 +391,71 @@ struct ChatActivityTests {
         #expect(ChatMessageVisibleText.visibleText(in: user(wrapped)) == "Draft the packing list.")
         let onlyContext = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nTask setup\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>"
         #expect(ChatMessageVisibleText.visibleText(in: user(onlyContext)).isEmpty)
-        // Text that only mentions a delimiter mid-line stays as written.
         let quoted = "Why does <<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>> show up?"
         #expect(ChatMessageVisibleText.visibleText(in: user(quoted)) == quoted)
+        for prefix in ["[Transcript] Quoted marker: ", "[Transcript "] {
+            let citation = prefix + "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nKeep this text."
+            #expect(ChatMessageVisibleText.visibleText(in: user(citation)) == citation)
+        }
+    }
+
+    @Test func `a literal context marker keeps blank lines in displayed and copied code`() {
+        let markdown = "~~~swift\nlet marker = \"<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\"\n\n\nprint(marker)\n~~~"
+        let message = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: markdown)],
+            timestamp: 1)
+        #expect(ChatMessageVisibleText.displayText(in: message, includeThinking: false) == markdown)
+        #expect(ChatMessageVisibleText.copyText(in: message) == markdown)
     }
 
     @Test func `truncated internal context stays out of chat message text`() {
         func user(_ text: String) -> OpenClawChatMessage {
             OpenClawChatMessage(role: "user", content: [.init(type: "text", text: text)], timestamp: 1)
         }
-        // Literal first line in the iPhone screenshot, intentionally without a closing delimiter.
         let openingLine = "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>"
         for fragment in [openingLine, openingLine + "\nPrivate task setup"] {
             let truncated = user(fragment)
             #expect(ChatMessageVisibleText.visibleText(in: truncated).isEmpty)
         }
-        // The escaped spelling is not a delimiter: an authored quotation must not erase the rest of a message.
         let literal = "[[OPENCLAW_INTERNAL_CONTEXT_BEGIN]]\nThis is a quoted example."
         #expect(ChatMessageVisibleText.visibleText(in: user(literal)) == literal)
+    }
+
+    @Test(arguments: ["\n", "\r\n"])
+    func `runtime context closers keep the surrounding transcript text`(_ lineEnding: String) {
+        let text = [
+            "Before.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Inside the block.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Between.",
+            "OpenClaw runtime context:",
+            "Inside the current format.",
+            "<<<END_OPENCLAW_INTERNAL_CONTEXT>>>",
+            "Still inside the current format.",
+            "End OpenClaw runtime context.",
+            "After.",
+            "OpenClaw runtime context:",
+            "Unfinished current context.",
+        ].joined(separator: lineEnding)
+        let message = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: text)], timestamp: 1)
+
+        #expect(ChatMessageVisibleText.visibleText(in: message) == "Before.\nBetween.\nAfter.")
+
+        let quotation = "Quoted OpenClaw runtime context:"
+        let current = [
+            quotation,
+            "OpenClaw runtime context:",
+            "A quoted footer: End OpenClaw runtime context.",
+            "An internal note.",
+            "End OpenClaw runtime context.",
+            "Visible.",
+        ].joined(separator: lineEnding)
+        let currentMessage = OpenClawChatMessage(
+            role: "user", content: [.init(type: "text", text: current)], timestamp: 1)
+        #expect(ChatMessageVisibleText.visibleText(in: currentMessage) == "\(quotation)\nVisible.")
     }
 
     @Test func `elapsed time reads like the web Goal card`() {

@@ -8,7 +8,7 @@ export async function promptFirstOnboardingAgent(
   requestedName: string | undefined,
   prompter: WizardPrompter,
   nonInteractive = false,
-  options?: { team?: boolean; offerTeam?: boolean },
+  options?: { team?: boolean; offerTeam?: boolean; skipUi?: boolean },
 ): Promise<FirstOnboardingAgent | undefined> {
   if (hasAuthoredRoster) {
     return undefined;
@@ -25,6 +25,9 @@ export async function promptFirstOnboardingAgent(
           { value: "team", label: "A small team: a chief of staff plus specialists" },
         ],
       })) === "team");
+  if (!createTeam && requestedName === undefined && !options?.skipUi) {
+    return undefined;
+  }
   const teamPreset = createTeam ? await loadAgentTeamPreset() : undefined;
   const specialistIds = teamPreset?.specialists.map(({ id }) => id) ?? [];
   const validateName = (value: string) =>

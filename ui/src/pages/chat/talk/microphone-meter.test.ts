@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createFrameClock } from "../../../test-helpers/animation-frame-clock.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { createMicrophoneMeter } from "./microphone-meter.ts";
 
 const observation = vi.hoisted(() => ({
@@ -23,12 +24,7 @@ vi.mock("../../../lib/reactive/observers.ts", async (importOriginal) => ({
     };
   },
 }));
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
-// A 58x20 host fits fifteen 2px bars on a 4px pitch.
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 const BARS = 15;
 function mount(status: "listening" | "thinking" = "listening", level = 0, noContext = false) {
   let now = 0;
@@ -37,7 +33,6 @@ function mount(status: "listening" | "thinking" = "listening", level = 0, noCont
   const clock = createFrameClock();
   vi.stubGlobal("requestAnimationFrame", clock.request);
   vi.stubGlobal("cancelAnimationFrame", clock.cancel);
-  // Bars painted by the latest frame, keyed by their left edge.
   let painted = new Map<number, number>();
   const roundRect = vi.fn((x: number, _y: number, _width: number, height: number) => {
     painted.set(x, height);
@@ -92,9 +87,11 @@ function mount(status: "listening" | "thinking" = "listening", level = 0, noCont
       hostWidth = width;
       observation.resize?.();
     },
-    advance(time: number) {
-      now = time;
-      clock.flush(time);
+    advance(...times: number[]) {
+      for (const time of times) {
+        now = time;
+        clock.flush(time);
+      }
     },
     intersect(value: boolean) {
       const bounds = host.getBoundingClientRect();
@@ -115,32 +112,36 @@ function mount(status: "listening" | "thinking" = "listening", level = 0, noCont
     },
   };
 }
-// Dots are as tall as the bars are wide; speech fills the 20px host minus 2px.
 const barHeight = (level: number) => 2 + 16 * level ** 1.8;
 
-it("leaves the CSS dots untouched when the canvas context is unavailable", () => {
-  const view = mount("thinking", 0.8, true);
+function withMeter(
+  view: ReturnType<typeof mount>,
+  check: (view: ReturnType<typeof mount>) => void,
+) {
   try {
+    check(view);
+  } finally {
+    view.meter.dispose();
+  }
+}
+
+it("leaves the CSS dots untouched when the canvas context is unavailable", () => {
+  withMeter(mount("thinking", 0.8, true), (view) => {
     view.meter.setLevel(0.2);
     view.advance(100);
     expect(view.canvas.hasAttribute("data-ready")).toBe(false);
     expect(Array.from(view.host.children)).toEqual([view.canvas]);
     expect(view.roundRect).not.toHaveBeenCalled();
     expect(view.clock.frames.size).toBe(0);
-  } finally {
-    view.meter.dispose();
-  }
+  });
 });
 
 it("slides speech in from the right and settles back to still dots", () => {
-  const view = mount("listening", 0.6);
-  try {
+  withMeter(mount("listening", 0.6), (view) => {
     view.advance(0);
     expect(view.canvas.hasAttribute("data-ready")).toBe(true);
-    // A new recording starts as dots; the voice enters from the right edge.
     expect([...view.painted().values()]).toEqual(Array.from({ length: BARS }, () => 2));
-    view.advance(60);
-    view.advance(120);
+    view.advance(60, 120);
     expect(view.painted().get(56)).toBeCloseTo(barHeight(0.6));
     expect(view.painted().get(52)).toBe(2);
 
@@ -150,61 +151,42 @@ it("slides speech in from the right and settles back to still dots", () => {
     }
     expect([...view.painted().values()].every((height) => height === 2)).toBe(true);
     expect(view.clock.frames.size).toBe(0);
-  } finally {
-    view.meter.dispose();
-  }
+  });
 });
 
 it("fills the width it is given and keeps the newest speech when that width changes", () => {
-  const view = mount("listening", 0.6);
-  try {
-    view.advance(0);
-    view.advance(60);
-    view.advance(120);
+  withMeter(mount("listening", 0.6), (view) => {
+    view.advance(0, 60, 120);
     expect(view.painted().get(56)).toBeCloseTo(barHeight(0.6));
-    // Twice the width: thirty bars, still flush with the edges, newest speech still rightmost.
     view.resize(118);
     view.advance(180);
     expect([...view.painted().keys()]).toEqual(Array.from({ length: 30 }, (_, index) => index * 4));
     expect(view.painted().get(112)).toBeCloseTo(barHeight(0.6));
     expect(view.painted().get(108)).toBe(2);
-  } finally {
-    view.meter.dispose();
-  }
+  });
 });
 
 it("slides speech in from the right after a pause instead of filling the strip", () => {
-  const view = mount("listening", 0);
-  try {
+  withMeter(mount("listening", 0), (view) => {
     view.advance(0);
     expect(view.clock.frames.size).toBe(0);
-    // Seconds of silence pass with no frames; then the voice comes back.
     view.meter.setLevel(0.6);
     view.advance(5_000);
     expect([...view.painted().values()]).toEqual(Array.from({ length: BARS }, () => 2));
-    view.advance(5_060);
-    view.advance(5_120);
+    view.advance(5_060, 5_120);
     expect(view.painted().get(56)).toBeCloseTo(barHeight(0.6));
     expect(view.painted().get(52)).toBe(2);
-  } finally {
-    view.meter.dispose();
-  }
+  });
 });
 
 it("keeps a short syllable that falls between timeline steps", () => {
-  const view = mount("listening", 0);
-  try {
+  withMeter(mount("listening", 0), (view) => {
     view.advance(0);
     view.meter.setLevel(0.9);
     view.meter.setLevel(0);
-    // The first frame restarts the step clock; the syllable then slides in from the right.
-    view.advance(60);
-    view.advance(120);
-    view.advance(180);
+    view.advance(60, 120, 180);
     expect(view.painted().get(56)).toBeCloseTo(barHeight(0.9));
-  } finally {
-    view.meter.dispose();
-  }
+  });
 });
 
 it("caps active paints at 30Hz and cancels frames while hidden, motion-reduced, or disposed", () => {

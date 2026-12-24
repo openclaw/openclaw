@@ -1,6 +1,4 @@
 import type { LoadedRecord } from "./model.js";
-// Adapted from gbrain src/core/facts/subject-infer.ts and the strict arms of
-// src/core/entities/resolve.ts; see THIRD_PARTY_NOTICES.md.
 import { exactLookup } from "./retrieval.js";
 import { isCommonCapitalizedWord, nameCandidates } from "./subject-candidates.js";
 import type { SampleVault } from "./vault.js";
@@ -8,17 +6,13 @@ import type { SampleVault } from "./vault.js";
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type StrictMiss = "ambiguous" | "unverified" | "not_entity" | "no_page";
 type Strict = { id: string } | { id: null; miss: StrictMiss };
-/** The page a claim's text names, or why none was inferred. */
 export type InferResult =
   | { id: string }
   | { id: null; reason: "ambiguous" | "unverified_match" | "no_mention" | "no_page" };
 
-/** Page types a claim may be inferred to be about: named entities, never meetings, notes or documents. */
 const FACT_ENTITY_TYPES = new Set(["concept", "project", "deal"]);
-/** Types whose title a bare first-name-shaped token could be a prefix of. */
 const PREFIX_TYPES = new Set(["person", "company", "project"]);
 
-/** Capitalized role and business terms that are not names, so they never veto ("Atlas hired a CFO"). */
 const ROLE_AND_TERM_TOKENS = new Set([
   "ceo",
   "cfo",
@@ -69,7 +63,6 @@ const ROLE_AND_TERM_TOKENS = new Set([
   "n/a",
 ]);
 
-/** Words that open a note without naming anyone; only these are ignored at a sentence start. */
 const SENTENCE_OPENERS = new Set([
   "met",
   "meeting",
@@ -198,13 +191,11 @@ const SENTENCE_OPENERS = new Set([
   "worked",
 ]);
 
-/** Record-ID-shaped tokens; only those naming a current record are candidates. */
 const ID_TOKEN_RE = /(?<![A-Za-z0-9_-])[A-Za-z0-9][A-Za-z0-9_-]{7,95}(?![A-Za-z0-9_-])/gu;
 
 const normalize = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 
-/** True for a page type that names a person, company, concept, project or deal. */
 export function isFactEntity(data: Snapshot, record: Pick<LoadedRecord, "type">): boolean {
   const definition = data.ontology?.definitions.find(
     (d) => d.definition.name === record.type,
@@ -212,17 +203,10 @@ export function isFactEntity(data: Snapshot, record: Pick<LoadedRecord, "type">)
   return definition?.primitive === "entity" || FACT_ENTITY_TYPES.has(record.type ?? "");
 }
 
-/** True when a single token with no page could be the first name of a person, company or project. */
 function isBareName(query: string): boolean {
   return !/[\s/]/u.test(query.trim()) && /[\p{L}\p{N}]/u.test(query);
 }
 
-/**
- * Resolve one name with identity evidence only: an exact page ID, title or
- * alias. Two current pages answering to it are ambiguous; a page that is not
- * an entity (a meeting) is not_entity; a bare name that only prefixes an
- * entity's title ("Alice" for "Alice Example") is unverified, never a match.
- */
 function resolveStrict(data: Snapshot, query: string, withdrawn: Set<string>): Strict {
   const found = exactLookup(data, { query, kind: "page", limit: 10 }, withdrawn);
   if (found.outcome === "ambiguous") {
@@ -250,7 +234,6 @@ function resolveStrict(data: Snapshot, query: string, withdrawn: Set<string>): S
   return { id: null, miss: "no_page" };
 }
 
-/** "Joined Atlas Labs" glues the opener into the name run; resolve the name without it. */
 function shedOpener(query: string): string {
   const [first, ...rest] = query.split(/\s+/u);
   return rest.length && SENTENCE_OPENERS.has(first!.toLowerCase()) ? rest.join(" ") : query;
@@ -263,12 +246,6 @@ function isNonName(query: string): boolean {
   );
 }
 
-/**
- * Resolve a saver's free-text subject hint ("bundled plugin hot reload, PR #180466").
- * The whole hint, then each comma- or semicolon-separated part, is tried as an
- * exact page name; it links only when those parts name exactly one entity page
- * and none is ambiguous. Otherwise the hint is read like claim text.
- */
 export function resolveHint(data: Snapshot, hint: string, withdrawn: Set<string>): InferResult {
   const parts = [hint, ...hint.split(/[,;]/u)].map((p) => p.trim()).filter(Boolean);
   const found = new Set<string>();
@@ -286,20 +263,35 @@ export function resolveHint(data: Snapshot, hint: string, withdrawn: Set<string>
   return found.size > 1 ? { id: null, reason: "ambiguous" } : inferSubject(data, hint, withdrawn);
 }
 
-/**
- * Name the page a claim is about from its own text: exactly one current
- * entity page must be named (by ID, title or alias) and no other real name may
- * compete, even one with no page ("Nimbus copied Atlas's pricing" names two
- * companies, so the subject is unknown, not Atlas). Bare first names are never
- * guessed, and a capitalized sentence opener or role term is no name evidence.
- */
+function subjectMentions(text: string) {
+  return {
+    ids: [...new Set(text.match(ID_TOKEN_RE) ?? [])],
+    names: nameCandidates(text).map((c) => Object.assign(c, { query: shedOpener(c.query) })),
+  };
+}
+
+export function historicalInferenceKey(text: string) {
+  const { ids, names } = subjectMentions(text);
+  if (!ids.length && !names.length) {
+    return null;
+  }
+  return [
+    ids,
+    names.map(({ query, sentenceStart }) => [
+      ids.includes(query) ? query : query.toLowerCase().replace(/\s+/gu, " "),
+      sentenceStart,
+    ]),
+  ];
+}
+
 export function inferSubject(data: Snapshot, text: string, withdrawn: Set<string>): InferResult {
   const pageIds = new Set(data.records.filter((r) => r.kind === "page").map((r) => r.id));
+  const mentions = subjectMentions(text);
   const candidates = [
-    ...[...new Set(text.match(ID_TOKEN_RE) ?? [])]
+    ...mentions.ids
       .filter((token) => pageIds.has(token))
       .map((query) => ({ query, sentenceStart: undefined })),
-    ...nameCandidates(text).map((c) => Object.assign(c, { query: shedOpener(c.query) })),
+    ...mentions.names,
   ];
   const resolved = new Set<string>(),
     misses: StrictMiss[] = [];
@@ -308,15 +300,12 @@ export function inferSubject(data: Snapshot, text: string, withdrawn: Set<string
     const r = resolveStrict(data, candidate.query, withdrawn);
     if (r.id !== null) {
       resolved.add(r.id);
-      // Two distinct entities already make the subject unknown.
       if (resolved.size >= 2) {
         return { id: null, reason: "ambiguous" };
       }
       continue;
     }
     misses.push(r.miss);
-    // A name that is not an entity page does not compete; neither does a
-    // role term or a capitalized opener with no page. Anything else does.
     if (r.miss === "not_entity") {
       continue;
     }

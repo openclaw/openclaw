@@ -1,10 +1,10 @@
-import { parsePwaIconRoute } from "../../../src/gateway/pwa-icon-contract.js";
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { parsePwaIconRoute, PWA_ICON_SIZE } from "../../../src/gateway/pwa-icon-contract.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 
 type IconOwner = {
   basePath: string;
@@ -37,18 +37,17 @@ export const installIconSelection = {
 
 function isInstallIconPath(path: string, basePath: string): boolean {
   const route = parsePwaIconRoute(path, basePath);
-  return route?.kind === "asset" && route.size === 512;
-}
-
-function publishSelection(): void {
-  applyInstallLinks();
-  changes.publish();
+  return route?.kind === "asset" && route.size === PWA_ICON_SIZE;
 }
 
 export function bindInstallIconProfile(
   gateway: ApplicationGateway,
   basePath: string,
-  isDocumentGateway: () => boolean,
+  isDocumentGateway: () => boolean = () =>
+    gatewayCredentialScope(gateway.connection.gatewayUrl) ===
+    gatewayCredentialScope(
+      `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}${basePath}`,
+    ),
 ): () => void {
   const sync = () => {
     const { phase, hello, selfUser } = gateway.snapshot;
@@ -78,12 +77,12 @@ export function bindInstallIconProfile(
       owner.controller.abort();
       owner = null;
     }
-    publishSelection();
+    changes.publish();
   };
   const stop = gateway.subscribe(sync);
   const stopStorage = listen(window, "storage", (event) => {
     if (owner && (event.key === null || event.key === owner.storageKey)) {
-      publishSelection();
+      changes.publish();
     }
   });
   sync();
@@ -92,7 +91,7 @@ export function bindInstallIconProfile(
     stopStorage();
     owner?.controller.abort();
     owner = null;
-    publishSelection();
+    changes.publish();
   };
 }
 
@@ -109,26 +108,5 @@ export function selectPwaInstallIcon(expected: IconOwner, iconUrl: string | null
   } else {
     throw new Error("Invalid install icon receipt");
   }
-  publishSelection();
-}
-
-function applyInstallLinks(): void {
-  const icon = installIconSelection.icon;
-  for (const [id, asset, custom] of [
-    [
-      "openclaw-apple-touch-icon",
-      "apple-touch-icon.png",
-      icon?.replace(/icon\.png$/u, "apple-touch-icon.png"),
-    ],
-    [
-      "openclaw-manifest",
-      "manifest.webmanifest",
-      icon?.replace(/icon\.png$/u, "manifest.webmanifest"),
-    ],
-  ] as const) {
-    const link = document.getElementById(id);
-    if (link instanceof HTMLLinkElement) {
-      link.href = custom ?? inferControlUiPublicAssetPath(asset);
-    }
-  }
+  changes.publish();
 }

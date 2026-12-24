@@ -1,9 +1,3 @@
-/**
- * Run the same synthetic 40-installation sandbox preparation against --owner checkouts.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sandbox-tool-preparation-measure.ts --owner .
- * Repeat A/A and alternate baseline/candidate. Includes worker dispatch and bridge construction;
- * counts main-thread JS filesystem calls, not kernel syscalls. No Docker or live state is used.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { loadavg } from "node:os";
@@ -140,7 +134,6 @@ try {
     })(() => {});
     assert.equal(Object.keys(capabilities.sandbox!.installedSkillRoots).length, skills);
   }
-  // Production has already used this existing worker to discover/project its skills.
   await refresh.prepareSkillStatusFacts!({
     entries: [],
     workspaceDir,

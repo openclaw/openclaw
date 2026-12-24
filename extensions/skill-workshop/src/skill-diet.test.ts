@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -65,7 +66,6 @@ const finding = JSON.stringify({
 const skillPath = (...parts: string[]) => path.join(resolveWorkshopSkillsDir({}, "main"), ...parts);
 const live = (filePath?: string) => viewWorkshopSkill({}, "main", "deploy", filePath);
 
-/** Answers each diet call by role: rewrite plan, reviewer, or repair. */
 function scripted(replies: { plan?: string; audits: string[]; repair?: string }) {
   const calls: string[] = [];
   const prompts: string[] = [];
@@ -131,7 +131,6 @@ it("publishes a reviewed diet as one versioned change that restore fully undoes"
   expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([change]);
   expect(change?.summary).toMatch(/^diet: SKILL\.md \d+\.\d → 0\.\d KB; moved 2 section\(s\)/);
   expect((await live()).content).toBe(`${FRONTMATTER}\n${SLIM}\n`);
-  // Moved sections are verbatim, with links re-pointed from the skill root to references/.
   expect((await live("references/branches.md")).content).toBe(
     [
       "# Deploy branches",
@@ -323,6 +322,41 @@ it("makes no further model call once learning leaves auto mode mid-diet", async 
   expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([]);
 });
 
+it("rechecks Workshop's live config from the completion harness before sending each prompt", async () => {
+  await seed();
+  const inHarness = AsyncLocalStorage.snapshot();
+  const { complete, calls } = scripted({ audits: [clean] });
+  const host = await import("openclaw/plugin-sdk/skill-workshop-host-runtime");
+  const utility = await host.loadUtilityCompletion();
+  vi.spyOn(host, "loadUtilityCompletion").mockResolvedValue({
+    ...utility,
+    runUtilityCompletion: async (request) =>
+      inHarness(async () => {
+        if (calls.length > 0) {
+          setRuntimeConfigSnapshot(workshopPluginConfig({ autonomous: { mode: "off" } }));
+        }
+        request.assertCurrent?.();
+        return {
+          text: await complete(request),
+          provider: request.provider,
+          model: request.model,
+          owner: { kind: "harness", id: "fixture" },
+        };
+      }),
+  });
+
+  const result = await runWorkshopSkillDiet({
+    config: { agents: { defaults: { model: { primary: "fixture/model" } } } },
+    agentId: "main",
+    nowMs: NOW_MS,
+    abortSignal: new AbortController().signal,
+  });
+  expect(result).toBeUndefined();
+  expect(calls).toEqual(["plan"]);
+  expect((await live()).content).toBe(LIVE);
+  expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([]);
+});
+
 it("diets only oversized, settled skills and rotates rejected candidates by day", async () => {
   const small = `${FRONTMATTER}\n# Deploy\n\nBuild only from the exact tag.\n`;
   const { complete, calls, prompts } = scripted({ plan: "I could not do it.", audits: [] });
@@ -337,7 +371,6 @@ it("diets only oversized, settled skills and rotates rejected candidates by day"
     expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([]);
   }
 
-  // Rejected diets keep both candidates eligible, so the selected names must really rotate.
   const other = LIVE.replace("name: deploy", "name: other");
   await seed();
   await seed(other, 2 * DAY_MS, "other");

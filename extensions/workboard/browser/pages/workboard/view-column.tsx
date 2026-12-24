@@ -5,7 +5,10 @@ import { icons } from "../../components/icons.tsx";
 import { workboardLocale } from "../../host.ts";
 import { t } from "../../i18n/index.ts";
 import { createElementRefs } from "../../lib/element-refs.ts";
-import { isActiveWorkboardCard } from "../../lib/workboard/card-state.ts";
+import {
+  isActiveWorkboardCard,
+  matchesWorkboardArchiveFilter,
+} from "../../lib/workboard/card-state.ts";
 import { moveWorkboardCard } from "../../lib/workboard/mutations.ts";
 import type { WorkboardCard, WorkboardStatus } from "../../lib/workboard/types.ts";
 import { matchesAgentScope } from "./agent-filter.ts";
@@ -40,7 +43,6 @@ function dropBeforeCardId(
         return row.dataset.cardId ?? null;
       }
     }
-    // A row's lower half belongs before the next card, excluding the drag source.
     const index = cards.findIndex((card) => card.id === row.dataset.cardId);
     return cards.slice(index + 1).find((card) => card.id !== draggedCardId)?.id ?? null;
   }
@@ -105,7 +107,7 @@ export function WorkboardColumn(input: {
       input.unfilteredCards.some(
         (card) =>
           card.status === input.status &&
-          (state().showArchived || isActiveWorkboardCard(card)) &&
+          matchesWorkboardArchiveFilter(state(), card) &&
           matchesBoardFilter(card, input.options?.boardFilter ?? state().boardFilter) &&
           matchesAgentScope(
             card,
@@ -140,7 +142,6 @@ export function WorkboardColumn(input: {
       aria-haspopup="dialog"
       aria-expanded={state().draftOpen ? "true" : "false"}
       aria-controls={workboardCardModalId}
-      disabled={state().dispatching}
       onClick={() => {
         openCreateModal(state(), input.workboard, input.status);
         input.workboard.onRequestUpdate?.();
@@ -190,7 +191,6 @@ export function WorkboardColumn(input: {
     );
   };
   const restoreToggleFocus = (event: MouseEvent) => {
-    // List toggles retain their DOM node; board toggles are replaced on collapse.
     pendingToggleFocus =
       surface() !== "list" && event.detail === 0 && event.currentTarget instanceof HTMLButtonElement
         ? event.currentTarget
@@ -249,7 +249,6 @@ export function WorkboardColumn(input: {
         if (!(column instanceof HTMLElement)) {
           return;
         }
-        // Moving between cards in the same column keeps that destination active.
         if (event.relatedTarget instanceof Node && column.contains(event.relatedTarget)) {
           return;
         }
@@ -424,7 +423,6 @@ export function WorkboardColumn(input: {
                 {input.cards.length ? (
                   <For each={input.cards} keyed={(card) => card.id}>
                     {(card) => (
-                      // Stable lightweight slots keep window changes from moving focused rows.
                       <div class="workboard-column__slot">
                         <Show when={columnWindow.includes(card().id)}>
                           <div

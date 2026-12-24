@@ -1,14 +1,14 @@
-// POST (512×512 PNG) or DELETE <mount>/pwa-icon with normal Control UI auth.
-// The device header selects a browser storage slot; it is never a credential.
-export const PWA_ICON_MAX_BYTES = 2 * 1024 * 1024;
-export const PWA_ICON_SIZE = 512;
+export const PWA_ICON_MAX_BYTES = 5 * 1024 * 1024;
+export const PWA_ICON_SIZE = 1024;
 export const PWA_ICON_FILES = {
-  512: "icon.png",
+  [PWA_ICON_SIZE]: "icon.png",
+  512: "icon-512.png",
   192: "icon-192.png",
   180: "apple-touch-icon.png",
 } as const;
 export type PwaIconSize = keyof typeof PWA_ICON_FILES;
-export const PWA_ICON_SIZES = [512, 192, 180] as const;
+export const PWA_MANIFEST_ICON_SIZES = [PWA_ICON_SIZE, 512, 192] as const;
+export const PWA_ICON_SIZES = [...PWA_MANIFEST_ICON_SIZES, 180] as const;
 
 export function parsePwaIconRoute(pathname: string, basePath: string) {
   const prefix = `${basePath}/pwa-icon`;

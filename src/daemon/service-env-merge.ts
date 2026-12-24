@@ -2,8 +2,13 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-utils.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
+import { resolveGatewayProfileSuffix } from "./constants.js";
 import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
-import type { GatewayServiceCommandConfig, GatewayServiceEnv } from "./service-types.js";
+import type {
+  GatewayServiceCommandConfig,
+  GatewayServiceEnv,
+  SystemdServiceReadTarget,
+} from "./service-types.js";
 
 export function resolveWindowsServiceCommandProfile(
   command: Pick<GatewayServiceCommandConfig, "programArguments" | "environment">,
@@ -45,7 +50,6 @@ export function resolveWindowsServiceCommandProfile(
 function projectWindowsServiceEnv(
   ...sources: Array<GatewayServiceEnv | undefined>
 ): GatewayServiceEnv {
-  // The effective clone uses canonical keys for CLI projection; captured maps stay untouched.
   return Object.fromEntries(
     Object.entries(mergeProcessEnv(sources, "win32")).map(([key, value]) => [
       key.toUpperCase(),
@@ -55,15 +59,19 @@ function projectWindowsServiceEnv(
 }
 
 export function mergeGatewayServiceEnv(
-  baseEnv: GatewayServiceEnv,
+  env: GatewayServiceEnv,
   command: GatewayServiceCommandConfig | null,
+  target?: SystemdServiceReadTarget,
 ): GatewayServiceEnv {
+  const baseEnv =
+    target?.scope === "system" && !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE)
+      ? { ...env, OPENCLAW_SYSTEMD_UNIT: target.unitName }
+      : env;
   const windows = process.platform === "win32";
-  if (!command) {
+  if (!command || command.foreignServiceAccount !== undefined) {
     return baseEnv;
   }
   const callerEnv = windows ? projectWindowsServiceEnv(baseEnv) : baseEnv;
-  // Installed payloads do not inherit the inspecting CLI's state selectors.
   const payloadEnv = {
     ...callerEnv,
     OPENCLAW_HOME: undefined,
@@ -80,7 +88,6 @@ export function mergeGatewayServiceEnv(
       applyCliProfileEnv({ profile: profile.profile, env: merged });
     }
   }
-  // Payload environment cannot redirect the caller's supervisor bus or account.
   for (const key of [
     "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR",
@@ -99,8 +106,6 @@ export function mergeGatewayServiceEnv(
     "OPENCLAW_SYSTEMD_UNIT",
     "OPENCLAW_WINDOWS_TASK_NAME",
   ]) {
-    // Explicit caller env selects the target service identity; installed command
-    // env may come from a different profile or stale service file.
     const value = callerEnv[key]?.trim();
     if (value) {
       merged[key] = value;

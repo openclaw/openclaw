@@ -1,13 +1,14 @@
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
-import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { getSkillDisplayName, SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
+import "../../../styles/chat/composer-skill-reference.css";
 
 class SkillChip extends WidgetType {
   constructor(
@@ -23,7 +24,7 @@ class SkillChip extends WidgetType {
     const node = document.createElement("span");
     node.className = "chat-composer-skill";
     node.dataset.skillName = this.name;
-    node.append(createIconElement("pencilSparkles", node.ownerDocument), this.label);
+    node.append(createIconElement("sparkles", node.ownerDocument), this.label);
     return node;
   }
   override ignoreEvent() {
@@ -34,20 +35,41 @@ class SkillChip extends WidgetType {
 const noSkillDecorations = {
   ranges: Decoration.none,
   editing: undefined,
-  hasDollar: false,
+  hasSkillSyntax: false,
   plain: true,
   images: false,
   firstContent: -1,
+  leadingEnd: -1,
   maxCommandNameLength: 0,
 };
 
+export function readComposerSkillChips(
+  value: string,
+  editingAt?: number,
+): ComposerSkillReference[] {
+  const leading = /^\s*\/(s_[a-z0-9_]{1,9}_[a-f0-9]{20})(?=\s|$)/u.exec(value);
+  const start = value.search(/\S/u);
+  const end = leading?.[0].length ?? -1;
+  const command = leading
+    ? SLASH_COMMANDS.find(
+        (entry) =>
+          entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
+      )
+    : undefined;
+  return command && (editingAt === undefined || editingAt <= start || editingAt > end)
+    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
+    : readComposerSkillReferences(value, editingAt);
+}
+
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
-  if (!value.includes("$")) {
+  if (!value.includes("$") && !value.includes("/")) {
     return noSkillDecorations;
   }
+  const firstContent = value.search(/\S/u);
+  const leadingEnd = /^\s*\/\S*/u.exec(value)?.[0].length ?? -1;
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
-    readComposerSkillReferences(value).flatMap((reference) => {
+    readComposerSkillChips(value).flatMap((reference) => {
       const { start, end, name, label } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
@@ -59,10 +81,11 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
   return {
     ranges,
     editing,
-    hasDollar: true,
+    hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
     images: value.includes("!["),
-    firstContent: value.search(/\S/u),
+    firstContent,
+    leadingEnd,
     maxCommandNameLength:
       maxCommandNameLength ??
       SLASH_COMMANDS.reduce((max, command) => Math.max(max, command.name.length), 0),
@@ -76,7 +99,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   update(value, transaction) {
     const refreshed = transaction.effects.find((effect) => effect.is(skillCatalogChanged));
     if (refreshed) {
-      if (!value.hasDollar && !transaction.docChanged) {
+      if (!value.hasSkillSyntax && !transaction.docChanged) {
         return value;
       }
       return decorations(transaction.newDoc.toString(), refreshed.value ?? value.editing?.end);
@@ -85,8 +108,6 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const editing = value.editing;
       const head = transaction.newSelection.main.head;
       if (editing && transaction.selection && (head <= editing.start || head > editing.end)) {
-        // Promote only the completed token left by the caret; no document scan or
-        // follow-up transaction is needed for selection and owner echoes.
         return {
           ...value,
           editing: undefined,
@@ -103,20 +124,29 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
       return value;
     }
-    let hasDollar = value.hasDollar;
-    if (!hasDollar) {
-      transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
-        hasDollar ||= inserted.toString().includes("$");
+    if (value.leadingEnd >= 0) {
+      let commandChanged = false;
+      transaction.changes.iterChangedRanges((from) => {
+        commandChanged ||= from <= value.leadingEnd;
       });
-      // Mention-only editing keeps its existing document-read budget.
-      if (!hasDollar) {
+      return commandChanged
+        ? decorations(
+            transaction.newDoc.toString(),
+            transaction.isUserEvent("input.type")
+              ? transaction.state.selection.main.head
+              : undefined,
+          )
+        : value;
+    }
+    if (!value.hasSkillSyntax) {
+      let hasSkillSyntax = false;
+      transaction.changes.iterChanges((_from, _to, _newFrom, _newTo, inserted) => {
+        hasSkillSyntax ||= /[$/]/u.test(inserted.toString());
+      });
+      if (!hasSkillSyntax) {
         return value;
       }
     }
-    // Map ordinary edits. Token and Markdown-structure changes still use the
-    // canonical parser, including combined changes in the resulting document.
-    // Image reference labels can change code interpretation at a distance, so
-    // image-bearing drafts deliberately retain the full parse.
     let reparse = value.images || value.editing !== undefined;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
@@ -128,7 +158,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const line = !value.plain ? doc.lineAt(from) : undefined;
       reparse =
         from <= value.firstContent ||
-        /[$`~\t\\[\]!|]/u.test(removed + added) ||
+        /[$/`~\t\\[\]!|]/u.test(removed + added) ||
         (line !== undefined &&
           (from <= line.from + 4 ||
             /^[ \t]/u.test(line.text) ||
@@ -142,8 +172,6 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
         const start = Math.max(0, from - value.maxCommandNameLength - 2);
         const prefix = doc.sliceString(start, from);
         const boundary = /[^-a-zA-Z0-9_:][-a-zA-Z0-9_:]*$/u.exec(prefix);
-        // A name reaching beyond the window can only resolve if its excess is
-        // all trailing colons, which the canonical parser strips.
         reparse = boundary
           ? boundary[0].startsWith("$")
           : start > 0 && !/[^:]/u.test(prefix.slice(value.maxCommandNameLength));
@@ -156,7 +184,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     return decorations(
       text,
       transaction.isUserEvent("input.type") ? transaction.state.selection.main.head : undefined,
-      value.hasDollar ? value.maxCommandNameLength : undefined,
+      value.hasSkillSyntax ? value.maxCommandNameLength : undefined,
     );
   },
   provide: (field) => [
@@ -165,39 +193,10 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   ],
 });
 
-const skillTheme = EditorView.theme({
-  ".chat-composer-skill > svg": {
-    display: "inline-block",
-    width: "1em",
-    height: "1em",
-    marginInlineEnd: "0.22em",
-    verticalAlign: "calc((1cap - 1em) / 2)",
-    pointerEvents: "none",
-    userSelect: "none",
-    WebkitUserSelect: "none",
-  },
-  ".chat-composer-skill": {
-    display: "inline-block",
-    boxSizing: "border-box",
-    maxWidth: "100%",
-    lineHeight: "normal",
-    borderRadius: "var(--radius-sm)",
-    padding: "0 0.2em",
-    background: "var(--person-reference-bg)",
-    color: "var(--chat-text-link, var(--link))",
-    fontWeight: "550",
-    overflowWrap: "anywhere",
-    cursor: "default",
-    userSelect: "text",
-    WebkitUserSelect: "text",
-  },
-});
-
 export function composerSkillExtension(input: HTMLTextAreaElement) {
   return [
     skillDecorations,
     ViewPlugin.define((view) => ({
-      // Catalog replacement is an explicit invalidation, not per-key polling.
       destroy: subscribeSlashCommands(() => {
         view.dispatch({
           effects: skillCatalogChanged.of(
@@ -208,11 +207,9 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
     })),
     composerAtomicEditing(
       (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
-      // The skill protocol permits text immediately before $, but not inside its name.
       undefined,
-      /^[-a-zA-Z0-9_:]/u,
+      (state, from) => (state.sliceDoc(from, from + 1) === "/" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
       () => !input.disabled && !input.readOnly,
     ),
-    skillTheme,
   ];
 }

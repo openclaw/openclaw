@@ -22,7 +22,6 @@ import { capturePluginLifecycleAuthority } from "../plugins/registry-lifecycle.j
 import type { PluginRecord, PluginRegistry } from "../plugins/registry.js";
 import { catalogOperations, createPluginBrowserCompiler } from "../plugins/runtime-compiler.js";
 import { getPluginRegistryForContext } from "../plugins/runtime.js";
-import { isOpenClawIdPluginVisible } from "../shared/openclaw-id-policy.js";
 import { respondNotFound } from "./control-ui-http-utils.js";
 import {
   controlUiPluginAssetPrefix,
@@ -32,16 +31,17 @@ import {
   CUSTOM_PLUGIN_UI_DISABLED_MESSAGE,
   isControlUiPluginAllowed,
 } from "./control-ui-plugin-policy.js";
+import { normalizeControlUiBasePath } from "./control-ui-shared.js";
 import { prepareControlUiPluginCookieRequest } from "./http-auth-plugin-cookie.js";
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendGatewayAuthFailure, sendMethodNotAllowed } from "./http-common.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import { authorizeOperatorScopesForRequiredScope, READ_SCOPE } from "./method-scopes.js";
+import { authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
+import { SESSION_READ_SCOPE } from "./operator-scopes.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 
 const log = createSubsystemLogger("gateway/control-ui");
 
-const MAX_CONTROL_UI_PLUGINS = 64;
 const MAX_CONTROL_UI_CATALOG_BYTES = 64 * 1024 * 1024;
 const MAX_CONTROL_UI_CATALOG_REVISIONS = 256;
 
@@ -58,8 +58,6 @@ type BrowserPluginState = {
   initialized: boolean;
 };
 
-// Exact backend records retain advertised bytes and browser receipts across unrelated
-// registry publications. Replaced records cannot inherit their predecessor's snapshots.
 const browserPluginStates = new WeakMap<PluginRecord, BrowserPluginState>();
 
 function getActiveBrowserRegistry(): PluginRegistry | null {
@@ -84,7 +82,6 @@ function browserOwners(registry: PluginRegistry): PluginRecord[] {
   return registry.plugins
     .filter(
       (record) =>
-        isOpenClawIdPluginVisible(record.id, getRuntimeConfigSnapshot()) &&
         record.enabled &&
         record.status === "loaded" &&
         record.controlUi &&
@@ -102,19 +99,21 @@ async function snapshotBrowserBuild(
   if (!declaration || !record.rootDir || !isControlUiPluginAllowed(record)) {
     throw new Error("plugin is no longer active");
   }
-  const { entryName, styles, assets, bytes, panelIcon } = await readPluginControlUiAssets(
-    record.rootDir,
-    declaration,
-    {
+  const { entryName, styles, assets, bytes, panelIcon, navigationIcon } =
+    await readPluginControlUiAssets(record.rootDir, declaration, {
       rejectHardlinks: shouldRejectHardlinkedPluginFiles({
         origin: record.origin,
         rootDir: record.rootDir,
       }),
-    },
+    });
+  const revision = pluginControlUiRevision(
+    declaration,
+    uiCapabilities,
+    assets,
+    panelIcon?.dataUrl,
+    navigationIcon?.dataUrl,
   );
-  const revision = pluginControlUiRevision(declaration, uiCapabilities, assets, panelIcon?.dataUrl);
-  const basePath = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath;
-  const prefix = `${controlUiPluginAssetPrefix(record.id, basePath)}${revision}/`;
+  const prefix = `${controlUiPluginAssetPrefix(record.id)}${revision}/`;
   const assetUrl = (name: string) =>
     `${prefix}${name.split("/").map(encodeURIComponent).join("/")}`;
   const modules = new Map(
@@ -129,10 +128,8 @@ async function snapshotBrowserBuild(
     const asset = modules.get(url)!;
     let imports;
     try {
-      // The native compiler reads imports without constructing a JavaScript AST on the Gateway.
       imports = await compile.imports(asset.body.toString("utf8"));
     } catch {
-      // Preloading is optional; parser support must not change browser build admission.
       continue;
     }
     for (const imported of imports) {
@@ -161,6 +158,7 @@ async function snapshotBrowserBuild(
       imports,
       styles: styles.map(assetUrl),
       ...(panelIcon ? { panelIcon: panelIcon.dataUrl } : {}),
+      ...(navigationIcon ? { navigationIcon: navigationIcon.dataUrl } : {}),
       ...(uiCapabilities !== undefined ? { uiCapabilities } : {}),
       ...(hasCanonicalPluginDistribution(record) && record.packageName && record.packageVersion
         ? {
@@ -181,9 +179,6 @@ async function refreshBrowserCatalog(
   reloadManifest = false,
 ): Promise<void> {
   const owners = browserOwners(registry);
-  if (owners.length > MAX_CONTROL_UI_PLUGINS) {
-    throw new Error(`Native Control UI supports at most ${MAX_CONTROL_UI_PLUGINS} active plugins`);
-  }
   if (pluginId && !owners.some((record) => record.id === pluginId)) {
     throw new Error("No active Control UI entrypoint for this plugin");
   }
@@ -200,8 +195,6 @@ async function refreshBrowserCatalog(
       let declaration: PluginManifestControlUi | undefined = record.controlUi;
       let uiCapabilities = record.uiCapabilities;
       if (reloadManifest) {
-        // Explicit UI reload owns a fresh metadata read without replacing the
-        // backend's process-stable manifest, imports, or registration authority.
         const rootDir = record.rootDir;
         if (!rootDir) {
           throw new Error("plugin is no longer active");
@@ -249,7 +242,6 @@ async function refreshBrowserCatalog(
           continue;
         }
       }
-      // Publish complete immutable bytes at once; refused reloads preserve every advertised URL.
       state.revisions.set(revisionKey, build);
       state.build = build;
       delete state.diagnostic;
@@ -267,7 +259,10 @@ async function refreshBrowserCatalog(
   }
 }
 
-function projectBrowserCatalog(registry: PluginRegistry | null): PluginsControlUiCatalog {
+function projectBrowserCatalog(
+  registry: PluginRegistry | null,
+  basePath: string,
+): PluginsControlUiCatalog {
   const active = registry ? browserOwners(registry) : [];
   const plugins = active.flatMap((record) => {
     const build = browserPluginStates.get(record)?.build;
@@ -289,32 +284,42 @@ function projectBrowserCatalog(registry: PluginRegistry | null): PluginsControlU
   const revision = createHash("sha256")
     .update(JSON.stringify({ plugins, diagnostics }))
     .digest("hex");
-  return { revision, plugins, diagnostics };
+  const mountedUrl = (path: string) => `${basePath}${path}`;
+  return {
+    revision,
+    plugins: basePath
+      ? plugins.map((plugin) => ({
+          ...plugin,
+          entryUrl: mountedUrl(plugin.entryUrl),
+          styles: plugin.styles.map(mountedUrl),
+          imports: plugin.imports?.map(mountedUrl),
+        }))
+      : plugins,
+    diagnostics,
+  };
 }
 
 async function loadControlUiPluginCatalog(
   pluginId?: string,
   reloadManifest = false,
+  mount = getRuntimeConfigSnapshot()?.gateway?.controlUi?.basePath,
 ): Promise<PluginsControlUiCatalog> {
+  const basePath = normalizeControlUiBasePath(mount);
   const registry = getPluginRegistryForContext();
   if (!registry) {
     if (pluginId) {
       throw new Error("No active Control UI entrypoint for this plugin");
     }
-    return projectBrowserCatalog(null);
+    return projectBrowserCatalog(null, basePath);
   }
   if (!capturePluginLifecycleAuthority(registry)?.()) {
     throw new Error("plugin registry is no longer active");
   }
   const operation = (catalogOperations.pending ?? Promise.resolve()).then(async () => {
-    // A concurrent backend reload may finish this read against its old record.
-    // The next request selects the new registry; cached bytes never transfer owners.
     await using compile = createPluginBrowserCompiler();
     await refreshBrowserCatalog(compile, registry, pluginId, reloadManifest);
-    return projectBrowserCatalog(registry);
+    return projectBrowserCatalog(registry, basePath);
   });
-  // Serialize the shared byte budget and retained owners across registry publications.
-  // Failed requests own their rejection; later readers wait only for settlement.
   catalogOperations.pending = operation.then(
     () => undefined,
     () => undefined,
@@ -322,16 +327,17 @@ async function loadControlUiPluginCatalog(
   return operation;
 }
 
-/** Explicit UI-only refresh; never imports or replaces backend plugin code. */
-export function reloadControlUiPluginCatalog(pluginId?: string): Promise<PluginsControlUiCatalog> {
-  return loadControlUiPluginCatalog(pluginId, true);
+export function reloadControlUiPluginCatalog(
+  pluginId?: string,
+  basePath?: string,
+): Promise<PluginsControlUiCatalog> {
+  return loadControlUiPluginCatalog(pluginId, true, basePath);
 }
 
-export function listControlUiPluginCatalog(): Promise<PluginsControlUiCatalog> {
-  return loadControlUiPluginCatalog();
+export function listControlUiPluginCatalog(basePath?: string): Promise<PluginsControlUiCatalog> {
+  return loadControlUiPluginCatalog(undefined, false, basePath);
 }
 
-/** A receipt is an observation by one live browser connection, never activation authority. */
 export function reportControlUiPluginActivation(
   client: object,
   report: PluginControlUiActivation,
@@ -371,7 +377,6 @@ export function listControlUiPluginActivations(
   });
 }
 
-/** Authorized content-addressed snapshots stay in the private browser cache across grant renewal. */
 export async function handleControlUiPluginAssetRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -404,9 +409,11 @@ export async function handleControlUiPluginAssetRequest(
     respondNotFound(res);
     return true;
   }
+  const auth = params.getResolvedAuth?.() ?? params.auth;
   const cookieAuth = await prepareControlUiPluginCookieRequest(req, {
     requestPath: pathname,
-    authGeneration: resolveSharedGatewaySessionGeneration(params.auth, params.trustedProxies),
+    auth,
+    authGeneration: resolveSharedGatewaySessionGeneration(auth, params.trustedProxies),
     res,
   });
   if (res.writableEnded || res.destroyed) {
@@ -416,13 +423,20 @@ export async function handleControlUiPluginAssetRequest(
     const grant = cookieAuth.requestAuth.controlUiPluginGrants?.find(
       (candidate) =>
         candidate.pluginId === pluginId &&
-        authorizeOperatorScopesForRequiredScope(READ_SCOPE, candidate.scopes).allowed,
+        authorizeOperatorScopesForRequiredScope(SESSION_READ_SCOPE, candidate.scopes).allowed,
     );
     if (!grant) {
       sendGatewayAuthFailure(res, { ok: false, reason: "unauthorized" });
       return true;
     }
-  } else if (!(await authorizeControlUiReadRequestOrReply({ req, res, ...params }))) {
+  } else if (
+    !(await authorizeControlUiReadRequestOrReply({
+      req,
+      res,
+      ...params,
+      requiredOperatorMethod: "plugins.controlUi.list",
+    }))
+  ) {
     return true;
   }
   const registry = getActiveBrowserRegistry();

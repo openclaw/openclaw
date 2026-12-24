@@ -92,8 +92,6 @@ async function withStatusFixture(
   run: (accountHome: string, print: StatusPrinter) => Promise<void>,
 ): Promise<void> {
   await withTestDir({ prefix: "openclaw-status-install-hints-" }, async (accountHome) => {
-    // The OS account stays fixed when the invocation changes HOME; following HOME
-    // here would make a relocated installation falsely look canonical.
     vi.spyOn(os, "homedir").mockReturnValue(accountHome);
     vi.spyOn(os, "userInfo").mockImplementation(() => ({
       uid: 1000,
@@ -125,8 +123,6 @@ async function withStatusFixture(
         ...overrides(accountHome),
       },
       async () => {
-        // Import under the private home, keeping the real printer, hints, and
-        // policy owners together without invoking status gathering or a manager.
         const { printDaemonStatus } = await import("./status.print.js");
         await run(accountHome, printDaemonStatus);
       },
@@ -189,8 +185,6 @@ async function createStatus(surface: StatusSurface, accountHome: string): Promis
       environment: { OPENCLAW_GATEWAY_TOKEN: SYNTHETIC_TOKEN },
     };
     status.service.command = command;
-    // The embedded-token finding is platform-independent. Windows avoids native
-    // unit/plist inspection and PATH/runtime probes for this non-runtime binary.
     status.service.configAudit = await auditGatewayServiceConfig({
       platform: "win32",
       command,
@@ -217,7 +211,6 @@ function expectProblemAndLogs(output: string, fact: string): void {
 }
 
 beforeEach(() => {
-  // Cached-label fixtures model launchd, regardless of the test runner's host.
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   spyRuntimeLogs(defaultRuntime);
   spyRuntimeErrors(defaultRuntime);
@@ -272,6 +265,9 @@ describe("eligible status recovery", () => {
           };
           print(status, { json: false });
           expect(humanOutput()).toContain(host.message);
+          expect(humanOutput()).toContain(`Host recommendation: ${host.message}`);
+          expect(humanOutput().includes("Service config looks out of date")).toBe(repairable);
+          expect(humanOutput().includes("Service config issue:")).toBe(repairable);
           expect(humanOutput().includes("openclaw gateway install --force")).toBe(repairable);
         },
       );

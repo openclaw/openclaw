@@ -162,6 +162,7 @@ it.each([
   expect(callGateway).toHaveBeenCalledTimes(2);
   expect(callGateway).toHaveBeenNthCalledWith(2, {
     method: "sessions.delete",
+    onDispatch: expect.any(Function),
     params: {
       key: "agent:main:subagent:child",
       agentId: "main",

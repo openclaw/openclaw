@@ -3,7 +3,6 @@ import { parseControlUiUserAvatarPath } from "./control-ui-contract.js";
 import { parseControlUiUserBackgroundPath } from "./control-ui-user-background-route.js";
 import { parsePwaIconRoute } from "./pwa-icon-contract.js";
 
-/** Resource owners stay lazy until their authenticated image route is requested. */
 export const CONTROL_UI_IMAGE_HTTP_ROUTES = [
   [
     ["providerIcon"],
@@ -49,7 +48,6 @@ export const CONTROL_UI_IMAGE_HTTP_ROUTES = [
   ],
 ] as const;
 
-/** The final flag marks install artwork, which is served only when dashboard hosting is enabled. */
 export const CONTROL_UI_USER_IMAGE_HTTP_ROUTES = [
   [
     parseControlUiUserBackgroundPath,

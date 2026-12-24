@@ -1,5 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { removeDirectiveSpan } from "./directive-parsing.js";
+import { removeDirectiveSpan, type DirectiveRemoval } from "./directive-parsing.js";
 
 const INLINE_SIMPLE_COMMAND_RE = /(?<!\S)\/(?:help|commands|whoami|id)(?=$|\s|:)/i;
 const INLINE_STATUS_RE = /(?<!\S)\/status(?=$|\s|:)(?:\s*:)?/i;
@@ -9,7 +9,10 @@ export function getStandaloneSlashCommandName(body: string): string | null {
   return normalizeOptionalLowercaseString(match?.[1]) ?? null;
 }
 
-export function extractInlineSimpleCommand(body?: string): {
+export function extractInlineSimpleCommand(
+  body?: string,
+  onRemove?: DirectiveRemoval,
+): {
   command: string;
   cleaned: string;
 } | null {
@@ -22,28 +25,36 @@ export function extractInlineSimpleCommand(body?: string): {
   }
   const alias = match[0].toLowerCase();
   const command = alias === "/id" ? "/whoami" : alias;
-  const cleaned = removeDirectiveSpan(body, match.index, match.index + match[0].length);
+  const cleaned = removeDirectiveSpan(body, match.index, match.index + match[0].length, onRemove);
   return { command, cleaned };
 }
 
-export function extractStatusDirective(body = ""): {
+export function extractStatusDirective(
+  body = "",
+  onRemove?: DirectiveRemoval,
+): {
   cleaned: string;
   hasDirective: boolean;
 } {
   const match = INLINE_STATUS_RE.exec(body);
   return {
-    cleaned: match ? removeDirectiveSpan(body, match.index, match.index + match[0].length) : body,
+    cleaned: match
+      ? removeDirectiveSpan(body, match.index, match.index + match[0].length, onRemove)
+      : body,
     hasDirective: Boolean(match),
   };
 }
 
-export function stripInlineStatus(body: string): {
+export function stripInlineStatus(
+  body: string,
+  onRemove?: DirectiveRemoval,
+): {
   cleaned: string;
   didStrip: boolean;
 } {
   let cleaned = body;
   for (;;) {
-    const parsed = extractStatusDirective(cleaned);
+    const parsed = extractStatusDirective(cleaned, onRemove);
     if (!parsed.hasDirective) {
       return { cleaned, didStrip: cleaned !== body };
     }

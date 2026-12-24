@@ -1,10 +1,10 @@
 /* @vitest-environment jsdom */
-import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelCatalogResult } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
-import { disposeQuestionPromptState } from "../../app/question-prompt.ts";
 import { buildCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
@@ -15,21 +15,29 @@ import {
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
-import { ChatPaneRuntime } from "./chat-pane-render.ts";
-import { createPaneTestHost } from "./chat-pane.test-support.ts";
 import { refreshChatMetadata, retireChatMetadataRequests } from "./chat-state-refresh.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
-import type { ChatProps } from "./chat-view.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 
-const defaults = { modelProvider: null, model: null, contextTokens: null };
-
 afterEach(async () => {
   await resetComposerFixture();
 });
+
+function createPaneComposer(pane: ReturnType<typeof createRefreshChatPane>["pane"]) {
+  const container = createComposerContainer();
+  const draw = () => {
+    pane.render();
+    const props = pane.chatProps;
+    assert(props);
+    renderComposerInto(container, props);
+    return props;
+  };
+  return { container, draw };
+}
 
 function createRecoveringComposer(draft: string) {
   let recoveryReady = false;
@@ -41,22 +49,21 @@ function createRecoveringComposer(draft: string) {
   state.currentSessionId = null;
   state.chatMessage = draft;
   state.handleSendChat = vi.fn();
-  const container = createComposerContainer();
+  const { container, draw: drawComposer } = createPaneComposer(pane);
   const draw = () => {
-    pane.render();
-    assert(pane.chatProps);
-    renderComposerInto(container, pane.chatProps);
+    const props = drawComposer();
     const input = container.querySelector<HTMLTextAreaElement>("textarea");
     const send = container.querySelector<HTMLButtonElement>(".chat-send-btn--send");
     assert(input);
     assert(send);
-    return { input, send, props: pane.chatProps };
+    return { input, send, props };
   };
   return {
     pane,
     state,
     context,
     container,
+    drawComposer,
     draw,
     finishRecovery: () => {
       recoveryReady = true;
@@ -64,27 +71,28 @@ function createRecoveringComposer(draft: string) {
   };
 }
 
-class SuggestionRecoveryPane extends ChatPaneRuntime {
-  chatProps: ChatProps | undefined;
-
-  initialize({ state, context }: ReturnType<typeof createRefreshChatPane>) {
-    this.state = state;
-    this.context = context;
-    this.connectedClient = state.client;
-    Object.defineProperty(this, "isConnected", { value: true });
-    this.presence.update({
-      presence: [
-        { user: { id: "owner" }, ts: 1 },
-        { user: { id: "viewer" }, ts: 1 },
-      ],
+function createSuggestionComposer(draft: string) {
+  const fixture = createRecoveringComposer(draft);
+  const { pane, state } = fixture;
+  const client = state.client;
+  assert(client);
+  Object.defineProperties(pane, {
+    connectedClient: { value: client, writable: true },
+    isConnected: { value: true },
+  });
+  const mockSuggestion = () =>
+    vi.spyOn(client, "request").mockResolvedValue({
+      suggestion: {
+        id: "suggestion-1",
+        sessionKey: state.sessionKey,
+        agentId: "main",
+        author: { type: "human", id: "viewer", label: "Viewer" },
+        text: draft,
+        createdAt: 1,
+        state: "pending",
+      },
     });
-    onTestFinished(() => disposeQuestionPromptState(this.questionPromptState));
-  }
-
-  protected override renderChatPaneLayout({ chatProps }: { chatProps: ChatProps }) {
-    this.chatProps = chatProps;
-    return null;
-  }
+  return { ...fixture, mockSuggestion };
 }
 
 it.each([
@@ -158,7 +166,6 @@ it("keeps ordinary input usable while the initial placement turn is pending", ()
 
 it("explains an unresolved initial turn while offline without blocking the outbox", () => {
   const { state, container, draw } = createRecoveringComposer("Queue this follow-up");
-  // An established account keeps its offline outbox owner while disconnected.
   assert(state.client);
   Object.defineProperty(state.client, "offlineRecoveryScope", { get: () => "account:offline" });
   state.hasPendingInitialTurn = () => true;
@@ -166,7 +173,7 @@ it("explains an unresolved initial turn while offline without blocking the outbo
   try {
     const { input, send } = draw();
     expect(container.querySelector(".agent-chat__composer-status-band")?.textContent).toBe(
-      "The first message is unresolved. Reconnect if needed, then review it before sending another.",
+      "Follow-ups are on hold. Check the first message.",
     );
     expect(input.disabled).toBe(false);
     expect(send.disabled).toBe(false);
@@ -178,44 +185,28 @@ it("explains an unresolved initial turn while offline without blocking the outbo
 it.each(["Keep this suggestion", "/stop"])(
   "keeps suggestion submission independent of chat recovery: %s",
   async (draft) => {
-    const fixture = createRecoveringComposer(draft);
-    const { state, context, container } = fixture;
+    const { pane, state, context, container, drawComposer, mockSuggestion } =
+      createSuggestionComposer(draft);
     state.sessionKey = "agent:main:suggestion-recovery";
-    const pane = createPaneTestHost("openclaw-suggestion-recovery-test", SuggestionRecoveryPane);
-    pane.initialize(fixture);
+    pane.presence.update({
+      presence: [
+        { user: { id: "owner" }, ts: 1 },
+        { user: { id: "viewer" }, ts: 1 },
+      ],
+    });
     const features = context.gateway.snapshot.hello?.features;
     assert(features?.methods);
     features.methods = [...features.methods, "session.suggestions.add", "session.suggestions.list"];
-    state.sessionsResult = {
-      ts: 1,
-      path: "",
-      count: 1,
-      defaults,
-      sessions: [
-        { key: state.sessionKey, kind: "direct", visibility: "suggest", sharingRole: "viewer" },
-      ],
-    };
-    assert(state.client);
+    state.sessionsResult = sessionsResult([
+      { key: state.sessionKey, kind: "direct", visibility: "suggest", sharingRole: "viewer" },
+    ]);
     try {
-      pane.render();
-      const props = pane.chatProps;
-      assert(props);
-      renderComposerInto(container, props);
+      const props = drawComposer();
       const send = container.querySelector<HTMLButtonElement>(".chat-send-btn--send");
       assert(send);
       expect(props.suggestionComposer).toBe(true);
       expect(send.disabled).toBe(false);
-      const request = vi.spyOn(state.client, "request").mockResolvedValue({
-        suggestion: {
-          id: "suggestion-1",
-          sessionKey: state.sessionKey,
-          agentId: "main",
-          author: { type: "human", id: "viewer", label: "Viewer" },
-          text: draft,
-          createdAt: 1,
-          state: "pending",
-        },
-      });
+      const request = mockSuggestion();
       await props.onSend();
       expect(request).toHaveBeenCalledExactlyOnceWith("session.suggestions.add", {
         sessionKey: state.sessionKey,
@@ -232,51 +223,30 @@ it.each(["Keep this suggestion", "/stop"])(
 it.each(["send", "suggest", "read"] as const)(
   "routes invited %s composition with one identity and read-only scope",
   async (access) => {
-    const fixture = createRecoveringComposer("Review the plan");
-    fixture.finishRecovery();
-    const { state, context, container } = fixture;
-    const pane = createPaneTestHost("openclaw-suggestion-recovery-test", SuggestionRecoveryPane);
-    pane.initialize(fixture);
+    const { pane, state, context, container, drawComposer, mockSuggestion, finishRecovery } =
+      createSuggestionComposer("Review the plan");
+    finishRecovery();
     pane.presence.update({ presence: [{ user: { id: "viewer" }, ts: 1 }] });
     context.gateway.snapshot.hello = sessionMutationGatewayHello(["operator.sessions.read"]);
     const hello = context.gateway.snapshot.hello;
-    assert(hello.auth && hello.features?.methods && state.client);
+    assert(hello.auth && hello.features?.methods);
     hello.auth.sessionCap = "invited";
     hello.features.methods.push("session.suggestions.add", "session.suggestions.list");
-    state.sessionsResult = {
-      ts: 1,
-      path: "",
-      count: 1,
-      defaults,
-      sessions: [
-        {
-          key: state.sessionKey,
-          kind: "direct",
-          visibility: "shared",
-          invitedAccess: access,
-          invitedPermission: access === "send" ? "guarded" : undefined,
-          sharingRole: access === "send" ? "member" : "viewer",
-          permissionMode: "workspace",
-          createdActor: { type: "human", id: "owner", label: "Morgan" },
-        },
-      ],
-    };
-    const request = vi.spyOn(state.client, "request").mockResolvedValue({
-      suggestion: {
-        id: "suggestion-1",
-        sessionKey: state.sessionKey,
-        agentId: "main",
-        text: "Review the plan",
-        author: { type: "human", id: "viewer" },
-        createdAt: 1,
-        state: "pending",
+    state.sessionsResult = sessionsResult([
+      {
+        key: state.sessionKey,
+        kind: "direct",
+        visibility: "shared",
+        invitedAccess: access,
+        invitedPermission: access === "send" ? "guarded" : undefined,
+        sharingRole: access === "send" ? "member" : "viewer",
+        permissionMode: "workspace",
+        createdActor: { type: "human", id: "owner", label: "Morgan" },
       },
-    });
+    ]);
+    const request = mockSuggestion();
     try {
-      pane.render();
-      const props = pane.chatProps;
-      assert(props);
-      renderComposerInto(container, props);
+      const props = drawComposer();
       const input = container.querySelector<HTMLTextAreaElement>("textarea");
       expect(input?.disabled).toBe(access === "read");
       if (access === "send") {
@@ -327,15 +297,10 @@ it.each([
     sharingRole: "owner",
     sendDisabledReason: reason,
   };
-  state.sessionsResult = { ts: 1, path: "", count: 1, defaults, sessions: [row] };
+  state.sessionsResult = sessionsResult([row]);
   state.chatMessage = "Keep this draft";
   state.handleSendChat = vi.fn();
-  const container = createComposerContainer();
-  const draw = () => {
-    pane.render();
-    assert(pane.chatProps);
-    renderComposerInto(container, pane.chatProps);
-  };
+  const { container, draw } = createPaneComposer(pane);
   try {
     draw();
     const input = container.querySelector<HTMLTextAreaElement>("textarea");
@@ -422,15 +387,9 @@ it.each([
     );
     state.sessionKey = "agent:main:choice";
     context.agents.state.agentsList = makeBootRoster({ scope: "global" });
-    state.sessionsResult = {
-      ts: 1,
-      path: "",
-      count: 1,
-      defaults,
-      sessions: [
-        { key: state.sessionKey, kind: "direct", model: storedModel, modelProvider: "example" },
-      ],
-    };
+    state.sessionsResult = sessionsResult([
+      { key: state.sessionKey, kind: "direct", model: storedModel, modelProvider: "example" },
+    ]);
     state.sessions.state.modelOverrides = { [state.sessionKey]: override };
     state.chatModelCatalog = [{ id: "custom", name: "Custom model", provider: "example" }];
     state.chatModelCatalogInitialized = true;
@@ -467,33 +426,26 @@ it.each([
       scope: "global",
       agents: [{ id: "main", model: cachedDefault ? { primary: "example/cached-default" } : {} }],
     };
-    state.sessionsResult = {
-      ts: 1,
-      path: "",
-      count: 1,
-      defaults: cachedDefault
-        ? { ...defaults, model: "cached-default", modelProvider: "example" }
-        : defaults,
-      sessions: [
-        {
-          key: state.sessionKey,
-          kind: "direct",
-          model: "primary-model",
-          modelProvider: "example",
-          modelOverrideSource: "user",
-        },
-      ],
-    };
+    state.sessionsResult = sessionsResult([
+      {
+        key: state.sessionKey,
+        kind: "direct",
+        model: "primary-model",
+        modelProvider: "example",
+        modelOverrideSource: "user",
+      },
+    ]);
+    if (cachedDefault) {
+      state.sessionsResult.defaults = {
+        model: "cached-default",
+        modelProvider: "example",
+        contextTokens: null,
+      };
+    }
     const historyRow = state.sessionsResult.sessions[0];
     state.handleSendChat = vi.fn();
     const pending = refreshChatMetadata(state);
-    const container = createComposerContainer();
-    const draw = () => {
-      pane.render();
-      assert(pane.chatProps);
-      renderComposerInto(container, pane.chatProps);
-      return pane.chatProps;
-    };
+    const { container, draw } = createPaneComposer(pane);
     try {
       const initial = draw();
       await waitForSolid(() =>
@@ -580,13 +532,9 @@ describe("subagent composer", () => {
   it("keeps a spawned persistent dashboard session editable", () => {
     const { pane, state } = createRefreshChatPane();
     state.sessionKey = "agent:main:dashboard:01234567-89ab-cdef-0123-456789abcdef";
-    state.sessionsResult = {
-      ts: 1,
-      path: "",
-      count: 1,
-      defaults,
-      sessions: [{ key: state.sessionKey, kind: "direct", spawnedBy: "agent:main:parent" }],
-    };
+    state.sessionsResult = sessionsResult([
+      { key: state.sessionKey, kind: "direct", spawnedBy: "agent:main:parent" },
+    ]);
     state.chatMessage = "Continue this work";
     pane.render();
     const container = createComposerContainer();
@@ -611,21 +559,15 @@ describe("subagent composer", () => {
       installTranscriptDomMocks();
       const { pane, state, context } = createRefreshChatPane();
       state.sessionKey = key;
-      state.sessionsResult = {
-        ts: 1,
-        path: "",
-        count: "row" in scenario ? 1 : 0,
-        defaults,
-        sessions: "row" in scenario ? [{ key, kind: "direct", ...scenario.row }] : [],
-      };
+      state.sessionsResult = sessionsResult(
+        "row" in scenario ? [{ key, kind: "direct", ...scenario.row }] : [],
+      );
       state.chatLoading = false;
       state.chatMessages = [
-        {
-          role: "assistant",
-          content: "The workspace review is complete.",
-          timestamp: 1_000,
-          __openclaw: { id: "review-result", seq: 1 },
-        },
+        nativeMessage("assistant", "The workspace review is complete.", 1_000, {
+          id: "review-result",
+          seq: 1,
+        }),
       ];
       const container = document.body.appendChild(createComposerContainer());
       try {
@@ -680,7 +622,7 @@ describe("subagent composer", () => {
       };
       state.sessionKey = child.key;
       const sessions = lineage ? (parentLoaded ? [parent, child] : [child]) : [];
-      state.sessionsResult = { ts: 2, path: "", count: sessions.length, defaults, sessions };
+      state.sessionsResult = sessionsResult(sessions, 2);
       state.chatMessage = "Retained draft";
       pane.onPaneSessionChange = vi.fn();
       state.handleSendChat = vi.fn();
@@ -704,6 +646,9 @@ describe("subagent composer", () => {
       const banner = container.querySelector(".agent-chat__disabled-banner");
       const navigate = banner?.querySelector<HTMLButtonElement>("button");
       expect(navigate?.disabled).toBe(lineage === null);
+      expect(navigate?.getAttribute("title")).toBe(
+        lineage === null ? "OpenClaw doesn’t have a link to the parent session." : null,
+      );
       if (parentLoaded) {
         expect(banner?.textContent).toContain("Investigation request");
         navigate?.click();
@@ -720,12 +665,8 @@ describe("subagent composer", () => {
         connected ? createGatewayBrowserClientFixture() : undefined,
       );
       state.sessionKey = "agent:main:fork";
-      state.sessionsResult = {
-        ts: 0,
-        path: "",
-        count: 1,
-        defaults,
-        sessions: [
+      state.sessionsResult = sessionsResult(
+        [
           {
             key: state.sessionKey,
             kind: "direct",
@@ -733,7 +674,8 @@ describe("subagent composer", () => {
             parentSessionKey: "agent:main:parent",
           },
         ],
-      };
+        0,
+      );
       state.chatLoading = false;
       state.chatModelCatalogInitialized = true;
       state.chatMessage = "Keep this draft";
@@ -753,7 +695,9 @@ describe("subagent composer", () => {
           return button;
         });
         reply!.click();
+        expect(state.chatReplyTarget?.text).toBe("Review complete.");
         draw();
+        await import("./components/chat-composer-reply-preview.tsx");
         await waitForSolid(() =>
           expect(container.querySelector(".chat-reply-preview__text")?.textContent).toBe(
             "Review complete.",

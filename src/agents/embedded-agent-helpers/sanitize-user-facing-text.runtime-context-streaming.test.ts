@@ -9,7 +9,6 @@ import {
 import * as runtimeContext from "../internal-runtime-context.js";
 import { userFacingTextFilters } from "./sanitize-user-facing-text.js";
 
-// Keep the spy for the whole module: filter arrays cache their transforms.
 const scrub = vi.spyOn(runtimeContext, "stripInternalRuntimeContext");
 const begin = runtimeContext.INTERNAL_RUNTIME_CONTEXT_BEGIN;
 const end = runtimeContext.INTERNAL_RUNTIME_CONTEXT_END;
@@ -37,7 +36,6 @@ it.each([
 ] as const)(
   "does not scrub the whole reply for ordinary English streamed text after %s replacement",
   (_label, initial) => {
-    // Regression: an ordinary "o" activated whole-reply scans after subscriber replacement.
     const sentence =
       "The quick brown fox jumps over the lazy dog while the operator reviews one more log line. ";
     const source = sentence
@@ -84,7 +82,6 @@ it.each([1, 2, 3, 5, 7])(
   "matches the canonical hold for indented delimiters at %i-character deltas",
   (size) => {
     const source = privateBlock("Intro.", "Outro.", "   ");
-    // The runtime filter alone, so no upstream stage can mask a missing hold.
     const stream = createTextProjection(userFacingTextFilters(false, true));
     const normalize = (text: string) => text.replace(/[ \t\r\n]+$/u, "");
 
@@ -128,7 +125,6 @@ it.each([1, 3, 5, 7])(
 );
 
 it.each([1, 3, 7])("keeps a carrier reflowed across 257 spaces at %i-character deltas", (size) => {
-  // Long Unicode whitespace must not evict the carrier prefix from the bounded probe.
   for (const pad of [" ", "\u00A0"]) {
     const spaces = pad.repeat(257);
     const source = [
@@ -142,7 +138,6 @@ it.each([1, 3, 7])("keeps a carrier reflowed across 257 spaces at %i-character d
 });
 
 it("scrubs a private block that opens a coalesced delta larger than the probe tail", () => {
-  // Inspect the whole incoming chunk, not only the retained probe tail.
   const stream = createAssistantVisibleStreamText();
   stream.replace("");
 

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { SHARED_AUTH_STORE_STATE_KEY } from "../../agents/auth-profiles/sqlite-json.js";
+import { SHARED_AUTH_STORE_STATE_KEY } from "../../agents/auth-profiles/path-resolve.js";
 import { writePersistedAuthProfileStoreRaw } from "../../agents/auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { getActiveSecretsRuntimeSnapshot } from "../../secrets/runtime.js";
@@ -64,7 +64,6 @@ it("publishes saved credentials and persisted removals before acknowledging an a
   await expect(client.request("models.authStatus", { agentId: "main" })).resolves.toEqual(
     expect.objectContaining({ providers: expect.any(Array) }),
   );
-  // Change durable ownership without updating the pinned shared-store location.
   writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
   runOpenClawStateWriteTransaction((database) => {
     writePersistedAuthProfileStoreRaw(

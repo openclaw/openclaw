@@ -10,7 +10,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Control UI queued startup wait" });
 
 suite.define(() => {
-  it("presents a slow send immediately without routine delivery status", async () => {
+  it("keeps the ordinary footer on a slow send until acceptance", async () => {
     await suite.withPage({ viewport: { height: 800, width: 1200 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, { historyMessages: [] });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
@@ -34,8 +34,9 @@ suite.define(() => {
           await takeControlUiViewportScreenshot(page, page.locator(".shell"), [prompt, working]),
         );
       }
+      await page.waitForTimeout(600);
       expect(await prompt.locator(".chat-send-status").count()).toBe(0);
-      await expect.poll(() => prompt.locator("time").count()).toBe(1);
+      expect(await prompt.locator("time").count()).toBe(1);
       await gateway.resolveDeferred("chat.send", { status: "started", runId });
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
       expect(await prompt.locator(".chat-send-status").count()).toBe(0);
@@ -122,9 +123,9 @@ suite.define(() => {
           });
           await expect.poll(() => statusText.textContent()).toBe("Preparing reply");
           await stop.click();
-          expect((await gateway.waitForRequest("chat.abort")).params).toMatchObject({
-            sessionKey,
-            runId,
+          expect((await gateway.waitForRequest("sessions.abort")).params).toEqual({
+            key: sessionKey,
+            userInitiated: true,
           });
         }
       });

@@ -130,17 +130,18 @@ it("keeps legacy lease inspection out of the file-lock heartbeat", () => {
   expect(files).not.toContain("src/infra/node-sqlite.ts");
 });
 
+it("keeps oMLX default projection independent of bundled thinking-profile ownership", () => {
+  const files = collectRuntimeImportClosure(process.cwd(), ["src/config/omlx-model-defaults.ts"]);
+  expect(files).not.toContain("src/plugins/provider-manifest-defaults.ts");
+});
+
 it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const components = readFileSync(wrapperInventory, "utf8").trim().split("\n");
   const stale = components.filter((file) => !existsSync(file)).toSorted();
-  // scripts/pr archives all of pr-lib implicitly. Other inventory entries also
-  // seed the graph: shell-launched helpers and workers are not ordinary imports.
   const closure = collectRuntimeImportClosure(process.cwd(), [
     ...filesUnder("scripts/pr-lib"),
     ...components.filter((file) => existsSync(file)),
   ]);
-  // Forked children resolve through the process manifest, not an import edge. Wrapper
-  // processes never select PostgreSQL, so its bridge (and unpinned pg) stays unextracted.
   const entrypoints = new Map(Object.entries(createRuntimeProcessEntrypoints(import.meta.url)));
   entrypoints.delete("postgresBridge");
   const forked = closure.flatMap((file) =>
@@ -155,7 +156,6 @@ it("keeps the PR wrapper inventory closed over runtime imports", () => {
   const missing = [...new Set([...closure, ...forked])].filter(
     (file) => !file.startsWith("scripts/pr-lib/") && !extracted.has(file),
   );
-  // Existing assets can be path-loaded; only absent inventory paths are stale.
   const diagnostic = [
     "The trusted-anchor PR wrapper extracts only scripts/pr, scripts/pr-lib, and its inventory.",
     `Missing runtime imports (add to ${wrapperInventory}):\n${missing.join("\n")}`,
@@ -409,7 +409,6 @@ itPosix.each([
     git(root, "init", "-b", "main", canonical);
     git(canonical, "remote", "add", "origin", origin);
     const wrapper = join(canonical, "scripts/pr");
-    // Workflow policy is historical; bootstrap authority comes from the later main commit.
     writeFixture(canonical, {
       "scripts/pr":
         '#!/bin/bash\n# OPENCLAW_PR_ANCHOR_REPO_ROOT\nexec node "$(dirname "$0")/pr-lib/legacy-entry.mjs"\n',
@@ -556,7 +555,6 @@ it("reuses overlapping runtime edges only within the same native snapshot", () =
   expect(graph.collect(["entry.mts"])).toEqual(["entry.mts", "leaf.mts", "shared.mts"]);
   expect(requests() - beforeReuse).toBe(measurementOverhead);
 
-  // Admitting a root replaces the compiler snapshot; old edge answers must be discarded.
   graph.dependencies("extra.mts");
   const beforeRefresh = requests();
   expect(graph.collect(["entry.mts"])).toEqual(["entry.mts", "leaf.mts", "shared.mts"]);
@@ -646,6 +644,22 @@ it("resolves runtime aliases and import/require conditions without following dec
   );
 });
 
+it("keeps fixed cron validation and participant limits off the TypeBox runtime", () => {
+  const roots = [
+    "src/cron/automation-result.ts",
+    "src/cron/persisted-shape.ts",
+    "src/config/sessions/session-entry-provenance.ts",
+  ];
+  using graph = createRuntimeImportGraph(process.cwd(), roots);
+  const heavyImports = graph.collect(roots).flatMap((file) =>
+    graph
+      .dependencies(file)
+      .filter(({ specifier }) => specifier === "typebox" || specifier === "typebox/value")
+      .map(({ specifier }) => `${file} -> ${specifier}`),
+  );
+  expect(heavyImports).toEqual([]);
+});
+
 const sessionMemoryOwners: string[] = [
   "src/config/sessions/session-actor-memory.ts",
   "src/config/sessions/session-actor-memory-owner.ts",
@@ -653,15 +667,6 @@ const sessionMemoryOwners: string[] = [
 ];
 
 const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
-  [
-    "persisted operator recovery schemas",
-    ["src/gateway/operator-run-recovery-source.codec.ts", "src/cron/store/read-only.worker.ts"],
-    [
-      "src/config/zod-schema.gateway.ts",
-      "src/config/zod-schema.root-support.ts",
-      "src/config/zod-schema.memory-search.ts",
-    ],
-  ],
   [
     "operator role policy",
     ["src/gateway/operator-role-policy.ts"],
@@ -757,6 +762,11 @@ const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
       "src/config/sessions/session-cold-storage-source-guard.worker.ts",
       "src/config/sessions/session-source-predicate.worker.ts",
     ],
+  ],
+  [
+    "agent database read-only access",
+    ["src/state/openclaw-agent-db-readonly.ts"],
+    ["src/state/openclaw-agent-db-schema.ts", "src/state/openclaw-agent-db-schema-helpers.ts"],
   ],
   [
     "cold archive preparation",

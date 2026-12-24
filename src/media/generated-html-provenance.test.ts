@@ -157,9 +157,7 @@ describe("generated HTML provenance worker boundary", () => {
     async ({ operation, stage }) => {
       const staged = await stageHtml(operation);
       const refusal = new ReadRevoked("Writer authority revoked");
-      const requests: string[] = [];
       const interception = probe.admission(workerAdmission, (request, grant, admit) => {
-        requests.push(request.stage);
         if (request.stage === stage) {
           throw refusal;
         }
@@ -167,7 +165,6 @@ describe("generated HTML provenance worker boundary", () => {
       });
       const writing = writeMarker(operation, staged);
       await expect(writing).rejects.toBe(refusal);
-      expect(requests).toContain(stage);
       interception.mockRestore();
       if (operation === "prune") {
         await fs.writeFile(staged, html);

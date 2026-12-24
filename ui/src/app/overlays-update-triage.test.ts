@@ -88,7 +88,8 @@ it("keeps a failure passive across events, refreshes, access changes, and reload
       failure: { step: "build", detail: "Disk is full" },
     },
   });
-  expect(overlays.snapshot.updateStatusBanner?.text).toContain("Disk is full");
+  expect(overlays.snapshot.updateStatusBanner?.text).not.toContain("Disk is full");
+  expect(overlays.snapshot.updateStatusBanner?.text).toContain("Couldn’t build the update");
   expect([admission.admit(), admission.admit()]).toEqual([true, false]);
   harness.emitEvent("update.run.changed", run);
   await overlays.refreshUpdateStatus();

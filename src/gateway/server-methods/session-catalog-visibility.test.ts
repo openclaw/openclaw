@@ -14,6 +14,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 type TestPluginRegistry = Omit<PluginRegistry, "sessionCatalogs"> & {
   sessionCatalogs: Array<{ provider: SessionCatalogProvider }>;
@@ -66,6 +67,7 @@ const { sessionCatalogHandlers } = await import("./session-catalog.js");
 let sessionEntries: Array<{ sessionKey: string; entry: Partial<SessionEntry> }> = [];
 let config: Record<string, unknown>;
 const projections = new Set<ReturnType<typeof createSessionRowProjectionFixture>>();
+const storePath = "/synthetic/catalog-visibility.sqlite";
 
 afterEach(() => {
   projections.forEach((projection) => projection.dispose());
@@ -137,14 +139,10 @@ function locator(threadId: string, extra: Record<string, unknown> = {}) {
 }
 
 function expectForbidden(respond: ReturnType<typeof vi.fn>, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: ErrorCodes.FORBIDDEN,
-      ...(message ? { message } : {}),
-    }),
-  );
+  expectRpcError(respond, {
+    code: ErrorCodes.FORBIDDEN,
+    ...(message ? { message } : {}),
+  });
 }
 
 function expectCatalog(respond: ReturnType<typeof vi.fn>, listedHost: ReturnType<typeof host>) {
@@ -183,6 +181,7 @@ async function call(
   setRuntimeConfigSnapshot(config);
   const projection = createSessionRowProjectionFixture({
     cfg: config,
+    storePath,
     store: Object.fromEntries(
       sessionEntries.map(({ sessionKey, entry }) => [
         sessionKey,
@@ -423,7 +422,7 @@ describe("session catalog caller visibility", () => {
       canonicalKey: "agent:main:other",
       storeKey: "agent:main:other",
       storeKeys: ["agent:main:other"],
-      storePath: "",
+      storePath,
       entry: {
         sessionId: "agent:main:other",
         updatedAt: 1,

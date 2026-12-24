@@ -38,13 +38,10 @@ function decodeFingerprints(blob: Uint8Array, reference: string, fileCount?: num
     ) {
       return bytes;
     }
-  } catch {
-    // Fingerprints are a performance hint. Corrupt or unsupported blobs must hash all files.
-  }
+  } catch {}
   return undefined;
 }
 
-/** Btrfs cloning preserves file identities; only the device and directory-only baseline change. */
 export function rebindClonedWorkspaceFingerprints(
   blob: Uint8Array | null | undefined,
   manifestRef: string,
@@ -60,7 +57,6 @@ export function rebindClonedWorkspaceFingerprints(
   return resolveZstdCodec().compress(bytes);
 }
 
-/** Fingerprints belong to one scan and projection root; tree packs never carry stat facts. */
 export function prepareLocalWorkspaceFingerprints(
   records: FileRecords,
   treeRef: string,
@@ -97,8 +93,6 @@ export function prepareLocalWorkspaceFingerprints(
         allReusable = false;
         return undefined;
       }
-      // Live non-racy stat fields must match the accepted tree's slot. Content
-      // reuse never skips either traversal or the owner's pending recovery gates.
       if (
         sourceDevice(stats.dev) === device &&
         stats.ino === decoded.readBigUInt64LE(offset) &&
@@ -112,10 +106,7 @@ export function prepareLocalWorkspaceFingerprints(
       allReusable = false;
       return undefined;
     },
-    // A hashed read can establish eligibility after discovery's earlier timestamp.
     observe(this: void, entryPath: string, identity: string, reusable?: boolean) {
-      // Reused nodes are already observed by reuseFile; only hashed reads need
-      // serialized identities, which may be newer than discovery's initial stat.
       allReusable = false;
       reused.delete(entryPath);
       changed.set(entryPath, { identity, reusable });
@@ -124,11 +115,11 @@ export function prepareLocalWorkspaceFingerprints(
       currentRecords: FileRecords,
       currentTreeRef: string,
       invalidatedPaths?: ReadonlySet<string>,
+      judgedAtMs = scanStartedAtMs,
     ) {
       if (invalidatedPaths && !decoded) {
         return null;
       }
-      // Every file matched its exact non-racy slot; the stored blob is already the publication.
       if (currentTreeRef === treeRef && allReusable && reused.size === paths.length) {
         return storedBlob;
       }
@@ -178,24 +169,19 @@ export function prepareLocalWorkspaceFingerprints(
         }
         const observed = changed.get(entryPath);
         if (!observed) {
-          if (invalidatedPaths) {
-            // An applied path needs a fresh identity; unchanged target slots keep their own stats.
-            bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
-            continue;
-          }
-          return null;
+          bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
+          continue;
         }
         const fields = observed.identity.split(":");
         const statDev = sourceDevice(BigInt(fields[1]!));
         dev ??= statDev;
-        // One header cannot describe files spanning devices. Those scans stay correct by hashing.
         if (statDev !== dev) {
           return null;
         }
         const ctimeNs = BigInt(fields[5]!);
         bytes.writeBigUInt64LE(BigInt(fields[2]!), targetOffset);
         bytes.writeBigInt64LE(
-          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, scanStartedAtMs))
+          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, judgedAtMs))
             ? ctimeNs
             : RACY_CTIME_NS,
           targetOffset + 8,

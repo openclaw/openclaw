@@ -56,6 +56,56 @@ suite.define(() => {
     );
   });
 
+  it("paints the leading focus edge of Labs help when enlarged phone text wraps the link", async () => {
+    await suite.withPage(
+      { ...options, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          methodResponses: { "config.get": configSnapshot({}, "labs-focus") },
+        });
+        await page.goto(suite.server.baseUrl + "settings/general");
+        const typography = page.locator("#settings-appearance-typography");
+        await typography.locator(".settings-segmented__btn").filter({ hasText: "140%" }).click();
+        await expect
+          .poll(() => typography.locator(".settings-segmented__input:checked").inputValue())
+          .toBe("140");
+        await page.goto(suite.server.baseUrl + "settings/labs");
+        const labs = page.locator("openclaw-labs-page");
+        const link = labs.getByRole("link", { name: "Learn more" });
+        const decision = labs.getByRole("switch", { name: "Decision assistance" });
+        await decision.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        // Keep the wrapping fixture's content width equal with classic and overlay scrollbars.
+        const gutter = await page.locator("main.content").evaluate((content) => {
+          const style = getComputedStyle(content);
+          return (
+            content.getBoundingClientRect().width -
+            content.clientWidth -
+            Number.parseFloat(style.borderLeftWidth) -
+            Number.parseFloat(style.borderRightWidth)
+          );
+        });
+        await page.setViewportSize({ width: 390 + gutter, height: 844 });
+        const strip = await link.evaluate((anchor) => {
+          const bounds = anchor.getBoundingClientRect();
+          const header = anchor.closest(".content-header")!.getBoundingClientRect();
+          return {
+            left: bounds.left,
+            headerLeft: header.left,
+            y: Math.round(bounds.top + bounds.height / 2),
+          };
+        });
+        expect(strip.left).toBe(strip.headerLeft);
+        const clip = { x: Math.round(strip.left) - 4, y: strip.y, width: 2, height: 2 };
+        const resting = await page.screenshot({ clip, animations: "disabled" });
+        await decision.focus();
+        await decision.press("Shift+Tab");
+        expect(await link.evaluate((anchor) => anchor.matches(":focus-visible"))).toBe(true);
+        expect(await page.screenshot({ clip, animations: "disabled" })).not.toEqual(resting);
+      },
+    );
+  });
+
   it("keeps Labs decision readiness distinct and recovers a rejected save", async () => {
     await suite.withPage(options, async ({ page }) => {
       const saved = configSnapshot(
@@ -107,8 +157,10 @@ suite.define(() => {
           ],
         },
       });
-      const alert = page.locator("openclaw-labs-page").getByRole("alert");
-      await alert.waitFor();
+      const failure = page
+        .getByRole("status")
+        .filter({ hasText: "Synthetic settings write refused" });
+      await failure.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const artifacts = createControlUiE2eArtifactDir("labs-save-readiness-review");
         const frame = await takeControlUiScreenshotFrame(page, row, [row], {
@@ -121,9 +173,8 @@ suite.define(() => {
       expect(await row.textContent()).not.toContain("Couldn’t load this setting");
       await expect.poll(() => toggle.isChecked()).toBe(true);
       await gateway.deferNext("config.patch");
-      await toggle.uncheck();
+      await failure.getByRole("button", { name: "Retry" }).click();
       await gateway.waitForRequest("config.patch", { after: 1 });
-      await expect.poll(() => alert.count()).toBe(0);
       const updated = configSnapshot(
         { agents: { defaults: { experimental: { decisionAssistance: false } } } },
         "labs-review-2",
@@ -132,6 +183,8 @@ suite.define(() => {
       await gateway.resolveDeferred("config.patch", { ok: true, ...updated });
       await expect.poll(() => toggle.isChecked()).toBe(false);
       await expect.poll(() => toggle.getAttribute("aria-disabled")).not.toBe("true");
+      await failure.waitFor({ state: "hidden" });
+      expect(await page.locator("openclaw-labs-page").getByRole("alert").count()).toBe(0);
       expect(await gateway.getRequests("config.patch")).toHaveLength(2);
     });
   });

@@ -11,16 +11,15 @@ import {
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("uses the saved picture for installation across reloads without changing the browser tab icon", async () => {
+  it("keeps restored install links separate from the live Home Screen, tab and manifest", async () => {
     await suite.withPage(
       { serviceWorkers: "block", viewport: { width: 1280, height: 800 }, colorScheme: "light" },
       async ({ page, context }) => {
         const base = new URL(suite.server.baseUrl);
         const prefix = "/pwa-icon/" + "a".repeat(64);
         const icon = prefix + "/icon.png";
-        const manifest = prefix + "/manifest.webmanifest";
+        const install = prefix + "/install";
         const agentIcon = "/pwa-icon/" + "b".repeat(64) + "/icon.png";
-        const touchIcon = prefix + "/apple-touch-icon.png";
         const uploads = new Map<string, Buffer>();
         await installMockGateway(page, {
           presenceUsers: [
@@ -44,8 +43,8 @@ suite.define(() => {
           expect(req.headers()["content-type"]).toBe("image/png");
           const uploaded = req.postDataBuffer();
           expect(uploaded?.subarray(1, 4).toString()).toBe("PNG");
-          expect(uploaded?.readUInt32BE(16)).toBe(512);
-          expect(uploaded?.readUInt32BE(20)).toBe(512);
+          expect(uploaded?.readUInt32BE(16)).toBe(1024);
+          expect(uploaded?.readUInt32BE(20)).toBe(1024);
           const iconUrl = uploads.size === 0 ? agentIcon : icon;
           if (!uploaded) {
             throw new Error("Install icon POST requires image bytes");
@@ -61,24 +60,10 @@ suite.define(() => {
             ? route.fulfill({ contentType: "image/png", body: png })
             : route.fulfill({ status: 404 });
         });
-        await page.route(new URL(manifest, base).href, (route) =>
-          route.fulfill({
-            contentType: "application/manifest+json",
-            json: {
-              id: "/",
-              name: "OpenClaw Control",
-              start_url: "/",
-              scope: "/",
-              display: "standalone",
-              icons: [{ src: "./icon.png", sizes: "512x512", type: "image/png" }],
-            },
-          }),
-        );
         await page.goto(new URL("/work/settings/appearance", base).href);
         const card = page.locator("#settings-appearance-installed-app-icon");
         await card.waitFor();
         const favicon = page.locator("#openclaw-favicon-png");
-        const tabIcon = await favicon.getAttribute("href");
         const appleIcon = page.locator('link[rel="apple-touch-icon"]');
         const manifestLink = page.locator('link[rel="manifest"]');
         const defaultManifest = requireString(
@@ -106,12 +91,25 @@ suite.define(() => {
           ctx.fill();
           return canvas.toDataURL("image/png").split(",")[1];
         });
-        await card.getByRole("button", { name: "Use current agent picture" }).click();
+        await page
+          .locator("#settings-appearance-tab-icon")
+          .getByRole("button", { name: "Agent avatar", exact: true })
+          .click();
+        const usePreview = card.getByRole("button", { name: "Use preview artwork" });
+        await usePreview.waitFor();
+        const touch = await appleIcon.getAttribute("href");
+        expect(touch).toMatch(/^data:image\/png/u);
+        const tabIcon = await favicon.getAttribute("href");
+        expect(uploads.size).toBe(0);
+        const link = card.getByRole("link", { name: "Open install page" });
+        await usePreview.click();
         await expect
-          .poll(() => appleIcon.getAttribute("href"))
-          .toBe(agentIcon.replace("icon.png", "apple-touch-icon.png"));
+          .poll(() => link.getAttribute("href"))
+          .toBe(agentIcon.replace("icon.png", "install"));
+        expect(await appleIcon.getAttribute("href")).toBe(touch);
         await card.getByRole("button", { name: "Use OpenClaw default" }).click();
-        await expect.poll(() => manifestLink.getAttribute("href")).toBe(defaultManifest);
+        await link.waitFor({ state: "detached" });
+        expect(await appleIcon.getAttribute("href")).toBe(touch);
         const chooser = page.waitForEvent("filechooser");
         await card.getByRole("button", { name: /Upload custom picture/ }).click();
         await (
@@ -121,7 +119,9 @@ suite.define(() => {
           mimeType: "image/png",
           buffer: Buffer.from(requireString(artwork, "synthetic picture"), "base64"),
         });
-        await expect.poll(() => appleIcon.getAttribute("href")).toBe(touchIcon);
+        await expect.poll(() => link.getAttribute("href")).toBe(install);
+        expect(await appleIcon.getAttribute("href")).toBe(touch);
+        expect(await favicon.getAttribute("href")).toBe(tabIcon);
         await page
           .locator("#settings-appearance-tab-icon")
           .evaluate((el) => el.scrollIntoView({ block: "start" }));
@@ -133,33 +133,25 @@ suite.define(() => {
             await page.reload();
             await card.waitFor();
           }
-          await expect.poll(() => manifestLink.getAttribute("href")).toBe(manifest);
-          expect(await appleIcon.getAttribute("href")).toBe(touchIcon);
-          expect(await favicon.getAttribute("href")).toBe(tabIcon);
+          await expect.poll(() => link.getAttribute("href")).toBe(install);
+          expect(await manifestLink.getAttribute("href")).toBe(defaultManifest);
           expect(
             await card
               .locator("img")
               .evaluate((img: HTMLImageElement) => img.decode().then(() => img.naturalWidth)),
-          ).toBe(512);
-          // Exercise Chromium's install manifest loader, not a scripted fetch.
-          const installed = await cdp.send("Page.getAppManifest");
-          expect(installed).toMatchObject({ url: new URL(manifest, base).href, errors: [] });
-          expect(JSON.parse(installed.data ?? "null").icons).toMatchObject([{ src: "./icon.png" }]);
+          ).toBe(1024);
+          // The cold install page owns its manifest. The Control UI keeps its original.
+          expect((await cdp.send("Page.getAppManifest")).url).toBe(
+            new URL(defaultManifest, base).href,
+          );
         }
         await card.getByRole("button", { name: "Use OpenClaw default" }).click();
-        await expect.poll(() => manifestLink.getAttribute("href")).toBe(defaultManifest);
+        await link.waitFor({ state: "detached" });
         await page.reload();
         await card.waitFor();
+        await card.getByRole("button", { name: "Use OpenClaw default" }).waitFor();
+        expect(await link.count()).toBe(0);
         expect(await manifestLink.getAttribute("href")).toBe(defaultManifest);
-        expect(
-          new URL(
-            requireString(await appleIcon.getAttribute("href"), "default apple touch icon"),
-            base,
-          ).pathname,
-        ).toBe("/apple-touch-icon.png");
-        expect((await cdp.send("Page.getAppManifest")).url).toBe(
-          new URL(defaultManifest, base).href,
-        );
       },
     );
   });

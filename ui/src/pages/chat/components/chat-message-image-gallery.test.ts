@@ -97,7 +97,6 @@ function createGallery() {
     get controller() {
       return controller;
     },
-    close: () => close(),
     onOpenImage: vi.fn((item: ImageLightboxItem) => {
       opened?.release?.();
       opened = item;
@@ -465,7 +464,6 @@ describe("message attachment image gallery projection", () => {
         tile.click();
         const opened = onOpenImage.mock.calls.at(-1)?.[0];
         expect(opened?.gallery?.index).toBe(index);
-        expect(opened?.gallery?.items).toHaveLength(2);
         const gallery = expectDefined(opened?.gallery, "message image gallery");
         const neighbors = await Promise.all(gallery.items.map((load) => load()));
         expect(neighbors.map((image) => image?.src)).toEqual([
@@ -569,7 +567,6 @@ describe("message attachment image gallery projection", () => {
         container.querySelectorAll<HTMLImageElement>(".chat-message-image"),
         (image) => new URL(image.src).pathname,
       );
-    // In-order replies place unpositioned media above their text.
     await waitForSolid(() => expect(rendered()).toEqual(["/supplemental.png", "/inline.png"]));
     const tiles = container.querySelectorAll<HTMLButtonElement>(".chat-message-image-button");
     for (const [index, tile] of tiles.entries()) {

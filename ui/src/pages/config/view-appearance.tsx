@@ -8,8 +8,9 @@ import {
   onSettled,
   Show,
 } from "solid-js";
-import { BUILTIN_THEMES } from "../../../../packages/gateway-protocol/src/theme.ts";
+import { BUILTIN_THEMES } from "../../../../packages/gateway-protocol/src/theme-builtins.ts";
 import { controlUiAccentInk } from "../../app/accent-contrast.ts";
+import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { UI_APPEARANCE_DEFAULTS } from "../../app/settings.ts";
 import type { CatalogTheme } from "../../app/theme-catalog.ts";
 import type { ThemeName } from "../../app/theme.ts";
@@ -21,6 +22,7 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
+import { createSettingsTargetReveal } from "../../lib/reactive/settings-target-arrival.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { AppearanceBackground } from "./appearance-background.tsx";
 import { formatThemeValidationError } from "./custom-theme-import.ts";
@@ -82,9 +84,6 @@ const ACCENT_PRESETS = [
   },
 ] as const;
 
-/* Builtin cards preview their real palette (chip colors live in config.css,
-   mirrored from the base.css theme blocks). Catalog cards use their cached palette.
-   Only the inactive custom import card falls back to the download icon. */
 function ThemeCardVisual(props: {
   id: ThemeName;
   activeTheme: ThemeName;
@@ -94,7 +93,6 @@ function ThemeCardVisual(props: {
   const previewStyle = createMemo(() => {
     const palette = props.palette;
     if (!palette) {
-      // Catalog cards stay neutral until their own palette is available.
       return props.id.includes("/")
         ? {
             "--theme-chip-bg": "var(--bg-hover)",
@@ -151,7 +149,6 @@ export function AppearanceSection(props: ConfigProps) {
     { rootMargin: "400px 0px" },
   );
   const [importing, setImporting] = createOptimistic(false, { equals: false });
-  // Pending work belongs to the action; terminal receipts feed the error region.
   const importResult = createMemo(() => props.customThemeImportCompletion);
   const presentImport = action(function* (completion: Promise<void>) {
     setImporting(true);
@@ -160,9 +157,7 @@ export function AppearanceSection(props: ConfigProps) {
   function importTheme() {
     const completion = props.onImportCustomTheme();
     if (completion) {
-      // Commit synchronous admission before starting the pending frame.
       onSettled(() => {
-        // The same receipt reports failures through the inline error boundary.
         void presentImport(completion).catch(() => undefined);
       });
     }
@@ -172,6 +167,7 @@ export function AppearanceSection(props: ConfigProps) {
     const message = props.customThemeImportMessage;
     return message?.kind === "error" ? message : null;
   };
+  const revealThemeImport = createSettingsTargetReveal("local.theme");
   let focusFrame = 0;
   const showCustomThemeImport = () =>
     props.hasCustomTheme || props.customThemeImportExpanded === true;
@@ -191,7 +187,7 @@ export function AppearanceSection(props: ConfigProps) {
     });
   }
   onSettled(() => {
-    if (showCustomThemeImport()) {
+    if (showCustomThemeImport() && !revealThemeImport()) {
       focusImporter();
     }
     return () => cancelAnimationFrame(focusFrame);
@@ -230,6 +226,7 @@ export function AppearanceSection(props: ConfigProps) {
   const themeUnavailable = () =>
     props.themeCatalog?.unavailableId === props.theme ||
     (props.theme.includes("/") && Boolean(props.themeCatalog?.themes.length) && !selectedTheme());
+  const checkedTheme = () => (themeUnavailable() ? UI_APPEARANCE_DEFAULTS.theme : props.theme);
   const presentedTheme = createMemo(
     () =>
       selectedTheme() ?? {
@@ -243,19 +240,11 @@ export function AppearanceSection(props: ConfigProps) {
       props.themeModeProvenance,
       props.accentProvenance,
     ]);
-  // The theme swatch is selected whenever resetting would land on the current
-  // accent. A boolean `overridden` cannot express that: the resolver reports an
-  // inherited server or profile accent as overridden too, which is what left the
-  // swatch permanently unselectable and its reset click without a visible effect.
-  // Accepted cost: an override equal to its reset target reads as inherited
-  // until the two diverge, when the swatches correct themselves.
   const themeAccentSelected = () => props.accent === "theme";
   const accentColor = createMemo(() => (themeAccentSelected() ? undefined : props.accent));
   const defaultAccentSelected = () =>
     props.accent === props.accentResetValue ||
     (themeAccentSelected() && props.accentResetValue === undefined);
-  // Preview the accent a reset lands on, never var(--accent): the live override
-  // would render this swatch as a duplicate of the selected preset.
   const themeAccentColor = () =>
     props.accentResetValue && props.accentResetValue !== "theme"
       ? props.accentResetValue
@@ -279,7 +268,13 @@ export function AppearanceSection(props: ConfigProps) {
     <SettingsPage>
       <section id={APPEARANCE_SETTINGS_TARGET_IDS.theme} class="settings-section">
         <SettingsSectionHeader title={t("configView.appearance.theme")} />
-        <p class="settings-section__desc">{t("configView.appearance.chooseTheme")}</p>
+        <p class="settings-section__desc">
+          {t(
+            nativeEmbedHost()?.platform === "ios"
+              ? "configView.appearance.nativeIOSThemeHint"
+              : "configView.appearance.chooseTheme",
+          )}
+        </p>
         {themeUnavailable() ? (
           <p class="settings-section__desc" role="status">
             {t("configView.appearance.themeUnavailable", {
@@ -321,6 +316,7 @@ export function AppearanceSection(props: ConfigProps) {
         </Show>
         <div class="settings-group">
           <SettingsRow
+            setting="local.themeMode"
             title={t("common.colorMode")}
             stackedOnNarrow={true}
             control={
@@ -350,7 +346,12 @@ export function AppearanceSection(props: ConfigProps) {
               />
             }
           />
-          <div class="settings-row settings-row--stacked">
+          <div
+            id="local.theme"
+            class="settings-row settings-row--stacked"
+            role="group"
+            aria-label={t("configView.appearance.theme")}
+          >
             <div class="settings-theme-grid">
               <For each={themeOptions()} keyed={(entry) => entry.id}>
                 {(opt) => (
@@ -358,12 +359,12 @@ export function AppearanceSection(props: ConfigProps) {
                     class={[
                       "settings-theme-card",
                       `settings-theme-card--${opt().id.includes("/") ? "catalog" : opt().id}`,
-                      { "settings-theme-card--active": opt().id === presentedTheme().id },
+                      { "settings-theme-card--active": opt().id === checkedTheme() },
                     ]}
                     aria-pressed={
                       opt().id === "custom" && !props.hasCustomTheme
                         ? undefined
-                        : opt().id === presentedTheme().id
+                        : opt().id === checkedTheme()
                           ? "true"
                           : "false"
                     }
@@ -385,8 +386,8 @@ export function AppearanceSection(props: ConfigProps) {
                   >
                     <ThemeCardVisual
                       id={opt().id}
-                      activeTheme={presentedTheme().id}
-                      selected={opt().id === presentedTheme().id}
+                      activeTheme={checkedTheme()}
+                      selected={opt().id === checkedTheme()}
                       palette={props.themeCatalog?.palettes?.get(opt().id)}
                     />
                     <span class="settings-theme-card__label">{opt().label}</span>
@@ -395,15 +396,15 @@ export function AppearanceSection(props: ConfigProps) {
               </For>
             </div>
           </div>
-          {showCustomThemeImport() ? (
-            <div class="settings-row settings-row--stacked">
+          {showCustomThemeImport() || revealThemeImport() ? (
+            <div id="local.customTheme" class="settings-row settings-row--stacked">
               <div
                 class="settings-theme-import"
                 onFocusIn={() => props.onCustomThemeImportFocus?.()}
               >
                 <div class="settings-theme-import__head">
                   <div class="settings-row__text">
-                    <span class="settings-row__title">
+                    <span class="settings-row__title" id="local.customTheme-title">
                       {t("configView.appearance.importFromTweakcn")}
                     </span>
                     <span class="settings-row__desc">
@@ -500,6 +501,7 @@ export function AppearanceSection(props: ConfigProps) {
           ) : undefined}
           <div id={APPEARANCE_SETTINGS_TARGET_IDS.accent}>
             <SettingsRow
+              setting="local.accent"
               title={t("configView.appearance.accent")}
               description={<span id="settings-accent-status">{accentSelectionName()}</span>}
               stackedOnNarrow={true}

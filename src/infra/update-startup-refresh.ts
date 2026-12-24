@@ -1,4 +1,3 @@
-// Shares fresh Dev target facts between background and interactive discovery.
 import type {
   UpdateAvailable,
   UpdateScheduleState,

@@ -8,6 +8,13 @@ import {
   emitTrustedDiagnosticEvent,
   waitForDiagnosticEventsDrained,
 } from "../infra/diagnostic-events.js";
+import {
+  GatewayDrainingError,
+  getActiveGatewayRootWorkCount,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+  tryBeginGatewayRootWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -41,12 +48,29 @@ vi.mock("../auto-reply/reply/session-fork.js", async (importOriginal) => {
 
 let state: OpenClawTestState;
 
+async function setupConsultTestState() {
+  const actual = await vi.importActual<typeof import("../auto-reply/reply/session-fork.js")>(
+    "../auto-reply/reply/session-fork.js",
+  );
+  forkSessionEntryFromParent.mockImplementation(actual.forkSessionEntryFromParent);
+  state = await createOpenClawTestState({ label: "talk-consult", layout: "state-only" });
+}
+
+async function teardownConsultTestState() {
+  forkSessionEntryFromParent.mockReset();
+  clientVoiceSessionTesting.reset();
+  await state.cleanup();
+}
+
 function createAgentRuntime(payloads: unknown[] = [{ text: "Speak this." }]) {
   const sessionStore: Record<string, SessionEntry> = {};
   const runEmbeddedAgent = vi.fn(async (_params: RunEmbeddedAgentParams) => ({
     payloads,
     meta: {},
   }));
+  const runCommandFromIngress = vi.fn<ConsultParams["agentRuntime"]["runCommandFromIngress"]>(
+    async () => ({ payloads, meta: {} }) as never,
+  );
   const prepareSessionEntryPatch = vi.fn<
     ConsultParams["agentRuntime"]["session"]["prepareSessionEntryPatch"]
   >(async (params) => {
@@ -83,8 +107,10 @@ function createAgentRuntime(payloads: unknown[] = [{ text: "Speak this." }]) {
         prepareSessionEntryPatch,
       },
       runEmbeddedAgent,
+      runCommandFromIngress,
     },
     runEmbeddedAgent,
+    runCommandFromIngress,
     sessionStore,
   };
 }
@@ -152,19 +178,8 @@ function expectForkTarget(call: RunEmbeddedAgentParams, sessionId = call.session
 }
 
 describe("realtime voice agent consult runtime", () => {
-  beforeEach(async () => {
-    const actual = await vi.importActual<typeof import("../auto-reply/reply/session-fork.js")>(
-      "../auto-reply/reply/session-fork.js",
-    );
-    forkSessionEntryFromParent.mockImplementation(actual.forkSessionEntryFromParent);
-    state = await createOpenClawTestState({ label: "talk-consult", layout: "state-only" });
-  });
-
-  afterEach(async () => {
-    forkSessionEntryFromParent.mockReset();
-    clientVoiceSessionTesting.reset();
-    await state.cleanup();
-  });
+  beforeEach(setupConsultTestState);
+  afterEach(teardownConsultTestState);
 
   it("does not start a consult after its caller has closed", async () => {
     const { runtime, runEmbeddedAgent } = createAgentRuntime();
@@ -337,6 +352,131 @@ describe("realtime voice agent consult runtime", () => {
     );
   });
 
+  it("runs an agent-turn consult as a turn of the prepared consult session", async () => {
+    const { runtime, runEmbeddedAgent, runCommandFromIngress, sessionStore } = createAgentRuntime([
+      { text: "Passed it on." },
+      { text: "Tool failed.", isError: true },
+    ]);
+    const toolBindings = { voice_call: { kind: "active-call", callId: "call-1" } };
+
+    const result = await runConsult(runtime, {
+      runner: "agent-turn",
+      agentId: "estimator",
+      sessionKey: "agent:estimator:voice:15550001234",
+      senderId: "+15550001234",
+      toolsAllow: ["read", "voice_call"],
+      toolBindings,
+      toolPolicyCeilingSessionKey: "agent:main:telegram:group:-100500",
+      fastMode: true,
+      timeoutMs: 9_500,
+      args: { question: "Tell the engineer the slab is poured." },
+    });
+
+    expect(result).toEqual({ text: "Passed it on." });
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+    expect(runtime.ensureAgentWorkspace).not.toHaveBeenCalled();
+    const voiceSession = expectDefined(
+      sessionStore["agent:estimator:voice:15550001234"],
+      "voice session",
+    );
+    expect(voiceSession.sessionId).toMatch(/\S/u);
+    const [turn, commandRuntime] = expectDefined(runCommandFromIngress.mock.calls[0], "agent turn");
+    expect(turn).toStrictEqual({
+      message: expect.stringContaining("User request:\nTell the engineer the slab is poured."),
+      agentId: "estimator",
+      sessionKey: "agent:estimator:voice:15550001234",
+      messageProvider: "voice",
+      runContext: {
+        senderId: "+15550001234",
+        accountId: undefined,
+        currentChannelId: undefined,
+        currentThreadTs: undefined,
+      },
+      workspaceDir: state.statePath("workspace"),
+      senderIsOwner: false,
+      allowModelOverride: false,
+      provider: undefined,
+      model: undefined,
+      thinkingOnce: undefined,
+      thinkingOnceClosest: true,
+      fastMode: true,
+      verboseOnce: "off",
+      timeout: "10",
+      runId: expect.stringMatching(/^voice-consult-/u),
+      lane: "voice",
+      extraSystemPrompt: expect.stringContaining("live voice bridge"),
+      toolsAllow: ["read", "voice_call"],
+      toolBindings,
+      toolPolicyCeilingSessionKey: "agent:main:telegram:group:-100500",
+      deliver: false,
+      abortSignal: expect.any(AbortSignal),
+    });
+    expect(commandRuntime.exit).toEqual(expect.any(Function));
+  });
+
+  it("runs an agent-turn consult in its session's workspace and reply target, undelivered", async () => {
+    const { runtime, runCommandFromIngress, sessionStore } = createAgentRuntime();
+    sessionStore["voice:google-meet:meet-1"] = {
+      sessionId: "call-session",
+      spawnedBy: "agent:main:discord:channel:123",
+      spawnedWorkspaceDir: "/work/project-b",
+      delivery: normalizeSessionDeliveryState({
+        context: {
+          channel: "discord",
+          to: "channel:123",
+          accountId: "work",
+          threadId: "thread-456",
+        },
+      }),
+      updatedAt: 1,
+    };
+
+    await runConsult(runtime, { runner: "agent-turn", sessionKey: "voice:google-meet:meet-1" });
+
+    const [turn] = expectDefined(runCommandFromIngress.mock.calls[0], "agent turn");
+    expect(turn).toMatchObject({
+      messageProvider: "discord",
+      runContext: {
+        accountId: "work",
+        currentChannelId: "channel:123",
+        currentThreadTs: "thread-456",
+      },
+      workspaceDir: "/work/project-b",
+      verboseOnce: "off",
+      deliver: false,
+    });
+    expect(turn).not.toHaveProperty("verbose");
+  });
+
+  it("cancels a running agent-turn consult when the caller hangs up", async () => {
+    const { runtime, runCommandFromIngress } = createAgentRuntime();
+    const started = createDeferred<AbortSignal>();
+    runCommandFromIngress.mockImplementationOnce(async (opts) => {
+      const signal = expectDefined(opts.abortSignal, "turn abort signal");
+      started.resolve(signal);
+      return await new Promise<never>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("turn aborted")), { once: true });
+      });
+    });
+    const hangup = new AbortController();
+
+    const consult = runConsult(runtime, { runner: "agent-turn", abortSignal: hangup.signal });
+    const turnSignal = await started.promise;
+    hangup.abort(new Error("call ended"));
+
+    await expect(consult).rejects.toMatchObject({ name: "AbortError" });
+    expect(turnSignal.aborted).toBe(true);
+  });
+
+  it("refuses embedded tool context adaptation on an agent-turn consult", async () => {
+    const { runtime, runCommandFromIngress } = createAgentRuntime();
+
+    await expect(
+      runConsult(runtime, { runner: "agent-turn", prepareToolContext: () => ({}) }),
+    ).rejects.toThrow("An agent-turn consult cannot adapt embedded tool context.");
+    expect(runCommandFromIngress).not.toHaveBeenCalled();
+  });
+
   it.each(["consult", "requester"])(
     "fails closed before forking or dispatching from a locked %s session",
     async (lockedSession) => {
@@ -442,6 +582,14 @@ describe("realtime voice agent consult runtime", () => {
     expect(warn).toHaveBeenCalledWith(
       "[talk] agent consult produced no answer: agent returned no speakable text",
     );
+  });
+
+  it("tells the caller there is no answer when no fallback is configured", async () => {
+    const { runtime } = createAgentRuntime([{ text: "hidden", isReasoning: true }]);
+
+    await expect(runConsult(runtime, { logger: { warn: vi.fn() } })).resolves.toEqual({
+      text: "I couldn't find an answer to that.",
+    });
   });
 
   it("returns a yielded acknowledgement immediately without waiting for a visible final", async () => {
@@ -571,7 +719,6 @@ describe("realtime voice agent consult runtime", () => {
   });
 
   it("keeps the high voice default for plugin bridges even when the parent chat sets thinking", async () => {
-    // Bridges run the embedded owner, which does not read session thinking.
     const bridge = createAgentRuntime();
     const sessionKey = "agent:main:bridge-thinking";
     bridge.sessionStore[sessionKey] = {
@@ -587,8 +734,6 @@ describe("realtime voice agent consult runtime", () => {
     const sessionKey = "agent:main:session-runtime";
     const bridge = createAgentRuntime();
     bridge.sessionStore[sessionKey] = { ...lockedEntry, sessionId: "locked-bridge" };
-    // Bridges without the session runtime still refuse to cross a locked native transcript.
-    // An old untyped caller cannot opt the public helper out of its model lock.
     const legacyOptions = { dispatchesInSessionRuntime: true, agentId: "main", sessionKey };
     await expect(runConsult(bridge.runtime, legacyOptions)).rejects.toThrow(/locked/i);
     expect(bridge.runEmbeddedAgent).not.toHaveBeenCalled();
@@ -605,7 +750,6 @@ describe("realtime voice agent consult runtime", () => {
         true,
       ),
     ).resolves.toEqual({ text: "Speak this." });
-    // Voice retains its high default; the command owner normalizes runtime support.
     expect(requireEmbeddedAgentCall(session.runEmbeddedAgent).thinkLevel).toBe("high");
 
     const plain = createAgentRuntime();
@@ -640,5 +784,100 @@ describe("realtime voice agent consult runtime", () => {
       senderId,
       senderIsOwner: owner,
     });
+  });
+});
+
+describe("realtime voice agent consult root admission", () => {
+  beforeEach(async () => {
+    await setupConsultTestState();
+    resetGatewayWorkAdmission();
+  });
+  afterEach(async () => {
+    resetGatewayWorkAdmission();
+    await teardownConsultTestState();
+  });
+
+  it("consults under a fresh root after the calling bridge's root released", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    const bridgeRoot = tryBeginGatewayRootWorkAdmission("facetime:plugin-service");
+    expect(bridgeRoot).not.toBeNull();
+    const start = createDeferred();
+    let consult: ReturnType<typeof runConsult> | undefined;
+    await bridgeRoot!.run(async () => {
+      consult = (async () => {
+        await start.promise;
+        return runConsult(runtime);
+      })();
+    });
+    bridgeRoot!.release();
+    start.resolve();
+
+    await expect(consult).resolves.toEqual({ text: "Speak this." });
+    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("counts once under a live caller root", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    const started = createDeferred();
+    const release = createDeferred();
+    runEmbeddedAgent.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { payloads: [{ text: "Done." }], meta: {} };
+    });
+    const talkRoot = tryBeginGatewayRootWorkAdmission("talk-agent-consult");
+    expect(talkRoot).not.toBeNull();
+    let consult: ReturnType<typeof runConsult> | undefined;
+    await talkRoot!.run(async () => {
+      consult = runConsult(runtime);
+      await started.promise;
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+    });
+    release.resolve();
+    await expect(consult).resolves.toEqual({ text: "Done." });
+    talkRoot!.release();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("refuses a consult while the gateway is genuinely draining", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    markGatewayRestartDraining();
+    try {
+      await expect(runConsult(runtime)).rejects.toThrowError(GatewayDrainingError);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
+  it("releases the consultation root after a failed run", async () => {
+    const { runtime, runEmbeddedAgent } = createAgentRuntime();
+    runEmbeddedAgent.mockImplementationOnce(async () => {
+      throw new Error("provider exploded");
+    });
+    await expect(runConsult(runtime)).rejects.toThrow("provider exploded");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("releases the consultation root after cancellation", async () => {
+    const { runtime } = createAgentRuntime();
+    const controller = new AbortController();
+    const entered = createDeferred();
+    const release = createDeferred();
+    const consult = runConsult(runtime, {
+      abortSignal: controller.signal,
+      onRunStarted: async () => {
+        entered.resolve();
+        await release.promise;
+        return { cleanup: () => {} };
+      },
+    });
+    await entered.promise;
+    controller.abort(new Error("voice session closed"));
+    release.resolve();
+    await expect(consult).rejects.toThrow("voice session closed");
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 });

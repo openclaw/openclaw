@@ -43,14 +43,8 @@ const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 
 type StreamRequest = SessionEntriesWorkerInput["entries"][number];
 type Delivery = { index: number } & SessionEntriesWorkerUpdate;
-// An active transcript may change between slices; each attempt restarts from a fresh head.
 const MAX_EXPORT_ATTEMPTS = 3;
 
-/**
- * Hands each export to the host in acknowledged pages, then its summary. Rendered text never
- * accumulates here: transcripts above the retention limit are read, projected and rendered one
- * bounded slice at a time.
- */
 export async function deliverSessionMemoryEntries(
   entries: SessionEntriesWorkerInput["entries"],
   channel: WorkerTaskChannel | undefined,
@@ -85,8 +79,6 @@ async function streamSessionMemoryEntries(
     groups.set(key, group);
   }
   for (const group of groups.values()) {
-    // Metadata estimates choose a working group, not an authority or freshness fence.
-    // Each export below still captures its own current, admitted read snapshot.
     const sizing =
       group.length > 1
         ? withOpenClawAgentDatabaseReadOnly(
@@ -95,7 +87,6 @@ async function streamSessionMemoryEntries(
                 database,
                 group.map(({ resolved }) => resolved.sessionId),
               ),
-              // Larger transcripts are read after the batch transaction, one at a time.
               deferAboveBytes: MAX_SNAPSHOT_BYTES,
             }),
             toDatabaseOptions(group[0]!.resolved),
@@ -122,7 +113,6 @@ async function streamSessionMemoryEntries(
       const batch = group.slice(start, end);
       const requests = batch.map(({ index, resolved }): ExportRequest => {
         const request = entries[index]!;
-        // Observers need original messages; projected rows are never mixed into their cache.
         const previous = request.messages ? undefined : snapshots.peek(snapshotKey(request));
         return {
           resolved,
@@ -141,9 +131,6 @@ async function streamSessionMemoryEntries(
           },
         };
       });
-      // Transcripts the retained-snapshot cache admits (at most MAX_SNAPSHOT_BYTES) are read
-      // inside the batch transaction; larger ones, which the cache never retains, are streamed
-      // in slices after it.
       const exported = withOpenClawAgentDatabaseReadOnly(
         (database) =>
           runSqliteReadSnapshotSync(
@@ -156,7 +143,6 @@ async function streamSessionMemoryEntries(
           ),
         toDatabaseOptions(group[0]!.resolved),
       );
-      // Render and deliver serially; only the current export's bounded state is live.
       for (const [offset, { index }] of batch.entries()) {
         const request = entries[index]!;
         const snapshot = exported.found ? exported.value.shift()! : null;
@@ -204,7 +190,6 @@ async function streamSessionMemoryEntry(
       request.pages || request.messages
         ? async (page) => {
             const lines = request.pages && page.lines.length > 0;
-            // Message-only pages must also be discarded when this snapshot changes.
             delivered = true;
             await send({
               index,
@@ -214,6 +199,7 @@ async function streamSessionMemoryEntry(
                     startLine: page.startLine,
                     lines: [],
                     lineMap: [],
+                    entryIds: [],
                     messageTimestampsMs: [],
                     lineProvenance: [],
                     ...(page.messages ? { messages: page.messages } : {}),
@@ -223,7 +209,6 @@ async function streamSessionMemoryEntry(
         : undefined,
     reset: async () => {
       if (delivered) {
-        // Late classification discards rendered text, not the original observations.
         await send({ index, reset: true });
       }
     },
@@ -271,20 +256,17 @@ async function streamSessionMemoryEntry(
   }
 }
 
-/** Opens a transcript above the retention limit for slice-by-slice rendering. */
 function openDeferredExport(
   request: StreamRequest,
   options: ExportRequest["options"],
   batchHead: Snapshot | undefined,
 ) {
-  // A fresh head still reuses a retained prefix while its generation matches.
   const opened = runWithSessionTranscriptReadFence(request.admission, () =>
     openTranscriptExportReadOnly(request.options, options, batchHead),
   );
   if (!opened || !request.admission) {
     return opened;
   }
-  // Admitted reads project each slice under the same fence as their head.
   const events = opened.events;
   const admission = request.admission;
   return {

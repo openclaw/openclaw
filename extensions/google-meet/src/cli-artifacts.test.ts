@@ -59,6 +59,47 @@ it.each([
   cli.expectText(output(), heading, participant, participantSession);
 });
 
+it("distinguishes unknown attendance times from known results in reports and exports", async () => {
+  const api = "https://meet.googleapis.com/v2";
+  const url = `${api}/${record}`;
+  const participants = [
+    { name: `${record}/participants/joined`, earliestStartTime: "2026-04-25T10:01:00Z" },
+    { name: `${record}/participants/left`, latestEndTime: "2026-04-25T10:24:59Z" },
+    {
+      name: `${record}/participants/both`,
+      earliestStartTime: "2026-04-25T10:06:02Z",
+      latestEndTime: "2026-04-25T10:25:00Z",
+    },
+  ];
+  cli.stubJsonRoutes({
+    [url]: { name: record, startTime: "2026-04-25T10:00:00Z", endTime: "2026-04-25T10:30:00Z" },
+    [`${url}/participants`]: { participants },
+    ...Object.fromEntries(
+      participants.map(({ name }) => [`${api}/${name}/participantSessions`, {}]),
+    ),
+    [`${url}/recordings`]: {},
+    [`${url}/transcripts`]: {},
+    [`${url}/smartNotes`]: {},
+  });
+
+  const timings = (text: string) => text.match(/^(?:late|early leave): .+$/gim);
+  const expected = [
+    "Late: no",
+    "Early leave: n/a",
+    "Late: n/a",
+    "Early leave: 5m 1s",
+    "Late: 6m 2s",
+    "Early leave: no",
+  ];
+  await runRecordCommand("attendance", ["--format", "markdown"]);
+  const markdown = output();
+  expect(timings(markdown)).toEqual(expected);
+  await runRecordCommand("attendance");
+  expect(timings(output())).toEqual(expected.map((line) => line.toLowerCase()));
+  await runRecordCommand("export", ["--output", tempDir]);
+  expect(readOutput("summary.md")).toContain(markdown);
+});
+
 it.each([
   [["--meeting", "abc-defg-hij"], "space: spaces/abc-defg-hij"],
   [["--today"], "calendar event: Project sync"],
@@ -73,6 +114,36 @@ it.each([
 it("prints calendar event previews", async () => {
   await runApiCommand("calendar-events", ["--today"]);
   cli.expectText(output(), "meet events: 1", "* Project sync", MEET_URL);
+});
+
+it.each([
+  { name: "repeated token", responses: ["second", "second"], requests: [null, "second"] },
+  {
+    name: "token cycle",
+    responses: ["second", "third", "second"],
+    requests: [null, "second", "third"],
+  },
+])("reports a $name without requesting a Calendar page again", async ({ responses, requests }) => {
+  const requested: Array<string | null> = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      requested.push(new URL(input).searchParams.get("pageToken"));
+      const nextPageToken = responses[requested.length - 1];
+      return nextPageToken
+        ? Response.json({ items: [], nextPageToken })
+        : new Response("fixture request limit reached", { status: 503 });
+    }),
+  );
+
+  const error = await runApiCommand("calendar-events", ["--event", "target", "--json"]).catch(
+    (failure: unknown) => (failure instanceof Error ? failure.message : String(failure)),
+  );
+  expect({ error, requested }).toEqual({
+    error: expect.stringContaining("Google Calendar events.list repeated nextPageToken"),
+    requested: requests,
+  });
+  expect(output()).toBe("");
 });
 
 function calendarListUrl(timeMin: Date, timeMax: Date, pageToken?: string) {
@@ -131,13 +202,10 @@ it("selects the first current Meet when another event ends at the same instant",
 });
 
 it.each([
-  // Local day has begun in Kiritimati and is still in progress in Los Angeles.
   ["Pacific/Kiritimati", "2024-02-28T10:00:15Z", "2024-02-29", "2024-03-01"],
   ["America/Los_Angeles", "2024-03-01T04:00:15Z", "2024-02-29", "2024-03-01"],
-  // Equal future starts, including Havana's first occurrence of midnight.
   ["Pacific/Kiritimati", "2024-02-28T09:59:00Z", "2024-02-29", "2024-03-01"],
   ["America/Havana", "2024-11-03T03:59:00Z", "2024-11-03", "2024-11-04"],
-  // Sep 7 ends when Santiago jumps directly to 01:00 on Sep 8.
   ["America/Santiago", "2024-09-08T03:58:00Z", "2024-09-07", "2024-09-08"],
   ["UTC", "2024-02-29T00:00:15Z", "2024-02-29", "2024-03-01"],
 ])("selects the all-day Meet in calendar zone %s at %s", async (timeZone, clock, start, end) => {
@@ -171,6 +239,67 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+it.each([
+  ["Asia/Kathmandu", "+05:45"],
+  ["America/St_Johns", "-03:30"],
+])(
+  "hands selection from an all-day Meet to a timed Meet at local midnight in %s",
+  async (timeZone, offset) => {
+    const seed = 205339;
+    let state = seed;
+    const draw = (limit: number) => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((state / 2 ** 32) * limit);
+    };
+    const date = (day: number) => new Date(Date.UTC(2024, 0, day)).toISOString().slice(0, 10);
+
+    vi.stubEnv("TZ", "UTC");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let sample = 0; sample < 12; sample++) {
+        const startDay = 27 + draw(32);
+        const start = date(startDay);
+        const end = date(startDay + 1 + draw(4));
+        const midnight = `${end}T00:00:00${offset}`;
+        const items = [
+          { id: "all-day", start: { date: start }, end: { date: end }, hangoutLink: MEET_URL },
+          {
+            id: "timed",
+            start: { dateTime: midnight },
+            end: {
+              dateTime: new Date(Date.parse(midnight) + 60_000 * (15 + draw(46))).toISOString(),
+            },
+            hangoutLink: "https://meet.google.com/bbb-bbbb-bbb",
+          },
+        ];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => Response.json({ timeZone, items })),
+        );
+
+        const secondsBefore = 1 + draw(59);
+        for (const [seconds, expected] of [
+          [-secondsBefore, "all-day"],
+          [0, "timed"],
+        ] as const) {
+          const now = new Date(Date.parse(midnight) + seconds * 1000);
+          vi.setSystemTime(now);
+          await runApiCommand("calendar-events", ["--today", "--json"]);
+          expect(json(), JSON.stringify({ seed, sample, timeZone, now, items })).toMatchObject({
+            events: [
+              { event: { id: "all-day" }, selected: expected === "all-day" },
+              { event: { id: "timed" }, selected: expected === "timed" },
+            ],
+          });
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("ends an active conference for a Meet space", async () => {
   const endUrl = "https://meet.googleapis.com/v2/spaces/space-resource-123:endActiveConference";

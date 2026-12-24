@@ -11,7 +11,11 @@ import {
   runWithAiTransportHost,
 } from "../host.js";
 import { responsesPromptObserver, type ResponsesPromptObservation } from "../internal/openai.js";
-import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+} from "../provider-types.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
 import { createNodeLlmRuntime } from "../stream.js";
 import { withProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
@@ -228,6 +232,244 @@ describe("streamOpenAICodexResponses transport", () => {
       service_tier: "priority",
     });
   });
+
+  it.each([
+    { id: "gpt-6-astra", baseUrl: "https://chatgpt.com/backend-api/codex", expected: 0.072 },
+    { id: "gpt-6.1-sol", baseUrl: "https://chatgpt.com/backend-api/codex", expected: 0.072 },
+    { id: "gpt-6.1-sol", baseUrl: " \t ", expected: 0.072 },
+    { id: "gpt-6-astra", baseUrl: "https://proxy.example/backend-api/codex", expected: 0.012 },
+    { id: "gpt-6.1-sol", baseUrl: "https://proxy.example/backend-api/codex", expected: 0.012 },
+  ])("prices $id Ultrafast on $baseUrl", async ({ id, baseUrl, expected }) => {
+    const event = completion();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        sseResponse({
+          ...event,
+          response: {
+            ...event.response,
+            service_tier: "ultrafast",
+            usage: { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 },
+          },
+        }),
+      ),
+    );
+    const result = await run({ transport: "sse" }, context, {
+      ...model,
+      id,
+      baseUrl,
+      cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+  });
+
+  it.each([
+    { transport: "sse", configured: "default", dispatched: "ultrafast", expected: 0.072 },
+    { transport: "websocket", configured: "default", dispatched: "ultrafast", expected: 0.072 },
+    { transport: "sse", configured: "ultrafast", dispatched: undefined, expected: 0.012 },
+    { transport: "websocket", configured: "ultrafast", dispatched: undefined, expected: 0.012 },
+    { transport: "sse", configured: "fast", dispatched: "fast", expected: 0.024 },
+    { transport: "websocket", configured: "fast", dispatched: "fast", expected: 0.024 },
+    {
+      transport: "sse",
+      configured: "default",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "fast",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "fast",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "default",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "default",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: undefined,
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: undefined,
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "fast",
+      dispatched: "fast",
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "fast",
+      dispatched: "fast",
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
+      configured: "default",
+      dispatched: "fast",
+      expected: 0.012,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "fast",
+      expected: 0.012,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
+      configured: "fast",
+      dispatched: undefined,
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "fast",
+      dispatched: undefined,
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
+      configured: "default",
+      dispatched: "ultrafast",
+      serializeWithoutTier: true,
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "ultrafast",
+      serializeWithoutTier: true,
+      expected: 0.012,
+    },
+  ] as const)(
+    "prices the dispatched tier $dispatched over $configured on $transport",
+    async (scenario) => {
+      const { transport, configured, dispatched, expected } = scenario;
+      const serializeWithoutTier =
+        "serializeWithoutTier" in scenario && scenario.serializeWithoutTier;
+      const event = completion();
+      if ("served" in scenario) {
+        Object.assign(event.response, { service_tier: scenario.served });
+      }
+      event.response.usage = { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 };
+      let request: Record<string, unknown> | undefined;
+      if (transport === "websocket") {
+        installWebSocket((socket, body) => {
+          request = JSON.parse(body);
+          message(socket, event);
+        });
+      } else {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const sent = new Request(input, init);
+            const body = Buffer.from(await sent.arrayBuffer());
+            request = JSON.parse(
+              (sent.headers.get("content-encoding") === "zstd"
+                ? zstdDecompressSync(body)
+                : body
+              ).toString("utf8"),
+            );
+            return sseResponse(event);
+          }),
+        );
+      }
+      const result = await run(
+        {
+          transport,
+          serviceTier: configured,
+          onPayload: (payload: unknown) => {
+            const body = { ...(payload as Record<string, unknown>) };
+            if (dispatched === undefined) {
+              delete body.service_tier;
+            } else {
+              body.service_tier = dispatched;
+            }
+            if (serializeWithoutTier) {
+              return {
+                ...body,
+                toJSON(this: Record<string, unknown>) {
+                  const encoded = { ...this };
+                  delete encoded.toJSON;
+                  delete encoded.service_tier;
+                  return encoded;
+                },
+              };
+            }
+            return body;
+          },
+        },
+        context,
+        {
+          ...model,
+          id: "gpt-6.1-sol",
+          baseUrl:
+            ("baseUrl" in scenario ? scenario.baseUrl : undefined) ??
+            "https://chatgpt.com/backend-api/codex",
+          cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+        },
+      );
+      expect(request?.service_tier).toBe(serializeWithoutTier ? undefined : dispatched);
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+    },
+  );
 
   it("preserves max reasoning without catalog metadata", async () => {
     expect(
@@ -596,6 +838,77 @@ describe("streamOpenAICodexResponses transport", () => {
     expect(payload).toBeDefined();
     return payload ?? {};
   }
+  it("uses the runner handoff only for an audio-capable ChatGPT subscription model", async () => {
+    const handoff = vi.fn(async () => ({
+      messages: [
+        {
+          role: "user" as const,
+          timestamp: 1,
+          content: [{ type: "audio" as const, mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" }],
+        },
+      ],
+    }));
+    const textOnly = await capturePayload(context, {
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      [PROVIDER_MODEL_INPUT]: ["text", "image"],
+    });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(JSON.stringify(textOnly.input)).not.toContain("input_audio");
+    const audio = await capturePayload(context, {
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+      [PROVIDER_MODEL_INPUT]: ["text", "image", "audio"],
+    });
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(audio.input).toMatchObject([
+      {
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { format: "wav", data: "UklGRgQAAABXQVZF" } },
+        ],
+      },
+    ]);
+  });
+
+  it("encodes a standalone subscription recording on the wire without an extension hook", async () => {
+    const options = {
+      transport: "sse" as const,
+      [PROVIDER_MODEL_INPUT]: ["text" as const, "audio" as const],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          {
+            role: "user" as const,
+            timestamp: 1,
+            content: [{ type: "audio" as const, mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" }],
+          },
+        ],
+      }),
+    };
+    for (const baseUrl of ["https://chatgpt.com/backend-api/codex", ""]) {
+      const payload = await simplePayload(options, {
+        ...model,
+        baseUrl,
+      });
+      expect(payload.input).toMatchObject([
+        {
+          role: "user",
+          content: [{ type: "input_audio", audio_url: "data:audio/wav;base64,UklGRgQAAABXQVZF" }],
+        },
+      ]);
+    }
+    const relay = await simplePayload(options, {
+      ...model,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    });
+    expect(relay.input).toMatchObject([
+      {
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { data: "UklGRgQAAABXQVZF", format: "wav" } },
+        ],
+      },
+    ]);
+  });
+
   async function simplePayload(
     options: SimpleStreamOptions,
     requestModel: Model<"openai-chatgpt-responses"> = model,

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { updateHandlers } from "./update.js";
+import { updateStatusHandlers } from "./update-status.js";
 
 type UpdateScheduleState =
   import("../../../packages/gateway-protocol/src/index.js").UpdateScheduleState;
@@ -44,16 +44,16 @@ beforeEach(() => {
   getUpdateScheduleMock.mockReset().mockReturnValue(null);
 });
 
-async function invokeUpdateHold() {
+async function invokeUpdateHold(caps?: string[]) {
   const respond = vi.fn();
   const logInfo = vi.fn();
-  await updateHandlers["update.hold"]!({
+  await updateStatusHandlers["update.hold"]!({
     params: {},
     respond,
     client: {
       connId: "conn-1",
       clientIp: "127.0.0.1",
-      connect: { client: { id: "control-ui" }, device: { id: "device-1" } },
+      connect: { client: { id: "control-ui" }, device: { id: "device-1" }, caps },
     },
     context: { logGateway: { info: logInfo } },
   } as never);
@@ -61,6 +61,21 @@ async function invokeUpdateHold() {
 }
 
 describe("update.hold", () => {
+  it("projects host installs for each caller even when no campaign can be held", async () => {
+    campaignOwner.present = false;
+    const legacy = { channel: "stable" as const, autoEnabled: false };
+    const schedule = { ...legacy, install: { kind: "host" as const } };
+    getUpdateScheduleMock.mockReturnValue(schedule);
+    expect((await invokeUpdateHold()).respond).toHaveBeenCalledWith(true, {
+      ok: false,
+      schedule: legacy,
+    });
+    expect((await invokeUpdateHold(["update-host-install"])).respond).toHaveBeenCalledWith(true, {
+      ok: false,
+      schedule,
+    });
+  });
+
   it("holds the active campaign and returns the updated schedule", async () => {
     holdUpdateCampaignMock.mockReturnValueOnce(true);
     getUpdateScheduleMock.mockReturnValueOnce({

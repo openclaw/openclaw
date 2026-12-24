@@ -6,6 +6,7 @@ import {
   readDarwinProcessSnapshot,
   readDarwinProcessTree,
   readDarwinProcessCommandLine,
+  type StdioBrokerGeneration,
 } from "openclaw/plugin-sdk/process-runtime";
 import { withTimeout } from "./timeout.js";
 
@@ -18,14 +19,34 @@ export type PosixProcess = {
   startTimeMicros?: number;
 };
 
-/** A zombie leader can still own running threads, reported by the ps-style l flag. */
 export function isDeadProcessState(state: string): boolean {
   return state.startsWith("Z") && !state.includes("l");
+}
+
+export function findCodexStdioBrokerParent(
+  snapshot: readonly PosixProcess[],
+  child: PosixProcess,
+  brokerIdentity: StdioBrokerGeneration,
+): PosixProcess | undefined {
+  if (child.ppid !== brokerIdentity.pid) {
+    return undefined;
+  }
+  return snapshot.find(
+    (row) =>
+      row.pid === brokerIdentity.pid &&
+      row.ppid === process.pid &&
+      row.startedAt.endsWith(`:${brokerIdentity.startTicks}`) &&
+      !isDeadProcessState(row.state),
+  );
 }
 
 const PROCESS_COLUMNS = "pid=,ppid=,pgid=,stat=,lstart=";
 const MAX_PROCESS_CONTAINMENT_MS = 2_000;
 const PROCESS_INSPECTION_MAX_BYTES = 8 * 1024 * 1024;
+const PROC_STAT_BATCH_SIZE = 128;
+const PROC_READ_BUFFER_BYTES = 4096;
+type LinuxCensus = { deadline: number; rows: Promise<PosixProcess[]> };
+let scheduledLinuxCensus: LinuxCensus | undefined;
 
 export class ProcessInspectionError extends Error {
   constructor(readonly reason: "deadline" | "permission" | "unavailable") {
@@ -42,14 +63,15 @@ export class ProcessInspectionError extends Error {
 }
 
 function remainingInspectionTime(deadline: number): number {
-  // Use the monotonic clock so NTP adjustments or sleep resumes cannot stretch
-  // or shrink the budget while the inspection timers (also monotonic) are in flight.
-  // Math.floor keeps the value integral for AbortSignal.timeout / setTimeout.
   const remainingMs = Math.floor(deadline - performance.now());
   if (remainingMs <= 0) {
     throw new ProcessInspectionError("deadline");
   }
   return remainingMs;
+}
+
+function procErrorCode(error: unknown): unknown {
+  return error && typeof error === "object" && "code" in error ? error.code : undefined;
 }
 
 function inspectionFailure(error: unknown): ProcessInspectionError {
@@ -59,8 +81,7 @@ function inspectionFailure(error: unknown): ProcessInspectionError {
   if (error instanceof ProcessInspectionError) {
     return error;
   }
-  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
-  // Every abort signal in this reader is owned by its inspection deadline.
+  const code = procErrorCode(error);
   return new ProcessInspectionError(
     code === "ABORT_ERR"
       ? "deadline"
@@ -71,12 +92,8 @@ function inspectionFailure(error: unknown): ProcessInspectionError {
 }
 
 function isMissingProcess(error: unknown): boolean {
-  return (
-    error !== null &&
-    typeof error === "object" &&
-    "code" in error &&
-    (error.code === "ENOENT" || error.code === "ESRCH")
-  );
+  const code = procErrorCode(error);
+  return code === "ENOENT" || code === "ESRCH";
 }
 
 export async function readCodexAppServerProcessSnapshot(
@@ -84,8 +101,6 @@ export async function readCodexAppServerProcessSnapshot(
   pids?: readonly number[],
   treeRoots?: readonly number[],
 ): Promise<PosixProcess[]> {
-  // Registration proves only known owners. Containment still needs the full tree.
-  // Include the observer so an empty selected ps result cannot prove disappearance.
   const selected = pids === undefined ? undefined : [...new Set([process.pid, ...pids])];
   const rows =
     treeRoots && process.platform === "darwin"
@@ -114,7 +129,7 @@ export async function readCodexAppServerProcessCommand(
 ): Promise<string> {
   let output: string;
   if (process.platform === "linux") {
-    const buffer = Buffer.allocUnsafe(4096);
+    const buffer = Buffer.allocUnsafe(PROC_READ_BUFFER_BYTES);
     let pending = false;
     do {
       const command = await withinInspectionDeadline(deadline, () =>
@@ -122,8 +137,6 @@ export async function readCodexAppServerProcessCommand(
       ).catch((error: unknown) => {
         throw inspectionFailure(error);
       });
-      // Linux can expose zero command bytes during exec startup. Wait only for
-      // that state, with the original identity and deadline, including the final read.
       if (command.length === 0 || pending) {
         const current = await readCodexAppServerProcess(observed.pid, deadline);
         if (
@@ -168,7 +181,7 @@ function readProcesses(
   selected = false,
 ): Promise<PosixProcess[]> {
   if (process.platform === "linux") {
-    return readLinuxProcesses(pids, deadline);
+    return pids ? readLinuxProcesses(pids, deadline) : joinLinuxCensus(deadline);
   }
   if (process.platform === "darwin") {
     return readDarwinProcessSnapshot(deadline, pids)
@@ -236,7 +249,6 @@ async function readProcessOutput(args: string[], deadline: number): Promise<stri
     );
     timer.unref?.();
   }).catch((error: unknown) => {
-    // Spawn denial can throw before the inspector or its callback exists.
     throw inspectionFailure(error);
   });
 }
@@ -272,51 +284,104 @@ function parseProcesses(output: string, selected: boolean): PosixProcess[] {
   return rows;
 }
 
-// Linux exposes stronger start identities in procfs; BusyBox ps on supported
-// Alpine installs has no lstart. Boot identity prevents reuse across reboots.
+function joinLinuxCensus(deadline: number): Promise<PosixProcess[]> {
+  return withinInspectionDeadline(deadline, () => {
+    if (scheduledLinuxCensus) {
+      scheduledLinuxCensus.deadline = Math.max(scheduledLinuxCensus.deadline, deadline);
+      return scheduledLinuxCensus.rows;
+    }
+    const census: LinuxCensus = {
+      deadline,
+      rows: setImmediate().then(() => {
+        scheduledLinuxCensus = undefined;
+        return readLinuxProcesses(undefined, census.deadline);
+      }),
+    };
+    scheduledLinuxCensus = census;
+    return census.rows;
+  });
+}
+
 function readLinuxProcesses(
   selected: readonly number[] | undefined,
   deadline: number,
 ): Promise<PosixProcess[]> {
   return withinInspectionDeadline(deadline, async () => {
-    // The sequential scan consumes each record before reusing its buffer.
-    const buffer = Buffer.allocUnsafe(4096);
+    const scratch = Buffer.allocUnsafe(PROC_READ_BUFFER_BYTES);
     const bootId = parseLinuxBootId(
-      (await readProcFile("/proc/sys/kernel/random/boot_id", deadline, buffer)).toString("utf8"),
+      (await readLinuxRecord("/proc/sys/kernel/random/boot_id", deadline, scratch)).toString(
+        "utf8",
+      ),
     );
     remainingInspectionTime(deadline);
-    const entries = selected ? selected.map(String) : await readdir("/proc");
-    const rows: PosixProcess[] = [];
-    let bytes = 0;
-    for (const entry of entries) {
-      if (!/^\d+$/.test(entry)) {
-        continue;
-      }
-      let stat: Buffer;
+    const entries = (selected?.map(String) ?? (await readdir("/proc"))).filter((entry) =>
+      /^\d+$/.test(entry),
+    );
+    let remainingBytes = PROCESS_INSPECTION_MAX_BYTES;
+    const readStat = async (entry: string, buffer: Buffer) => {
+      remainingInspectionTime(deadline);
       try {
-        stat = await readProcFile(
-          `/proc/${entry}/stat`,
-          deadline,
-          buffer,
-          PROCESS_INSPECTION_MAX_BYTES - bytes,
-        );
+        const stat = await readLinuxRecord(`/proc/${entry}/stat`, deadline, buffer);
+        if (stat.length > remainingBytes) {
+          throw new ProcessInspectionError("unavailable");
+        }
+        remainingBytes -= stat.length;
+        return parseLinuxProcess(stat.toString("utf8"), entry, bootId, selected !== undefined);
       } catch (error) {
-        // A process can exit between enumeration and read; denial never proves exit.
         if (isMissingProcess(error)) {
-          continue;
+          return undefined;
         }
         throw error;
       }
-      bytes += stat.length;
-      const row = parseLinuxProcess(stat.toString("utf8"), entry, bootId, selected !== undefined);
-      if (row) {
-        rows.push(row);
+    };
+    const rows: PosixProcess[] = [];
+    let batchSize = PROC_STAT_BATCH_SIZE;
+    const buffers = [scratch];
+    for (let offset = 0; offset < entries.length;) {
+      const batch = entries.slice(offset, offset + batchSize);
+      offset += batch.length;
+      const results = await Promise.allSettled(
+        batch.map((entry, slot) =>
+          readStat(entry, (buffers[slot] ??= Buffer.allocUnsafe(PROC_READ_BUFFER_BYTES))),
+        ),
+      );
+      for (const [slot, result] of results.entries()) {
+        let row: PosixProcess | undefined;
+        if (result.status === "fulfilled") {
+          row = result.value;
+        } else {
+          const code = procErrorCode(result.reason);
+          if (batch.length === 1 || (code !== "EMFILE" && code !== "ENFILE")) {
+            throw result.reason;
+          }
+          batchSize = 1;
+          row = await readStat(batch[slot]!, scratch);
+        }
+        if (row) {
+          rows.push(row);
+        }
       }
     }
     return rows;
   }).catch((error: unknown) => {
     throw inspectionFailure(error);
   });
+}
+
+async function readLinuxRecord(file: string, deadline: number, buffer: Buffer): Promise<Buffer> {
+  remainingInspectionTime(deadline);
+  const handle = await open(file, "r");
+  try {
+    remainingInspectionTime(deadline);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    remainingInspectionTime(deadline);
+    if (bytesRead === buffer.length) {
+      throw new ProcessInspectionError("unavailable");
+    }
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 function parseLinuxBootId(value: string): string {
@@ -333,7 +398,6 @@ function parseLinuxProcess(
   bootId: string,
   selected: boolean,
 ): PosixProcess | undefined {
-  // comm can contain spaces, newlines and ')'; fields 3..N follow its last ')'.
   const commEnd = stat.lastIndexOf(")");
   const fields = stat
     .slice(commEnd + 1)
@@ -350,8 +414,6 @@ function parseLinuxProcess(
   ) {
     throw new ProcessInspectionError("unavailable");
   }
-  // An exiting task can lose its signal lock and report pgid=-1, threads=0.
-  // Full scans omit that row; selected owners still require usable group evidence.
   if (pgid > 0) {
     const threads = Number(fields[17]);
     if (!/^[1-9]\d*$/.test(fields[17] ?? "") || !Number.isSafeInteger(threads)) {
@@ -368,7 +430,6 @@ function parseLinuxProcess(
   return undefined;
 }
 
-/** A queued or blocked filesystem operation must not hold its caller past the deadline. */
 async function withinInspectionDeadline<T>(deadline: number, read: () => Promise<T>): Promise<T> {
   const remainingMs = remainingInspectionTime(deadline);
   const value = await withTimeout(
@@ -381,13 +442,7 @@ async function withinInspectionDeadline<T>(deadline: number, read: () => Promise
   return value;
 }
 
-async function readProcFile(
-  file: string,
-  deadline: number,
-  scratch: Buffer,
-  maxBytes = PROCESS_INSPECTION_MAX_BYTES,
-): Promise<Buffer> {
-  // No runtime launch: procfs reads cannot load ambient preloads or project config.
+async function readProcFile(file: string, deadline: number, scratch: Buffer): Promise<Buffer> {
   remainingInspectionTime(deadline);
   const handle = await open(file, "r");
   try {
@@ -398,7 +453,7 @@ async function readProcFile(
       const { bytesRead } = await handle.read(
         buffer,
         bytes,
-        Math.min(buffer.length - bytes, maxBytes - bytes + 1),
+        Math.min(buffer.length - bytes, PROCESS_INSPECTION_MAX_BYTES - bytes + 1),
         null,
       );
       remainingInspectionTime(deadline);
@@ -406,17 +461,18 @@ async function readProcFile(
         return buffer.subarray(0, bytes);
       }
       bytes += bytesRead;
-      if (bytes > maxBytes) {
+      if (bytes > PROCESS_INSPECTION_MAX_BYTES) {
         throw new ProcessInspectionError("unavailable");
       }
       if (bytes === buffer.length) {
-        const next = Buffer.allocUnsafe(Math.min(buffer.length * 2, maxBytes + 1));
+        const next = Buffer.allocUnsafe(
+          Math.min(buffer.length * 2, PROCESS_INSPECTION_MAX_BYTES + 1),
+        );
         buffer.copy(next);
         buffer = next;
       }
     }
   } finally {
-    // A timed-out syscall can finish later; its descriptor still belongs to this read.
     await handle.close();
   }
 }

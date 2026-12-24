@@ -88,7 +88,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 
 type StartInput = Parameters<ReturnType<typeof createSandboxPersistentExecOwner>["start"]>[0];
 
-// This lane substitutes physical Docker removal; the store suite exercises real proof minting.
 const extinctionTargets = new WeakMap<
   DockerPersistentExecExtinctionProof,
   DockerPersistentExecCleanupTarget
@@ -104,7 +103,6 @@ function replaceProcessOwner(record: SandboxPersistentExecRecord, foreign = fals
   if (record.owner.startedAt === null) {
     throw new Error("Fixture process identity is unavailable");
   }
-  // A mismatched birth time models controller death without spawning or killing a process.
   setProcessOwner(record, {
     ...record.owner,
     startedAt: record.owner.startedAt + 1,
@@ -134,7 +132,10 @@ async function fixture() {
   const exited = createDeferredCore<SandboxPersistentExecStopped>();
   const preparation = {
     receipt,
-    start: vi.fn<SandboxPersistentExecPreparation["start"]>(async (admit) => await admit()),
+    start: vi.fn<SandboxPersistentExecPreparation["start"]>(async (admit, assertLaunch) => {
+      await admit();
+      assertLaunch?.();
+    }),
     checkCurrent: vi.fn<SandboxPersistentExecPreparation["checkCurrent"]>(async () => {}),
     stopped: exited.promise,
     stop: vi.fn<SandboxPersistentExecPreparation["stop"]>(async () => stopped(receipt)),
@@ -351,7 +352,6 @@ it.each(["stop", "exit", "retirement", "checkpoint retry", "resume retry"] as co
     let paused = false;
     let failResume = ending === "resume retry";
     const reply = (stdout = "", code = 0, stderr = "") => ({ code, stdout, stderr });
-    // Docker is the external boundary; projection, checkpoint, and custody writes stay real.
     vi.spyOn(containerEngine, "execContainer").mockImplementation(async (_engine, args) => {
       if (args[0] === "info") {
         return reply("fixture-daemon");
@@ -486,7 +486,6 @@ it("recovers removed-job custody even when orphan discovery fails", async () => 
   await expect(f.owner.recover()).rejects.toThrow("cleanup is incomplete");
   expect(stopDockerPersistentExec).toHaveBeenCalledExactlyOnceWith(f.receipt, expect.any(Function));
   expect(await f.store.list()).toEqual([]);
-  // A late allocation still needs cleanup after its job and custody have gone.
   vi.mocked(listDockerPersistentExecContainers).mockResolvedValueOnce([f.receipt]);
   await f.owner.recover();
   expect(stopDockerPersistentExec).toHaveBeenCalledTimes(2);
@@ -603,6 +602,31 @@ it("retains uncertain stop custody and refuses a replacement until the same owne
   expect(stopDockerPersistentExec).not.toHaveBeenCalled();
   expect(withSettledLocalWorkspaceProjectionPath).toHaveBeenCalledOnce();
   expect(f.finalize).not.toHaveBeenCalled();
+});
+
+it("checks launch admission at START without retaining it for running custody", async () => {
+  let admitted = false;
+  const assertLaunch = () => {
+    if (!admitted) {
+      throw new Error("launch refused");
+    }
+    admitted = false;
+  };
+  await expect(f.start({ assertLaunch, releaseAuthority: () => {} })).rejects.toThrow(
+    "launch refused",
+  );
+  expect(await f.store.list()).toEqual([]);
+
+  admitted = true;
+  const run = await f.start({ assertLaunch });
+  try {
+    await f.clock.advanceBy(20_000);
+    expect(f.preparation.checkCurrent).toHaveBeenCalledOnce();
+    expect(run.activity?.resultSettled).toBe(false);
+  } finally {
+    run.cancel("manual-cancel");
+    await run.wait();
+  }
 });
 
 it.each(["source", "registry", "parent container"] as const)(

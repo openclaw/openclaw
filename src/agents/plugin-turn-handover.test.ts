@@ -1,4 +1,3 @@
-/** Verifies how held plugin work reacts when a reload reserves its plugins. */
 import { describe, expect, it, vi } from "vitest";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -26,7 +25,6 @@ function createRegistryWithInstance(id = "swap", turnHandover = false) {
 function createRetainedTurnControl(registry: PluginRegistry) {
   const refresh = createAgentPluginRuntimeRefresh();
   return refresh.run(() => {
-    // The attempt registers itself as the refresh consumer while it streams.
     const captured = captureAgentPluginRuntimeRefresh();
     captured.bindConsumer(() => true);
     retainRuntimePluginWork([registry], "unknown", captureTurnHandoverRequest([registry]));
@@ -34,7 +32,6 @@ function createRetainedTurnControl(registry: PluginRegistry) {
   });
 }
 
-// Watchers and the handover decision each run on a microtask.
 const settle = () =>
   new Promise((resolve) => {
     setTimeout(resolve, 0);
@@ -129,7 +126,6 @@ describe("plugin turn handover", () => {
       captureTurnHandoverRequest([registry]),
     );
 
-    // One reload reserves both plugins in a single pass.
     swap.reserveReplacement();
     pinned.reserveReplacement();
     await settle();
@@ -149,7 +145,6 @@ describe("plugin turn handover", () => {
     expect(control.isPending()).toBe(true);
     expect(control.requestSource()).toBe("reload");
     expect(instance.retainedWorkCount).toBe(1);
-    // The reloading plugin keeps serving this generation until the step boundary.
     expect(() => control.assertCurrent()).not.toThrow();
   });
 
@@ -197,11 +192,29 @@ describe("plugin turn handover", () => {
 
     instance.reserveReplacement();
     await settle();
-    // The reload landed during the final, tool-free model step: no boundary followed.
     expect(control.continuesAfterAttempt()).toBe(false);
     expect(control.stopAtStep()).toBe(true);
     expect(control.continuesAfterAttempt()).toBe(true);
   });
+
+  it.each(["before", "after"] as const)(
+    "uses the last native step decision when the reservation is released %s that cutoff",
+    async (order) => {
+      const { registry, instance } = createRegistryWithInstance("swap", true);
+      const control = createRetainedTurnControl(registry);
+      const withdraw = instance.reserveReplacement();
+      await settle();
+      expect(control.stopAtStep()).toBe(true);
+      if (order === "before") {
+        withdraw();
+      }
+      expect(control.stopAtStep()).toBe(order === "after");
+      if (order === "after") {
+        withdraw();
+      }
+      expect(control.continuesAfterAttempt()).toBe(order === "after");
+    },
+  );
 
   it("drops a handover whose reload was cancelled before the next step", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);

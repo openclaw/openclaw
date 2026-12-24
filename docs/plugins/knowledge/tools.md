@@ -11,43 +11,32 @@ sidebarTitle: "Tools"
 Reference for the `knowledge_*` agent tools. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-Every tool acts on the calling agent's effective store and authorized partition.
-Tools take no store, agent, path, or scope argument. The Control UI and the tools
-use the same typed service and access checks.
-When Knowledge is enabled, its declared tools are included in the built-in
-`coding` and `full` tool profiles. This does not enable other plugins or
-override explicit tool denies, narrower policies, or Knowledge store access.
+Every tool acts on the calling agent's store and partition; no tool takes a store,
+agent, or scope argument. The built-in `coding` and `full` tool profiles include
+these tools. Explicit tool denies and narrower policies still apply.
 
 ## Agent response shapes
 
-Agent tools return what an agent needs and nothing more. Their inputs select
-which data to read, never how much of each record to show, so there is no
-"full" mode. The Control UI, operator inspection, and commands receive complete
-responses through their own operations.
+Agent tools return compact responses. Empty and default fields are left out.
 
-- **List rows** (connections, records, search, lookup, timeline) carry the
-  record ID, revision, and the first 16 characters of its hash. Pages add title
-  and type; claims add kind, one day (occurrence, else recorded), their text
-  without HTML comments (`truncated: true` past 4,000 characters), linked page
-  titles, and source page; relationships add `from` and `to`. `lifecycle` and
-  `assertionOrigin` appear only when not `active` or `source`.
-- **Single records** (`knowledge_record`) return the full hash, the body or claim
-  text, aliases, tags, dependencies, non-empty domain fields, and linked pages.
-- **Write receipts** return the record `id`, new `revision` and full `hash`,
-  and the `ontologyFingerprint` the next write needs. `state` and `message`
-  appear only when the receipt is not `published`; changed `items`, `impact`,
-  and a page `budget` appear when present. `knowledge_mutation` returns the
-  complete receipt.
-- `nextOffset` appears only while another page remains, and `snapshot` only
-  when paging (including the last page); coverage appears only when incomplete.
+- **List rows** (connections, records, search, lookup, timeline) carry the record
+  ID, revision, and the first 16 characters of its hash. Pages add title and
+  type. Claims add kind, text (`truncated: true` past 4,000 characters), linked
+  page titles, and source page. Relationships add `from` and `to`. `lifecycle`
+  and `assertionOrigin` appear only when not `active` or `source`.
+- **Single records** (`knowledge_record`) return the full hash and the body or
+  claim text; see [Reading records](#reading-records).
+- **Write receipts** return the record `id`, new `revision` and `hash`, and the
+  `ontologyFingerprint` the next write needs. Pending or conflicted receipts add
+  `state` and `message`. `knowledge_mutation` returns the complete receipt.
+- `nextOffset` appears only while another page remains.
 
-Every write fence (`expectedHash`) accepts the full hash or a lowercase prefix of
-at least 16 characters, so a list row's hash fences a write directly; the
-revision must still match. Shorter prefixes are rejected. The fence protects
-against concurrent and external edits to one record selected by ID, not against
-forged content, so 64 bits of the content hash are enough.
+Every `expectedHash` accepts the full hash or a lowercase prefix of at least 16
+characters, so you can use a list row's hash directly.
 
 ## Ontology
+
+`knowledge_status` reports availability, record counts and the ontology fingerprint; `view: "diagnostics"` returns validation findings and [possible duplicates](/plugins/knowledge/corrections#merge-duplicate-pages) instead.
 
 `knowledge_ontology` inspects the vocabulary of the effective store.
 
@@ -62,20 +51,16 @@ forged content, so 64 bits of the content hash are enough.
 | Diagnose activation  | `{"view":"diagnostics"}`                                        | Paginated issues and inheritance chain                                      |
 
 Definitions default to 10 per page; other views to 50. `limit` accepts 1–100.
-Follow `nextOffset` with unchanged view and filters, and compare fingerprints
-across definition pages. Source text offsets count UTF-16 code units (`maxChars`
-256–65,536). Pages preserve surrogate pairs and may stop one unit before the cap;
-use the returned `nextOffset`. An offset inside a surrogate pair is refused.
-Raw YAML is for debugging a manifest; normal authoring uses `definitions`.
-See [Records and ontology](/plugins/knowledge/records-and-ontology).
+Follow `nextOffset` with unchanged view and filters. For source text, `maxChars`
+accepts 256–65,536. Normal authoring uses `definitions`; raw YAML is for debugging
+a manifest. See [Records and ontology](/plugins/knowledge/records-and-ontology).
 
 ## Reading records
 
-`knowledge_record({id})` returns the ID, revision, full hash, and lifecycle when
-not active. Pages add title, type, aliases, tags, dependencies, non-empty domain
-fields, and the body; claims add kind, occurrence date, due date, owner, linked pages,
-source, attribution, the saver's subject hint, and text. Validation issues,
-partial identity, supersession, and merge redirects appear when present.
+`knowledge_record({id})` returns the ID, revision, full hash, and any validation
+issues or redirects. Pages add title, type, aliases, tags, dependencies, fields,
+and the body. Claims add kind, dates, owner, linked pages, source, attribution,
+and text.
 
 | Input                   | Effect                                                                                                                                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -84,34 +69,23 @@ partial identity, supersession, and merge redirects appear when present.
 | `evidenceOffset`        | Continue citations from `nextEvidenceOffset`, 20 per response.                                                                                        |
 
 Compare hashes across chunks and restart if the record changes. Never replace a
-page from an incomplete body. Evidence previews left out to fit are named in
-`omitted`. Missing or duplicate IDs return `record: null`. Check authored links
-with `knowledge_verify` `expectedLinks` and list neighbors with
-`knowledge_connections`.
+page from an incomplete body. Missing or duplicate IDs return `record: null`.
 
-Timeline summaries, claim cards, related statements, and evidence excerpts preserve
-UTF-16 surrogate pairs. A preview may stop one unit before its cap; later source
-lines do not fill that gap.
-
-`knowledge_evidence_read({id, path, sha256})` reads a retained source passage as
-UTF-8 text, with optional `startLine`/`endLine`. It returns the passage text and
-its line range, plus `nextCursor` while more remains; continue with the same id,
-path, and hash until no `nextCursor` is returned. `maxChars` is 256–3,000 (default 3,000). Each call
-re-authorizes and re-verifies the source. Binary sources use
-`knowledge_attachment`. A source aggregated from a related claim must be read
-through that claim's ID.
+`knowledge_evidence_read({id, path, sha256})` reads a saved source passage as
+UTF-8 text, with optional `startLine`/`endLine`. Follow `nextCursor` with the same
+id, path, and hash until it is absent. `maxChars` is 256–3,000 (default 3,000).
+Use `knowledge_attachment` for binary sources. Read a source that came from a
+related claim through that claim's ID.
 
 ## Listing and connections
 
-`knowledge_records` is the exhaustive, paginated inventory of
-[list rows](#agent-response-shapes). It filters by kind, ontology type or
-alias, ID/title/alias substring, dates, and assertion origin. Default listing
-covers current eligible records; `lifecycle: "all"` requests historical and
-invalid records too.
+`knowledge_records` lists every record, in pages of
+[list rows](#agent-response-shapes). It filters by kind, ontology type or alias,
+ID/title/alias substring, dates, and assertion origin. The default covers current
+records; `lifecycle: "all"` adds historical and invalid ones.
 
-`knowledge_connections({id})` returns one row per connection: its direction
-plus the list row of the connected record. Filter with `direction` and
-`historical`.
+`knowledge_connections({id})` returns one row per connection. Filter with
+`direction` and `historical`.
 
 | Direction              | Meaning                                              |
 | ---------------------- | ---------------------------------------------------- |
@@ -122,58 +96,69 @@ plus the list row of the connected record. Filter with `direction` and
 | `backlinks`            | Derived reverse links; not proof of an authored link |
 
 Connections return 20 rows by default, at most 100, within a 24 KiB response.
-Follow `nextOffset` with unchanged filters and compare `snapshot`, which is
-returned while more pages remain.
+Follow `nextOffset` with unchanged filters and compare `snapshot`.
 `historical: true` includes superseded records, never withdrawn ones.
-
-Browse and Recent bound responses by bytes and nested values, not just row count.
-Oversized cards come back as navigable summaries; read them with
-`knowledge_record`.
 
 ## Search and lookup
 
-- `knowledge_grep({query})` ranks titles, aliases, and bodies with SQLite FTS5.
-  Modes are `all` (default), `any`, and `phrase`; there is no regex or raw FTS
-  syntax.
+- `knowledge_grep({query})` ranks titles, aliases, and bodies by keyword. Modes
+  are `all`, `any`, and `phrase`.
 - `knowledge_lookup({query})` resolves an exact ID, full title, or alias and
   returns `found`, `ambiguous`, or `missing`. Never treat the first ambiguous hit
   as the identity.
 
 Both default to active records and accept `kind`, `type`, `tag`, `limit` (1–50,
 default 10 for agents and 20 otherwise), `offset`, and `lifecycle` (`active`,
-`superseded`, or `all`). Agent search hits are list rows with a short snippet
-(claims omit the title their text repeats); lookup hits are list rows without a
-snippet. `index.state: "unavailable"` with `total: null` is a failed retrieval,
-not zero matches. An active `knowledge_grep` also returns the current
-replacement of a matching superseded record, after direct matches, with `via`
-naming the earlier record. See
-[Retrieval and dates](/plugins/knowledge/retrieval#superseded-wording).
+`superseded`, or `all`). Search hits add a short snippet.
+`index.state: "unavailable"` with `total: null` is a failed search, not zero
+matches. See [Retrieval and dates](/plugins/knowledge/retrieval).
 
-For bodies over 64 KiB, search snippets are opening excerpts rather than
-located matches. Open the record to inspect content.
+Active results with an ontology include `expectedVaultId` and
+`expectedOntologyFingerprint` in `writeFences`. Each claim or relationship has
+a [correctionRef](/plugins/knowledge/corrections#correct-a-claim-or-relationship)
+for the current record.
 
 ## Remembering claims
 
-`knowledge_remember` is the cheap path for discrete claims from a conversation.
-One call takes a short `attribution`, the supporting conversation `excerpt` (at
-most 16 KiB), and 1–20 `items`. Each item has `text`, a claim `kind`, an
-optional `subject`, an optional `about`, an `origin` of `source` (default) or
-`user_belief`, and optional dates. Agent inference is rejected.
+`knowledge_remember` is the simplest way to save claims from a conversation. One
+call takes:
 
-Retry an interrupted remember with the same request ID and identical input. If
-an identical retry reports a payload mismatch after an upgrade, inspect its
-mutation receipt and use `knowledge_resume` for the accepted request's original
-ID. Do not create a replacement request.
+| Input         | Meaning                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------ |
+| `attribution` | Who said it, or a file location                                                                  |
+| `excerpt`     | The supporting passage, at most 16 KiB                                                           |
+| `items`       | 1–20 claims, each with `text` and a claim `kind`                                                 |
+| `subject`     | Per item, optional: the page the claim is about                                                  |
+| `about`       | Per item, optional: a free description, such as `"garden pilot launch"`; saved as `subject_hint` |
+| `origin`      | Per item: `source` (default) or `user_belief`. Agent inference is rejected                       |
+| `requestId`   | Optional UUID; pass one to be able to recover a lost reply                                       |
 
-`about` is the saver's own description of what the claim concerns, such as
-`"bundled plugin hot reload, PR #180466"`. It needs no lookup and does not have
-to match a page. It is stored on the claim as `subject_hint`.
+Items also accept dates. Use `YYYY` or `YYYY-MM` when the source is no more
+precise. The occurrence timeline leaves such claims out; find them with
+`knowledge_records` without a date filter.
+
+For user quotes, pass the speaker's name as `attribution` and copy their words
+from any message they sent during the current turn. Copy numbers and dates whole
+and as written: neither `$1200` nor `$1` matches `$1,200`. A `user_belief` item
+always needs the user's own words.
+
+The whole save is refused when an item directly reverses its passage, such as “The
+pump is running” against “The pump is not running.” The refusal names the item;
+resubmit the supported claims.
+
+For a workspace file, pass `attribution: { filePath, start_line, end_line }`, and
+optionally `sha256` to pin a version. For a file already saved in Knowledge, use
+`{ source: evidence.source, start_line, end_line }`.
+
+To retry a save, pass the original `requestId` and identical input. To check
+whether it was accepted, use `knowledge_mutation` with that ID. If an identical
+retry reports a payload mismatch after an upgrade, use `knowledge_resume` with
+that ID.
 
 ```json
 {
-  "requestId": "00000000-0000-4000-8000-000000000020",
   "attribution": "user in openclaw session 8f3a, 2026-10-19",
-  "excerpt": "User: use option B, it ships sooner.",
+  "excerpt": "Use option B, it ships sooner.",
   "items": [
     {
       "text": "Chose option B because it ships sooner.",
@@ -184,28 +169,20 @@ to match a page. It is stored on the claim as `subject_hint`.
 }
 ```
 
-The server:
+What happens to each item:
 
-1. Resolves each subject by exact lookup (page ID, title, or alias; active pages;
-   merge redirects followed). A unique match links the claim. An ambiguous or
-   missing subject saves it unlinked and reports `ambiguous` or `missing`.
-2. Infers an omitted subject from `about`, then the text: the whole hint or one of
-   its comma- or semicolon-separated parts may name the page exactly. Otherwise
-   the hint or the text must name exactly one entity page (person,
-   company, concept, project, or deal) and no other name competes. Sentence
-   openers, role terms, and bare first names are not guessed. `infer_subject:
-   false` turns this off for one item.
-3. Returns `duplicate` with the existing ID for an exact repeat: same normalized
-   text, kind, linked subjects, assertion origin, occurrence/due/validity dates,
-   and commitment owner. Dates keep their original precision and explicit offset;
-   a date-only occurrence is not the same as a timestamp on that date. Different
-   dates or origins remain separate claims.
-4. Retains the excerpt as `artifacts/<requestId>/excerpt.txt` and cites it from
-   every inserted claim.
-5. Publishes the inserted claims as one batch with one receipt.
+- **Subject given.** An exact match on a page ID, title, or alias links the
+  claim. Otherwise the claim is saved unlinked and reports `ambiguous` or
+  `missing`.
+- **No subject.** Knowledge looks in `about`, then the text, for exactly one
+  entity page (person, company, concept, project, or deal). `infer_subject: false`
+  turns this off for the item.
+- **Exact repeat.** It returns `duplicate` with the existing ID. Text, kind,
+  subjects, origin, dates, and owner must all match.
 
-It never creates a page or rewrites page prose. Claims saved unlinked can be
-linked later by [maintenance](/plugins/knowledge/maintenance).
+New claims are saved together with one receipt and cite the excerpt. The tool
+never creates or changes pages. [Maintenance](/plugins/knowledge/maintenance) can
+link unlinked claims later.
 
 ## Pages and body edits
 
@@ -221,10 +198,7 @@ resending it:
 - Supply `expectedVaultId`, `expectedRevision`, `expectedHash`,
   `expectedOntologyFingerprint`, the record ID, a new request UUID, and a reason.
 - `start` is inclusive and `end` exclusive, in UTF-16 offsets over the full body
-  (not frontmatter). Equal offsets insert; an empty replacement deletes. There is
-  no fuzzy matching or rebasing.
-- Each call publishes a complete revision. Incremental appends are not a cheap
-  bulk upload; use attachments for long originals.
+  (not frontmatter). Equal offsets insert; an empty replacement deletes.
 
 A single body or replacement is limited to 48,000 characters. A complete record
 can grow to 5,000,000 UTF-8 bytes, but page bodies have a smaller
@@ -232,66 +206,44 @@ can grow to 5,000,000 UTF-8 bytes, but page bodies have a smaller
 
 ## Page budgets
 
-A page is read in full whenever an agent works on something connected to it, so
-page prose is budgeted by read cost. Sizes count body characters (UTF-16 code
-units, as `knowledge_record` windows do), not frontmatter.
+Page bodies have a size budget, counted in characters without frontmatter.
 
 | Page      | Budget                                                      |
 | --------- | ----------------------------------------------------------- |
 | Hub       | 12,000 characters: one default `knowledge_record` body read |
 | Any other | 24,000 characters: two default reads                        |
 
-A page's **degree** is the number of distinct current pages it links to or that
-link to it with wikilinks or Markdown links. Typed relationships and claims do
-not count: a hub is a page other prose routes through, not one with many facts.
-A page is a hub when all of these hold within its store partition:
+A page is a hub when at least 10 distinct current pages link to or from it, its
+link count is at or above `pageBudgets.hubPercentile` (default 90), and the
+partition has at least 20 current pages. Claims and typed relationships do not
+count.
 
-- Its degree is at or above `pageBudgets.hubPercentile` (default 90, the top
-  tenth) among current pages, measured as the share of pages with a lower degree.
-- The partition has at least 20 current pages. Below that, one page spans five or
-  more percentile points.
-- Its degree is at least 10, so a small or sparsely linked vault has no hubs.
-
-The rule is the same for every page-body write: `knowledge_save_page` creates and
-edits, `knowledge_edit_body`, `knowledge_publish_batch` page items,
-`knowledge_merge` with a combined `body`, and the destination of
-`knowledge_extract_section`. It is checked once, against the same vault snapshot
-the publication is fenced on:
+The budget applies to every tool that writes a page body:
 
 - A write that makes a body **larger than before and larger than its budget** is
-  rejected. Nothing is saved and no receipt is stored.
-- A write that keeps a body the same size or smaller always succeeds, even on a
-  page already over budget. Oversized pages can be cleaned up and corrected, but
-  never grow; no migration is needed.
-- Claims, relationships, `knowledge_remember`, corrections, annotations,
-  withdrawals, `knowledge_unmerge`, recall approval and evidence reconciliation
-  are never limited: none of them grows a page body. A fact can always be saved as
-  a claim when page prose is rejected.
-- Markdown edited directly on disk is observed, not gated; the next tool write
-  to that page follows the rule above.
+  rejected, and nothing is saved.
+- A write that keeps a body the same size or smaller always succeeds.
+- Claims, relationships, and `knowledge_remember` are never limited. A fact can
+  always be saved as a claim.
+- Direct edits on disk are not limited.
 
-A rejection is a normal result with `state: "rejected"`. Its `id`, `path`,
-`revision` and `hash` describe the unchanged target (empty for a page that
-would have been created), `message` says what to do, and `budget.pages` lists
-each page that would exceed its budget:
+A rejection is a normal result with `state: "rejected"`. `message` says what to
+do, and `budget.pages` lists each page that would exceed its budget:
 
-| Field                            | Meaning                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `currentChars`, `attemptedChars` | Body size before and after the rejected write                                                                             |
-| `budgetChars`                    | The page's budget                                                                                                         |
-| `hub`                            | `hub`, `degree`, `percentile`, and the `hubPercentile`, `minPages` and `minDegree` used                                   |
-| `sections`                       | Up to six largest heading sections: `heading`, `level`, `start`/`end` offsets, size, subsection count                     |
-| `sections[].candidates`          | Up to three existing pages connected to this one that the section links to or names, with their remaining `headroomChars` |
+| Field                            | Meaning                                                                                       |
+| -------------------------------- | --------------------------------------------------------------------------------------------- |
+| `currentChars`, `attemptedChars` | Body size before and after the rejected write                                                 |
+| `budgetChars`                    | The page's budget                                                                             |
+| `hub`                            | Whether the page is a hub, and the values used to decide                                      |
+| `sections`                       | Up to six largest sections: `heading`, `level`, `start`/`end` offsets, size, subsection count |
+| `sections[].candidates`          | Up to three connected pages that could take the section, with their remaining `headroomChars` |
 
-Sections come from the current body (`sectionsOf: "current"`), or from the
-attempted body for a create. Reduce the page by moving content, not by deleting
-it: extract a section to a listed candidate it is about, or to a new page, and
-retry with fresh fences. Replaying a rejected request ID evaluates it again.
+Move content instead of deleting it. Extract a section to a listed candidate or a
+new page, then read the page again and retry.
 
 ### Extract a section
 
-`knowledge_extract_section` moves one heading section to another page in a
-single revision-fenced publication:
+`knowledge_extract_section` moves one heading section to another page:
 
 ```json
 {
@@ -309,33 +261,19 @@ single revision-fenced publication:
 - `sectionStart` is the UTF-16 offset of the heading line, from a rejection's
   `sections` or a fresh full read. The section runs to the next heading of the
   same or a higher level.
-- `destination` is either `{title, type, aliases?}` for a new page, or the
-  `{id, expectedRevision, expectedHash}` of an existing page connected to the
-  source by a body link (either way) or a typed relationship. The section is
-  appended to an existing page's body.
-- The section moves verbatim. Links are read in the complete source and
-  destination pages. Relative inline Markdown links are rewritten for the
-  destination's directory, and only inside the parsed link: code, escaped text
-  and every other byte stay as written. Any link that would lead elsewhere in the
-  complete destination rejects the request: for example a reference-style link
-  whose definition stays on the source, or a destination that ends inside an open
-  code block. Write such links as inline or `[[id|label]]` links first. Source-page evidence whose quote, retained path or filename
-  appears in the section is copied to the destination; add more with
-  `evidence`. The source keeps all of its evidence.
-- The source keeps the heading line, followed by `summary` and a link to the
-  destination (`[[<id>|<title>]]`).
-- Claims the section links to that name the source page as an entity get the
-  destination as their first entity and keep all their existing entities,
-  including the source. Whether the source is still a subject is your call:
-  remove it explicitly with `knowledge_annotate` `entities` when it is not.
-  Claim text, evidence and lifecycle are unchanged.
-- Every changed record is validated together, and the destination is checked to
-  contain the section with the same link targets, before the publication is
-  accepted. Any failure leaves every file unchanged. The destination's own budget
-  applies. Previous revisions stay in history.
-
-The receipt has `operation: "extract"`, `targetId` set to the source page, and
-`items` for the destination and the source.
+- `destination` is either `{title, type, aliases?}` for a new page, or
+  `{id, expectedRevision, expectedHash}` for an existing page connected to the
+  source by a link or a typed relationship. The section is appended there.
+- The source keeps the heading line, `summary`, and a link to the destination.
+- Relative inline links are adjusted. The request is rejected if a link would
+  break, such as a reference-style link whose definition stays behind. Rewrite
+  such links as inline or `[[id|label]]` links first.
+- Evidence cited in the section is copied to the destination; add more with
+  `evidence`.
+- Claims linked from the section also get the destination as an entity. They keep
+  the source; remove it with `knowledge_annotate` `entities` if it no longer
+  applies.
+- The destination's own budget applies. If anything fails, nothing changes.
 
 ## Claims and relationships
 
@@ -343,10 +281,11 @@ Before authoring:
 
 1. Read `knowledge_status` and `knowledge_ontology`; keep the vault ID and the
    ontology `fingerprint`. Resolve existing pages.
-2. Retain source bytes with `knowledge_attach`, or reuse evidence from an
-   authorized record. Use only locators and quotes verified against the source.
-3. Publish with a new UUID per genuinely new write. Replay the exact request
-   and payload after an uncertain outcome.
+2. Save source files with `knowledge_attach`, or reuse evidence from another
+   record. Verify line numbers and quotes against the source.
+3. For relationships, supply a fresh lowercase UUID as `requestId`. For
+   `knowledge_create_claim` it is optional; supply one if the receipt could be
+   lost. Retry with the same ID and identical input.
 
 ```json
 {
@@ -376,31 +315,28 @@ Before authoring:
 - Claim kinds: `fact`, `preference`, `decision`, `commitment`, `event`, `belief`.
   Origins: `source`, `user_belief`, `agent_inference`. Omit unknown owners and
   dates.
-- `knowledge_create_relationship` uses the same controls plus `from`, `to`, an
-  ontology `label`, and optional ontology `fields`. The backend enforces endpoint
-  constraints. The same endpoint pair can carry several independently evidenced
-  relationships.
-- `knowledge_annotate` adds revision-fenced metadata (source page, identity
-  uncertainty, attribution confidence, continuity links, fixture classification,
-  or extra evidence) without changing assertion text or lifecycle. `entities` and
-  `addEvidence` are top-level siblings beside `annotations`, not fields inside it.
-  Omit `annotations` for entity-only or evidence-only changes; `entities: []`
-  unlinks a claim. A call with no changes is rejected. Nested `entities` or
-  `addEvidence` are rejected with guidance naming the correct top-level fields;
-  the compact input hint also includes both fields within its size budget.
+- `knowledge_create_relationship` uses the same inputs plus `from`, `to`, an
+  ontology `label`, and optional ontology `fields`.
+- `knowledge_annotate` adds metadata without changing assertion text or lifecycle:
+  source page, identity uncertainty, attribution confidence, continuity links, or
+  extra evidence. Identity candidates are set only here. `entities` and
+  `addEvidence` are top-level siblings of `annotations`, not fields inside it.
+  `entities: []` unlinks a claim.
+- `knowledge_annotate` `aliases: { add, remove }` changes an active page's
+  aliases. An identity alias such as `email:<address>` that another active page of
+  the same type already has is rejected; merge the pages if they are one entity.
+- An annotate call that changes nothing is rejected.
 - Creates never overwrite an assertion. Use
   [corrections](/plugins/knowledge/corrections) for lifecycle changes.
 
 A reused request ID with a changed payload or operation is rejected.
-Publication is not semantic truth, extraction completeness, deduplication, or
-task scheduling.
 
 ## Attachments
 
-`knowledge_attach` retains original source bytes. Send sequential base64 chunks
+`knowledge_attach` saves original source files. Send sequential base64 chunks
 of at most 48 KiB decoded, with a stable request UUID, filename, media type,
-attribution, byte offset, and `final` flag. The chunk size bounds each call, not
-the file. Retry identical chunks after an interruption. The completed receipt
+attribution, byte offset, and `final` flag. Files can be larger than one chunk.
+Retry identical chunks after an interruption. The completed receipt
 returns `evidence`; append it with `knowledge_save_page` `attachments`.
 
 `knowledge_attachment({id, path, sha256, offset})` downloads an original
@@ -410,39 +346,30 @@ referenced by an authorized record, in chunks of at most 32 KiB decoded. Follow
 
 ## Receipts, history, and recovery
 
-An accepted publication has durable intent and recovery material. A request
-rejected before acceptance, including a stale revision or hash, creates no draft
-or receipt; read the current record, reconcile, and submit a new request.
+A request with a stale revision or hash is rejected and creates no receipt. Read
+the current record and submit a new request.
 
-- Agent write receipts omit `state` when it is `published` and include
-  `git: {state, message}` only when the local Git checkpoint is `pending` or
-  `unavailable`. A `published` receipt is a successful save even then.
-- A complete receipt (`knowledge_mutation`, `knowledge_history`) also has
-  `requestId`, `path`, `at`, the Git commit, and `indexed: false`, which
-  means keyword indexing is pending until the next search.
-- `knowledge_history` lists scoped receipts and revisions with a
-  `git: {state, pending, message}` summary.
-- `knowledge_revision` returns a bounded window of a retained revision; continue
-  with the same sequence and returned offset.
-- `knowledge_mutation` inspects recovery material. Use `includeFiles: false` for
-  receipt-only checks. Files page 3 at a time; use `contentField` (`before`,
-  `proposed`, or `displaced`) and `charOffset` to continue one text field.
-- `knowledge_resume` resumes an interrupted publication or retries its Git
-  checkpoint with the original request ID. It never overwrites a conflict.
+- A receipt without `state`, or with `state: "published"`, is a successful save.
+  This holds even when `git` reports `pending` or `unavailable`.
+- Complete receipts (`knowledge_mutation`, `knowledge_history`) add `requestId`,
+  `path`, `at`, and the Git commit. `indexed: false` means the record becomes
+  searchable at the next search.
+- `knowledge_history` lists receipts and revisions. Pass a revision's `sequence`
+  to read its text, and continue with `offset: content.nextOffset`.
+- `knowledge_mutation` inspects one request. Use `includeFiles: false` for the
+  receipt only. Files page 3 at a time; use `contentField` (`before`, `proposed`,
+  or `displaced`) and `charOffset` to continue one text field.
+- `knowledge_resume` finishes an interrupted save or retries its Git commit with
+  the original request ID. It never overwrites a conflict.
 
 ## Ingestion and dates
 
 - `knowledge_publish_batch`, `knowledge_verify`, and `knowledge_source_check`:
   see [Ingestion workflows](/plugins/knowledge/ingestion).
-- `knowledge_timeline` and the `knowledge_chronicle_*` tools: see
-  [Retrieval and dates](/plugins/knowledge/retrieval#dates-and-chronicle).
+- `knowledge_timeline`: see [Retrieval and dates](/plugins/knowledge/retrieval#dates-and-chronicle).
 
 ## Live state
 
-The Control UI subscribes to change events that contain no record data or
-paths. Filesystem watches coalesce hints; authorized scans do the reconciliation
-and Git checkpointing. Reconnect, manual refresh, and a 30-second fallback on a
-visible page request fresh snapshots. Open views coalesce hints into one
-refresh per 750 ms quiet period, at most 3 seconds after the first hint.
-Status reports the private-partition watcher as `live`: `watching`,
-`unavailable`, or `stopped`. Conversation partitions reconcile on demand.
+The Control UI refreshes on changes, on reconnect, and every 30 seconds while
+visible. Status reports the private-partition watcher as `live`: `watching`,
+`unavailable`, or `stopped`.

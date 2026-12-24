@@ -2,9 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import * as providerModelRoutes from "../plugins/provider-model-routes.js";
 import * as providerPolicySurface from "../plugins/provider-policy-surface.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
+import * as modelAuthEnv from "./model-auth-env.js";
+import { prepareModelCatalogAuthLabels } from "./model-catalog-auth-labels.js";
 import {
+  apiKey,
+  authStore,
   harnessRegistry,
   model,
   providerConfig,
@@ -47,7 +52,7 @@ const facts = (cfg: OpenClawConfig = {}) => ({
   metadataSnapshot: createPluginMetadataSnapshotFixture(),
 });
 type ViewOptions = Parameters<typeof prepareModelCatalogView>[0];
-const prepare = (options: Partial<ViewOptions> = {}) =>
+const prepare = (options: Partial<ViewOptions>) =>
   prepareModelCatalogView({ ...facts(options.cfg), ...options });
 const paired = (entry: ModelCatalogEntry) => ({ entry, runtimeEntry: entry });
 
@@ -59,6 +64,20 @@ describe("prepared model catalog view", () => {
     mocks.loadOwner.mockImplementation(() => {
       throw new Error("Scoped browsing acquired the full catalog");
     });
+  });
+
+  it("does not infer a runtime for providers outside its automatic scope", () => {
+    const shared = { ...row("fixture", "model"), nativeRuntime: "native-test" };
+    const standalone = { ...row("native-test", "model"), nativeRuntime: "native-test" };
+    const view = createModelCatalogView({
+      cfg: {},
+      catalog: [shared, standalone],
+      pluginRegistry: harnessRegistry("native-test", {
+        autoSelection: { providerIds: ["native-test"] },
+      }),
+    });
+    expect(view.implicitNativeRuntime(shared)).toBeUndefined();
+    expect(view.implicitNativeRuntime(standalone)).toBe("native-test");
   });
 
   it("groups physical variants without merging distinct model IDs", () => {
@@ -114,6 +133,44 @@ describe("prepared model catalog view", () => {
     );
   });
 
+  it("preserves explicit no-auth labels and credentialed runtime fallbacks", async () => {
+    vi.spyOn(modelAuthEnv, "resolveEnvApiKey").mockReturnValue(null);
+    const cfg = providerConfig("noauth", {
+      baseUrl: "http://127.0.0.1:18775/v1",
+      api: "openai-completions",
+      auth: "none",
+      models: [],
+    });
+    const prepared = facts(cfg);
+    const owner = { ...prepared, config: cfg, modelCatalog: prepared.snapshot };
+    const store = authStore({ saved: apiKey("openai", "fixture-key") });
+    bindPreparedModelRuntimeAuth(owner, {
+      labels: prepareModelCatalogAuthLabels({
+        config: cfg,
+        agentDir: prepared.agentDir,
+        authStorePath: "/tmp/catalog-view-agent/auth-profiles.json",
+        env: {},
+        store,
+        providers: ["noauth", "openai"],
+      }),
+      store,
+    });
+    mocks.loadOwner.mockResolvedValue(owner);
+    const view = await loadPreparedModelCatalogView({
+      kind: "status",
+      config: cfg,
+      agentId: "main",
+      agentDir: prepared.agentDir,
+      workspaceDir: prepared.workspaceDir,
+      entries: [row("noauth", "m"), row("codex", "m")],
+      sessionEntry: { agentRuntimeOverride: "codex" },
+    });
+    expect(view.authLabelFor("noauth", [{ id: "m" }])).toBe("none (models.providers.noauth.auth)");
+    expect(view.authLabelFor("codex", [{ id: "m" }])).toBe(
+      "via codex runtime / openai saved=fi...ey (next) (auth profile store: /tmp/catalog-view-agent/auth-profiles.json)",
+    );
+  });
+
   it("keeps missing runtime credentials labeled missing", async () => {
     const prepared = facts();
     const owner = { ...prepared, config: prepared.cfg, modelCatalog: prepared.snapshot };
@@ -138,7 +195,7 @@ describe("prepared model catalog view", () => {
       entries: [row("codex", "unavailable")],
       sessionEntry: { agentRuntimeOverride: "codex" },
     });
-    expect(view.providerAuthLabels.get("codex")).toBe("missing");
+    expect(view.authLabelFor("codex", [{ id: "unavailable" }])).toBe("missing");
   });
 
   it.each([undefined, "CUSTOM", "other"])(
@@ -157,7 +214,19 @@ describe("prepared model catalog view", () => {
       };
       expect(choices({ view: "configured" })).toEqual(["live", "pinned"]);
       expect(choices({ view: "default" })).toEqual(["live", "pinned"]);
+      expect(choices({ view: "all" })).toEqual(
+        provider === "CUSTOM" ? ["live", "pinned"] : ["live", "retired", "pinned"],
+      );
       const retainedModel = { provider: "custom", model: "retired" };
+      const selectedModel = { provider: "custom", model: "pinned" };
+      expect(choices({ view: "all", cfg: {}, selectedModel })).toEqual(
+        provider === "CUSTOM" ? ["live"] : ["live", "retired", "pinned"],
+      );
+      expect(choices({ view: "all", cfg: {}, retainedModel, selectedModel })).toEqual([
+        "live",
+        "retired",
+        "pinned",
+      ]);
       expect(choices({ view: "configured", retainedModel })).toEqual(["live", "retired", "pinned"]);
       expect(choices({ view: "default", cfg: {} })).toEqual(
         provider === "CUSTOM" ? ["live"] : ["live", "retired", "pinned"],
@@ -202,7 +271,6 @@ describe("prepared model catalog view", () => {
       });
       const canonical = [row("custom", "discovered"), row("other", "hidden")];
       expect(view.providerInventory(cfg, canonical)).toEqual([]);
-      // Authored provider declarations can omit inventory before config normalization.
       Reflect.deleteProperty(provider, "models");
       expect(view.providerInventory(cfg, canonical)).toEqual(
         discovery === "static" ? [] : [row("custom", "discovered")],
@@ -262,7 +330,7 @@ const nativeResult = (
   availability: boolean | undefined,
   extra: Partial<ModelAuthAvailabilityEvaluation> = {},
 ) => ({ availability, runtimeAuth: { id: "native-test", source: "native" }, ...extra });
-function nativeReader(entry: ModelCatalogEntry = apiEntry, overrides: Partial<ViewOptions> = {}) {
+function nativeReader(entry: ModelCatalogEntry, overrides: Partial<ViewOptions> = {}) {
   const view = prepare({
     snapshot: { entries: [entry], routeVariants: [entry, nativeEntry] },
     pluginRegistry: nativeRegistry(subscriptionReadiness),
@@ -315,6 +383,43 @@ describe("prepared native catalog readiness", () => {
       expect(read()).toBe(host);
     },
   );
+
+  it("keeps a provider-approved shared native route ready unless a profile is pinned", () => {
+    vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
+      kind: "routes",
+      routes: [
+        {
+          api: "openai-completions",
+          baseUrl: "https://custom.example/v1",
+          authRequirement: "api-key",
+          requestTransportOverrides: "none",
+          runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+        },
+      ],
+    });
+    const registry = harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      modelCatalogProviderIds: ["native-test", "custom"],
+      autoSelection: { providerIds: ["native-test"] },
+      supports: ({ modelProvider }) => ({
+        supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
+      }),
+    });
+    const read = nativeReader(nativeEntry, {
+      snapshot: { entries: [nativeEntry], routeVariants: [nativeEntry] },
+      pluginRegistry: registry,
+    });
+    expect(read(host, "native-test")).toMatchObject({ availability: true });
+    const pinned = nativeReader(nativeEntry, {
+      snapshot: { entries: [nativeEntry], routeVariants: [nativeEntry] },
+      pluginRegistry: registry,
+      preferredProfileId: "custom:pinned",
+      pinnedProfileId: "custom:pinned",
+      profileProvider: "custom",
+    });
+    const pinnedKey = { ...host, availability: true, selectedAuthMode: "api_key" };
+    expect(pinned(pinnedKey, "native-test")).toEqual({ ...pinnedKey, availability: false });
+  });
 
   it("keeps native readiness unknown before the first discovery", () => {
     const logical = row("custom", "native-model");

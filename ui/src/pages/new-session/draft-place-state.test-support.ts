@@ -17,7 +17,6 @@ export function createRepositoryFixture(
   } = {},
 ) {
   if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.show) {
-    // JSDOM lacks show(); keep this nonmodal-dialog shim local to picker tests.
     onTestFinished(() => {
       Reflect.deleteProperty(HTMLDialogElement.prototype, "show");
     });
@@ -73,6 +72,7 @@ export function createRepositoryFixture(
   const gateway = {
     cloudProfiles: options.cloudProfiles ?? [{ id: "aws", providerId: "crabbox" }],
     cloudProfilesReady: true,
+    inventory: { ready: true, read: undefined },
     environments: [
       {
         id: "node:desktop",

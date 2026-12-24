@@ -71,7 +71,6 @@ const MAX_QUEUED_COMMAND_BYTES = 64 * 1024 * 1024;
 export const SQLITE_WORKER_MAX_REQUESTS_PER_WORKER = 128;
 const SQLITE_WORKER_MAX_QUEUED_BYTES = 256 * 1024 * 1024;
 
-// These live readers outlast opening; their scope must contain only the retained actor.
 function captureSqliteWorkerRetirementReaders(
   actor: Actor,
 ): [() => Actor["closeReceipt"], () => boolean] {
@@ -80,7 +79,6 @@ function captureSqliteWorkerRetirementReaders(
 
 export class SqliteWorkerBroker {
   private readonly explicitSqliteCloseReleasesNativeResources = captureSqliteWorkerClosePolicy();
-  // WAL readers on independent actors can progress on separate threads without blocking writers.
   private readonly maxWorkers = resolveSqliteBrokerWorkerCount();
   private readonly waiters = new Map<Slot, Set<(error?: unknown) => void>>();
   private readonly resuming = new Set<Slot>();
@@ -101,7 +99,6 @@ export class SqliteWorkerBroker {
   });
   private nextActor = 0;
   private nextRequest = 0;
-  // A slow worker cannot consume another worker's admission; retained input still shares one budget.
   private readonly requests = new WeakMap<Slot, number>();
   private bytes = 0;
   private readonly inputAdmission = new SqliteWorkerInputAdmission({
@@ -190,7 +187,6 @@ export class SqliteWorkerBroker {
     reusable?: StoreClient,
     preparation?: Awaited<ReturnType<typeof prepareSqliteWorkerDatabaseAdmission>>,
   ): Promise<SqliteWorkerStore<Operations> | undefined> {
-    // Opening custody stays in this frame; persistent clients are bound separately.
     const { maintenanceScope, cleanupAccess } = options;
     const databaseIdentity = options.expectedIdentity
       ? {
@@ -236,7 +232,6 @@ export class SqliteWorkerBroker {
       return undefined;
     }
     if (actor?.slot.failed) {
-      // Retained sibling clients must not pin a failed actor to its dead slot.
       await waitForSqliteOpen(this.lifecycle.retireActor(actor), options.signal);
       return this.openAdmitted(options, client);
     }
@@ -288,7 +283,6 @@ export class SqliteWorkerBroker {
         id: ++this.nextActor,
         key,
         identity,
-        // Native ownership pins its opening paths even after the first client closes.
         pathReferences: new Map([...admittedPaths].map((pathname) => [pathname, 1])),
         moduleUrl,
         inputHash,
@@ -339,11 +333,15 @@ export class SqliteWorkerBroker {
         },
       ).then(async () => {
         opening.initialized = true;
-        const physical = await resolveOpenedSqliteWorkerIdentity(databasePath, identity, (id) => {
-          const existing = this.actors.get(id);
-          return existing !== undefined && existing !== opening;
-        });
-        opening.identity = physical;
+        const physical = await resolveOpenedSqliteWorkerIdentity(
+          databasePath,
+          opening.createdIdentity ?? identity,
+          (id) => {
+            const existing = this.actors.get(id);
+            return existing !== undefined && existing !== opening;
+          },
+        );
+        opening.identity = opening.createdIdentity ?? physical;
         if (physical.key !== key) {
           this.actors.delete(key);
           opening.key = physical.key;
@@ -384,7 +382,6 @@ export class SqliteWorkerBroker {
     });
   }
 
-  // A live client retains its actor and cleanup custody, never the completed opening request.
   private bindClient<Operations extends SqliteWorkerOperations>(
     owned: Actor,
     client: object,
@@ -441,9 +438,10 @@ export class SqliteWorkerBroker {
     return this.lifecycle.retireActor(identity);
   }
 
-  getActorIdentity(store: object): Readonly<Pick<Actor, "key" | "databasePath" | "identity">> {
+  getActorIdentity(
+    store: object,
+  ): Readonly<Pick<Actor, "key" | "databasePath" | "identity" | "createdIdentity">> {
     const client = this.stores.get(store);
-    // Retained facts remain readable after worker failure; dispatch owns liveness.
     if (!client || client.sealed || !client.actor.stateContext) {
       throw new SqliteWorkerError("SQLite shared actor binding is unavailable", "closed");
     }
@@ -550,7 +548,6 @@ export class SqliteWorkerBroker {
           signal?.reason ?? new Error("SQLite worker operation canceled"),
         );
       }
-      // Once dispatched, retain the Promise until the database outcome is known.
     };
     this.requests.set(slot, (this.requests.get(slot) ?? 0) + 1);
     this.bytes += reservedBytes;
@@ -640,12 +637,10 @@ export class SqliteWorkerBroker {
     slot.worker.ref();
     job.observation.started(slot.worker.threadId, slot.worker.performance);
     void dispatchSqliteWorkerJob(slot, job, (error, retire) => {
-      // Slot failure owns settlement after joining preparation and native retirement.
       if (slot.current !== job) {
         return;
       }
       if (retire) {
-        // Retire uncertain transfers or failed prepared-custody cleanup before settlement.
         this.fail(slot, error, toErrorObject(error, "SQLite worker transfer failed"));
       } else {
         const pending = this.finish(slot, job, error);
@@ -671,7 +666,6 @@ export class SqliteWorkerBroker {
     value?: unknown,
     settlement?: SqliteWorkerOperationSettlement,
   ): void | Promise<void> {
-    // Reply and native exit may converge while an accepted host create is settling.
     if (job.finishing) {
       const settled = () => {};
       return job.result.then(settled, settled);
@@ -707,7 +701,7 @@ export class SqliteWorkerBroker {
       openOutcome,
       completed,
       waiters: this.waiters.get(slot),
-      retire: () => this.lifecycle.retire(slot),
+      retire: () => this.lifecycle.retireFailedSlot(slot),
       finish: (job, failure, value, settlement) =>
         this.finish(slot, job, failure, value, settlement),
     });
@@ -716,7 +710,6 @@ export class SqliteWorkerBroker {
   close(beforeSharedStateClose?: () => Promise<void>): Promise<void> {
     if (beforeSharedStateClose) {
       this.lifecycle.sealClients(this.waiters.values(), true);
-      // Lease finalizers open cleanup workers before host admission can close.
       return beforeSharedStateClose().then(() => this.close());
     }
     this.draining ??= this.lifecycle

@@ -1,20 +1,3 @@
-/**
- * Focused publication transport attribution, not a Gateway end-to-end benchmark.
- * Run five alternating pairs with separate new state directories, adding --spawn-broker
- * on the broker side; use identical flags for A/A timing controls:
- * node --import ./scripts/tsx.mjs scripts/perf/publication-spawn-measure.ts \
- *   --state-dir /absolute/new-fixture --operations 200 --resident-mib 4096
- * Repeat separately with --allocation for collected-object sampling. For promotion:
- * node --trace-gc-nvp --import ./scripts/tsx.mjs scripts/perf/publication-spawn-measure.ts \
- *   --state-dir /absolute/new-traced-fixture --operations 200 --resident-mib 4096
- * For the settled-snapshot owner (real Git, synthetic repository), pass
- * --snapshot-files 5000 --operations 200; compare --transport-owner <baseline sibling>
- * with the candidate in alternating serial arms. This includes staging/index copies,
- * filter validation and external attributes; stdout bytes count all child output.
- * Capture stdout/stderr together; sum promoted bytes between MEASURE_START/MEASURE_END.
- * Traced results have their own baseline and cannot supply timing gates. GC, allocation,
- * and promotion describe the parent; parent+broker CPU excludes Git subprocess CPU.
- */
 import assert from "node:assert/strict";
 import { ChildProcess, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -55,7 +38,7 @@ assert(
   "Choose allocation or CPU profiling, not both",
 );
 const root = path.resolve(values["state-dir"]);
-await mkdir(root); // Refuse an existing fixture rather than adopting another run's state.
+await mkdir(root);
 await mkdir(path.join(root, "tmp"));
 await mkdir(path.join(root, "home"));
 const operations = parseStrictIntegerOption({
@@ -87,7 +70,6 @@ const residentMiB = parseStrictIntegerOption({
   fallback: 0,
 });
 const traced = process.execArgv.includes("--trace-gc-nvp");
-// Keep executable routing, but do not pass credentials or the operator's configuration to Git.
 const syntheticEnv = {
   PATH: process.env.PATH,
   ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
@@ -106,7 +88,6 @@ const syntheticEnv = {
     ]),
   ),
 };
-// Preserve Node's native environment access costs while removing inherited secrets.
 for (const key of Object.keys(process.env)) {
   delete process.env[key];
 }
@@ -129,7 +110,6 @@ if (snapshotFiles) {
   }
   await writeFile(path.join(repository, ".gitattributes"), "*.txt text\n");
   await writeFile(path.join(repository, "nested", ".GITATTRIBUTES"), "*.dat -text\n");
-  // Avoid timing-dependent racy-clean rereads when the snapshot rounds index mtime down.
   for (const file of ["fixture.txt", ".gitattributes", "nested/.GITATTRIBUTES"]) {
     await utimes(path.join(repository, file), 1_600_000_000, 1_600_000_000);
   }
@@ -176,7 +156,12 @@ const operation = async (index: number) => {
   if (snapshotFiles) {
     const snapshot = await captureSettledGitHubPublicationWorkspaceSnapshot({ cwd: repository });
     assert.equal(snapshot.sourceHeadCommit, head);
-    assert.equal(snapshot.workspaceTree, snapshot.sourceIndexTree);
+    assert.equal(
+      snapshot.workspaceTree,
+      (await runPublicationCommand(["git", "rev-parse", "HEAD^{tree}"], { cwd: repository })).stdout
+        .toString()
+        .trim(),
+    );
     return;
   }
   const command = commands[index % commands.length]!;
@@ -193,7 +178,6 @@ const spawnDescriptor = Object.getOwnPropertyDescriptor(ChildProcess.prototype, 
 assert(spawnDescriptor && typeof spawnDescriptor.value === "function");
 try {
   await broker?.ready();
-  // A global root keeps touched synthetic RSS alive through all measured operations.
   Reflect.set(
     globalThis,
     Symbol.for("openclaw.perf.publicationResident"),
@@ -364,7 +348,7 @@ try {
     await writeFile(cpuProfile, JSON.stringify(profile));
   }
   const parentAndBrokerCpuMs = combinedCpuMs() - combinedCpuBefore;
-  await delay(10); // Deliver deferred GC observations; filter by the measured window above.
+  await delay(10);
   observeGc(observer.takeRecords());
   observer.disconnect();
   const totalGc = summary(Object.values(pauses).flat());

@@ -7,13 +7,16 @@ import {
 import { resolveAvatarImageUrl, retainAvatarImageUrl } from "../lib/identity-avatar-loader.ts";
 import { loadOrCreateDeviceIdentity } from "../lib/nodes/index.ts";
 import { fetchWithControlUiAuth, readControlUiJsonResponse } from "./control-ui-auth.ts";
+import { createInstallIconCanvas } from "./control-ui-environment-presentation.runtime.ts";
 import { installIconSelection, selectPwaInstallIcon } from "./pwa-install-selection.ts";
 
 export function resetPwaInstallIcon(): Promise<void> {
   return updatePwaInstallIcon(null);
 }
 
-async function squarePng(source: Blob | string): Promise<Blob> {
+type InstallArtwork = Blob | string | HTMLImageElement;
+
+async function squarePng(source: InstallArtwork): Promise<Blob> {
   if (
     source instanceof Blob &&
     (source.size > 10 * 1024 * 1024 ||
@@ -26,44 +29,29 @@ async function squarePng(source: Blob | string): Promise<Blob> {
   const release = retainAvatarImageUrl(managed);
   const local = source instanceof Blob ? URL.createObjectURL(source) : null;
   try {
-    const url =
-      local ??
-      (await managed) ??
-      (typeof source === "string" &&
-      (source.startsWith("data:image/") || source.startsWith("blob:"))
-        ? source
-        : null);
-    if (!url) {
-      throw new Error(t("configView.appearance.installIcon.noPicture"));
-    }
-    const image = new Image();
-    image.src = url;
-    try {
-      await image.decode();
-    } catch {
-      throw new Error(t("configView.appearance.installIcon.chooseImage"));
+    const image = source instanceof HTMLImageElement ? source : new Image();
+    if (image !== source) {
+      const url =
+        local ??
+        (await managed) ??
+        (typeof source === "string" &&
+        (source.startsWith("data:image/") || source.startsWith("blob:"))
+          ? source
+          : null);
+      if (!url) {
+        throw new Error(t("configView.appearance.installIcon.noPicture"));
+      }
+      image.src = url;
+      try {
+        await image.decode();
+      } catch {
+        throw new Error(t("configView.appearance.installIcon.chooseImage"));
+      }
     }
     if (!image.naturalWidth || !image.naturalHeight) {
       throw new Error(t("configView.appearance.installIcon.chooseImage"));
     }
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = PWA_ICON_SIZE;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error(t("configView.appearance.installIcon.chooseImage"));
-    }
-    const side = Math.min(image.naturalWidth, image.naturalHeight);
-    ctx.drawImage(
-      image,
-      (image.naturalWidth - side) / 2,
-      (image.naturalHeight - side) / 2,
-      side,
-      side,
-      0,
-      0,
-      PWA_ICON_SIZE,
-      PWA_ICON_SIZE,
-    );
+    const canvas = createInstallIconCanvas(image, PWA_ICON_SIZE);
     const png = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob(resolve, "image/png");
     });
@@ -79,11 +67,11 @@ async function squarePng(source: Blob | string): Promise<Blob> {
   }
 }
 
-export function savePwaInstallIcon(source: Blob | string): Promise<void> {
+export function savePwaInstallIcon(source: InstallArtwork): Promise<void> {
   return updatePwaInstallIcon(source);
 }
 
-async function updatePwaInstallIcon(source: Blob | string | null): Promise<void> {
+async function updatePwaInstallIcon(source: InstallArtwork | null): Promise<void> {
   const gateway = readAvatarGatewayContext();
   const owner = installIconSelection.owner;
   if (!owner || gateway.origin !== window.location.origin) {

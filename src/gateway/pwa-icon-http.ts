@@ -20,6 +20,7 @@ import {
   PWA_ICON_FILES,
   PWA_ICON_MAX_BYTES,
   PWA_ICON_SIZE,
+  PWA_MANIFEST_ICON_SIZES,
 } from "./pwa-icon-contract.js";
 import { createPwaIconStore, type PwaIconRasters } from "./pwa-icon-store.js";
 import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
@@ -73,14 +74,19 @@ export async function handlePwaIconHttpRequest(
   <meta name="color-scheme" content="light dark">
   <title>OpenClaw</title>
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="icon" type="image/png" sizes="512x512" href="./icon.png">
+  <link rel="icon" type="image/png" sizes="${PWA_ICON_SIZE}x${PWA_ICON_SIZE}" href="./icon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 </head>
 <body>
   <main>
     <img src="./icon.png" width="96" height="96" alt="Selected app icon">
     <h1>Install OpenClaw with this icon</h1>
-    <p>Use your browser’s Install app command on this page. In Safari, choose Add to Dock on Mac or Share → Add to Home Screen on iPhone or iPad.</p>
+    <p>Install from this page to use the icon shown above.</p>
+    <ul>
+      <li>Safari on Mac: choose File → Add to Dock.</li>
+      <li>Safari on iPhone or iPad: choose Share → Add to Home Screen.</li>
+      <li>Chrome: choose Install app.</li>
+    </ul>
     <p>The installed app opens your usual Control UI. If an earlier installation still shows the old icon, remove it and install again from this page.</p>
     <a href="../../" rel="noreferrer">Return to OpenClaw</a>
   </main>
@@ -104,11 +110,11 @@ export async function handlePwaIconHttpRequest(
           id: mount,
           start_url: mount,
           scope: mount,
-          icons: ([512, 192] as const).map((size) => ({
+          icons: PWA_MANIFEST_ICON_SIZES.map((size) => ({
             src: "./" + PWA_ICON_FILES[size],
             type: "image/png",
             sizes: `${size}x${size}`,
-            purpose: "any",
+            purpose: size === PWA_ICON_SIZE ? "maskable" : "any",
           })),
         }),
       );
@@ -217,7 +223,7 @@ export async function handlePwaIconHttpRequest(
     probe.height !== PWA_ICON_SIZE ||
     !isStillPngBuffer(input)
   ) {
-    sendJson(res, 400, { error: "static_512px_png_required" });
+    sendJson(res, 400, { error: `static_${PWA_ICON_SIZE}px_png_required` });
     return true;
   }
   const signal = getAsyncWorkSignal();
@@ -228,6 +234,10 @@ export async function handlePwaIconHttpRequest(
       inputPixels: pixels,
       outputPixels: pixels,
     });
+    if ((await processor.transparency(input)).hasTransparentPixels) {
+      sendJson(res, 400, { error: "opaque_png_required" });
+      return true;
+    }
     const encode = async (size: keyof PwaIconRasters) => {
       const image = await processor.encode(input, {
         format: "png",
@@ -240,7 +250,12 @@ export async function handlePwaIconHttpRequest(
       }
       return image.data;
     };
-    rasters = { 512: await encode(512), 192: await encode(192), 180: await encode(180) };
+    rasters = {
+      [PWA_ICON_SIZE]: await encode(PWA_ICON_SIZE),
+      512: await encode(512),
+      192: await encode(192),
+      180: await encode(180),
+    };
   } catch {
     signal?.throwIfAborted();
     sendJson(res, 400, { error: "invalid_png" });

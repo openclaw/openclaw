@@ -69,7 +69,6 @@ const LOCAL_NODE_MODULES_CODEX_COMMAND = `node ${path.resolve(
 const LOCAL_CODEX_APP_SERVER_COMMAND = `node ${path.resolve(
   "node_modules/@openai/codex/bin/codex.js",
 )} app-server`;
-// Legacy adapter subprocesses remain cleanup-owned during upgrades.
 const LOCAL_NODE_MODULES_CODEX_PLATFORM_COMMAND = path.resolve(
   "node_modules/@zed-industries/codex-acp-linux-x64/bin/codex-acp",
 );

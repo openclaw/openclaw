@@ -1,15 +1,18 @@
 import { action, createMemo, createOptimistic, createSignal, Show } from "solid-js";
+import { controlUiIconPreviews } from "../../app/control-ui-environment-presentation.runtime.ts";
 import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { resetPwaInstallIcon, savePwaInstallIcon } from "../../app/pwa-install-icon.ts";
 import { installIconSelection } from "../../app/pwa-install-selection.ts";
 import { SettingsRow, SettingsSectionHeader } from "../../components/solid/settings-ui.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
+import { controlUiIconPreviewsProjection } from "../../lib/reactive/control-ui-icon-previews.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { APPEARANCE_SETTINGS_TARGET_IDS } from "./route-data.ts";
 
 export function InstalledAppIcon(props: { agentPicture?: string | null }) {
   const selection = projectOwner(installIconSelection, (source) => source);
+  const hasPreview = () => Boolean(controlUiIconPreviewsProjection().appleTouch);
   const owner = createMemo(() => selection.read().owner);
   const [saving, setSaving] = createOptimistic(false);
   type Owner = typeof installIconSelection.owner;
@@ -68,18 +71,24 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
               <button
                 type="button"
                 class="btn btn--sm"
-                disabled={saving() || !owner() || !props.agentPicture}
+                disabled={saving() || !owner() || (!hasPreview() && !props.agentPicture)}
                 title={
-                  !props.agentPicture ? t("configView.appearance.installIcon.noPicture") : undefined
+                  !hasPreview() && !props.agentPicture
+                    ? t("configView.appearance.installIcon.noPicture")
+                    : undefined
                 }
                 onClick={() => {
-                  const source = props.agentPicture;
+                  const source = hasPreview()
+                    ? controlUiIconPreviews.installSource()
+                    : props.agentPicture;
                   if (source) {
                     void apply(owner(), () => savePwaInstallIcon(source));
                   }
                 }}
               >
-                {t("configView.appearance.installIcon.agent")}
+                {hasPreview()
+                  ? t("configView.appearance.installIcon.artwork")
+                  : t("configView.appearance.installIcon.agent")}
               </button>
               <button
                 type="button"

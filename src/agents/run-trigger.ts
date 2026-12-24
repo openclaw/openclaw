@@ -21,7 +21,6 @@ export function resolveModelCallUrgency(provenance: {
   if (backgroundRunKind || backgroundTrigger || sessionFork) {
     return "background";
   }
-  // Delegated runs may retain user provenance; they are not the interactive source turn.
   if (
     provenance.spawnedBy ||
     Boolean(provenance.trustedInternalHandoff) ||

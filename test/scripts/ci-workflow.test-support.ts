@@ -172,8 +172,6 @@ export function evaluateWorkflowExpression(
   if (source === undefined) {
     throw new Error(`invalid workflow expression: ${expression}`);
   }
-  // Actions permits dashes in property names; preserve quoted literals while
-  // translating those accesses for the JavaScript fixture evaluator.
   const evaluableSource = source
     .replaceAll("needs.*.result", "Object.values(needs).map(need => need.result)")
     .replace(
@@ -187,7 +185,6 @@ export function evaluateWorkflowExpression(
     success: () => !context.failed && !context.cancelled,
     failure: () => context.failed ?? false,
     cancelled: () => context.cancelled ?? false,
-    // GitHub expression builtins the runner-routing clauses use.
     contains: (haystack: unknown, needle: unknown) =>
       Array.isArray(haystack)
         ? haystack.includes(needle)
@@ -284,7 +281,6 @@ export function evaluateWorkflowExpression(
           name,
           {
             ...need,
-            // Actions resolves missing output properties to an empty string.
             outputs: new Proxy(need.outputs, {
               get: (outputs, key: string) => outputs[key] ?? "",
             }),
@@ -308,7 +304,6 @@ export function evaluateWorkflowExpression(
           placement_runner_backend:
             effectiveRunnerBackend === "boat" ? "hybrid" : effectiveRunnerBackend,
           runner_profile: context.runnerProfile ?? context.runnerBackend ?? "blacksmith",
-          // Preflight defaults the Node planner backend to the logical profile.
           node_runner_backend: context.runnerProfile ?? context.runnerBackend ?? "blacksmith",
           ...context.preflightOutputs,
         },
@@ -367,17 +362,13 @@ export function runWorkflowCommand(
   args: string[],
   options: Omit<SpawnSyncOptions, "encoding" | "killSignal"> = {},
 ) {
-  // System Bash avoids Darwin's pipe-backed heredoc deadlocks. Explicit paths
-  // from resolveWorkflowBash still preserve Linux fixtures' Bash 5 semantics.
   const executable = process.platform === "darwin" && command === "bash" ? "/bin/bash" : command;
   const timeout = options.timeout ?? WORKFLOW_COMMAND_TIMEOUT_MS;
-  // Node shares detached handling between spawn and spawnSync; its types expose it on spawn only.
   const childOptions = {
     ...options,
     encoding: "utf8",
     timeout,
     detached: process.platform !== "win32",
-    // Synchronous fixture children must terminate even if they ignore SIGTERM.
     killSignal: "SIGKILL",
   } satisfies SpawnSyncOptionsWithStringEncoding & Pick<SpawnOptions, "detached">;
   const result = spawnSync(executable, args, childOptions);
@@ -385,11 +376,8 @@ export function runWorkflowCommand(
   if (error) {
     if (process.platform !== "win32" && result.pid > 0) {
       try {
-        // Killing a timed-out shell alone leaves its stalled descendants running.
         process.kill(-result.pid, "SIGKILL");
-      } catch {
-        // The group is already gone when the command had no surviving children.
-      }
+      } catch {}
     }
     const reason = error.code === "ETIMEDOUT" ? `timed out after ${timeout} ms` : error.message;
     throw new Error(
@@ -427,8 +415,6 @@ export function runWorkflowShellScript(
           _marker: string,
           body: string,
         ) => {
-          // Keep scratch outside the checkout's compiler namespace. File-backed stdin
-          // avoids Bash heredoc deadlocks and preserves the workflow's cwd-based imports.
           const modulePath = path.join(root, `module-${moduleIndex}.mjs`);
           moduleIndex += 1;
           writeFileSync(modulePath, `${body}\n`, "utf8");
@@ -455,8 +441,6 @@ export function runWorkflowShellScript(
         : "bash";
     return runWorkflowCommand(bash, [scriptPath], {
       ...spawnOptions,
-      // Child caches and temporary artifacts share the fixture's cleanup owner.
-      // Inheriting a huge host tsx cache makes startup depend on unrelated runs.
       env: {
         ...(options.env ?? process.env),
         TMPDIR: childTempDir,
@@ -485,7 +469,6 @@ export function readWorkflow(filePath: string) {
     cached = { source, workflow: parse(source) };
     parsedWorkflows.set(absolutePath, cached);
   }
-  // Reuse parsing, not mutable fixtures; changed files still invalidate the cache.
   return structuredClone(cached.workflow);
 }
 
@@ -529,7 +512,6 @@ export function readWorkflowOutputs(outputPath: string): Record<string, string> 
     : {};
 }
 
-/** Resolve only the shared WebKit installer; this is not a general Actions runner. */
 export function readPlaywrightWebkitInstall(step: WorkflowStep, cwd: string): string {
   const uses = expectDefined(step.uses, "WebKit installer action");
   expect([
@@ -546,16 +528,21 @@ export function readPlaywrightWebkitInstall(step: WorkflowStep, cwd: string): st
   return install.run;
 }
 
-/** Execute the UI phases with Actions' output/env handoff and stop-on-failure behavior. */
 export function runControlUiE2eWorkflow(options: { cwd: string; env: NodeJS.ProcessEnv }) {
-  const steps = readCiWorkflow().jobs["checks-ui-e2e"].steps as WorkflowStep[];
+  const job = readCiWorkflow().jobs["checks-ui-e2e"];
+  const steps = job.steps as WorkflowStep[];
   const first = steps.findIndex((step) => step.name === "Decode Control UI E2E selection");
   const last = steps.findIndex((step) => step.name === "Test Control UI end-to-end");
   expect(first).toBeGreaterThanOrEqual(0);
   expect(last).toBeGreaterThan(first);
   const envFile = path.join(options.cwd, "github-env");
   const outputFile = path.join(options.cwd, "github-output");
-  const env = { ...options.env, GITHUB_ENV: envFile, GITHUB_OUTPUT: outputFile };
+  const env = {
+    ...options.env,
+    OPENCLAW_UI_E2E_WEBKIT_FILES: job.env.OPENCLAW_UI_E2E_WEBKIT_FILES,
+    GITHUB_ENV: envFile,
+    GITHUB_OUTPUT: outputFile,
+  };
   writeFileSync(envFile, "");
   const context = {
     ...defaultContext,

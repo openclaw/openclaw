@@ -140,6 +140,13 @@ describe("completed subagent payload residency", () => {
     expect(getGatewayContextResolver(resident)).toBe(resolver);
   });
 
+  it("drops a task character instead of splitting an astral character at the preview limit", () => {
+    const resident = compactSubagentRunForMemory(
+      completedRun({ task: `${"y".repeat(159)}\u{1F9EA}tail` }),
+    );
+    expect(resident.task).toBe("y".repeat(159));
+  });
+
   it("keeps settled collector payloads cold while retaining their spawning turn identity", () => {
     const entry = completedRun({
       collect: true,
@@ -163,6 +170,7 @@ describe("completed subagent payload residency", () => {
     ["unfinished cleanup", { cleanupCompletedAt: undefined }],
     ["spawning parent turn", { requesterTurnRunId: "parent-turn" }],
     ["requester wake", { requesterSettleWake: { status: "pending", attemptCount: 0 } }],
+    ["late command correction", { lateExecCompletion: { runId: "command-continuation" } }],
     ["yielded child", { pauseReason: "sessions_yield" }],
     ["kill intent", { killIntent: { requestedAt: 2, reason: "cancel" } }],
     ["kill reconciliation", { killReconciliation: { killedAt: 2 } }],
@@ -178,31 +186,31 @@ describe("completed subagent payload residency", () => {
 });
 
 describe("subagent run memory indexes", () => {
-  it("reuses captured child links across run-state changes and retires them on an ownership move", () => {
+  it("captures only reachable child links and follows ownership moves", () => {
     const first = createRun("first");
     const second = createRun("second");
+    const unrelated = { ...createRun("unrelated"), requesterSessionKey: "agent:main:elsewhere" };
     subagentRuns.set(first.runId, first);
     subagentRuns.set(second.runId, second);
+    subagentRuns.set(unrelated.runId, unrelated);
     const lookup = getSubagentSessionReadLookup(subagentRuns);
-    const links = lookup.captureTopology();
+    const roots = [first.requesterSessionKey];
+    const { links } = lookup.captureTopology(roots);
     expect(links).toEqual([
       { childSessionKey: first.childSessionKey, requesterSessionKey: "agent:main:main" },
       { childSessionKey: second.childSessionKey, requesterSessionKey: "agent:main:main" },
     ]);
     for (const status of ["queued", "running", "terminal"] as const) {
       subagentRuns.set(first.runId, { ...first, execution: { status } });
-      expect(lookup.captureTopology()).toBe(links);
+      expect(lookup.captureTopology(roots).links).toEqual(links);
     }
     subagentRuns.set(first.runId, { ...first, requesterSessionKey: "agent:main:moved" });
-    expect(lookup.captureTopology()).toEqual([
-      { childSessionKey: first.childSessionKey, requesterSessionKey: "agent:main:moved" },
+    expect(lookup.captureTopology(roots).links).toEqual([
       { childSessionKey: second.childSessionKey, requesterSessionKey: "agent:main:main" },
     ]);
     expect(links[0]?.requesterSessionKey).toBe("agent:main:main");
     subagentRuns.delete(second.runId);
-    expect(lookup.captureTopology()).toEqual([
-      { childSessionKey: first.childSessionKey, requesterSessionKey: "agent:main:moved" },
-    ]);
+    expect(lookup.captureTopology(roots).links).toEqual([]);
   });
 
   it("selects unfinished work and due retention across replacement, deletion, and reset", () => {

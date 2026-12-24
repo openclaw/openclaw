@@ -22,6 +22,10 @@ import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterAll);
 const state = tempDirs.make("pwa-install-");
+const controlUiRoot = {
+  kind: "resolved" as const,
+  path: fileURLToPath(new URL("../../ui/public", import.meta.url)),
+};
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
 });
@@ -48,16 +52,13 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
       getRuntimeConfig: () => cfg,
       controlUiEnabled: true,
       controlUiBasePath: basePath,
-      controlUiRoot: {
-        kind: "resolved",
-        path: fileURLToPath(new URL("../../ui/public", import.meta.url)),
-      },
+      controlUiRoot,
     },
   });
   const origin = await listenLoopback(server);
   const upload = origin + basePath + "/pwa-icon";
   const marker = "must not retain arbitrary source payload";
-  const png = createSolidPngBuffer(512, 512, { r: 48, g: 35, b: 132 });
+  const png = createSolidPngBuffer(1024, 1024, { r: 48, g: 35, b: 132 });
   const body = Uint8Array.from(Buffer.concat([png, Buffer.from(marker)]));
   const headers = {
     Origin: origin,
@@ -89,7 +90,13 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     const wrongType = await post({ "Content-Type": "image/svg+xml" });
     expect(wrongType.status, await wrongType.text()).toBe(415);
     expect((await post({}, new Uint8Array([1, 2, 3]))).status).toBe(400);
-    expect((await post({}, new Uint8Array(2 * 1024 * 1024 + 1))).status).toBe(413);
+    expect((await post({}, new Uint8Array(5 * 1024 * 1024 + 1))).status).toBe(413);
+    for (const invalid of [
+      createSolidPngBuffer(512, 512, { r: 0, g: 0, b: 0 }),
+      createSolidPngBuffer(1024, 1024, { r: 0, g: 0, b: 0, a: 254 }),
+    ]) {
+      expect((await post({}, Uint8Array.from(invalid))).status).toBe(400);
+    }
     const created = await post({});
     const receipt = await created.text();
     expect(created.status, receipt).toBe(200);
@@ -105,6 +112,8 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     const html = await page.text();
     expect(html).not.toMatch(/<script|https?:\/\//iu);
     expect(html).toContain('<link rel="manifest" href="./manifest.webmanifest">');
+    expect(html).toContain('rel="icon" type="image/png" sizes="1024x1024" href="./icon.png"');
+    expect(html).toContain("File → Add to Dock");
     expect(html).toContain('rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png"');
     expect(new URL("../../", installUrl).pathname).toBe("/gateway/");
     const head = await fetch(installUrl, { method: "HEAD" });
@@ -114,8 +123,8 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     const icon = await fetch(origin + iconUrl);
     expect(icon.headers.get("content-type")).toBe("image/png");
     const bytes = Buffer.from(await icon.arrayBuffer());
-    expect(bytes.readUInt32BE(16)).toBe(512);
-    expect(bytes.readUInt32BE(20)).toBe(512);
+    expect(bytes.readUInt32BE(16)).toBe(1024);
+    expect(bytes.readUInt32BE(20)).toBe(1024);
     expect(bytes.includes(marker)).toBe(false);
     const manifest = await fetch(origin + manifestUrl);
     expect(manifest.headers.get("content-type")).toBe("application/manifest+json");
@@ -126,8 +135,9 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
       start_url: "/gateway/",
       scope: "/gateway/",
       icons: [
-        { src: "./icon.png", sizes: "512x512", type: "image/png" },
-        { src: "./icon-192.png", sizes: "192x192", type: "image/png" },
+        { src: "./icon.png", sizes: "1024x1024", type: "image/png", purpose: "maskable" },
+        { src: "./icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+        { src: "./icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
       ],
     });
     expect(new URL(content.icons[0].src, manifest.url).pathname).toBe(iconUrl);
@@ -137,6 +147,7 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect((await fetch(upload + "/missing/manifest.webmanifest")).status).toBe(404);
     expect((await fetch(upload + "/" + "0".repeat(64) + "/icon.png")).status).toBe(404);
     for (const [file, size] of [
+      ["icon-512.png", 512],
       ["icon-192.png", 192],
       ["apple-touch-icon.png", 180],
     ] as const) {
@@ -151,7 +162,7 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect((await fetch(origin + iconUrl)).status).toBe(200);
     const replaced = await post(
       {},
-      Uint8Array.from(createSolidPngBuffer(512, 512, { r: 0, g: 0, b: 0 })),
+      Uint8Array.from(createSolidPngBuffer(1024, 1024, { r: 0, g: 0, b: 0 })),
     );
     expect(replaced.status).toBe(200);
     const replacement = await replaced.json();
@@ -159,14 +170,14 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect((await fetch(origin + iconUrl)).status).toBe(404);
     expect((await fetch(installUrl)).status).toBe(404);
     const directory = path.join(state, "pwa-icons");
-    expect(await readdir(directory)).toHaveLength(6);
+    expect(await readdir(directory)).toHaveLength(8);
     const secondPerson = await post({
       "x-forwarded-user": "another@example.test",
       "x-openclaw-install-profile": alternate.id,
     });
     expect(secondPerson.status).toBe(200);
     expect((await secondPerson.json()).iconUrl).not.toBe(iconUrl);
-    expect(await readdir(directory)).toHaveLength(9);
+    expect(await readdir(directory)).toHaveLength(12);
     expect(
       (
         await reset({
@@ -177,7 +188,7 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     ).toBe(204);
     const durable = createPwaIconStore(state);
     const token = replacement.iconUrl.split("/").at(-2);
-    expect(await durable.read(token, 512)).toEqual(
+    expect(await durable.read(token, 1024)).toEqual(
       Buffer.from(await (await fetch(origin + replacement.iconUrl)).arrayBuffer()),
     );
     const colleague = ensureProfileForEmail("colleague@example.test");
@@ -194,6 +205,7 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
     expect((await reset()).status).toBe(204);
     for (const file of [
       "icon.png",
+      "icon-512.png",
       "icon-192.png",
       "apple-touch-icon.png",
       "manifest.webmanifest",
@@ -202,7 +214,7 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
       expect((await fetch(new URL(file, origin + replacement.iconUrl))).status).toBe(404);
     }
     expect((await fetch(origin + otherDevice.iconUrl)).status).toBe(200);
-    expect(await readdir(directory)).toHaveLength(3);
+    expect(await readdir(directory)).toHaveLength(4);
     expect(await createPwaIconStore(state).has(token)).toBe(false);
   } finally {
     await closeHttpServer(server);
@@ -210,13 +222,14 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
 });
 
 it("accepts a paired writer or gateway secret, not anonymous or read-only devices", async () => {
-  const png = Uint8Array.from(createSolidPngBuffer(512, 512, { r: 7, g: 8, b: 9 }));
+  const png = Uint8Array.from(createSolidPngBuffer(1024, 1024, { r: 7, g: 8, b: 9 }));
   for (const auth of [AUTH_TOKEN, { mode: "none", allowTailscale: false } as const]) {
     const server = createTestGatewayServer({
       resolvedAuth: auth,
       overrides: {
         controlUiEnabled: true,
         controlUiBasePath: "",
+        controlUiRoot,
         getRuntimeConfig: () => ({ gateway: { auth } }),
       },
     });
@@ -244,7 +257,12 @@ it("accepts a paired writer or gateway secret, not anonymous or read-only device
       }
       const upload = await mutate("POST", AUTH_TOKEN.token);
       expect(upload.status, await upload.clone().text()).toBe(200);
-      const { iconUrl } = await upload.json();
+      const { iconUrl, manifestUrl } = await upload.json();
+      expect(await (await fetch(origin + manifestUrl)).json()).toMatchObject({
+        id: "/",
+        start_url: "/",
+        scope: "/",
+      });
       expect(iconUrl).toMatch(/^\/pwa-icon\//u);
       for (const scope of ["operator.read", "operator.write"]) {
         const identity = { deviceId: "pwa-" + scope, role: "operator", scopes: [scope] };
@@ -277,7 +295,7 @@ it("recovers committed slot artwork after an interrupted replacement", async () 
   const dir = tempDirs.make("pwa-slot-recovery-");
   const device = "a".repeat(64);
   const artwork = Buffer.from("first raster fixture");
-  const rasters = { 512: artwork, 192: artwork, 180: artwork };
+  const rasters = { 1024: artwork, 512: artwork, 192: artwork, 180: artwork };
   const store = createPwaIconStore(dir);
   const first = await store.set("fixture-profile", device, rasters);
   if (first.status !== "ok" || !first.token) {
@@ -293,9 +311,9 @@ it("recovers committed slot artwork after an interrupted replacement", async () 
   );
   expect(rows()).toEqual([{ token: first.token }]);
   const reopened = createPwaIconStore(dir);
-  expect(await reopened.read(first.token, 512)).toEqual(artwork);
+  expect(await reopened.read(first.token, 1024)).toEqual(artwork);
   expect((await readdir(path.join(dir, "pwa-icons"))).toSorted()).toEqual(
-    [180, 192, 512].map((size) => `${first.token}.${size}.png`),
+    [1024, 180, 192, 512].map((size) => `${first.token}.${size}.png`),
   );
   db.exec("DROP TRIGGER interrupt_icon");
   expect((await reopened.set("fixture-profile", device, null)).status).toBe("ok");
@@ -307,7 +325,7 @@ it("bounds new slots without preventing replacement or reset at quota", async ()
   const dir = tempDirs.make("pwa-quota-");
   const store = createPwaIconStore(dir);
   const png = Buffer.from("opaque fixture");
-  const rasters = { 512: png, 192: png, 180: png };
+  const rasters = { 1024: png, 512: png, 192: png, 180: png };
   const slot = (i: number) => i.toString(16).padStart(64, "0");
   for (let p = 0; p < 16; ++p) {
     for (let d = 0; d < 8; ++d) {

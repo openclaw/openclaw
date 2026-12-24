@@ -10,6 +10,7 @@ type Routing = Pick<
   | "completionSource"
   | "isControlUiVisible"
   | "projectSessionLifecycle"
+  | "preserveSessionActivity"
   | "projectSessionMessages"
   | "mainSessionRestartRecovery"
   | "lifecycleStartedAt"
@@ -23,7 +24,6 @@ type RoutingRecord = { owner: WeakRef<AgentRunContext>; routing: Routing };
 type ExecutionContext = {
   lifecycleGeneration: string;
   onceByRun: Map<string, Promise<unknown>>;
-  // v2026.9.4 updaters can retain scopes created before routing was captured.
   routingByRun?: Map<string, RoutingRecord>;
 };
 
@@ -34,7 +34,6 @@ export function getAgentEventExecutionContext() {
   );
 }
 
-/** Registration owns routing updates; cancellation may clear live authority before callbacks settle. */
 export function recordAgentEventRouting(
   runId: string,
   context: AgentRunContext,
@@ -47,7 +46,6 @@ export function recordAgentEventRouting(
   const routingByRun = (scope.routingByRun ??= new Map());
   const record = routingByRun.get(runId);
   const previousOwner = record?.owner.deref();
-  // Refresh the retained facts without allocating a snapshot for each streamed delta.
   const routing: Routing = record && previousOwner === context ? record.routing : {};
   routing.agentId = context.agentId;
   routing.sessionKey = context.sessionKey;
@@ -55,6 +53,7 @@ export function recordAgentEventRouting(
   routing.completionSource = context.completionSource;
   routing.isControlUiVisible = context.isControlUiVisible;
   routing.projectSessionLifecycle = context.projectSessionLifecycle;
+  routing.preserveSessionActivity = context.preserveSessionActivity;
   routing.projectSessionMessages = context.projectSessionMessages;
   routing.mainSessionRestartRecovery = context.mainSessionRestartRecovery;
   routing.lifecycleStartedAt = context.lifecycleStartedAt;
@@ -69,7 +68,6 @@ export function recordAgentEventRouting(
         previousOwner === predecessor &&
         record.routing.lifecycleGeneration !== context.lifecycleGeneration))
   ) {
-    // Only an accepted replacement of this exact registration can rebind its outer scope.
     if (previousOwner !== context) {
       record.owner = new WeakRef(context);
     }

@@ -28,8 +28,6 @@ function rewriteModelSelection(config: OpenClawConfig): {
   function rewrite(raw: string): { value: string; primary?: string; changed?: boolean } {
     const configured = resolveModelRefFromString({ ...selection, aliasIndex, raw });
     if (configured?.alias) {
-      // Resolve before migrating the entry map: a legacy alias row can disappear
-      // when its canonical target already exists with different metadata.
       const target = configured.ref.provider + "/" + configured.ref.model;
       const resolved = resolveClaudeCliAnthropicModelRefs(target);
       runtimeRefs.push(...(resolved?.runtimeRefs ?? []));
@@ -115,8 +113,6 @@ export function buildAnthropicCliMigrationResult(config: OpenClawConfig) {
     defaultModel,
     ...runtimeRefs,
     ...migrated,
-    // Native login leaves no auth profile that could route other Claude IDs at
-    // run time, so cover IDs published after sign-in and typed IDs too.
     "anthropic/*",
   ]);
   for (const ref of selectedRefs) {
@@ -139,7 +135,6 @@ export function buildAnthropicCliMigrationResult(config: OpenClawConfig) {
         },
       },
     },
-    // Rewrites `claude-cli/*` -> `anthropic/*`; merge would keep stale keys.
     replaceDefaultModels: true,
     defaultModel,
     notes: [

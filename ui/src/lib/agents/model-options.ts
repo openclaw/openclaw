@@ -53,7 +53,6 @@ function resolveConfiguredModels(
   return options;
 }
 
-/** Resolve primary exclusions from the current draft without changing authored fallback identity. */
 export function createPrimaryModelExclusion(
   configForm: Record<string, unknown> | null,
   primary: string | null,
@@ -76,7 +75,6 @@ export function createPrimaryModelExclusion(
         continue;
       }
       const key = normalizeAgentModelRefForConfig(model);
-      // Match runtime alias precedence: explicit agent aliases move after defaults.
       aliasesByValue.delete(key);
       aliasesByValue.set(key, normalizeOptionalString(metadata.alias) ?? "");
     }
@@ -124,7 +122,6 @@ export function createPrimaryModelExclusion(
   return (value) => {
     const { model, profile } = splitTrailingAuthProfile(value);
     const ref = parseModelCatalogRef(model);
-    // Fallback aliases are matched after stripping profiles, unlike configured primaries.
     const candidate =
       aliases.get(normalizeLowercaseStringOrEmpty(model)) ??
       (ref
@@ -138,7 +135,6 @@ export function createPrimaryModelExclusion(
   };
 }
 
-/** Build the scoped catalog once; only the picker with an unlisted selection adds it. */
 export function createAgentModelOptions(
   configForm: Record<string, unknown> | null,
   catalog?: ModelCatalogEntry[],
@@ -184,8 +180,6 @@ export function createAgentModelOptions(
   }
 
   for (const opt of configuredOptions) {
-    // Raw config supplies rows the Gateway catalog lacks and explicit alias edits;
-    // catalog identity and tags remain authoritative for matching rows.
     const catalogOption = catalogOptions.get(normalizeAgentModelRefForConfig(opt.value));
     addOption(catalogOption ?? opt);
   }

@@ -70,11 +70,8 @@ function formatCleanupActionCell(
 function buildActionRows(
   params: Awaited<ReturnType<typeof runSessionsCleanup>>["previewResults"][number],
 ) {
-  // Recompute row actions from the preview sets so dry-run output uses the same
-  // action labels as the cleanup engine without mutating the preview store.
   return toSessionDisplayRows(params.beforeStore).map((row) =>
-    Object.assign({}, row, {
-      label: params.beforeStore[row.key]?.label,
+    Object.assign(row, {
       action: resolveSessionCleanupAction({ ...params, key: row.key }),
     }),
   );
@@ -142,8 +139,6 @@ async function maybeRunGatewayCleanup(
   signal: AbortSignal | undefined,
 ): Promise<{ delegated: true; result: SessionsCleanupResult } | { delegated: false }> {
   if (opts.store !== undefined || opts.dryRun) {
-    // Explicit store paths and dry-runs stay local; sessions.cleanup takes no store param.
-    // A blank --store is explicit too: delegating it would clean the default store.
     return { delegated: false };
   }
   const { url } = buildGatewayConnectionDetails({ config: cfg });
@@ -153,7 +148,6 @@ async function maybeRunGatewayCleanup(
       config: cfg,
       expectUrl: url,
       method: "sessions.cleanup",
-      // Maintenance can outlive passive reads; keep the connection's startup deadline.
       timeoutMs: null,
       signal,
       params: {
@@ -170,8 +164,6 @@ async function maybeRunGatewayCleanup(
     });
     return { delegated: true, result };
   } catch (error) {
-    // A Ctrl+C cancels the pending cleanup; keep the canonical abort outcome instead
-    // of reporting the gateway as unreachable and running local cleanup.
     signal?.throwIfAborted();
     if (resolveGatewayMutationFallback({ error, localTarget }) === "unreachable") {
       return { delegated: false };
@@ -183,14 +175,11 @@ async function maybeRunGatewayCleanup(
   }
 }
 
-/** Runs session cleanup, optionally using the live gateway for active stores. */
 export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runtime: RuntimeEnv) {
   const signal = getAsyncWorkSignal();
   const cfg = await captureRuntimeConfigAsyncReader()();
   const gatewayCleanup = await maybeRunGatewayCleanup(opts, cfg, signal);
   if (gatewayCleanup.delegated) {
-    // The Gateway owns this path. Preserve its syntax because resolving a remote
-    // Windows path on a POSIX client (or vice versa) would fabricate a local path.
     renderAppliedResult(gatewayCleanup.result, runtime, opts.json);
     return;
   }
@@ -282,9 +271,6 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
         }).trimEnd(),
       );
       const summaries = buildLabelSummaries(actionRows);
-      if (summaries.length === 0) {
-        continue;
-      }
       const labelPad = summaries.reduce(
         (max, summary) => Math.max(max, visibleWidth(summary.label)),
         0,

@@ -1,12 +1,20 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core";
-import { normalizeOptionalAgentRuntimeId } from "../../agents/agent-runtime-id.js";
+import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+} from "../../agents/agent-runtime-id.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
-import type { AgentHarness } from "../../agents/harness/types.js";
+import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import {
+  prepareProvisionalModelProfile,
+  resolveModelProfileSelection,
+} from "../../agents/model-profile-selection.js";
+import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import {
   findNormalizedProviderKey,
-  modelKey,
   normalizeModelRef,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -20,7 +28,9 @@ import {
   isManifestPluginAvailableForControlPlane,
   loadManifestMetadataSnapshot,
 } from "../../plugins/manifest-contract-eligibility.js";
+import { resolveActiveFallbackModel } from "../../status/fallback-notice-state.js";
 import { resolveModelRuntimeDirective } from "./directive-handling.model-runtime.js";
+import type { HandleDirectiveOnlyParams } from "./directive-handling.params.js";
 
 export function normalizeRuntimeChoiceId(runtime: string | undefined): string {
   const normalized = normalizeLowercaseStringOrEmpty(runtime);
@@ -29,7 +39,6 @@ export function normalizeRuntimeChoiceId(runtime: string | undefined): string {
 
 export type RuntimeModelNormalization = NonNullable<Parameters<typeof normalizeModelRef>[2]>;
 
-/** Carries the Gateway-owned metadata snapshot through one model-selection run. */
 export function resolveRuntimeNormalization(cfg: OpenClawConfig): RuntimeModelNormalization {
   return {
     ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
@@ -40,24 +49,71 @@ export function resolveRuntimeNormalization(cfg: OpenClawConfig): RuntimeModelNo
   };
 }
 
-export function findSelectedCatalogEntry(params: {
-  catalog?: readonly ModelCatalogEntry[];
-  provider: string;
-  model: string;
-}): ModelCatalogEntry | undefined {
-  const normalizedProvider = normalizeProviderId(params.provider);
-  const selectedKey = modelKey(normalizedProvider, params.model);
-  // Literal IDs can share a display key; prefer the selected row before alias matching.
-  return (
-    params.catalog?.find(
-      (entry) =>
-        normalizeProviderId(entry.provider) === normalizedProvider &&
-        entry.id.trim() === params.model.trim(),
-    ) ?? params.catalog?.find((entry) => modelKey(entry.provider, entry.id) === selectedKey)
-  );
+export async function resolveFallbackThinkingPolicy(
+  params: Parameters<typeof resolveActiveFallbackModel>[0] & {
+    agentId: string;
+    sessionKey?: string;
+    sessionEntry?: SessionEntry;
+    catalog?: ModelCatalogEntry[];
+    resolveThinkingCatalog?: HandleDirectiveOnlyParams["resolveThinkingCatalog"];
+  },
+) {
+  const fallback = resolveActiveFallbackModel({ ...params, entry: params.sessionEntry });
+  if (!fallback) {
+    return undefined;
+  }
+  const loaded = await params.resolveThinkingCatalog?.(fallback);
+  const catalog = loaded?.length ? [...loaded, ...(params.catalog ?? [])] : params.catalog;
+  const row = findSelectedCatalogEntry({ ...fallback, catalog });
+  const agentRuntime = resolveEffectiveAgentRuntime({
+    cfg: params.config,
+    provider: fallback.provider,
+    modelId: fallback.model,
+    modelApi: row?.api,
+    modelBaseUrl: row?.baseUrl,
+    agentId: params.agentId,
+    sessionKey: params.sessionKey,
+    sessionEntry: params.sessionEntry,
+  });
+  return { ...fallback, catalog, agentRuntime, row };
 }
 
-/** Provider identity comes from authored routes or prepared/plugin metadata, not model inventory. */
+export { findSelectedCatalogEntry };
+
+// Directive queries can run before turn preparation. Project a named default
+// against the selected row without choosing a profile for a pinned harness.
+export function prepareReplyThinkingProfile(params: {
+  cfg: OpenClawConfig;
+  agentId: string;
+  provider: string;
+  model: string;
+  agentRuntime: string;
+  sessionEntry?: SessionEntry;
+  row?: ModelCatalogEntry;
+  previous?: PreparedCandidateModelProfile;
+}) {
+  if (!params.previous) {
+    const selection = resolveModelProfileSelection(params.cfg, params.agentId);
+    const id = selection?.agent ?? selection?.defaults;
+    if (!id || id === "auto") {
+      return undefined;
+    }
+  }
+  return prepareProvisionalModelProfile({
+    config: params.cfg,
+    agentId: params.agentId,
+    sessionEntry: params.sessionEntry,
+    provider: params.provider,
+    modelId: params.model,
+    runtime: params.agentRuntime,
+    wireModelId: params.row?.id,
+    selectedModel: params.row,
+    modelParams: params.row?.params,
+    previous: params.previous,
+    policy: params.previous?.policy,
+  });
+}
+
 export function isKnownModelSelectionProvider(params: {
   cfg: OpenClawConfig;
   provider: string;
@@ -78,7 +134,6 @@ export function isKnownModelSelectionProvider(params: {
   );
 }
 
-/** Prepare runtime and capabilities for the selected route before any session mutation. */
 export async function prepareModelSelectionRuntime(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -90,7 +145,6 @@ export async function prepareModelSelectionRuntime(params: {
   rawRuntime?: string;
   hydrateThinkingCatalog?: boolean;
   prepareNativeCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
-  /** Idle model-only host changes need no thinking policy refresh. */
   thinkingPolicyRequired?: boolean;
   profileOverride?: string;
   sessionEntry?: Pick<
@@ -98,6 +152,7 @@ export async function prepareModelSelectionRuntime(params: {
     | "agentRuntimeOverride"
     | "authProfileOverride"
     | "authProfileOverrideSource"
+    | "authProfileOverrideCompactionCount"
     | "modelProvider"
     | "providerOverride"
   >;
@@ -107,7 +162,7 @@ export async function prepareModelSelectionRuntime(params: {
       catalog: ModelCatalogEntry[];
       runtime: Exclude<ReturnType<typeof resolveModelRuntimeDirective>, { kind: "invalid" }>;
       validateRuntimeSelection?: () => string | undefined;
-      harness?: AgentHarness;
+      harness?: AgentHarnessImplementation;
     }
   | { status: "rejected"; reason: "invalid-runtime" | "unknown-provider"; message: string }
 > {
@@ -136,9 +191,19 @@ export async function prepareModelSelectionRuntime(params: {
     };
   }
   let validateRuntimeSelection: (() => string | undefined) | undefined;
-  let harness: AgentHarness | undefined;
+  let harness: AgentHarnessImplementation | undefined;
   let inheritedCliRuntime: string | undefined;
-  let needsRuntimeChoice = runtime.kind === "set";
+  const savedRuntime =
+    runtime.kind === "unchanged"
+      ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)
+      : undefined;
+  const requestedRuntime =
+    runtime.kind === "set"
+      ? runtime.runtime
+      : isDefaultAgentRuntimeId(savedRuntime)
+        ? undefined
+        : savedRuntime;
+  let needsRuntimeChoice = requestedRuntime !== undefined;
   const runtimeFacts = {
     agentId: params.agentId,
     provider: params.provider,
@@ -162,23 +227,18 @@ export async function prepareModelSelectionRuntime(params: {
         authProfileId: sessionEntry?.authProfileOverride,
       });
     }
-    needsRuntimeChoice = Boolean(
+    needsRuntimeChoice ||= Boolean(
       selected?.nativeRuntime ||
       effectiveRuntime !== "openclaw" ||
       inheritedCliRuntime ||
       (policy.forcedByEnvironment && policy.runtime !== "openclaw"),
     );
   }
-  if (
-    runtime.kind === "set" &&
-    runtime.runtime === "openclaw" &&
-    !sessionEntry?.authProfileOverride
-  ) {
+  if (requestedRuntime === "openclaw" && !sessionEntry?.authProfileOverride) {
     const requiredProfile = params.cfg.cloudWorkers?.requiredProfile;
     const workerProfile = requiredProfile
       ? params.cfg.cloudWorkers?.profiles?.[requiredProfile]
       : undefined;
-    // Mandatory worker-local turns validate provider access on the node.
     if (
       workerProfile &&
       workerInferenceMetadata({
@@ -195,18 +255,22 @@ export async function prepareModelSelectionRuntime(params: {
     const choice = await preparePublishedModelRuntimeChoice({
       ...params,
       sessionEntry,
-      runtimeId: runtime.kind === "set" ? runtime.runtime : undefined,
-      preferredRuntimeId:
-        (runtime.kind === "unchanged"
-          ? normalizeOptionalAgentRuntimeId(sessionEntry?.agentRuntimeOverride)
-          : undefined) ?? inheritedCliRuntime,
+      runtimeId: requestedRuntime,
+      preferredRuntimeId: inheritedCliRuntime,
     });
     if (choice.kind === "unavailable") {
       return { status: "rejected", reason: "invalid-runtime", message: choice.message };
     }
     validateRuntimeSelection = choice.validate;
     harness = choice.harness;
-    runtime = { kind: "set", runtime: choice.runtimeId };
+    runtime = {
+      kind: "set",
+      runtime: choice.runtimeId,
+      ...(runtimeSelection.kind === "clear" ? { replace: true } : {}),
+      ...(runtimeSelection.kind === "set" && runtimeSelection.source
+        ? { source: runtimeSelection.source }
+        : {}),
+    };
   }
   const agentRuntime =
     runtime.kind === "set"
@@ -227,8 +291,6 @@ export async function prepareModelSelectionRuntime(params: {
     params.cfg.plugins?.enabled !== false &&
     needsThinkingObservation
   ) {
-    // The selected route owns its capabilities. A prepared default-provider row cannot
-    // supply thinking or context metadata for an explicit cross-provider selection.
     const { loadProviderScopedThinkingCatalog } =
       await import("../../agents/model-catalog.runtime.js");
     const catalog = await loadProviderScopedThinkingCatalog({
@@ -252,12 +314,10 @@ export async function prepareModelSelectionRuntime(params: {
   };
 }
 
-// Match catalog metadata by literal identity, not a potentially collapsed display key.
 function modelCatalogEntryKey(entry: Pick<ModelCatalogEntry, "provider" | "id">): string {
   return JSON.stringify([entry.provider.trim(), entry.id.trim()]);
 }
 
-/** Retain prepared-only models while overlaying matching configured model metadata. */
 export function mergePreparedConfiguredCatalog(params: {
   configured: ModelCatalogEntry[];
   prepared?: readonly ModelCatalogEntry[];
@@ -268,8 +328,6 @@ export function mergePreparedConfiguredCatalog(params: {
   const mergedByKey = new Map(
     params.configured.map((entry) => [modelCatalogEntryKey(entry), entry]),
   );
-  // Plugin-owned providers need not have authored models.providers rows. Keep
-  // their prepared capabilities too; selection applies visibility after this merge.
   for (const entry of params.prepared) {
     const key = modelCatalogEntryKey(entry);
     mergedByKey.set(key, { ...mergedByKey.get(key), ...entry });

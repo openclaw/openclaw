@@ -31,8 +31,8 @@ function setup() {
   const handler = vi.fn<GatewayRequestHandler>(({ respond }) => {
     respond(true, undefined, undefined);
   });
-  const request = (method: string) =>
-    sendAuthorizationRequest(method, undefined, {
+  const request = (method: string, params?: unknown) =>
+    sendAuthorizationRequest(method, params, {
       connId: `conn-${clientSequence}`,
       scopes: ["operator.admin"],
       context,
@@ -65,6 +65,30 @@ it.each([
   expect(handler).toHaveBeenCalledTimes(CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS + Number(exempt));
 });
 
+it("charges the reconnect list write budget only for dismissal", async () => {
+  const { request } = setup();
+  const formerPeople = (params: object) => request("openclawId.formerPeople", params);
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await formerPeople({}), true);
+    expectBudgetResult(await formerPeople({ dismiss: true }), true);
+  }
+  expectBudgetResult(await formerPeople({ dismiss: true }));
+  expectBudgetResult(await formerPeople({ dismiss: false }), true);
+});
+
+it("keeps reset status and impact readable without consuming the start and cancel budget", async () => {
+  const { request } = setup();
+  const reset = (action: string) => request("openclawId.reset", { action });
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await reset("status"), true);
+    expectBudgetResult(await reset(i % 2 ? "start" : "cancel"), true);
+  }
+  expectBudgetResult(await reset("start"));
+  expectBudgetResult(await reset("cancel"));
+  expectBudgetResult(await reset("preview"), true);
+  expectBudgetResult(await reset("status"), true);
+});
+
 it("does not consume the write budget for requests refused during suspension", async () => {
   const { handler, request } = setup();
   const suspension = tryBeginGatewaySuspendAdmission(() => {});
@@ -93,23 +117,25 @@ it("keeps suspension preparation rate-limited while admission is closed", async 
   expect(suspension?.release()).toBe(true);
 });
 
-it("blocks a startup-gated method before dispatch with a retryable startup error", async () => {
-  const method = "chat.send";
-  const { context, handler, request } = setup();
-  context.unavailableGatewayMethods = new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS);
-  const blocked = await request(method);
-  expect(handler).not.toHaveBeenCalled();
-  expect(blocked.mock.calls[0]).toEqual([
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "UNAVAILABLE",
-      retryable: true,
-      retryAfterMs: 500,
-      details: { reason: "startup-sidecars", method },
-    }),
-  ]);
-});
+it.each(["chat.send", "web.login.start", "web.login.wait"])(
+  "blocks %s before dispatch during startup with a retryable error",
+  async (method) => {
+    const { context, handler, request } = setup();
+    context.unavailableGatewayMethods = new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS);
+    const blocked = await request(method);
+    expect(handler).not.toHaveBeenCalled();
+    expect(blocked.mock.calls[0]).toEqual([
+      false,
+      undefined,
+      expect.objectContaining({
+        code: "UNAVAILABLE",
+        retryable: true,
+        retryAfterMs: 500,
+        details: { reason: "startup-sidecars", method },
+      }),
+    ]);
+  },
+);
 
 it("admits current run tools during startup", async () => {
   const method = "sessions.list";
@@ -127,4 +153,16 @@ it("admits current run tools during startup", async () => {
       expect(handler).toHaveBeenCalledOnce();
     },
   );
+});
+
+it("keeps membership reads and exact approval preparation outside the mutation budget", async () => {
+  const { request } = setup();
+  const run = (action: string) => request("openclawId.membership", { action });
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await run("list"), true);
+    expectBudgetResult(await run("prepare"), true);
+    expectBudgetResult(await run("removeMember"), true);
+  }
+  expectBudgetResult(await run("approve"));
+  expectBudgetResult(await run("list"), true);
 });

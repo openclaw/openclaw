@@ -1,4 +1,3 @@
-// Ownership decisions must survive registry replacement and unrelated capability admission.
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
@@ -28,7 +27,6 @@ afterEach(async () => {
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
 
-// Generated entries exercise the production loader without importing bundled plugin runtimes.
 function writeEnginePlugin(params: {
   workspaceDir: string;
   id: string;
@@ -226,7 +224,6 @@ it("rebuilds declared factories when switching engines on the same owner", async
       "vendor-service",
     ]);
 
-    // An unchanged follow-up generation may retain the ordinary plugin and selected factory.
     const unchanged = loadOpenClawPlugins({
       config: nextConfig,
       workspaceDir,
@@ -303,7 +300,6 @@ it.each(["standalone", "logical-turn"] as const)(
         declaredEngineIds: ["existing-engine"],
       }),
     ];
-    // A restrictive allowlist leaves neither plugin approved; the memory slot still admits its owner.
     const config: OpenClawConfig = {
       plugins: {
         load: { paths: plugins.map((plugin) => plugin.file) },

@@ -8,7 +8,6 @@ const shortcutItems = new WeakMap<
   }
 >();
 
-/** Renderers publish the same enabled shortcut elements that receive activation. */
 export function registerMenuShortcuts(
   surface: HTMLElement,
   read: () => Iterable<{ element: HTMLElement; key: string | undefined }>,
@@ -41,7 +40,6 @@ export function findMenuShortcut(
   return undefined;
 }
 
-/** Hover can open a submenu while keyboard focus remains in its parent. */
 export function findMenuSearch(surface: HTMLElement): HTMLInputElement | undefined {
   const active = registryFor(surface.ownerDocument).stack.findLast(
     (overlay) => overlay.open && surface.contains(overlay.surface),

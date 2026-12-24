@@ -10,18 +10,13 @@ import { scoreLexical, tokenizeDocument } from "./tool-search-ranking.js";
 import { ToolInputError } from "./tools/common.js";
 
 export type InstalledSkill = CodeModeSkill & {
-  /** Forwarded reads are rendered elsewhere, so this host cannot attest their final bytes. */
   instructionDelivery?: "local" | "forwarded";
-  /** Published content generation; projections preserve it, never read authority. */
   catalogRevision?: string;
-  /** Prompt-listed instructions retain the shipped Code Mode whole-read contract. */
   promptListed?: boolean;
   assertCurrent?: () => void;
-  /** Only the local placement owner may grant access to this pinned skill directory. */
   resourceRoot?: Promise<{
     read(relativePath: string, maxBytes: number): Promise<{ buffer: Buffer }>;
   }>;
-  /** The owner must bound I/O before allocating the returned content. */
   readSearchContent?: (maxBytes: number, signal?: AbortSignal) => Promise<string>;
 };
 
@@ -71,9 +66,7 @@ type SearchBody = {
   document: ReturnType<typeof prepareTextLexicalDocument>;
   truncated: boolean;
 };
-// Completed content preparations only; file admission still happens on every read.
 const preparedBodies = new LruCache<{ body: SearchBody; bytes: number }>(MAX_BODY_SKILLS * 2, {
-  // One full UTF-16 body selection plus revision keys and a changing document must fit.
   maxBytes: MAX_INDEX_BODY_BYTES * 3,
   sizeOf: (entry) => entry.bytes,
 });
@@ -116,17 +109,14 @@ async function prepareBodyView(
           truncatedBodies += body?.truncated ? 1 : 0;
           return body && { value: skill, document: body.document };
         } catch {
-          // Unreadable bodies retain metadata.
           return undefined;
         } finally {
-          // Revocation and cancellation must not become partial search coverage.
           signal?.throwIfAborted();
           skill.assertCurrent?.();
           assertBodyReadable(canReadInstructions);
         }
       }),
     );
-    // Join all owned reads before surfacing cancellation or authority loss.
     for (const result of batch) {
       if (result.status === "rejected") {
         throw result.reason;
@@ -139,7 +129,6 @@ async function prepareBodyView(
   assertCatalogCurrent(skills, signal);
   assertBodyReadable(canReadInstructions);
   return {
-    // File/reader admission above confirms the bytes before reusing any postings.
     bodies: getTextLexicalIndex(
       documents.map(({ document }) => document),
       searchViews.get(skills)?.bodies,
@@ -168,14 +157,12 @@ async function readSearchBody(
       return cached.body;
     }
     const prefix = inline.slice(0, maxBytes);
-    // Preserve UTF-8 replacement semantics and detach retained prefixes from larger bodies.
     const bytes =
       !revision && prefix.isWellFormed() && Buffer.byteLength(prefix) <= maxBytes
         ? undefined
         : Buffer.from(prefix);
     const text = bytes ? bytes.subarray(0, maxBytes).toString("utf8") : prefix;
     const body = {
-      // Bundle revisions include companions; only the searchable bytes own the index.
       document: prepareTextLexicalDocument(text),
       truncated: prefix.length < inline.length || (bytes !== undefined && bytes.length > maxBytes),
     };
@@ -194,8 +181,6 @@ async function readSearchBody(
     }
     return { document: prepareTextLexicalDocument(content), truncated: false };
   }
-  // An opaque reader is not permission to read an ambient host path, nor a
-  // guarantee that a whole-resource read is bounded enough for catalog search.
   if (skill.reader) {
     return undefined;
   }
@@ -215,7 +200,6 @@ async function readSearchBody(
     if (cached) {
       return cached.body;
     }
-    // One extra byte detects truncation without reading the rest of the file.
     const buffer = Buffer.alloc(maxBytes + 1);
     let total = 0;
     while (total < buffer.length) {
@@ -247,7 +231,6 @@ const bodyViews = new WeakMap<
   Promise<Awaited<ReturnType<typeof prepareBodyView>> | void>
 >();
 
-/** Search only the prepared, eligible catalog. No filesystem or marketplace discovery. */
 export async function searchInstalledSkills(
   skills: readonly InstalledSkill[],
   query: string,
@@ -276,8 +259,6 @@ export async function searchInstalledSkills(
       if (pending) {
         index = await racePromiseWithAbortSignal(pending, signal);
       } else {
-        // Reads belong to this run; only positional postings are shared by content.
-        // Waiters can cancel independently or retry after failed reads have joined.
         const build = prepareBodyView(skills, canReadInstructions, signal);
         bodyViews.set(
           skills,
@@ -289,7 +270,6 @@ export async function searchInstalledSkills(
       }
     }
   }
-  // Tool-intent expansions (web, cron, etc.) do not belong to skill matching.
   const terms = [...new Set(tokenizeDocument(needle))].map((term) => ({ term, weight: 1 }));
   const scores = new Map<InstalledSkill, number>();
   const metadata =
@@ -297,7 +277,6 @@ export async function searchInstalledSkills(
     getTextLexicalIndex(skills.map((skill) => `${skill.name} ${skill.description}`));
   if (view) {
     view.metadata = metadata;
-    // Remove the old charge before changing it; active runs may outlive idle eviction.
     catalogViews.delete(view.key);
     view.bytes =
       128 +
@@ -357,7 +336,6 @@ export async function searchInstalledSkills(
   };
 }
 
-/** Instructions are delivered whole or rejected, never silently truncated. */
 export async function readInstalledSkill(
   skills: readonly InstalledSkill[],
   name: string,

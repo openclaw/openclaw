@@ -1,4 +1,3 @@
-/** Loads and normalizes OpenClaw plugin manifests, including contracts and config schemas. */
 import path from "node:path";
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import type {
@@ -7,6 +6,7 @@ import type {
   ModelDecisionCapabilities,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { hasHttpUrlPrefix, isHttpsUrl } from "@openclaw/net-policy/url-protocol";
 import { validatePluginUiCapabilities } from "../../packages/gateway-protocol/src/plugin-ui-capabilities.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { normalizeTrimmedStringList } from "../../packages/normalization-core/src/string-normalization.js";
@@ -15,7 +15,7 @@ import {
   validatePluginRecommendedPrompts,
 } from "../../packages/plugin-package-contract/src/index.js";
 import { normalizeCommandDescriptorName } from "../cli/program/command-descriptor-utils.js";
-import { matchRootFileOpenFailure } from "../infra/boundary-file-read.js";
+import { isRootFileMissingFailure, matchRootFileOpenFailure } from "../infra/boundary-file-read.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { isRecord } from "../utils.js";
 import { loadPluginControlUiDeclaration } from "./control-ui-build-manifest.js";
@@ -43,14 +43,40 @@ export {
   normalizeManifestChannelCommandDefaults,
 } from "./manifest-setup-normalizers.js";
 
-/** Canonical plugin manifest filename inside plugin roots. */
 export const PLUGIN_MANIFEST_FILENAME = "openclaw.plugin.json";
 const MAX_PLUGIN_MANIFEST_BYTES = 256 * 1024;
 const CORE_RESERVED_PLUGIN_IDS = new Set(["node-mcp", "openclaw"]);
 const VALID_PLUGIN_KINDS: ReadonlySet<string> = new Set<PluginKind>(["memory", "context-engine"]);
+const MANIFEST_LINK_KEYS = [
+  ["homepage"],
+  ["privacyPolicyUrl", "privacyPolicyURL"],
+  ["termsOfServiceUrl", "termsOfServiceURL"],
+] as const;
 
 export function isCoreReservedPluginId(id: string): boolean {
   return CORE_RESERVED_PLUGIN_IDS.has(normalizePluginPolicyId(id));
+}
+
+function normalizeCatalogEntry(value: unknown) {
+  return value === undefined ? undefined : (normalizeOptionalString(value) ?? "");
+}
+
+function readManifestLinks(raw: Record<string, unknown>, warnings: string[]) {
+  const links: Partial<Record<(typeof MANIFEST_LINK_KEYS)[number][0], string>> = {};
+  for (const keys of MANIFEST_LINK_KEYS) {
+    for (const key of keys) {
+      if (raw[key] === undefined) {
+        continue;
+      }
+      const link = normalizeOptionalString(raw[key]);
+      if (link && hasHttpUrlPrefix(link) && isHttpsUrl(link)) {
+        links[keys[0]] = link;
+        break;
+      }
+      warnings.push(`ignoring invalid plugin manifest ${key}: expected an absolute HTTPS URL`);
+    }
+  }
+  return links;
 }
 
 function parsePluginKind(raw: unknown): PluginKind | PluginKind[] | undefined {
@@ -191,22 +217,22 @@ export function loadPluginManifest(
     maxBytes: MAX_PLUGIN_MANIFEST_BYTES,
     rejectHardlinks,
   });
-  // Aliased roots share this cached result, so retain the checked file's identity
-  // rather than the first caller's path for canonical-root registry/hash reads.
   const manifestPath = file.ok ? file.path : path.join(rootDir, PLUGIN_MANIFEST_FILENAME);
   if (!file.ok) {
-    return matchRootFileOpenFailure(file.failure, {
-      path: () => ({
-        ok: false,
-        error: `plugin manifest not found: ${manifestPath}`,
-        manifestPath,
+    // Negative path-cache entries have no error; other read or safety failures
+    // leave resource ownership unknown even when discovery can continue.
+    const missing =
+      (file.failure.reason === "path" && !file.failure.error) ||
+      isRootFileMissingFailure(file.failure);
+    return {
+      ok: false,
+      error: matchRootFileOpenFailure(file.failure, {
+        path: () => `plugin manifest not found: ${manifestPath}`,
+        fallback: (failure) => `unsafe plugin manifest path: ${manifestPath} (${failure.reason})`,
       }),
-      fallback: (failure) => ({
-        ok: false,
-        error: `unsafe plugin manifest path: ${manifestPath} (${failure.reason})`,
-        manifestPath,
-      }),
-    });
+      manifestPath,
+      ...(missing ? {} : { diagnosticCode: "plugin-manifest-inspection-failed" }),
+    };
   }
   if (file.manifest) {
     return file.manifest;
@@ -332,7 +358,6 @@ export function loadPluginManifest(
         ...(recoveryCli !== undefined ? { recoveryCli } : {}),
       } as PluginManifestDoctorContract)
     : undefined;
-  /** The documented V1 manifest is an input adapter, not a second catalog. */
   const normalizeManifestModelCatalog = (): ModelCatalog | undefined => {
     const ownedProviders = new Set([
       ...providers,
@@ -347,8 +372,6 @@ export function loadPluginManifest(
     if (!legacy?.length) {
       return catalog;
     }
-    // Reserve explicit identities before validation: a rejected canonical declaration
-    // must not be resurrected as an apparently usable legacy capability.
     const declaredModels = new Map<string, Set<string>>();
     if (isRecord(raw.modelCatalog) && isRecord(raw.modelCatalog.providers)) {
       for (const [catalogProviderId, provider] of Object.entries(raw.modelCatalog.providers)) {
@@ -373,7 +396,6 @@ export function loadPluginManifest(
         continue;
       }
       const current = catalogProviders[provider];
-      // An explicit canonical declaration owns the entire row, never a blended contract.
       if (declaredModels.get(provider)?.has(model.id)) {
         continue;
       }
@@ -381,7 +403,6 @@ export function loadPluginManifest(
       const questions: NonNullable<ModelDecisionCapabilities["questions"]> = {};
       for (const questionKind of capabilities?.questionTypes ?? []) {
         questions[questionKind] = {
-          // V1 reports estimates, but never promises categorical normalization or abstention.
           probabilities: questionKind === "boolean" ? "boolean" : "provider-defined",
           abstention: false,
           ...(questionKind === "boolean" && capabilities?.requiresBooleanCriteria !== undefined
@@ -462,15 +483,12 @@ export function loadPluginManifest(
       channels,
     ),
     providers,
+    providerNames: capabilityNormalizers.normalizeManifestStringRecord(raw.providerNames),
     ...(raw.managesOwnAvailability === true ? { managesOwnAvailability: true } : {}),
-    providerCatalogEntry: normalizeOptionalString(raw.providerCatalogEntry),
-    capabilityCatalogEntry:
-      raw.capabilityCatalogEntry === undefined
-        ? undefined
-        : (normalizeOptionalString(raw.capabilityCatalogEntry) ?? ""),
+    providerCatalogEntry: normalizeCatalogEntry(raw.providerCatalogEntry),
+    capabilityCatalogEntry: normalizeCatalogEntry(raw.capabilityCatalogEntry),
     modelSupport: modelProviderNormalizers.normalizeManifestModelSupport(raw.modelSupport),
     modelCatalog,
-    // CLI backends own pricing policies as they own catalog rows: their usage needs an estimate too.
     modelPricing: modelProviderNormalizers.normalizeManifestModelPricing(raw.modelPricing, {
       ownedProviders: new Set([...providers, ...cliBackends]),
     }),
@@ -517,10 +535,12 @@ export function loadPluginManifest(
   }
   const uiCapabilities = validatePluginUiCapabilities(raw.uiCapabilities);
   const recommendedPrompts = validatePluginRecommendedPrompts(raw.recommendedPrompts);
+  const recipes = capabilityNormalizers.validatePluginManifestRecipes(raw.recipes);
   const controlUiResult = loadPluginControlUiDeclaration({
     rootDir,
     controlUi: raw.controlUi,
     channels,
+    pluginId: id,
     rejectHardlinks,
     rootRealPath,
   });
@@ -541,24 +561,25 @@ export function loadPluginManifest(
     return fail(`invalid plugin manifest themes: ${themesResult.error}`);
   }
 
+  const warnings: string[] = [];
+  const links = readManifestLinks(raw, warnings);
+  if (!uiCapabilities.ok) {
+    warnings.push(`ignoring invalid plugin manifest uiCapabilities: ${uiCapabilities.error}`);
+  }
+  if (!recommendedPrompts.ok) {
+    warnings.push(
+      `ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`,
+    );
+  }
+  if (!recipes.ok) {
+    warnings.push(`ignoring invalid plugin manifest recipes: ${recipes.error}`);
+  }
   return cacheResult({
     ok: true,
-    // Older readers ignored this advisory field; invalid display metadata must
-    // not prevent an installed plugin from loading after an OpenClaw update.
-    ...(!uiCapabilities.ok || !recommendedPrompts.ok
-      ? {
-          warnings: [
-            ...(!uiCapabilities.ok
-              ? [`ignoring invalid plugin manifest uiCapabilities: ${uiCapabilities.error}`]
-              : []),
-            ...(!recommendedPrompts.ok
-              ? [`ignoring invalid plugin manifest recommendedPrompts: ${recommendedPrompts.error}`]
-              : []),
-          ],
-        }
-      : {}),
+    ...(warnings.length ? { warnings } : {}),
     manifest: {
       ...manifestBeforeDashboard,
+      ...links,
       dashboard: dashboardResult.dashboard,
       controlUi: controlUiResult.value,
       ...(uiCapabilities.ok && uiCapabilities.capabilities !== undefined
@@ -567,6 +588,7 @@ export function loadPluginManifest(
       ...(recommendedPrompts.ok && recommendedPrompts.recommendedPrompts !== undefined
         ? { recommendedPrompts: recommendedPrompts.recommendedPrompts }
         : {}),
+      ...(recipes.ok && recipes.recipes !== undefined ? { recipes: recipes.recipes } : {}),
       themes: themesResult.themes,
       mcpServers: capabilityNormalizers.normalizeManifestMcpServers(raw.mcpServers),
       skills: normalizeTrimmedStringList(raw.skills),

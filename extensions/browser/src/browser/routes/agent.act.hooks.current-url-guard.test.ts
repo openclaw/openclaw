@@ -15,6 +15,7 @@ const pathMocks = vi.hoisted(() => ({
 }));
 
 const pwMocks = vi.hoisted(() => ({
+  getCurrentHistoryUrlViaPlaywright: vi.fn(async () => "http://127.0.0.1:8080/admin"),
   armDialogViaPlaywright: vi.fn(async () => {}),
   armFileUploadViaPlaywright: vi.fn(async () => {}),
   uploadViaPlaywright: vi.fn(async () => {}),
@@ -113,7 +114,6 @@ describe("agent act hook current URL guard", () => {
   ])(
     "uploads byte payloads with oversized-path fallback=$fallback",
     async ({ profile, fallback }) => {
-      // Store extensions cannot hand off local paths until the payload size cap.
       expectResponse(await upload(profile), { ok: true });
       expect(pwMocks.uploadViaPlaywright).toHaveBeenCalledWith(
         expect.objectContaining({

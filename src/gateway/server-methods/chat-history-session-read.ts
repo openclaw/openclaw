@@ -1,6 +1,8 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
+import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -10,20 +12,19 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isIncognitoSessionKey, scopeLegacySessionKeyToAgent } from "../../routing/session-key.js";
 import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js";
+import { hasOperatorBoundary } from "../operator-role-policy.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { registerDeflatedSegment } from "../server/ws-compression.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
-import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
-import {
-  hiddenSessionNotFound,
-  type PreparedSessionMutationFacts,
-} from "../session-sharing-policy.js";
+import { hiddenSessionNotFound } from "../session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
+  type PreparedSessionSourceFacts,
+  type SessionFactsRead,
   SessionMutationFactsUnavailableError,
 } from "../session-sharing-preparation.js";
 import {
@@ -41,7 +42,6 @@ import {
 } from "./chat-history-recovery.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Unsaved sessions bypass the resident presenter but use the same recipient wire contract. */
 export function buildUnsavedHistoryRow({
   client,
   ...params
@@ -56,13 +56,13 @@ export function buildUnsavedHistoryRow({
   return row;
 }
 
-/** Prepare the admitted RPC page, keeping worker-encoded messages opaque for publication. */
 export async function readChatHistoryRequestPage(
   params: ChatHistoryPageParams,
   request: Pick<GatewayRequestHandlerOptions, "respond" | "signal"> & {
     cfg: OpenClawConfig;
     method: ChatHistoryMethod;
     deltaCursor?: string;
+    pendingFailure?: { runId: string };
     projectMentions: ChatHistoryMessageProjector;
   },
 ) {
@@ -91,6 +91,12 @@ export async function readChatHistoryRequestPage(
   }
   const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
   if (!encodedResponse) {
+    if (request.pendingFailure) {
+      historyPage.messages = omitPendingSessionFailure(
+        historyPage.messages,
+        request.pendingFailure,
+      );
+    }
     return { historyPage, responsePage: prepareChatHistoryResponsePage(historyPage, params) };
   }
   if (encodedMessagesDeflate) {
@@ -108,7 +114,6 @@ export async function readChatHistoryRequestPage(
   };
 }
 
-/** Select and revalidate history metadata through its prepared row and sharing owners. */
 export async function prepareChatHistorySessionRead({
   context,
   client,
@@ -119,6 +124,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey,
   agentIdOverride,
   requestedSessionId,
+  controlUiMessageAnchor,
   retainedSessionId,
 }: Pick<
   GatewayRequestHandlerOptions,
@@ -128,6 +134,7 @@ export async function prepareChatHistorySessionRead({
   sessionKey: string;
   agentIdOverride?: string;
   requestedSessionId?: string;
+  controlUiMessageAnchor?: boolean;
   retainedSessionId?: string;
 }) {
   const unavailable = (message: string) => respondChatHistoryUnavailable(method, respond, message);
@@ -176,7 +183,6 @@ export async function prepareChatHistorySessionRead({
       record,
       entry: record?.storedEntry ?? record?.entry,
       storePath,
-      // Retained publication compares physical owners; row lookup keeps the configured locator.
       sourcePath:
         retainedSessionId && record && !isIncognitoSessionKey(record.key)
           ? read.readSource(record)?.path
@@ -208,21 +214,72 @@ export async function prepareChatHistorySessionRead({
     }
     return sharing;
   };
+  let access: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
+  const accessCfg = context.getRuntimeConfig();
+  const requestedAgent = resolveRequestedSessionAgentId(
+    accessCfg,
+    sessionKey,
+    agentIdOverride,
+    "read",
+  );
   const authorizeSharing = (
     current: NonNullable<ReturnType<typeof selectSession>>,
     read: SessionRowReadView,
-  ) => authorizeSharingFacts(current, prepareProjectedSessionPresentation(read, client).sharing);
-  const selectedSession = await measureDiagnosticsTimelineSpan(
-    `gateway.${method}.session_entry`,
-    () =>
-      withReadySessionRows(rowProjection, queries, (read) => {
-        const selected = selectSession(read);
-        return selected && authorizeSharing(selected, read) ? selected : undefined;
+  ) => {
+    const facts = access?.readCurrent(read.state.cfg);
+    return authorizeSharingFacts(
+      current,
+      prepareProjectedSessionSharing({
+        cfg: read.state.policyConfig,
+        client: client ?? null,
+        isMember: (candidate, identityId) =>
+          candidate.canonicalKey === current.canonicalKey &&
+          Boolean(facts?.membership.has(identityId)),
+        memberAccess: (candidate, identityId) =>
+          candidate.canonicalKey === current.canonicalKey
+            ? facts?.memberAccess?.[identityId]
+            : undefined,
       }),
-    { config: context.getRuntimeConfig(), phase: method },
-  );
-  signal?.throwIfAborted();
+    );
+  };
+  let selectedSession: NonNullable<ReturnType<typeof selectSession>> | undefined;
+  try {
+    access =
+      requestedAgent.ok && hasOperatorBoundary(client ?? null, accessCfg)
+        ? await prepareSessionMutationFacts({
+            cfg: accessCfg,
+            sessionKey,
+            agentId: requestedAgent.agentId,
+            allowMissing: true,
+            sessionAccessOnly: true,
+            followTranscript: Boolean(retainedSessionId),
+          })
+        : undefined;
+    selectedSession = await measureDiagnosticsTimelineSpan(
+      `gateway.${method}.session_entry`,
+      () =>
+        withReadySessionRows(
+          rowProjection,
+          queries,
+          (read) => {
+            const selected = selectSession(read);
+            return selected && authorizeSharing(selected, read) ? selected : undefined;
+          },
+          { committedAccess: true },
+        ),
+      { config: accessCfg, phase: method },
+    );
+    signal?.throwIfAborted();
+  } catch (error) {
+    access?.release();
+    if (error instanceof SessionMutationFactsUnavailableError) {
+      unavailable(error.message);
+      return undefined;
+    }
+    throw error;
+  }
   if (!selectedSession) {
+    access?.release();
     return undefined;
   }
   const { agentId: sessionAgentId, storePath, canonicalKey, entry } = selectedSession;
@@ -230,11 +287,24 @@ export async function prepareChatHistorySessionRead({
     if (!requestedSessionId) {
       return true;
     }
+    const memory = captureSessionActorTranscriptRead(
+      {
+        agentId: sessionAgentId,
+        sessionId: requestedSessionId,
+        sessionKey: canonicalKey,
+        storePath,
+      },
+      signal,
+    );
+    if (memory) {
+      return !memory.missing && memory.target.sessionKey === canonicalKey;
+    }
     const transcript = await readSessionHistoryPageInWorker(
       {
         kind: "transcript-binding",
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
+          ancestorOfSessionId: controlUiMessageAnchor ? entry?.sessionId : undefined,
         },
       },
       signal,
@@ -243,41 +313,45 @@ export async function prepareChatHistorySessionRead({
       return false;
     }
     const storedKey = transcript.sessionKey;
-    // Literal stored owners must not acquire the scope of a legacy alias.
     const ownerKey =
       storedKey === "global" || storedKey === "unknown"
         ? storedKey
         : scopeLegacySessionKeyToAgent({ sessionKey: storedKey, agentId: sessionAgentId });
     return ownerKey === canonicalKey;
   };
-  if (requestedSessionId && !(await readTranscriptOwner())) {
-    if (retainedSessionId) {
-      unavailable("retained chat history is no longer available");
-    } else {
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.INVALID_REQUEST, "sessionId does not belong to sessionKey"),
-      );
+  let excluded: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
+  const release = () => {
+    access?.release();
+    if (excluded !== access) {
+      excluded?.release();
     }
-    return undefined;
-  }
-  let excluded:
-    | {
-        readCurrent(cfg: OpenClawConfig): PreparedSessionMutationFacts;
-        release(): void;
-      }
-    | undefined;
+  };
   try {
+    if (requestedSessionId && !(await readTranscriptOwner())) {
+      release();
+      if (retainedSessionId) {
+        unavailable("retained chat history is no longer available");
+      } else {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "sessionId does not belong to sessionKey"),
+        );
+      }
+      return undefined;
+    }
     if (!selectedSession.entry && !isIncognitoSessionKey(sessionKey)) {
-      excluded = await prepareSessionMutationFacts({
-        cfg: selectedSession.cfg,
-        sessionKey,
-        agentId: selectedSession.agentId,
-        allowMissing: true,
-      });
+      excluded =
+        access ??
+        (await prepareSessionMutationFacts({
+          cfg: selectedSession.cfg,
+          sessionKey,
+          agentId: selectedSession.agentId,
+          allowMissing: true,
+        }));
       signal?.throwIfAborted();
     }
+    let currentRecord = selectedSession.record;
     const readCurrentSharing = (read: SessionRowReadView) => {
       const current = selectSession(read);
       if (!current) {
@@ -294,10 +368,8 @@ export async function prepareChatHistorySessionRead({
           unavailable(error.message);
           return undefined;
         }
-        // Excluded metadata can refuse a read, never authorize transcript delivery.
         if (excludedEntry) {
           if (authorizeSharing({ ...current, entry: excludedEntry }, read)) {
-            // Only a row the projection now serves changed mid-read; one it still omits stays unserved.
             if (current.entry) {
               unavailable("session changed while reading history; reload the conversation");
             } else {
@@ -308,7 +380,6 @@ export async function prepareChatHistorySessionRead({
         }
       }
       const currentEntry = current.entry;
-      // Cron history separately validates its retained transcript; its live session may advance.
       if (
         entry &&
         (!currentEntry ||
@@ -332,6 +403,7 @@ export async function prepareChatHistorySessionRead({
       if (!sharing) {
         return undefined;
       }
+      currentRecord = current.record;
       return currentEntry
         ? {
             visibility: resolveSessionVisibility(currentEntry),
@@ -343,15 +415,25 @@ export async function prepareChatHistorySessionRead({
           }
         : {};
     };
-    if (excluded && !(await withReadySessionRows(rowProjection, queries, readCurrentSharing))) {
-      excluded.release();
+    if (
+      excluded &&
+      !(await withReadySessionRows(rowProjection, queries, readCurrentSharing, {
+        committedAccess: true,
+      }))
+    ) {
+      release();
       return undefined;
     }
     signal?.throwIfAborted();
     return {
       selectedSession,
+      get currentRecord() {
+        return currentRecord;
+      },
       entry,
       queries,
+      readRows: <T>(consume: (read: SessionRowReadView) => T) =>
+        withReadySessionRows(rowProjection, queries, consume, { committedAccess: true }),
       readCurrentSharing,
       readTranscriptOwner,
       rowProjection,
@@ -361,18 +443,19 @@ export async function prepareChatHistorySessionRead({
         sharing: NonNullable<ReturnType<typeof readCurrentSharing>>;
         publish: () => void;
       }) {
-        // A queued successor may rotate the current row while sharing preparation or retained binding checks await.
-        // Reacquire sharing once and repeat every transcript and authority check.
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          let releaseFacts: (() => void) | undefined;
+        // Repeat every transcript and authority check after rollover. A second retry requires a pending write.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          let facts: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
           try {
-            const facts = await prepareSessionMutationFacts({
+            facts = await prepareSessionMutationFacts({
               cfg: context.getRuntimeConfig(),
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
+              // As at selection, writer admission and initialization do not grant access.
+              // Keep identity, membership and sharing changes as publication barriers.
+              sessionAccessOnly: true,
             });
-            releaseFacts = facts.release;
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
               return;
@@ -419,7 +502,6 @@ export async function prepareChatHistorySessionRead({
               unavailable("session access changed while reading history");
               return;
             }
-            // Retained facts and current caller policy authorize the final synchronous publication.
             const result = publication.publish();
             if (isPromiseLike(result)) {
               void Promise.resolve(result).catch(() => {});
@@ -427,18 +509,23 @@ export async function prepareChatHistorySessionRead({
             }
             return;
           } catch (error) {
-            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 1) {
+            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 2) {
               throw error;
             }
+            const pending = facts?.prepareRead();
+            if (attempt === 1 && !pending) {
+              throw error;
+            }
+            await pending;
           } finally {
-            releaseFacts?.();
+            facts?.release();
           }
         }
       },
-      release: () => excluded?.release(),
+      release,
     };
   } catch (error) {
-    excluded?.release();
+    release();
     if (error instanceof SessionMutationFactsUnavailableError) {
       unavailable(error.message);
       return undefined;

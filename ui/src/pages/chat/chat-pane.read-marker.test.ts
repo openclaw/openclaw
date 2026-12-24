@@ -10,6 +10,7 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { withSessionMutationOperations } from "../../lib/sessions/session-mutation-operations.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
@@ -127,16 +128,13 @@ describe("chat pane read markers", () => {
     expect(patch).toHaveBeenCalledOnce();
 
     rejected.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "sessions.patch unavailable during gateway restart",
+      gatewayRequestError("UNAVAILABLE", "sessions.patch unavailable during gateway restart", {
         retryable: true,
         retryAfterMs: 1_000,
         details: { reason: "gateway-restarting" },
       }),
     );
     await rejected.promise.catch(() => undefined);
-    // Drain the mutation, its rollback publications, and the pane's completion handler.
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -266,9 +264,6 @@ describe("chat pane read markers", () => {
   });
 
   it("retries the read patch after a null (unsent) resolution", async () => {
-    // sessions.patch resolves null without a request when the connection
-    // scope is lost; the guard must unlatch like a failure or the badge
-    // stays lit until navigation.
     const { pane, patch } = createReadMarkerPane();
     const row = unreadRow({ label: "Unread" });
 
@@ -336,8 +331,6 @@ describe("chat pane read markers", () => {
       pane.applySessionsState(pane.context.sessions.state);
     };
 
-    // Hidden retained panes keep the subscription alive but must not mark
-    // the session read — the user is not looking at it.
     sessionsState(false);
     expect(patch).not.toHaveBeenCalled();
 
