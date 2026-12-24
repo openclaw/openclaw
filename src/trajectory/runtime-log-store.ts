@@ -1,4 +1,4 @@
-import { rm, unlink } from "node:fs/promises";
+import { rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { withSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
@@ -15,6 +15,8 @@ import type {
   AgentDatabaseExecutionScope,
   OpenClawAgentDatabaseExecution,
 } from "../state/openclaw-agent-execution-contract.js";
+import { toAgentExecutionConstraints } from "../state/openclaw-agent-execution-scope.js";
+import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
 import {
   ARCHIVE_REGISTER_BATCH,
@@ -48,7 +50,7 @@ import type {
   SqliteTrajectoryRuntimeAppend,
   TrajectoryRuntimeWindowFacts,
 } from "./runtime-store.contract.js";
-import { clearTrajectoryRuntimeExpiry } from "./runtime-window-facts.js";
+import { clearTrajectoryRuntimeExpiry, trajectoryWindowOwner } from "./runtime-window-facts.js";
 
 const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
@@ -595,6 +597,51 @@ export async function acknowledgeTrajectoryLogs(
   return status;
 }
 
+async function compactLog(
+  file: string,
+  log: TrajectoryLog,
+  check: () => void,
+  identity: AgentDatabaseExecutionFileIdentity | undefined,
+) {
+  await publishTrajectoryLog(file, log, check);
+  if (identity) {
+    clearTrajectoryRuntimeExpiry(identity, log.sessionId);
+  }
+}
+
+export function reclaimExpiredTrajectoryLog(
+  options: OpenClawAgentDatabaseOptions,
+  file: string,
+  assertCurrent: () => void,
+) {
+  return trajectoryLogQueue.enqueue(file, async () => {
+    const header = await visitTrajectoryLog(file, "expired-header");
+    if (!header) {
+      return 0;
+    }
+    const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+    try {
+      using session = retainTrajectorySession(execution.path, header.sessionId, () => {
+        execution.assertCurrent();
+        assertCurrent();
+      });
+      const log = await readTrajectoryLog(file);
+      if (!log) {
+        return 0;
+      }
+      const identity = trajectoryWindowOwner(
+        execution.fileIdentity,
+        toAgentExecutionConstraints(execution.capturedIdentity).expectedIdentity,
+      );
+      const before = await stat(file);
+      await compactLog(file, log, session.assertCurrent, identity);
+      return before.size - (await stat(file)).size;
+    } finally {
+      await execution.release();
+    }
+  });
+}
+
 async function maintainLogs(
   options: OpenClawAgentDatabaseOptions,
   execute: Execute,
@@ -669,12 +716,6 @@ async function maintainLogs(
     currentBudgetScans.set(database, budgetScan);
   }
   const runs = await scanTrajectoryLogs(database, encoding);
-  const compactLog = async (file: string, log: TrajectoryLog, check: () => void) => {
-    await publishTrajectoryLog(file, log, check);
-    if (owner?.fileIdentity) {
-      clearTrajectoryRuntimeExpiry(owner.fileIdentity, log.sessionId);
-    }
-  };
   const acknowledged = source.acknowledgedThrough;
   let registeredThrough = source.registeredThrough;
   let more = false;
@@ -724,7 +765,7 @@ async function maintainLogs(
             run.cursor = undefined;
           }
         }
-        await compactLog(file, log, session.assertCurrent);
+        await compactLog(file, log, session.assertCurrent, owner?.fileIdentity);
       });
     }
     if (cursor > registeredThrough) {
@@ -839,7 +880,7 @@ async function maintainLogs(
           refresh ||= matched.size !== selected.size;
           if (!matched.size) {
             if (reclaim) {
-              await compactLog(file, log, session.assertCurrent);
+              await compactLog(file, log, session.assertCurrent, owner?.fileIdentity);
             }
             return;
           }

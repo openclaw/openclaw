@@ -184,7 +184,9 @@ function visible(row: LogRecord, expired: LogRecord["expired"]) {
 
 export async function visitTrajectoryLog(
   file: string,
-  visit: (sessionId: string, record: LogRecord, range: TrajectoryLogRange) => void,
+  visit:
+    | "expired-header"
+    | ((sessionId: string, record: LogRecord, range: TrajectoryLogRange) => void),
   listed?: TrajectoryLogRange,
 ) {
   try {
@@ -229,6 +231,9 @@ export async function visitTrajectoryLog(
         parts.push(Buffer.from(chunk));
       }
     }
+    if (visit === "expired-header" && !expired) {
+      return undefined;
+    }
     if (!end) {
       throw new Error("Incomplete trajectory log");
     }
@@ -262,6 +267,9 @@ export async function visitTrajectoryLog(
         }
         const start = position;
         position += lineEnd - lineStart + 1;
+        if (visit === "expired-header") {
+          return decodeHeader(file, line.toString("utf8", lineStart, lineEnd));
+        }
         if (!header) {
           header = decodeHeader(file, line.toString("utf8", lineStart, lineEnd));
         } else {

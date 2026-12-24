@@ -43,7 +43,11 @@ import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agen
 import { createOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { appendSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.test-support.js";
+import { appendTrajectoryLog } from "../../trajectory/runtime-log-store.js";
+import {
+  appendSqliteTrajectoryRuntimeEvents,
+  createTrajectoryEvent,
+} from "../../trajectory/runtime-store.test-support.js";
 import type { OpenClawConfig } from "../types.js";
 import * as diskBudgetModule from "./disk-budget.js";
 import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
@@ -466,6 +470,36 @@ describe("SQLite historical session disk budget", () => {
       "legacy-69": true,
     });
     expect(readArchiveNames("cap-archived")).toHaveLength(0);
+  });
+
+  it("reclaims expired trace rows before pruning a reset archive", async () => {
+    const sessionId = "rolling";
+    await entry("agent:main:rolling", { sessionId, updatedAt: Date.now() });
+    const archive = path.join(tempDir, "prior.jsonl.reset.2026-01-01T00-00-00.000Z");
+    fs.writeFileSync(archive, "prior history");
+    const options = { agentId: "main", path: database().path };
+    const rows = Array.from({ length: 33 }, (_, seq) => {
+      const row = createTrajectoryEvent({ sessionId, seq: seq + 10, type: "tool.result" });
+      return { ...row, line: JSON.stringify(row) };
+    });
+    const maxRuntimeBytes = 32 * (Buffer.byteLength(rows[0]!.line) + 1);
+    const input = { sessionId, maxRuntimeBytes, events: rows.slice(0, 32) };
+    const policy = () => ({ trajectoryArchiveGuard: true });
+    const windowFacts = await appendTrajectoryLog(options, input, policy, () => {});
+    settlePhysicalUsage();
+    const { totalBytes } = await measureSessionPhysicalDiskUsage(storePath);
+    await appendTrajectoryLog(
+      options,
+      { ...input, events: rows.slice(32), windowFacts },
+      policy,
+      () => {},
+    );
+
+    const result = await enforce(totalBytes + 128, 1);
+    expect(fs.readFileSync(archive, "utf8")).toBe("prior history");
+    expect(result?.totalBytesAfter).toBeLessThanOrEqual(totalBytes + 128);
+    await enforce(1);
+    expect(fs.existsSync(archive)).toBe(false);
   });
 
   it("remeasures incompressible archive publication before declaring high water", async () => {

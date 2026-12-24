@@ -25,6 +25,8 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
 import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
+import { reclaimExpiredTrajectoryLog } from "../../trajectory/runtime-log-store.js";
+import { trajectoryLogFiles } from "../../trajectory/runtime-log.js";
 import { resolveStateDir } from "../paths.js";
 import {
   hasRetainedSessionTranscriptArchives,
@@ -437,6 +439,29 @@ async function enforceSessionHistoryMaintenanceForDatabase(
 ): Promise<SessionDiskBudgetSweepResult> {
   const databaseOptions = toDatabaseOptions(resolved);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);
+  const logs = await trajectoryLogFiles(databasePath);
+  let excess = initialUsage.totalBytes - maxDiskBytes;
+  let saved = 0;
+  for (const [index, file] of logs.entries()) {
+    saved += await reclaimExpiredTrajectoryLog(databaseOptions, file, () =>
+      assertDatabasePathIdentity(databasePath, expectedIdentity),
+    );
+    if (!saved || (saved < excess && index + 1 < logs.length)) {
+      continue;
+    }
+    const measured = await measureSessionPhysicalDiskUsage(params.storePath);
+    saved = 0;
+    excess = measured.totalBytes - maxDiskBytes;
+    if (excess <= 0) {
+      return createPhysicalBudgetResult({
+        totalBytesBefore: initialUsage.totalBytes,
+        totalBytesAfter: measured.totalBytes,
+        maxBytes: maxDiskBytes,
+        highWaterBytes,
+        walBytesAfter: measured.databaseWalBytes,
+      });
+    }
+  }
   const budgetState = getBudgetKickState(params.storePath, params.maintenance);
   // Share one delay allowance across all archive removals and evictions in this sweep.
   const checkpointRetry = { remainingMs: 1_000 };
