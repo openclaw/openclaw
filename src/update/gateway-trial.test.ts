@@ -1049,7 +1049,7 @@ it.each([
     }
     expect(await readTrial()).toMatchObject({ reported: true });
     if (newerRun) {
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAtMs));
       const newer = await writes.createUpdateRunAsync({ trigger: "chat" });
       await writes.finishUpdateRunAsync(newer.runId, {
         status: "skipped",

@@ -429,6 +429,7 @@ describe("Gateway update run watcher", () => {
       phase: "finished",
       status: "succeeded",
       updatedAtMs: 3,
+      finishedAtMs: Date.now(),
       steps: [{ step: "notice:ack", status: "completed" }],
     };
     await clock.advanceBy(2_000);
@@ -471,7 +472,13 @@ describe("Gateway update run watcher", () => {
       await clock.advanceBy(4_000);
       await unchangedPhase;
       expect(ledger.notice).toHaveBeenCalledOnce();
-      ledger.run = { ...ledger.run!, phase: "finished", status: "succeeded", updatedAtMs: 4 };
+      ledger.run = {
+        ...ledger.run!,
+        phase: "finished",
+        status: "succeeded",
+        updatedAtMs: 4,
+        finishedAtMs: Date.now(),
+      };
       await clock.advanceBy(2_000);
       await finishedNotice.promise;
       expect(ledger.notice.mock.calls.map(([run]) => run.phase)).toEqual([
@@ -508,7 +515,13 @@ describe("Gateway update run watcher", () => {
       expect(scheduler.nextWakeAtMs).toBe(clock.clock.now() + 2_000);
 
       ledger.reads.mockImplementation(() => {});
-      ledger.run = { ...ledger.run!, phase: "finished", status: "succeeded", updatedAtMs: 2 };
+      ledger.run = {
+        ...ledger.run!,
+        phase: "finished",
+        status: "succeeded",
+        updatedAtMs: 2,
+        finishedAtMs: Date.now(),
+      };
       const idle = nextLedgerRead("status");
       await clock.advanceBy(2_000);
       await delivered.promise;
