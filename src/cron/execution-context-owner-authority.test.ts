@@ -167,9 +167,9 @@ afterEach(() => {
   releaseProfiles = undefined;
 });
 
-async function admitRun(stored: CronStoredJob, scopes?: readonly string[], cfg = CFG) {
+async function admitRun(stored: CronStoredJob, scopes?: readonly string[]) {
   const { occurrence, scheduledExecution, admission } = await prepareScheduledTestRun({
-    cfg,
+    cfg: CFG,
     job: stored,
     sessionKey: RUN_KEY,
     toolsAllow: TOOLS_ALLOW,
@@ -332,13 +332,14 @@ describe("scheduled owner authority", () => {
     async (_name, identityScopes, extended) => {
       seedScheduledSessions();
       const stored = savedSignInJob(memberProfileId, "admin@example.test");
-      const run = await admitRun(stored, ["operator.admin"], {
+      setRuntimeConfigSnapshot({
         ...CFG,
         gateway: {
           ...CFG.gateway,
           auth: { identityScopes: { "admin@example.test": [...identityScopes] } },
         },
       });
+      const run = await admitRun(stored, ["operator.admin"]);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
       expect(await codexOwnerOnly(run)).toEqual(embedded);
       expect(embedded).toContain("gateway");
