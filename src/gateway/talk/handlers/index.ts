@@ -39,7 +39,7 @@ import {
 } from "../../../talk/provider-registry.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "../../../tts/provider-registry.js";
 import { withSpeakerSelectionFallbackCompat } from "../../../tts/speaker.js";
-import { CODE_HEAVY_SPOKEN_FALLBACK, isCodeHeavySpeechText } from "../../../tts/speech-text.js";
+import { resolveTalkSpeechText } from "../../../tts/speech-text.js";
 import { synthesizeTalkSpeech } from "../../../tts/tts-synthesis.js";
 import type { TtsDirectiveOverrides } from "../../../tts/tts.js";
 import { ADMIN_SCOPE, READ_SCOPE, TALK_SECRETS_SCOPE } from "../../operator-scopes.js";
@@ -431,9 +431,8 @@ export const talkHandlers: GatewayRequestHandlers = {
           overrides.providerOverrides = { [setup.provider]: providerOverrides };
         }
       }
-      const speechText = isCodeHeavySpeechText(text) ? CODE_HEAVY_SPOKEN_FALLBACK : text;
       const result = await synthesizeTalkSpeech({
-        text: speechText,
+        text: resolveTalkSpeechText(text),
         cfg: setup.cfg,
         overrides,
         disableFallback: true,

@@ -13,6 +13,10 @@ export function isCodeHeavySpeechText(text: string): boolean {
   return countMarkdownFencedCodeChars(trimmed) / trimmed.length >= CODE_HEAVY_FENCED_CHAR_RATIO;
 }
 
+export function resolveTalkSpeechText(text: string): string {
+  return isCodeHeavySpeechText(text) ? CODE_HEAVY_SPOKEN_FALLBACK : text;
+}
+
 export function normalizeSpeechText(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) {

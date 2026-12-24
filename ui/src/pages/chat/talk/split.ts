@@ -1,5 +1,5 @@
 import type { RealtimeVoiceCloseOptions } from "../../../../../src/talk/provider-types.js";
-import { normalizeSpeechText } from "../../../../../src/tts/speech-text.js";
+import { normalizeSpeechText, resolveTalkSpeechText } from "../../../../../src/tts/speech-text.js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import { t } from "../../../i18n/index.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -43,10 +43,6 @@ function* segmentReply(text: string): Generator<{ index: number; segment: string
     yield { index: open.index, segment: text.slice(open.index, stop) };
     pos = stop;
   }
-}
-
-function speakableText(segment: string): string {
-  return normalizeSpeechText(segment) ? segment.trim() : "";
 }
 
 export class SplitTalkTransport implements RealtimeTalkTransport {
@@ -145,6 +141,12 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     }
   }
 
+  private speakableText(segment: string): string {
+    const text = segment.trim();
+    const spoken = this.options.speechMethod === "talk.speak" ? resolveTalkSpeechText(text) : text;
+    return normalizeSpeechText(spoken) ? text : "";
+  }
+
   private async speakReply(message: string): Promise<boolean> {
     let output!: ReadableStreamDefaultController<SpeechSegment>;
     const sentences = new ReadableStream<SpeechSegment>({
@@ -165,7 +167,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         let kept = 0;
         let unchanged = 0;
         for (const { index, segment } of segmentReply(text)) {
-          const speakable = speakableText(segment);
+          const speakable = this.speakableText(segment);
           if (!speakable) {
             continue;
           }
@@ -186,7 +188,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           break;
         }
         prefix += segment;
-        const speakable = speakableText(segment);
+        const speakable = this.speakableText(segment);
         if (speakable) {
           const withdraw = new AbortController();
           queued.push({ text: speakable, withdraw });

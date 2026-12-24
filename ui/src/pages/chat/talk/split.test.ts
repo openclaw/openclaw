@@ -434,6 +434,29 @@ it("keeps Talk running when a streamed reply contains lines with nothing to say"
   ]);
 });
 
+it.each([
+  { provider: "openai", method: "talk.speak", spokenFence: true },
+  { provider: undefined, method: "tts.speak", spokenFence: false },
+])(
+  "leaves a symbols-only code block to the Gateway's spoken cue ($method)",
+  async ({ provider, method, spokenFence }) => {
+    const h = harness(provider);
+    const fence = "```\n----------------\n```";
+    await startStream(h, `Here is the line.\n\n${fence}\n\nThat`);
+    await speechStarted.promise;
+    h.answer(`Here is the line.\n\n${fence}\n\nThat is all.`);
+    await finishPlayback();
+    expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening");
+    expect(
+      h.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params),
+    ).toEqual([
+      { text: "Here is the line." },
+      ...(spokenFence ? [{ text: fence }] : []),
+      { text: "That is all." },
+    ]);
+  },
+);
+
 it("starts speaking before the final chat event and prefetches one clip", async () => {
   const h = harness();
   await startStream(h, "First sentence. Second sentence. Third");
