@@ -58,6 +58,7 @@ import {
 } from "./chat-history-stream.ts";
 import {
   applyChatPendingInputs,
+  getChatPendingInputs,
   loadOwnCancelledInputs,
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
@@ -99,6 +100,7 @@ const rejectedCursors = new WeakMap<
     client: NonNullable<ChatState["client"]>;
     connectionEpoch: number;
     projection: ReturnType<typeof getChatSessionProjection>;
+    failure?: Extract<ReturnType<typeof chatHistoryRequests>["historyLoad"], { phase: "failed" }>;
   }
 >();
 
@@ -136,6 +138,7 @@ function confirmsCompletedTurn(
 export type RecoveredChatHistory = {
   response: ObservedChatHistoryResponse;
   inputRunIds: string[];
+  inputsCurrent?: () => boolean;
   turn?: ReturnType<typeof captureChatHistoryRun>;
   beforeReset?: ReturnType<typeof getChatSessionProjection>;
   beforeCursorRead?: ReturnType<typeof getChatSessionProjection>;
@@ -160,6 +163,7 @@ export async function hydrateChatHistory(
   recovered?: RecoveredChatHistory,
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
+  const retry = requests.historyLoad.phase === "failed" ? requests.historyLoad : undefined;
   requests.historyRead?.abort();
   const read = new AbortController();
   requests.historyRead = read;
@@ -167,6 +171,7 @@ export async function hydrateChatHistory(
   const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
   const recoveryScope = client.recoveryScope;
   let inputRunIds = requestedRunIds;
+  let inputsCurrent = recovered?.inputsCurrent;
   const isCurrent = () =>
     !read.signal.aborted &&
     state.sessions === sessions &&
@@ -253,7 +258,16 @@ export async function hydrateChatHistory(
       {
         isCurrent,
         signal: read.signal,
-        captureRun,
+        captureRun: () => {
+          const view = getChatPendingInputs(state);
+          const queued = view?.queuedInputs;
+          const page = view?.page;
+          inputsCurrent = () =>
+            view === getChatPendingInputs(state) &&
+            view?.queuedInputs === queued &&
+            view?.page === page;
+          return captureRun();
+        },
         onRetry: (pending) => {
           if (isCurrent()) {
             recovery = pending;
@@ -317,7 +331,12 @@ export async function hydrateChatHistory(
     let cursor = readChatHistoryCursor(state);
     const receipt = state.chatHistoryCursor;
     const rejected = receipt && rejectedCursors.get(receipt);
-    if (rejected?.client === client && rejected.connectionEpoch === connectionEpoch) {
+    if (
+      retry &&
+      rejected?.failure === retry &&
+      rejected.client === client &&
+      rejected.connectionEpoch === connectionEpoch
+    ) {
       beforeReset ??= rejected.projection;
       cursor = undefined;
     }
@@ -438,6 +457,18 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
+    const staleInputs = previousSessionId === nextSessionId && inputsCurrent?.() === false;
+    if (staleInputs) {
+      response = {
+        ...response,
+        pendingInputs: undefined,
+        inputReceipts: undefined,
+        stateRevision: response.stateRevision && {
+          ...response.stateRevision,
+          pendingInputs: undefined,
+        },
+      };
+    }
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
     const historyState = response.stateRevision
@@ -505,6 +536,9 @@ export async function hydrateChatHistory(
       state.currentSessionId = sessionId;
     };
     const applyInputs = () => {
+      if (staleInputs) {
+        return;
+      }
       applyChatPendingInputs(state, response.pendingInputs, {
         queriedRunIds: inputRunIds,
         receipts:
@@ -778,6 +812,14 @@ export async function hydrateChatHistory(
         (err instanceof GatewayRequestError && err.retryable),
     } as const;
     const waiting = suppressed ? ({ phase: "idle" } as const) : failure;
+    if (beforeReset && originalCursor) {
+      rejectedCursors.set(originalCursor, {
+        client,
+        connectionEpoch,
+        projection: beforeReset,
+        failure,
+      });
+    }
     setChatHistoryLoad(state, waiting);
     if (timedOutTurn && recovery && (!suppressed || beforeCursorRead)) {
       recovering = true;
@@ -821,7 +863,13 @@ export async function hydrateChatHistory(
               (timedOutTurn.isCurrent() && observation.run.isCurrent()) ||
               (requiredReset && settled())
             ) {
-              recover({ response: { ...result, observation }, inputRunIds, turn, beforeReset });
+              recover({
+                response: { ...result, observation },
+                inputRunIds,
+                inputsCurrent,
+                turn,
+                beforeReset,
+              });
             } else if (settled()) {
               setChatHistoryLoad(state, { phase: "idle" });
             }

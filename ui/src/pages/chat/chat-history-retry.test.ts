@@ -24,10 +24,15 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
-import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import {
+  applyChatPendingInputs,
+  getChatPendingInputs,
+  loadChatPendingInputs,
+} from "./chat-pending-inputs.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import {
   cacheChatSessionSnapshot,
+  readChatHistoryState,
   readChatMessagesFromCache,
   setChatHistoryCursor,
 } from "./session-message-cache.ts";
@@ -61,6 +66,18 @@ function readHistory(
     {},
     observation,
   );
+}
+
+function queuedPair() {
+  const queued = (id: string) => ({
+    id,
+    runId: id,
+    acceptedAt: 1,
+    state: "queued" as const,
+    queued: true as const,
+    message: { role: "user", content: id },
+  });
+  return { first: queued("first"), later: queued("later") };
 }
 
 async function connectHistoryClient() {
@@ -906,6 +923,105 @@ describe("shared chat history transient recovery", () => {
     },
   );
 
+  it.each([
+    "complete",
+    "zero",
+    "partial",
+    "fresh empty",
+    "fresh receipt",
+    "reset",
+    "replacement",
+  ] as const)("commits late history without replacing newer pending inputs (%s)", async (kind) => {
+    const { client, socket, reads, reply } = await connectHistoryClient();
+    const state = makeChatHost({
+      client,
+      connected: true,
+      sessionKey: "main",
+      currentSessionId: "s",
+      chatRunId: "run",
+      chatMessagesBySession: new Map(),
+    });
+    const { first, later } = queuedPair();
+    applyChatPendingInputs(state, { items: [first], total: 1, queuedCount: 1 });
+    if (kind === "reset" || kind === "replacement") {
+      setChatHistoryCursor(state, "cursor");
+    }
+    const history = () => reads().filter((frame) => frame.method === "chat.history");
+    const loading = loadChatHistory(state, { deferBranches: true });
+    await vi.advanceTimersByTimeAsync(31_000);
+    const retry = history()[1];
+    expect(retry.params.inputRunIds).toEqual(["first"]);
+    reply(history()[0].id, []);
+    await vi.advanceTimersByTimeAsync(29_000);
+    await loading;
+    expect(getChatHistoryLoadState(state).phase).toBe("failed");
+    const reset = async () => {
+      socket.emitMessage(gatewaySuccessFrame(retry.id, { kind: "reset" }));
+      await vi.advanceTimersByTimeAsync(0);
+      const replacement = history().at(-1)!;
+      expect(replacement.params).not.toHaveProperty("cursor");
+      expect(replacement.params.inputRunIds).toEqual(["first"]);
+      return replacement;
+    };
+    let held = kind === "replacement" ? await reset() : retry;
+    const newer = { items: [first, later], total: 2, queuedCount: 2 };
+    if (kind !== "fresh empty" && kind !== "fresh receipt") {
+      const pager = loadChatPendingInputs(state);
+      await vi.dynamicImportSettled();
+      const page = history().at(-1)!;
+      expect(page.params.limit).toBe(20);
+      socket.emitMessage(gatewaySuccessFrame(page.id, { sessionId: "s", pendingInputs: newer }));
+      await pager;
+      expect(getChatPendingInputs(state)?.page).toEqual(newer);
+    }
+    if (kind === "reset") {
+      held = await reset();
+    }
+    const pendingInputs =
+      kind === "complete"
+        ? { items: [first], total: 1, queuedCount: 1 }
+        : kind === "partial" || kind === "fresh receipt"
+          ? { items: [later], total: 21, nextBefore: 21, queuedCount: kind === "partial" ? 2 : 1 }
+          : { items: [], total: 0, queuedCount: 0 };
+    socket.emitMessage(
+      gatewaySuccessFrame(held.id, {
+        sessionInfo: { key: "main", sessionId: "s", status: "done", lastRunId: "run" },
+        messages: [
+          {
+            role: "assistant",
+            content: "Finished",
+            stopReason: "stop",
+            __openclaw: { id: "saved", seq: 1, runId: "run" },
+          },
+        ],
+        pendingInputs,
+        ...(kind === "fresh receipt"
+          ? { inputReceipts: [{ runId: "first", state: "consumed", consumedByEventId: "saved" }] }
+          : {}),
+        deltaCursor: "next",
+        stateRevision: { pendingInputs: "inputs-1" },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.dynamicImportSettled();
+    expect(getChatHistoryLoadState(state).phase).toBe("committed");
+    expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: "Finished" }));
+    const current = getChatPendingInputs(state);
+    const cached = readChatHistoryState(state, "next");
+    expect(reads().some(({ method }) => method === "chat.send")).toBe(false);
+    if (kind === "fresh empty" || kind === "fresh receipt" || kind === "reset") {
+      expect(current?.queuedInputs.map((item) => item.runId)).toEqual(
+        kind === "fresh receipt" ? ["later"] : [],
+      );
+      expect(cached?.pendingInputs).toEqual(pendingInputs);
+    } else {
+      expect(current?.queuedInputs.map((item) => item.runId)).toEqual(["first", "later"]);
+      expect(current).toMatchObject({ page: newer, queuedCount: 2, queueBefore: undefined });
+      expect(cached?.pendingInputs).toBeUndefined();
+      expect(cached?.stateRevision.pendingInputs).toBeUndefined();
+    }
+  });
+
   it.each(["existing", "empty", "manual", "reset"] as const)(
     "uses the correct wire query's input IDs for %s receipts",
     async (scope) => {
@@ -916,16 +1032,7 @@ describe("shared chat history transient recovery", () => {
         currentSessionId: "s",
         chatRunId: "run",
       });
-      const queued = (id: string) => ({
-        id,
-        runId: id,
-        acceptedAt: 1,
-        state: "queued" as const,
-        queued: true as const,
-        message: { role: "user", content: id },
-      });
-      const first = queued("first");
-      const later = queued("later");
+      const { first, later } = queuedPair();
       if (scope !== "empty") {
         applyChatPendingInputs(state, {
           items: [first],
