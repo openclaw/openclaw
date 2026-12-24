@@ -122,6 +122,39 @@ export function registerWorkspacePreparationTests({
       },
     );
 
+    it("prepares another workspace while one workspace's drive does not answer", async ({
+      signal,
+    }) => {
+      const { state, tempDir } = getFixture();
+      const stalled = state.path("stalled-drive");
+      const capture = workspaceGuard.captureWorkspaceFilesystemEvidence;
+      const entered = createDeferred();
+      const release = createDeferred();
+      using _ = vi
+        .spyOn(workspaceGuard, "captureWorkspaceFilesystemEvidence")
+        .mockImplementation(async (dir, content) => {
+          if (dir === stalled) {
+            entered.resolve();
+            await release.promise;
+          }
+          return await capture(dir, content);
+        });
+      const first = runWorkspacePreparation(stalled, async () => "stalled");
+      try {
+        await withinTest(entered.promise, signal);
+        expect(
+          await withinTest(
+            runWorkspacePreparation(tempDir, async () => "healthy"),
+            signal,
+          ),
+        ).toBe("healthy");
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first]);
+      }
+      expect(await first).toBe("stalled");
+    });
+
     it("does not mistake the shipped template for user content after other workspace files disappear", async () => {
       const { tempDir } = getFixture();
       const historicalAgents = await fs.readFile(
