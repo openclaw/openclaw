@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { captureClawHubResponse } from "../infra/clawhub.test-support.js";
 import { withExtractedArchiveRoot } from "../infra/install-flow.js";
 import { createZipCentralDirectoryArchive } from "../test-utils/zip-central-directory-fixture.js";
 import { clawHubSecurityResponse, clawHubVersionMetadata } from "./clawhub.test-fixtures.js";
@@ -215,6 +216,41 @@ beforeEach(() => {
       });
     },
   );
+});
+
+it("continues to the archive without retrying a transient optional presentation failure", async () => {
+  const { fetchClawHubPackageVersion } = await vi.importActual<
+    typeof import("../infra/clawhub-packages.js")
+  >("../infra/clawhub-packages.js");
+  const version = "2026.3.22";
+  mockPackage({ family: "bundle-plugin" });
+  mocks.fetchArtifact.mockResolvedValue({
+    version: { version, compatibility: {}, sha256hash: DEMO_ARCHIVE_SHA256 },
+  });
+  mocks.installArchive.mockResolvedValue({
+    ok: true,
+    pluginId: "demo",
+    targetDir: "/tmp/demo",
+    version,
+  });
+  mocks.fetchVersion.mockImplementation(fetchClawHubPackageVersion);
+  const started = Promise.withResolvers<void>();
+  const request = captureClawHubResponse(() => {
+    started.resolve();
+    return new Response("unavailable", { status: 503, headers: { "Retry-After": "60" } });
+  });
+  vi.useFakeTimers();
+  try {
+    const result = installDemo({ baseUrl: "https://registry.example.test" });
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(240_000);
+    expectInstallSuccess(await result);
+    expect(request.url().pathname).toBe(`/api/v1/packages/demo/versions/${version}`);
+    expect(request.fetch).toHaveBeenCalledTimes(1);
+    expect(mocks.download).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(["offline", "empty"])(

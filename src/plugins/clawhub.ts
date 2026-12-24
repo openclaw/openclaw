@@ -454,6 +454,7 @@ async function resolveCompatiblePackageVersion(params: {
       baseUrl: params.baseUrl,
       token: params.token,
       timeoutMs: Math.min(params.timeoutMs ?? 5_000, 5_000),
+      retryTransientReads: false,
     }).catch(() => undefined);
     presentation = parseClawHubReleasePresentation({
       response: versionDetail,

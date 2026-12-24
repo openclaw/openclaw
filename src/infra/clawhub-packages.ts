@@ -451,6 +451,7 @@ export async function fetchClawHubPackageVersion(
   params: ClawHubFetchOptions & {
     name: string;
     version: string;
+    retryTransientReads?: boolean;
   },
 ): Promise<ClawHubPackageVersion> {
   return await fetchClawHubJson<ClawHubPackageVersion>({
@@ -461,6 +462,7 @@ export async function fetchClawHubPackageVersion(
     token: params.token,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
+    retryTransientReads: params.retryTransientReads,
   });
 }
 
