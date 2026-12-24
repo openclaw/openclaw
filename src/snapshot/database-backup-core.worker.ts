@@ -318,6 +318,7 @@ export async function pruneOrphanedPostgresCaptures(
     signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
     dropped?: string[];
+    retired?: string[];
     retained?: Map<string, string>;
     protectedSchemas?: readonly string[];
     warn?: (directory: string, error: unknown) => void;
@@ -339,7 +340,10 @@ export async function pruneOrphanedPostgresCaptures(
     } catch {
       continue;
     }
-    const capture = isRecord(marker) ? marker.openclawCapture : undefined;
+    if (!isRecord(marker)) {
+      continue;
+    }
+    const capture = marker.openclawCapture;
     if (
       !isRecord(capture) ||
       capture.prefixHash !== prefixHash ||
@@ -349,6 +353,7 @@ export async function pruneOrphanedPostgresCaptures(
       continue;
     }
     const directory = `${params.directoryPrefix}${capture.captureId}.postgres.bak`;
+    let cleanupTarget = directory;
     try {
       const existing = await fs.lstat(directory).catch(ignoreMissingPath);
       if (
@@ -356,6 +361,11 @@ export async function pruneOrphanedPostgresCaptures(
         (!existing && params.protectedSchemas?.includes(schema))
       ) {
         continue;
+      }
+      const retired = retiringPostgresCapturePath(directory, schema);
+      const pending = existing ? undefined : await fs.lstat(retired).catch(ignoreMissingPath);
+      if (pending) {
+        cleanupTarget = retired;
       }
       const meta = await client
         .query<{ store_id: string }>(`SELECT store_id FROM "${schema}".openclaw_schema_meta`)
@@ -372,13 +382,22 @@ export async function pruneOrphanedPostgresCaptures(
           continue;
         }
         const parent = path.dirname(directory);
-        const retired = retiringPostgresCapturePath(directory, schema);
-        const pending = await fs.lstat(retired).catch(ignoreMissingPath);
+        const automatic = Boolean(pending) || capture.retiring === true;
         if (pending) {
           if (!pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);
           }
           await syncPostgresCaptureParent(parent);
+          if (capture.retiring !== true) {
+            const retirementNote = JSON.stringify({
+              ...marker,
+              openclawCapture: { ...capture, retiring: true },
+            });
+            await params.assertCurrent();
+            await client.query(
+              `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
+            );
+          }
           for (const file of ["manifest.json", "anchor.sqlite"]) {
             await params.assertCurrent();
             await fs.unlink(path.join(retired, file)).catch(ignoreMissingPath);
@@ -386,7 +405,7 @@ export async function pruneOrphanedPostgresCaptures(
           await params.assertCurrent();
           await fs.rmdir(retired);
         }
-        if (pending || (await fs.lstat(parent).catch(ignoreMissingPath))) {
+        if (automatic) {
           await syncPostgresCaptureParent(parent);
         }
         await client.query("BEGIN");
@@ -401,12 +420,15 @@ export async function pruneOrphanedPostgresCaptures(
           throw error;
         }
         dropped.push(schema);
+        if (automatic) {
+          params.retired?.push(directory);
+        }
       }
     } catch (error) {
       if (!params.warn) {
         throw error;
       }
-      params.warn(directory, error);
+      params.warn(cleanupTarget, error);
     }
   }
   return dropped;

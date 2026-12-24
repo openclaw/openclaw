@@ -1033,6 +1033,71 @@ it.skipIf(!connection)("leaves the capture in place when retirement sync is unsu
   }),
 );
 
+it.skipIf(!connection)("reclaims a manually removed capture without directory sync support", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    await fs.rm(old.directory, { recursive: true });
+    const unsupported = vi.spyOn(durability, "syncDirectory").mockResolvedValue({
+      status: "unsupported",
+      code: "ENOTSUP",
+    });
+    try {
+      await expect(
+        prunePostgresSchemaCaptures(seeded.config, {
+          namespace: seeded.namespace,
+          storeId: seeded.storeId,
+          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          assertCurrent() {},
+        }),
+      ).resolves.toEqual([old.schema]);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+      expect(await schemaExists(seeded.client, seeded.namespace)).toBe(true);
+    } finally {
+      unsupported.mockRestore();
+    }
+  }),
+);
+
+it.skipIf(!connection)("requires sync on retry even after removing the staged directory", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+    const retired = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+    const sync = durability.syncDirectory;
+    const refuse = vi.spyOn(durability, "syncDirectory").mockImplementation(async (directory) => {
+      if (
+        directory === path.dirname(old.directory) &&
+        !(await present(old.directory)) &&
+        !(await present(retired))
+      ) {
+        return { status: "unsupported", code: "ENOTSUP" } as const;
+      }
+      return sync(directory);
+    });
+    try {
+      const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining("ENOTSUP")]);
+      expect(saved.changes).not.toContainEqual(expect.stringContaining("Removed pre-migration"));
+      await expect(
+        pruneOrphanedPostgresCaptures(seeded.client, {
+          namespace: seeded.namespace,
+          storeId: seeded.storeId,
+          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow("ENOTSUP");
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+    } finally {
+      refuse.mockRestore();
+    }
+    const retried = await captureDoctorServer(seeded);
+    expect(retried.changes).toContainEqual(
+      expect.stringContaining(`Removed pre-migration PostgreSQL backup ${old.directory}`),
+    );
+    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+  }),
+);
+
 it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
   "keeps the schema until the retirement parent sync succeeds (%s)",
   (failure) =>
@@ -1054,6 +1119,10 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
           captureDoctorServer(seeded),
         );
         expect(saved.cleanupWarnings).toEqual([expect.stringContaining(failure)]);
+        expect(saved.cleanupWarnings[0]).toContain(
+          databaseBackup.retiringPostgresCapturePath(old.directory, old.schema),
+        );
+        expect(saved.changes).not.toContainEqual(expect.stringContaining("Removed pre-migration"));
         expect(await present(old.directory)).toBe(false);
         expect(await schemaExists(seeded.client, old.schema)).toBe(true);
         expect(await present(saved.directory)).toBe(true);
@@ -1073,7 +1142,11 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
       } finally {
         refuse.mockRestore();
       }
-      expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+      const retried = await captureDoctorServer(seeded);
+      expect(retried.cleanupWarnings).toEqual([]);
+      expect(retried.changes).toContainEqual(
+        expect.stringContaining(`Removed pre-migration PostgreSQL backup ${old.directory}`),
+      );
       expect(await schemaExists(seeded.client, old.schema)).toBe(false);
     }),
 );

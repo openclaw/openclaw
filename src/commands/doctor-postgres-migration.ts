@@ -37,7 +37,7 @@ async function retireExpiredServerCaptures(params: {
   retention: DoctorPostgresRetention;
   signal?: AbortSignal;
   assertCurrent: () => Promise<void>;
-  removed: string[];
+  staged: string[];
   warn: (target: string, error: unknown) => void;
 }) {
   const { sourcePath, newest, storeId, retention, signal, warn } = params;
@@ -130,8 +130,9 @@ async function retireExpiredServerCaptures(params: {
         continue;
       }
       await params.assertCurrent();
-      await fs.rename(directory, retiringPostgresCapturePath(directory, schema));
-      params.removed.push(directory);
+      const target = retiringPostgresCapturePath(directory, schema);
+      await fs.rename(directory, target);
+      params.staged.push(target);
     } catch (error) {
       warn(directory, error);
     }
@@ -174,6 +175,7 @@ export async function backupDoctorPostgresMigration(
   const config = { database: { engine: "postgres" as const, postgres: input } };
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
+  const staged: string[] = [];
   const retired: string[] = [];
   const warn = (target: string, error: unknown) => {
     signal?.throwIfAborted();
@@ -181,7 +183,7 @@ export async function backupDoctorPostgresMigration(
       throw error;
     }
     cleanupWarnings.push(
-      `Could not clean up PostgreSQL recovery captures for ${target}: ${formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
+      `PostgreSQL recovery cleanup pending for ${target}: ${formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
     );
   };
   const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
@@ -198,12 +200,13 @@ export async function backupDoctorPostgresMigration(
       signal,
       assertCurrent,
       dropped: pruned,
+      retired,
       retained: inventory,
       protectedSchemas: protectedCopies && [protectedCopies.schema, protectedCopies.latestSchema],
       warn,
     }).catch((error: unknown) => {
       inventory?.clear();
-      warn(sourcePath, error);
+      warn(staged.length ? staged.join(", ") : sourcePath, error);
     });
     await assertCurrent();
   };
@@ -254,11 +257,11 @@ export async function backupDoctorPostgresMigration(
       retention,
       signal,
       assertCurrent,
-      removed: retired,
+      staged,
       warn,
     }).catch((error: unknown) => warn(sourcePath, error));
     await assertCurrent();
-    if (retired.length > 0) {
+    if (staged.length > 0) {
       await prune();
     }
   }
