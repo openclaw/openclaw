@@ -81,7 +81,19 @@ function createParams(scheduled = false): EmbeddedRunAttemptParams {
             version: 1,
             runtimeId: "codex",
             namespace: "codex.apps",
-            payload: { version: 1 },
+            payload: {
+              version: 1,
+              auth: { profileId: "openai:work", accountId: "work" },
+              apps: [
+                {
+                  id: "connector_google_calendar",
+                  allowDestructiveActions: true,
+                  allowOpenWorld: true,
+                  destructiveApprovalMode: "allow",
+                  tools: { create_event: "approve" },
+                },
+              ],
+            },
           },
         }
       : {}),
@@ -290,6 +302,58 @@ describe("Codex app-server elicitation bridge", () => {
     expect(result).toEqual({ action: "decline", content: null, _meta: null });
     expectNoApproval();
   });
+
+  it.each(["allow", "deny", "auto", "ask"] as const)(
+    "applies %s native MCP policy with scheduled hosted-app authority",
+    async (mode) => {
+      const context = createConnectorAppPolicyContext({ allowDestructiveActions: true });
+      const pluginId = "notes@openai-curated";
+      const serverName = "notes-mcp";
+      const pluginAppPolicyContext = {
+        ...context,
+        nativeMcp: {
+          plugins: [
+            {
+              pluginId,
+              configKey: "notes",
+              marketplaceName: "openai-curated",
+              pluginName: "notes",
+              allowDestructiveActions: mode !== "deny",
+              destructiveApprovalMode: mode,
+              mcpServerNames: [serverName],
+            },
+          ],
+        },
+      };
+      const common = {
+        paramsForRun: createParams(true),
+        pluginAppPolicyContext,
+        autoApproveMcpTools: true,
+        getActiveMcpToolCall: (server: string) => ({
+          id: "native",
+          server,
+          tool: "edit",
+          arguments: {},
+          pluginId,
+        }),
+      };
+      const native = await handleCodexAppServerElicitationRequest({
+        ...common,
+        requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
+      });
+      expect(native).toEqual({
+        action: mode === "allow" ? "accept" : "decline",
+        content: null,
+        _meta: null,
+      });
+      const hosted = await handleCodexAppServerElicitationRequest({
+        ...common,
+        requestParams: buildConnectorPluginApprovalElicitation(),
+      });
+      expect(hosted).toEqual({ action: "decline", content: null, _meta: null });
+      expectNoApproval();
+    },
+  );
 
   it("keeps unrelated Computer Use elicitation policy unchanged", async () => {
     mockApprovalDecision("plugin:approval-computer-use", "allow-once");

@@ -146,10 +146,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
     computerUse: computerUsePrompt ? params.computerUse : undefined,
   });
   if (pluginResolution.kind === "matched" || pluginResolution.kind === "decline") {
-    if (params.paramsForRun.trigger === "cron" && params.paramsForRun.scheduledRuntimeAuthority) {
-      logPluginElicitationDecline("scheduled_authority_non_interactive", requestParams);
-      return handled(createCodexElicitationResponse("decline"));
-    }
     if (pluginResolution.kind === "decline") {
       logPluginElicitationDecline(pluginResolution.reason, requestParams);
       return handled(createCodexElicitationResponse("decline"));
@@ -161,6 +157,7 @@ export async function routeCodexAppServerElicitationRequest(params: {
     return handled(
       await buildPluginPolicyElicitationResponse({
         entry: pluginResolution.entry,
+        registeredNativeMcp: typeof activePluginId === "string",
         requestParams,
         paramsForRun: params.paramsForRun,
         signal: params.signal,
@@ -443,6 +440,7 @@ function normalizePluginIdentityText(value: string): string {
 
 async function buildPluginPolicyElicitationResponse(params: {
   entry: CodexAppPolicyContextEntry;
+  registeredNativeMcp: boolean;
   requestParams: JsonObject;
   paramsForRun: CodexRunAttemptParams;
   signal?: AbortSignal;
@@ -450,6 +448,14 @@ async function buildPluginPolicyElicitationResponse(params: {
   const mode =
     params.entry.destructiveApprovalMode ??
     (params.entry.allowDestructiveActions ? "allow" : "deny");
+  if (
+    params.paramsForRun.trigger === "cron" &&
+    params.paramsForRun.scheduledRuntimeAuthority &&
+    (!params.registeredNativeMcp || mode !== "allow")
+  ) {
+    logPluginElicitationDecline("scheduled_authority_non_interactive", params.requestParams);
+    return createCodexElicitationResponse("decline");
+  }
   const meta = isJsonObject(params.requestParams._meta) ? params.requestParams._meta : {};
   if (mode === "deny" && !isCodexConnectorApprovalElicitation(params.requestParams, meta)) {
     logPluginElicitationDecline("destructive_actions_disabled", params.requestParams);

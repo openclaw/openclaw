@@ -138,7 +138,8 @@ disable a plugin.
 Creating an automation from an authenticated owner’s Codex turn records available
 apps and approval limits. Scheduled runs use those limits and your current policy.
 
-- **Unattended calls:** actions must be allowed without a prompt at creation and execution.
+- **Unattended calls:** hosted apps require approval-free access at creation and execution.
+  Registered native MCP calls with `allow_destructive_actions: true` can proceed independently.
 - **Access loss:** a changed account or runtime, revoked app, narrower policy, or
   unavailable inventory stops app actions and reports how to restore access.
 - **`toolsAllow`:** a finite list must match the creator's available tools. If an
