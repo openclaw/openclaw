@@ -285,7 +285,10 @@ function HomeSessionLink(props: {
             isSessionRouteId(props.host.activeRouteId) &&
             areUiSessionKeysEquivalent(props.host.getRouteSessionKey(), mainKey())
           }
-          onNavigate={() => props.host.openMainSession(agentId())}
+          onNavigate={() => {
+            props.host.clearSessionSelection();
+            props.host.selectSession(mainKey(), agentId());
+          }}
         />
       </div>
     </Show>

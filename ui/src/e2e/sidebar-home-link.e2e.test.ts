@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import {
+  waitForControlUiGatewayReady,
+  waitForControlUiGatewayReconnecting,
+} from "../test-helpers/control-ui-e2e-readiness.ts";
+import {
   controlUiBundledSettingsStorageKey,
+  controlUiSessionUrl,
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -11,7 +16,7 @@ const suite = createControlUiE2eSuite({ name: "Sidebar Home link" });
 const main = "agent:main:main";
 const notes = "agent:main:notes";
 
-suite.define(() =>
+suite.define(() => {
   it.each(["chat", "dashboard"] as const)(
     "opens the main session's saved %s view with a click and in a new tab",
     (face) =>
@@ -47,5 +52,33 @@ suite.define(() =>
           expect(newTab.pathname.split("/")).toContain(face);
         },
       ),
-  ),
-);
+  );
+
+  it("opens the main session from the cached list while the Gateway reconnects", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        await seedStorage(page, {
+          [controlUiBundledSettingsStorageKey(suite.server.baseUrl)]: JSON.stringify({
+            sidebarAgentsMode: "chip",
+          }),
+        });
+        const gateway = await installMockGateway(page, {
+          sessionKey: notes,
+          sessions: [
+            { key: main, kind: "direct", updatedAt: 1 },
+            { key: notes, kind: "direct", label: "Meeting notes", updatedAt: 2 },
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, notes));
+        await waitForControlUiGatewayReady(page);
+        const home = page.locator("openclaw-app-sidebar .sidebar-home-link a");
+        const newTab = new URL((await home.getAttribute("href"))!, page.url());
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        await home.click();
+        await expect.poll(() => new URL(page.url()).pathname).toBe(newTab.pathname);
+        await page.locator('.sidebar-home-link a[aria-current="page"]').waitFor();
+      },
+    ));
+});
