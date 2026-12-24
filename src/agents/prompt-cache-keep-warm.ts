@@ -57,6 +57,7 @@ import { resolveContextWindowInfo } from "./context-window-guard.js";
 import { DEFAULT_CONTEXT_TOKENS } from "./defaults.js";
 import { dropStaleOpenAIReasoning } from "./embedded-agent-helpers/openai.js";
 import { shouldMergeConsecutiveTurns } from "./embedded-agent-helpers/turns.js";
+import { endsTurnWithFinalSend } from "./embedded-agent-message-tool-source-reply.js";
 import {
   resolvePromptCacheLifetimeMs,
   resolveReplayCacheLifetimeMs,
@@ -643,6 +644,9 @@ function readSettledReply(
   const { assistant: reply, index } = batch;
   if (batch.results.length === 0 && !batch.withdrawnMail) {
     return reply.stopReason === "stop" ? { reply, index, handoff: false } : undefined;
+  }
+  if (reply.stopReason === "toolUse" && endsTurnWithFinalSend(reply, batch.results)) {
+    return { reply, index, handoff: false };
   }
   const yielded = batch.results.some(
     (result) =>

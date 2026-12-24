@@ -439,6 +439,7 @@ describe("Discord native plugin command dispatch", () => {
       command: expect.objectContaining({ name: "pair" }),
       agentId: "codex",
       sessionKey: pluginSessionKey,
+      sessionId: "codex-session",
     });
     expect(sessionEntry).toHaveBeenCalledWith({
       agentId: "codex",

@@ -6,6 +6,7 @@ import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createStandardCloudProfile } from "../test-helpers/session-placement.ts";
 import {
   captureComposerProof,
+  dispatchOpenAiTalkEvent,
   captureMicrophoneLossProof,
   captureVideoTalkProof,
   installBlockedMicrophoneFixture,
@@ -139,6 +140,76 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
+  it.each(["gateway-relay", "webrtc"] as const)(
+    "restarts after remote %s completion with one click",
+    async (transport) => {
+      await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const gateway = await installTalkGateway(
+          page,
+          transport === "gateway-relay"
+            ? relaySession("remote-end")
+            : {
+                provider: "openai",
+                transport,
+                voiceSessionId: "remote-end",
+                clientSecret: "fixture-secret",
+                offerUrl: "https://api.openai.com/v1/realtime/calls",
+              },
+        );
+        if (transport === "gateway-relay") {
+          await installTalkBrowserFixtures(page);
+        } else {
+          await installOpenAiTalkFixture(page);
+        }
+        await openTalk(page);
+        const toggle = page.getByRole("button", { name: "Tap to talk", exact: true });
+        await toggle.click();
+        await gateway.waitForRequest("talk.client.create");
+        if (transport === "gateway-relay") {
+          await expect.poll(() => inputReady(page)).toBe(true);
+          await gateway.emitGatewayEvent("talk.event", {
+            relaySessionId: "remote-end",
+            type: "ready",
+          });
+          await gateway.emitGatewayEvent("talk.event", {
+            relaySessionId: "remote-end",
+            type: "transcript",
+            role: "user",
+            text: "Retained caption",
+            final: true,
+          });
+          await gateway.emitGatewayEvent("talk.event", {
+            relaySessionId: "remote-end",
+            type: "close",
+            reason: "completed",
+          });
+        } else {
+          await page.waitForFunction(
+            () => (window as TalkWindow).openclawVideoTalkE2e?.dataChannelCreated,
+          );
+          await dispatchOpenAiTalkEvent(page, {
+            type: "session.closed",
+            reason: "close_requested",
+          });
+        }
+        await expect.poll(() => toggle.isVisible()).toBe(true);
+        await captureComposerProof(suite, page, `remote-${transport}.png`);
+        await expect
+          .poll(() => page.getByText("The remote Talk session ended.").isVisible())
+          .toBe(true);
+        if (transport === "gateway-relay") {
+          await expect
+            .poll(() => page.getByText("Retained caption").first().isVisible())
+            .toBe(true);
+        }
+        await toggle.click();
+        await expect
+          .poll(async () => (await gateway.getRequests("talk.client.create")).length)
+          .toBe(2);
+        expect(await gateway.getRequests("talk.session.close")).toHaveLength(0);
+      });
+    },
+  );
   it.each(["direct", "reconnect"])("starts New Session Talk (%s)", async (scenario) => {
     await suite.withPage(
       {

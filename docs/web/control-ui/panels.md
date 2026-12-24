@@ -68,6 +68,11 @@ Select **Home** in the sidebar footer, or in the toolbar when the sidebar is
 collapsed. The selected agent's main conversation opens beside your current page.
 Select the agent's name to open the full chat page.
 
+In chat windows wider than 640 pixels and narrower than 840 pixels, **Home**
+opens full screen. To quote another chat, highlight text there and choose
+**Add to Home agent**. Home opens with the quote attached to your draft.
+Your other draft stays in the original chat.
+
 - Drag the dock's left edge, or focus it and use the arrow keys, to resize it from
   360 to 480 pixels. On phones it opens as a full-width sheet.
 - When a panel leaves too little room for the page, the sidebar collapses. It

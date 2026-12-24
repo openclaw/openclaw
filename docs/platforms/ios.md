@@ -129,20 +129,22 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 ## Chat
 
-Chat is the single text-and-voice surface. Selecting a session opens its chat; tap the chat title and choose **Dashboard** to open its dashboard.
+Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 - **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the earlier conversation as context. Tap **Show context** to read it. If the agent is busy, Side chat starts at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
 - **Not sent**: tap it or touch and hold the message for **Try Again**, **Edit**, or **Discard**. If the final attempt is rejected, the text returns to the composer with **Not sent: … Your message is back in the composer.** **May not have sent** means delivery is uncertain; retrying can send a duplicate.
-- **While a reply runs**: Send uses the Gateway's [queue mode](/concepts/queue) and `/steer` works as a slash command. Touch and hold Send for **Steer Now** or **Queue Next**.
-- **Message actions**: touch and hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, and **Rewind to Here**. **Listen** uses Gateway `tts.speak` and falls back to on-device speech. It is disabled during Talk, push-to-talk, dictation, or voice-note recording, and playback stops when one of them starts.
+- **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
+- **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
 - **Diagrams**: fenced `mermaid` blocks render as zoomable diagrams. Local source builds generate the renderer during `pnpm ios:gen`; run `pnpm install` from the repository root first.
 
 ### Attachments
 
-Chat accepts images from the photo picker, camera, Files, paste, and the share sheet. Choose **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP archives, and Office documents. The app uses the Gateway's advertised limits when available:
+Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
+
+Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
 
 | Limit                                                        | Value                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------ |

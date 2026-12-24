@@ -826,6 +826,8 @@ describe("setupWizardCommand", () => {
   it.each([
     ["--agent-name", { agentName: "robby" }],
     ["--team", { team: true }],
+    ["--gateway-bind-display", { gatewayBindDisplay: "lan" as const }],
+    ["--team --gateway-bind-display", { team: true, gatewayBindDisplay: "lan" as const }],
     ["--skip-ui", { skipUi: true }],
     ["--suppress-gateway-token-output", { suppressGatewayTokenOutput: true }],
   ])("keeps %s on guided onboarding", async (_label, opts) => {

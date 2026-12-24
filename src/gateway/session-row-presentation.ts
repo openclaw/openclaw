@@ -10,6 +10,7 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { isSessionWorking } from "../shared/session-run-state.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -612,7 +613,12 @@ export function prepareProjectedSessionPresentation(
               entryFilter ? canReadLinkedEntry : undefined,
               admitted,
               activeChild,
-              true,
+              (link, id) =>
+                !executionAncestors ||
+                !link.agentId ||
+                !link.storePath ||
+                executionAncestors.has(id) ||
+                isExecutionCandidate(link),
             ).active
           : subagentDescendants(record, Boolean(links?.length), admitted).active;
         temporal = runState(record.key, record.materialized.source, visible);
@@ -954,6 +960,9 @@ export function prepareProjectedSessionPresentation(
         : undefined;
       if (
         !view.selection ||
+        (view.selection.offset > 0 &&
+          !view.selection.hasMore &&
+          sessionToolInventoryPages.has(opts)) ||
         view.activityFacetRevision !== activityFacetRevision ||
         view.rosterFactsRevision !== rosterFactsRevision
       ) {

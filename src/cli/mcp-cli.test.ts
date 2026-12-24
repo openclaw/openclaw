@@ -485,21 +485,24 @@ it("rejects hexadecimal MCP timeout options before writing configuration", async
   });
 });
 
+async function createProbeAdder() {
+  const serverPath = path.join(workspaceDir, "probe-server.mjs");
+  await writeProbeMcpServer(serverPath);
+  return (name: string, mode: string, extra: Record<string, string> = {}) =>
+    addServer(name, {
+      "--command": process.execPath,
+      "--arg": serverPath,
+      "--env": `MCP_MODE=${mode}`,
+      ...extra,
+    });
+}
+
+// A timed-out child can retain offline state ownership until process exit. Give it its own home.
 it(
   "requires initialize to finish within the configured probe timeout before saving",
   { timeout: 10_000 },
   async () => {
-    const serverPath = path.join(workspaceDir, "probe-server.mjs");
-
-    await writeProbeMcpServer(serverPath);
-    const addProbe = (name: string, mode: string, extra: Record<string, string> = {}) =>
-      addServer(name, {
-        "--command": process.execPath,
-        "--arg": serverPath,
-        "--env": `MCP_MODE=${mode}`,
-        ...extra,
-      });
-
+    const addProbe = await createProbeAdder();
     const startedAt = performance.now();
     await expect(
       addProbe("hung", "hang-start", { "--connect-timeout": "0.2" }),
@@ -512,16 +515,19 @@ it(
       'MCP server "hung" timed out: did not complete initialize within 0.2s',
     );
     await expect(fs.readFile(configPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-
-    await addProbe("ok", "normal");
-    expect(lastLogLine()).toBe(`Saved MCP server "ok" to ${configPath}.`);
-
-    await expect(addProbe("crash", "crash")).rejects.toMatchObject({ code: 1 });
-
-    const saved: Record<string, unknown> = await readJson("list");
-    expect(Object.keys(saved)).toEqual(["ok"]);
   },
 );
+
+it("saves only the MCP server that initialized successfully", async () => {
+  const addProbe = await createProbeAdder();
+  await addProbe("ok", "normal");
+  expect(lastLogLine()).toBe(`Saved MCP server "ok" to ${configPath}.`);
+
+  await expect(addProbe("crash", "crash")).rejects.toMatchObject({ code: 1 });
+
+  const saved: Record<string, unknown> = await readJson("list");
+  expect(Object.keys(saved)).toEqual(["ok"]);
+});
 
 it("explains only disabled servers and overrides while preserving JSON output", async () => {
   await writeMcpServers({

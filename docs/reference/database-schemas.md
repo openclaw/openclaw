@@ -70,7 +70,7 @@ Restored skills are private and disabled. The command does not change permission
 
 For a retained repository, add `retained: { "expectedSha256": "<sha256>" }` to the request and include `expected.sqlite`, a closed capture of the destination taken while offline. Both captures must use the current state schema.
 
-- The repair is refused if the destination's environment, placement, or workspace records differ from `expected.sqlite`.
+- The repair is refused if the destination's environment, placement, or workspace records differ from `expected.sqlite`. The execution mode of a `failed` or `reclaimed` placement without a turn claim is not compared.
 - The source must have no unfinished workspace result, placement move, or running tool operation.
 - After the repair, wake the session so OpenClaw checks the provider, node, and runtime again.
 - Capture a new destination image before another repair.
