@@ -26,6 +26,11 @@
         "maximum": 100000,
         "default": 10000,
         "description": "Pending ingress budget; rejects new deliveries instead of evicting unfinished events."
+      },
+      "allowPrivateCallbackOrigin": {
+        "type": "boolean",
+        "default": false,
+        "description": "Accept a callbackOrigin that resolves to a private or internal address, for MCP servers on the same host or private network. HTTPS, the origin form and signed verification still apply."
       }
     }
   },
@@ -35,6 +40,10 @@
     },
     "maxPendingEvents": {
       "label": "Pending event limit",
+      "advanced": true
+    },
+    "allowPrivateCallbackOrigin": {
+      "label": "Allow private callback origin",
       "advanced": true
     }
   },

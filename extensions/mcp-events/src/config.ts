@@ -1,21 +1,33 @@
-import { resolvePinnedHostnameWithPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import {
+  resolvePinnedHostnameWithPolicy,
+  ssrfPolicyFromDangerouslyAllowPrivateNetwork,
+} from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { canonicalArguments } from "./protocol.js";
 
-export type McpEventsConfig = { callbackOrigin: string; maxPendingEvents: number };
+export type McpEventsConfig = {
+  callbackOrigin: string;
+  maxPendingEvents: number;
+  allowPrivateCallbackOrigin: boolean;
+};
 
 export function resolveMcpEventsConfig(value: unknown): McpEventsConfig {
   const config = record(value);
+  const allowPrivateCallbackOrigin = config?.allowPrivateCallbackOrigin ?? false;
+  if (typeof allowPrivateCallbackOrigin !== "boolean") {
+    throw new Error("MCP Events allowPrivateCallbackOrigin must be a boolean");
+  }
+  const origin = allowPrivateCallbackOrigin ? "an HTTPS origin" : "a public HTTPS origin";
   if (!config || typeof config.callbackOrigin !== "string") {
     throw new Error(
-      "Configure mcp-events.callbackOrigin with a public HTTPS origin; expose only the callback route through your reverse proxy",
+      `Configure mcp-events.callbackOrigin with ${origin}; expose only the callback route through your reverse proxy`,
     );
   }
   let url: URL;
   try {
     url = new URL(config.callbackOrigin);
   } catch {
-    throw new Error("MCP Events callbackOrigin must be a public HTTPS origin");
+    throw new Error(`MCP Events callbackOrigin must be ${origin}`);
   }
   if (
     url.protocol !== "https:" ||
@@ -26,7 +38,7 @@ export function resolveMcpEventsConfig(value: unknown): McpEventsConfig {
     url.pathname !== "/"
   ) {
     throw new Error(
-      "MCP Events callbackOrigin must be a public HTTPS origin without credentials, path, query, or fragment",
+      `MCP Events callbackOrigin must be ${origin} without credentials, path, query, or fragment`,
     );
   }
   const maxPendingEvents = config.maxPendingEvents ?? 10_000;
@@ -38,12 +50,18 @@ export function resolveMcpEventsConfig(value: unknown): McpEventsConfig {
   ) {
     throw new Error("MCP Events maxPendingEvents must be an integer from 1 to 100000");
   }
-  return { callbackOrigin: url.origin, maxPendingEvents };
+  return { callbackOrigin: url.origin, maxPendingEvents, allowPrivateCallbackOrigin };
 }
 
-export async function preflightCallbackOrigin(origin: string, signal: AbortSignal): Promise<void> {
-  const url = new URL(origin);
-  await resolvePinnedHostnameWithPolicy(url.hostname, { signal });
+export async function preflightCallbackOrigin(
+  { callbackOrigin, allowPrivateCallbackOrigin }: McpEventsConfig,
+  signal: AbortSignal,
+): Promise<void> {
+  const url = new URL(callbackOrigin);
+  await resolvePinnedHostnameWithPolicy(url.hostname, {
+    policy: ssrfPolicyFromDangerouslyAllowPrivateNetwork(allowPrivateCallbackOrigin),
+    signal,
+  });
 }
 
 export function resolveMcpEventSourceOptions(options: Record<string, unknown>) {
