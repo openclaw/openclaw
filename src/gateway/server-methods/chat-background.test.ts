@@ -56,7 +56,7 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       {
         kind: "chat-send",
         requester: { connectionId: owner.connId },
-        backgroundInput: { messageId: "first-input", label: () => label },
+        backgroundInput: () => ({ messageId: "first-input", label }),
       },
       target,
     );
@@ -121,10 +121,10 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       handle.moveToBackground.mockReturnValueOnce(false);
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual([
         true,
-        { moved: false, runs: [] },
+        { moved: false },
       ]);
-      expect(save.mock.calls).toEqual([[true], [true], [false]]);
-      const moved = [true, { moved: true, runs: [{ runId, label }] }];
+      expect(save.mock.calls).toEqual([[true, "first-input"], [true, "first-input"], [false]]);
+      const moved = [true, { moved: true }];
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
       expect(context.broadcastToConnIds).toHaveBeenCalledWith(
         "sessions.changed",
@@ -138,7 +138,7 @@ it("keeps Stop on the foreground turn until the moved turn is explicitly targete
       const history = await readHistory();
       expect(history[1]).toMatchObject({
         backgroundRuns: [{ runId, label }],
-        sessionInfo: { hasActiveRun: false, activeRunIds: [] },
+        sessionInfo: { hasActiveRun: true, activeRunIds: [runId] },
       });
       expect(history[1]).not.toHaveProperty("inFlightRun");
       expect((await readHistory(other))[1]).toMatchObject({

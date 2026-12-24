@@ -83,6 +83,7 @@ export function restartResumeSelectionOwnsRetainedRun(
 
 type PendingShellRun = {
   background?: true;
+  replyToId?: string;
   runId: string;
   calls: ({ key: string } & (
     | { callId: string; callIdDigest?: never }

@@ -131,8 +131,9 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
           (!saved || saved === operation) &&
           canMoveChatRunToBackground(source)
         ) {
+          const input = source.adapter.backgroundInput?.(operation);
           if (!saved) {
-            const saving = prepareBackgroundShellMove(operation);
+            const saving = prepareBackgroundShellMove(operation, input?.messageId);
             if (saving) {
               return async () => {
                 const finish = await saving(() => move(operation));
@@ -141,17 +142,19 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
             }
           }
           if (
+            input &&
             moveSessionOperationToBackground(
               operation,
               params.runId,
-              source.adapter.backgroundInput?.label() ?? "",
-              source.adapter.backgroundInput?.messageId,
-              source.input.webchatReply,
+              input.label,
+              input.messageId,
+              input.text,
             )
           ) {
             source.adapter.background = {
               runId: params.runId,
-              replyToId: source.adapter.backgroundInput?.messageId,
+              label: input.label,
+              replyToId: input.messageId,
               sessionId: row.entry.sessionId,
               lifecycleRevision: row.entry.lifecycleRevision,
             };
@@ -168,9 +171,8 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
             );
           }
         }
-        const runs = listBackgroundChatRuns(context, target, client, session);
         const moved = Boolean(operation && source?.adapter.background && isRpcSourceActive(source));
-        return () => respond(true, { moved, runs });
+        return () => respond(true, { moved });
       },
     );
   const finish = await move();

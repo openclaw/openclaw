@@ -42,6 +42,7 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
@@ -233,39 +234,54 @@ export function setChatRunError(
 }
 
 type SessionRunHost = {
+  currentSessionId?: string | null;
   chatPendingInputs?: import("./chat-pending-inputs.types.ts").ChatPendingInputView;
   chatRunId?: string | null;
   sessionKey: string;
   sessionsResult?: SessionsListResult | null;
 };
 
-function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean {
+function hasSessionRun(
+  host: SessionRunHost,
+  includeSubagents: boolean,
+  refreshed?: Pick<GatewaySessionRow, "hasActiveRun" | "activeRunIds">,
+): boolean {
   if (host.chatRunId) {
     return true;
   }
   const { sessionKey, chatPendingInputs } = host;
+  const history = host.currentSessionId && chatHistoryRequests(host).acceptedHistory;
+  const moved =
+    history && history.sessionId === host.currentSessionId && history.sessionKey === sessionKey
+      ? history.backgroundRuns
+      : undefined;
   const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
   const parked =
     chatPendingInputs?.sessionKey === sessionKey ? chatPendingInputs.queuedInputs : undefined;
+  const occupiesForeground = (ids?: readonly string[]) =>
+    !ids?.length ||
+    ids.some(
+      (id) =>
+        !moved?.some((run) => run.runId === id) &&
+        !parked?.some((input) => input.waitingFor && input.runId === id),
+    );
   return Boolean(
-    key &&
-    host.sessionsResult?.sessions.some(
-      (session) =>
-        ((isSessionRunStateActive(session) &&
-          !(
-            session.activeRunIds?.length &&
-            session.activeRunIds.every((id) =>
-              parked?.some((input) => input.waitingFor && input.runId === id),
-            )
-          )) ||
-          (includeSubagents && session.hasActiveSubagentRun === true)) &&
-        normalizeDefaultMainSessionAliasForUi(session.key) === key,
-    ),
+    (refreshed?.hasActiveRun && occupiesForeground(refreshed.activeRunIds)) ||
+    (key &&
+      host.sessionsResult?.sessions.some(
+        (session) =>
+          ((isSessionRunStateActive(session) && occupiesForeground(session.activeRunIds)) ||
+            (includeSubagents && session.hasActiveSubagentRun === true)) &&
+          normalizeDefaultMainSessionAliasForUi(session.key) === key,
+      )),
   );
 }
 
-export function hasDirectSessionRun(host: SessionRunHost): boolean {
-  return hasSessionRun(host, false);
+export function hasDirectSessionRun(
+  host: SessionRunHost,
+  refreshed?: Pick<GatewaySessionRow, "hasActiveRun" | "activeRunIds">,
+): boolean {
+  return hasSessionRun(host, false, refreshed);
 }
 
 export function hasAbortableSessionRun(host: SessionRunHost): boolean {

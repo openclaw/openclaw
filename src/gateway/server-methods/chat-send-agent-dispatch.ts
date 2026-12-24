@@ -150,12 +150,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
     ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
     : ctx;
-  admission.sourceRef.input.webchatReply = {
-    requesterContext: mediaRequester,
-    accountId,
-    sessionLoadOptions: session.sessionLoadOptions,
-    storePath: session.storePath,
-  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
@@ -163,6 +157,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     accountId,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     isAgentRunStarted: () => agentRunStarted,
+    isBackground: () => Boolean(activeRunAbort.entry.adapter.background),
     isRunCurrent,
     abortSignal: activeRunAbort.controller.signal,
     commandTurn: isInternalTextSlashCommandTurn,
@@ -304,9 +299,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     }
   }
   const dispatchAdmission = {
-    get background() {
-      return Boolean(admission.sourceRef.adapter.background);
-    },
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
       return await gatewayWorkAdmission.run(async () => {

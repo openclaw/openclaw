@@ -314,13 +314,6 @@ export function captureMainLaneTransfer() {
         return false;
       }
       const target = getLaneState(lane);
-      if (
-        target.queue.length ||
-        target.activeTasks.size >= target.maxConcurrent ||
-        !canAdmitInGroup(lane)
-      ) {
-        return true;
-      }
       source.activeTasks.delete(id);
       entry.lane = lane;
       target.activeTasks.set(id, entry);

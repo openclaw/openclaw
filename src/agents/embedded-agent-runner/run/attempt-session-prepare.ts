@@ -13,7 +13,7 @@ import {
 } from "../../../sessions/input-provenance.js";
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import {
-  backgroundSessionRunIds,
+  otherBackgroundRequests,
   getBackgroundSessionOwner,
 } from "../../../sessions/session-controller.background.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
@@ -73,6 +73,7 @@ import {
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
+import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
@@ -254,13 +255,32 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const { activeSession, attempt, isRawModelRun, recordPrepWait, sessionManager } = input;
   const preserveExactPrompt = isRawModelRun || attempt.operation === "settled-tool-finalization";
   const foreignStartedAt = Date.now();
-  const omittedRuns = preserveExactPrompt ? [] : backgroundSessionRunIds(attempt.replyOperation);
+  const peers = preserveExactPrompt
+    ? []
+    : Array.from(otherBackgroundRequests(attempt.replyOperation));
+  const omittedRuns = peers.flatMap(({ runId, backendRunId }) =>
+    backendRunId && backendRunId !== runId ? [runId, backendRunId] : [runId],
+  );
+  const instruction =
+    "These earlier requests were running in the background in this chat when the turn started. Refer to them when relevant. Do not repeat them. If the user asks to cancel one, direct them to Stop beside that request.";
+  const requests = peers.length ? JSON.stringify(peers.map((peer) => peer.text)) : undefined;
+  const running =
+    requests &&
+    buildRuntimeContextCustomMessage(instruction + "\n" + requests, [
+      { kind: "runtime-instruction", text: instruction },
+      { kind: "conversation-data", text: requests },
+    ]);
   const moved = attempt.replyOperation && getBackgroundSessionOwner(attempt.replyOperation);
   attempt.promptHistoryBranch =
     moved?.backendRunId ?? (omittedRuns.length ? JSON.stringify(omittedRuns) : undefined);
   const reconcileForeign = preserveExactPrompt
     ? undefined
-    : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal, omittedRuns);
+    : await prepareForeignPendingUserTurns(
+        sessionManager,
+        input.abortSignal,
+        omittedRuns,
+        moved?.backendRunId,
+      );
   if (!preserveExactPrompt) {
     recordPrepWait?.("stream-setup.foreign-pending-user-turns", foreignStartedAt);
   }
@@ -439,7 +459,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
   const replayCompletedMoves = !preserveExactPrompt && input.replayCompletedMoves;
   activeSession.agent.convertToLlm = async (messages) => {
-    const source = foreignInputs?.omitInput(messages) ?? messages;
+    let source = foreignInputs?.omitInput(messages) ?? messages;
+    if (running) {
+      const index = findActiveUserMessageIndex(source);
+      if (index >= 0) {
+        source = source.toSpliced(index, 0, running);
+      }
+    }
     if (
       currentUserTimestampOverride &&
       currentUserTimestampOverride.runtimeTimestamp === undefined

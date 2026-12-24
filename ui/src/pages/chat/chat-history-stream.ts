@@ -108,9 +108,8 @@ export function applyHistoryRun(
   if (previous && backgroundRuns?.some(({ runId }) => runId === previous)) {
     reconcileChatRunLifecycle(state, {
       runId: previous,
-      yielded: true,
+      clearRunStatus: true,
       clearLocalRun: true,
-      clearToolStreamForRun: true,
     });
     clearPendingQueueItemsForRun(state, previous);
   }
@@ -119,7 +118,7 @@ export function applyHistoryRun(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
   const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
+    ? sessionInfo.activeRunIds.filter((id) => !backgroundRuns?.some((run) => run.runId === id))
     : undefined;
   const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
   const inFlightRunId =

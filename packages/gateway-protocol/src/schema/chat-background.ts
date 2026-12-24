@@ -19,4 +19,4 @@ export const ChatBackgroundListResultSchema = closedObject({
 });
 
 export type ChatBackgroundListResult = Static<typeof ChatBackgroundListResultSchema>;
-export type ChatBackgroundResult = ChatBackgroundListResult & { moved: boolean };
+export type ChatBackgroundResult = { moved: boolean };

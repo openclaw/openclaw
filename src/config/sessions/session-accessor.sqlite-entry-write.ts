@@ -168,16 +168,16 @@ function prepareSessionEntryWrite(
     const runs = pendingShellRuns(shell);
     const keys = runs.flatMap((run) => run.calls.map((call) => call.key));
     const settled = readCommittedShellReceipts(database, normalizedEntry.sessionId, keys);
-    if (keys.length - settled.size > 64) {
-      throw new Error(
-        "Too many shell commands are awaiting a saved result; the new command was not started.",
-      );
-    }
     normalizedEntry = {
       ...normalizedEntry,
       pendingShellCalls: packPendingShellRuns(
         runs.flatMap((run) => {
           const calls = run.calls.filter((call) => !settled.has(call.key));
+          if (calls.length > 64) {
+            throw new Error(
+              "Too many shell commands are awaiting a saved result; the new command was not started.",
+            );
+          }
           return calls.length ? [{ ...run, calls }] : [];
         }),
       ),

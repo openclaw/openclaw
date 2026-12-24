@@ -346,8 +346,7 @@ export function finishChatDeliveryAdmission(
       (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&
       (isChatBusy(host) ||
-        hasDirectSessionRun(host) ||
-        (refresh && getAcceptedChatHistorySession(host)?.hasActiveRun)))
+        hasDirectSessionRun(host, refresh && getAcceptedChatHistorySession(host))))
   ) {
     if (
       options?.retryAbortedAttempt ||

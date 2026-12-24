@@ -14,7 +14,6 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import {
   listActiveSessionRunIds,
   listActiveSessionRunKeys,
@@ -70,10 +69,7 @@ function forEachTrackedActiveSessionRun(
 ): void {
   const includeTerminalPersistence = params.includeTerminalPersistence ?? false;
   for (const [runId, ref] of params.captured ?? listRpcSourceEntries()) {
-    if (
-      !params.matchesGateway(ref.input) ||
-      getBackgroundSessionOperation(ref.input.claim?.operation)
-    ) {
+    if (!params.matchesGateway(ref.input)) {
       continue;
     }
     params.trackedRpcSourceRefs?.push(ref);

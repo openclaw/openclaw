@@ -27,7 +27,11 @@ import {
 import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  chatBackgroundRuns,
+  type ChatRefreshSendTarget,
+  getChatHistoryLoadState,
+} from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
@@ -411,7 +415,12 @@ async function drainStoredChatOutbox(
     if (item.localCommandName) {
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
-      if (!commandVisible || isChatBusy(host)) {
+      if (
+        !commandVisible ||
+        isChatBusy(host) ||
+        ((item.localCommandName === "reset" || item.localCommandName === "clear") &&
+          chatBackgroundRuns(host)?.length)
+      ) {
         if (!commandVisible) {
           // A shared frame is deduped across panes; retain every destination awaiting its owner.
           (lane.waitingForVisibleOwner ??= new Set()).add(route);

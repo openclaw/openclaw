@@ -198,6 +198,15 @@ export async function recordInterruptedShellNotice(
       expectedLifecycleRevision: entry.lifecycleRevision ?? null,
       text: params.text,
       runId: params.chatRunId,
+      beforeMessageWrite: run.replyToId
+        ? ({ message }) =>
+            message.role === "assistant"
+              ? {
+                  ...message,
+                  openclawDelivery: { ...message.openclawDelivery, replyToId: run.replyToId },
+                }
+              : message
+        : undefined,
       idempotencyKey,
       assertCurrent: check,
     });

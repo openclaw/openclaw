@@ -173,7 +173,7 @@ export type SessionMetadataOperations = SessionMaintenanceOperations &
         message?: {
           messageJson: string;
           cwd: string;
-          validateTurn: boolean;
+          validateTurn: boolean | "background";
           idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";
         } & SessionMetadataMessageControl;
         options: Pick<TranscriptEventAppendOptions, "appendIntent" | "expectedMutationAt">;

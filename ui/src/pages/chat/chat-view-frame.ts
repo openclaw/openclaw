@@ -7,7 +7,7 @@ import type {
   SessionSuggestion,
   SessionSuggestionResolution,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import type { ChatBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
+import type { ChatBackgroundListResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-approval.ts";
@@ -60,7 +60,7 @@ import {
 } from "./workspace-conflict.ts";
 
 export type BackgroundRequestControls = {
-  runs?: ChatBackgroundResult["runs"];
+  runs?: ChatBackgroundListResult["runs"];
   moveRunId?: string;
   state: ChatHistoryHost & ChatErrorState;
   getSession: () => GatewaySessionRow | undefined;

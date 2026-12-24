@@ -157,7 +157,7 @@ export function armAbortedPartialFallback(params: {
     disarm();
     try {
       const { text, displayText } = context.chatRunState.resolveBuffer(runId, { final: true });
-      if (!text?.trim()) {
+      if (entry.adapter.background || !text?.trim()) {
         return;
       }
       const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(entry);

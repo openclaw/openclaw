@@ -8,6 +8,7 @@ import {
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -433,7 +434,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
   const cleanupProviderPromptHistoryTransform = installProviderPromptHistoryTransform();
   const modelOnlyPrompt = input.runtimeOnly || internalPrompt;
   if (modelOnlyPrompt) {
-    input.setNextUserMessagePersistence?.("runtime");
+    input.setNextUserMessagePersistence?.(
+      getBackgroundSessionOperation(attempt.replyOperation) ? "suppress" : "runtime",
+    );
   }
   try {
     const cleanupPromptContext = promptContextMessages.map((message) =>

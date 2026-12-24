@@ -41,10 +41,8 @@ import {
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
-import {
-  getBackgroundSessionOperation,
-  getBackgroundSessionOwner,
-} from "../../../sessions/session-controller.background.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
+import { assertSessionControllerOperation } from "../../../sessions/session-controller.identity.js";
 import { isCurrentSessionControllerOperation } from "../../../sessions/session-controller.identity.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
@@ -80,11 +78,6 @@ import type {
 import type { RunEmbeddedAgentParams } from "./params.js";
 import { revokeAgentSessionWriterClaim } from "./session-writer-revocation.js";
 import { resolveAgentHarnessRunAdmissionError } from "./setup.js";
-
-export const backgroundTranscripts = new WeakMap<
-  NonNullable<ReturnType<typeof getBackgroundSessionOwner>>,
-  Pick<RunEmbeddedAgentParams, "sessionManager" | "sessionTarget">
->();
 
 function resolveSessionTargetAgentId(
   params: Pick<RunEmbeddedAgentParams, "agentId" | "config" | "sessionTarget">,
@@ -239,17 +232,7 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     normalizeOptionalString(paramsInput.sessionTarget?.agentId) ??
     normalizeOptionalString(paramsInput.agentId);
   const queuedLifecycleGeneration = getAgentEventLifecycleGeneration();
-  const operation = paramsInput.replyOperation;
-  const owner = operation && getBackgroundSessionOwner(operation);
-  const transcript = owner && backgroundTranscripts.get(owner);
-  if (!transcript && getBackgroundSessionOperation(operation)) {
-    throw new SessionTranscriptWriterClaimReboundError();
-  }
-  const supplied = applyAgentRunSessionTargetIdentity(
-    transcript
-      ? { ...paramsInput, ...transcript, sessionPersistence: "detached" as const }
-      : paramsInput,
-  );
+  const supplied = applyAgentRunSessionTargetIdentity(paramsInput);
   const paramsBase = {
     ...supplied,
     ...(await backfillSessionIdentity(supplied)),
@@ -295,7 +278,7 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
     agentId: runSessionTarget.agentId,
     sessionId: runSessionTarget.sessionId,
     sessionKey: runSessionTarget.sessionKey,
-    sessionTarget: transcript?.sessionTarget ?? runSessionTarget,
+    sessionTarget: runSessionTarget,
     sessionFile: runSessionTarget.sessionKey,
   };
   return {
@@ -541,6 +524,10 @@ async function claimPersistedAgentSessionWriter(
     throw new Error(`Session changed before writer admission: ${snapshot.sessionKey}`);
   }
 
+  if (operation && getBackgroundSessionOperation(operation)) {
+    assertSessionControllerOperation(operation);
+    return undefined;
+  }
   const previousWriterRunId = normalizeOptionalString(snapshot.entry.activeWriterRunId);
   const authoring = params.skillLibraryAuthoring;
   const claimed = await applySessionEntryOperation(
@@ -630,12 +617,6 @@ async function claimPersistedAgentSessionWriter(
 export async function claimAgentSessionWriter(
   params: RunEmbeddedAgentParams,
 ): Promise<AgentSessionWriterFence | undefined> {
-  if (
-    params.sessionPersistence !== "detached" &&
-    getBackgroundSessionOperation(params.replyOperation)
-  ) {
-    throw new SessionTranscriptWriterClaimReboundError();
-  }
   const snapshot = await assertAgentHarnessRunAdmission(params);
   return snapshot ? claimPersistedAgentSessionWriter(params, snapshot) : undefined;
 }

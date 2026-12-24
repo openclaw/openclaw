@@ -14,7 +14,6 @@ import type { FollowupRunPayload } from "../auto-reply/reply/queue/followup-run-
 import type { QueueSettings } from "../auto-reply/reply/queue/queue-settings.types.js";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type { ReplyOperationStaleReason } from "../auto-reply/reply/reply-run-finalization-lease.js";
-import type { MsgContext } from "../auto-reply/templating.js";
 import type { SessionEntryTargetPatchScope } from "../config/sessions/session-accessor.types.js";
 import type { SessionActor } from "../config/sessions/session-actor-contract.js";
 import type { SessionAdmissionDatabaseClaim } from "../config/sessions/session-admission-claim.types.js";
@@ -23,7 +22,6 @@ import type { SessionEntryCohortReader } from "../config/sessions/session-entry-
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-authority.types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-request-provenance.js";
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
-import type { ReplyPayload } from "../shared/reply-payload.types.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
@@ -493,15 +491,6 @@ export type SessionControllerSourceCustody = {
   rpcAccepted?: boolean;
 };
 
-export type WebchatReplyDelivery = {
-  requesterContext: MsgContext & { workerPermissions?: { permissionMode?: SessionPermissionMode } };
-  accountId?: string;
-  sessionLoadOptions?: { agentId?: string };
-  storePath?: string;
-  prepareSpeech?: (payload: ReplyPayload) => Promise<ReplyPayload>;
-  prepareFinal?: (payload: ReplyPayload) => Promise<ReplyPayload | null>;
-};
-
 export type SessionControllerInput = {
   readonly [inputCancellation]: AbortController;
   readonly abortSignal: AbortSignal;
@@ -520,7 +509,6 @@ export type SessionControllerInput = {
   target?: SessionTarget;
   source?: FollowupRun;
   sourceAdapter?: SessionControllerSourceAdapter;
-  webchatReply?: WebchatReplyDelivery;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
   /** Its turn was already put back once before it started. */
@@ -745,7 +733,9 @@ export const embeddedRunCleanupAttachment = Symbol("openclaw.embeddedRunCleanupA
 export type EmbeddedAgentQueueHandle = {
   kind?: "embedded";
   canMoveToBackground?: () => boolean;
-  backgroundShellWriter?: () => ((background: boolean) => Promise<void>) | undefined;
+  backgroundShellWriter?: () =>
+    | ((background: boolean, replyToId?: string) => Promise<void>)
+    | undefined;
   moveToBackground?: () => boolean;
   [embeddedRunCleanupAttachment]?: ActiveEmbeddedRunAttachment;
   runId?: string;

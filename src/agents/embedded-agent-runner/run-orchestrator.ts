@@ -3,10 +3,8 @@ import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
 } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
-import { guardReminderClaims } from "../../auto-reply/reply/agent-runner-reminder-guard.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { acquireCronRootTranscriptLease } from "../../config/sessions/transcript-lease.js";
-import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import {
@@ -30,10 +28,6 @@ import {
   withPluginRuntimeGenerationScope,
 } from "../../plugins/runtime/generation-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import {
-  getBackgroundSessionOperation,
-  getBackgroundSessionOwner,
-} from "../../sessions/session-controller.background.js";
 import {
   AsyncWorkScope,
   captureAsyncWorkTracker,
@@ -111,7 +105,7 @@ import {
 import { prepareEmbeddedRunSession } from "./run/session-bootstrap.js";
 import { resolveEmbeddedToolResultFormat } from "./tool-result-format.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
-import { createUsageAccumulator, toNormalizedUsage } from "./usage-accumulator.js";
+import { createUsageAccumulator } from "./usage-accumulator.js";
 
 const EMPTY_EMBEDDED_AGENT_CONFIG: OpenClawConfig = Object.freeze({});
 
@@ -249,10 +243,6 @@ async function runEmbeddedAgentForSession(
       const ownsAssistantErrorTranscript = params.assistantErrorTranscript === undefined;
       const onAttemptStart = params.onAttemptStart;
       const onAttemptTerminalReplaced = params.onAttemptTerminalReplaced;
-      const sessionOccurrence = (sessionId: string) => ({
-        sessionId,
-        lifecycleRevision: params.sessionTarget?.expectedLifecycleRevision,
-      });
       const runGeneration = async (): Promise<EmbeddedAgentRunResult> => {
         throwIfAborted();
         assertInitialOperatorModelPolicy(params, sessionAdmission?.entry);
@@ -270,7 +260,7 @@ async function runEmbeddedAgentForSession(
         const preReply = { ...runSessionTarget, ...params.sessionTarget };
         const preReplyGeneration = await acquireCronRootTranscriptLease(
           chatRef({ ...preReply, sessionKey: params.sessionKey ?? preReply.sessionKey }),
-          sessionOccurrence(params.sessionId),
+          { sessionId: params.sessionId, lifecycleRevision: preReply.expectedLifecycleRevision },
           (reason) => laneController.laneTaskAbortController.abort(reason),
         );
         using _ = { [Symbol.dispose]: () => preReplyGeneration?.release() };
@@ -700,63 +690,6 @@ async function runEmbeddedAgentForSession(
           }
         }
         refresh.mergeTerminalReceipt(result);
-        const background = getBackgroundSessionOperation(params.replyOperation);
-        if (
-          background &&
-          !failed &&
-          !result.meta.aborted &&
-          !result.meta.yielded &&
-          !result.meta.continuationPending
-        ) {
-          const payloads = result.payloads?.filter(
-            (payload) =>
-              !payload.isError &&
-              !payload.isReasoning &&
-              !payload.isCommentary &&
-              !payload.isStatusNotice,
-          );
-          if (payloads?.length) {
-            const { commitBackgroundPayloadsToSession } =
-              await import("../../sessions/background-result-payloads.js");
-            const owner = params.replyOperation && getBackgroundSessionOwner(params.replyOperation);
-            if (!owner?.webchatReply) {
-              throw new Error("The original chat delivery is no longer available.");
-            }
-            const counts = owner.usage && toNormalizedUsage(owner.usage);
-            const contextUsage = result.meta.agentMeta?.lastCallUsage?.contextUsage;
-            const guardedPayloads = await guardReminderClaims(
-              payloads,
-              runSessionTarget.sessionKey,
-              result,
-              params.modelRoutingProvenance?.stage === "fallback",
-            );
-            const committed = await runWithoutOwnedSessionTranscriptWrites(() =>
-              commitBackgroundPayloadsToSession({
-                config: params.config ?? EMPTY_EMBEDDED_AGENT_CONFIG,
-                agentId: runSessionTarget.agentId,
-                sessionKey: runSessionTarget.sessionKey,
-                expectedSession: {
-                  ...sessionOccurrence(runSessionTarget.sessionId),
-                  replyToId: background.replyToId,
-                },
-                webchatReply: owner.webchatReply,
-                payloads: guardedPayloads,
-                usage: contextUsage ? { ...counts, contextUsage } : counts,
-                idempotencyKey: `chat:background:${background.runId}`,
-                signal: callerAbortSignal,
-                assertCurrent: laneController.assertCurrent,
-              }),
-            );
-            if (!committed.ok) {
-              throw new Error(committed.reason);
-            }
-            if (committed.skipped) {
-              owner.replySuppressed = true;
-            } else {
-              result.sourceReplyDeliveryState = "delivered";
-            }
-          }
-        }
         if (
           result.meta.executionTrace?.runner !== "cli" &&
           params.isFinalFallbackAttempt === undefined

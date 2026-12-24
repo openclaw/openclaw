@@ -91,6 +91,7 @@ type SessionEntryPatchStep = (
       kind: "shell-call";
       runId: string;
       background?: boolean;
+      replyToId?: string;
       call?: { callId: string; key: string };
       notice?: NonNullable<SessionEntry["pendingShellCalls"]>["notice"];
       acknowledged?: {
@@ -339,8 +340,10 @@ export function reduceSessionEntryPatch(
           const run = { ...previous };
           if (operation.background) {
             run.background = true;
+            run.replyToId = operation.replyToId;
           } else {
             delete run.background;
+            delete run.replyToId;
           }
           return { pendingShellCalls: packPendingShellRuns([run, ...others]) };
         }
@@ -369,7 +372,7 @@ export function reduceSessionEntryPatch(
         runId,
         calls: [...(previous?.calls ?? []), pendingCall],
         notice,
-        ...(operation.background && { background: true as const }),
+        ...(operation.background && { background: true as const, replyToId: operation.replyToId }),
       };
       return {
         pendingShellCalls: packPendingShellRuns(

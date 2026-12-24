@@ -56,16 +56,10 @@ it.for([false, true])("moves once and frees capacity on Stop (full: %s)", async 
     expect(move.available()).toBe(true);
     expect(move.move(detach)).toBe(true);
     expect(detach).toHaveBeenCalledOnce();
-    if (full) {
-      expect(getCommandLaneSnapshot("main")).toMatchObject({ activeCount: 1, queuedCount: 1 });
-      expect(getBackgroundWorkSnapshot().activeCount).toBe(holders.length);
-    } else {
-      await expect(next).resolves.toBe("next");
-      expect(getBackgroundWorkSnapshot().activeCount).toBe(1);
-    }
+    await expect(next).resolves.toBe("next");
+    expect(getBackgroundWorkSnapshot().activeCount).toBe(holders.length + 1);
     stop.abort();
     await expect(work).rejects.toBe(stop.signal.reason);
-    await expect(next).resolves.toBe("next");
     expect(run).toHaveBeenCalledOnce();
     expect(getBackgroundWorkSnapshot().activeCount).toBe(holders.length);
   } finally {

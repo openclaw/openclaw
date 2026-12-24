@@ -18,10 +18,7 @@ import { agentSessionSetContextReplacementHook } from "../../sessions/agent-sess
 import { hasPendingSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
-import {
-  declarePromptHistoryRewrite,
-  detachPromptCacheObservation,
-} from "../prompt-cache-observability.js";
+import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
@@ -185,7 +182,7 @@ export async function runEmbeddedAttemptExecutionPhase(
           pending.push(...nested.keys());
         }
         return (
-          Boolean(attempt.onBackgroundTranscript) &&
+          Boolean(attempt.replyOperation) &&
           !attempt.sessionManager &&
           !attempt.nativePlacementSandbox &&
           manager.isPersisted() &&
@@ -200,14 +197,6 @@ export async function runEmbeddedAttemptExecutionPhase(
         toolBase.nestedToolActivityState.pending?.size
           ? toolBase.shellWriter
           : undefined,
-      detach: () => {
-        if (!sessionRuntime.detachBackgroundTranscript()) {
-          return false;
-        }
-        detachPromptCacheObservation(attempt);
-        delete toolBase.nestedToolActivityState.accepted?.target;
-        return true;
-      },
     },
     runAbortController: input.runAbortController,
     abortRun,

@@ -51,6 +51,7 @@ export type SessionTranscriptWriteTarget = {
 };
 
 export type OwnedSessionTranscriptWriteContext = {
+  replyOperation?: import("../../sessions/session-controller.contracts.js").ReplyOperation;
   sessionFile?: string;
   sessionKey?: string;
   sessionTarget?: SessionTranscriptWriteTarget;

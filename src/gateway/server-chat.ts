@@ -957,7 +957,12 @@ export function createAgentEventHandler({
     } = resolveEventSession(evt);
     const source = resolveChatRunSource?.(clientRunId);
     const background = source?.adapter.background;
-    if (background && lifecyclePhase !== "end" && lifecyclePhase !== "error") {
+    if (
+      background &&
+      evt.stream !== "tool" &&
+      lifecyclePhase !== "end" &&
+      lifecyclePhase !== "error"
+    ) {
       return;
     }
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);

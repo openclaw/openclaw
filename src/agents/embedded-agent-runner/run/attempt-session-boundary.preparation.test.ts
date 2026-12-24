@@ -17,7 +17,7 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
   const reads = vi.fn(async () => new Map(entries));
   using _ = vi
     .spyOn(pendingInputs, "prepareForeignLiveSessionPendingInputEntries")
-    .mockResolvedValueOnce(reads);
+    .mockResolvedValue(reads);
   const foreign: PersistedUserTurnMessage = {
     role: "user",
     content: "accepted foreign input",
@@ -25,6 +25,11 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
     idempotencyKey: "foreign:user",
   };
   const moved = { ...foreign, idempotencyKey: "background:user" };
+  const correction = {
+    ...foreign,
+    idempotencyKey: "correction:user",
+    __openclaw: { steerTargetRunId: "background" },
+  };
   const next = { ...foreign, idempotencyKey: "next:user" };
   const command = attachSessionTranscriptRunId(
     makeAssistantMessageFixture({
@@ -34,7 +39,7 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
     "background",
   );
   const activeSession = {
-    agent: { state: { messages: [foreign, moved, command, next] } },
+    agent: { state: { messages: [foreign, moved, correction, command, next] } },
     subscribe: () => () => {},
   };
   const reconcile = await prepareForeignPendingUserTurns(
@@ -53,6 +58,16 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
   expect(activeSession.agent.state.messages).toEqual([]);
   expect(frozen?.ownsEntry("foreign-entry")).toBe(true);
   const calls = reads.mock.calls.length;
-  expect(frozen?.omitInput([foreign, moved, command, next])).toEqual([next]);
+  expect(frozen?.omitInput([foreign, moved, correction, command, next])).toEqual([next]);
   expect(reads).toHaveBeenCalledTimes(calls);
+
+  const retry = await prepareForeignPendingUserTurns(
+    { getSessionTarget: () => target },
+    undefined,
+    [],
+    "background",
+  );
+  activeSession.agent.state.messages = [moved, correction, command, next];
+  await retry?.(activeSession, moved.idempotencyKey);
+  expect(activeSession.agent.state.messages).toEqual([moved, correction, command]);
 });

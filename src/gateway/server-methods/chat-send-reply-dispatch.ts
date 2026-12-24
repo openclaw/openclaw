@@ -85,6 +85,7 @@ export function createChatSendReplyDispatch(params: {
   accountId: string | undefined;
   requesterContext?: WebchatReplyMediaRequesterContext;
   isAgentRunStarted: () => boolean;
+  isBackground?: () => boolean;
   onCommandBlock?: (text: string) => void;
   commandTurn?: boolean;
   isRunCurrent?: () => boolean;
@@ -335,10 +336,21 @@ export function createChatSendReplyDispatch(params: {
       retainedSource?.release();
     }
   };
+  const hasRevisedReply = (payload: ReplyPayload) => {
+    const metadata = getReplyPayloadMetadata(payload);
+    return Boolean(
+      params.isBackground?.() &&
+      metadata?.assistantTranscriptSource?.committedMessageId &&
+      metadata.assistantTranscriptText !== undefined &&
+      payload.text &&
+      payload.text !== metadata.assistantTranscriptText,
+    );
+  };
   const needsAgentMediaTranscriptFinalization = (payload: ReplyPayload): boolean => {
     const metadata = getReplyPayloadMetadata(payload);
     return Boolean(
       isMediaBearingPayload(payload) ||
+      hasRevisedReply(payload) ||
       metadata?.assistantMediaFailures?.length ||
       metadata?.ttsTextFallback,
     );
@@ -427,6 +439,7 @@ export function createChatSendReplyDispatch(params: {
       const speechFallback = payloadMetadata?.ttsTextFallback;
       const persistedContentForAppend =
         hasAssistantDisplayMediaContent(persistedAssistantContent) ||
+        hasRevisedReply(payload) ||
         mediaNormalizationFailed ||
         speechFallback
           ? persistedAssistantContent
@@ -487,6 +500,7 @@ export function createChatSendReplyDispatch(params: {
         const exactRewrite = await settleBoundCommittedMedia({
           messageId: assistantTranscriptMessageId,
           content: persistedContentForAppend,
+          replaceText: hasRevisedReply(payload),
           responseUsageLine: payloadMetadata?.responseUsageLine,
           mediaBySource,
           mediaUrls: sourceMediaUrls,
@@ -661,18 +675,11 @@ export function createChatSendReplyDispatch(params: {
     deliver: (payload, info) => deliverInput({ kind: "raw", payload }, info),
     deliverPrepared: (plan, info) => deliverInput({ kind: "prepared", plan }, info),
   };
-  const finalizeAgentMediaTranscript = async (background?: boolean) => {
+  const finalizeAgentMediaTranscript = async () => {
     const latestPayloadByKey = new Map<string, ReplyDispatchOperation>();
     for (const { input } of deliveredReplies) {
       const payload = readChatSendReplyPayload(input);
       if (!needsAgentMediaTranscriptFinalization(payload)) {
-        continue;
-      }
-      if (
-        background &&
-        !getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.committedMessageId &&
-        !buildTtsSupplementTranscriptMarker(payload)
-      ) {
         continue;
       }
       latestPayloadByKey.set(agentMediaTranscriptKey(payload), input);
@@ -688,7 +695,7 @@ export function createChatSendReplyDispatch(params: {
     }
   };
   const runAgentMediaTranscript = async <T>(
-    admission: { run: (operation: () => Promise<T>) => Promise<T>; readonly background?: boolean },
+    admission: { run: (operation: () => Promise<T>) => Promise<T> },
     operation: () => Promise<T>,
   ): Promise<T> => {
     return await admission.run(async () => {
@@ -703,7 +710,7 @@ export function createChatSendReplyDispatch(params: {
         ) {
           assistantTranscriptRewriteState.generation = commentaryRewrite.generation;
         }
-        await finalizeAgentMediaTranscript(admission.background);
+        await finalizeAgentMediaTranscript();
       }
     });
   };

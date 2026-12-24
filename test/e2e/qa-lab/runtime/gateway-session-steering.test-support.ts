@@ -66,12 +66,13 @@ export function writeToolCall(
   response: ServerResponse,
   name: string,
   args: Record<string, unknown>,
+  callId?: string,
 ): void {
   responseSequence += 1;
   const item = {
     type: "function_call",
     id: `fc_${responseSequence}`,
-    call_id: `call_${responseSequence}`,
+    call_id: callId ?? `call_${responseSequence}`,
     name,
     arguments: JSON.stringify(args),
   };

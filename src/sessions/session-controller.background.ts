@@ -1,4 +1,3 @@
-import type { UsageAccumulator } from "../agents/embedded-agent-runner/usage-accumulator.js";
 import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -6,7 +5,6 @@ import {
   sessionControllerOperationState,
   type ReplyOperation,
   type SessionControllerEntry,
-  type SessionControllerInput,
   type SessionControllerMailboxClaim,
   type SessionControllerOperation,
 } from "./session-controller.contracts.js";
@@ -17,10 +15,7 @@ type BackgroundOperation = {
   live?: {
     operation: SessionControllerOperation;
     backendRunId?: string;
-    usage?: UsageAccumulator;
-    replySuppressed?: true;
-    webchatReply?: SessionControllerInput["webchatReply"];
-    releaseTranscript?: () => void;
+    text: string;
     attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
   };
@@ -35,9 +30,8 @@ export function getBackgroundSessionOperation(operation?: ReplyOperation) {
   return operation && background.get(operation)?.run;
 }
 
-export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
+export function* otherBackgroundRequests(operation?: ReplyOperation) {
   const entry = operation && controllerEntryByOperation.get(operation);
-  const ids = new Set<string>();
   for (const candidate of entry?.lifecycle?.operations ?? []) {
     const moved = background.get(candidate);
     if (
@@ -45,14 +39,32 @@ export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
       moved?.live &&
       selectBySessionId(candidate, operation?.sessionId)
     ) {
-      ids.add(moved.run.runId);
-      const backend = moved.live.backendRunId;
-      if (backend) {
-        ids.add(backend);
-      }
+      yield { ...moved.run, backendRunId: moved.live.backendRunId, text: moved.live.text };
     }
   }
-  return [...ids];
+}
+
+const callIds = new WeakMap<ReplyOperation, Set<string>>();
+
+export function sessionToolCallIds(operation?: ReplyOperation) {
+  if (!operation) {
+    return undefined;
+  }
+  let ids = callIds.get(operation);
+  if (!ids) {
+    const entry = controllerEntryByOperation.get(operation);
+    for (const peer of entry?.lifecycle?.operations ?? []) {
+      if (background.get(peer)?.live && selectBySessionId(peer, operation.sessionId)) {
+        ids = callIds.get(peer);
+        if (ids) {
+          break;
+        }
+      }
+    }
+    ids ??= new Set();
+    callIds.set(operation, ids);
+  }
+  return ids;
 }
 
 export function getBackgroundSessionOwner(operation: ReplyOperation) {
@@ -82,7 +94,6 @@ export function clearBackgroundSessionOperation(operation: ReplyOperation): bool
   if (!moved) {
     return false;
   }
-  moved.live?.releaseTranscript?.();
   moved.live = undefined;
   return true;
 }
@@ -129,7 +140,7 @@ export function canMoveSessionOperationToBackground(operation?: ReplyOperation):
 
 const movingShells = new WeakSet<ReplyOperation>();
 
-export function prepareBackgroundShellMove(operation: ReplyOperation) {
+export function prepareBackgroundShellMove(operation: ReplyOperation, replyToId?: string) {
   const save = foregroundAttempt(operation)?.attachment.handle.backgroundShellWriter?.();
   if (!save) {
     return undefined;
@@ -140,7 +151,7 @@ export function prepareBackgroundShellMove(operation: ReplyOperation) {
     }
     movingShells.add(operation);
     try {
-      await save(true);
+      await save(true, replyToId);
       try {
         return await move();
       } finally {
@@ -159,7 +170,7 @@ export function moveSessionOperationToBackground(
   runId: string,
   label: string,
   replyToId?: string,
-  webchatReply?: SessionControllerInput["webchatReply"],
+  text = label,
 ): boolean {
   const attempt = foregroundAttempt(operation);
   if (!attempt?.attachment.handle.moveToBackground?.()) {
@@ -173,7 +184,7 @@ export function moveSessionOperationToBackground(
       operation: active,
       attachment,
       backendRunId: attachment.handle.runId,
-      webchatReply,
+      text,
       claim,
     },
   });

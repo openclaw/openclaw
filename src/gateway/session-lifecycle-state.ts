@@ -331,7 +331,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         stopReason: "aborted",
         abortMeta: {
           aborted: true,
-          origin: terminal.stopReason === "stop" ? "stop-command" : "rpc",
+          origin: "rpc",
           runId,
           replyToId: background.replyToId,
         },
@@ -376,8 +376,9 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         ? {
             runId: background.runId,
             error: terminal.error,
-            notice:
-              "A restart interrupted the background request. Check for changes before trying again.",
+            notice: background.label
+              ? `A restart interrupted “${background.label}”. Check for changes before trying again.`
+              : "A restart interrupted the background request. Check for changes before trying again.",
             summaryAsTitle: true,
             suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
           }

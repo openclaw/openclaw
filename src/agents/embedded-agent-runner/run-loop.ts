@@ -212,6 +212,9 @@ export async function runPreparedEmbeddedLoop(
     assertCurrent: assertAdmittedActive,
   });
   const originalCompactionTarget = { ...sessionPromptState.sessionTarget };
+  const durableCompactionAccounting =
+    params.sessionPersistence !== "detached" &&
+    !(params.sessionManager && !params.sessionManager.getSessionTarget());
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     retryState: refresh.providerRetries,
     runInput: admittedRunInput,
@@ -225,6 +228,14 @@ export async function runPreparedEmbeddedLoop(
     startupStages.mark("context-engine");
     notifyExecutionPhase("context_engine", { provider, model: modelId });
     await providerReview.admit();
+    const compactionRuntime = createEmbeddedRunCompactionRuntime({
+      runParams: params,
+      contextEngine,
+      hookRunner,
+      hookContext: hookCtx,
+      sessionPromptState,
+      isTurnTainted: turnTaintState.isTainted,
+    });
     let refreshedAccounts = runContext?.reactivelyRefreshedAccounts;
     const refreshAccountKey = (profileId: string | undefined) =>
       profileId ? `profile:${profileId}` : `provider:${provider}`;
@@ -521,14 +532,7 @@ export async function runPreparedEmbeddedLoop(
           runtimePlan,
           sessionPromptState,
           failoverRetryController,
-          compactionRuntime: createEmbeddedRunCompactionRuntime({
-            runParams: params,
-            contextEngine,
-            hookRunner,
-            hookContext: hookCtx,
-            sessionPromptState,
-            isTurnTainted: turnTaintState.isTainted,
-          }),
+          compactionRuntime,
           contextEngine,
           contextRecoveryState,
           resolveContextEnginePluginId: () =>
@@ -740,9 +744,7 @@ export async function runPreparedEmbeddedLoop(
         state: contextRecoveryState,
         session: sessionPromptState,
         originalTarget: originalCompactionTarget,
-        durable:
-          params.sessionPersistence !== "detached" &&
-          !(params.sessionManager && !params.sessionManager.getSessionTarget()),
+        durable: durableCompactionAccounting,
         authority: accountingAuthority,
       },
       ownedContextEngineLease: ownsContextEngineLogicalTurnLease

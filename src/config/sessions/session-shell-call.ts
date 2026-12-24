@@ -28,6 +28,7 @@ export async function admitSessionShellCall(params: {
   };
   fallbackFence?: SessionTranscriptWriteTarget;
   assertBackgroundOwner?: () => void;
+  replyToId?: string;
   runId: string;
   callId: string;
   captureNotice: () => Promise<PendingSessionShellCalls["notice"]>;
@@ -64,6 +65,7 @@ export async function admitSessionShellCall(params: {
       kind: "shell-call",
       runId,
       background: params.assertBackgroundOwner ? true : undefined,
+      replyToId: params.replyToId,
       call: { callId, key: receipt.key },
       notice: await captureNotice(),
       expected,
@@ -89,10 +91,10 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
-    setBackground: async (background: boolean) => {
+    setBackground: async (background: boolean, replyToId?: string) => {
       const saved = await applySessionEntryOperation(
         target,
-        { kind: "shell-call", runId, background, expected },
+        { kind: "shell-call", runId, background, replyToId, expected },
         {
           ...sessionEntryCommitGuardOptions(assertCurrent),
           preserveActivity: true,

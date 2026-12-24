@@ -15,7 +15,6 @@ import type { ReplyDeliveryFactsObserver } from "../../reply-completion.js";
 import type { BoundAgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import type { SessionManager } from "../../sessions/session-manager.js";
 import type { RunToolUsageRecorder } from "../../tool-usage-recorder.js";
 import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
@@ -126,7 +125,6 @@ export type EmbeddedRunAttemptInternalParams<
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     preserveActiveTurn?: true;
     promptHistoryBranch?: string;
-    onBackgroundTranscript?: (manager: SessionManager) => void;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
     bindWatchdogAttempt?: (attempt: SessionControllerWatchdogAttempt) => void;

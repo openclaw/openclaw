@@ -22,6 +22,10 @@ import {
 } from "../../infra/diagnostics-timeline.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  lastCommittedSteeredInput,
+  readCommittedSteeredInputs,
+} from "../../sessions/reply-operation-steered-input.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
 import { isVisibleUserInput } from "../../sessions/session-self-snooze.js";
 import type {
@@ -243,13 +247,19 @@ export function createGatewayChatUserTurnController(params: {
   const onOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
     committedInput.resolve(commit);
     if (humanInput && request.turnKind === "main") {
-      admission.sourceRef.adapter.backgroundInput = {
-        messageId: commit.anchor.entryId,
-        label: () => {
-          const message = projectChatWorkContextForDisplay(commit.message);
-          const visible = projectSessionDisplayMessage(message, { flattenMarkdown: true });
-          return deriveTaskSessionTitle(visible?.text ?? "") ?? "";
-        },
+      admission.sourceRef.adapter.backgroundInput = (operation) => {
+        const anchor = lastCommittedSteeredInput(operation)?.getAdmissionReceipt();
+        const questions = [commit.message, ...readCommittedSteeredInputs(operation)].map(
+          (message) =>
+            projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+              flattenMarkdown: true,
+            })?.text,
+        );
+        return {
+          messageId: anchor?.entryId ?? commit.anchor.entryId,
+          label: deriveTaskSessionTitle(questions.at(-1) ?? "") ?? "",
+          text: questions.filter(Boolean).join("\n"),
+        };
       };
     }
   };

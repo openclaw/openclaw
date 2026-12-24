@@ -255,10 +255,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolSearchCatalogRef = toolSurfaceRuntime.toolSearchCatalogRef;
   const nestedToolActivityState = createAttemptNestedToolActivityState();
   const admittedShellCalls = new Set<string>();
-  let shellWriter: ((background: boolean) => Promise<void>) | undefined;
+  let shellWriter: ((background: boolean, replyToId?: string) => Promise<void>) | undefined;
   const admitShellCall = createShellCallAdmission(
     attempt,
-    attempt.onBackgroundTranscript
+    attempt.replyOperation
       ? (callId, move) => {
           admittedShellCalls.add(callId);
           shellWriter = move;

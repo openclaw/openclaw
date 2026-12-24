@@ -31,18 +31,14 @@ import {
   commitBackgroundResultToSession,
   type BackgroundSessionResultProvenance,
 } from "./background-session-result.js";
-import type { WebchatReplyDelivery } from "./session-controller.contracts.js";
 
 export type BackgroundPayloadsCommit =
   | { ok: true; skipped?: boolean; diagnostics?: string }
   | { ok: false; reason: string };
 
 export type BackgroundPayloadsCommitParams = {
-  webchatReply?: WebchatReplyDelivery;
   agentId: string;
   sessionKey: string;
-  expectedSession?: Parameters<typeof commitBackgroundResultToSession>[0]["expectedSession"];
-  usage?: Parameters<typeof commitBackgroundResultToSession>[0]["usage"];
   payloads: readonly ReplyPayload[];
   idempotencyKey: string;
   provenance?: BackgroundSessionResultProvenance;
@@ -55,26 +51,7 @@ export type BackgroundPayloadsCommitParams = {
 export async function commitBackgroundPayloadsToSession(
   params: BackgroundPayloadsCommitParams,
 ): Promise<BackgroundPayloadsCommit> {
-  const { webchatReply } = params;
-  let replies = params.payloads;
-  if (webchatReply?.prepareFinal) {
-    const prepared: ReplyPayload[] = [];
-    params.assertCurrent?.();
-    params.signal?.throwIfAborted();
-    for (const payload of params.payloads) {
-      const reply = await webchatReply.prepareFinal(payload);
-      params.assertCurrent?.();
-      params.signal?.throwIfAborted();
-      if (reply) {
-        prepared.push(reply);
-      }
-    }
-    if (prepared.length === 0) {
-      return { ok: true, skipped: true, diagnostics: "reply suppressed before delivery" };
-    }
-    replies = prepared;
-  }
-  const payloads = replies.map((reply) => toTranscriptPayload(reply, Boolean(webchatReply)));
+  const payloads = params.payloads.map(toTranscriptPayload);
   const mirror = projectOutboundPayloadPlanForMirror(createStructuredOutboundPayloadPlan(payloads));
   const text = resolveMirroredTranscriptText(mirror);
   if (!text) {
@@ -88,16 +65,13 @@ export async function commitBackgroundPayloadsToSession(
     return await commitBackgroundResultToSession({
       agentId: params.agentId,
       sessionKey: params.sessionKey,
-      expectedSession: params.expectedSession,
-      usage: params.usage,
       text,
       prepareDisplayContent: async () => {
         preparedContent = await buildResultDisplayContent({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           config: params.config,
-          webchatReply,
-          payloads: webchatReply ? replies : payloads,
+          payloads,
           signal: params.signal,
           assertCurrent: params.assertCurrent,
         });
@@ -130,14 +104,14 @@ export async function commitBackgroundPayloadsToSession(
   }
 }
 
-function toTranscriptPayload(payload: ReplyPayload, webchat: boolean): ReplyPayload {
+function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
   const spokenText = normalizeOptionalString(payload.spokenText);
   if (!spokenText) {
     return payload;
   }
   return copyReplyPayloadMetadata(payload, {
     ...payload,
-    text: webchat ? (normalizeOptionalString(payload.text) ?? spokenText) : spokenText,
+    text: spokenText,
     spokenText: undefined,
     audioAsVoice: undefined,
     mediaUrl: undefined,
@@ -148,7 +122,6 @@ function toTranscriptPayload(payload: ReplyPayload, webchat: boolean): ReplyPayl
 }
 
 async function buildResultDisplayContent(params: {
-  webchatReply?: WebchatReplyDelivery;
   agentId: string;
   sessionKey: string;
   config: OpenClawConfig;
@@ -158,9 +131,6 @@ async function buildResultDisplayContent(params: {
 }): Promise<Record<string, unknown>[]> {
   const documentReferences = new Map<string, Record<string, unknown>>();
   const displayPayloads = params.payloads.map((payload) => {
-    if (params.webchatReply) {
-      return payload;
-    }
     const documentNames: string[] = [];
     const media = collectReplyMediaEntries(payload).filter(({ url, attachment }) => {
       const mimeType = attachment?.mimeType ?? mimeTypeFromFilePath(url);
@@ -208,26 +178,18 @@ async function buildResultDisplayContent(params: {
   }
   const scope = await captureWebchatReplyMediaScope({
     cfg: params.config,
-    requesterContext: params.webchatReply?.requesterContext,
-    sessionLoadOptions: params.webchatReply?.sessionLoadOptions,
-    accountId: params.webchatReply?.accountId,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     assertCurrent: params.assertCurrent,
   });
   try {
-    const { assistantContent, persistedAssistantContent } =
-      await prepareWebchatReplyMediaForDisplay({
-        storePath: params.webchatReply?.storePath,
-        scope,
-        inputs: displayPayloads.map((payload) => ({ kind: "raw", payload })),
-        abortSignal: params.signal,
-        includeSensitiveMedia: false,
-        logGateway: { warn: (message) => logWarn(message) },
-      });
-    if (params.webchatReply) {
-      return persistedAssistantContent ?? [];
-    }
+    const { assistantContent } = await prepareWebchatReplyMediaForDisplay({
+      scope,
+      inputs: displayPayloads.map((payload) => ({ kind: "raw", payload })),
+      abortSignal: params.signal,
+      includeSensitiveMedia: false,
+      logGateway: { warn: (message) => logWarn(message) },
+    });
     return [...(assistantContent ?? []), ...documentReferences.values()];
   } finally {
     scope.release();

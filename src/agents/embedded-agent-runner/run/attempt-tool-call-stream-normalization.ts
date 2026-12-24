@@ -43,6 +43,7 @@ export function wrapStreamFnTrimToolCallNames(
   allowedToolNames?: Set<string>,
   guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
   replayToolCallIdMode?: ToolCallIdMode,
+  seenToolCallIds = new Set<string>(),
 ): StreamFn {
   const replayId = (id: string) =>
     replayToolCallIdMode ? replayToolCallIdBase(id, replayToolCallIdMode) : id;
@@ -50,7 +51,6 @@ export function wrapStreamFnTrimToolCallNames(
     count: 0,
     countedMessages: new WeakSet<object>(),
   };
-  const seenToolCallIds = new Set<string>();
   return (model, context, streamOptions) => {
     for (const message of context.messages ?? []) {
       if (message.role !== "assistant") {
@@ -62,7 +62,8 @@ export function wrapStreamFnTrimToolCallNames(
         }
       }
     }
-    const earlierToolCallIds = new Set(seenToolCallIds);
+    const streamIds = new Set<string>();
+    const claimedElsewhere = (id: string) => seenToolCallIds.has(id) && !streamIds.has(id);
     return mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) => {
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
@@ -145,7 +146,7 @@ export function wrapStreamFnTrimToolCallNames(
           const trimmedReplayId = trimmedId && replayId(trimmedId);
           if (
             trimmedReplayId &&
-            !earlierToolCallIds.has(trimmedReplayId) &&
+            !claimedElsewhere(trimmedReplayId) &&
             !assignedIds.has(trimmedReplayId)
           ) {
             if (block.id !== trimmedId) {
@@ -158,7 +159,7 @@ export function wrapStreamFnTrimToolCallNames(
           let fallbackId = fallbackIdByContentIndex[contentIndex];
           while (
             !fallbackId ||
-            earlierToolCallIds.has(replayId(fallbackId)) ||
+            claimedElsewhere(replayId(fallbackId)) ||
             usedIds.has(replayId(fallbackId)) ||
             assignedIds.has(replayId(fallbackId))
           ) {
@@ -170,6 +171,7 @@ export function wrapStreamFnTrimToolCallNames(
           assignedIds.add(replayId(fallbackId));
         }
         for (const id of assignedIds) {
+          streamIds.add(id);
           seenToolCallIds.add(id);
         }
 

@@ -24,6 +24,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
   content: AssistantDisplayContentBlock[];
   mediaBySource?: AssistantDisplayMediaBySource;
   responseUsageLine?: string;
+  replaceText?: boolean;
   mediaUrls: readonly string[];
   expectedLifecycleRevision: SessionLifecycleRevisionExpectation;
   scope: ResolvedAssistantTranscriptScope;
@@ -58,7 +59,7 @@ export async function rewriteAssistantTranscriptMessageById(params: {
         mediaBySource: params.mediaBySource,
         responseUsageLine: params.responseUsageLine,
         managedMediaUrls: params.mediaUrls,
-        retainOriginalText: true,
+        retainOriginalText: params.replaceText ? undefined : true,
       });
       return rewrittenMessage;
     },
@@ -117,6 +118,7 @@ export type BoundCommittedMediaSettlement = (
     | "content"
     | "mediaBySource"
     | "responseUsageLine"
+    | "replaceText"
     | "mediaUrls"
     | "scope"
     | "assertCurrent"

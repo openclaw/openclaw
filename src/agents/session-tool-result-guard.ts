@@ -6,6 +6,7 @@ import {
   readShellResultObservation,
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
+import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -13,6 +14,7 @@ import type {
   PluginHookBeforeMessageWriteEvent,
   PluginHookBeforeMessageWriteResult,
 } from "../plugins/types.js";
+import { getBackgroundSessionOperation } from "../sessions/session-controller.background.js";
 import {
   attachSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
@@ -527,7 +529,13 @@ export function installSessionToolResultGuard(
     }
     let nextMessage = message;
     if (message.role === "assistant") {
-      const sanitized = sanitizeToolCallInputs([message]);
+      const operation = ownedTranscriptWriteContext.getStore()?.replyOperation;
+      const replyToId = getBackgroundSessionOperation(operation)?.replyToId;
+      const sanitized = sanitizeToolCallInputs([
+        replyToId && operation?.sessionId === sessionManager.getSessionId()
+          ? { ...message, openclawDelivery: { ...message.openclawDelivery, replyToId } }
+          : message,
+      ]);
       if (sanitized.length === 0) {
         if (pending.size > 0) {
           yield* flushPendingToolResultsOperation(context);

@@ -38,7 +38,10 @@ import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import { readSessionTranscriptRunId } from "../../../sessions/transcript-events.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
-import { buildRunUserTurnIdempotencyKey } from "../../../sessions/user-turn-transcript.metadata.js";
+import {
+  buildRunUserTurnIdempotencyKey,
+  normalizePersistedSteerTargetRunId,
+} from "../../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../../shared/model-fallback-notice.js";
 import {
@@ -605,17 +608,19 @@ function readUserIdempotencyKey(message: AgentMessage): string | undefined {
     : undefined;
 }
 
-const pendingInputsByTranscript = new WeakMap<object, ForeignPendingUserTurns>();
-
-function filterSession(session: ForeignPendingUserTurnSession, inputs: ForeignPendingUserTurns) {
-  session.agent.state.messages = inputs.omitInput(session.agent.state.messages);
-  return inputs;
+function inputRunId(message: AgentMessage) {
+  return message.role === "user"
+    ? normalizePersistedSteerTargetRunId(
+        asOptionalRecord(Reflect.get(message, "__openclaw"))?.steerTargetRunId,
+      )
+    : readSessionTranscriptRunId(message);
 }
 
 export async function prepareForeignPendingUserTurns(
   sessionManager: { getSessionTarget: () => SessionManagerPersistenceTarget | undefined },
   signal?: AbortSignal,
   backgroundRunIds: readonly string[] = [],
+  continuingRunId?: string,
 ): Promise<
   | ((
       activeSession: ForeignPendingUserTurnSession,
@@ -625,8 +630,7 @@ export async function prepareForeignPendingUserTurns(
 > {
   const target = sessionManager.getSessionTarget();
   if (!target) {
-    const inputs = pendingInputsByTranscript.get(sessionManager);
-    return inputs ? async (session) => filterSession(session, inputs) : undefined;
+    return undefined;
   }
   const assertOwned = captureOwnedTranscriptWriteAssertion(target);
   const assertPrepared = () => {
@@ -648,6 +652,16 @@ export async function prepareForeignPendingUserTurns(
     assertPrepared();
     for (const [id, key] of liveEntries) {
       entries.set(id, key);
+    }
+    if (continuingRunId) {
+      const messages = activeSession.agent.state.messages;
+      const key = buildRunUserTurnIdempotencyKey(continuingRunId);
+      const question = messages.findLastIndex((message) => readUserIdempotencyKey(message) === key);
+      if (question >= 0) {
+        activeSession.agent.state.messages = messages.filter(
+          (message, index) => index <= question || inputRunId(message) === continuingRunId,
+        );
+      }
     }
     if (!entries.size && !backgroundRunIds.length) {
       return undefined;
@@ -671,12 +685,11 @@ export async function prepareForeignPendingUserTurns(
     }
     const omitInput = (messages: AgentMessage[]) =>
       messages.filter((message) => {
-        if (
-          backgroundRunIds.length &&
-          (message.role === "assistant" || message.role === "toolResult")
-        ) {
-          const runId = readSessionTranscriptRunId(message);
-          return !runId || !backgroundRunIds.includes(runId);
+        if (backgroundRunIds.length) {
+          const runId = inputRunId(message);
+          if (runId && backgroundRunIds.includes(runId)) {
+            return false;
+          }
         }
         const key = readUserIdempotencyKey(message);
         return !key || !keys.has(key) || adopted.has(key);
@@ -685,9 +698,7 @@ export async function prepareForeignPendingUserTurns(
       ownsEntry: (entryId, key) => entries.has(entryId) || (key !== undefined && keys.has(key)),
       omitInput,
     };
-    if (backgroundRunIds.length) {
-      pendingInputsByTranscript.set(sessionManager, inputs);
-    }
-    return filterSession(activeSession, inputs);
+    activeSession.agent.state.messages = omitInput(activeSession.agent.state.messages);
+    return inputs;
   };
 }

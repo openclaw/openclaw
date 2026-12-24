@@ -122,12 +122,28 @@ describe("session input lifecycle", () => {
         const command = `node -e "fetch('${url}').then(r => r.text()).then(console.log)"`;
         gateway.model.script(
           async (_request, response) =>
-            writeToolCall(response, "exec", {
-              code: `return await exec(${JSON.stringify({ command })});`,
-              awaitResults: true,
-            }),
+            writeToolCall(
+              response,
+              "exec",
+              {
+                code: `return await exec(${JSON.stringify({ command })});`,
+                awaitResults: true,
+              },
+              "exec_0",
+            ),
+          async (_request, response) =>
+            writeToolCall(
+              response,
+              "exec",
+              {
+                code: 'return await exec({command: "echo notes-drafted"});',
+                awaitResults: true,
+              },
+              "exec_0",
+            ),
           reply("Notes ready."),
           reply("All 37 checks passed."),
+          reply("Both checks finished."),
         );
         const original = await session.send("Run checkout tests.");
         const commandOutput = await started.promise;
@@ -143,6 +159,15 @@ describe("session input lifecycle", () => {
           "Notes ready.",
           "All 37 checks passed.",
         ]);
+        const followup = await session.send("What did the two checks report?");
+        expect(await session.wait(followup.runId)).toMatchObject({ status: "ok" });
+        const results = session
+          .requests()
+          .at(-1)
+          ?.input.filter((item) => item.type === "function_call_output");
+        expect(results?.some((item) => item.output?.includes("37 passed"))).toBe(true);
+        expect(results?.some((item) => item.output?.includes("notes-drafted"))).toBe(true);
+        expect(new Set(results?.map((item) => item.call_id)).size).toBe(2);
       } finally {
         await closeHttpServer(server);
       }
@@ -172,7 +197,7 @@ describe("session input lifecycle", () => {
   );
 
   it(
-    "retries an empty background answer without reading other active turns or delivering twice",
+    "retries a moved request with the earlier work in context and keeps the newer question separate",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
       const session = gateway.session();
@@ -198,7 +223,7 @@ describe("session input lifecycle", () => {
       expect(await session.finalReply(hours)).toBe(other.runId);
       first.release();
       expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
-      expect(deliveries(session, "Pack my order.")).toEqual([1, 0, 0, 0]);
+      expect(deliveries(session, "Pack my order.")).toEqual([1, 1, 1, 1]);
       expect(deliveries(session, "When does the shop close?")).toEqual([0, 0, 1, 0]);
       expect(roleTexts(await session.history(), "assistant")).toEqual([hours, result]);
 

@@ -34,7 +34,6 @@ import * as historyReaders from "../../config/sessions/session-transcript-worker
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { commitBackgroundPayloadsToSession } from "../../sessions/background-result-payloads.js";
 import {
   attachSessionTranscriptRunId,
   emitSessionTranscriptUpdate,
@@ -42,7 +41,6 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { buildAssistantReplyContentFromInputs } from "./chat-assistant-content.js";
-import { writeMedia } from "./chat-media-fixture.test-support.js";
 import {
   buildTranscriptReplyTextFromInputs,
   readChatSendReplyPayload,
@@ -517,83 +515,6 @@ describe("createChatSendReplyDispatch", () => {
 
     expect(dispatch.deliveredReplies).toEqual([]);
     expect(markBlocked).not.toHaveBeenCalled();
-  });
-
-  it("stops preparing a moved reply when Stop arrives during a plugin hook", async () => {
-    const controller = new AbortController();
-    const stopped = new Error("Stopped");
-    const prepareFinal = vi.fn(async () => {
-      controller.abort(stopped);
-      return null;
-    });
-    await expect(
-      commitBackgroundPayloadsToSession({
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        config: {},
-        webchatReply: { requesterContext: { Surface: "webchat" }, prepareFinal },
-        payloads: [{ text: "First" }, { text: "Second" }],
-        idempotencyKey: "chat:background:stopped",
-        signal: controller.signal,
-      }),
-    ).rejects.toBe(stopped);
-    expect(prepareFinal).toHaveBeenCalledTimes(1);
-  });
-
-  it("saves only the projected reply with its image and downloadable document after a move", async () => {
-    await withReplyTranscript(async ({ dispatch, scope, runId, inputId }, state) => {
-      const mediaUrl = await writeMedia(state.statePath("media", "chart.png"));
-      const report = state.statePath("media", "sales.md");
-      await writeFile(report, "Annual sales");
-      const payload = setReplyPayloadMetadata(
-        { text: "Sales chart", mediaUrls: [mediaUrl, report] },
-        { assistantMessageIndex: 1 },
-      );
-      await dispatch.runAgentMediaTranscript({ ...admission, background: true }, async () => {
-        dispatch.captureAgentTranscriptStart();
-        const committed = await commitBackgroundPayloadsToSession({
-          ...scope,
-          config: {},
-          expectedSession: {
-            sessionId: scope.sessionId,
-            lifecycleRevision: "initial",
-            replyToId: inputId,
-          },
-          webchatReply: {
-            requesterContext: { Surface: "webchat" },
-            prepareFinal: async (reply) =>
-              reply === payload ? { ...reply, text: "Approved", spokenText: "Draft" } : null,
-          },
-          payloads: [{ text: "Suppressed" }, payload],
-          idempotencyKey: `chat:background:${runId}`,
-        });
-        expect(committed).toMatchObject({ ok: true });
-        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
-        dispatcher.sendFinalReply(payload);
-        dispatcher.markComplete();
-        await dispatcher.waitForIdle();
-      });
-      const replies = loadTranscriptEventsSync(scope)
-        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
-        .filter((message) => message?.role === "assistant");
-      expect(replies).toMatchObject([
-        {
-          openclawDelivery: { replyToId: inputId },
-          content: [{ type: "text", text: expect.stringMatching(/^Approved\n/) }],
-          openclawDisplayContent: expect.arrayContaining([
-            textBlock("Approved"),
-            expect.objectContaining({ type: "image" }),
-            expect.objectContaining({
-              type: "attachment",
-              attachment: expect.objectContaining({
-                kind: "document",
-                url: expect.stringContaining("/api/chat/media/outgoing/"),
-              }),
-            }),
-          ]),
-        },
-      ]);
-    });
   });
 
   it("finalizes media inside the admission without masking dispatch errors", async () => {

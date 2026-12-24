@@ -50,6 +50,7 @@ export function canRebasePreparedAssistantInTransaction(
   preparedParentId: string | null,
   admittedUserId?: string,
   questionAnswers: readonly UserTurnTranscriptAdmissionReceipt[] = [],
+  turn?: true | "background",
 ): boolean {
   const tailId = readActiveTranscriptAppendParentId(database, sessionId);
   if (tailId !== preparedParentId) {
@@ -66,6 +67,9 @@ export function canRebasePreparedAssistantInTransaction(
     (tailId === null || !transcriptEntryIsAncestor(database, sessionId, tailId, admittedUserId))
   ) {
     return false;
+  }
+  if (turn === "background") {
+    return true;
   }
   const db = getSessionKysely(database.db);
   const preparedParent =

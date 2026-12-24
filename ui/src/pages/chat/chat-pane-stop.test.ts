@@ -143,15 +143,15 @@ describe("chat pane Stop intent", () => {
     ];
     request.mockImplementation(async (method) => {
       if (method === "chat.background") {
-        return { moved: true, runs: backgroundRuns };
+        return { moved: true };
       }
       if (method === "chat.history") {
         const later = state.chatRunId === "later-run";
         return {
           sessionInfo: {
             ...session,
-            hasActiveRun: later,
-            activeRunIds: later ? ["later-run"] : [],
+            hasActiveRun: true,
+            activeRunIds: later ? ["later-run"] : backgroundRuns.map((run) => run.runId),
           },
           messages: [],
           backgroundRuns: later ? undefined : backgroundRuns,

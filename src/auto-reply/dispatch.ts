@@ -37,7 +37,6 @@ import {
   createReplyDispatcher,
   createReplyDispatcherWithTyping,
   markReplyDispatchBeforeDeliverDeadlineOwned,
-  prepareReplyPayloadForDispatcher,
   type ReplyDispatchBeforeDeliver,
   type ReplyDispatcherOptions,
 } from "./reply/reply-dispatcher.js";
@@ -50,7 +49,6 @@ import {
   resolveReplyOperationRunState,
   type ReplyOperationRunState,
 } from "./reply/reply-operation-run-state.js";
-import { replySource } from "./reply/reply-source-binding.types.js";
 import type { FinalizedMsgContext, MsgContext } from "./templating.js";
 
 type InternalDispatchReplyOptions = Omit<
@@ -399,17 +397,6 @@ async function dispatchInboundMessageWithPlainDispatcherCore(
     ...params.dispatcherOptions,
     beforeDeliver,
   });
-  const webchat = params.replyOptions?.[replySource]?.webchatReply;
-  if (webchat && messageSending === "projected") {
-    webchat.prepareFinal = async (payload) => {
-      const reply = webchat.prepareSpeech ? await webchat.prepareSpeech(payload) : payload;
-      const prepared = prepareReplyPayloadForDispatcher(dispatcher, "final", reply);
-      if (prepared.kind !== "deliver") {
-        return null;
-      }
-      return beforeDeliver ? beforeDeliver(prepared.payload, { kind: "final" }) : prepared.payload;
-    };
-  }
   markReplyPayloadSendingBeforeDeliverInstalled(dispatcher, replyPayloadBeforeDeliver);
   return await dispatchInboundMessage({
     ctx: finalized,

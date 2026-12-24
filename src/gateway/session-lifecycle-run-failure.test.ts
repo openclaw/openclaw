@@ -1002,8 +1002,7 @@ describe("durable pre-reply run failure", () => {
     {
       name: "restart interruption",
       data: { phase: "end", aborted: true, stopReason: "restart", error: undefined },
-      content:
-        "A restart interrupted the background request. Check for changes before trying again.",
+      content: "A restart interrupted “Check inventory”. Check for changes before trying again.",
     },
     {
       name: "timeout",
@@ -1039,6 +1038,7 @@ describe("durable pre-reply run failure", () => {
         ...target,
         background: {
           runId: moved,
+          label: "Check inventory",
           replyToId: "user-turn",
           sessionId: target.sessionId,
           lifecycleRevision: foreground.lifecycleRevision,

@@ -36,12 +36,14 @@ export function createShellCallAdmission(
     | "sourceReplyDeliveryMode"
     | "admittedRunContext"
   >,
-  onAdmitted?: (callId: string, setBackground: (background: boolean) => Promise<void>) => void,
+  onAdmitted?: (
+    callId: string,
+    setBackground: (background: boolean, replyToId?: string) => Promise<void>,
+  ) => void,
 ) {
   if (
     attempt.oneShotCliRun ||
-    (attempt.sessionPersistence === "detached" &&
-      !getBackgroundSessionOperation(attempt.replyOperation)) ||
+    attempt.sessionPersistence === "detached" ||
     isIncognitoSessionKey(attempt.sessionKey) ||
     (attempt.sessionKey && restartResumeSkipReason(attempt.sessionKey))
   ) {
@@ -158,6 +160,7 @@ export function createShellCallAdmission(
       runId,
       callId,
       captureNotice,
+      replyToId: moved?.replyToId,
       assertBackgroundOwner:
         moved && replyOperation
           ? () => assertSessionControllerOperation(replyOperation)
