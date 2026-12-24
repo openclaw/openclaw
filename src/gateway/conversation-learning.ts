@@ -1,5 +1,6 @@
 import { keepsLearning } from "../agents/knowledge-scribe-scope.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
+import { tryCronScheduleIdentity } from "../cron/schedule-identity.js";
 import type { CronService } from "../cron/service.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { getCommandLaneSnapshot } from "../process/command-queue.js";
@@ -10,33 +11,34 @@ import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events
 
 export function watchConversationLearning(cron: CronService, scheduler: GatewayScheduler) {
   const scope = scheduler.scope();
-  const wake = (id: string, delayMs = 15_000) => {
-    if (scope.signal.aborted) {
+  const wake = (id: string, identity: string | undefined, agent: string) => {
+    if (scope.signal.aborted || !identity) {
       return;
     }
     scope.schedule({
       id: `knowledge:${id}`,
-      delayMs,
+      delayMs: 15_000,
       mode: "earliest",
       run: async () => {
         const job = cron.getJob(id);
         if (
           !job?.enabled ||
-          !keepsLearning(job) ||
+          tryCronScheduleIdentity(job) !== identity ||
+          tryResolveCronJobEffectiveAgentId(job, cron.getDefaultAgentId()) !== agent ||
           job.state.autoDisabled ||
           job.state.admissionDeferred
         ) {
           return;
         }
         if (job.state.runningAtMs !== undefined || job.state.queuedAtMs !== undefined) {
-          wake(id);
+          wake(id, identity, agent);
           return;
         }
         if (job.state.consecutiveErrors || job.state.pacedNextRunAtMs) {
           return;
         }
         if (getCommandLaneSnapshot().queuedCount) {
-          wake(id);
+          wake(id, identity, agent);
           return;
         }
         await runWithGatewayIndependentRootWorkAdmission(
@@ -48,7 +50,8 @@ export function watchConversationLearning(cron: CronService, scheduler: GatewayS
                   scope.signal.aborted ||
                   !current?.enabled ||
                   current.updatedAtMs !== job.updatedAtMs ||
-                  !keepsLearning(current)
+                  tryCronScheduleIdentity(current) !== identity ||
+                  tryResolveCronJobEffectiveAgentId(current, cron.getDefaultAgentId()) !== agent
                 ) {
                   throw new Error("Conversation learning job is not eligible for this wakeup");
                 }
@@ -82,7 +85,7 @@ export function watchConversationLearning(cron: CronService, scheduler: GatewayS
         job.sessionKey !== key &&
         tryResolveCronJobEffectiveAgentId(job, cron.getDefaultAgentId()) === agent
       ) {
-        wake(job.id);
+        wake(job.id, tryCronScheduleIdentity(job), agent);
       }
     }
   });

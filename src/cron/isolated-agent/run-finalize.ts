@@ -294,14 +294,12 @@ export async function finalizeCronRun(params: {
     deliveryDisposition.kind === "visible" &&
     keepsLearning(prepared.input.job)
   ) {
-    const progress = learningProgress.getStore() ?? {};
-    const error = learningReportError(summary, progress);
+    const error = learningReportError(summary, learningProgress.getStore() ?? {});
     if (error) {
       hasFatalErrorPayload = true;
-      embeddedRunError = error;
+      embeddedRunError = summary = outputText = synthesizedText = error;
+      deliveryPayloads = [{ text: error }];
     }
-    summary = outputText = synthesizedText = error ?? progress.report;
-    deliveryPayloads = [{ text: summary }];
   }
   const agentDiagnostics = createCronRunDiagnosticsFromAgentResult(finalRunResult, {
     finalStatus: hasFatalErrorPayload ? "error" : "ok",

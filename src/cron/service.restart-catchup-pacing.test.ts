@@ -138,6 +138,30 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       });
       return { status: "ok", summary };
     });
+  it("resumes unfinished learning at the next opening without running outside active hours", async () => {
+    const { storePath } = await makeStorePath();
+    const run = productiveRun().mockResolvedValue({ status: "ok" });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add({
+        ...learning,
+        activeHours: { start: "09:00", end: "12:01", timezone: "UTC" },
+      });
+      vi.setSystemTime(FIRST_RUN_AT + 59000);
+      await cron.run(job.id, "due");
+      vi.setSystemTime(FIRST_RUN_AT + 61000);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(1);
+      const opening = FIRST_RUN_AT + 21 * 60 * MINUTE;
+      expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(opening);
+      vi.setSystemTime(opening);
+      await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      cron.stop();
+    }
+  });
   it("does not retry an operator-stopped continuation", async () => {
     const { storePath } = await makeStorePath();
     const run = productiveRun().mockResolvedValue({
@@ -159,7 +183,11 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it("retires a pending continuation on a target-only edit", async () => {
+  it.each([
+    { sessionTarget: "session:agent:main:review" as const },
+    { sessionKey: "agent:main:new" },
+    { agentId: "other" },
+  ])("retires a pending continuation on a location-only edit: %j", async (patch) => {
     const { storePath } = await makeStorePath();
     const run = productiveRun();
     const runSessionEvent = vi
@@ -172,14 +200,19 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     });
     try {
       await cron.start();
-      const job = await cron.add(learning);
+      const job = await cron.add(
+        "sessionKey" in patch
+          ? { ...learning, sessionTarget: "current", sessionKey: "agent:main:old" }
+          : learning,
+      );
       vi.setSystemTime(FIRST_RUN_AT);
       await cron.run(job.id, "due");
       expect((await cron.readJob(job.id))?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 2000);
-      await cron.update(job.id, { sessionTarget: "session:agent:main:review" });
+      await cron.update(job.id, patch);
       const edited = await cron.readJob(job.id);
       vi.setSystemTime(FIRST_RUN_AT + 2000);
       await cron.run(job.id, "due");
+      expect(run).toHaveBeenCalledTimes(1);
       expect(runSessionEvent).not.toHaveBeenCalled();
       expect(edited?.state.nextRunAtMs).toBe(FIRST_RUN_AT + 24 * 60 * MINUTE);
     } finally {

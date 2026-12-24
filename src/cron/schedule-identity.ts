@@ -131,7 +131,15 @@ export function tryCronScheduleIdentity(job: CronScheduleIdentityInput): string 
     enabled: typeof job.enabled === "boolean" ? job.enabled : true,
     schedule: schedule.kind === "event" ? JSON.parse(stableStringify(schedule)) : schedule,
     pacing,
-    ...(keepsLearning(job) ? { learning: job.sessionTarget } : {}),
+    ...(keepsLearning(job)
+      ? {
+          learning: [
+            job.sessionTarget,
+            normalizeOptionalString(job.sessionKey),
+            normalizeOptionalString(job.agentId),
+          ],
+        }
+      : {}),
     hasTrigger: job.trigger !== undefined && job.trigger !== null,
     ...(streamSandbox ? { streamSandbox } : {}),
   });

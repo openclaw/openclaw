@@ -1,5 +1,6 @@
 import { keepsLearning } from "../../agents/knowledge-scribe-scope.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
+import { ACTIVE_WINDOW_LOOKAHEAD_MS, firstCronActiveTimeInRange } from "../active-hours.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
@@ -417,8 +418,22 @@ export function applyJobResult(
         job.state.lastErrorReason === "rate_limit" || result.rateLimitResetAt !== undefined
           ? "Paused: provider limit reached. Resume when capacity is available."
           : "Paused after three unsuccessful batches. " + (result.error ?? "Check Recent runs.");
-    } else if (learning && isJobEnabled(job) && result.nextCheck && result.status === "ok") {
-      job.state.pacedNextRunAtMs = scheduleNextRun(result.endedAt + result.nextCheck.delayMs);
+    } else if (
+      learning &&
+      isJobEnabled(job) &&
+      ((result.nextCheck && result.status === "ok") ||
+        (result.admissionDeferredReason === "active-hours" &&
+          previousScheduleState.pacedNextRunAtMs !== undefined))
+    ) {
+      const due = result.endedAt + (result.nextCheck?.delayMs ?? MIN_REFIRE_GAP_MS);
+      job.state.pacedNextRunAtMs = scheduleNextRun(
+        firstCronActiveTimeInRange(
+          job.activeHours,
+          due,
+          due + ACTIVE_WINDOW_LOOKAHEAD_MS,
+          state.deps.resolveUserTimezone?.(),
+        ) ?? computeNaturalNext(true),
+      );
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
