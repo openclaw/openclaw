@@ -58,7 +58,7 @@ export async function migrateDatabasePortSource(
   const { catalog: _catalog, ...verification } = await inspectDatabasePort(source, descriptor);
   return verification;
 }
-type Endpoint = PortEndpoint;
+type Endpoint = PortEndpoint & { signal?: AbortSignal };
 const copiedTables = (descriptor: PortDescriptor) =>
   descriptor.tables.filter(
     (table) =>
@@ -242,6 +242,7 @@ async function* readBatches(
   let cursor: SQLInputValue[] | undefined;
   const limit = Math.min(MAX_ROWS, Math.floor(59999 / table.columns.length));
   for (;;) {
+    endpoint.signal?.throwIfAborted();
     const params = cursor ?? [];
     const where = cursor
       ? ` WHERE (${keys}) > (${params.map((_, i) => (endpoint.engine === "sqlite" ? "?" : `$${i + 1}`)).join(",")})`

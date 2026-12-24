@@ -933,13 +933,17 @@ it.skipIf(!connection)("protects the original schema even if its directory was m
   }),
 );
 
-it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards"])(
-  "interrupts a blocked historical capture read before releasing the lock (%s)",
-  (relation) =>
+it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards", "orphan drop"])(
+  "interrupts a blocked historical capture operation before releasing the lock (%s)",
+  (operation) =>
     withSeededWorkboard(async (seeded) => {
       const old = await captureDoctorServer(seeded);
       await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
-      const table = `"${old.schema}".${relation}`;
+      const orphan = operation === "orphan drop";
+      if (orphan) {
+        await fs.rm(old.directory, { recursive: true });
+      }
+      const table = `"${old.schema}".${orphan ? "workboard_cards" : operation}`;
       const controller = new AbortController();
       const interrupted = new Error("Doctor interrupted");
       const scope = createSqliteReadOnlyWorkerScope({
@@ -953,28 +957,25 @@ it.skipIf(!connection).each(["openclaw_schema_meta", "workboard_cards"])(
         .catch((error: unknown) => {
           failure = error;
         });
-      try {
-        await expect
-          .poll(
-            async () =>
-              (
-                await seeded.client.query(
-                  "SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted",
-                  [table],
-                )
-              ).rowCount,
-            { timeout: 15000 },
+      const waiters = async () =>
+        (
+          await seeded.client.query(
+            "SELECT 1 FROM pg_locks WHERE relation = $1::regclass AND NOT granted",
+            [table],
           )
-          .toBe(1);
+        ).rowCount;
+      try {
+        await expect.poll(waiters, { timeout: 15000 }).toBe(1);
         controller.abort(interrupted);
         await expect.poll(() => failure, { timeout: 3000 }).toBe(interrupted);
+        expect(await waiters()).toBe(0);
       } finally {
         await seeded.client.query("ROLLBACK");
         await pending;
         await scope.close();
         await registerDoctorSchemas(seeded);
       }
-      expect(await present(old.directory)).toBe(true);
+      expect(await present(old.directory)).toBe(!orphan);
       expect(await schemaExists(seeded.client, old.schema)).toBe(true);
     }),
 );

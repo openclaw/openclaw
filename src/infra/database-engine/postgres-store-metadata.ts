@@ -1,5 +1,6 @@
 import type { Client } from "pg";
 import { quoteSqliteIdentifier as quote } from "../sqlite-schema-sql.js";
+import { POSTGRES_LOCK_TIMEOUT_MS, POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "./policy.js";
 import { listDatabaseEngineStores } from "./registry.js";
 import { isValidSchemaMinReader } from "./schema-floor.js";
 import type { DatabaseEngineInput } from "./types.js";
@@ -14,17 +15,48 @@ export async function withPostgresConnection<T>(
   const { Client } = await import("pg");
   const { signal, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
-  const client = new Client({ connectionString: input.connection, ...connectionOptions });
+  const client = new Client({
+    connectionString: input.connection,
+    ...(signal
+      ? {
+          lock_timeout: POSTGRES_LOCK_TIMEOUT_MS,
+          statement_timeout: POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS,
+        }
+      : {}),
+    ...connectionOptions,
+  });
   client.on("error", () => undefined);
+  type Backend = { pid: number; started: string };
+  let backend: Backend | undefined;
+  let cancellation: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
   const close = () => (closing ??= client.end());
   const abort = () => {
-    void close().catch(() => {});
+    const target = backend;
+    cancellation = target
+      ? withPostgresConnection(
+          input,
+          (control) =>
+            control.query(
+              "SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE pid = $1 AND backend_start = $2 AND datname = current_database() AND usename = session_user",
+              [target.pid, target.started],
+            ),
+          { connectionTimeoutMillis: 3000, query_timeout: 3000 },
+        )
+      : close();
+    void cancellation.catch(() => {});
   };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     await client.connect();
     signal?.throwIfAborted();
+    if (signal) {
+      const result = await client.query<Backend>(
+        "SELECT pid, backend_start::text AS started FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+      );
+      backend = result.rows[0];
+      signal.throwIfAborted();
+    }
     const result = await run(client);
     signal?.throwIfAborted();
     return result;
@@ -33,7 +65,11 @@ export async function withPostgresConnection<T>(
     throw error;
   } finally {
     signal?.removeEventListener("abort", abort);
-    await close();
+    try {
+      await cancellation;
+    } finally {
+      await close();
+    }
   }
 }
 
