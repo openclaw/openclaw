@@ -36,6 +36,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as durability from "../directory-durability.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import * as updateDatabaseBackup from "../update-database-backup.js";
 import { formatUpdateDatabaseSnapshotReceipt } from "../update-database-snapshot-receipt.js";
@@ -928,6 +929,40 @@ it.skipIf(!connection)("protects the original schema even if its directory was m
       expect(await schemaExists(seeded.client, first.schema)).toBe(true);
       expect(await schemaExists(seeded.client, second.schema)).toBe(false);
     });
+  }),
+);
+
+it.skipIf(!connection)("keeps the schema until the retirement parent sync succeeds", () =>
+  withSeededWorkboard(async (seeded) => {
+    const old = await captureDoctorServer(seeded);
+    await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
+    const sync = durability.syncDirectory;
+    const refuse = vi.spyOn(durability, "syncDirectory").mockImplementation(async (directory) => {
+      if (directory === path.dirname(old.directory) && !(await present(old.directory))) {
+        throw new Error("retirement sync failed");
+      }
+      return sync(directory);
+    });
+    try {
+      const saved = await withDoctorRetention({ maxAgeDays: 1 }, () => captureDoctorServer(seeded));
+      expect(saved.cleanupWarnings).toEqual([expect.stringContaining("retirement sync failed")]);
+      expect(await present(old.directory)).toBe(false);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+      expect(await present(saved.directory)).toBe(true);
+      await expect(
+        pruneOrphanedPostgresCaptures(seeded.client, {
+          namespace: seeded.namespace,
+          storeId: seeded.storeId,
+          directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow("retirement sync failed");
+      expect(await schemaExists(seeded.client, old.schema)).toBe(true);
+    } finally {
+      refuse.mockRestore();
+    }
+    expect((await captureDoctorServer(seeded)).cleanupWarnings).toEqual([]);
+    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
   }),
 );
 

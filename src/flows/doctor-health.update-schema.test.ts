@@ -9,6 +9,7 @@ import { createTranscriptEventInserter } from "../config/sessions/transcript-pay
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot-source.js";
+import { updateDoctorMigrationContext } from "../infra/update-doctor-migration-context.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
 import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
@@ -90,6 +91,29 @@ beforeEach(() => {
   mocks.outro.mockClear();
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
 });
+
+it.each([false, true])(
+  "limits server capture history only in standalone Doctor (update: %s)",
+  async (update) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", update ? "1" : "0");
+    await withDoctorState(async (state) => {
+      await state.writeConfig({
+        plugins: { enabled: false },
+        database: {
+          postgres: { recoveryCaptures: "server", recoveryCaptureRetention: { maxEntries: 2 } },
+        },
+      });
+      mocks.runContributions.mockImplementation(async () => {
+        expect(getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance).toBe(true);
+        expect(updateDoctorMigrationContext.getStore()?.postgresRetention?.limits.maxEntries).toBe(
+          update ? undefined : 2,
+        );
+      });
+      await runDoctorHealthFlow(createDoctorRuntime(), repairOptions);
+      expect(mocks.runContributions).toHaveBeenCalledOnce();
+    });
+  },
+);
 
 it.each([
   "orphan",

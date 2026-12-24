@@ -10,7 +10,7 @@ import {
   inspectDatabasePort,
   readDatabasePortAllocations,
 } from "../infra/database-engine/port.worker.js";
-import { sha256File } from "../infra/directory-durability.js";
+import { requireDirectorySync, sha256File, syncDirectory } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
@@ -372,6 +372,10 @@ export async function pruneOrphanedPostgresCaptures(
           }
           await params.assertCurrent();
           await fs.rmdir(retired);
+        }
+        const parent = path.dirname(directory);
+        if (pending || (await fs.lstat(parent).catch(ignoreMissingPath))) {
+          requireDirectorySync(await syncDirectory(parent), "PostgreSQL recovery capture parent");
         }
         await params.assertCurrent();
         await discardPostgresNamespace(client, schema);

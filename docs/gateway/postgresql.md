@@ -464,7 +464,7 @@ Rollback copies default to portable local directories. With `database.postgres.r
 
 - Successful updates delete their copies. Shared-state update copies stay local.
 - Delete a Doctor copy’s local directory for manual cleanup.
-- For automatic cleanup, set `database.postgres.recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays`, or both. After each capture, Doctor removes expired server copies and schemas per store. Each run’s first verified and latest copies count but survive both limits.
+- For automatic cleanup, set `database.postgres.recoveryCaptureRetention.maxEntries` (minimum 2), `maxAgeDays`, or both. After each capture, standalone Doctor removes expired server copies and schemas per store. Updates skip this cleanup. Each run’s first verified and latest copies count but survive both limits.
 - Doctor reports unverifiable copies without counting or deleting them. Cleanup failures warn and retry next capture. Ownership loss or anchor changes stop cleanup.
 - Remove unsupported settings before downgrading.
 
