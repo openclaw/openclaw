@@ -33,7 +33,7 @@ afterEach(() => testing.resetSessionControllerForTest());
 
 type Case = {
   wake?: "exec" | "cron";
-  sourceTool?: "subagent_announce" | "sessions_send";
+  sourceTool?: "subagent_announce" | "sessions_send" | "image_generate";
   sender?: string;
   senderIsOwner?: boolean;
   ingress?: "telegram" | "discord" | "webchat";
@@ -71,6 +71,7 @@ it.each<[string, "accepted" | "deferred" | "rejected", Case]>([
     "deferred",
     { settleCwd: "other" },
   ],
+  ["requester guides an image completion", "accepted", { sourceTool: "image_generate" }],
   ["requester guides a public announce", "accepted", { sourceTool: "subagent_announce" }],
   ["requester guides a CLI settle continuation", "accepted", { backend: "cli" }],
   [

@@ -63,6 +63,7 @@ export type MediaGenerationTaskHandle = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterOrigin?: DeliveryContext;
+  requesterToolCaller?: Parameters<typeof deliverSubagentAnnouncement>[0]["requesterToolCaller"];
   requestedThreadOrigin?: DeliveryContext | "private";
   detach: boolean;
   deliveryMode?: "review";
@@ -582,6 +583,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
     triggerMessage,
     internalEvents,
     ...(inputAttachments.length ? { inputAttachments } : {}),
+    requesterToolCaller: handle.requesterToolCaller,
     requesterSessionOrigin: completionOrigin,
     completionDirectOrigin: completionOrigin,
     directOrigin: completionOrigin,

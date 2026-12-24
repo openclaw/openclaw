@@ -104,7 +104,7 @@ async function sendSubagentAnnounceDirectlyBound(
     params.targetRequesterSessionKey,
     params.requesterAgentId,
   );
-  const requesterToolCaller = readRetainedRequesterToolCaller();
+  const requesterToolCaller = params.requesterToolCaller ?? readRetainedRequesterToolCaller();
   try {
     const { requesterSessionOrigin, effectiveDirectOrigin } =
       resolveCompletionDeliveryOrigins(params);
