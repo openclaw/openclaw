@@ -228,7 +228,7 @@ In the Control UI, widget scripts can call the global `sendPrompt(text)` functio
 
 The widget cannot read the agent's reply.
 
-Links inside HTML widgets and embedded canvases in chat do not open a new tab. Ask the agent to put the link in its reply, or pin the widget to the [dashboard](/web/dashboards).
+Links inside HTML widgets and embedded canvases in chat do not open a new tab. Ask the agent to put the link in its reply. If the card offers **Pin to dashboard**, you can also pin it and open the link from the [dashboard](/web/dashboards).
 
 ## Dashboard capabilities
 
