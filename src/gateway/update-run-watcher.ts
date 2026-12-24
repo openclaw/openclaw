@@ -46,7 +46,7 @@ export function startUpdateRunWatcher(params: {
     | { runId: string; revision?: number; phase?: UpdateRunPhase; sentinelDeadline?: number }
     | undefined;
   let notices = Promise.resolve();
-  const latestNotices = new Map<string | undefined, string>();
+  const latestNotices = new Map<string | undefined, UpdateRunRecord>();
   let reconciled: UpdateRunRecord[] = [];
   let polling = false;
   let pollAgain = false;
@@ -166,7 +166,7 @@ export function startUpdateRunWatcher(params: {
         );
         if (run.phase === "activating" || (terminal && acknowledged)) {
           const { sessionKey } = run.origin;
-          latestNotices.set(sessionKey, run.runId);
+          latestNotices.set(sessionKey, run);
           void work.track(async () => {
             try {
               if (terminal && sessionKey) {
@@ -175,7 +175,7 @@ export function startUpdateRunWatcher(params: {
                 await inStartupContext(() =>
                   waitForAgentDatabasePreparation(agentId, { signal: work.signal }),
                 );
-                if (latestNotices.get(sessionKey) !== run.runId) {
+                if (latestNotices.get(sessionKey) !== run) {
                   return;
                 }
               }
