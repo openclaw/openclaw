@@ -148,7 +148,8 @@ list.
 `includeDerivedTitles`, `includeLastMessage`, and `messageLimit` (up to 20 messages per
 row) add text from the transcript. If it does not fit, `enrichmentOmitted: true` is set.
 
-Before bulk archiving, verify completion in each transcript and refresh the list.
+Before you archive sessions in bulk, confirm in the history that each one is finished,
+and refresh the list right before you act.
 
 ### Read a transcript
 
@@ -165,23 +166,19 @@ Before bulk archiving, verify completion in each transcript and refresh the list
 | `pendingBefore`          | Older pending inputs, from `nextBefore`.                                                                                            |
 | `maxChars`               | Text per field, 1 to 64000 (default 4000).                                                                                          |
 
-Responses cannot exceed 80 KiB. Check `truncated`, `droppedMessages`,
-`contentTruncated`, and `contentRedacted` for omissions. If a page exceeds
-8 MiB, reduce `limit`.
-
-Retry oversized messages at the same `offset` with `conversationOnly: true`,
-`limit: 1`, and `maxChars: 64000`. Pass `__openclaw.part.nextCursor` as
-`partCursor` until absent, joining corresponding fields in order. Discard
-incomplete reads, gaps, or changes in message ID or `part.sha256`. Resume
-pagination only when `contentTruncated` is false. Unpageable messages show `[sessions_history omitted: message too large]`.
+A response is at most 80 KiB. A message that is too large becomes
+`[sessions_history omitted: message too large]`. `truncated`, `droppedMessages`,
+`contentTruncated`, and `contentRedacted` show what was left out. If a page fails
+because it is over 8 MiB, use a smaller `limit`.
 
 <Warning>
-Saved text includes tool results and unmasked credentials.
+Text is returned as it was saved, including tool results and any credentials in them.
 </Warning>
 
-`pendingInputs` lists `queued`, `cancelled`, and `interrupted` inputs separately from
-`messages`. Interrupted inputs resume only on user request. `pendingInputs.total`
-counts all three states. `pendingInputs.queuedCount` reports the Gateway’s observed queue length.
+Messages that have not run yet are in `pendingInputs`, not `messages`. Each is `queued`,
+`cancelled`, or `interrupted`. An interrupted message runs only if the user asks to
+continue it. `pendingInputs.total` counts all of them, and `pendingInputs.queuedCount`
+is how many the Gateway saw waiting.
 
 ### Reading recorded shell commands
 

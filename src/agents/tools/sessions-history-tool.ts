@@ -120,6 +120,8 @@ const SessionsHistoryToolSchema = Type.Object({
   ),
 });
 
+const PublicHistorySchema = Type.Omit(SessionsHistoryToolSchema, ["partCursor"]);
+
 const SessionsHistoryOutputSchema = Type.Union([
   Type.Object(
     {
@@ -593,7 +595,7 @@ export function createSessionsHistoryTool(opts?: {
     name: "sessions_history",
     displaySummary: SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsHistoryTool({ sessionLinkBase: opts?.sessionLinkBase }),
-    parameters: SessionsHistoryToolSchema,
+    parameters: opts?.historyAfter ? SessionsHistoryToolSchema : PublicHistorySchema,
     outputSchema: SessionsHistoryOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
@@ -623,6 +625,7 @@ export function createSessionsHistoryTool(opts?: {
       const conversationOnly = params.conversationOnly === true;
       const partCursor = params.partCursor;
       const canPageText =
+        opts?.historyAfter &&
         conversationOnly &&
         limit === 1 &&
         maxChars === 64_000 &&
@@ -950,7 +953,8 @@ export function createSessionsHistoryTool(opts?: {
                 }
               }
             }
-            if (partCursor) {
+            if (partCursor && offset !== undefined) {
+              opts?.recoveryExhausted?.(displayKey, offset);
               return jsonResult({
                 status: "error",
                 error: "Conversation part unavailable or changed. Discard the incomplete window.",

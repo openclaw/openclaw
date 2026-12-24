@@ -97,6 +97,7 @@ function scopedHistoryFixture(
   const fixture = historyFixture(
     (request) => (request.method === "chat.history" ? { messages } : {}),
     {
+      historyAfter: () => undefined,
       agentSessionKey: requesterSessionKey,
       sandboxed: true,
       config: {
@@ -144,6 +145,7 @@ function childHistoryFixture(name: string, replace = false, page?: Record<string
       throw new Error(`unexpected method: ${request.method}`);
     },
     {
+      historyAfter: () => undefined,
       agentSessionKey: requesterSessionKey,
       config: { session: { store: storePath }, tools: { sessions: { visibility: "tree" } } },
     },
@@ -1050,19 +1052,58 @@ function historyPart(result: Record<string, unknown>) {
   return messages[0]?.["__openclaw"]?.part;
 }
 
+function scribeFixture(
+  reply: Parameters<typeof historyFixture>[0],
+  options: Parameters<typeof historyFixture>[1] = {},
+) {
+  return historyFixture(reply, { historyAfter: () => undefined, ...options });
+}
+
 const recovery = { conversationOnly: true, offset: 0, limit: 1, maxChars: 64000 };
 const oversizedText = "я".repeat(34885) + "\n".repeat(916) + "x".repeat(10544);
 const largeRow = { role: "user", content: oversizedText, __openclaw: { id: "large" } };
 
+it.each(["main", "current", "agent:main:main"])(
+  "preserves public navigation for %s",
+  async (sessionKey) => {
+    const older = { role: "user", content: "older" };
+    const { tool } = historyFixture(
+      ({ params }) => {
+        const offset = (params as { offset?: number }).offset;
+        return offset === 1
+          ? { messages: [older], offset, hasMore: false }
+          : { messages: [largeRow], offset: 0, hasMore: true, nextOffset: 1 };
+      },
+      { agentSessionKey: "agent:main:main" },
+    );
+    const first = await readHistory(tool, { ...recovery, sessionKey });
+    expect(first).toMatchObject({ hasMore: true, nextOffset: 1, contentTruncated: true });
+    expect(JSON.stringify(first.messages)).toContain(
+      "[sessions_history omitted: message too large]",
+    );
+    expect(
+      await readHistory(tool, { ...recovery, sessionKey, offset: first.nextOffset }),
+    ).toMatchObject({ messages: [older] });
+  },
+);
+
+it("rejects unbound continuation", async () => {
+  const { tool } = historyFixture({ messages: [largeRow] });
+  expect(tool.parameters).not.toHaveProperty("properties.partCursor");
+  await expect(
+    readHistory(tool, { ...recovery, partCursor: "a".repeat(64) + ".1" }),
+  ).rejects.toThrow("partCursor");
+});
+
 it.each([undefined, "", "  "])("rejects missing keys %j", async (sessionKey) => {
   await expect(
-    readHistory(historyFixture({ messages: [] }).tool, { ...recovery, sessionKey }),
+    readHistory(scribeFixture({ messages: [] }).tool, { ...recovery, sessionKey }),
   ).rejects.toThrow("sessionKey required");
 });
 
 it.each(["", "   ", "small"])("keeps ordinary pages %j", async (content) => {
   const row = { ...largeRow, content };
-  expect(await readHistory(historyFixture({ messages: [row] }).tool, recovery)).toMatchObject({
+  expect(await readHistory(scribeFixture({ messages: [row] }).tool, recovery)).toMatchObject({
     messages: [row],
     contentTruncated: false,
   });
@@ -1075,7 +1116,7 @@ it.each([
   { maxChars: undefined },
   { messageId: "large" },
 ])("keeps recovery explicit %j", async (change) => {
-  const result = await readHistory(historyFixture({ messages: [largeRow] }).tool, {
+  const result = await readHistory(scribeFixture({ messages: [largeRow] }).tool, {
     ...recovery,
     ...change,
   });
@@ -1090,7 +1131,7 @@ it.each([
   { row: { ...largeRow, content: "界".repeat(64001) } },
   { row: { ...largeRow, extra: "z".repeat(82000) } },
 ])("keeps unsafe rows incomplete %#", async ({ row, windowReset }) => {
-  const result = await readHistory(historyFixture({ messages: [row], windowReset }).tool, recovery);
+  const result = await readHistory(scribeFixture({ messages: [row], windowReset }).tool, recovery);
   expect(result.contentTruncated).toBe(true);
   expect(historyPart(result)).toBeUndefined();
 });
@@ -1138,13 +1179,14 @@ it.each([0, 2])("reassembles mixed-width child history at offset %i", async (off
   }
 });
 
-it.each([false, true])(
-  "requires contiguous parts before checkpointing an archived conversation (batch: %s)",
-  async (batch) => {
+it.each(["ordinary", "batch", "changed", "empty", "replaced"])(
+  "requires contiguous parts and releases rejected recovery (%s)",
+  async (mode) => {
+    const batch = mode !== "ordinary";
     const key = "agent:main:archive";
     const work = ConversationScribeWork.fromPrompt(
       "agent:main:scribe",
-      `- Conversations: active and archived, from any time.\n${batch ? "- Each run: learn up to 2 pending conversations.\n" : ""}Use knowledge_plan_conversations.`,
+      `- Conversations: active and archived, from any time.\n${batch ? "- Each run: learn up to 1 pending conversations.\n" : ""}Use knowledge_plan_conversations.`,
     )!;
     work.observe(
       "sessions_list",
@@ -1158,9 +1200,10 @@ it.each([false, true])(
       { details: { pending: [key], covered: [] } },
       false,
     );
-    const { tool } = historyFixture(
+    const messages = [{ ...largeRow, timestamp: 1000 }];
+    const { tool } = scribeFixture(
       {
-        messages: [{ ...largeRow, timestamp: 1000 }],
+        messages,
         offset: 0,
         hasMore: false,
       },
@@ -1183,6 +1226,27 @@ it.each([false, true])(
         work.observe("sessions_history", page, false);
       }
       expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+    }
+    if (mode !== "ordinary" && mode !== "batch") {
+      expect(work.inventory()?.batchLimit).toBe(0);
+      if (mode === "empty") {
+        messages.length = 0;
+      } else if (mode === "changed") {
+        messages[0]!.content += "!";
+      } else {
+        messages[0]!["__openclaw"] = { id: "replacement" };
+      }
+      const rejected = await readHistory(tool, {
+        ...recovery,
+        sessionKey: key,
+        partCursor: historyPart(third!.details)?.nextCursor,
+      });
+      expect(rejected.status).toBe("error");
+      work.observe("sessions_history", { details: rejected }, true);
+      work.observe("sessions_history", last, false);
+      expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+      expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 1 });
+      return;
     }
     work.observe("sessions_history", last, false);
     expect(work.publicationWindow(key, 1000)).toBe(1046);
@@ -1207,7 +1271,7 @@ it.each(["main", "current", "agent:main:main"])(
               role: "assistant",
               content: [{ type: "toolCall", name: "hidden" }, ...blocks],
             };
-    const { tool, requests } = historyFixture(
+    const { tool, requests } = scribeFixture(
       { messages: [row], offset: 0, nextOffset: 1, hasMore: true },
       { agentSessionKey: "agent:main:main" },
     );
@@ -1250,7 +1314,7 @@ it.each(["", "  ", "invalid", "a".repeat(64) + ".1"])(
   "rejects invalid continuations %#",
   async (partCursor) => {
     await expect(
-      readHistory(historyFixture({ messages: [largeRow] }).tool, {
+      readHistory(scribeFixture({ messages: [largeRow] }).tool, {
         ...recovery,
         partCursor,
         limit: partCursor.endsWith(".1") ? 2 : 1,
@@ -1260,7 +1324,7 @@ it.each(["", "  ", "invalid", "a".repeat(64) + ".1"])(
 );
 
 it("rejects partCursor with a history cursor or pendingBefore", async () => {
-  const { tool, requests } = historyFixture({ messages: [largeRow] });
+  const { tool, requests } = scribeFixture({ messages: [largeRow] });
   const partCursor = historyPart(await readHistory(tool, recovery))?.nextCursor;
   expect(partCursor).toBeDefined();
   const { olderCursor } = resolveChatHistoryPageCursors(
@@ -1319,7 +1383,7 @@ it.each(["revoked", "replaced"])(
 
 it("rejects stale parts", async () => {
   const page = { messages: [largeRow] };
-  const { tool } = historyFixture(page);
+  const { tool } = scribeFixture(page);
   const first = await readHistory(tool, recovery);
   const partCursor = historyPart(first)!.nextCursor;
   expect(
@@ -1342,11 +1406,11 @@ it("rejects stale parts", async () => {
 
 it("does not let a continuation grant access to a private session", async () => {
   const sessionKey = "agent:other:private";
-  const owner = historyFixture({ messages: [largeRow] }, { agentSessionKey: sessionKey });
+  const owner = scribeFixture({ messages: [largeRow] }, { agentSessionKey: sessionKey });
   const first = await readHistory(owner.tool, { ...recovery, sessionKey });
   const partCursor = historyPart(first)?.nextCursor;
   expect(partCursor).toBeDefined();
-  const { tool, requests } = historyFixture(
+  const { tool, requests } = scribeFixture(
     { key: sessionKey, agentId: "other" },
     { agentSessionKey: "agent:main:main", config: { tools: { sessions: { visibility: "self" } } } },
   );
