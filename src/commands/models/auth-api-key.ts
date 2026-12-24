@@ -74,12 +74,11 @@ async function describeAccountsBeforeKey(
   }
   const order = [profileId, ...others].map(quoteCliArg).join(" ");
   const command = formatRecoveryCommand(
-    `openclaw models auth order set --provider ${provider} --agent ${agent.agentId} ${order}`,
+    `openclaw models auth order set --provider ${quoteCliArg(provider)} --agent ${agent.agentId} ${order}`,
   );
-  const reason =
-    others.length > 0
-      ? `${agent.agentId} can still use ${others.join(", ")} instead of this key.`
-      : `${agent.agentId}'s auth order leaves out this key.`;
+  const reason = profileIds.includes(profileId)
+    ? `${agent.agentId} can still use ${others.join(", ")} instead of this key.`
+    : `${agent.agentId}'s auth order leaves out this key.`;
   return `${reason} To use this key first, stop the Gateway, run \`${command}\` and start the Gateway again.`;
 }
 

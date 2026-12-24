@@ -449,7 +449,7 @@ it("says when another account can be used instead of one agent's new key", async
   expect((await saveOwn()).warning ?? "").not.toContain("instead of this key");
   await replaceCredential("sample:plan", { type: "token", provider: "sample", token: "plan" });
   await setAuthProfileOrder({ ...target, order: ["sample:plan"] });
-  expect((await saveOwn()).warning).toContain("writer can still use sample:plan");
+  expect((await saveOwn()).warning).toContain("writer's auth order leaves out this key.");
   expect(loadPersistedAuthProfileStore(target.agentDir)?.order).toEqual({
     sample: ["sample:plan"],
   });
