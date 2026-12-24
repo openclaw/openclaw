@@ -180,6 +180,9 @@ export function getMatchingMessagingToolReplyTargets(
     accountId: originAccount,
   });
   return sentTargets.filter((target) => {
+    if (target.partialDelivery) {
+      return false;
+    }
     const targetProvider = normalizeProviderForComparison(target.provider);
     if (targetProvider && targetProvider !== "message" && targetProvider !== provider) {
       return false;
@@ -317,9 +320,7 @@ export function filterMessagingToolReplyPayload(
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   };
-  const matchingTargets = getMatchingMessagingToolReplyTargets(route);
-  const completeTargets = matchingTargets.filter((target) => !target.partialDelivery);
-  const decision = resolveMessagingToolPayloadDedupe(route, matchingTargets);
+  const decision = resolveMessagingToolPayloadDedupe(route);
   if (!decision.shouldDedupePayloads) {
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
@@ -354,13 +355,6 @@ export function filterMessagingToolReplyPayload(
       remaining.length === 0 &&
       !metadata?.precedingInputAnswer &&
       !hasReplyPayloadSpeechContent(params.payload) &&
-      (completeTargets.length === matchingTargets.length ||
-        (payloads[0] === params.payload &&
-          isMessagingToolReplyDuplicate(
-            params.payload,
-            completeTargets.flatMap((target) => currentMessagingToolText(target) ?? []),
-            true,
-          ))) &&
       isReplyPayloadTerminalContent(params.payload) &&
       normalizeReplyPayload(params.payload, { applyChannelTransforms: false }) !== null
     ) {

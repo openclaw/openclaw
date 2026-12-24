@@ -79,6 +79,15 @@ describe("resolvePromptCacheLifetimeMs", () => {
     });
   });
 
+  it("reads the written tier behind the copy of a message-tool reply", () => {
+    providerLifetime.mockReset().mockReturnValue(undefined);
+    const copy = {
+      type: "message",
+      message: { role: "assistant", provider: "openclaw", model: "delivery-mirror", usage: {} },
+    };
+    expect(resolve([...wrote({ cacheWrite5m: 5 }), copy])).toBe(5 * 60_000);
+  });
+
   it("asks no provider when retention is disabled or nothing is declared", () => {
     providerLifetime.mockReset().mockReturnValue(undefined);
     expect(resolve([])).toBeUndefined();
@@ -327,6 +336,8 @@ describe("resolveReplayCacheLifetimeMs", () => {
       60 * 60_000,
     );
     expect(resolve([replyWriting({})], "short")).toBeUndefined();
+    const copy = { ...replyWriting({}), provider: "openclaw", model: "delivery-mirror" };
+    expect(resolve([replyWriting({ cacheWrite5m: 10 }), copy], "short")).toBe(5 * 60_000);
   });
 
   it("falls back to the provider's declared lifetime only after a reply this route served", () => {

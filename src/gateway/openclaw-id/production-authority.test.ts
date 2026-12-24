@@ -20,7 +20,12 @@ import { createMemberRolePresetActivation } from "./member-role-presets.js";
 import { createOpenClawIdService } from "./service.js";
 import { ed25519PublicKeyHex, loadKeyFile } from "./tunnel-child/keyfile.js";
 import { isOpenClawIdScheduledPrincipalCurrent } from "./tunnel-principal.js";
-import { tunnelKeyPath } from "./tunnel-runtime.js";
+import { tunnelKeyPath, tunnelTransportProblem } from "./tunnel-runtime.js";
+
+vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
+  tunnelTransportProblem: vi.fn(async () => undefined),
+}));
 
 const it = stateTest("id-production");
 const discoveryUrl = "https://discovery.example.test/";
@@ -83,7 +88,7 @@ async function expectUnavailableStatus(
       status,
       link: { version: 2, linked: false },
       remoteAccessSetup: null,
-      accountSignIn: null,
+      accountSignIn: settings.clientId && !peer ? "popup" : null,
       owner: false,
       connection: { kind: "none" },
     });
@@ -98,7 +103,6 @@ it("keeps the original unversioned v1 response and does not initialize v2 keys",
 }) => {
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected network"));
   for (const settings of [
-    config,
     { ...config, protocol: "v1" as const },
     { ...v2, enabled: false },
   ]) {
@@ -135,6 +139,151 @@ it("reports failed v2 initialization to a concurrent status request", async ({ s
       owner.loadTokenBindings(),
       expectUnavailableStatus(owner, incomplete, unconfigured),
     ]);
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("sets up a new claw on v2 when no protocol is configured", async ({ state }) => {
+  const settings: GatewayOpenClawIdConfig = { ...config, enabled: false };
+  const owner = service(state.stateDir, settings);
+  const network = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(new Response(null, { status: 401 }));
+  try {
+    await owner.loadTokenBindings();
+    settings.enabled = true;
+    await owner.reconcileRuntimePolicy();
+    const ready = await requestStatus(owner, settings);
+    expect(ready).toMatchObject({
+      protocol: { active: null, offered: "v2" },
+      link: { version: 2, linked: false },
+      remoteAccessSetup: "local",
+    });
+    expect(ready).not.toHaveProperty("setupProblem");
+    expect(await owner.localSetup()).not.toBeNull();
+    network.mockResolvedValue(new Response(null, { status: 404 }));
+    expect((await requestStatus(owner, settings)).setupProblem).toBe(
+      "Your Discovery server doesn't support OpenClaw ID v2 yet. Update it or turn on v2 there to continue.",
+    );
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("shows a verified name without an email on an unlinked v1 claw", async ({ state }) => {
+  const settings = { ...config, protocol: "v1" as const };
+  const owner = service(state.stateDir, settings);
+  try {
+    await owner.recordVerifiedAccount({
+      sub: "owner",
+      exp: Date.now() / 1000 + 600,
+      name: "Pat",
+      email: null,
+    });
+    expect((await requestStatus(owner, settings)).connection).toMatchObject({
+      kind: "local",
+      accountName: "Pat",
+    });
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("never reports who signed in on an unlinked v2 claw", async ({ state }) => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+  for (const settings of [
+    config,
+    { enabled: true, issuerUrl: config.issuerUrl, clientId: config.clientId },
+  ]) {
+    const owner = service(state.stateDir, settings);
+    try {
+      await owner.recordVerifiedAccount({
+        sub: "owner",
+        exp: Date.now() / 1000 + 600,
+        name: "Private Pat",
+        email: "private-pat@example.test",
+      });
+      expect(JSON.stringify(await requestStatus(owner, settings))).not.toMatch(/private.pat/i);
+    } finally {
+      await owner.stop();
+    }
+  }
+});
+
+it("keeps local account sign-in when remote access services are missing", async ({ state }) => {
+  const settings = { enabled: true, issuerUrl: config.issuerUrl, clientId: config.clientId };
+  const owner = service(state.stateDir, settings);
+  try {
+    expect(await requestStatus(owner, settings)).toMatchObject({
+      status: { state: "unconfigured", missing: ["discoveryUrl", "loaderDomain", "relayUrl"] },
+      accountSignIn: "popup",
+    });
+    expect(await owner.localSetup()).toBeNull();
+    await owner.recordVerifiedAccount({
+      sub: "owner",
+      exp: Date.now() / 1000 + 600,
+      name: null,
+      email: null,
+    });
+  } finally {
+    await owner.stop();
+  }
+});
+
+it.for([
+  { contents: "damaged", mode: 0o600, reason: "is damaged" },
+  ...(process.platform === "win32"
+    ? []
+    : [{ contents: "k".repeat(32), mode: 0o640, reason: "Other users on the Gateway computer" }]),
+])("keeps account sign-in and hides local paths when the key $reason", async (key, { state }) => {
+  const file = tunnelKeyPath(state.stateDir);
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await fs.writeFile(file, key.contents, { mode: key.mode });
+  await fs.chmod(file, key.mode);
+  const owner = service(state.stateDir, config);
+  try {
+    const status = await requestStatus(owner, config);
+    expect(status).toMatchObject({
+      status: { state: "failed", reason: expect.stringContaining(key.reason) },
+      accountSignIn: "popup",
+    });
+    expect(JSON.stringify(status)).not.toContain(state.stateDir);
+    expect(await owner.localSetup()).toBeNull();
+    await owner.recordVerifiedAccount({
+      sub: "owner",
+      exp: Date.now() / 1000 + 600,
+      name: null,
+      email: null,
+    });
+    await owner.reconcileRuntimePolicy();
+    expect(JSON.stringify(owner.status())).not.toContain(state.stateDir);
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("reports a missing sign-in client before setup", async ({ state }) => {
+  const settings = { ...config, clientId: undefined };
+  const network = vi.spyOn(globalThis, "fetch");
+  const owner = service(state.stateDir, settings);
+  try {
+    expect((await requestStatus(owner, settings)).setupProblem).toContain(
+      "Add its web app client ID in Settings",
+    );
+    expect(network).not.toHaveBeenCalled();
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("reports a missing native transport before setup", async ({ state }) => {
+  vi.mocked(tunnelTransportProblem).mockResolvedValueOnce("Transport missing");
+  const network = vi.spyOn(globalThis, "fetch");
+  const owner = service(state.stateDir, config);
+  try {
+    expect((await requestStatus(owner, config)).setupProblem).toBe("Transport missing");
+    expect(network).not.toHaveBeenCalled();
   } finally {
     await owner.stop();
   }
