@@ -73,6 +73,27 @@ describe("tui command handlers", () => {
     expect(h.closeOverlay).toHaveBeenCalledExactlyOnceWith(h.overlayHandle);
   });
 
+  it("keeps the current agent when the typed one does not exist", async () => {
+    const h = createHarness({ agents: [{ id: "support" }] });
+    await h.handleCommand("/agent suport");
+    expect(h.setSession).not.toHaveBeenCalled();
+    expect(h.addSystem).toHaveBeenCalledExactlyOnceWith(
+      'unknown agent "suport"; use /agents to choose one',
+    );
+    await h.handleCommand("/agent Support");
+    expect(h.setSession).toHaveBeenCalledExactlyOnceWith("", "support");
+  });
+
+  it("finds a typed agent that was added after the list was loaded", async () => {
+    const refreshAgents = vi.fn(async () => {
+      h.state.agents.push({ id: "new" });
+      return true;
+    }) as RefreshAgentsMock;
+    const h: ReturnType<typeof createHarness> = createHarness({ refreshAgents });
+    await h.handleCommand("/agent new");
+    expect(h.setSession).toHaveBeenCalledExactlyOnceWith("", "new");
+  });
+
   it("filters the refreshed agent roster and switches through the session owner", async () => {
     let previousAgent: string | undefined;
     const setSession = vi.fn(async () => {
