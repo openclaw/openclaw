@@ -208,6 +208,33 @@ describe("spoken copy of a consult reply", () => {
     },
   );
 
+  it.each([false, true])(
+    "rechecks a bound answer after it leaves recent history (agent store: %s)",
+    async (agentStore) => {
+      const { appendConsultReply, scope } = await prepareConsultTurn(
+        "voice-consult-busy",
+        agentStore,
+      );
+      const messageId = appendConsultReply(reply, runId);
+      const answer = await findTalkConsultReply(scope, runId, { text: reply });
+      expect(answer).toEqual({ id: messageId, text: reply });
+      const manager = await SessionManager.openAsync(scope, path.dirname(scope.storePath));
+      for (let i = 0; i < 32; i++) {
+        await manager.appendMessageAsync({
+          role: "user",
+          content: `Later message ${i}`,
+          timestamp: 10 + i,
+        });
+      }
+      await expect(findTalkConsultReply(scope, runId, { messageId })).resolves.toEqual(answer);
+      await expect(
+        findTalkConsultReply(scope, "another-run", { messageId }),
+      ).resolves.toBeUndefined();
+      await manager.appendResetBoundaryAsync("reset");
+      await expect(findTalkConsultReply(scope, runId, { messageId })).resolves.toBeUndefined();
+    },
+  );
+
   it("binds the saved answer before speech, never an earlier update from its run", async () => {
     const { appendConsultReply, scope } = await prepareConsultTurn("voice-consult-answer");
     const messageId = appendConsultReply(reply, runId);

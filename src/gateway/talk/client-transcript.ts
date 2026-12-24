@@ -12,6 +12,7 @@ import { isDashboardSessionTitleCandidate } from "../dashboard-session-title.js"
 import { scheduleChatDashboardSessionTitle } from "../server-methods/chat-send-background.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import {
+  readSessionMessageByIdAsync,
   readSessionMessagesAsync,
   type SessionTranscriptReadScope,
 } from "../session-transcript-readers.js";
@@ -22,11 +23,21 @@ export async function findTalkConsultReply(
   runId: string,
   answer: { messageId: string } | { text: string },
 ): Promise<{ id: string; text: string } | undefined> {
-  const messages = await readSessionMessagesAsync(scope, {
-    mode: "recent",
-    maxMessages: 32,
-    maxBytes: 256 * 1024,
-  });
+  const maxBytes = 256 * 1024;
+  let messages: readonly unknown[];
+  if ("messageId" in answer) {
+    // A long readback can outlive the recent window, but never a session reset.
+    const { message } = await readSessionMessageByIdAsync(scope, answer.messageId, {
+      currentOnly: true,
+      maxBytes,
+    });
+    if (!message) {
+      return undefined;
+    }
+    messages = [message];
+  } else {
+    messages = await readSessionMessagesAsync(scope, { mode: "recent", maxMessages: 32, maxBytes });
+  }
   // End Talk removes the live caption. Only a reply Chat can show may replace it.
   return findSavedAssistantTranscriptReply(messages, runId, answer, (message) => {
     const displayed = projectChatDisplayMessage(message);
