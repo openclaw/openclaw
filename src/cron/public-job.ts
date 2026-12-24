@@ -30,6 +30,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     state.admissionDeferred = { ...state.admissionDeferred };
     delete state.admissionDeferred.activeHoursEligibleAtMs;
   }
+  delete state.agentCreatedRevision;
   delete state.pluginCommandRuns;
   delete state.pluginCommandBinding;
   delete state.queuedAtMs;

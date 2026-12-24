@@ -12,6 +12,7 @@ import {
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   bindGatewayContextResolver,
   clearGatewayContextResolver,
@@ -312,7 +313,7 @@ it("edits the requester’s personal automations from any conversation without b
     (await fixture.read()).find((j) => j.name === "Alice watch"),
     "watch on disk",
   );
-  expect(original.createdByAgent).toBe(true);
+  expect(cronJobReadView(original).createdByAgent).toBe(true);
   await turn(alice, assignedAlice, async (tools) => {
     await tools.invoke(AUTOMATIONS_TOOL_NAME, {
       action: "update",
@@ -340,7 +341,7 @@ it("edits the requester’s personal automations from any conversation without b
     saved.find((j) => j.id === original.id),
     "updated watch",
   );
-  expect(updated.createdByAgent).toBeUndefined();
+  expect(cronJobReadView(updated).createdByAgent).toBeUndefined();
   expect(original.operatorSource?.source.snapshot.profileId).toBe(alice);
   expect(updated.operatorSource?.source.snapshot.profileId).toBe(alice);
   await turn(bob, byBob, async (tools) => {

@@ -125,6 +125,9 @@ describe("cron protocol validators", () => {
     expect(Value.Check(CronJobSchema, jobWithState())).toBe(true);
     expect(Value.Check(CronJobSchema, { ...jobWithState(), createdByAgent: true })).toBe(true);
     expect(Value.Check(CronJobSchema, { ...jobWithState(), canManage: false })).toBe(true);
+    const state = { agentCreatedRevision: "internal" };
+    checkAdd({ state }).toBe(false);
+    checkUpdate({ state }).toBe(false);
     checkAdd({ canManage: true }).toBe(false);
     checkUpdate({ canManage: true }).toBe(false);
   });

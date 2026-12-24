@@ -86,7 +86,6 @@ export function resolveCronJobGrantDefinitionRevision(job: CronStoredJob): strin
   }
   const {
     enabled: _enabled,
-    createdByAgent: _createdByAgent,
     state: _state,
     ownerProfileId: _ownerProfileId,
     pendingOwnerProfileId: _offer,

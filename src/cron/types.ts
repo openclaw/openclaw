@@ -295,6 +295,7 @@ export type CronJobState = Omit<
   admissionDeferred?: NonNullable<CronJobWire["state"]["admissionDeferred"]> & {
     activeHoursEligibleAtMs?: number;
   };
+  agentCreatedRevision?: string;
   startupCatchupAtMs?: number;
   restartRetryConsumed?: true | { sessionId: string };
   restartResume?: {
@@ -375,7 +376,6 @@ export type CronJob = CronJobBase<
     accountId?: string;
   };
   scheduledToolPolicy?: CronScheduledToolPolicy;
-  createdByAgent?: true;
   trigger?: CronTrigger;
   state: CronJobState;
 };
@@ -440,6 +440,7 @@ export type CronStoreFile = {
 type CronJobStateInput = Partial<
   Omit<
     CronJobState,
+    | "agentCreatedRevision"
     | "lastMeaningfulResult"
     | "review"
     | "autoDisabled"
@@ -471,7 +472,6 @@ export type CronJobCreate = Omit<
   | "updatedAtMs"
   | "state"
   | "scheduledToolPolicy"
-  | "createdByAgent"
   | "ownerProfileId"
   | "pendingOwnerProfileId"
   | "streamExecutionHost"
@@ -496,7 +496,6 @@ export type CronJobPatch = Partial<
     | "owner"
     | "pendingOwnerProfileId"
     | "scheduledToolPolicy"
-    | "createdByAgent"
     | "streamExecutionHost"
     | "payloadSource"
     | "pacing"

@@ -1,4 +1,4 @@
-import { resolveCronJobConfigRevision } from "./config-revision.js";
+import { resolveCronCreatorRevision, resolveCronJobConfigRevision } from "./config-revision.js";
 import { toPublicCronJob } from "./public-job.js";
 import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
 import type { CronDeliveryPreview, CronJob, CronToolsAllowProvenance } from "./types.js";
@@ -38,10 +38,12 @@ export function cronAddResultReadView(params: {
 export function cronJobReadView(
   job: CronJob & { toolsAllowProvenance?: CronToolsAllowProvenance },
 ) {
-  const publicJob = toPublicCronJob(job);
+  const marker = !job.pendingOwnerProfileId && job.state.agentCreatedRevision;
+  const created = marker && marker === resolveCronCreatorRevision(job);
   return {
-    ...publicJob,
+    ...toPublicCronJob(job),
     configRevision: resolveCronJobConfigRevision(job),
+    ...(created ? { createdByAgent: true as const } : {}),
     reauthorizationRequired: cronJobNeedsCreatorReauthorization({ job }),
     nextRunAtMs: job.state.nextRunAtMs,
     lastRunAtMs: job.state.lastRunAtMs,

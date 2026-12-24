@@ -80,7 +80,6 @@ export function cronJobMessageActionAuthorityInputsEqual(
 
 export function resolveCronJobRunRevision(job: CronStoredJob): string {
   const {
-    createdByAgent: _createdByAgent,
     operatorSource: _operatorSource,
     description: _description,
     displayName: _displayName,

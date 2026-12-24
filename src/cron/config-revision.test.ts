@@ -5,9 +5,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import { setupCronServiceSuite } from "./service.test-harness.js";
-import { resolveCronJobRunRevision } from "./service/jobs-tool-policy.js";
 import { loadCronStore, saveCronStore } from "./store.js";
-import { resolveCronJobGrantDefinitionRevision } from "./store/job-config-codec.js";
 import { cronStoreKey } from "./store/key.js";
 import { loadedCronStoreFromRows, loadCronRows } from "./store/row-codec.js";
 import {
@@ -55,16 +53,6 @@ it.each([
   expect(
     resolveCronJobConfigRevision({ ...job, streamSandbox: makeCronStreamSandboxTarget(change) }),
   ).not.toBe(resolveCronJobConfigRevision(job));
-});
-
-it("pins agent creation for removal without changing run or grant authority", () => {
-  const job = makeJob();
-  const marked = { ...job, createdByAgent: true as const };
-  expect(resolveCronJobConfigRevision(marked)).not.toBe(resolveCronJobConfigRevision(job));
-  expect(resolveCronJobRunRevision(marked)).toBe(resolveCronJobRunRevision(job));
-  expect(resolveCronJobGrantDefinitionRevision(marked)).toBe(
-    resolveCronJobGrantDefinitionRevision(job),
-  );
 });
 
 it("preserves order when case-insensitive command env keys collide on Windows", () => {

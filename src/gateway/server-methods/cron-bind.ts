@@ -172,7 +172,6 @@ export const cronBindHandler: GatewayRequestHandler = defineValidatedGatewayHand
         },
         {
           bindSourceConversation: sourceConversation,
-          agentSessionKey: callerScope.sessionKey,
           ...(capture.operatorSource
             ? {
                 operatorSource: capture.operatorSource,

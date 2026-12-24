@@ -6,7 +6,7 @@ import {
 } from "../../config/sessions/session-entry-provenance.js";
 import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { resolveCronCreatorRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
 import {
@@ -336,9 +336,6 @@ export function planCronJobMutation(
             };
           }
         }
-        if (agentSessionKey && agentSessionKey === nextJob.owner?.sessionKey) {
-          nextJob.createdByAgent = true;
-        }
         if (options.createdActor) {
           nextJob.createdActor = options.createdActor;
           const ownerProfileId =
@@ -470,19 +467,6 @@ export function planCronJobMutation(
       });
       if (options.watchedCommandExited) {
         nextJob.state.oneShotEnded = true;
-      }
-    }
-    if (previousJob?.createdByAgent) {
-      const keys = mutation.kind === "update" ? Object.keys(mutation.patch) : [];
-      const lifecycleOnly =
-        keys.length > 0 && keys.every((key) => key === "enabled" || key === "state");
-      if (
-        previousJob.owner?.sessionKey !== nextJob.owner?.sessionKey ||
-        previousJob.ownerProfileId !== nextJob.ownerProfileId ||
-        previousJob.pendingOwnerProfileId !== nextJob.pendingOwnerProfileId ||
-        (!lifecycleOnly && (!agentSessionKey || agentSessionKey !== nextJob.owner?.sessionKey))
-      ) {
-        delete nextJob.createdByAgent;
       }
     }
     if (previousJob?.pluginCommand !== undefined) {
@@ -663,6 +647,16 @@ export function planCronJobMutation(
     ) {
       const { offer: _staleOffer, ...review } = nextJob.state.review;
       nextJob.state.review = review;
+    }
+    if (
+      agentSessionKey &&
+      agentSessionKey === nextJob.owner?.sessionKey &&
+      (!previousJob ||
+        (!changedOwner &&
+          agentSessionKey === previousJob.owner?.sessionKey &&
+          previousJob.state.agentCreatedRevision === resolveCronCreatorRevision(previousJob)))
+    ) {
+      nextJob.state.agentCreatedRevision = resolveCronCreatorRevision(nextJob);
     }
     plan.created = !previousJob;
     plan.updated =
