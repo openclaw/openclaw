@@ -55,7 +55,7 @@ it("counts health responses only after receiving their complete bodies", async (
     await once(worker, "message");
     await request;
     const completed = once(worker, "message");
-    worker.postMessage("stop");
+    worker.postMessage("stop", []);
     const [result] = await completed;
     expect(result).toMatchObject({
       type: "complete",
