@@ -469,9 +469,9 @@ it("session Stop finds routed commands without scanning all queues for each fini
     systemEvents.enqueueSystemEvent("unrelated", withExecRequestOwners({ sessionKey }, [other]));
     const respond = vi.fn();
     await stopSession(parentKey, respond, abortContext(), { clearQueued: true });
-    expectStopResult(respond);
     expect(command.signal.aborted).toBe(true);
     expect(systemEvents.peekSystemEvents(sessionKey)).toEqual(["unrelated"]);
+    expectStopResult(respond, "no-active-run");
     expect(scans.mock.calls.length).toBeLessThan(historySize);
   } finally {
     scans.mockRestore();
