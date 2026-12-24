@@ -30,6 +30,20 @@ import type { ResolvedBuzzAccount } from "./types.js";
 const log = createSubsystemLogger("buzz/inbound");
 const HISTORY_ENTRY_BYTES = 512;
 const HISTORY_CONTEXT_BYTES = 1_024;
+const MAX_RECOVERY_ATTEMPTS_TRACKED = 1_024;
+const buzzArchiveRecoveryAttempts = new Map<string, number>();
+
+function recordBuzzArchiveRecoveryAttempt(key: string, nextAttempt: number): void {
+  buzzArchiveRecoveryAttempts.delete(key);
+  buzzArchiveRecoveryAttempts.set(key, nextAttempt);
+  while (buzzArchiveRecoveryAttempts.size > MAX_RECOVERY_ATTEMPTS_TRACKED) {
+    const oldest = buzzArchiveRecoveryAttempts.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    buzzArchiveRecoveryAttempts.delete(oldest);
+  }
+}
 
 export async function handleBuzzInbound(params: {
   account: ResolvedBuzzAccount;
@@ -196,11 +210,15 @@ export async function handleBuzzInbound(params: {
     timestamp: new Date(message.createdAt * 1000),
     body: textForAgent,
   });
+  const recoveryKey = `${account.accountId}:${message.id}`;
+  const recoveryAttempt = buzzArchiveRecoveryAttempts.get(recoveryKey) ?? 0;
+  const dispatchMessageId =
+    recoveryAttempt > 0 ? `${message.id}:buzz-retry:${recoveryAttempt}` : message.id;
   const ctxPayload = params.buildContext({
     channelIngress: access,
     channel: "buzz",
     accountId: route.accountId ?? account.accountId,
-    messageId: message.id,
+    messageId: dispatchMessageId,
     messageIdFull: message.id,
     timestamp: message.createdAt * 1000,
     from: target,
@@ -348,7 +366,7 @@ export async function handleBuzzInbound(params: {
               (dispatchResult.counts.tool ?? 0) > 0)),
         );
     const hasEffect = Boolean(
-      turnAdopted ||
+      (hasControlCommand && turnAdopted) ||
       deliveredVisible ||
       dispatchResult?.commandReply ||
       dispatchResult?.observedReplyDelivery ||
@@ -358,8 +376,12 @@ export async function handleBuzzInbound(params: {
       (dispatchResult?.sessionMetadataChanges?.length ?? 0) > 0,
     );
     if (signal.aborted && !hasEffect) {
+      if (turnAdopted || dispatchResult?.queuedFinal) {
+        recordBuzzArchiveRecoveryAttempt(recoveryKey, recoveryAttempt + 1);
+      }
       signal.throwIfAborted();
     }
+    buzzArchiveRecoveryAttempts.delete(recoveryKey);
     const remaining = historyMap
       .get(historyKey)
       ?.filter((entry) => !consumedIds.has(entry.messageId));

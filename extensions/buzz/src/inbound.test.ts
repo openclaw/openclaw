@@ -613,6 +613,48 @@ it("rethrows room archive cancellation when a queued reply had zero delivered re
   ).rejects.toBe(archivedError);
 });
 
+it("rethrows room archive cancellation after turn adoption and uses a fresh MessageSid on same-process replay", async () => {
+  const firstAbort = new AbortController();
+  const archivedError = new Error("Buzz room archived");
+  vi.mocked(runtime.channel.inbound.dispatch).mockImplementationOnce(async (plan) => {
+    await plan.replyOptions?.turnAdoptionLifecycle?.onAdopted?.();
+    firstAbort.abort(archivedError);
+    return {
+      admission: { kind: "dispatch" },
+      dispatched: true,
+      ctxPayload: plan.ctxPayload,
+      routeSessionKey: "agent:main:buzz:group:buzz:room",
+      dispatchResult: {
+        queuedFinal: true,
+        counts: { tool: 0, block: 0, final: 1 },
+        settledReceipt: {
+          anyVisibleDelivered: false,
+          counts: { final: { delivered: 0, cancelled: 1 } },
+        },
+      } as never,
+    };
+  });
+  await expect(
+    receive(
+      { id: "event-adopted-unsent", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: firstAbort.signal },
+    ),
+  ).rejects.toBe(archivedError);
+
+  const replayAbort = new AbortController();
+  await expect(
+    receive(
+      { id: "event-adopted-unsent", mentionedPubkeys: [BOT_PUBLIC_KEY] },
+      { signal: replayAbort.signal },
+    ),
+  ).resolves.toBeUndefined();
+  const calls = vi.mocked(runtime.channel.inbound.dispatch).mock.calls;
+  expect(calls[0]?.[0].ctxPayload.MessageSid).toBe("event-adopted-unsent");
+  expect(calls[1]?.[0].ctxPayload.MessageSid).toBe("event-adopted-unsent:buzz-retry:1");
+  expect(calls[1]?.[0].ctxPayload.MessageSidFull).toBe("event-adopted-unsent");
+  expect(calls[1]?.[0].ctxPayload.ReplyToId).toBe("event-adopted-unsent");
+});
+
 it("settles normally when room archive happens after a command or reply already took effect", async () => {
   const abort = new AbortController();
   const archivedError = new Error("Buzz room archived");
