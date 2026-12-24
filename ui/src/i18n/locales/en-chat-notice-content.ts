@@ -4,6 +4,18 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     systemNotice: {
+      guardian: {
+        approvedSummary: "Guardian approved {action}.",
+        deniedLabel: "Guardian review ended without approval",
+        deniedSummary: "{action} · risk: {risk}\n\n{rationale}",
+        warningLabel: "Guardian warning",
+        warningFallback: "Guardian reported a warning without details.",
+        strictReviewRequiredLabel: "Guardian review required",
+        strictReviewRequiredSummary: "Guardian is reviewing this action before it can continue.",
+        requestedAction: "Requested action",
+        unknownRisk: "unknown",
+        noRationale: "No rationale was provided.",
+      },
       modelSignIn: "OpenClaw couldn’t sign in. Check your account in Models.",
       managedRules:
         "OpenClaw couldn’t apply one of your organization’s rules. Ask your admin to review it.",
@@ -83,7 +95,9 @@ const catalog = {
 
 export const registerChatNoticeContentEnglish = Object.assign(
   () => {
-    Object.assign(en.chat.systemNotice, catalog.chat.systemNotice);
+    const { guardian, ...labels } = catalog.chat.systemNotice;
+    Object.assign(en.chat.systemNotice, labels);
+    Object.assign(en.chat.systemNotice.guardian, guardian);
   },
   { catalog },
 );

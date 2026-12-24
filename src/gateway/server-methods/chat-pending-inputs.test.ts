@@ -9,6 +9,8 @@ import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { callGatewayTool } from "../../agents/tools/gateway.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptMessage,
@@ -235,7 +237,7 @@ describe("pending input read boundary", () => {
       expect(warmLegacy.pendingInputs).toBeUndefined();
     }));
 
-  it.each(["durable", "incognito"])(
+  it.each(["durable", "incognito", "plugin"])(
     "reports %s queued work outside the displayed history page",
     (backend) =>
       withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -254,19 +256,24 @@ describe("pending input read boundary", () => {
         newer.finish("cancelled", "failed");
         await newer.settled?.();
         const context = await createHistoryReadContext();
-        const page = () =>
-          read(
-            context,
-            { sessionKey: scope.sessionKey, limit: 1 },
-            "chat.history",
-            queueObservationClient(true),
-          );
+        const { agentId, sessionKey } = scope;
+        const params = { sessionKey, limit: 1 };
+        const page = (method: "chat.history" | "chat.startup" = "chat.history") =>
+          backend === "plugin"
+            ? withGatewayToolCallerIdentity(
+                { agentId, sessionKey, gatewayContextResolver: () => context },
+                () => callGatewayTool(method, {}, params),
+              )
+            : read(context, params, method, queueObservationClient(true));
         const displayed = {
           total: 2,
           queuedCount: 0,
           items: [{ id: newer.inputId, state: "cancelled" }],
         };
         expect((await page()).pendingInputs).toMatchObject({ ...displayed, hasQueuedInput: true });
+        if (backend === "plugin") {
+          expect((await page("chat.startup")).pendingInputs).not.toHaveProperty("hasQueuedInput");
+        }
         older.finish("cancelled", "failed");
         await older.settled?.();
         expect((await page()).pendingInputs).toMatchObject({ ...displayed, hasQueuedInput: false });

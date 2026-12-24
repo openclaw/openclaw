@@ -111,6 +111,7 @@ export type SubagentRunReadRecord = {
   endedReason?: SubagentLifecycleEndedReason;
   pauseReason?: "sessions_yield";
   cleanupCompletedAt?: number;
+  pendingResult?: "queued" | "stalled" | "unconfirmed";
   delivery?: SubagentCompletionDeliveryState;
   /**
    * Continuation: after a Gateway restart ended this delegate, activation found its child session

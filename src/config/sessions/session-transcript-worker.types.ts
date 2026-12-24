@@ -210,6 +210,8 @@ export type SessionTranscriptHistoryWorkerInput = {
   request: SessionHistoryWorkerRequest;
   target: Omit<PreparedSessionHistoryReadTarget, "database">;
   admission?: UserTurnTranscriptAdmissionReceipt;
+  /** Set only while the request is traced; the reply then carries `readAt`. */
+  timed?: true;
 };
 
 export type SessionPreviewWorkerInput = {
@@ -447,6 +449,7 @@ export type SessionHistoryWorkerRequestOptions = {
   timeoutMs?: number;
   pointRead?: true;
   diagnosticOperation?: string;
+  onReadTiming?: (timing: SessionHistoryReadTiming) => void;
 };
 
 export type SessionHistoryWorkerPreparedInput =
@@ -623,9 +626,13 @@ export type SessionTranscriptWorkerError =
   | SessionTranscriptWorkerReadError
   | { kind: "delta-visibility"; partial: SessionHistoryDelta };
 
+/** When the worker started and finished a read, on the clock shared by all threads. */
+export type SessionHistoryReadTiming = { startedAt: number; endedAt: number };
+
 export type SessionTranscriptWorkerSuccess<Value> = {
   ok: true;
   value: Value;
+  readAt?: SessionHistoryReadTiming;
   closedHistoryDatabase?: SessionTranscriptHistoryWorkerInput["database"];
 };
 
@@ -634,6 +641,7 @@ export type SessionTranscriptWorkerReply<Kind extends keyof SessionTranscriptWor
   | {
       ok: false;
       error: SessionTranscriptWorkerError;
+      readAt?: SessionHistoryReadTiming;
     };
 
 type SessionHistoryReader<
@@ -711,6 +719,7 @@ export type SessionHistoryWorkerDatabase = SessionTranscriptInventoryReaders &
     run: (
       prepare: () => Omit<SessionTranscriptHistoryWorkerInput, "database">,
       inputBytes: number,
+      onReadTiming?: (timing: SessionHistoryReadTiming) => void,
     ) => Promise<SessionHistoryWorkerResult>;
     readPreview: SessionHistoryReader<"session-preview", "items">;
     readTitleFields: SessionHistoryReader<"session-title-fields", "fields">;

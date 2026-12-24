@@ -73,7 +73,6 @@ import { resolveEmbeddedBootstrapWorkspace } from "./run/bootstrap-workspace.js"
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "./sandbox-info.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 import { collectAllowedToolNames } from "./tool-name-allowlist.js";
-import { mapThinkingLevelForProvider } from "./utils.js";
 
 export type PreparedCompactionCleanup = {
   disposeToolRuntimes: () => Promise<void>;
@@ -92,7 +91,7 @@ export async function buildPreparedCompactionRuntime(
     contextConfigProvider,
     modelId,
     preparedHarnessRuntime,
-    thinkLevel,
+    thinking,
     runtimeModel,
     apiKeyInfo,
     runtimeApiKey,
@@ -225,7 +224,7 @@ export async function buildPreparedCompactionRuntime(
         workspaceDir: effectiveWorkspace,
         agentDir,
         agentId: sessionAgentId,
-        thinkingLevel: mapThinkingLevelForProvider(thinkLevel, effectiveModel),
+        thinkingLevel: thinking.initial.providerThinkingLevel,
         cyberAccessPrograms: accessPrograms?.(),
         permittedCyberAccessPrograms: resolvePermittedOperatorCyberAccessPrograms(
           params.pluginExecutionAuthority,

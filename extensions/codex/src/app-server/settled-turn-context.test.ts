@@ -268,6 +268,23 @@ it.each(["current prompt", "prior history"] as const)(
   },
 );
 
+it.each([{ sizes: [65536] }, { sizes: [65537] }, { sizes: [32768, 32768] }])(
+  "keeps current tool output in the finalization context for $sizes bytes",
+  async ({ sizes }) => {
+    const turn = settledTurn();
+    const content = sizes.map((size) => ({ type: "text", text: "x".repeat(size) }));
+    turn[2] = message(
+      { role: "toolResult", toolCallId: "call-2", toolName: "message", content },
+      "turn-2:tool:call-2:result",
+    );
+    const context = await captureContext(turn);
+    expect(context?.data?.at(-1)).toMatchObject({
+      type: "function_call_output",
+      output: content.map((part) => part.text).join("\n"),
+    });
+  },
+);
+
 it.each([
   { budget: "items", overflow: 1 },
   { budget: "bytes", overflow: 0 },

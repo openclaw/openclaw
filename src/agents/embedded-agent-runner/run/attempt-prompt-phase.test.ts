@@ -20,6 +20,7 @@ import {
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
 import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
@@ -32,6 +33,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildUsageWithNoCost } from "../../stream-message-shared.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   retainEmbeddedSessionPromptState,
@@ -700,6 +702,20 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     expect(fixture.readState().promptError).toBe(providerError);
     expect(fixture.readState().promptErrorSource).toBe("prompt");
+  });
+
+  it("surfaces a plugin denial even when the transport consumes the error", async () => {
+    const fixture = createFixture();
+    const { runId } = fixture.input.attempt;
+    onTestFinished(() => clearProviderPromptState(runId));
+    const denial = new AgentHarnessModelRequestPolicyError();
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      getProviderPromptState(runId).policyDenial = denial;
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(fixture.readState().promptError).toBe(denial);
   });
 
   it("records a prompt assembly failure before context preparation", async () => {

@@ -142,11 +142,6 @@ export type SessionEventOptions = {
   contextKey?: string;
   sourceTurnId?: string;
   internalPluginId?: string;
-  workerReview?: {
-    resultId: string;
-    assignment: import("../../gateway/session-send-delivery.js").WorkerAssignment;
-    consume: () => boolean;
-  };
   sourceRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
@@ -253,7 +248,6 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
-  workerReview?: SessionEventOptions["workerReview"];
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;

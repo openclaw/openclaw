@@ -197,6 +197,25 @@ describe("plugin turn handover", () => {
     expect(control.continuesAfterAttempt()).toBe(true);
   });
 
+  it.each(["before", "after"] as const)(
+    "uses the last native step decision when the reservation is released %s that cutoff",
+    async (order) => {
+      const { registry, instance } = createRegistryWithInstance("swap", true);
+      const control = createRetainedTurnControl(registry);
+      const withdraw = instance.reserveReplacement();
+      await settle();
+      expect(control.stopAtStep()).toBe(true);
+      if (order === "before") {
+        withdraw();
+      }
+      expect(control.stopAtStep()).toBe(order === "after");
+      if (order === "after") {
+        withdraw();
+      }
+      expect(control.continuesAfterAttempt()).toBe(order === "after");
+    },
+  );
+
   it("drops a handover whose reload was cancelled before the next step", async () => {
     const { registry, instance } = createRegistryWithInstance("swap", true);
     const control = createRetainedTurnControl(registry);

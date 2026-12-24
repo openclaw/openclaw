@@ -157,7 +157,10 @@ type SubagentLaunchDispatch = {
   dispatchedAt: number;
 };
 
-export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "collectorCompletion"> & {
+export type SubagentRunRecord = Omit<
+  SubagentRunReadRecord,
+  "execution" | "collectorCompletion" | "pendingResult"
+> & {
   requiresCompletionAuthority?: true;
   nativePluginOwner?: {
     version: 1;

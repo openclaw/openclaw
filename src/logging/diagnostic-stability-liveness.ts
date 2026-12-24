@@ -1,4 +1,4 @@
-import type { DiagnosticEventPayload } from "../infra/diagnostic-events.js";
+import type { PublicDiagnosticEventPayload } from "../infra/diagnostic-events.js";
 
 // Liveness-warning and continuation-queue sample fields for stability records.
 const LIVENESS_EVENT_LOOP_DELAY_WARN_MS = 1_000;
@@ -18,7 +18,7 @@ export type DiagnosticStabilityContinuationQueueSummary = {
 export function assignContinuationQueueSummary(
   record: { queueDepth?: number; continuationQueue?: DiagnosticStabilityContinuationQueueSummary },
   event: Extract<
-    DiagnosticEventPayload,
+    PublicDiagnosticEventPayload,
     { type: "diagnostic.continuation_queue.sample" | "diagnostic.liveness.warning" }
   >,
 ): void {
@@ -42,7 +42,7 @@ export function assignContinuationQueueSummary(
 }
 
 export function resolveDiagnosticLivenessRecordLevel(
-  event: Extract<DiagnosticEventPayload, { type: "diagnostic.liveness.warning" }>,
+  event: Extract<PublicDiagnosticEventPayload, { type: "diagnostic.liveness.warning" }>,
 ): "warning" | "info" {
   const hasBlockingWork = event.waiting > 0 || event.queued > 0;
   const hasSustainedEventLoopDelay =

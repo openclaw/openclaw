@@ -423,7 +423,9 @@ describe("tui-event-handlers: handleAgentEvent", () => {
   ])(
     "isolates case-distinct $provider session events across every TUI event surface",
     ({ selectedSessionKey, otherSessionKey }) => {
+      const pauseMessageQueue = vi.fn();
       const h = createHarness({
+        pauseMessageQueue,
         activeChatRunId: null,
         currentSessionKey: selectedSessionKey,
         currentSessionId: "selected-session",
@@ -446,6 +448,10 @@ describe("tui-event-handlers: handleAgentEvent", () => {
         reason: "reset",
         sessionId: "other-session",
         updatedAt: 200,
+      });
+      expect(pauseMessageQueue).toHaveBeenCalledExactlyOnceWith({
+        agentId: "main",
+        sessionKey: otherSessionKey,
       });
       h.handleSessionMessageEvent({
         sessionKey: otherSessionKey,

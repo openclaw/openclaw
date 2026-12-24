@@ -183,7 +183,10 @@ export function registerAlreadyCurrentUpdateTests() {
         if (expected.result.status === "error") {
           expect(record?.origin.nextAction).toBeUndefined();
           expect(plugins?.failureFacts).toContainEqual(
-            expect.objectContaining({ message: "Run `openclaw plugins update --all` to retry." }),
+            expect.objectContaining({
+              message:
+                "Stop the Gateway, run `openclaw plugins update --all` to retry, then start the Gateway again, even if the update fails.",
+            }),
           );
         }
       } finally {

@@ -18,8 +18,8 @@ import {
   createEmptyDeliveryRecoverySummary,
   getErrnoCode,
   isAmbiguousDeliveryTransportError,
+  isDeliveryDeferred,
   isDeliveryRecoveryRetryEligible,
-  isDeliveryWaitingForConnection,
   isProvenDeliveryNotSentError,
   resolveDeliveryRecoveryDeadlineMs,
   type DeliveryRecoveryDrainDecision,
@@ -110,8 +110,9 @@ import {
   preparedOutboundPayloads,
   preparedOutboundSuppressionOutcomes,
 } from "./prepared-batch.js";
+import { normalizeTargetForProvider } from "./target-normalization.js";
 
-const CONNECTION_RETRY_DELAY_MS = 30_000;
+const CHANNEL_RETRY_DELAY_MS = 30_000;
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
@@ -138,6 +139,7 @@ type RecoveryOptions = {
 };
 
 type EntryRecoveryOptions = RecoveryOptions & {
+  order?: ReturnType<typeof createRecoveryOrder>;
   entry: QueuedDelivery;
   onRecovered?: (entry: QueuedDelivery) => void;
   onFailed?: (entry: QueuedDelivery, errMsg: string) => void;
@@ -255,7 +257,7 @@ async function recordRecoveryFailure(
   owner: QueuedDeliveryOwner,
   error: string,
   record = failDelivery,
-): Promise<"failed" | "already-gone"> {
+): Promise<"retry" | "already-gone"> {
   try {
     await owner.fail(record, error);
   } catch (failure) {
@@ -263,7 +265,7 @@ async function recordRecoveryFailure(
       return "already-gone";
     }
   }
-  return "failed";
+  return "retry";
 }
 
 async function settleQueuedFailure(
@@ -449,7 +451,7 @@ async function runReconciledSentCommitHooks(params: {
 async function resolveCompletedOwnerBeforeRecovery(
   opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
-): Promise<"continue" | "recovered" | "failed" | "moved-to-failed"> {
+): Promise<"continue" | "recovered" | "failed" | "moved-to-failed" | "retry" | "already-gone"> {
   const completion = opts.entry.deliveryCompletion;
   if (!completion) {
     return "continue";
@@ -465,10 +467,9 @@ async function resolveCompletedOwnerBeforeRecovery(
     );
   } catch (error) {
     const errMsg = `delivery owner state unavailable: ${formatErrorMessage(error)}`;
-    await opts.owner.fail(failDelivery, errMsg).catch(() => undefined);
     opts.onFailed?.(opts.entry, errMsg);
     opts.log.warn(`Delivery entry ${opts.entry.id} ${errMsg}`);
-    return "failed";
+    return recordRecoveryFailure(opts.owner, errMsg);
   }
   if (operation.state === "prepared" || operation.state === "queued") {
     return "continue";
@@ -527,7 +528,9 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
-): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred"> {
+): Promise<
+  "recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred" | "retry"
+> {
   const { entry } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
@@ -985,15 +988,32 @@ async function drainQueuedEntry(
       postSendState !== undefined ||
       (isOutboundDeliveryError(err) && err.sentBeforeError);
     const stopped = isOutboundDeliveryAdmissionClosedError(err);
-    if (
-      stopped ||
-      (entry.completionRetention !== "permanent" &&
-        !hasSendEvidence &&
-        owner.custody === "held" &&
-        isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))
-    ) {
+    const canDefer =
+      !stopped &&
+      entry.completionRetention !== "permanent" &&
+      !hasSendEvidence &&
+      owner.custody === "held";
+    const reviewing =
+      canDefer &&
+      entry.preparedMessageId &&
+      isProvenBatchNotSent(err, payloadOutcomes, (cause) =>
+        isDeliveryDeferred(cause, "retryAfterReview"),
+      );
+    const reconnecting =
+      canDefer &&
+      !reviewing &&
+      isProvenBatchNotSent(err, payloadOutcomes, (cause) =>
+        isDeliveryDeferred(cause, "retryWhenConnected"),
+      );
+    if (stopped || reviewing || reconnecting) {
+      const retryAt = Date.now() + CHANNEL_RETRY_DELAY_MS;
+      const retry = { ...entry, [reviewing ? "availableAt" : "connectionRetryAt"]: retryAt };
+      if (reviewing && retry.recoveryState === "producer_claimed") {
+        delete retry.producerClaimId;
+        delete retry.recoveryState;
+      }
       await restoreDeliveryAttemptBeforeDispatch(
-        stopped ? entry : { ...entry, connectionRetryAt: Date.now() + CONNECTION_RETRY_DELAY_MS },
+        stopped ? entry : retry,
         reservation.attemptCount,
         opts.stateDir,
         producerClaimId,
@@ -1002,7 +1022,12 @@ async function drainQueuedEntry(
       if (stopped) {
         return "stopped";
       }
-      opts.log.info(`Delivery entry ${entry.id} deferred until the channel connects`);
+      if (reconnecting) {
+        opts.order?.defer(entry);
+      }
+      opts.log.info(
+        `Delivery entry ${entry.id} deferred until ${reviewing ? "review completes" : "the channel connects"}`,
+      );
       return "deferred";
     }
     const errMsg = formatErrorMessage(err);
@@ -1084,6 +1109,8 @@ async function drainQueuedEntry(
     );
     if (!pending) {
       await releaseSpoolArtifacts(recoverySpoolPaths, opts.stateDir);
+    } else if (isAmbiguousFinalTextCandidate(pending)) {
+      opts.order?.defer(entry);
     }
     if (attemptError) {
       if (!pending) {
@@ -1107,6 +1134,20 @@ type QueuedRecoveryContext =
       selectEntry: (entry: QueuedDelivery, now: number) => DeliveryRecoveryDrainDecision;
     };
 
+function createRecoveryOrder(cfg: OpenClawConfig, stateDir: string) {
+  const deferred = new Set<string>();
+  const key = (entry: QueuedDelivery) =>
+    JSON.stringify([
+      recoveryLaneKey(entry, cfg, stateDir),
+      normalizeTargetForProvider(entry.channel, entry.to) ?? entry.to,
+      String(entry.threadId ?? "").trim(),
+    ]);
+  return {
+    defer: (entry: QueuedDelivery) => deferred.add(key(entry)),
+    isDeferred: (entry: QueuedDelivery) => deferred.size > 0 && deferred.has(key(entry)),
+  };
+}
+
 async function processQueuedRecovery(
   opts: EntryRecoveryOptions,
   context: QueuedRecoveryContext,
@@ -1124,6 +1165,7 @@ async function processQueuedRecovery(
     return "continue";
   }
   if (!shouldInspectQueuedDelivery(entry, Date.now())) {
+    opts.order?.defer(entry);
     if (context.kind === "startup") {
       log.info(`Recovery skipped for delivery ${entry.id}: active platform owner`);
     }
@@ -1188,8 +1230,23 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
-  const eligibility = isDeliveryRecoveryRetryEligible(entry, Date.now());
+  if (opts.order?.isDeferred(entry)) {
+    if (context.kind === "startup") {
+      context.summary.deferredBackoff += 1;
+    }
+    return "continue";
+  }
+  const now = Date.now();
+  const eligibility = isDeliveryRecoveryRetryEligible(entry, now);
   if (!decision.bypassBackoff && !eligibility.eligible) {
+    const waitingForReview =
+      entry.preparedMessageId &&
+      !entry.recoveryState &&
+      (entry.availableAt ?? 0) > now &&
+      (entry.connectionRetryAt ?? 0) <= now;
+    if (!waitingForReview) {
+      opts.order?.defer(entry);
+    }
     if (context.kind === "startup") {
       context.summary.deferredBackoff += 1;
     }
@@ -1240,6 +1297,9 @@ async function processQueuedRecovery(
     stateContext,
     internalDeliver,
   );
+  if (result === "retry") {
+    opts.order?.defer(entry);
+  }
   if (result === "deferred" && context.kind === "startup") {
     context.summary.deferredBackoff += 1;
   }
@@ -1327,7 +1387,11 @@ export async function drainPendingDeliveriesCore(
   internalDeliver?: InternalRecoveryDeliver,
   stateContext = captureDeliveryQueueStateContext(params.stateDir),
 ): Promise<void> {
-  const opts = { ...params, stateDir: stateContext.stateDir };
+  const opts = {
+    ...params,
+    stateDir: stateContext.stateDir,
+    order: createRecoveryOrder(params.cfg, stateContext.stateDir),
+  };
   const drained = await recoveryCoordinator.withDrain(opts.drainKey, async () => {
     const now = Date.now();
     const matchingEntries = (await loadUnfinishedDeliveries(opts.stateDir, stateContext)).filter(
@@ -1337,7 +1401,8 @@ export async function drainPendingDeliveriesCore(
       opts.onPending?.();
     }
     await recoveryCoordinator.scan({
-      entries: matchingEntries.filter((entry) => shouldInspectQueuedDelivery(entry, now)),
+      entries: matchingEntries,
+      onClaimConflict: opts.order.defer,
       laneKey: (entry) => recoveryLaneKey(entry, opts.cfg, stateContext.stateDir),
       loadEntry: (id) => loadUnfinishedDelivery(id, opts.stateDir, stateContext),
       onMissingEntry: (entry) => {
@@ -1368,7 +1433,11 @@ export async function recoverPendingDeliveries(
   internalDeliver?: InternalRecoveryDeliver,
   stateContext = captureDeliveryQueueStateContext(params.stateDir),
 ): Promise<DeliveryRecoverySummary> {
-  const opts = { ...params, stateDir: stateContext.stateDir };
+  const opts = {
+    ...params,
+    stateDir: stateContext.stateDir,
+    order: createRecoveryOrder(params.cfg, stateContext.stateDir),
+  };
   const pending = await loadUnfinishedDeliveries(opts.stateDir, stateContext);
   if (pending.length === 0) {
     return createEmptyDeliveryRecoverySummary();
@@ -1383,12 +1452,13 @@ export async function recoverPendingDeliveries(
     opts.log.warn(`Recovery time budget exceeded — remaining entries deferred to next startup`);
   };
   await recoveryCoordinator.scan({
-    entries: pending.filter((entry) => shouldInspectQueuedDelivery(entry, Date.now())),
+    entries: pending,
     laneKey: (entry) => recoveryLaneKey(entry, opts.cfg, stateContext.stateDir),
     loadEntry: (id) => loadUnfinishedDelivery(id, opts.stateDir, stateContext),
     deadlineMs: deadline,
     onDeadlineExceeded,
     onClaimConflict: (entry) => {
+      opts.order.defer(entry);
       opts.log.info(`Recovery skipped for delivery ${entry.id}: already being processed`);
     },
     onMissingEntry: (entry) => {

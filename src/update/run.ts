@@ -14,7 +14,8 @@ import {
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
+import { resolveNodeNpm } from "../infra/node-npm.js";
+import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
@@ -311,7 +312,7 @@ export async function prepareUpdate(params: {
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
-      const nodeNpm = runsOnBun(node) ? undefined : npmBesideNode(node);
+      const nodeNpm = runsOnBun(node) ? undefined : resolveNodeNpm(node, env);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
         if (refusal) {
@@ -475,7 +476,7 @@ export async function prepareUpdate(params: {
               ...build,
               spec: target.spec,
               archivePath: target.archivePath,
-              npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
+              npm: nodeNpm ? [nodeNpm.command] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
         params.signal?.throwIfAborted();
@@ -533,7 +534,9 @@ export async function prepareUpdate(params: {
         ) {
           return await fail(
             "release-updates-unsupported",
-            `This version predates release updates. To install it manually, run: npm i -g ${JSON.stringify(`openclaw@${target.version}`)}. No new version was activated.`,
+            target.schemaVersions
+              ? `This version predates release updates. To install it manually, run: npm i -g ${JSON.stringify(`openclaw@${target.version}`)}. No new version was activated.`
+              : "This version predates release updates and does not say which databases it can read, so it may not start with your current data. No new version was activated. Before installing it manually, back up your data and read https://docs.openclaw.ai/cli/update/repair-and-recovery#downgrade.",
           );
         }
       }

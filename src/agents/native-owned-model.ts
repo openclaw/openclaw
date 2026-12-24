@@ -1,7 +1,9 @@
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createNativeModelOwnedRuntimeModel, resolveDefaultModelMaxTokens } from "./defaults.js";
 import { assertModelSupportsChat } from "./failover/error.js";
-import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
+
+export const nativeModelCatalogEntry = Symbol("nativeModelCatalogEntry");
 
 function findNativeOwnedCatalogEntry(params: {
   catalog: Pick<ModelCatalogSnapshot, "entries" | "routeVariants"> | undefined;
@@ -20,7 +22,7 @@ function findNativeOwnedCatalogEntry(params: {
 
 export function resolveNativeOwnedRuntimeModel(
   params: Parameters<typeof findNativeOwnedCatalogEntry>[0],
-): ProviderRuntimeModel | undefined {
+): (ProviderRuntimeModel & { [nativeModelCatalogEntry]: ModelCatalogEntry }) | undefined {
   const { provider, modelId } = params;
   const entry = findNativeOwnedCatalogEntry(params);
   if (!entry) {
@@ -32,6 +34,7 @@ export function resolveNativeOwnedRuntimeModel(
   const model = createNativeModelOwnedRuntimeModel({ provider, modelId });
   return {
     ...model,
+    [nativeModelCatalogEntry]: entry,
     name: entry.name,
     reasoning: entry.reasoning ?? model.reasoning,
     input: entry.input?.filter((kind) => kind === "text" || kind === "image") ?? model.input,

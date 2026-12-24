@@ -201,6 +201,7 @@ export async function resolveTerminalReplyDelivery(params: {
   blockReplyPipeline?: BlockReplyPipeline | null;
   directBlockDeliveries?: DirectBlockDelivery[];
   minimumAssistantMessageIndex?: number;
+  refusedAssistantMessageIndex?: number;
   resolveReplyDelivery?: ReplyDeliveryObserver;
   sourceReplyDeliveryState?: ReplyDeliveryState;
 }): Promise<ReplyDeliveryState> {
@@ -210,7 +211,11 @@ export async function resolveTerminalReplyDelivery(params: {
   ) {
     return params.sourceReplyDeliveryState;
   }
-  const { blockReplyPipeline, minimumAssistantMessageIndex = 0 } = params;
+  const {
+    blockReplyPipeline,
+    minimumAssistantMessageIndex = 0,
+    refusedAssistantMessageIndex,
+  } = params;
   if (params.sourceReplyDeliveryState === undefined) {
     await blockReplyPipeline?.flush({ force: true });
   }
@@ -218,17 +223,22 @@ export async function resolveTerminalReplyDelivery(params: {
     params.resolveReplyDelivery,
     minimumAssistantMessageIndex,
     (error) => logVerbose(`reply delivery observation failed; retaining custody: ${String(error)}`),
+    refusedAssistantMessageIndex,
   );
   if (sourceDelivery === "delivered") {
     return sourceDelivery;
   }
   let pending =
     sourceDelivery === "pending" ||
-    blockReplyPipeline?.hasRetryBlockedTerminalDelivery?.(minimumAssistantMessageIndex) === true;
+    blockReplyPipeline?.hasRetryBlockedTerminalDelivery?.(
+      minimumAssistantMessageIndex,
+      refusedAssistantMessageIndex,
+    ) === true;
   for (const delivery of params.directBlockDeliveries ?? []) {
+    const messageIndex = getReplyPayloadMetadata(delivery.payload)?.assistantMessageIndex ?? 0;
     if (
-      (getReplyPayloadMetadata(delivery.payload)?.assistantMessageIndex ?? 0) <
-        minimumAssistantMessageIndex ||
+      messageIndex < minimumAssistantMessageIndex ||
+      messageIndex >= (refusedAssistantMessageIndex ?? Infinity) ||
       !isReplyPayloadTerminalContent(delivery.payload)
     ) {
       continue;
@@ -238,7 +248,10 @@ export async function resolveTerminalReplyDelivery(params: {
     }
     pending ||= hasBlockReplyDeliveryCustody(delivery);
   }
-  return blockReplyPipeline?.didStreamTerminalReply?.(minimumAssistantMessageIndex)
+  return blockReplyPipeline?.didStreamTerminalReply?.(
+    minimumAssistantMessageIndex,
+    refusedAssistantMessageIndex,
+  )
     ? "delivered"
     : pending
       ? "pending"
@@ -349,10 +362,7 @@ export async function handleReplyAgentRunError(
   if (isReplyOperationSuperseded(replyOperation)) {
     return {};
   }
-  if (
-    replyOperation.result?.kind === "aborted" &&
-    replyOperation.result.code === "aborted_by_user"
-  ) {
+  if (replyOperation.result?.kind === "aborted") {
     return returnWithQueuedFollowupDrain({});
   }
   if (resolveReplyOperationAbortReason(replyOperation, error) === "restart") {

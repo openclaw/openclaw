@@ -12,7 +12,10 @@ import {
 import { prepareTerminalAssistantReply } from "../../assistant-terminal-reply.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { extractStoredAssistantText } from "../../tools/chat-history-text.js";
-import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
+import {
+  readJoinedSubagentReplyText,
+  resolveSubagentCompletionResultText,
+} from "../completion/subagent-completion-result.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
 import {
   SUBAGENT_ENDED_REASON_GATEWAY_RESTART,
@@ -75,6 +78,11 @@ export async function readSubagentRunAnnounceResultUsing(
   };
   const terminalReply = child.completion?.terminalReply;
   const capturedResult = resolveSubagentCompletionResultText(child);
+  const joinedResult = readJoinedSubagentReplyText(child.completion);
+  const captured = {
+    text: capturedResult,
+    ...(capturedResult && (!terminalReply || joinedResult) ? { turnTainted: true as const } : {}),
+  };
   const isNonVisibleDisposition =
     terminalReply?.disposition === "silent" || terminalReply?.disposition === "empty";
   const continuationCustodyRequired =
@@ -84,12 +92,12 @@ export async function readSubagentRunAnnounceResultUsing(
     child.continuationCustodyArmed !== false;
   const inspectRawReply =
     child.execution.outcome?.status === "ok" &&
-    (terminalReply?.disposition === "visible" || continuationCustodyRequired);
+    ((terminalReply?.disposition === "visible" && !joinedResult) || continuationCustodyRequired);
   if (!inspectRawReply) {
-    return { text: capturedResult, isCurrent };
+    return { ...captured, isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
-    return { text: capturedResult, isCurrent, authoritativeSourceUnavailable: true };
+    return { ...captured, isCurrent, authoritativeSourceUnavailable: true };
   }
   const { answer, continuationParts } = await readSubagentRunFinalMessageUsing(
     child,
@@ -105,17 +113,19 @@ export async function readSubagentRunAnnounceResultUsing(
   );
   if (!answer && !continuationParts?.length) {
     return {
-      text:
-        terminalReply?.disposition === "visible"
-          ? `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`
-          : capturedResult,
+      ...(terminalReply?.disposition === "visible" && !joinedResult
+        ? {
+            text: `[truncated-by-retention: complete child answer unavailable]\n${terminalReply.text}`,
+          }
+        : captured),
       isCurrent,
       authoritativeSourceUnavailable: true,
     };
   }
   return {
-    text: isNonVisibleDisposition ? capturedResult : (answer?.text ?? capturedResult),
-    turnTainted: isNonVisibleDisposition ? undefined : answer?.turnTainted,
+    ...(isNonVisibleDisposition || joinedResult || !answer
+      ? captured
+      : { text: answer.text, turnTainted: answer.turnTainted }),
     isCurrent,
     ...(continuationParts?.length ? { continuationParts } : {}),
   };

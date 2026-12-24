@@ -269,7 +269,7 @@ describe("processGatewayAllowlist", () => {
     gatewayMock.mockClear();
     approvalRouteFixture.id = "";
     hostPolicyMock.mockReset();
-    mockHostPolicy();
+    mockHostPolicy({ hostAsk: "on-miss" });
     runExecProcessMock.mockReset();
     startupCancellationMocks.spawn.mockReset();
     startupCancellationMocks.prepare.mockReset();
@@ -451,6 +451,7 @@ describe("processGatewayAllowlist", () => {
   }
 
   it("denies shell-expansion plan misses immediately when asking is off and fallback denies", async () => {
+    mockHostPolicy();
     const command = "grep -il needle -r /tmp --include=*.md";
     const authorizationPlan = await requireAuthorizationPlan({
       command,
@@ -1092,6 +1093,7 @@ describe("processGatewayAllowlist", () => {
   );
 
   it("keeps denying allowlist misses when durable trust does not match", async () => {
+    mockHostPolicy();
     mockAllowlist({
       analysisOk: false,
       segments: [{ resolution: null, argv: ["node", "--version"] }],
@@ -1285,7 +1287,7 @@ describe("processGatewayAllowlist", () => {
     try {
       fs.writeFileSync(script, "#!/bin/sh\necho approved\n");
       mockAllowlist({
-        segments: [{ resolution: null, argv: ["sh", "script.sh"] }],
+        segments: [{ raw: command, resolution: null, argv: ["sh", "script.sh"] }],
         segmentSatisfiedBy: [],
       });
       mockExactTrust(command);
@@ -1322,7 +1324,9 @@ describe("processGatewayAllowlist", () => {
         try {
           fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
           mockAllowlist({
-            segments: [{ resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] }],
+            segments: [
+              { raw: command, resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] },
+            ],
             segmentSatisfiedBy: [],
           });
           await run(workdir, script);

@@ -3,6 +3,7 @@ import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { ChatAppContextAttachment } from "../../packages/gateway-protocol/src/chat-app-context.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { ExternalReplyReference } from "../chat/external-reply.js";
 import type { MessageClientSource } from "../chat/message-client-source.js";
 import type { TranscriptSenderIdentity } from "../chat/sender-identity.js";
 import type { AttachedChatWorkContext } from "../chat/work-context.js";
@@ -81,6 +82,7 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   sessionDeliveryAckIds?: readonly string[];
   /** Continuation (karmaterminal): the returns an event turn consumes, each with its producing run. */
   inputDeliveries?: readonly { deliveryId: string; sourceRunId?: string }[];
+  externalReply?: ExternalReplyReference;
   replyToId?: string;
   replyToPreview?: { text: string; senderLabel?: string | null } | null;
   senderIsOwner?: boolean;

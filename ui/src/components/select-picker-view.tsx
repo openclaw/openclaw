@@ -53,7 +53,10 @@ export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
   host: HTMLElement;
   renderers?: {
-    trigger?: (attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>) => JSX.Element;
+    trigger?: (
+      attributes: Accessor<JSX.ButtonHTMLAttributes<HTMLButtonElement>>,
+      triggerRef: (element: HTMLButtonElement) => void,
+    ) => JSX.Element;
     option?: (
       attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>,
       option: Accessor<Option>,
@@ -521,8 +524,9 @@ export function PickerContent<Option extends PickerOption>(props: {
       </Show>
     );
   };
+  // Keep this out of the spread attributes: a pending save can delay a spread ref past onSettled.
+  const triggerRef = (element: HTMLButtonElement) => (trigger = element);
   const triggerAttributes = (): JSX.ButtonHTMLAttributes<HTMLButtonElement> => ({
-    ref: (element) => (trigger = element),
     onKeyDown: handleKeydown,
     "data-menu-trigger": id,
     id: triggerId(),
@@ -546,13 +550,14 @@ export function PickerContent<Option extends PickerOption>(props: {
         when={props.renderers?.trigger}
         fallback={
           <PickerTriggerContent
+            triggerRef={triggerRef}
             attributes={triggerAttributes}
             selected={selected}
             params={props.params}
           />
         }
       >
-        {(render) => <>{render()(triggerAttributes)}</>}
+        {(render) => <>{render()(triggerAttributes, triggerRef)}</>}
       </Show>
       <div
         {...menu.content()}
