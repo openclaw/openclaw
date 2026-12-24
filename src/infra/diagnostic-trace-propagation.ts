@@ -1,6 +1,8 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   formatDiagnosticTraceparent,
+  freezeDiagnosticTraceContext,
+  getActiveDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
@@ -91,6 +93,28 @@ export function prepareDiagnosticTracePropagation(
   }
 }
 
+function resolveExportedTraceContext(
+  bridge: RegisteredDiagnosticTracePropagationBridge,
+  traceContext: DiagnosticTraceContext,
+): DiagnosticTraceContext | undefined {
+  try {
+    return bridge.resolveTraceContext(traceContext);
+  } catch (error) {
+    console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
+    return undefined;
+  }
+}
+
+export function getActivePropagatedDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  const active = getActiveDiagnosticTraceContext();
+  if (!bridge || !active) {
+    return undefined;
+  }
+  const exported = resolveExportedTraceContext(bridge, active);
+  return exported && freezeDiagnosticTraceContext(exported);
+}
+
 export function formatPropagatedDiagnosticTraceparent(
   traceContext: DiagnosticTraceContext | undefined,
 ): string | undefined {
@@ -101,14 +125,7 @@ export function formatPropagatedDiagnosticTraceparent(
   if (!bridge) {
     return formatDiagnosticTraceparent(traceContext);
   }
-  let propagated: DiagnosticTraceContext | undefined;
-  try {
-    propagated = bridge.resolveTraceContext(traceContext);
-  } catch (error) {
-    console.error(`[diagnostic-trace-propagation] resolve error: ${String(error)}`);
-    return undefined;
-  }
-  return formatDiagnosticTraceparent(propagated);
+  return formatDiagnosticTraceparent(resolveExportedTraceContext(bridge, traceContext));
 }
 
 export function resetDiagnosticTracePropagationForTest(): void {
