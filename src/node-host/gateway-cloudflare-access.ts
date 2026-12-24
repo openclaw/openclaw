@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  coerceSecretRef,
   normalizeRequiredSecretInput,
   normalizeSecretInputString,
   type SecretInput,
@@ -63,6 +64,56 @@ export function nodeHostCloudflareAccessConfigFromEnv(
     clientId: { source: "env", provider: "default", id: CF_ACCESS_CLIENT_ID_ENV },
     clientSecret: { source: "env", provider: "default", id: CF_ACCESS_CLIENT_SECRET_ENV },
   };
+}
+
+export function retainNodeHostCloudflareAccessEnv(params: {
+  value: NodeHostCloudflareAccessConfig;
+  gateway: { host: string; port: number; contextPath?: string; tlsFingerprint?: string };
+  environment: Record<string, string | undefined>;
+  installed: { programArguments: string[]; environment?: Record<string, string | undefined> };
+}): void {
+  const args = params.installed.programArguments;
+  const endpoint = ["--host", params.gateway.host, "--port", String(params.gateway.port), "--tls"];
+  if (params.gateway.tlsFingerprint) {
+    endpoint.push("--tls-fingerprint", params.gateway.tlsFingerprint);
+  }
+  if (params.gateway.contextPath) {
+    endpoint.push("--context-path", params.gateway.contextPath);
+  }
+  const run = args.findIndex((arg, index) => arg === "node" && args[index + 1] === "run");
+  if (run < 0 || !endpoint.every((arg, index) => args[run + 2 + index] === arg)) {
+    return;
+  }
+  // Only accept the non-routing suffix emitted by resolveNodeProgramArguments.
+  // A display name may itself look like a flag.
+  for (let i = run + 2 + endpoint.length; i < args.length; i++) {
+    const arg = args[i]!;
+    if (["--node-id", "--display-name", "--commands"].includes(arg)) {
+      if (++i >= args.length) {
+        return;
+      }
+    } else if (
+      ![
+        "--share-installed-apps",
+        "--no-share-installed-apps",
+        "--all-commands",
+        "--auth-from-env",
+      ].includes(arg)
+    ) {
+      return;
+    }
+  }
+  for (const input of [params.value.clientId, params.value.clientSecret]) {
+    const ref = coerceSecretRef(input);
+    if (
+      ref?.source === "env" &&
+      (ref.id === CF_ACCESS_CLIENT_ID_ENV || ref.id === CF_ACCESS_CLIENT_SECRET_ENV)
+    ) {
+      params.environment[ref.id] ??= normalizeSecretInputString(
+        params.installed.environment?.[ref.id],
+      );
+    }
+  }
 }
 
 export async function resolveNodeHostCloudflareAccess(params: {

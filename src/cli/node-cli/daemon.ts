@@ -59,6 +59,7 @@ import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
 import { defaultNodeHostGatewayTls } from "../../node-host/gateway-candidate-connection.js";
+import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -500,6 +501,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_TOKEN;
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
+  }
+  if (systemd && cloudflareAccess && existingManagedCommand && serviceTls === true) {
+    retainNodeHostCloudflareAccessEnv({
+      value: cloudflareAccess,
+      gateway: { host, port, contextPath, tlsFingerprint: serviceTlsFingerprint },
+      environment,
+      installed: existingManagedCommand,
+    });
   }
   const installedCaSource =
     existingManagedCommand?.environmentValueSources?.NODE_EXTRA_CA_CERTS ?? "inline";

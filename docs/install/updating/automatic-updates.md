@@ -120,6 +120,8 @@ On Linux, the node keeps a proxy you set in the shell with `OPENCLAW_PROXY_URL`.
 
 To stop using the [proxy](/security/network-proxy), first remove `proxy.proxyUrl` from config and `OPENCLAW_PROXY_URL` from the state directory's `.env` if present. If you use the default state directory, also remove `OPENCLAW_PROXY_URL` from `~/.config/openclaw/gateway.env` if present. Then clear the service's saved value with `OPENCLAW_PROXY_URL= npx -y openclaw@latest node install --force`.
 
+On Linux, reinstalling a managed node keeps the Cloudflare Access environment values still referenced by the saved Gateway for the same TLS host, port, certificate pin, and context path. Values supplied in the shell take precedence.
+
 ## Auto-updater
 
 Gateway automatic updates are off by default. Enable them in
