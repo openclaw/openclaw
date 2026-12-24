@@ -18,6 +18,7 @@ import {
   readCacheTtlCheckpoint,
   type CacheTtlCheckpoint,
 } from "../embedded-agent-runner/cache-ttl-checkpoint.js";
+import { findSessionForkTurn } from "../session-fork-requester.js";
 import { readSessionForkTurn, runSessionFork } from "../session-fork-run.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
@@ -968,4 +969,79 @@ it("finds the latest message for a fork when compaction kept no messages", async
       await SessionManager.readModelContextForkFactsAsync(scope, { forkRead: "latest-message" }),
     ).toMatchObject({ latestMessageId: anchor.entryId });
   });
+});
+
+it("finds the turn of a fork when a compaction cut through it", async () => {
+  await withHistory("fork-split-turn", async ({ scope, source, verifyRead }) => {
+    // Long enough to be stored compressed, which keeps the sender and model only in the full row.
+    const long = "Long task ".repeat(400);
+    const ask = (text: string, meta: Record<string, unknown>) =>
+      source.appendMessageAsync(Object.assign(makeUserMessage(text, 1), { __openclaw: meta }));
+    const reply = (text: string, model = "test-model", provider = "openai") =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text }], provider, model });
+    await ask("Earlier question", { senderId: "earlier" });
+    await source.appendMessageAsync(reply("Earlier answer", "earlier-model"));
+    await ask(long, {
+      requesterOrigin: { messageProvider: "slack", groupId: "group", senderId: "asker" },
+    });
+    await source.appendMessageAsync(reply(long));
+    await ask("Also check this", { senderId: "steerer", steerTargetRunId: "run" });
+    const kept = await source.appendCustomEntryAsync("test.kept", {});
+    await source.appendCompactionAsync("Earlier work summarized", kept, 100);
+    const hidden = { excludeFromContext: true };
+    await source.appendMessageAsync(
+      Object.assign(makeUserMessage("/status", 1), hidden, { __openclaw: { senderId: "other" } }),
+    );
+    await source.appendMessageAsync(Object.assign(reply("Status", "status-model"), hidden));
+    const { anchor } = await source.appendMessageWithTranscriptAnchorAsync(
+      reply("Posted notice", "delivery-mirror", "openclaw"),
+    );
+    assert(anchor);
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", path: scope.storePath });
+    const compressed = db.prepare(
+      "SELECT count(*) AS count FROM transcript_events WHERE session_id = ? AND event_zstd IS NOT NULL",
+    );
+    expect(compressed.get(scope.sessionId)).toEqual({ count: 2 });
+    await verifyRead(async () => {
+      expect(await readSessionForkTurn(anchor)).toEqual({
+        model: { provider: "openai", model: "test-model" },
+        requester: {
+          messageProvider: "slack",
+          messageChannel: "slack",
+          groupId: "group",
+          senderId: "asker",
+        },
+      });
+    });
+  });
+});
+
+it("does not look for a fork's turn behind a reset", async () => {
+  await withHistory("fork-turn-reset", async ({ scope, source }) => {
+    const reply = (text: string) =>
+      makeAgentAssistantMessage({ content: [{ type: "text", text }] });
+    await source.appendMessageAsync(
+      Object.assign(makeUserMessage("Before the reset", 1), {
+        __openclaw: { senderId: "before-reset" },
+      }),
+    );
+    const openedBefore = SessionManager.open(scope);
+    await SessionManager.open(scope).appendResetBoundaryAsync("new");
+    await openedBefore.appendMessageAsync(reply("Late reply"));
+    const { anchor } = await SessionManager.open(scope).appendMessageWithTranscriptAnchorAsync(
+      reply("Notice"),
+    );
+    assert(anchor);
+    expect(await readSessionForkTurn(anchor)).toBeUndefined();
+  });
+});
+
+it("never takes a fork's turn from a message hidden from the context", () => {
+  // PostgreSQL cannot read the mark of a row that holds an escaped NUL, so its query returns the row.
+  const message = Object.assign(makeUserMessage("/status \u0000", 1), {
+    excludeFromContext: true,
+    __openclaw: { senderId: "other" },
+  });
+  const entry = { type: "message" as const, id: "hidden", parentId: null, timestamp: "", message };
+  expect(findSessionForkTurn([entry])).toBeUndefined();
 });
