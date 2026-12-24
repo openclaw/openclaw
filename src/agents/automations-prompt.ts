@@ -9,7 +9,7 @@ const AUTOMATIONS_PROMPT_LIMIT = 200;
 const AUTOMATION_PURPOSE_MAX_CHARS = 300;
 
 const AUTOMATIONS_GUIDANCE =
-  "The user's active automations and why each one exists. When the user says something that changes the plan behind one, take care of it in the same reply and tell them what you did. If its purpose lives on in a changed form, update it to match, including its description. If its purpose is gone, turn it off with enabled:false. Leave the rest as they are, and mention them only when relevant.";
+  'The user\'s active automations, each with its id and why it exists. When the user says something that changes the plan behind one, take care of it in the same reply and tell them what you did. If its purpose lives on in a changed form, get it and update whatever no longer fits, description included: automations {"action":"update","jobId":"<id>","job":{<changed fields>}}. If its purpose is gone, turn it off with "job":{"enabled":false}. Leave the rest as they are, and mention them only when relevant.';
 
 const log = createSubsystemLogger("agents/automations-prompt");
 
@@ -50,7 +50,7 @@ export async function prepareAutomationsPrompt(params: {
         promptLine(job.description?.trim() || task),
         AUTOMATION_PURPOSE_MAX_CHARS,
       );
-      return `- ${promptLine(job.name)} [${job.id}]${purpose ? `: ${purpose}` : ""}`;
+      return `## Automation: ${promptLine(job.name)} [${job.id}]\nPurpose: ${purpose || "not recorded"}`;
     });
     const hidden = jobs.length - rows.length;
     return [
