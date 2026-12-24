@@ -334,6 +334,10 @@ describe("renderAgentChannels", () => {
   });
 
   function renderChannelStatus(accounts: ChannelAccountSnapshot[] | undefined, partial = false) {
+    const channelAccounts: Record<string, ChannelAccountSnapshot[]> = {};
+    if (accounts) {
+      channelAccounts.discord = accounts;
+    }
     const container = document.createElement("div");
     mountSolid(
       AgentChannels,
@@ -355,7 +359,7 @@ describe("renderAgentChannels", () => {
             channelLabels: { discord: "Discord" },
             channels: {},
             partial,
-            channelAccounts: accounts ? { discord: accounts } : {},
+            channelAccounts,
             channelDefaultAccountId: { discord: "default" },
           },
           channelsRead: null,
