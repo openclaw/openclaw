@@ -234,7 +234,7 @@ export function resolveCpuTensorChecks(
     return settings;
   }
   const defaults = settingsFor("*", sections.get("*"));
-  const namedDefault = header + (sections.get("default") ?? "");
+  const namedDefault = sections.get("default") ?? header;
   if ([...namedDefault.matchAll(PRESET_SETTING_PATTERN)].some(([, key]) => key !== "version")) {
     sections.set("default", namedDefault);
   } else {

@@ -299,9 +299,35 @@ describe("llama.cpp managed setup", () => {
     const ctx = authContext(true);
     requestUnconfiguredLocalMemory(ctx);
     const result = await runLlamaCppSetup(ctx);
-    expectConfirmation(ctx, "using AMD Vulkan");
+    expectConfirmation(ctx, "using the AMD Vulkan runtime");
     expectPrepared({ asset: expect.objectContaining({ backend: "vulkan" }) });
     expect(result.defaultModel).toBe("llama-cpp/qwen3.5-9b-q4_k_m");
+  });
+
+  it("explains that a cached model's preset can prevent Vulkan offload", async () => {
+    useRadeon();
+    const ctx = authContext(true);
+    const provider = providerFor(ctx.config);
+    const service = localService();
+    provider.localService = service;
+    provider.models = [makeModel("chat", { params: { modelPath } })];
+    await fs.writeFile(modelPath, "GGUF");
+    await fs.writeFile(
+      service.args[1],
+      `version = 1\n[chat]\nmodel = ${modelPath}\ngpu-layers = 0\n`,
+    );
+
+    await runLlamaCppSetup(ctx);
+
+    expect(ctx.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: expect.stringMatching(/Vulkan runtime.*presets.*prevent GPU offload/u),
+      }),
+    );
+    expectPrepared({
+      asset: expect.objectContaining({ backend: "vulkan" }),
+      chatModel: expect.objectContaining({ id: "chat", path: modelPath }),
+    });
   });
 
   it.each<{ inherited: string; env: Record<string, string>; prompt: RegExp }>([

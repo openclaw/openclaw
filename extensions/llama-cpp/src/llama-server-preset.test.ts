@@ -357,6 +357,11 @@ it("checks named default options as a worker, not as defaults for other models",
   );
 });
 
+it("replaces the implicit default worker when an explicit [default] follows", () => {
+  const preset = "device = Vulkan0\not = stale=Vulkan0\n[default]\nmodel = /chat.gguf\n";
+  expect(resolveCpuTensorChecks(preset)).toEqual([]);
+});
+
 it("checks inherited CPU options only where a model still uses them", () => {
   const preset = [
     "version = 1",

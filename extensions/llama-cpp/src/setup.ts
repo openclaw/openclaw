@@ -371,7 +371,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       const useVulkan = await ctx.prompter.confirm({
         message: offloadLimits.length
           ? `${offloadLimits.join(" ")} Keep ${offloadLimits.length === 1 ? "this setting" : "these settings"} and select the Vulkan runtime anyway?`
-          : "Use the verified Vulkan runtime for llama.cpp on this AMD GPU instead of CPU? Requires a working Vulkan driver.",
+          : "Use the verified Vulkan runtime for llama.cpp? A working AMD Vulkan driver is required. Model presets and other settings can limit or prevent GPU offload.",
         initialValue: previous?.backend === "vulkan",
       });
       if (useVulkan) {
@@ -391,7 +391,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     cpu: "the CPU",
     metal: "Apple Metal",
     cuda: "NVIDIA CUDA",
-    vulkan: offloadLimits.length ? "the AMD Vulkan runtime with GPU offload limits" : "AMD Vulkan",
+    vulkan: "the AMD Vulkan runtime",
   }[asset.backend];
   const candidates = await configuredCandidates(ctx.config);
   async function chatPlan(

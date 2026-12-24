@@ -14,6 +14,7 @@ import {
 } from "openclaw/plugin-sdk/archive";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
+import { pathEntryExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -709,13 +710,20 @@ async function installLlamaServer(
     }
     options.signal?.throwIfAborted();
     await fsp.chmod(extractedCommand, 0o755);
+    const service = options.localService;
+    const stagedOptions =
+      service?.cwd &&
+      path.relative(service.cwd, installDir) === "" &&
+      !(await pathEntryExists(installDir))
+        ? { ...options, localService: { ...service, cwd: extractedRoot } }
+        : options;
     if (windowsRuntimeDependencies.length > 0) {
       let version: string;
       try {
         version = await queryServerVersion(
           extractedCommand,
           options.signal,
-          resolveServerLaunch(options),
+          resolveServerLaunch(stagedOptions),
         );
       } catch (startupError) {
         options.signal?.throwIfAborted();
@@ -731,7 +739,7 @@ async function installLlamaServer(
           version = await queryServerVersion(
             extractedCommand,
             options.signal,
-            resolveServerLaunch(options),
+            resolveServerLaunch(stagedOptions),
           );
         } catch (retryError) {
           options.signal?.throwIfAborted();
@@ -739,9 +747,9 @@ async function installLlamaServer(
         }
       }
       validateServerVersionOutput(extractedCommand, version);
-      await validateServerDevices(extractedCommand, asset, options);
+      await validateServerDevices(extractedCommand, asset, stagedOptions);
     } else {
-      await validateInstalledServer(extractedCommand, asset, options);
+      await validateInstalledServer(extractedCommand, asset, stagedOptions);
     }
     await fsp.mkdir(path.dirname(installDir), { recursive: true });
     options.signal?.throwIfAborted();

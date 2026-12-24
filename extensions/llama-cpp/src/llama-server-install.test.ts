@@ -308,6 +308,7 @@ async function archiveFixture(
   mocks.resolveLlamaCppDataDir.mockReturnValue(destDir);
   mockDownload(bytes);
   mockCommand(() => pinnedVersion);
+  const verifiedAsset = { ...asset, sha256: digest(bytes) };
   const installDir = path.join(destDir, LLAMA_SERVER_RELEASE, "win32-x64");
   const command = path.join(installDir, asset.executable);
   return {
@@ -315,7 +316,8 @@ async function archiveFixture(
     destDir,
     command,
     installDir,
-    install: () => ensureLlamaServerInstalled({ asset: { ...asset, sha256: digest(bytes) } }),
+    asset: verifiedAsset,
+    install: () => ensureLlamaServerInstalled({ asset: verifiedAsset }),
   };
 }
 
@@ -861,6 +863,41 @@ describe("downloadVerifiedFile", () => {
 });
 
 describe("ensureLlamaServerInstalled", () => {
+  it.each([
+    ["cpu", false],
+    ["vulkan", false],
+    ["vulkan", true],
+  ] as const)(
+    "validates the staged %s runtime when the service cwd exists: %s",
+    async (backend, existing) => {
+      const fixture = await archiveFixture();
+      const asset = { ...fixture.asset, backend };
+      const { command, installDir } = resolveManagedLlamaServerPaths(asset);
+      const localService = { command, cwd: installDir, env: { GGML_VK_VISIBLE_DEVICES: "0" } };
+      mockCommand(async (file, args, { cwd, env }) => {
+        assert.ok(cwd);
+        await fs.access(cwd);
+        assert.equal(cwd, existing ? installDir : path.dirname(file));
+        expect(env?.GGML_VK_VISIBLE_DEVICES).toBe("0");
+        return args[0] === "--list-devices"
+          ? "Vulkan0: AMD Radeon RX 7900 (24576 MiB, 24000 MiB free)"
+          : pinnedVersion;
+      });
+
+      if (existing) {
+        await fs.mkdir(installDir, { recursive: true });
+      }
+      await expect(ensureLlamaServerInstalled({ asset, localService })).resolves.toEqual({
+        command,
+      });
+      await expectFile(command, "binary");
+      expect(localService.cwd).toBe(installDir);
+      expect(mocks.execFile.mock.calls.map(([, args]) => args[0])).toEqual(
+        backend === "vulkan" ? ["--version", "--list-devices"] : ["--version"],
+      );
+    },
+  );
+
   it("checks the preserved service environment before switching from Vulkan to CPU", async () => {
     const asset = selectLlamaServerAsset("linux", "x64");
     const command = await createInstalledServer(asset);
