@@ -256,6 +256,21 @@ Anthropic is unreachable, it uses its built-in list.
 
 <a id="safety-refusal-fallback-claude-opus-sonnet-5-5-and-fable" />
 
+## Streaming output for Claude 5 models
+
+For Anthropic Messages requests to Claude 5 models (every 5.x Opus, Sonnet,
+Haiku, Fable, and Mythos model), OpenClaw holds streamed text and thinking until
+Anthropic returns the final stop reason, then delivers them together. A
+mid-stream safety refusal therefore never exposes partial text.
+
+- This applies to every auth method, including token and OAuth logins. It is
+  separate from the [safety refusal fallback](#safety-refusal-fallback), which
+  only API-key requests use.
+- Chat clients see no progressive text for these models. The first text
+  arrives when the answer is complete, so a higher thinking effort means a
+  longer wait before anything appears.
+- There is no setting to turn it off. Earlier Claude models stream as usual.
+
 ## Safety refusal fallback
 
 <Warning>
