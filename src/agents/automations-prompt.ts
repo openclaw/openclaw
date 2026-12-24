@@ -71,6 +71,7 @@ export async function preparePrivateChatAudience(params: {
     ),
   ];
   const ownerProfileIds = new Set<string>([GATEWAY_OWNER_PROFILE_ID]);
+  const ownerSenders = new Map<string | null | undefined, string>();
   const strangers = new Set<string>();
   for (const sender of senders) {
     const channel = "pluginId" in sender ? sender.pluginId : undefined;
@@ -96,13 +97,19 @@ export async function preparePrivateChatAudience(params: {
         ))
     ) {
       hasOwner = true;
+      if ((ownerSenders.get(channel) ?? senderId) !== senderId) {
+        strangers.add(JSON.stringify([channel, senderId]));
+      }
+      ownerSenders.set(channel, senderId);
       if (link) {
         ownerProfileIds.add(link.profileId);
-        named.delete(link.profileId);
       }
     } else if (!link) {
       strangers.add(JSON.stringify([channel, senderId]));
     }
+  }
+  if (ownerProfileIds.size === 2) {
+    ownerProfileIds.forEach((id) => named.delete(id));
   }
   const people = named.size + strangers.size + (hasOwner ? 1 : 0);
   if (people > 1) {

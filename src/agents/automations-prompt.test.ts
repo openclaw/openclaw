@@ -13,7 +13,9 @@ const job = (id: string, createdAtMs: number, extra: Record<string, unknown> = {
   ...extra,
 });
 
-const config = { commands: { ownerAllowFrom: ["telegram:1", "account:discord:work:1"] } };
+const config = {
+  commands: { ownerAllowFrom: ["telegram:1", "telegram:3", "account:discord:work:1"] },
+};
 const telegram = (id: string, senderKind: "human" | "bot" = "human") => ({
   identity: {
     type: "observation" as const,
@@ -95,6 +97,11 @@ it.each([
   {
     name: "the owner of one bot account writing to another",
     chat: { account: { channel: "discord", accountId: "home" }, participants: [discord("1")] },
+    expected: undefined,
+  },
+  {
+    name: "two owners",
+    chat: { participants: [telegram("1"), telegram("3")] },
     expected: undefined,
   },
   {
