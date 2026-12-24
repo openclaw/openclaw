@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { HOME_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
+import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import {
   createControlUiE2eSuite,
   createControlUiE2eContextOptions,
@@ -208,6 +209,56 @@ suite.define(() => {
       );
     },
   );
+
+  it("fits the affected conversation when Panels opens in a side-by-side split", async () => {
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), viewport: { width: 1900, height: 878 } },
+      async ({ page }) => {
+        const keys = ["agent:main:split-left", "agent:main:split-right"];
+        await seedChatSettings(page, suite.server.baseUrl, {
+          chatSplitLayout: {
+            activePaneId: "p1",
+            columns: keys.map((sessionKey, index) => ({
+              id: `c${index + 1}`,
+              paneWeights: [1],
+              panes: [{ id: `p${index + 1}`, sessionKey }],
+            })),
+            columnWeights: [0.5, 0.5],
+          },
+        });
+        await installMockGateway(page, {
+          sessionKey: keys[0],
+          sessions: keys.map((key) => ({
+            key,
+            label: key === keys[0] ? "Left" : "Right",
+            kind: "direct",
+            updatedAt: 1,
+          })),
+          featureMethods: ["chat.metadata", "chat.startup", "chat.history", "chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, keys[0]));
+        const left = page.locator(".chat-split-view__cell").first();
+        await left.locator(".agent-chat__composer-shell").waitFor();
+        await openSidebarFromRail(page);
+
+        const toggle = left.locator(".chat-pane__panels-toggle").first();
+        await toggle.click();
+        await left.locator(".sidebar-region--side-visible").waitFor();
+        await expectSidebar(page, "collapsed");
+        await expect
+          .poll(() =>
+            left
+              .locator(".sidebar-region__primary")
+              .first()
+              .evaluate((column) => column.getBoundingClientRect().width),
+          )
+          .toBeGreaterThanOrEqual(400);
+
+        await toggle.click();
+        await expectSidebar(page, "open");
+      },
+    );
+  });
 
   it("keeps a sidebar the user collapsed closed when the window widens", async () => {
     await suite.withPage(
