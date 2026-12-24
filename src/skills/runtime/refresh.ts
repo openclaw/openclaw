@@ -341,52 +341,49 @@ function startScan(): Scan {
     );
     const currentObservations: Source[] = [];
     const recovered: Source[] = [];
-    const applyResult = (result: SkillsDiscoveryResult, covering: boolean) => {
+    const applyResult = (result: SkillsDiscoveryResult) => {
       const source = state.sources.get(result.key)!;
       if (source.fingerprint !== undefined && source.fingerprint !== result.fingerprint) {
         changed.add(source.workspaceDir);
       }
-      if (!covering) {
-        const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
-        const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
-        const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
-        const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
-        if (contentChanged) {
-          const peers =
-            current && stamp !== undefined && !source.sources && !source.unavailable
-              ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
-              : [];
-          if (
-            peers.length === 0 ||
-            peers.some(
-              (peer) =>
-                peer.unavailable ||
-                peer.syncedContentVersion !== resourceVersion ||
-                peer.syncedContentDigest !== digest ||
-                peer.syncedContentStamp !== stamp ||
-                peer.fingerprint !== result.fingerprint,
-            )
-          ) {
-            syncedContentChanged.add(source.workspaceDir);
-          }
-        }
+      const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
+      const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
+      const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
+      const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+      if (contentChanged) {
+        const peers =
+          current && stamp !== undefined && !source.sources && !source.unavailable
+            ? previouslyObserved.filter((peer) => peer.workspaceDir === source.workspaceDir)
+            : [];
         if (
-          current &&
-          stamp !== undefined &&
-          (contentChanged ||
-            (source.syncedContentStamp === stamp &&
-              source.syncedContentVersion === resourceVersion))
+          peers.length === 0 ||
+          peers.some(
+            (peer) =>
+              peer.unavailable ||
+              peer.syncedContentVersion !== resourceVersion ||
+              peer.syncedContentDigest !== digest ||
+              peer.syncedContentStamp !== stamp ||
+              peer.fingerprint !== result.fingerprint,
+          )
         ) {
-          currentObservations.push(source);
-        } else {
-          source.syncedContentVersion = undefined;
+          syncedContentChanged.add(source.workspaceDir);
         }
-        source.syncedContentDigest = digest;
-        source.syncedContentStamp = stamp;
-        if (source.unavailable) {
-          source.unavailable = false;
-          recovered.push(source);
-        }
+      }
+      if (
+        current &&
+        stamp !== undefined &&
+        (contentChanged ||
+          (source.syncedContentStamp === stamp && source.syncedContentVersion === resourceVersion))
+      ) {
+        currentObservations.push(source);
+      } else {
+        source.syncedContentVersion = undefined;
+      }
+      source.syncedContentDigest = digest;
+      source.syncedContentStamp = stamp;
+      if (source.unavailable) {
+        source.unavailable = false;
+        recovered.push(source);
       }
       if (result.plan && source.selection.plan) {
         const input = source.selection.plan.input;
@@ -415,15 +412,15 @@ function startScan(): Scan {
         // A newer edit landed while this scan ran, so this result is stale
         // relative to that edit but still covers the generation readers are
         // settling against. Publish it through the normal commit path
-        // (plan cache, watches) instead of leaving the prior catalog in
+        // (plan cache, watches, supporting-file digests) instead of leaving the prior catalog in
         // place; dirty stays set so the follow-up scan still runs and
         // replaces it. Results from a superseded refresh epoch are dropped.
         if (scan.refreshEpoch === state.refreshEpoch) {
-          applyResult(result, true);
+          applyResult(result);
         }
         continue;
       }
-      applyResult(result, false);
+      applyResult(result);
     }
     while (state.plans.size > MAX_SOURCES) {
       state.plans.delete(state.plans.keys().next().value!);
