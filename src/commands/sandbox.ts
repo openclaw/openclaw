@@ -183,6 +183,7 @@ export async function sandboxRecreateCommand(
         onStatusError: selected.runtime
           ? undefined
           : (entry: Pick<SandboxContainerInfo, "containerName">, error: unknown) => {
+              assertCurrent();
               statusErrors.set(entry.containerName, error);
             },
       };
