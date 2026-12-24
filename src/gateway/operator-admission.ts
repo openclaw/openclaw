@@ -320,6 +320,33 @@ export async function assertSignInRemains(
   }
 }
 
+export async function assertProfileSignInRemains(
+  profileId: string,
+  context: OperatorAdmissionContext,
+): Promise<void> {
+  if (profileId === GATEWAY_OWNER_PROFILE_ID) {
+    return;
+  }
+  const identity = await prepareUserProfileIdentity(profileId);
+  try {
+    await assertSignInRemains(identity, context, undefined);
+  } finally {
+    identity.release();
+  }
+}
+
+export async function assertRoleOnlySignInRemains(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  context: OperatorAdmissionContext,
+): Promise<void> {
+  if (authority?.roleOnly) {
+    await assertProfileSignInRemains(
+      authority.profileId,
+      context.resolveGatewayContext?.() ?? context,
+    );
+  }
+}
+
 export async function prepareOperatorAdmission(
   facts: Facts,
   context: OperatorAdmissionContext,
@@ -840,6 +867,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         (device && paired && publicKey ? { deviceId: device.deviceId, key: publicKey } : undefined),
       deviceScopeCeiling: live?.deviceScopeCeiling,
       authPolicy: source,
+      roleOnly: facts.kind === "person" || live?.roleOnly,
       sharedGeneration: capturedSharedGeneration,
       ingress: live?.ingress,
       scopes,
