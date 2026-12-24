@@ -373,13 +373,15 @@ export async function downloadVerifiedFile(params: {
   }
 }
 
+type ServerLaunch = { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals };
+
 export async function runServerCommand(
   command: string,
   args: string[],
   signal?: AbortSignal,
   timeoutMs = PROBE_TIMEOUT_MS,
   formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
-  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
+  launch?: ServerLaunch,
 ): Promise<string> {
   return await new Promise((resolve, reject) => {
     if (launch) {
@@ -424,26 +426,12 @@ function formatRuntimeDependencyError(error: unknown): Error {
   return formatLlamaServerRuntimeError(error);
 }
 
-function runServerProbe(
+export function queryServerVersion(
   command: string,
-  flag: "--version" | "--list-devices",
-  { signal, localService }: LlamaServerInstallOptions,
+  signal?: AbortSignal,
+  launch?: ServerLaunch,
 ): Promise<string> {
-  const launch = localService
-    ? {
-        cwd: localService.cwd,
-        env: { ...process.env, ...localService.env },
-        killSignal: "SIGKILL" as const,
-      }
-    : undefined;
-  return runServerCommand(
-    command,
-    [flag],
-    signal,
-    flag === "--version" ? VERSION_TIMEOUT_MS : PROBE_TIMEOUT_MS,
-    undefined,
-    launch,
-  );
+  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS, undefined, launch);
 }
 
 function validateServerVersionOutput(command: string, version: string): void {
@@ -468,6 +456,18 @@ function hasUnambiguousRadeon(devices: string): boolean {
   );
 }
 
+function resolveServerLaunch({
+  localService,
+}: LlamaServerInstallOptions): ServerLaunch | undefined {
+  return localService
+    ? {
+        cwd: localService.cwd,
+        env: { ...process.env, ...localService.env },
+        killSignal: "SIGKILL",
+      }
+    : undefined;
+}
+
 async function validateServerDevices(
   command: string,
   asset: LlamaServerAsset,
@@ -476,7 +476,14 @@ async function validateServerDevices(
   if (asset.backend !== "cuda" && asset.backend !== "vulkan") {
     return;
   }
-  const devices = await runServerProbe(command, "--list-devices", options);
+  const devices = await runServerCommand(
+    command,
+    ["--list-devices"],
+    options.signal,
+    undefined,
+    undefined,
+    resolveServerLaunch(options),
+  );
   if (asset.backend === "vulkan" && !hasUnambiguousRadeon(devices)) {
     throw new Error(
       "Managed AMD Vulkan requires exactly one Vulkan device, an AMD Radeon. Check the driver, render device permissions, and localService.env, or rerun setup and choose CPU.",
@@ -494,7 +501,10 @@ async function validateInstalledServer(
   asset: LlamaServerAsset,
   options: LlamaServerInstallOptions,
 ): Promise<void> {
-  validateServerVersionOutput(command, await runServerProbe(command, "--version", options));
+  validateServerVersionOutput(
+    command,
+    await queryServerVersion(command, options.signal, resolveServerLaunch(options)),
+  );
   await validateServerDevices(command, asset, options);
 }
 
@@ -702,7 +712,11 @@ async function installLlamaServer(
     if (windowsRuntimeDependencies.length > 0) {
       let version: string;
       try {
-        version = await runServerProbe(extractedCommand, "--version", options);
+        version = await queryServerVersion(
+          extractedCommand,
+          options.signal,
+          resolveServerLaunch(options),
+        );
       } catch (startupError) {
         options.signal?.throwIfAborted();
         try {
@@ -714,7 +728,11 @@ async function installLlamaServer(
           throw formatVcRuntimeFallbackError(startupError, stagingError);
         }
         try {
-          version = await runServerProbe(extractedCommand, "--version", options);
+          version = await queryServerVersion(
+            extractedCommand,
+            options.signal,
+            resolveServerLaunch(options),
+          );
         } catch (retryError) {
           options.signal?.throwIfAborted();
           throw formatVcRuntimeFallbackError(startupError, retryError);
