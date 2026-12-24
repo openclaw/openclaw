@@ -569,7 +569,6 @@ export async function acquireGatewayLock(
               error.transientSchemaRetry(schemaDeadline - now(), pollIntervalMs)
             );
           }
-          // A Gateway keeps ownership until it stops; the caller routes to it instead of waiting.
           if (
             role === "agent-embedded" &&
             error.holder &&
