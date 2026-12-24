@@ -50,7 +50,12 @@ export function createWorkboardSqliteStores(options: {
       await pending.committed;
       activation.signal.throwIfAborted();
     }
-    return openWorker();
+    try {
+      return await openWorker();
+    } catch (error) {
+      worker = undefined;
+      throw error;
+    }
   };
   let sealed = false;
   let closing: Promise<void> | undefined;

@@ -142,6 +142,37 @@ describe("Workboard SQLite facade cleanup", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
+  it("shares a failed post-commit open and retries on the next request", async () => {
+    launcher("trial");
+    const failure = new Error("migration failed");
+    openEngineWorkerStore.mockRejectedValueOnce(failure);
+    const { stores, execute, close } = workerFixture();
+    execute.mockResolvedValue({ ok: true, value: [] });
+    try {
+      await stores.ready;
+      const failed = Promise.all(
+        [stores.cards.entries(), stores.cards.entries()].map((read) =>
+          expect(read).rejects.toBe(failure),
+        ),
+      );
+      process.emit("message", {
+        type: "openclaw.trial",
+        trial: { runId: "test-run", phase: "committed", outcome: { status: "succeeded" } },
+      });
+      await failed;
+      expect(openEngineWorkerStore).toHaveBeenCalledOnce();
+      expect(execute).not.toHaveBeenCalled();
+      await expect(Promise.all([stores.cards.entries(), stores.cards.entries()])).resolves.toEqual([
+        [],
+        [],
+      ]);
+      expect(openEngineWorkerStore).toHaveBeenCalledTimes(2);
+    } finally {
+      await stores.close();
+    }
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("closes with a read waiting on a trial and no launcher stop frame", async () => {
     launcher("trial");
     const store = WorkboardStore.openSqlite(workerModuleUrl);
