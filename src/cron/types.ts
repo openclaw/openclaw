@@ -98,6 +98,7 @@ export type CronDeliveryStatus = NonNullable<CronRunLogWireEntry["deliveryStatus
 export type CronWebhookDeliveryOutcome = {
   status: "delivered" | "not-delivered" | "unknown";
   error?: string;
+  rejected?: true;
 };
 
 export type CronDeliveryTraceTarget = NonNullable<CronDeliveryTrace["intended"]>;
