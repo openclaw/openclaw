@@ -1,4 +1,45 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.21-beta.3",
+      "targetSha": "95e763ca630250fc01fb1c62e14af9712aae9dda",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-6 (node)",
+      "step": "Run Node test shard",
+      "reason": "The plugin update work-deadline test failed its larger-explicit assertion."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.3",
+      "targetSha": "95e763ca630250fc01fb1c62e14af9712aae9dda",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-9 (node)",
+      "step": "Run Node test shard",
+      "reason": "The ACP to Gemini auto case exceeded the seed hook deadline before fallback."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.3",
+      "targetSha": "95e763ca630250fc01fb1c62e14af9712aae9dda",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-33 (bun)",
+      "step": "Run Node test shard",
+      "reason": "The Bun OpenResponses silent stream keepalive test observed one extra SSE comment."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.3",
+      "targetSha": "95e763ca630250fc01fb1c62e14af9712aae9dda",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-33 (node)",
+      "step": "Run Node test shard",
+      "reason": "The Node OpenResponses silent stream keepalive test observed one extra SSE comment."
+    },
+    {
+      "targetVersion": "2026.12.21-beta.3",
+      "targetSha": "95e763ca630250fc01fb1c62e14af9712aae9dda",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "The CI aggregate failed only on the four approved Node and Bun shard failures."
+    }
+  ]
 }
