@@ -36,7 +36,10 @@ async function documents(rows: SelectionRow[], signal: AbortSignal, failed?: Set
   const stores = new Map(
     rows.map((row) => [row.storeTarget.storePath, { target: row.storeTarget }]),
   );
-  const parts = await readSearchTexts(stores, rows, true, signal, failed);
+  const parts = await readSearchTexts(stores, rows, true, signal, failed).catch(() => {
+    signal.throwIfAborted();
+    throw new RelatedSearchError("documents");
+  });
   for (const [row, texts] of parts) {
     const title = sessionSearchTitle(row)?.slice(0, 256);
     if (title) {
@@ -55,6 +58,7 @@ export function createRelatedIndex(
 ) {
   const cache = new Map<string, Indexed>();
   const changed = new Set<string>();
+  let unreadable = new Set<string>();
   let full = true;
   let active: AbortController | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -67,6 +71,7 @@ export function createRelatedIndex(
     active = undefined;
     cache.clear();
     changed.clear();
+    unreadable.clear();
     full = true;
     failure = undefined;
   }
@@ -141,6 +146,7 @@ export function createRelatedIndex(
     active = new AbortController();
     const { signal } = active;
     failure = undefined;
+    unreadable.clear();
     try {
       const failed = new Set<string>();
       const pending = full ? Array.from(rows.keys()) : [];
@@ -177,9 +183,7 @@ export function createRelatedIndex(
       for (const key of failed) {
         changed.add(key);
       }
-      if (failed.size) {
-        failure = "documents";
-      }
+      unreadable = failed;
     } catch (error) {
       if (!signal.aborted) {
         failure = error instanceof RelatedSearchError ? error.reason : "documents";
@@ -189,7 +193,7 @@ export function createRelatedIndex(
       if (!signal.aborted) {
         active = undefined;
         if (full || changed.size) {
-          schedule(failure ? 30_000 : 0);
+          schedule(failure || unreadable.size ? 30_000 : 0);
         }
       }
     }
@@ -253,13 +257,17 @@ export function createRelatedIndex(
       clear();
     },
     async search(query: string, candidates: SelectionRow[], signal: AbortSignal) {
-      const indexing = () => !failure && Boolean(active || timer || full || changed.size);
+      const indexing = () =>
+        !failure &&
+        Boolean(
+          active || full || candidates.some(({ key }) => changed.has(key) && !unreadable.has(key)),
+        );
       if (!enabled() || !localEmbeddingsEnabled()) {
         return { rows: [], indexing: false };
       }
       const miss = () => {
-        if (failure && (full || candidates.some((row) => changed.has(row.key)))) {
-          throw new RelatedSearchError(failure);
+        if (failure || candidates.some(({ key }) => unreadable.has(key))) {
+          throw new RelatedSearchError(failure ?? "documents");
         }
         return { rows: [], indexing: indexing() };
       };

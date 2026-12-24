@@ -753,7 +753,7 @@ test("a failed chat store only prevents a complete miss in searches that include
     const key = await seed("main", "faucet", owner, "Leaking faucet", { displayName: undefined });
     const unavailable = await seed("work", "flowers", owner, "Garden");
     const read = projected.readSearchTexts;
-    vi.spyOn(projected, "readSearchTexts").mockImplementation(async (...args) => {
+    const reads = vi.spyOn(projected, "readSearchTexts").mockImplementation(async (...args) => {
       const result = await read(...args);
       for (const row of args[1]) {
         if (row.key === unavailable) {
@@ -779,6 +779,13 @@ test("a failed chat store only prevents a complete miss in searches that include
     expect((await find("dripping tap")).payload?.sessions).toMatchObject([
       { key, derivedTitle: "Leaking faucet" },
     ]);
+    sessionChanges.emit({ agentId: "main", sessionKey: key });
+    expect.soft((await find("plants", "main")).payload).toMatchObject({ indexing: true });
+    reads.mockRejectedValueOnce(new Error("History unavailable"));
+    expect(await find("dripping tap", "main")).toMatchObject({
+      ok: false,
+      error: { details: { relatedChats: "documents" } },
+    });
   });
 });
 
