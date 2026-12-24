@@ -19,8 +19,8 @@ import {
 } from "./state-format.js";
 import {
   assertReefIdentityMigrationComplete,
-  completedReefReviewToEvict,
   generateReefKeys,
+  ReefReviewCapacityError,
   reefReviewDecision,
 } from "./state-policy.js";
 import type { ReefKeys } from "./types.js";
@@ -29,7 +29,7 @@ export type ReefInboxCursorRecord = ReefIdentityBinding & { cursor: number };
 const REEF_INBOX_CURSOR_KEY = "current";
 type ReefReviewDecision = "none" | "pending" | { approved: boolean };
 
-export { ReefReviewCapacityError } from "./state-policy.js";
+export { ReefReviewCapacityError };
 
 export type ReefStateOperations = {
   "identity.generate": { input: undefined; output: ReefKeys };
@@ -63,9 +63,16 @@ export function requestReefReview(
       ? undefined
       : { approved: current.approved, approvalDigest: key };
   }
-  const evicted = completedReefReviewToEvict(tx.entries<ReefReviewRecord>(store), maxEntries);
-  if (evicted !== undefined) {
-    tx.delete(store, evicted);
+  const entries = tx.entries<ReefReviewRecord>(store);
+  if (entries.length >= maxEntries) {
+    const completed = entries.filter(({ value }) => value.approved !== undefined);
+    if (completed.length > maxEntries / 2 && completed[0]) {
+      tx.delete(store, completed[0].key);
+    } else if (review.direction === "inbound") {
+      return { approved: false, approvalDigest: key };
+    } else {
+      throw new ReefReviewCapacityError();
+    }
   }
   tx.set(store, key, recipient ? { review, recipient } : { review });
   return undefined;
@@ -78,14 +85,20 @@ function decideReefReview(
   approved: boolean,
 ): ReviewRequest | undefined {
   const current = parseReefReviewRecord(tx.lookup(store, digest));
-  if (!current) {
+  if (
+    !current ||
+    current.review.approvalDigest !== digest ||
+    (current.review.direction === "outbound" &&
+      current.approved !== undefined &&
+      !current.recipient)
+  ) {
     return undefined;
   }
   tx.set(store, digest, { ...current, approved });
   return current.review;
 }
 
-export function lookupReefReviewDecision(
+function lookupReefReviewDecision(
   tx: PluginStateOperationTransaction,
   store: number,
   digest: string,

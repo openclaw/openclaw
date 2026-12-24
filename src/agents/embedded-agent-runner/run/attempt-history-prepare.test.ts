@@ -301,43 +301,86 @@ it("publishes restored assistant history without rehashing it on later model req
   }
 });
 
+async function prepareReturn(expiresAt: number, extra: AgentMessage[] = []) {
+  const fixture = createFixture();
+  fixture.input.prepared.sessionRuntime.transcriptPolicy.repairToolUseResultPairing = true;
+  mocks.readEntry.mockResolvedValue({
+    sessionId: "parent-session",
+    updatedAt: 1,
+    promptCacheExpiresAt: expiresAt,
+  });
+  for (let turn = 0; turn < 40; turn++) {
+    const assistant = createAssistantOutput(model);
+    assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
+    assistant.stopReason = "stop";
+    assistant.timestamp = 2;
+    assistant.usage.input = 160_000;
+    fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
+  }
+  fixture.messages.push(...extra, { role: "user", content: "Back again", timestamp: 3 });
+  Object.assign(fixture.input.prepared.sessionRuntime, {
+    sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    transport: { effectiveExtraParams: {} },
+  });
+  Object.assign(fixture.input.attempt, { model });
+  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+    capabilityToolNames: new Set(),
+    replayAllowedToolNames: new Set(),
+  });
+  await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  return fixture.agent.state.messages;
+}
+
 it("declares the history rewrite only on the turn a cold return opens an idle view", async () => {
-  const run = async (expiresAt: number, extra: AgentMessage[] = []) => {
-    const fixture = createFixture();
-    mocks.readEntry.mockResolvedValue({
-      sessionId: "parent-session",
-      updatedAt: 1,
-      promptCacheExpiresAt: expiresAt,
-    });
-    for (let turn = 0; turn < 40; turn++) {
-      const assistant = createAssistantOutput(model);
-      assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(4_000)}` }];
-      assistant.stopReason = "stop";
-      assistant.timestamp = 2;
-      assistant.usage.input = 160_000;
-      fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
-    }
-    fixture.messages.push(...extra, { role: "user", content: "Back again", timestamp: 3 });
-    Object.assign(fixture.input.prepared.sessionRuntime, {
-      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
-      transport: { effectiveExtraParams: {} },
-    });
-    Object.assign(fixture.input.attempt, { model });
-    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
-      capabilityToolNames: new Set(),
-      replayAllowedToolNames: new Set(),
-    });
-    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
-    return fixture.agent.state.messages;
-  };
   // A warm return keeps the whole history and its prefix checks.
-  expect(await run(Date.now() + 60_000)).toHaveLength(82);
+  expect(await prepareReturn(Date.now() + 60_000)).toHaveLength(82);
   expect(declarePromptHistoryRewrite).not.toHaveBeenCalled();
   // A cold return opens the view: the shorter prefix is declared as compaction.
-  expect((await run(1)).length).toBeLessThan(82);
+  expect((await prepareReturn(1)).length).toBeLessThan(82);
   expect(declarePromptHistoryRewrite).toHaveBeenCalledWith(
     expect.objectContaining({ sessionId: "parent-session", reason: "compaction" }),
   );
+});
+
+it.each([
+  ["opens an idle view after a final send whose sibling call finished", true],
+  ["keeps the full history after a final send whose sibling call was interrupted", false],
+])("%s", async (_name, finished) => {
+  mocks.realReplay.on = true;
+  const assistant = createAssistantOutput(model);
+  assistant.content = [
+    {
+      type: "toolCall",
+      id: "send",
+      name: "message",
+      arguments: { action: "send", message: "Done.", final: true },
+    },
+    { type: "toolCall", id: "check", name: "exec", arguments: { command: "true" } },
+  ];
+  assistant.stopReason = "toolUse";
+  assistant.timestamp = 2;
+  assistant.usage.input = 160_000;
+  const result = (toolCallId: string, toolName: string): AgentMessage => ({
+    role: "toolResult",
+    toolCallId,
+    toolName,
+    content: [{ type: "text", text: "ok" }],
+    isError: false,
+    timestamp: 2,
+  });
+  const sent = await prepareReturn(1, [
+    { role: "user", content: "Check and report", timestamp: 2 },
+    assistant,
+    result("send", "message"),
+    ...(finished ? [result("check", "exec")] : []),
+  ]);
+  // Replay answers the interrupted call with a placeholder, so both turns look complete.
+  if (finished) {
+    expect(sent.length).toBeLessThan(86);
+  } else {
+    expect(sent).toHaveLength(86);
+    expect(sent.at(-2)).toMatchObject({ role: "toolResult", toolCallId: "check", isError: true });
+  }
 });
 
 it("rebuilds the switch view for a cache-read fork under its source session", async () => {
