@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -7,6 +8,7 @@ import type { EngineConnection } from "../infra/sql-connection.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import { createOpenClawStateSchemaEnsurer } from "./openclaw-state-feature-schema-ensure.js";
+import { userProfilesDb } from "./user-profiles-internal.js";
 import type { WorkerWriteOperationContext } from "./worker-operation-registry.js";
 
 const table = "pwa_icon_slots";
@@ -24,7 +26,20 @@ export const pwaIconReadOperations = {
   }),
 };
 
-type Change = { profileKey: string; device: string; token: string | null; reset?: "profile" };
+function iconProfileKey(profileId: string): string {
+  return createHash("sha256").update(profileId).digest("hex");
+}
+
+export function retirePwaIconSlots(db: EngineConnection, profileIds: readonly string[]): void {
+  if (tableExists(db, table)) {
+    executeSqliteQuerySync(
+      db,
+      queries(db).deleteFrom(table).where("profile_key", "in", profileIds.map(iconProfileKey)),
+    );
+  }
+}
+
+type Change = { profileId: string; device: string; token: string | null; reset?: "profile" };
 export const pwaIconOperations = {
   "pwaIcon.change": (input: Change, context: WorkerWriteOperationContext) => {
     if (input.token !== null) {
@@ -33,7 +48,8 @@ export const pwaIconOperations = {
     return context.writeAdmitted(
       ({ db }) => {
         const k = queries(db);
-        const { profileKey, device, token } = input;
+        const { profileId, device, token } = input;
+        const profileKey = iconProfileKey(profileId);
         if (token === null) {
           if (!tableExists(db, table)) {
             return { status: "ok", previous: [] } as const;
@@ -47,6 +63,18 @@ export const pwaIconOperations = {
             input.reset === "profile" ? remove : remove.where("device_key", "=", device),
           ).rows;
           return { status: "ok", previous } as const;
+        }
+        if (
+          tableExists(db, "user_profiles") &&
+          executeSqliteQueryTakeFirstSync(
+            db,
+            userProfilesDb(db)
+              .selectFrom("user_profiles")
+              .select("merged_into")
+              .where("id", "=", profileId),
+          )?.merged_into
+        ) {
+          return { status: "retired" } as const;
         }
         const previous = executeSqliteQueryTakeFirstSync(
           db,

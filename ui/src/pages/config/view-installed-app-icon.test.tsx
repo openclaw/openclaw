@@ -29,7 +29,7 @@ function mockInstallDevice() {
   });
 }
 
-function setup() {
+function setup(savedCheck?: Promise<Response>) {
   const privateIcon = "/base/pwa-icon/" + "a".repeat(64) + "/icon.png";
   const { gateway, current } = createGatewayStoreTestStore();
   const stop = bindInstallIconProfile(gateway, "/base", () => true);
@@ -62,6 +62,10 @@ function setup() {
   const fetch = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async () => new Response(null, { status: 204 }));
+  if (savedCheck) {
+    selectPwaInstallIcon(installIconSelection.owner!, privateIcon);
+    fetch.mockReturnValueOnce(savedCheck);
+  }
   const [picture, setPicture] = createSignal<string | null>(null);
   const view = mountSolid(() => <InstalledAppIcon agentPicture={picture()} />);
   flush();
@@ -111,6 +115,81 @@ it("snapshots the selected agent only after a click and restores the bundled ico
       },
     }),
   );
+});
+
+function openSavedPicker() {
+  const check = createDeferred<Response>();
+  const picker = setup(check.promise);
+  const storageKey = installIconSelection.owner!.storageKey;
+  const installPage = picker.privateIcon.replace("icon.png", "install");
+  expect(picker.fetch).toHaveBeenCalledExactlyOnceWith(
+    installPage,
+    expect.objectContaining({ method: "HEAD", cache: "no-store", redirect: "error" }),
+  );
+  return { ...picker, check, storageKey, installPage };
+}
+
+it("drops a saved link revoked in another browser when Appearance opens", async () => {
+  const { check, storageKey, view, preview, privateIcon } = openSavedPicker();
+  expect(preview()).toBe(privateIcon);
+  check.resolve(new Response(null, { status: 404 }));
+  await waitForSolid(() => expect(preview()).toContain("apple-touch-icon.png"));
+  expect(view.queryByRole("link", { name: "Open install page" })).toBeNull();
+  expect(localStorage.getItem(storageKey)).toBeNull();
+});
+
+it.each([200, 503, "offline"])("keeps the saved link on check result %s", async (status) => {
+  const { check, storageKey, view, preview, privateIcon, installPage } = openSavedPicker();
+  if (typeof status === "number") {
+    check.resolve(new Response(null, { status }));
+  } else {
+    check.reject(new TypeError("Offline"));
+  }
+  await check.promise.catch(() => undefined);
+  flush();
+  expect(preview()).toBe(privateIcon);
+  expect(view.getByRole("link", { name: "Open install page" }).getAttribute("href")).toBe(
+    installPage,
+  );
+  expect(localStorage.getItem(storageKey)).toBe(privateIcon);
+});
+
+it("does not clear a replacement saved while the original link is being checked", async () => {
+  const { check, storageKey, preview } = openSavedPicker();
+  const replacement = "/base/pwa-icon/" + "b".repeat(64) + "/icon.png";
+  selectPwaInstallIcon(installIconSelection.owner!, replacement);
+  check.resolve(new Response(null, { status: 404 }));
+  await check.promise;
+  flush();
+  expect(localStorage.getItem(storageKey)).toBe(replacement);
+  expect(preview()).toBe(replacement);
+});
+
+it("ignores an old check after closing and reopening Appearance", async () => {
+  const { check, storageKey, view, fetch, privateIcon } = openSavedPicker();
+  view.unmount();
+  expect(fetch.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  const reopened = mountSolid(() => <InstalledAppIcon />);
+  flush();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  check.resolve(new Response(null, { status: 404 }));
+  await check.promise;
+  flush();
+  expect(localStorage.getItem(storageKey)).toBe(privateIcon);
+  expect(reopened.getByRole("img").getAttribute("src")).toBe(privateIcon);
+});
+
+it("retires the saved link check on profile change and rechecks on return", async () => {
+  const { check, storageKey, login, fetch, privateIcon, preview } = openSavedPicker();
+  login("second-installer");
+  expect(fetch.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  check.resolve(new Response(null, { status: 404 }));
+  await check.promise;
+  expect(localStorage.getItem(storageKey)).toBe(privateIcon);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  login("installer");
+  await waitForSolid(() => expect(localStorage.getItem(storageKey)).toBeNull());
+  expect(preview()).toContain("apple-touch-icon.png");
 });
 
 it("requires confirmation to revoke all profile links even without a local icon", async () => {

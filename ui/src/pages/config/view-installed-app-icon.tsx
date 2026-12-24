@@ -134,9 +134,9 @@ export function InstalledAppIcon(props: { agentPicture?: string | null }) {
           }
         />
       </div>
-      <Show when={selection.read().icon}>
-        {(icon) => (
-          <a href={icon().replace(/icon\.png$/u, "install")} rel="noreferrer">
+      <Show when={selection.read().installPage}>
+        {(page) => (
+          <a href={page()} rel="noreferrer">
             {t("configView.appearance.installIcon.openInstallPage")}
           </a>
         )}

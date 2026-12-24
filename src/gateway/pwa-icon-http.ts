@@ -268,6 +268,10 @@ export async function handlePwaIconHttpRequest(
   }
   signal?.throwIfAborted();
   const saved = await icons.set(profileId, slot, rasters);
+  if (saved.status === "retired") {
+    sendJson(res, 409, { error: "install_profile_changed" });
+    return true;
+  }
   if (saved.status !== "ok") {
     sendJson(res, saved.status === "busy" ? 429 : 507, { error: `icon_store_${saved.status}` });
     return true;

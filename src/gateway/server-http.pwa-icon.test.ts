@@ -17,6 +17,7 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { mergeCanonicalUserProfiles } from "../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createPwaIconStore } from "./pwa-icon-store.js";
 import { AUTH_TOKEN, createTestGatewayServer } from "./server-http.test-harness.js";
@@ -244,6 +245,32 @@ it("publishes only a writer's flattened raster and a deployment-scoped install m
       expect(await reopened.has(url.split("/").at(-2))).toBe(false);
     }
     expect(await reopened.has(alternateIcon.split("/").at(-2))).toBe(true);
+    const sourceLinks: string[] = [];
+    for (const device of ["a", "b"]) {
+      const saved = await post({ "x-openclaw-install-device": device.repeat(64) });
+      expect(saved.status).toBe(200);
+      const link = (await saved.json()).iconUrl;
+      expect((await fetch(origin + link)).status).toBe(200);
+      sourceLinks.push(link);
+    }
+    await mergeCanonicalUserProfiles(installer.id, alternate.id);
+    for (const link of sourceLinks) {
+      await expectRevoked(link);
+    }
+    expect((await fetch(origin + alternateIcon)).status).toBe(200);
+    const afterMerge = createPwaIconStore(state);
+    for (const link of sourceLinks) {
+      expect(await afterMerge.has(link.split("/").at(-2)!)).toBe(false);
+    }
+    expect(await afterMerge.has(alternateIcon.split("/").at(-2))).toBe(true);
+    const stale = await afterMerge.set(installer.id, "a".repeat(64), {
+      1024: bytes,
+      512: bytes,
+      192: bytes,
+      180: bytes,
+    });
+    expect(stale.status).toBe("retired");
+    expect(await readdir(directory)).toHaveLength(4);
     expect((await reset(alternateHeaders)).status).toBe(204);
     await expectRevoked(alternateIcon);
   } finally {

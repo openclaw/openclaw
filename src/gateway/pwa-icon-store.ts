@@ -1,14 +1,16 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import { isNodeError } from "@openclaw/fs-safe/path";
 import { root } from "../infra/fs-safe.js";
 import { createSqliteWorkerWriteAdmission } from "../infra/sqlite-worker-store.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
+import { readUserProfileAliasRevision } from "../state/user-profile-events.js";
 import { PWA_ICON_MAX_BYTES, PWA_ICON_SIZES, type PwaIconSize } from "./pwa-icon-contract.js";
 
 export type PwaIconRasters = Record<PwaIconSize, Buffer>;
@@ -60,18 +62,38 @@ export function createPwaIconStore(stateDir: string) {
     return tokens;
   };
   let ready: ReturnType<typeof load> | undefined;
-  const prepare = () =>
-    (ready ??= load().catch((error: unknown) => {
-      ready = undefined;
-      throw error;
-    }));
+  let aliasRevision = 0;
+  let writing: Deferred | undefined;
+  const prepare = async (writer = false) => {
+    for (;;) {
+      if (!ready) {
+        aliasRevision = readUserProfileAliasRevision();
+        ready = load().catch((error: unknown) => {
+          ready = undefined;
+          throw error;
+        });
+      }
+      const current = ready;
+      const tokens = await current;
+      if (current !== ready) {
+        continue;
+      }
+      if (aliasRevision === readUserProfileAliasRevision()) {
+        return tokens;
+      }
+      if (writing && !writer) {
+        await writing.promise;
+      } else {
+        ready = undefined;
+      }
+    }
+  };
   const removeRasters = async (token: string) => {
     const dir = await getDirectory();
     for (const size of PWA_ICON_SIZES) {
       await dir.remove(`${token}.${size}.png`, { force: true });
     }
   };
-  let writing = false;
   return {
     async has(token: string) {
       return (await prepare()).has(token);
@@ -104,11 +126,10 @@ export function createPwaIconStore(stateDir: string) {
       if (writing) {
         return { status: "busy" } as const;
       }
-      writing = true;
+      writing = createDeferredCore();
       try {
-        const tokens = await prepare();
+        const tokens = await prepare(true);
         const context = captureOpenClawStateWorkerContext({ path: databasePath });
-        const profileKey = createHash("sha256").update(profileId).digest("hex");
         const token = rasters && randomBytes(32).toString("hex");
         if (rasters && token) {
           registerSecretValueForRedaction(token);
@@ -122,7 +143,7 @@ export function createPwaIconStore(stateDir: string) {
           (scope) =>
             scope.execute({
               type: "pwaIcon.change",
-              input: { profileKey, device, token, reset },
+              input: { profileId, device, token, reset },
             }),
           {
             createAdmission: createSqliteWorkerWriteAdmission(
@@ -131,7 +152,7 @@ export function createPwaIconStore(stateDir: string) {
             ),
           },
         );
-        if (change.status === "full") {
+        if (change.status !== "ok") {
           if (token) {
             await removeRasters(token);
           }
@@ -158,7 +179,8 @@ export function createPwaIconStore(stateDir: string) {
         ready = undefined;
         throw error;
       } finally {
-        writing = false;
+        writing.resolve();
+        writing = undefined;
       }
     },
   };

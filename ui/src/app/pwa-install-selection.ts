@@ -18,7 +18,22 @@ const changes = createChangeListeners({ snapshot: true });
 let owner: IconOwner | null = null;
 
 export const installIconSelection = {
-  subscribe: changes.subscribe,
+  subscribe(notify: () => void) {
+    const picker = new AbortController();
+    let observed = owner;
+    void reconcileInstallPage(picker.signal);
+    const stop = changes.subscribe(() => {
+      if (observed !== owner) {
+        observed = owner;
+        void reconcileInstallPage(picker.signal);
+      }
+      notify();
+    });
+    return () => {
+      stop();
+      picker.abort();
+    };
+  },
   get owner() {
     return owner;
   },
@@ -33,7 +48,37 @@ export const installIconSelection = {
       return null;
     }
   },
+  get installPage() {
+    return this.icon?.replace(/icon\.png$/u, "install") ?? null;
+  },
 };
+
+async function reconcileInstallPage(picker: AbortSignal): Promise<void> {
+  const expected = owner;
+  const page = installIconSelection.installPage;
+  if (!expected || !page) {
+    return;
+  }
+  try {
+    const signal = AbortSignal.any([
+      picker,
+      expected.controller.signal,
+      AbortSignal.timeout(10_000),
+    ]);
+    const response = await fetch(page, {
+      method: "HEAD",
+      mode: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal,
+    });
+    if (response.status === 404 && !signal.aborted && installIconSelection.installPage === page) {
+      selectPwaInstallIcon(expected, null);
+    }
+  } catch {
+    // Network and storage failures do not establish revocation.
+  }
+}
 
 function isInstallIconPath(path: string, basePath: string): boolean {
   const route = parsePwaIconRoute(path, basePath);
