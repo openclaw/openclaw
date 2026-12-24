@@ -257,6 +257,9 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
         command: Command,
       ) => {
         try {
+          if (opts.as !== undefined && !opts.as.trim()) {
+            throw new Error("--as must not be blank");
+          }
           if (opts.version !== undefined && !opts.version.trim()) {
             throw new Error("--version must not be blank");
           }
