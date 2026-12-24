@@ -486,7 +486,7 @@ These limits are fixed and override role, database and DSN settings:
 
 After a timeout, check server load, locks, network and storage before you retry.
 
-OpenClaw uses the server's `synchronous_commit`. The default `on` is safe. With `ALTER ROLE <openclaw_role> SET synchronous_commit = off`, writes are faster, but a server crash can lose recent ones.
+Manual cleanup respects `synchronous_commit`. Automatic retirement forces the safe default, `on`. `ALTER ROLE <openclaw_role> SET synchronous_commit = off` speeds writes but risks losing recent ones in a crash.
 
 ## Search on PostgreSQL
 

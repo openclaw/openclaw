@@ -1113,34 +1113,54 @@ it.skipIf(!connection)("reclaims a manually removed capture without directory sy
   }),
 );
 
-it.skipIf(!connection)("commits the retirement marker synchronously before unlinking files", () =>
-  withSeededWorkboard(async (seeded) => {
-    const old = await captureDoctorServer(seeded);
-    const staged = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
-    await fs.rename(old.directory, staged);
-    await seeded.client.query("SET synchronous_commit = off");
-    let markerCommit: string | undefined;
-    await pruneOrphanedPostgresCaptures(seeded.client, {
-      namespace: seeded.namespace,
-      storeId: seeded.storeId,
-      directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
-      async assertCurrent() {
-        if (markerCommit || !(await present(path.join(staged, "manifest.json")))) {
-          return;
-        }
-        const { rows } = await seeded.client.query<{ mode: string }>(
-          "SELECT current_setting('synchronous_commit') AS mode WHERE obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' = 'true'",
-          [old.schema],
-        );
-        markerCommit = rows[0]?.mode;
-      },
-    });
-    expect(markerCommit).toBe("on");
-    expect((await seeded.client.query("SHOW synchronous_commit")).rows[0].synchronous_commit).toBe(
-      "off",
-    );
-    expect(await schemaExists(seeded.client, old.schema)).toBe(false);
-  }),
+it.skipIf(!connection).each([
+  { cleanup: "manual", session: "off", expected: "off" },
+  { cleanup: "manual", session: "local", expected: "local" },
+  { cleanup: "automatic", session: "off", expected: "on" },
+])(
+  "uses the correct synchronous_commit for $cleanup cleanup (session: $session)",
+  ({ cleanup, session, expected }) =>
+    withSeededWorkboard(async (seeded) => {
+      const old = await captureDoctorServer(seeded);
+      const staged = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+      if (cleanup === "automatic") {
+        await fs.rename(old.directory, staged);
+      } else {
+        await fs.rm(old.directory, { recursive: true });
+      }
+      await seeded.client.query("SELECT set_config('synchronous_commit', $1, false)", [session]);
+      let markerCommit: string | undefined;
+      let dropCommit: string | undefined;
+      await pruneOrphanedPostgresCaptures(seeded.client, {
+        namespace: seeded.namespace,
+        storeId: seeded.storeId,
+        directoryPrefix: `${seeded.anchorPath}.pre-startup-migration-`,
+        async assertCurrent() {
+          const { rows } = await seeded.client.query<{
+            mode: string;
+            dropped: boolean;
+            retiring: boolean | null;
+          }>(
+            `SELECT current_setting('synchronous_commit') AS mode,
+                  to_regnamespace($1) IS NULL AS dropped,
+                  obj_description(to_regnamespace($1), 'pg_namespace')::json #>> '{openclawCapture,retiring}' = 'true' AS retiring`,
+            [old.schema],
+          );
+          const state = rows[0]!;
+          if (state.dropped) {
+            dropCommit = state.mode;
+          } else if (state.retiring && (await present(path.join(staged, "manifest.json")))) {
+            markerCommit ??= state.mode;
+          }
+        },
+      });
+      expect(markerCommit).toBe(cleanup === "automatic" ? "on" : undefined);
+      expect(dropCommit).toBe(expected);
+      expect(
+        (await seeded.client.query("SHOW synchronous_commit")).rows[0].synchronous_commit,
+      ).toBe(session);
+      expect(await schemaExists(seeded.client, old.schema)).toBe(false);
+    }),
 );
 
 it.skipIf(!connection)("requires sync on retry even after removing the staged directory", () =>

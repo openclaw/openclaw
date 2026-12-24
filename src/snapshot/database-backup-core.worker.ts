@@ -328,8 +328,8 @@ export async function pruneOrphanedPostgresCaptures(
     await params.assertCurrent();
     params.signal?.throwIfAborted();
   };
-  const commit = async (change: () => Promise<unknown>) => {
-    await client.query("BEGIN; SET LOCAL synchronous_commit = on");
+  const commit = async (automatic: boolean, change: () => Promise<unknown>) => {
+    await client.query(automatic ? "BEGIN; SET LOCAL synchronous_commit = on" : "BEGIN");
     try {
       await assertCurrent();
       await change();
@@ -409,7 +409,7 @@ export async function pruneOrphanedPostgresCaptures(
               ...marker,
               openclawCapture: { ...capture, retiring: true },
             });
-            await commit(() =>
+            await commit(automatic, () =>
               client.query(
                 `COMMENT ON SCHEMA "${schema}" IS ${client.escapeLiteral(retirementNote)}`,
               ),
@@ -425,7 +425,7 @@ export async function pruneOrphanedPostgresCaptures(
         if (automatic) {
           await syncPostgresCaptureParent(parent);
         }
-        await commit(() => discardPostgresNamespace(client, schema));
+        await commit(automatic, () => discardPostgresNamespace(client, schema));
         dropped.push(schema);
         if (automatic) {
           params.retired?.push(directory);
