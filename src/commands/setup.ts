@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   listAgentEntries,
   resolveAgentEntry,
+  resolveAgentWorkspaceDir,
   resolveAmbientOwnerAgentId,
   toAgentEntriesRecord,
 } from "../agents/agent-scope-config.js";
@@ -109,7 +110,7 @@ async function readSetupConfig(
   return undefined;
 }
 
-async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions | undefined) {
+function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions | undefined) {
   const desiredWorkspace =
     typeof opts?.workspace === "string" && opts.workspace.trim()
       ? opts.workspace.trim()
@@ -163,14 +164,21 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
   const defaultEntryWorkspace = defaultEntry?.workspace?.trim();
   const configuredWorkspace = defaultEntryWorkspace || resolvedDefaults.workspace;
 
-  const workspace =
-    desiredWorkspace ??
-    configuredWorkspace ??
-    (await import("../agents/workspace.js")).DEFAULT_AGENT_WORKSPACE_DIR;
+  const selectedDir =
+    desiredWorkspace && defaultEntryWorkspace ? resolveUserPath(desiredWorkspace) : undefined;
+  const workspaceConfig =
+    desiredWorkspace && !defaultEntryWorkspace
+      ? {
+          agents: {
+            ...resolvedConfig.agents,
+            defaults: { ...resolvedDefaults, workspace: desiredWorkspace },
+          },
+        }
+      : resolvedConfig;
+  const workspaceDir = selectedDir ?? resolveAgentWorkspaceDir(workspaceConfig, selectedAgentId);
+  const workspace = desiredWorkspace ?? workspaceDir;
   const shouldWriteWorkspace =
     !snapshot.exists || (desiredWorkspace !== undefined && configuredWorkspace !== workspace);
-  const selectedDir =
-    shouldWriteWorkspace && defaultEntryWorkspace ? resolveUserPath(workspace) : undefined;
   const keepSharedRoot =
     selectedDir &&
     defaultEntryWorkspace &&
@@ -252,6 +260,7 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
   return {
     cfg,
     workspace,
+    workspaceDir,
     selectedAgentId,
     starterFiles,
     applyWrites,
@@ -295,8 +304,8 @@ async function setupUnderOwner(
   if (snapshot.exists && missingTargetError) {
     return rejectWorkspace(opts, runtime, missingTargetError);
   }
-  const plan = await planSetupConfig(snapshot, opts);
-  const { workspace, selectedAgentId } = plan;
+  const plan = planSetupConfig(snapshot, opts);
+  const { workspace, workspaceDir, selectedAgentId } = plan;
 
   let next = plan.applyWrites(snapshot.exists ? snapshot.config : plan.cfg);
 
@@ -317,7 +326,6 @@ async function setupUnderOwner(
     }
   }
 
-  const workspaceDir = resolveUserPath(workspace);
   await fs.mkdir(workspaceDir, { recursive: true });
 
   if (plan.configChanged) {
@@ -390,7 +398,7 @@ async function setupWithGatewayOwner(
   if (!snapshot.exists) {
     throw offlineOnly("The running Gateway has no config file, so setup must create it offline.");
   }
-  const plan = await planSetupConfig(snapshot, opts);
+  const plan = planSetupConfig(snapshot, opts);
   if (plan.writesInheritedOverride) {
     throw offlineOnly("Setup would override a value inherited from an included config file.");
   }
@@ -435,13 +443,13 @@ async function setupWithGatewayOwner(
       runtime.log(restartHint);
     }
     runtime.log(
-      `Workspace: ${displayPath(resolveUserPath(plan.workspace))} (owned by the running Gateway; ${STARTER_FILES_NOTE[plan.starterFiles]})`,
+      `Workspace: ${displayPath(plan.workspaceDir)} (owned by the running Gateway; ${STARTER_FILES_NOTE[plan.starterFiles]})`,
     );
   }
   finishSetup(opts, runtime, {
     configPath,
     configStatus: configChanged ? "updated" : "unchanged",
-    workspaceDir: resolveUserPath(plan.workspace),
+    workspaceDir: plan.workspaceDir,
     sessionsDir: await ensureSessionsDir(plan.selectedAgentId),
     starterFiles: plan.starterFiles,
   });

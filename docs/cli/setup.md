@@ -115,7 +115,9 @@ Gateway, auth, reset, and daemon options.
   value or the workspace comes from an `$include`, edit the included file instead.
 - If the existing config is invalid, run `openclaw doctor --fix`, then retry.
 
-`--json` reports `"starterFiles": "first-conversation"` or `"skipped"`.
+`--json` reports the selected agent's directory in `workspaceDir` and
+`"starterFiles": "first-conversation"` or `"skipped"`. With multiple agents, a
+system agent named `ops` that inherits a shared workspace root uses `<root>/ops`.
 
 Afterwards, run `openclaw onboard` for the full guided setup,
 `openclaw configure` for targeted changes, or `openclaw channels add` to add

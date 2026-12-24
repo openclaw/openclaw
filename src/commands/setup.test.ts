@@ -195,6 +195,46 @@ describe("setupCommand", () => {
     },
   );
 
+  it.each(["implicit", "configured", "requested"])(
+    "prepares the system agent's workspace (root: %s)",
+    async (root) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const shared = path.join(home, "team");
+        const workspaceDir =
+          root === "implicit"
+            ? path.join(home, ".openclaw", "workspace-ops")
+            : path.join(shared, "ops");
+        const original = await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: {
+              systemAgent: { agentId: "ops" },
+              workspace: root === "configured" ? shared : undefined,
+            },
+            entries: { support: {}, ops: {} },
+          },
+          gateway: { mode: "local" },
+        });
+
+        await setupCommand(
+          { json: true, workspace: root === "requested" ? shared : undefined },
+          runtime,
+        );
+
+        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toMatchObject({
+          ok: true,
+          workspaceDir,
+        });
+        expect(await fs.readdir(workspaceDir)).toEqual([]);
+        if (root === "requested") {
+          expect(JSON.parse(await readConfig()).agents.defaults.workspace).toBe(shared);
+        } else {
+          expect(await readConfig()).toBe(original);
+        }
+      });
+    },
+  );
+
   it("keeps the working config when workspace creation fails", async () => {
     await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
       const prior = { workspace: path.join(home, "working") };
