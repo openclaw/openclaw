@@ -441,6 +441,9 @@ export async function handleChatSendWithStorage(
     }
     if (commitFreshInput) {
       inputAdmissionAttempted = true;
+      if (!isInternalTextSlashCommandTurn) {
+        admission.sourceRef.adapter.sessionLifecycleState = "started";
+      }
       using transcriptPhase = diagnostics.scope("detail.persist.transcript");
       const persistedUserTurn = await persistGatewayUserTurnTranscript({
         sessionLifecyclePatch: isInternalTextSlashCommandTurn

@@ -146,6 +146,9 @@ export const WorkerInferenceUsageSchema = closedObject({
     cacheRead: Type.Number({ minimum: 0 }),
     cacheWrite: Type.Number({ minimum: 0 }),
     total: Type.Number({ minimum: 0 }),
+    status: Type.Optional(
+      Type.Union([Type.Literal("complete"), Type.Literal("partial"), Type.Literal("unavailable")]),
+    ),
     totalOrigin: Type.Optional(Type.Literal("provider-billed")),
   }),
 });
