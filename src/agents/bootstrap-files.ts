@@ -156,6 +156,25 @@ type BootstrapFileResolutionParams = {
   readOnlyState?: boolean;
 };
 
+function resolvePersonalBootstrapWorkspaceDir(params: BootstrapFileResolutionParams): string {
+  return resolveUserPath(
+    params.bootstrapUserProfileId && params.config
+      ? resolveAgentWorkspaceDir(params.config, resolveSessionAgentId(params))
+      : params.workspaceDir,
+  );
+}
+
+export async function resolvePersonalBootstrapProfileId(
+  params: BootstrapFileResolutionParams,
+): Promise<string | undefined> {
+  const file = await loadPersonalUserBootstrapFile(
+    resolvePersonalBootstrapWorkspaceDir(params),
+    params.bootstrapUserProfileId,
+    params.warn,
+  );
+  return file && params.bootstrapUserProfileId;
+}
+
 type BootstrapHookApplication = "none" | "registered" | { projected: WorkspaceBootstrapFile[] };
 
 export async function resolveBootstrapFilesForPreparation(
@@ -206,11 +225,7 @@ async function resolveBootstrapFiles(
   hooks: BootstrapHookApplication,
 ): Promise<WorkspaceBootstrapFile[]> {
   const access = getAgentWorkspaceAccess(params.workspaceDir);
-  const personalWorkspaceDir = resolveUserPath(
-    params.bootstrapUserProfileId && params.config
-      ? resolveAgentWorkspaceDir(params.config, resolveSessionAgentId(params))
-      : params.workspaceDir,
-  );
+  const personalWorkspaceDir = resolvePersonalBootstrapWorkspaceDir(params);
   const personalAccess = getAgentWorkspaceAccess(personalWorkspaceDir);
   const sessionKey = params.sessionKey ?? params.sessionId;
   const session = {

@@ -1,9 +1,7 @@
 import { resolveReplyExecOverrides } from "../../auto-reply/reply/get-reply-exec-overrides.js";
 import {
   isSessionPersonalBootstrapTurn,
-  prepareSessionParticipantInput,
   resolveTurnPersonalProfiles,
-  type SessionParticipantInputContext,
 } from "../../sessions/session-participant-input.js";
 import { resolveAgentConfig } from "../agent-scope-config.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
@@ -17,13 +15,6 @@ export function buildCommonCommandRunParams(
 ) {
   const expectation = resolveCommandReplyExpectation(params);
   const runtimePolicySessionKey = params.opts.runtimePolicySessionKey ?? params.sessionKey;
-  const input: SessionParticipantInputContext = {
-    SessionKey: params.sessionKey,
-    InputProvenance: params.opts.inputProvenance,
-  };
-  if (params.opts.inputParticipant) {
-    prepareSessionParticipantInput(input, params.opts.inputParticipant);
-  }
   return {
     preparedRunAdmission: params.preparedRunAdmission,
     sessionId: params.sessionId,
@@ -77,7 +68,10 @@ export function buildCommonCommandRunParams(
     ...resolveTurnPersonalProfiles(
       params.sessionKey,
       params.sessionEntry,
-      isSessionPersonalBootstrapTurn(input),
+      isSessionPersonalBootstrapTurn({
+        SessionKey: params.sessionKey,
+        InputProvenance: params.opts.inputProvenance,
+      }),
     ),
     gatewayUiCommandTarget: params.opts.gatewayUiCommandTarget,
     media: params.opts.media,

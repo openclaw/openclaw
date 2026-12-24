@@ -48,7 +48,7 @@ export function resolveTurnPersonalProfiles(
 ): { bootstrapUserProfileId?: string; sessionUserProfileId?: string } {
   const selected = isCronSessionKey(sessionKey) ? undefined : sessionPersonalProfileId(entry);
   return {
-    bootstrapUserProfileId: senderQualifies ? selected : undefined,
+    bootstrapUserProfileId: senderQualifies ? sessionPersonalProfileId(entry) : undefined,
     sessionUserProfileId: senderQualifies || entry?.spawnedBy ? selected : undefined,
   };
 }

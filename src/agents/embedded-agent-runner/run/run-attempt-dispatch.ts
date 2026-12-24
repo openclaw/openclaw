@@ -8,6 +8,7 @@ import { readAccessProgramFallback } from "../../access-program-fallback.js";
 import * as runAdmission from "../../admitted-run-context.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
 import { resizeExecApprovalContinuationPrompt } from "../../bash-tools.exec-approval-output.js";
+import { resolvePersonalBootstrapProfileId } from "../../bootstrap-files.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { prepareDelegationCapability } from "../../delegation-capability.js";
 import { agentHarnessBuildsOpenClawTools } from "../../harness/tool-surface.js";
@@ -402,6 +403,15 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     modelId,
   });
   assertActiveRun();
+  const sessionUserProfileId = await resolvePersonalBootstrapProfileId({
+    bootstrapUserProfileId: params.sessionUserProfileId,
+    config: params.config,
+    sessionKey: resolvedSessionKey,
+    agentId: workspaceResolution.agentId,
+    workspaceDir: params.workspaceDir,
+    warn: (message) => log.warn(message),
+  });
+  assertActiveRun();
   const { memoryAudience, release: releaseMemoryAudience } =
     await resolveEmbeddedAttemptMemoryAudience({
       run: params,
@@ -490,7 +500,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     messageProvider: params.messageProvider,
     clientCaps: params.clientCaps,
     bootstrapUserProfileId: params.bootstrapUserProfileId,
-    sessionUserProfileId: params.sessionUserProfileId,
+    sessionUserProfileId,
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,

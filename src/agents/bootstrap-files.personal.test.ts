@@ -9,7 +9,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { resolveBootstrapContextForRun } from "./bootstrap-files.js";
+import {
+  resolveBootstrapContextForRun,
+  resolvePersonalBootstrapProfileId,
+} from "./bootstrap-files.js";
 import * as workspaceFiles from "./workspace-file-read.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -83,6 +86,9 @@ describe("personal bootstrap", () => {
       "Shared defaults",
       "Bob preferences",
     ]);
+    const loadable = () =>
+      resolvePersonalBootstrapProfileId({ workspaceDir, bootstrapUserProfileId: bob.id });
+    expect(await loadable()).toBe(bob.id);
     expect((await load()).map((file) => file.content)).toEqual(["Shared defaults"]);
     expect((await load("unknown")).map((file) => file.content)).toEqual(["Shared defaults"]);
     expect((await load("../" + alice.id)).map((file) => file.content)).toEqual(["Shared defaults"]);
@@ -96,6 +102,7 @@ describe("personal bootstrap", () => {
     ]);
     await fs.unlink(path.join(workspaceDir, "users", bob.id, "USER.md"));
     expect((await load(bob.id)).map((file) => file.content)).toEqual(["Shared defaults"]);
+    expect(await loadable()).toBeUndefined();
   });
 
   it("retains the shared USER budget when the workspace resembles a personal directory", async () => {
