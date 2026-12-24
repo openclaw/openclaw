@@ -10,7 +10,6 @@ import {
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
 import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
 } from "../../infra/kysely-sync.js";
@@ -38,6 +37,7 @@ import {
   deriveTranscriptPredicateFields,
   type TranscriptPredicateFields,
 } from "./transcript-predicate-fields.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export {
   MAX_COMPRESSED_EVENT_BYTES,
@@ -103,7 +103,7 @@ export const TRANSCRIPT_PAYLOAD_COLUMNS = [
 
 export function createTranscriptEventInserter(database: EngineConnection, sessionId: string) {
   const kysely =
-    getNodeSqliteKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
+    getTranscriptKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database);
   const prepare = (row: TranscriptEventInsertRow): PreparedTranscriptPayload => {
     const prepared = row.preparedPayload;
     return prepared?.eventJson === row.eventJson &&
@@ -332,7 +332,7 @@ export function createTranscriptPayloadUpdater(database: EngineConnection, sessi
   const update = prepareSqliteQuerySync<TranscriptPayloadRecord & { seq: number }>(
     database,
     (parameter) =>
-      getNodeSqliteKysely<Pick<DB, "transcript_events">>(database)
+      getTranscriptKysely<Pick<DB, "transcript_events">>(database)
         .updateTable("transcript_events")
         .set({
           event_json: parameter((row) => row.event_json),
@@ -726,7 +726,7 @@ export function clearSessionTranscriptActiveFacts(
   }
   executeSqliteQuerySync(
     database,
-    getNodeSqliteKysely<DB>(database)
+    getTranscriptKysely<DB>(database)
       .deleteFrom("session_transcript_active_event_facts")
       .where("session_id", "=", sessionId)
       .$if(seq !== undefined, (query) => query.where("seq", "=", seq!)),

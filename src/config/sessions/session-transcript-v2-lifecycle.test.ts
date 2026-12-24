@@ -1,11 +1,9 @@
 import fs from "node:fs/promises";
 import { expect, it } from "vitest";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
-import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
 import { appendTranscriptMessage, replaceSessionEntry } from "./session-accessor.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
@@ -23,6 +21,7 @@ import { enforceSqliteSessionHistoryDiskBudget } from "./session-history-evictio
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 import { messageEvent } from "./transcript-message.test-support.js";
+import { appendSharedFork } from "./transcript-v2-fork.test-support.js";
 
 let storePath: string;
 let tempDir: string;
@@ -37,27 +36,17 @@ const { database, sessionExists } = createSessionHistoryBudgetFixture(() => ({
 
 function layout() {
   const { db } = database();
-  const reader = getNodeSqliteKysely<TranscriptV2Database>(db);
+  const rows = (sql: string) => db.prepare(sql).all();
   return {
-    heads: executeSqliteQuerySync(
-      db,
-      reader
-        .selectFrom("transcript_v2_heads")
-        .select(["session_id", "next_seq"])
-        .orderBy("session_id"),
-    ).rows,
-    owners: executeSqliteQuerySync(
-      db,
-      reader
-        .selectFrom("transcript_v2_spans")
-        .select("session_id")
-        .distinct()
-        .orderBy("session_id"),
-    ).rows.map((row) => row.session_id),
-    cells: executeSqliteQuerySync(
-      db,
-      reader.selectFrom("transcript_v2_cells").select("seq").orderBy("seq"),
-    ).rows.map((row) => row.seq),
+    heads: rows("SELECT session_id FROM transcript_v2_heads ORDER BY session_id").map(
+      (row) => row.session_id,
+    ),
+    ranges: rows(
+      "SELECT session_id, owner_id, first_seq, end_seq FROM transcript_v2_ranges ORDER BY session_id",
+    ),
+    payloads: rows(
+      "SELECT session_id, seq FROM transcript_events WHERE seq > 0 AND (event_json IS NOT NULL OR event_zstd IS NOT NULL) ORDER BY session_id, seq",
+    ).map((row) => String(row.session_id) + ":" + String(row.seq)),
   };
 }
 
@@ -68,7 +57,7 @@ async function forkFixture(extraParentMessages = 0) {
     role: "user",
     content: "shared marker ".repeat(300),
   });
-  const seed = async (scope: typeof parent, content: string, transcriptSourceId?: string) => {
+  const seed = async (scope: typeof parent, content: string, source?: typeof parent) => {
     await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
     const resolved = resolveSqliteTranscriptScope(scope);
     const events = [
@@ -82,11 +71,13 @@ async function forkFixture(extraParentMessages = 0) {
         }),
       ),
     ];
+    if (source) {
+      appendSharedFork(database(), source.sessionId, resolved, events[0]!, 1);
+    }
     runOpenClawAgentWriteTransaction(
       (owner) => {
-        appendTranscriptEventsInTransaction(owner, resolved, events, {
+        appendTranscriptEventsInTransaction(owner, resolved, source ? events.slice(2) : events, {
           transcriptStorage: "v2",
-          transcriptSourceId,
         });
       },
       { agentId: "main", path: database().path },
@@ -94,14 +85,12 @@ async function forkFixture(extraParentMessages = 0) {
     return events;
   };
   const sourceHistory = await seed(parent, "parent only");
-  const childHistory = await seed(child, "child only", parent.sessionId);
   const options = { agentId: "main", path: database().path };
   await waitForSessionTranscriptIndexReconcile(options);
-  expect(layout().cells).toEqual([
-    1,
-    2,
-    2,
-    ...Array.from({ length: extraParentMessages }, (_, i) => i + 3),
+  const childHistory = await seed(child, "child only", parent);
+  await waitForSessionTranscriptIndexReconcile(options);
+  expect(layout().ranges).toEqual([
+    { session_id: "child", owner_id: "source", first_seq: 1, end_seq: 2 },
   ]);
   await replaceSessionEntry(
     { storePath, sessionKey: parent.sessionKey },
@@ -111,29 +100,26 @@ async function forkFixture(extraParentMessages = 0) {
   return { parent, child, sourceHistory, childHistory };
 }
 
-it("archives V2 history, reclaims only the cold owner's cells and restores writable V2 history", async () => {
+it("archives V2 history, reclaims only the cold owner's text and restores writable V2 history", async () => {
   const { parent, child, sourceHistory, childHistory } = await forkFixture();
   expect(
     await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) }),
   ).toMatchObject({ archivedTranscripts: 1 });
   expect(layout()).toEqual({
-    heads: [
-      { session_id: "child", next_seq: 3 },
-      { session_id: "source", next_seq: 3 },
-    ],
-    owners: ["child"],
-    cells: [1, 2],
+    heads: ["child", "source"],
+    ranges: [],
+    payloads: ["child:1", "child:2"],
   });
   expect(await loadSessionTranscriptEvents(parent)).toEqual(sourceHistory);
   expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
   await restoreSessionColdTranscript(parent);
   expect(await loadSessionTranscriptEvents(parent)).toEqual(sourceHistory);
-  expect(layout()).toMatchObject({ owners: ["child", "source"], cells: [1, 1, 2, 2] });
+  expect(layout().payloads).toEqual(["child:1", "child:2", "source:1", "source:2"]);
   await appendTranscriptMessage(parent, { message: { role: "user", content: "after restore" } });
   expect((await loadSessionTranscriptEvents(parent)).at(-1)).toMatchObject({
     message: { content: "after restore" },
   });
-  expect(layout().cells).toEqual([1, 1, 2, 2, 3]);
+  expect(layout().payloads).toContain("source:3");
   expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
 });
 
@@ -147,15 +133,11 @@ it("evicts a retired V2 window without losing the active fork's shared prefix", 
   expect(result?.removedEntries).toBe(1);
   expect(sessionExists(parent.sessionId)).toBe(false);
   expect(sessionExists("replacement")).toBe(true);
-  expect(layout()).toEqual({
-    heads: [{ session_id: "child", next_seq: 3 }],
-    owners: ["child"],
-    cells: [1, 2],
-  });
+  expect(layout()).toEqual({ heads: ["child"], ranges: [], payloads: ["child:1", "child:2"] });
   expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
 });
 
-it("recovers after a partial V2 restore without publishing the prefix or leaking replayed cells", async () => {
+it("recovers after a partial V2 restore without publishing the prefix or leaking replayed text", async () => {
   const { parent, child, sourceHistory, childHistory } = await forkFixture(300);
   expect(
     await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) }),
@@ -186,13 +168,13 @@ it("recovers after a partial V2 restore without publishing the prefix or leaking
   await closeOpenClawAgentDatabasesAsync();
   expect(readSessionColdTranscript(database().db, parent.sessionId)).toEqual(archive);
   const partial = layout();
-  expect(partial.cells.length).toBeGreaterThan(2);
-  expect(partial.cells.length).toBeLessThan(sourceHistory.length + 1);
+  expect(partial.payloads.length).toBeGreaterThan(2);
+  expect(partial.payloads.length).toBeLessThan(sourceHistory.length + 1);
   expect(await loadSessionTranscriptEvents(parent)).toEqual(sourceHistory);
   expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
   await restoreSessionColdTranscript(parent);
   expect(readSessionColdTranscript(database().db, parent.sessionId)).toBeUndefined();
-  expect(layout().cells).toEqual([1, 1, 2, 2, ...Array.from({ length: 300 }, (_, i) => i + 3)]);
+  expect(layout().payloads).toHaveLength(304);
   expect(await loadSessionTranscriptEvents(parent)).toEqual(sourceHistory);
   expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
 });
@@ -220,4 +202,28 @@ it("rejects missing V2 archive data without disturbing the surviving hot fork", 
   await restoreSessionColdTranscript(parent);
   expect(await loadSessionTranscriptEvents(parent)).toEqual(sourceHistory);
   expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
+});
+
+it("restores an archived fork with the search text it inherited", async () => {
+  const { child, childHistory } = await forkFixture();
+  const options = { agentId: "main", path: database().path };
+  await replaceSessionEntry(
+    { storePath, sessionKey: child.sessionKey },
+    { sessionId: "child-replacement", updatedAt: Date.now() },
+  );
+  setTranscriptActivity(options, child.sessionId, 1);
+  expect(
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(storePath) }),
+  ).toMatchObject({ archivedTranscripts: 2 });
+  await restoreSessionColdTranscript(child);
+  expect(await loadSessionTranscriptEvents(child)).toEqual(childHistory);
+  const search = database()
+    .db.prepare(
+      "SELECT m.message_id, c.text FROM session_transcript_fts_rows AS m JOIN session_transcript_fts AS c ON c.rowid = m.id WHERE m.session_id = 'child' ORDER BY m.message_id",
+    )
+    .all();
+  expect(search).toEqual([
+    { message_id: "answer", text: "child only" },
+    { message_id: "question", text: expect.stringContaining("shared marker") },
+  ]);
 });

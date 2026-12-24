@@ -1,10 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { jsonScannedValue } from "../../infra/database-engine/json-values.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import {
   readJsonPredicateScalar,
   scanJsonObjectFields,
@@ -16,6 +12,7 @@ import {
   assertCanonicalSessionKeyWrite,
   canonicalSessionKeyMigrationRequiredError,
 } from "./session-canonical-row.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import { isTerminalSessionStatus, type SessionEntry } from "./types.js";
 
 function readWorktree(value: string): NonNullable<SessionEntry["worktree"]> {
@@ -53,7 +50,7 @@ export function readSessionWorktreeOwnerFactsInDatabase(
   }
   const rows = executeSqliteQuerySync(
     database.db,
-    getNodeSqliteKysely<DB>(database.db)
+    getTranscriptKysely<DB>(database.db)
       .selectFrom("session_nodes as node")
       .leftJoin("session_windows as window", (join) =>
         join

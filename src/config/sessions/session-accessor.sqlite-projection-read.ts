@@ -3,9 +3,7 @@ import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
 import { jsonArrayElements, jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   prepareSqliteQueryIterator,
   prepareSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
@@ -54,6 +52,7 @@ import {
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
 import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type ActiveTranscriptDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -142,7 +141,7 @@ const EMPTY_PROJECTION_STATE: SessionTranscriptProjectionState = {
 };
 
 export function getActiveTranscriptKysely(database: Pick<TranscriptReadDatabase, "db">) {
-  return getNodeSqliteKysely<ActiveTranscriptDatabase>(database.db);
+  return getTranscriptKysely<ActiveTranscriptDatabase>(database.db);
 }
 
 export function createTranscriptIdentityReader(
@@ -592,7 +591,7 @@ const createMessageRangeReaders = (db: EngineConnection) => {
   };
 };
 
-const messageRangeReaders = createSqliteQueryCache(createMessageRangeReaders);
+const messageRangeReaders = createTranscriptQueryCache(createMessageRangeReaders);
 
 export function getMessageRangeReaders(database: CurrentTranscriptProjection["database"]) {
   return hasTranscriptV2Storage(database.db)
@@ -696,7 +695,7 @@ function buildProjectionSnapshotQuery(
     ]);
 }
 
-const projectionSnapshotReader = createSqliteQueryCache((db: EngineConnection) =>
+const projectionSnapshotReader = createTranscriptQueryCache((db: EngineConnection) =>
   prepareSqliteQuerySync<
     string,
     InferResult<ReturnType<typeof buildProjectionSnapshotQuery>>[number]

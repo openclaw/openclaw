@@ -86,7 +86,8 @@ import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reco
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
-import { openTranscriptV2Writer, prepareTranscriptV2Payload } from "./transcript-v2.js";
+import { isolateTranscriptEvents } from "./transcript-v2-ranges.js";
+import { initializeTranscriptStorage } from "./transcript-v2.js";
 
 export {
   rewriteSqliteTranscriptEventRowsInTransaction,
@@ -260,22 +261,7 @@ export function appendTranscriptEventInTransaction(
           preparedPayload: options.preparedPayload,
         };
         row.preparedPayload = insertEvent.prepare(row);
-        const storedPayload = row.preparedPayload;
-        cursor.storage ??= {
-          append: openTranscriptV2Writer(database.db, scope.sessionId, seq, options),
-        };
-        const writeV2 = cursor.storage.append;
-        const sharedPayload = writeV2
-          ? prepareTranscriptV2Payload(
-              database.db,
-              eventJson,
-              persistedEvent,
-              storedPayload.payload,
-            )
-          : undefined;
-        if (sharedPayload) {
-          row.preparedPayload = { ...storedPayload, payload: sharedPayload };
-        }
+        initializeTranscriptStorage(database.db, scope, seq, options);
         if (batch) {
           batch.events.push(row);
           batch.bytes += serializedBytes;
@@ -292,7 +278,6 @@ export function appendTranscriptEventInTransaction(
             return;
           }
         }
-        writeV2?.(seq, eventJson, storedPayload.payload, sharedPayload !== undefined);
         if (actor) {
           actor.hot.transcript.version.rawSeq = seq;
           actor.hot.transcript.watermark.maxSeq = seq;
@@ -367,6 +352,7 @@ export function appendTranscriptEventInTransaction(
             if (pending) {
               pending.messageIdempotencyKey = null;
             } else {
+              isolateTranscriptEvents(database.db, scope.sessionId, [idempotencyKeyOwner.seq]);
               executeSqliteQuerySync(
                 database.db,
                 db
@@ -595,6 +581,7 @@ export function replaceSqliteTranscriptEventsInTransaction(
       if (deleted || previousGeneration) {
         generation = rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
       } else {
+        initializeTranscriptStorage(database.db, resolved, 0, {});
         ensureTranscriptGenerationInTransaction(database, resolved.sessionId);
         if (priorWorkspace) {
           generation = readTranscriptGenerationInTransaction(database, resolved.sessionId);
@@ -611,7 +598,6 @@ export function replaceSqliteTranscriptEventsInTransaction(
       const seenMessageIdempotencyKeys = new Set<string>();
       const insertEvent = createTranscriptEventInserter(database.db, resolved.sessionId);
       const insertIdentity = createTranscriptIdentityInserter(database, resolved.sessionId, false);
-      const writeV2 = openTranscriptV2Writer(database.db, resolved.sessionId, 0, {});
       const appendToIndex = createTranscriptIndexAppenderInTransaction(
         database.db,
         resolved.sessionId,
@@ -632,18 +618,13 @@ export function replaceSqliteTranscriptEventsInTransaction(
           const eventJson = withoutSqliteDatabaseWriteScope(database.db, () =>
             JSON.stringify(persistedEvent),
           );
-          const payload = insertEvent.prepare({
+          const preparedPayload = insertEvent.prepare({
             seq,
             eventJson,
             createdAt,
             parsedEvent: persistedEvent,
           });
-          const sharedPayload = writeV2
-            ? prepareTranscriptV2Payload(database.db, eventJson, persistedEvent, payload.payload)
-            : undefined;
-          const preparedPayload = sharedPayload ? { ...payload, payload: sharedPayload } : payload;
           insertEvent({ seq, eventJson, createdAt, preparedPayload });
-          writeV2?.(seq, eventJson, payload.payload, sharedPayload !== undefined);
           if (priorWorkspace) {
             nextIdentities.push({
               id: identity?.eventId ?? null,

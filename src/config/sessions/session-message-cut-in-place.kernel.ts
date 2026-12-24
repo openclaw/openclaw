@@ -50,7 +50,7 @@ type MessageCutProjection = {
   sourceRepositoryWorkspaceId?: string;
 };
 
-function createSessionMessageCutReader(
+export function createSessionMessageCutReader(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
 ): SessionMessageCutReader {

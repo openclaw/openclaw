@@ -193,7 +193,7 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
         const owner = options.resolveOwnerAssignment?.();
         const { sessionId } = created.entry;
         const storage =
-          options.transcriptStorage === "v2" &&
+          options.transcriptStorage !== undefined &&
           sessionId !== existingSessionId &&
           sessionId !== targetSessionId
             ? { transcriptStorage: options.transcriptStorage }
@@ -203,10 +203,8 @@ export async function createSessionEntryWithTranscriptInScope<TError>(
               sessionKey: normalizedKey,
               sessionId,
               events: created.transcriptEvents,
+              ...(created.sharedFork ? { sharedFork: created.sharedFork } : {}),
               ...storage,
-              ...(storage && created.transcriptSourceId
-                ? { transcriptSourceId: created.transcriptSourceId }
-                : {}),
             }
           : undefined;
         const initialization = {

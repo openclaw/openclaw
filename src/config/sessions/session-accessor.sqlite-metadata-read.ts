@@ -1,13 +1,11 @@
-import {
-  createSqliteQueryCache,
-  prepareSqliteQueryTakeFirstSync,
-} from "../../infra/kysely-sync.js";
+import { prepareSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readTranscriptMutationStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
-const transcriptPresenceQuery = createSqliteQueryCache((database: EngineConnection) => {
+const transcriptPresenceQuery = createTranscriptQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   return prepareSqliteQueryTakeFirstSync<string, { session_id: string }>(database, (parameter) => {
     const sessionId = parameter((value) => value);

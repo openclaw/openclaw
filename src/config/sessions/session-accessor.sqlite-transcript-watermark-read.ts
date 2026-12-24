@@ -1,13 +1,10 @@
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQueryTakeFirstSync,
-} from "../../infra/kysely-sync.js";
+import { prepareSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { SessionTranscriptWatermark } from "./session-history-read.types.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { readTranscriptContextFacts } from "./session-transcript-context-facts.js";
+import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type { SessionTranscriptWatermark } from "./session-history-read.types.js";
 
@@ -16,8 +13,8 @@ type WatermarkDatabase = Pick<
   "transcript_events" | "transcript_rewrite_watermarks" | "session_transcript_cold_archives"
 >;
 
-const hotWatermarkQuery = createSqliteQueryCache((database) => {
-  const db = getNodeSqliteKysely<WatermarkDatabase>(database);
+const hotWatermarkQuery = createTranscriptQueryCache((database) => {
+  const db = getTranscriptKysely<WatermarkDatabase>(database);
   return prepareSqliteQueryTakeFirstSync<
     string,
     { generation: string | null; max_seq: number | null; is_cold: number }

@@ -1,7 +1,6 @@
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
@@ -24,6 +23,7 @@ import {
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type RepointDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -44,7 +44,7 @@ export type SessionTranscriptActivePathRepoint = {
 };
 
 function kysely(db: EngineConnection) {
-  return getNodeSqliteKysely<RepointDatabase>(db);
+  return getTranscriptKysely<RepointDatabase>(db);
 }
 
 export function prepareSessionTranscriptActivePathRepoint(

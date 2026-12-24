@@ -6,11 +6,7 @@ import {
   jsonPathValue,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
@@ -20,6 +16,7 @@ import {
   type TranscriptPayloadRecord,
   type TranscriptPayloadAlias,
 } from "./transcript-payload.js";
+import { createTranscriptQueryCache, getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionTranscriptActiveFacts = { serializedBytes: number } & (
   | { dependencyNavigationJson: string }
@@ -75,7 +72,7 @@ export function buildSessionTranscriptActiveFactsInsert(
   activeReturning = false,
   finalized = false,
 ) {
-  const db = getNodeSqliteKysely<DB>(database);
+  const db = getTranscriptKysely<DB>(database);
   const readNavigation = (row: SessionTranscriptActiveFactsRow) => {
     const facts = row.facts!;
     return "dependencyNavigationJson" in facts ? facts.dependencyNavigationJson : null;
@@ -187,7 +184,7 @@ export function buildSessionTranscriptActiveFactsInsert(
 }
 
 type FactsWrite = { sessionId: string; rows: readonly SessionTranscriptActiveFactsRow[] };
-const activeFactsWrites = createSqliteQueryCache((database: EngineConnection) => {
+const activeFactsWrites = createTranscriptQueryCache((database: EngineConnection) => {
   const prepare = (count: number, finalized: boolean) =>
     prepareSqliteQuerySync<FactsWrite>(database, (parameter) =>
       buildSessionTranscriptActiveFactsInsert(

@@ -55,6 +55,8 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
+import { isolateTranscriptRows } from "./transcript-v2-ranges.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type TranscriptProjectionDatabase = Pick<
   OpenClawAgentKyselyDatabase,
@@ -115,7 +117,7 @@ const PROJECTION_FINALIZE_TAIL_ROWS = 512;
 const PROJECTION_FINALIZE_TAIL_BYTES = 256 * 1024;
 
 function getProjectionKysely(db: EngineConnection) {
-  return getNodeSqliteKysely<TranscriptProjectionDatabase>(db);
+  return getTranscriptKysely<TranscriptProjectionDatabase>(db);
 }
 
 export function projectionFactsColumns(db: EngineConnection) {
@@ -478,7 +480,11 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
         )
         .onConflict((conflict) => conflict.column("session_id").doUpdateSet(claim)),
     );
-    return Number(result.numAffectedRows ?? 0n) > 0;
+    const claimed = Number(result.numAffectedRows ?? 0n) > 0;
+    if (claimed) {
+      isolateTranscriptRows(db, plan.sessionId, { firstSeq: 1, removed: "projection" });
+    }
+    return claimed;
   });
 }
 
@@ -499,7 +505,7 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
 ): ProjectionDeleteChunkResult {
   return withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(params.sessionId)], () => {
     const claim = projectionClaim(db, params.sessionId, params.claimId);
-    const kysely = getProjectionKysely(db);
+    const kysely = getNodeSqliteKysely<TranscriptProjectionDatabase>(db);
     const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
     const active = Number(
       executeSqliteQuerySync(

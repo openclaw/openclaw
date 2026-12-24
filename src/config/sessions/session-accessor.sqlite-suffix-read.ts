@@ -1,6 +1,5 @@
 import { sql } from "kysely";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   prepareSqliteQueryTakeFirstSync,
@@ -35,6 +34,7 @@ import {
 } from "./session-transcript-retained-data.js";
 import { transcriptPayloadRelation } from "./transcript-payload-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 export function loadTranscriptSuffixEventsBoundedSync(
   scope: SessionTranscriptReadScope,
@@ -146,7 +146,7 @@ export function loadTranscriptSuffixEventsBoundedFromDatabase(
   );
 }
 
-const previousIndexedEventReader = createSqliteQueryCache((db: EngineConnection) =>
+const previousIndexedEventReader = createTranscriptQueryCache((db: EngineConnection) =>
   prepareSqliteQueryTakeFirstSync<
     { sessionId: string; beforeSeq: number },
     { event_json: string; seq: number }

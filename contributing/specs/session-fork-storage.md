@@ -103,7 +103,9 @@ This favorable single-gap case excludes payload I/O, index updates, deletes and 
 
 ## Reads, writes and recovery
 
-**Fork publication.** Start with one agent and one physical store. Prepare the selected branch and cut against a fixed revision. Commit the child entry, ordered spans, private boundary events and publication facts together. A replay returns the committed snapshot, even after the source changes. Preserve physical copies across databases and for unsupported transformations. Incognito stays in memory. Never put durable references into an expiring memory actor or share data across tenants via a global deduplication index.
+**Fork publication.** For an eligible same-store V2 Gateway fork, select the parent branch and cut inside the writer transaction that creates the child. Apply `forkFrom` to the history committed at that point. A reply completed before selection can enter a `last-completed` fork; an unfinished turn cannot. Ordinary appends before selection must not cause a conflict. Still verify authority, source identity and lifecycle. Commit the child entry, ordered spans, private boundary events and publication facts together. A replay returns the committed snapshot, even after the source changes.
+
+Independent copies keep their prepared history, including across databases and for unsupported transformations. Incognito stays in memory. Never put durable references into an expiring memory actor or share data across tenants via a global deduplication index.
 
 **Branch selection.** The [branch builder](../../src/config/sessions/session-accessor.sqlite-parent-fork.ts) merges visible and opaque append paths, normalizes parent links and retained context, preserves labels and may synthesize missing tool results. Keep those outputs private when bytes differ. Distinguish the last completed reply from its committed context changes. An isolated busy-parent reproduction lost a digest and replayed retired text. [PR #229892](https://github.com/openclaw/openclaw/pull/229892) merged as `b3ede22595c1`. It advances across recognized model metadata to a committed compaction without crossing pending messages. Include that regression in the storage candidate. The baseline at `204711c535a2` predates the fix.
 
@@ -262,7 +264,15 @@ Every sample made one 15,428-byte provider request containing six messages and f
 
 After shutdown, each V2 child had zero added inherited native-message payload bytes, versus 2,841,370 encoded bytes for each V1 child. The repetitive synthetic text compresses more than the observed production history; this is not a capacity estimate. Both formats still duplicated 117,798,697 inherited full-text bytes per child. Each child had 13,623 logical native rows, 13,622 active projection rows, 13,621 active fact rows and 13,616 full-text rows after its first turn. Sharing native payloads has not removed the linear projection and search-index work.
 
-This comparison did not measure payload hydration, writer hold or unrelated-writer latency. The separate probe below attributes one transaction. The fast path's snapshot-selection boundary also remains unresolved: ordinary parent progress must not become a new fork failure. Broader storage review and a capable-reader floor remain required before shipping.
+This comparison did not measure payload hydration, writer hold or unrelated-writer latency. The separate probe below attributes one transaction. The measured candidate rechecked the prepared source version and could reject a normal parent append. It did not test the creation-time snapshot chosen in the [decision log](#decision-log). Broader storage review and a capable-reader floor remain required before shipping.
+
+### Creation-time snapshot verification, 2026-12-22
+
+The earlier candidate rejected normal appends between preparation and creation. The isolated regression reproduced that conflict for a newly completed reply both with and without a subsequent unfinished turn. The revised writer checks the same store, current parent and transcript generation in the child creation transaction. It reuses the prepared selection when the version still matches. On append, it selects from the committed branch again. If the new branch cannot be shared, the writer can still materialize an independent copy.
+
+The worker checks passed for an append before creation, isolation from later appends and both `last-completed` cases. The latter checked the inherited boundary, shared span, preview, search results and independent child writes. A mismatched physical owner left no child. Three selected real Gateway cases passed in isolation: default and V2 cold restart, and V2 continuation after parent purge and restart. The controlled append race was exercised at the worker boundary, not over RPC.
+
+The timing results above and the attribution below describe the earlier candidate. They do not measure reselection, independent copying inside the transaction, or writer contention on the revised path.
 
 ### Owner transaction attribution, 2026-12-22
 
@@ -284,6 +294,24 @@ OPENCLAW_VITEST_RUNTIME=node OPENCLAW_E2E_USE_PREBUILT_DIST=1 \
   -t "warm 1: v2" --maxWorkers=1
 ```
 
+### Revised Gateway comparison, 2026-12-22
+
+**The creation-time writer still misses both latency targets.** The [committed workload](../../test/e2e/qa-lab/runtime/session-fork-comparison.e2e.test.ts) and collector at `c75eeff35883` ran against the unmerged implementation. The prebuilt entry and 85 pinned inputs matched the isolated build. The smoke run passed five checks and the incident run passed 13. Each version used a separate 13,616-event parent with 117,798,697 message text bytes, a committed checkpoint and no concurrent parent append. The network-disabled Linux container had eight CPUs and 24 GiB. The host's one-minute load average rose from 3.47 to 6.28. OS caches were uncontrolled. This is a paired comparison within this run, not evidence that the snapshot change caused a difference between runs.
+
+Five interleaved warm pairs, in milliseconds. The range ends at nearest-rank p95 (the maximum of five, not a production-tail estimate).
+
+| Warm operation                             |               V1 median (range) |            V2 median (range) |
+| ------------------------------------------ | ------------------------------: | ---------------------------: |
+| Fork RPC                                   | 17,140.68 (15,914.77–18,047.77) | 2,574.18 (2,125.38–3,082.94) |
+| First child turn to first provider request |    1,204.81 (1,118.37–2,082.85) |     890.27 (718.98–1,181.67) |
+| Fork start to first provider request       | 18,562.56 (17,033.19–19,181.53) | 3,437.29 (3,133.24–3,973.27) |
+
+The separate first-process pair measured 16,335.65 / 2,614.48 ms for fork RPC and 2,265.90 / 2,425.53 ms for the first-request leg (V1 / V2). The latter was 7.04% slower on V2 in this one pair. All 12 samples produced one 15,428-byte provider request, with the expected summary, retained exchange and private child turn. Each V2 child added zero inherited native payload bytes; all six combined shared 81,684 message occurrences. Each still copied 117,798,697 bytes into the full-text index and had 13,622 active projection rows. This did not measure payload reads.
+
+**Writer attribution is by sequence, not RPC identity.** Each format logged six slow transactions. In V2, each followed the same worker's 13,615-row event insert and 13,614-row search copy. The full-head copier compiled to statement `fef7d213af462f45`. Excluding the first sequence, V2 transaction elapsed time was 2,083 ms median and 2,588 ms maximum, versus 16,178 and 16,978 ms for V1. Database admission waits were zero. The V2 search copy took 1,548.87 ms median (1,304.04–1,883.05), or 72.76% median of the paired elapsed times. Subtracting that statement leaves 495.96–704.95 ms per transaction. That arithmetic is not a prediction: commit time and other work can change too. The event insert alone took 137.71–174.87 ms, above the entire 50 ms writer budget. Sharing search text alone leaves per-event writes to address.
+
+The comparison did not exercise append-time reselection or its independent-copy fallback, measure unrelated-writer latency, or establish performance on fragmented histories or at 512 MiB. No activation follows from these results.
+
 ### Search ownership proposal, 2026-12-22
 
 **Evaluate one search document per immutable V2 message cell, with one occurrence per indexed session appearance.** Keep the current copy as the control. This is a proposal for review, not permission to change storage or ranking.
@@ -299,11 +327,145 @@ Keep the logical window, message identity, effective timestamp and insertion ord
 | Before fork: 7 rows, 36 tokens |      1.176004 |       1.156404 | One-token hit  |
 | After fork: 9 rows, 64 tokens  |      1.694245 |       1.722546 | Four-token hit |
 
-The top hit reversed at both limits. Independent BM25 calculations reproduced all four scores. The [SQLite adapter](../../src/infra/database-engine/sqlite-full-text.ts) ranks against the physical FTS corpus. With only seven physical documents, joining hits to nine occurrences after ranking cannot recover the new scores. Neither matching document was duplicated. **Preserve logical-corpus scores and ordering by default.** Treat fork-neutral relevance as a separate product decision. The probe establishes the current behavior, not a working replacement ranker.
+The top hit reversed at both limits. Independent BM25 calculations reproduced all four scores. The [SQLite adapter](../../src/infra/database-engine/sqlite-full-text.ts) ranks against the physical FTS corpus. With only seven physical documents, joining hits to nine occurrences after ranking cannot recover the new scores. Neither matching document was duplicated. The probe establishes the current behavior, not a working replacement ranker.
+
+**Preserve today's scores with occurrence weights.** A separate disposable SQLite model stored the text once per shared document. It weighted the global document count, total token count and each query phrase's document frequency by the number of indexed occurrences. It used the individual document's token length and phrase frequency for scoring, then applied session visibility, ordering and limits to occurrences. This reproduced the reversal above, including the scores of the unchanged session. A private copy can be a separate document with weight one. Unlike fork-neutral ranking, the model does not need to infer historical revision identity to preserve the contribution of each private copy.
+
+Across 24 synthetic snapshots and 236 queries, all 22,887 per-hit scores matched native SQLite exactly. The model compared 8,064 pages at limits 1, 2 and 25, including empty and restricted session sets, native snippets, repeated terms, prefixes, punctuation, uneven sharing and divergent edits. It used the [query policy](../../src/config/sessions/session-transcript-search-policy.ts) and SQLite adapter, not the Gateway's access or pagination machinery. These checks do not establish full Unicode or substring parity, access revocation, crash or recovery behavior.
+
+**Reject position scans on the search path.** An in-memory worker reused the incident fixture's 13,614 messages (117,798,697 bytes) and made six complete children. The mapped version added 13,614 occurrence rows and updated 13,614 weights per child instead of inserting another 13,614 FTS documents and 19,611,961 token positions. In this model the median write took 17.54 ms versus 748.64 ms for native FTS copying. This omits durable commit, transcript metadata, projection and lifecycle work. It is not a Gateway estimate.
+
+One parent-scoped, single-term query returned the first ten hits plus one for truncation. All strategies matched native IDs and scores. Five warm samples per strategy followed a separate first sample. Times are median / maximum in milliseconds. The two common terms each matched 13,608 parent messages.
+
+| Term frequency                   |   Native copies | Count positions on read | Precomputed document counts |
+| -------------------------------- | --------------: | ----------------------: | --------------------------: |
+| Once in one message              |   0.067 / 0.071 |           0.045 / 0.050 |               0.012 / 0.015 |
+| Once per matching message        | 168.71 / 176.04 |           17.77 / 19.35 |               13.49 / 15.20 |
+| 1,439 times per matching message | 406.90 / 419.88 |     4,263.36 / 4,349.15 |               21.24 / 34.67 |
+
+Scanning 19,581,912 matching positions made the repeated term 10.48 times slower than native. Deriving 43,655 document–term counts and document lengths in bulk took 7.07 seconds once. The fixture is unusually repetitive. These single-term timings do not establish phrase or prefix performance.
+
+**Do not tokenize twice on append.** A separate in-memory worker compared one native SQLite FTS insert per transaction with the same insert plus a one-message scratch FTS index. The latter used the same tokenizer, read counts from `fts5vocab` and stored each term's frequency and the document length. All 564,750 document–term counts and 4,914 lengths matched the control, including empty, accented and punctuation-only inputs. The extra indexing was slower in all 32 warm pairs.
+
+Microseconds per indexed message, median of eight paired group means after a separate first group. The worker alternated which method ran first. These are indexing costs, not end-to-end session append times.
+
+| Input                | Messages per group | Native | With scratch index and counts | Ratio |
+| -------------------- | -----------------: | -----: | ----------------------------: | ----: |
+| Short text           |                400 |  22.63 |                         92.58 | 4.09× |
+| Repeated term        |                100 |  74.34 |                        170.48 | 2.29× |
+| High vocabulary      |                 40 | 753.08 |                      2,198.89 | 2.92× |
+| Tokenizer edge cases |                  6 |  14.81 |                         58.98 | 3.98× |
+
+**Search ranges can preserve occurrence order.** Another disposable worker compared physical FTS copies with ranges of consecutive indexed documents. Each range kept the first logical message position and the first search insertion ordinal separately: editing an old message can put its new search row last. The model cut by message position, assigned child ordinals in source insertion order and derived document weights from overlapping ranges. A full 13,614-message fork inserted one range. After 128 scattered private edits, a 12,000-message cut needed 257 ranges. Neither fork inserted shared-index documents.
+
+Across 25 snapshots, the model matched 137,166 ordered occurrences, 65,776 document weights and 750 modeled pages against the physical control. It covered uneven cuts, private edits, visibility filtering, the 2,000-hit window, two rollbacks and both deletion orders. The last purge left no search documents. This used short synthetic text and dense message positions. It checked membership and ordering, not a combined ranker, Gateway authorization, recovery or latency. The cleanup check scanned the modeled index; it is not a production purge strategy.
+
+**Use SQLite's existing counts and phrase scores, 2026-12-23.** The isolated [ranker](../../src/config/sessions/session-transcript-occurrence-rank.ts) reads document lengths and corpus totals from FTS5's [document size and averages records](https://www.sqlite.org/fts5.html#data_structures). It does not index text twice or export a row per matching token. It counts each indexed document once plus its extra appearances in the supplied ranges. If average length and all phrase weights are unchanged, SQLite can rank directly. Otherwise the ranker recovers the integer phrase frequency from a scaled `bm25` score and checks that only that integer reproduces the score. A single phrase can stay inside SQL ordering and limits. Multiple phrases can require a score map for all selected documents.
+
+The [differential tests](../../src/config/sessions/session-transcript-occurrence-rank.test.ts) use the transcript index writer and deletion trigger. They compare scores against physical copies, including the unrelated fork that changes the winner at limit one, overlapping ranges, prefix matches, a private edit, rollback and deletion. The ranker depends on SQLite's FTS5 record format, BM25 constants and floating-point behavior. It rejects unsupported counts or ambiguous frequencies rather than silently changing scores. This is not a portability proof or an active search path.
+
+An in-memory Node 26.15.1 / SQLite 3.54.1 worker compared the first 11 parent results ordered by score then descending row ID on the same 13,614-message fixture. Six children took either the full history or prefixes of 13,614, 105, 7,756, 7, 1 and 13,609 messages. The worker alternated the physical and shared queries, with one first pair and five warm pairs per query and layout. All 72 pairs matched on IDs and scores. These are search-only medians in milliseconds, not Gateway timings.
+
+- Full copies: the common term went from 22.82 to 12.31 and the prefix from 841.28 to 425.67. The rare term rose from 0.24 to 0.85. The narrow two-term query took 3.47 versus 3.49.
+- Uneven copies: the prefix went from 563.64 to 451.67, but the common term rose from 19.46 to 76.68 and the broad two-term query from 365.83 to 529.79. The latter still scored 13,608 selected documents. Do not accept these regressions for rollout.
+
+Keep the existing index. The benchmark supplied the ranges and their totals before timing. It did not exercise durable ownership, authorization, snippets, restore or Gateway latency. Search ranges must follow the indexed branch, not every raw transcript span. Maintain lengths at initial indexing, not by walking the entire prefix at fork time. A production change still needs bounded search work on uneven histories and separate measurements of the remaining event and projection writes.
+
+**Evaluate fork-neutral relevance separately.** Keep today's scores and ordering as the storage baseline. In the experiment, forking B without adding new messages should leave A's scores and first hit unchanged at both limits. A query matching the inherited text must still find each authorized session independently. Do not merge separately authored messages just because their text matches.
+
+Before accepting different results, define which appearances count as the same inherited message across V1 and V2 copies, what changes when one sibling edits it, and how restore preserves that distinction when it allocates new cells. Compare scores, ordering and truncation against the baseline. A storage optimization alone does not authorize a change in ranking.
+
+**Disposable ranking evaluation.** Across 223 searches over 142 synthetic SQLite snapshots, the control reproduced all four measured scores above. Counting each proven inherited revision once kept the original scores and first hit after the fork, with nine occurrences backed by seven documents. The model still returned the parent and child separately when both were authorized. This tested a proposed policy, not Gateway permissions, actual archive recovery or latency.
+
+Physical cell IDs lost that distinction after private copies and logical restore. Grouping by text or message ID merged independent messages. A neutral policy needs reliable revision identity across copies and recovery, with independent edits creating new revisions. Count unknown legacy origins separately rather than guessing. One shared BM25 corpus cannot guarantee unchanged V1 scores when V2 weighting changes. Keep current ranking until the mixed-store behavior and storage design are accepted.
 
 **Lifetime follows indexed occurrences, not the originating session or just the last hot span.** [Deferred replacement](../../src/config/sessions/session-transcript-search.test.ts) hides stale rows until reconciliation. A rewrite may release its old cell sooner. Move append, fork, branch rebuild, rewrite and truncation together with reconciliation and purge. Keep cold exports self-contained: [restore](../../src/config/sessions/session-cold-storage-records.ts) recreates private V2 cells and must reconnect their search entries without the original store.
 
 Before a material change, obtain [storage design acceptance](../reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes) and search and lifecycle review. Require differential results for unequal fork counts, mixed formats, authorization loss, the 2,000-occurrence scan boundary, sibling edits, both purge orders, interrupted restore and independent backup recovery. Require zero inherited FTS document and posting inserts, then remeasure the remaining per-event metadata costs. Keep V1 and PostgreSQL behavior unchanged. No migration or rollout is part of this proposal.
+
+### Shared views experiment, 2026-12-23
+
+**Reject the global views for first-turn reads.** The isolated D-89 build shared a frozen, dense, initially indexed V2 message block ending immediately before a completed compaction. It sealed the event and identity metadata, active positions, facts and search document range once. Each child held a block reference, its header, the checkpoint and its private tail. This tested an eligible path, not arbitrary cuts or incremental history assembly. It did not change V1 or migrate an existing database.
+
+Across six 13,616-event Gateway forks the storage checks found zero copied inherited message payloads, search text, message metadata, identities, active rows or facts in the child ranges. The physical-copy version had duplicated 117,798,697 indexed text bytes per child. The candidate avoided 706,792,182 such bytes across six children. This is text input avoided, not a file-size delta. After the first turn each child had two private search documents, eight private active rows and 13,623 logical events. The original benchmark remains the physical control. A separate audit checked both the logical counts and the zero private-row counts over the inherited range. An initial teardown check wrongly expected four private rows; both control layouts also write five non-message bookkeeping events.
+
+The targeted typecheck and 27 worker tests passed, including child search, independent append, rollback, parent purge and last-owner cleanup. The range audit passed all five Gateway smoke cases. The incident comparison **failed**: all six V1 fork requests exceeded the 20-second client timeout, so the combined independence check could not run to completion. All six V2 samples reached the expected provider request, exactly once and with the same 15,428 bytes. Host load was high and variable. These are candidate observations, not a paired speedup or a production estimate.
+
+- V2 first process: 1,440.15 ms fork, 11,289.57 ms from the first turn to the provider request, 12,729.90 ms combined.
+- Five warm V2 samples: 890.50 ms median fork and 1,040.66 ms nearest-rank p95. The first-request leg grew from 13,023.65 to 28,284.46 ms. Combined median was 20,592.42 ms and p95 was 29,268.66 ms. The earlier payload-only candidate measured 3,437.29 ms combined in a separate run.
+
+SQLite materialized entire logical relations for small joins. On a disposable four-child snapshot, selecting the same four entries through the identity, facts and navigation joins took median 202.39, 273.62 and 1,137.26 ms respectively. Direct primary-key reads inside the resolved block returned identical values in under 0.1 ms for each of these queries (five alternating warm pairs). This isolates a source of excess work, not all first-turn latency. It does not prove that a different reader will meet the Gateway budget.
+
+The experiment changed 14 source and test files beyond the previous V2 candidate. It needed ownership transfer at purge and special handling for search order, read snapshots and physical index hints. The tested source is preserved separately, not enabled on the integration branch. The follow-up selector and filtered search draft was not measured. Before revisiting this design, prove a bounded read of the retained context and private tail that does not grow with the number of siblings. Do not treat the avoided search text as sufficient reason to ship.
+
+### Count-once search and block-keyed rows, 2026-12-23
+
+**Copy-on-write is still viable.** Three isolated experiments used public commit messages, public docs and synthetic transcripts. They changed no runtime source, live search or stored data.
+
+**Search usefulness did not measurably change.** The test indexed 15,000 commit bodies in 412 topic sessions and 10,085 docs sections in 725. Each query took one to three words from a title and looked for that title's body, with 500 queries per length. It compared today's physical copies with native SQLite ranking over one document per shared message. With 48 uneven forks of six commit sessions, the first result changed for 6, 7 and 8 of 500 queries. The target reached the first ten distinct results at the same rate: 48.8%, 75.6% and 96.0% today versus 48.6%, 75.8% and 96.0%. With 50 full copies of one session, 73, 68 and 36 first results changed and target rates stayed within 1.2 points. Docs results were similar. These are title-derived searches with one known answer, not real chat queries.
+
+**Repeated copies are the larger usefulness problem.** In the same 48-fork case, a full page of ten two-word hits held 5.3 distinct messages under either ranking. The target appeared on 305 of 500 raw pages today, 306 with count-once and 379 when copies of one message were grouped. Grouping is a separate product change.
+
+**Count-once removed the custom ranker's regression.** In memory, with the earlier uneven cuts, native ranking over shared documents was within 0.01 ms or faster than physical copies in every measured scope. The common term took 11.89 versus 12.31 ms in the parent and 13.62 versus 47.48 ms across all rows. Six forks reduced the search index from 497 MB to 139 MB. These timings omit permissions, session mapping, snippets and Gateway work.
+
+**The first-prompt delay was the view layout.** A traced isolated Gateway spent 6,750 of 7,589 ms before the second child's provider request in 101 statements over the D-89 views. Replaying 69 recorded reads returned identical rows in every layout. Median totals:
+
+| Layout                                       |  2 forks |   8 forks |  32 forks | 128 forks |
+| -------------------------------------------- | -------: | --------: | --------: | --------: |
+| D-89 views                                   | 7,758 ms | 18,557 ms | 60,125 ms |   not run |
+| One wide block-keyed table                   | 3,689 ms |  4,364 ms |  6,026 ms |   not run |
+| Existing narrow tables keyed by shared block |   356 ms |    390 ms |    382 ms |    430 ms |
+| Physical copies                              |   268 ms |           |           |           |
+
+The narrow layout keeps the current tables and indexes. Shared rows use a block ID in place of a session ID, and each session maps to a few ranges. Optional joins resolve the block before the row. The replay rewrote recorded SQL with inlined values and fresh planner statistics. The 8, 32 and 128-fork cases added synthetic siblings. It is not an integrated Gateway result.
+
+**Fork selection is the main remaining fork cost.** One warm fork on a quieter host took 370 ms. About 256 ms elapsed while the selector read and checked all 13,616 parent events. A bounded selector could bring this shape under 250 ms, but that is a projection.
+
+Next, integrate the block-keyed rows, count-once ranking and a bounded selector in the isolated candidate. Require the real Gateway comparison, zero copied inherited text, flat first-prompt time across siblings, and the existing deletion, authorization, restore and rollback checks. V1 and independently restored copies still count separately.
+
+### Shared rows candidate, 2026-12-23
+
+**The isolated candidate meets the fork target.** The clean comparison used one 13,616-event parent per format, one cold pair and eight alternating warm pairs on the real Gateway. All 19 checks passed, including the exact prompt for every child. Load average was 3.7 at the start and 8.9 at the end. OS caches were uncontrolled.
+
+| Warm median (p95), ms |         V1 copy |   Shared rows |
+| --------------------- | --------------: | ------------: |
+| Fork request          | 17,826 (20,022) |      81 (117) |
+| First model request   |   1,425 (2,095) | 1,014 (1,114) |
+| Fork to model request | 19,200 (22,117) | 1,122 (1,231) |
+
+The cold pair took 23.1 and 4.7 seconds from fork to model request. Each V1 child stored 2.8 MB of inherited message data, 117.8 MB of search text and 13,622 active rows. Each shared child stored no inherited message data or search text and seven active rows.
+
+**Layout.** A fork stores ranges that point at its parent's rows in the existing transcript tables. This replaces the separate payload cells and spans. The transcript tables require a real session as owner, so a shared block ID was not possible without new tables. When an owner is deleted, its rows move to a surviving fork first. An edit takes only the affected events out of sharing. If the owner is edited, a surviving fork takes the old version. Neighbouring ranges with the same owner join again.
+
+**Reads.** One query layer maps transcript reads to the owning rows. It must bind each read to one session. Earlier forms scanned every session and took 17 to 21 seconds per statement at incident size. A reader that bypassed the layer dropped inherited context from the prompt without an error. Comparing optimized reads with plain views at full size gave identical rows. One flagged difference was an evaluation error in the plain query, checked independently. The query lint rejects production code that opens a plain handle on transcript tables or names them in raw SQL. Code that needs stored rows is listed with its reason. Row IDs name stored rows, so the shared reader refuses them.
+
+**Selection.** The fork point is read from the newest rows, widening only when needed. Across 160 generated histories, all 139 shared cuts matched the full planner. Labels, branch summaries, leaf controls and unknown events use the independent copy.
+
+**Search.** A shared message is indexed and ranked once. Results show one hit and list up to 50 other forks the caller can access.
+
+**Edits, 2026-12-24.** The first candidate had a correctness bug. Rewinding a chat or rebuilding its search data could remove active rows that forks still used. Archiving a fork also dropped inherited search text. A comparison test found the first bug. It applies random turns, forks, edits, rewinds, rebuilds, retries and deletes to shared forks and full copies, then compares every session. It failed on 35 of 60 histories before the fix and on none of 300 after it.
+
+Writer hold on a captured store with a 13,616-event parent and six forks, five runs each:
+
+| Operation                      | Median ms | Slowest ms |
+| ------------------------------ | --------: | ---------: |
+| Edit one inherited message     |        17 |         34 |
+| Edit one shared parent message |        24 |         25 |
+| Rewind a fork 50 messages      |        19 |         27 |
+| Rewind a fork to message 6,000 |       136 |        149 |
+| Rebuild a fork, longest step   |       173 |        203 |
+| Delete the parent              |       460 |        469 |
+| Delete a fork                  |       1.5 |        2.7 |
+
+Editing an inherited message previously held the writer for 3.2 to 4.6 seconds. A repeat of the Gateway comparison measured 85 ms (165) to fork and 1,204 ms (2,014) to the first model request, against 22,321 and 24,093 ms for V1. Load average rose from 4.1 to 12.4 during that run.
+
+The lint also found two repair gaps. Doctor planned transcript repairs from a fork's own rows, so its safety check always refused them. Removing an orphaned parent failed while a fork used its rows. Both now use complete history or hand rows over first.
+
+Remaining costs and risks:
+
+- Deleting a large parent still copies its rows to one fork in a single transaction.
+- A PostgreSQL port refuses a database with shared forks. It loses nothing, but these stores cannot move yet.
+- V1 and migrated histories, downgrade, concurrent writer latency and a 512 MiB shared history remain unproven. The 512 MiB V1 test took 105 and 98 seconds on the baseline and 105 and 89 seconds here, against a 120-second limit.
 
 ## Decision log
 
@@ -315,3 +477,15 @@ Before a material change, obtain [storage design acceptance](../reference/databa
 - **2026-12-22, research:** require independently verifiable logical coverage. A missing physical payload must not look like a valid shorter history. No production storage change follows from the prototype alone.
 - **2026-12-22, measured:** ordered range reads avoided the join sort in the synthetic worker. Retain the independent-copy control and require an integrated comparison before enabling V2.
 - **2026-12-22, scoped maintainer decision:** build one vertical path on an unmerged integration branch. Use `session.transcriptStorage` to select new V1 or V2 histories for evaluation. Keep existing data in place. Test through real production entry points with disposable state. Extract reusable boundaries and split the change for landing only after the path works. Require broader review before shipping; this decision does not authorize migration, a version bump, changed retention or deployment.
+- **2026-12-22, agreed:** select the fast Gateway fork's snapshot atomically during child creation. Use the existing writer transaction so parent progress does not invalidate the fork. Keep the existing `forkFrom` rules without a long-lived snapshot pin or a new handshake.
+- **2026-12-22, agreed for evaluation:** assess fork-neutral relevance as a separate product change. Test counting inherited messages once for ranking while retaining per-session results and permissions. Changed search results require separate acceptance.
+- **2026-12-22, measured:** the revised Gateway still missed both latency targets. Search ranges preserved occurrence order in isolation. Counting term positions at query time and indexing each message twice at write time both moved substantial work to other operations. Neither approach is proposed for rollout.
+- **2026-12-23, measured:** the isolated SQLite ranker preserved tested scores using existing FTS5 statistics. Uneven copies still regressed broad searches. No shared-index layout or change to production search follows from this result.
+- **2026-12-23, agreed (D-89):** extend the isolated V2 candidate to share search documents, event metadata and active projections. Measure the end-to-end value and implementation cost. Preserve the physical-copy control, independent tails, search relevance, access and deletion semantics. This is not approval for live use, a migration, a reader-floor change, merge or rollout.
+- **2026-12-23, measured (D-89):** set aside the shared-view candidate. It eliminated inherited copies on the tested path but moved the cost to the first request, triggering the stop condition.
+- **2026-12-23, agreed:** search order may change for copy-on-write forks if results stay useful. Show concrete differences, and keep forks fast and space efficient. This does not authorize live search changes, migration or rollout.
+- **2026-12-23, measured:** count-once ranking preserved usefulness in the public-text test. Block-keyed rows kept replayed first-prompt reads nearly flat through 128 forks. Neither is integrated.
+- **2026-12-23, agreed:** build the shared-row candidate in isolation with count-once ranking and a bounded fork-point read. Group copies of one message into one search result that lists other forks the caller can access. No merge, migration or rollout is approved.
+- **2026-12-23, measured:** the candidate meets the 250 ms fork target on the incident fixture. Editing inherited history and the reader guard remain open.
+- **2026-12-24, agreed:** copy only the changed events when a fork edits shared history, and lint for readers that bypass the shared query layer. Update the delete-snapshot test to use a normally opened database and keep its one-statement rule.
+- **2026-12-24, measured:** both changes are in the isolated candidate. The storage and search review is the next gate. No merge, migration or rollout is approved.

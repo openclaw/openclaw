@@ -53,8 +53,11 @@ import type {
   ParentForkCommit,
   ParentForkEntryParams,
   ParentForkEntryPreparation,
+  SharedParentForkRequest,
 } from "./session-parent-fork.types.js";
+import { commitSharedSessionFork, prepareSharedSessionFork } from "./session-shared-fork.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 import { mergeSessionEntry } from "./types.js";
 
@@ -82,6 +85,30 @@ export function readParentForkSource(
     loadTranscriptEventsFromDatabase(database, input.sessionId),
     input.forkFrom,
   );
+}
+
+export function readSharedParentFork(
+  input: SharedParentForkRequest,
+  { open }: Pick<AgentWorkerOperationContext, "open">,
+) {
+  const database = open();
+  const { limit, ...request } = input;
+  return runSqliteReadSnapshotSync(database.db, () => {
+    const shared = prepareSharedSessionFork(database, request);
+    const source =
+      shared && limit
+        ? planSqliteParentForkSource(database, request.sessionId, request.forkFrom)
+        : undefined;
+    const decision =
+      source && limit
+        ? resolveParentForkLimitDecision(
+            { ...limit, enforceTokenLimit: true, forkFrom: request.forkFrom },
+            source,
+            (event) => hydrateSqliteParentForkEvent(database, request.sessionId, event),
+          )
+        : undefined;
+    return decision ? { decision } : shared;
+  });
 }
 
 export function commitParentFork(input: ParentForkCommit, context: AgentWorkerOperationContext) {
@@ -240,6 +267,7 @@ function forkSessionEntryInTransaction(
   const fork = forkSqliteParentTranscriptInTransaction(writeDatabase, resolved, {
     parentEntry: freshParent,
     parentSessionKey: parentTarget.canonicalKey,
+    transcriptStorage: params.transcriptStorage,
     source,
     targetSessionKey: sessionTarget.canonicalKey,
   });
@@ -301,6 +329,7 @@ function forkSqliteParentTranscriptInTransaction(
     parentSessionFile?: string;
     targetSessionId?: string;
     targetSessionKey: string;
+    transcriptStorage?: "v1" | "v2";
   },
 ): ForkSessionFromParentTranscriptResult {
   if (!params.parentEntry.sessionId) {
@@ -343,6 +372,21 @@ function forkSqliteParentTranscriptInTransaction(
   if (limitDecision) {
     return { status: "too-large", decision: limitDecision };
   }
+  const transcriptStorage = params.transcriptStorage ?? newTranscriptStorage();
+  const shared =
+    transcriptStorage === "v2"
+      ? prepareSharedSessionFork(database, {
+          sessionKey: normalizeStoreSessionKey(params.parentSessionKey),
+          sessionId: params.parentEntry.sessionId,
+          parentSessionFile,
+          targetSessionId: sessionId,
+          forkFrom: params.forkFrom,
+        })
+      : undefined;
+  if (shared) {
+    commitSharedSessionFork(database, targetScope, shared.events, shared.sharedFork);
+    return { status: "created", transcript };
+  }
   appendTranscriptEventsInTransaction(
     database,
     targetScope,
@@ -355,6 +399,7 @@ function forkSqliteParentTranscriptInTransaction(
         yield readEvent(event);
       }
     })(),
+    { transcriptStorage },
   );
   return { status: "created", transcript };
 }

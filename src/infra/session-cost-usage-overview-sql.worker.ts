@@ -10,6 +10,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-status.js";
 import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
@@ -34,7 +35,6 @@ import { engineLeast } from "./database-engine/scalar.js";
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
   sqliteStringSetEntries,
@@ -554,7 +554,7 @@ function readUsageOverviewSqlInDatabase(
   const restricted = params.viewer !== undefined || params.creatorKeys !== undefined;
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
   const internal = internalKey();
-  const windows = getNodeSqliteKysely<OverviewDatabase>(db)
+  const windows = getTranscriptKysely<OverviewDatabase>(db)
     .selectFrom("session_windows as w")
     .where("w.transcript_updated_at", ">=", params.startMs)
     .where(sql`NOT ${internal}`.$castTo<SqlBool>());
@@ -1035,7 +1035,7 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
   const ownedPopulation = activityCreators
     ? sql`SELECT row_id FROM rowattr WHERE creator_id IN ${activityCreators}`
     : undefined;
-  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
+  const statement = /* transcript-allow-stored-rows: usage counts only events a session appended itself; kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
     hasRows
       ? sql``
       : sql`
@@ -1490,7 +1490,7 @@ export function internalKey() {
 }
 
 function overviewQuery<T>(db: EngineConnection, query: RawBuilder<T>) {
-  return getNodeSqliteKysely<OverviewDatabase>(db)
+  return getTranscriptKysely<OverviewDatabase>(db)
     .selectFrom(
       /* kysely-allow-raw: the caller's statement types its own rows. */ sql<T>`(${query})`.as("q"),
     )

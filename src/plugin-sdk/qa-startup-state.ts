@@ -240,7 +240,7 @@ export async function collectQaStartupState(env: NodeJS.ProcessEnv) {
         assert.equal(Atomics.load(new Int32Array(validation.valid), 0), 1);
         assert.equal(Atomics.load(new Int32Array(validation.canonicalReady), 0), 1);
       }
-      const db = getNodeSqliteKysely<AgentDB>(database.db);
+      const db = getNodeSqliteKysely<Pick<AgentDB, "schema_meta">>(database.db);
       const canonicalReceipt = loadOpenClawAgentCanonicalValidationReceipt(database);
       const canonicalEntries = scanCanonicalSqliteSessionEntries(database);
       assert.equal(hasPendingCanonicalSessionValidation(database), false);

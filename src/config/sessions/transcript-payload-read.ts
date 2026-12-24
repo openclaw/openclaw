@@ -19,10 +19,11 @@ export function transcriptPayloadRelation<A extends TranscriptPayloadAlias>(
   database: EngineConnection,
   alias: A,
 ) {
-  const source = hasTranscriptV2Storage(database)
-    ? "transcript_v2_logical_events"
-    : "transcript_events";
-  return sql.table(source).$castTo<DB["transcript_events"]>().as(alias);
+  const source = hasTranscriptV2Storage(database) ? "transcript_v2_events" : "transcript_events";
+  return /* kysely-allow-raw: the source is one of two fixed relation names. */ sql
+    .table(source)
+    .$castTo<DB["transcript_events"]>()
+    .as(alias);
 }
 
 const DECODE_FUNCTION = "openclaw_transcript_payload_decode";

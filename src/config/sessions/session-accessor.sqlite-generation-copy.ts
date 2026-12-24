@@ -5,7 +5,6 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
-  getNodeSqliteKysely,
   prepareSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -50,6 +49,7 @@ import {
 } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
 import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function readSqliteSessionGenerationWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
@@ -297,7 +297,7 @@ export function copySqliteSessionGenerationRows(params: {
     hasTranscriptV2Storage(params.source.db) &&
     executeSqliteQueryTakeFirstSync(
       params.source.db,
-      getNodeSqliteKysely<TranscriptV2Database>(params.source.db)
+      getTranscriptKysely<TranscriptV2Database>(params.source.db)
         .selectFrom("transcript_v2_heads")
         .select("session_id")
         .where("session_id", "=", params.sessionId),

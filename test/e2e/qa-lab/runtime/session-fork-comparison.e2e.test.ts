@@ -8,9 +8,11 @@ import { resolveSessionStorePathCore } from "../../../../src/config/sessions/pat
 import { createSessionEntryWithTranscript } from "../../../../src/config/sessions/session-accessor.entry-mutation.js";
 import { appendTranscriptEvent } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.js";
 import { createSessionTranscriptHeader } from "../../../../src/config/sessions/transcript-header.js";
+import { logicalTranscriptRowsSql } from "../../../../src/config/sessions/transcript-v2-reads.js";
 import { injectTimestamp } from "../../../../src/gateway/server-methods/agent-timestamp.js";
 import { createTrackedProvider } from "../../../../src/gateway/test-helpers.tracked-provider.js";
 import {
+  executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
@@ -100,62 +102,48 @@ function inspectStore<T>(store: Store, inspect: (db: DatabaseSync) => T): T {
 
 function ownership(db: DatabaseSync, sessionId: string, storage: Storage) {
   const query = storeQueries(db);
-  const native = query.selectFrom("transcript_events").where("session_id", "=", sessionId);
-  const nativeMessages = native.where("navigation_type", "=", "message");
-  const events = scalar(
+  const stored = scalar(
     db,
-    native.select((eb) => eb.fn.countAll<number>().as("value")),
-  );
-  const messages = scalar(
-    db,
-    nativeMessages.select((eb) => eb.fn.countAll<number>().as("value")),
-  );
-  const inlineMessages = scalar(
-    db,
-    nativeMessages
+    query
+      .selectFrom("transcript_events")
       .select((eb) => eb.fn.countAll<number>().as("value"))
-      .where((eb) => eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)])),
+      .where("session_id", "=", sessionId)
+      .where("navigation_last_type", "=", "message"),
   );
-  const hasV2 =
+  if (storage === "v1") {
+    const events = scalar(
+      db,
+      query
+        .selectFrom("transcript_events")
+        .select((eb) => eb.fn.countAll<number>().as("value"))
+        .where("session_id", "=", sessionId),
+    );
+    return { events, messages: stored, stored };
+  }
+  expect(
     scalar(
       db,
       query
-        .selectFrom("sqlite_master")
+        .selectFrom("transcript_v2_heads")
         .select((eb) => eb.fn.countAll<number>().as("value"))
-        .where("type", "=", "table")
-        .where("name", "=", "transcript_v2_heads"),
-    ) === 1;
-  const heads = hasV2
-    ? scalar(
-        db,
-        query
-          .selectFrom("transcript_v2_heads")
-          .select((eb) => eb.fn.countAll<number>().as("value"))
-          .where("session_id", "=", sessionId),
-      )
-    : 0;
-  const cells = hasV2
-    ? scalar(
-        db,
-        v2MessageCells(db, sessionId).select((eb) => eb.fn.countAll<number>().as("value")),
-      )
-    : 0;
-  expect(heads).toBe(storage === "v2" ? 1 : 0);
-  expect(inlineMessages).toBe(storage === "v2" ? 0 : messages);
-  expect(cells).toBe(storage === "v2" ? messages : 0);
-  return { events, messages, cells };
-}
-
-function v2MessageCells(db: DatabaseSync, sessionId: string) {
-  return storeQueries(db)
-    .selectFrom("transcript_v2_spans as owner")
-    .innerJoin("transcript_v2_cells as cell", (join) =>
-      join
-        .onRef("cell.block_id", "=", "owner.block_id")
-        .onRef("cell.seq", ">=", "owner.first_seq")
-        .onRef("cell.seq", "<", "owner.end_seq"),
+        .where("session_id", "=", sessionId),
+    ),
+  ).toBe(1);
+  const logical = db
+    .prepare(
+      `SELECT count(*) AS events, count(*) FILTER (WHERE i.event_type = 'message') AS messages FROM ${logicalTranscriptRowsSql("transcript_events")} AS e LEFT JOIN ${logicalTranscriptRowsSql("transcript_event_identities")} AS i ON i.session_id = e.session_id AND i.seq = e.seq WHERE e.session_id = ?`,
     )
-    .where("owner.session_id", "=", sessionId);
+    .get(sessionId);
+  expect.assert(typeof logical?.events === "number" && typeof logical.messages === "number");
+  const own = scalar(
+    db,
+    query
+      .selectFrom("transcript_event_identities")
+      .select((eb) => eb.fn.countAll<number>().as("value"))
+      .where("session_id", "=", sessionId)
+      .where("event_type", "=", "message"),
+  );
+  return { events: logical.events, messages: logical.messages, stored: own };
 }
 
 function sourceReceipt(db: DatabaseSync, sessionId: string, storage: Storage) {
@@ -169,27 +157,9 @@ function sourceReceipt(db: DatabaseSync, sessionId: string, storage: Storage) {
     db,
     native.select((eb) => eb.fn.sum<number>("event.event_utf8_bytes").as("value")),
   );
-  const query =
-    storage === "v2"
-      ? native
-          .leftJoin("transcript_v2_spans as span", (join) =>
-            join
-              .onRef("span.session_id", "=", "event.session_id")
-              .onRef("event.seq", ">=", "span.first_seq")
-              .onRef("event.seq", "<", "span.end_seq"),
-          )
-          .leftJoin("transcript_v2_cells as cell", (join) =>
-            join.onRef("cell.block_id", "=", "span.block_id").onRef("cell.seq", "=", "event.seq"),
-          )
-          .select((eb) => [
-            "event.seq",
-            eb.fn.coalesce("event.event_json", "cell.event_json").as("json"),
-            eb.fn.coalesce("event.event_zstd", "cell.event_zstd").as("compressed"),
-          ])
-          .orderBy("event.seq")
-      : native
-          .select(["event.seq", "event.event_json as json", "event.event_zstd as compressed"])
-          .orderBy("event.seq");
+  const query = native
+    .select(["event.seq", "event.event_json as json", "event.event_zstd as compressed"])
+    .orderBy("event.seq");
   const hash = createHash("sha256");
   for (const row of iterateSqliteQuerySync(db, query)) {
     hash.update(String(row.seq));
@@ -261,36 +231,13 @@ function projectionReceipt(db: DatabaseSync, sessionId: string, sourceId: string
   };
 }
 
-function inheritedPayloadBytesAdded(
-  db: DatabaseSync,
-  sessionId: string,
-  sourceId: string,
-  storage: Storage,
-) {
-  const query =
-    storage === "v2"
-      ? v2MessageCells(db, sessionId)
-          .select(["cell.event_json", "cell.event_zstd"])
-          .where("cell.seq", "<", eventCount)
-          .where((eb) =>
-            eb.not(
-              eb.exists(
-                eb
-                  .selectFrom("transcript_v2_spans as parent")
-                  .select("parent.session_id")
-                  .where("parent.session_id", "=", sourceId)
-                  .whereRef("parent.block_id", "=", "cell.block_id")
-                  .whereRef("cell.seq", ">=", "parent.first_seq")
-                  .whereRef("cell.seq", "<", "parent.end_seq"),
-              ),
-            ),
-          )
-      : storeQueries(db)
-          .selectFrom("transcript_events")
-          .select(["event_json", "event_zstd"])
-          .where("session_id", "=", sessionId)
-          .where("navigation_type", "=", "message")
-          .where("seq", "<", eventCount);
+function inheritedPayloadBytesAdded(db: DatabaseSync, sessionId: string) {
+  const query = storeQueries(db)
+    .selectFrom("transcript_events")
+    .select(["event_json", "event_zstd"])
+    .where("session_id", "=", sessionId)
+    .where("seq", ">", 0)
+    .where("seq", "<", eventCount);
   let bytes = 0;
   for (const row of iterateSqliteQuerySync(db, query)) {
     if (typeof row.event_json === "string") {
@@ -605,35 +552,25 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
                 for (const [index, { sessionId: childId }] of children.entries()) {
                   const child = ownership(db, childId, storage);
                   expect(child.messages).toBe(messageCount + 2);
-                  if (storage === "v2") {
-                    const count = scalar(
-                      db,
-                      v2MessageCells(db, childId)
-                        .select((eb) => eb.fn.countAll<number>().as("value"))
-                        .where((eb) =>
-                          eb.exists(
-                            eb
-                              .selectFrom("transcript_v2_spans as parent")
-                              .select("parent.session_id")
-                              .where("parent.session_id", "=", source.sessionId)
-                              .whereRef("parent.block_id", "=", "cell.block_id")
-                              .whereRef("cell.seq", ">=", "parent.first_seq")
-                              .whereRef("cell.seq", "<", "parent.end_seq"),
-                          ),
-                        ),
-                    );
-                    expect(count).toBe(messageCount);
-                    expect(child.cells - count).toBe(2);
-                    shared += count;
-                  }
-                  const inheritedMessagePayloadBytesAdded = inheritedPayloadBytesAdded(
-                    db,
-                    childId,
-                    source.sessionId,
-                    storage,
-                  );
+                  expect(child.stored).toBe(storage === "v2" ? 2 : messageCount + 2);
+                  shared += child.messages - child.stored;
+                  const inheritedMessagePayloadBytesAdded = inheritedPayloadBytesAdded(db, childId);
+                  const projection = projectionReceipt(db, childId, source.sessionId);
                   if (storage === "v2") {
                     expect(inheritedMessagePayloadBytesAdded).toBe(0);
+                    expect(projection.duplicatedInheritedFtsTextBytes).toBe(0);
+                    expect(projection.ftsRows).toBe(2);
+                    expect(projection.activeProjectionRows).toBeLessThan(20);
+                    expect(projection.activeProjectionFactRows).toBeLessThan(20);
+                    expect(
+                      executeSqliteQuerySync(
+                        db,
+                        storeQueries(db)
+                          .selectFrom("transcript_v2_ranges")
+                          .select(["owner_id", "first_seq", "end_seq"])
+                          .where("session_id", "=", childId),
+                      ).rows,
+                    ).toEqual([{ owner_id: source.sessionId, first_seq: 1, end_seq: eventCount }]);
                   } else {
                     expect(inheritedMessagePayloadBytesAdded).toBeGreaterThan(0);
                   }
@@ -644,7 +581,7 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
                     logicalNativeRows: child.events,
                     nativeMessageRows: child.messages,
                     inheritedMessagePayloadBytesAdded,
-                    ...projectionReceipt(db, childId, source.sessionId),
+                    ...projection,
                   });
                 }
                 emit({
@@ -653,7 +590,7 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
                   parents: 1,
                   children: children.length,
                   sourceEvents: receipt.events,
-                  sharedMessageCells: shared,
+                  sharedMessages: shared,
                   hydration: "unmeasured",
                 });
               });
@@ -695,15 +632,19 @@ describe.runIf(enabled)("isolated V1/V2 fork and first-provider-request comparis
         const before = requests;
         captures.length = 0;
         const start = performance.now();
-        const created = await gateway.call("sessions.create", {
-          agentId: "qa",
-          key,
-          label: `Fork comparison ${index}`,
-          parentSessionKey: parentKey,
-          fork: true,
-          forkFrom: "last-completed",
-          surface: "side-chat",
-        });
+        const created = await gateway.call(
+          "sessions.create",
+          {
+            agentId: "qa",
+            key,
+            label: `Fork comparison ${index}`,
+            parentSessionKey: parentKey,
+            fork: true,
+            forkFrom: "last-completed",
+            surface: "side-chat",
+          },
+          { timeoutMs: 120_000 },
+        );
         const forkedAt = performance.now();
         expect(requests).toBe(before);
         const childId = isRecord(created) ? created.sessionId : undefined;

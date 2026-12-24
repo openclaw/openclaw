@@ -22,10 +22,10 @@ import type {
   SessionEntryReplacementCommit,
   SessionEntryReplacementCommitted,
 } from "./session-accessor.sqlite-replacement-types.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
+import { appendCreatedTranscriptInTransaction } from "./session-shared-fork.js";
 import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance-preserve-snapshot.types.js";
 import type { SessionEntry } from "./types.js";
 
@@ -95,7 +95,7 @@ export function commitSessionEntryReplacementsInDatabase(
   beforeReplacements();
   if (input.preparedTranscript) {
     const { sessionKey, sessionId, events, ...transcriptOptions } = input.preparedTranscript;
-    appendTranscriptEventsInTransaction(
+    appendCreatedTranscriptInTransaction(
       database,
       { agentId: database.agentId, path: database.path, sessionKey, sessionId },
       events,

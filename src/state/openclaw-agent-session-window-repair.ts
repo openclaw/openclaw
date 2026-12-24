@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { deleteSessionTranscriptFtsRowsInTransaction } from "../config/sessions/session-transcript-fts.js";
+import { releaseTranscriptRows } from "../config/sessions/transcript-v2-ranges.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -40,7 +41,9 @@ export function sessionWindowOrphansBlockMigration(migration: {
 }
 
 function orphanWindows(database: DatabaseSync) {
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
+  return getNodeSqliteKysely<
+    Pick<OpenClawAgentKyselyDatabase, "session_nodes" | "session_windows">
+  >(database)
     .selectFrom("session_windows")
     .leftJoin("session_nodes", "session_nodes.session_key", "session_windows.session_key")
     .where("session_nodes.session_key", "is", null)
@@ -79,7 +82,10 @@ export function repairSessionWindowOrphans(
     true,
   );
   database.exec("PRAGMA foreign_keys = ON;");
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database);
+  const db =
+    getNodeSqliteKysely<Pick<OpenClawAgentKyselyDatabase, "session_nodes" | "session_windows">>(
+      database,
+    );
   const windows = orphanWindows(database);
   if (!executeSqliteQueryTakeFirstSync(database, windows)) {
     return [];
@@ -127,6 +133,7 @@ export function repairSessionWindowOrphans(
       invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
       assertCurrent();
       for (const window of iterateSqliteQuerySync(database, windows)) {
+        releaseTranscriptRows(database, window.session_id);
         deleteSessionTranscriptFtsRowsInTransaction(database, window.session_id);
       }
       const deleted = executeSqliteQuerySync(

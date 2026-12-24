@@ -1,10 +1,6 @@
 import { sql } from "kysely";
 import type { SessionTranscriptDisplayDeltaResult } from "../../gateway/session-transcript-read.types.js";
-import {
-  getNodeSqliteKysely,
-  executeSqliteQuerySync,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type {
@@ -36,6 +32,7 @@ import {
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
 import { transcriptPayloadRelation } from "./transcript-payload-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 /** @public Pinned-source benchmarks import this from older history-query modules. */
 export function readTranscriptRawDeltaFromProjection(
@@ -152,7 +149,7 @@ export function readRawDeltaInTransaction(
   if (cursor.generation !== generation) {
     return reset("generation_mismatch");
   }
-  const db = getNodeSqliteKysely<Pick<DB, "transcript_events">>(database);
+  const db = getTranscriptKysely<Pick<DB, "transcript_events">>(database);
   const frontier = snapshot ? snapshot.indexedSeq : watermark?.maxSeq;
   const maxSeq = Math.min(
     sqliteNumber(frontier ?? -1),

@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
@@ -14,7 +13,6 @@ import {
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
-import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   openOpenClawAgentDatabase,
   type OpenClawAgentDatabase,
@@ -204,11 +202,7 @@ export function prepareTranscriptEventReadQuery(
 ) {
   assertTranscriptEventReadBudget(database, sessionId, options);
   return getSessionKysely(database.db)
-    .selectFrom(
-      options.projection === "reset-boundary"
-        ? sql.table("transcript_events").$castTo<DB["transcript_events"]>().as("transcript_events")
-        : transcriptPayloadRelation(database.db, "transcript_events"),
-    )
+    .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
     .where("session_id", "=", sessionId)
     .$if(options.afterEventSeq !== undefined, (query) =>
       query.where("seq", ">", options.afterEventSeq!),

@@ -7,7 +7,6 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
@@ -40,6 +39,7 @@ import type { SessionTranscriptContextVersion } from "./session-transcript-conte
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { parseSessionTranscriptTreeEntry } from "./transcript-tree.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 export const MODEL_CONTEXT_PAYLOAD_BATCH_SIZE = 400;
 const MAX_VERIFIED_PREFIXES = 512;
@@ -56,7 +56,7 @@ type VerifiedPrefix = {
   };
 };
 
-const verifiedPrefixes = createSqliteQueryCache(() => new Map<string, VerifiedPrefix>());
+const verifiedPrefixes = createTranscriptQueryCache(() => new Map<string, VerifiedPrefix>());
 
 function readCompactedModelContextPageSequences(
   database: Pick<OpenClawAgentDatabase, "db">,

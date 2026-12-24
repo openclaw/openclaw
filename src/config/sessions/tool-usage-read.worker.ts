@@ -1,5 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { OpenClawAgentReadOnlyDatabase } from "../../state/openclaw-agent-db-readonly-open.js";
@@ -15,6 +15,7 @@ import {
 } from "./tool-usage.kernel.js";
 import type { AgentToolUsageImportReadInput, AgentToolUsageReadInput } from "./tool-usage.types.js";
 import { readTranscriptPayload } from "./transcript-payload-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function scanAgentToolUsageInDatabase(
   { db, path }: OpenClawAgentReadOnlyDatabase,
@@ -33,7 +34,7 @@ function scanAgentToolUsageInDatabase(
   if (input.since >= input.before) {
     return accumulator.result();
   }
-  const sql = getNodeSqliteKysely<DB>(db);
+  const sql = getTranscriptKysely<DB>(db);
   let afterSession = "";
   while (true) {
     const sessions = executeSqliteQuerySync(

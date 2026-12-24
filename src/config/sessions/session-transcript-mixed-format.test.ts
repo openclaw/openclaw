@@ -50,7 +50,7 @@ function fixture(crossStore: boolean) {
 }
 
 function creationPolicy(format: Format) {
-  return format === "v2" ? { transcriptStorage: "v2" as const } : {};
+  return { transcriptStorage: format };
 }
 
 function expectFormat(scope: TranscriptScope, format: Format) {
@@ -128,7 +128,10 @@ async function createPreparedFork(
     createSessionEntryWithTranscript(
       child,
       async () => {
-        const prepared = await prepareSessionForkTranscript(request);
+        const prepared = await prepareSessionForkTranscript({
+          ...request,
+          ...creationPolicy(format),
+        });
         assert(prepared.status === "prepared");
         options.afterPreparation?.();
         return {
@@ -139,7 +142,6 @@ async function createPreparedFork(
             updatedAt: 1,
           },
           transcriptEvents: prepared.events,
-          ...(parent.storePath === child.storePath ? { transcriptSourceId: parent.sessionId } : {}),
         };
       },
       { ...creationPolicy(format), commitGuard: options.commitGuard },
@@ -263,7 +265,7 @@ it.each([false, true])(
   async (crossStore) => {
     const { parent, child } = fixture(crossStore);
     await seedTranscript(parent, "v2");
-    const request = forkRequest(parent, child);
+    const request = { ...forkRequest(parent, child), ...creationPolicy("v1") };
     await expect(
       forkSessionFromParentTranscript({
         ...request,

@@ -1,4 +1,4 @@
-import { expressionBuilder, sql, type Compilable, type InferResult } from "kysely";
+import { expressionBuilder, sql, type Compilable, type InferResult, type RawBuilder } from "kysely";
 import { admitStoreSearch } from "../../infra/database-engine/adapters.js";
 import { DatabaseSearchCapabilityUnavailableError } from "../../infra/database-engine/capability-unavailable.js";
 import { engineStringPosition } from "../../infra/database-engine/scalar.js";
@@ -31,6 +31,7 @@ import {
   isTranscriptSearchSubstringTerm,
   SESSION_SEARCH_COLD_FILTER_BATCH_SIZE,
   SESSION_SEARCH_MATCH_MARKERS,
+  SESSION_SEARCH_OTHER_FORKS_MAX,
   SESSION_SEARCH_SCAN_WINDOW,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
@@ -44,6 +45,7 @@ import type {
   SessionTranscriptSearchReadResult,
   SessionTranscriptSearchResult,
 } from "./session-transcript-search.types.js";
+import { hasTranscriptV2Storage } from "./transcript-v2-read.js";
 
 export function searchSessionTranscriptsReadOnlySync(
   params: SessionTranscriptSearchParams,
@@ -110,6 +112,13 @@ export async function searchSessionTranscriptsFiltered(
   }
 }
 
+type Hit = SessionTranscriptSearchResult["hits"][number];
+type OtherFork = NonNullable<Hit["otherForks"]>[number];
+
+function withOtherForks(hit: Hit, otherForks: OtherFork[] = []): Hit {
+  return otherForks.length ? { ...hit, otherForks } : hit;
+}
+
 function* readSessionTranscriptSearch(
   database: OpenClawAgentReadOnlyDatabase,
   params: SessionTranscriptSearchParams,
@@ -173,6 +182,15 @@ function* readSessionTranscriptSearch(
     .$if(params.sessionId !== undefined, (builder) =>
       builder.where("session_id", "=", params.sessionId!),
     );
+  const shared = hasTranscriptV2Storage(connection);
+  /* kysely-allow-raw: A shared search row belongs to its owner and every fork whose range contains its event. */
+  const sharedForks = (selected: RawBuilder<unknown>) => {
+    const position = sql`(select i.seq from transcript_event_identities as i where i.session_id = mapped.session_id and i.event_id = mapped.message_id)`;
+    return sql`select r.session_id from transcript_v2_ranges as r${selected} where r.owner_id = mapped.session_id and r.first_seq <= ${position} and r.end_seq > ${position}`;
+  };
+  const appearance = filtered
+    ? /* kysely-allow-raw: fork membership compares indexed physical and logical owners. */ sql<boolean>`"window".session_id in (select mapped.session_id union all ${sharedForks(sql``)})`
+    : /* kysely-allow-raw: one appearance represents all selected forks of a message. */ sql<boolean>`"window".session_id = coalesce((select own.session_id from ${selectedWindows} as own where own.session_id = mapped.session_id), (${sharedForks(sql` join ${selectedWindows} as fork on fork.session_id = r.session_id`)} order by r.session_id limit 1))`;
   const cold = db
     .selectFrom("session_transcript_cold_archives as cold")
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
@@ -239,6 +257,24 @@ function* readSessionTranscriptSearch(
       )?.count ?? 0,
     );
   }
+  const readOtherForks = (id: number, sessionId: string): OtherFork[] =>
+    shared
+      ? executeSqliteQuerySync(
+          database.db,
+          db
+            .selectFrom("session_transcript_fts_rows as mapped")
+            .crossJoin(selectedWindows.as("window"))
+            .select(["window.session_key as sessionKey", "window.session_id as sessionId"])
+            .where("mapped.id", "=", id)
+            .where("window.session_id", "!=", sessionId)
+            .where(
+              /* kysely-allow-raw: fork membership compares indexed physical and logical owners. */
+              sql<boolean>`"window".session_id in (select mapped.session_id union all ${sharedForks(sql``)})`,
+            )
+            .orderBy("window.session_id")
+            .limit(SESSION_SEARCH_OTHER_FORKS_MAX),
+        ).rows
+      : [];
   let substringTerms: string[] = [];
   let scanTruncated = false;
   let hits: SessionTranscriptSearchResult["hits"];
@@ -289,7 +325,8 @@ function* readSessionTranscriptSearch(
             .crossJoin("session_transcript_fts")
       )
         .where("mapped.id", "=", fullText.identity(textIndex))
-        .whereRef("window.session_id", "=", "mapped.session_id")
+        .$if(!shared, (builder) => builder.whereRef("window.session_id", "=", "mapped.session_id"))
+        .$if(shared, (builder) => builder.where(appearance))
         .where((eb) =>
           eb.not(
             eb.exists(
@@ -319,26 +356,31 @@ function* readSessionTranscriptSearch(
               eb
                 .selectFrom("session_transcript_index_state")
                 .select("session_id")
-                .whereRef("session_id", "=", "mapped.session_id")
+                .whereRef("session_id", "=", "window.session_id")
                 .where("needs_rebuild", "!=", 0),
             ),
           ),
         );
     const candidates = eligibleRows(match).select([
       "window.session_key",
+      "window.session_id",
       fullText.identity(textIndex).as("fts_rowid"),
       useFts ? ranking.value.as("rank") : sql.lit(0).as("rank"),
     ]);
     const ordered = candidates
       .select([
-        "session_transcript_fts.session_id",
         "session_transcript_fts.message_id",
         "session_transcript_fts.role",
         "session_transcript_fts.timestamp",
       ])
-      .$if(useFts || postgres || recent, (builder) =>
-        builder.orderBy(order).orderBy(fullText.identity(textIndex)),
-      );
+      .$if(useFts || postgres || recent, (builder) => {
+        const sorted = builder.orderBy(order).orderBy(fullText.identity(textIndex));
+        return shared
+          ? sorted
+              .orderBy((eb) => eb("window.session_id", "=", eb.ref("mapped.session_id")), "desc")
+              .orderBy("window.session_id")
+          : sorted;
+      });
     const nativeSnippet = (markers?: { start: string; end: string; omission?: string }) =>
       fullText.snippet(
         textIndex,
@@ -471,6 +513,8 @@ function* readSessionTranscriptSearch(
     };
     if (filtered) {
       hits = [];
+      const groups = new Map<number, OtherFork[]>();
+      const forks = new Map<Hit, OtherFork[]>();
       let batch: Candidate[] = [];
       let batchSize = limit + 1;
       const pastEnd = (row: Candidate) => {
@@ -520,11 +564,23 @@ function* readSessionTranscriptSearch(
           return;
         }
         batchSize = limit + 1;
-        for (const row of readVisibleRows(visible)) {
+        const distinct = visible.filter((row) => {
+          const group = groups.get(row.fts_rowid);
+          if (!group) {
+            groups.set(row.fts_rowid, []);
+            return true;
+          }
+          if (row.session_key && group.length < SESSION_SEARCH_OTHER_FORKS_MAX) {
+            group.push({ sessionKey: row.session_key, sessionId: row.session_id });
+          }
+          return false;
+        });
+        for (const row of readVisibleRows(distinct)) {
           const hit = decode(row);
           if (!hit) {
             continue;
           }
+          forks.set(hit, groups.get(row.fts_rowid)!);
           if (recent) {
             hits.push(hit);
             if (hits.length > limit) {
@@ -566,6 +622,7 @@ function* readSessionTranscriptSearch(
       } finally {
         snapshot?.return?.();
       }
+      hits = hits.map((hit) => withOtherForks(hit, forks.get(hit)));
     } else {
       const newestRows = (count: number) =>
         eligibleRows(expression.and(indexedMatch))
@@ -611,7 +668,12 @@ function* readSessionTranscriptSearch(
                   .orderBy("rank", ranking.order)
                   .limit(limit + 1),
               )
-              .select(["scores.session_key", "scores.fts_rowid", "scores.rank"])
+              .select([
+                "scores.session_key",
+                "scores.session_id",
+                "scores.fts_rowid",
+                "scores.rank",
+              ])
               .orderBy("scores.rank", ranking.order)
               .orderBy(orderedTimestamp, "desc")
               .orderBy("session_transcript_fts.message_id", "asc")
@@ -651,7 +713,7 @@ function* readSessionTranscriptSearch(
           .select([
             "hits.session_key",
             "hits.fts_rowid",
-            "session_transcript_fts.session_id",
+            "hits.session_id",
             "message_id",
             "role",
             "timestamp",
@@ -662,7 +724,7 @@ function* readSessionTranscriptSearch(
       ).rows;
       hits = rows.flatMap((row) => {
         const hit = decode(row);
-        return hit ? [hit] : [];
+        return hit ? [withOtherForks(hit, readOtherForks(row.fts_rowid, hit.sessionId))] : [];
       });
     }
     if (hits.length > 0 || substringTerms.length > 0) {

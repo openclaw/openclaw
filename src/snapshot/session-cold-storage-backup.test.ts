@@ -17,6 +17,7 @@ import {
   loadTranscriptEventsSync,
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
+import { prepareSessionForkTranscript } from "../config/sessions/session-accessor.sqlite-parent-session.js";
 import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import {
@@ -584,11 +585,6 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
       ...shared,
       parentTail,
     ];
-    const childEvents = [
-      { type: "session", version: 3, id: child.sessionId },
-      ...shared,
-      childTail,
-    ];
     await expect(
       createSessionEntryWithTranscript(
         parent,
@@ -600,18 +596,37 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
         { transcriptStorage: "v2" },
       ),
     ).resolves.toMatchObject({ ok: true });
+    const prepared = await prepareSessionForkTranscript({
+      agentId: "main",
+      parentEntry: { sessionId: parent.sessionId, updatedAt: Date.now() },
+      parentSessionKey: parent.sessionKey,
+      sessionKey: child.sessionKey,
+      storePath: sourcePath,
+      targetSessionId: child.sessionId,
+      transcriptStorage: "v2",
+      forkFrom: "last-completed",
+    });
+    expect.assert(prepared.status === "prepared" && prepared.sharedFork);
+    const { events: transcriptEvents, sharedFork } = prepared;
     await expect(
       createSessionEntryWithTranscript(
         child,
         () => ({
           ok: true,
           entry: { sessionId: child.sessionId, updatedAt: Date.now() },
-          transcriptEvents: childEvents,
-          transcriptSourceId: parent.sessionId,
+          transcriptEvents,
+          sharedFork,
         }),
         { transcriptStorage: "v2" },
       ),
     ).resolves.toMatchObject({ ok: true });
+    await appendTranscriptMessage(child, {
+      eventId: childTail.id,
+      parentId: childTail.parentId,
+      message: childTail.message,
+    });
+    const childEvents = await loadTranscriptEvents(child);
+    expect(childEvents.slice(1, 3)).toEqual(shared);
     const options = { agentId: "main", path: sourcePath };
     await waitForSessionTranscriptIndexReconcile(options);
     await closeOpenClawAgentDatabaseByPathAsync(sourcePath, "main");
@@ -623,18 +638,11 @@ it.each(["full archive capture", "SQLite snapshot"] as const)(
       expect(
         source
           .prepare(
-            `SELECT cell.seq, COUNT(DISTINCT owner.session_id) AS owners
-             FROM transcript_v2_cells AS cell
-             JOIN transcript_v2_spans AS owner
-               ON owner.block_id = cell.block_id
-              AND owner.first_seq <= cell.seq AND owner.end_seq > cell.seq
-             WHERE cell.seq IN (1, 2)
-             GROUP BY cell.block_id, cell.seq ORDER BY cell.seq`,
+            "SELECT session_id, owner_id, first_seq, end_seq FROM transcript_v2_ranges ORDER BY session_id",
           )
           .all(),
       ).toEqual([
-        { seq: 1, owners: 2 },
-        { seq: 2, owners: 2 },
+        { session_id: child.sessionId, owner_id: parent.sessionId, first_seq: 1, end_seq: 3 },
       ]);
     }
     replaceSessionEntrySync(parent, {

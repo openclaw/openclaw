@@ -1,8 +1,4 @@
-import {
-  createSqliteQueryCache,
-  getNodeSqliteKysely,
-  prepareSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { createSqliteQueryCache, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
@@ -23,6 +19,7 @@ import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { readTranscriptContextFacts } from "./session-transcript-context-facts.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 type SessionColdFact = {
   cold: boolean;
@@ -44,7 +41,7 @@ export const sessionColdArchiveMetadataColumns = [
 ] as const;
 
 function createColdTranscriptQueries(db: EngineConnection) {
-  const kysely = getNodeSqliteKysely<DB>(db);
+  const kysely = getTranscriptKysely<DB>(db);
   return {
     facts: new Map<string, SessionColdFact>(),
     metadata: prepareSqliteQuerySync<string, Omit<SessionColdArchive, "archive_blob">>(

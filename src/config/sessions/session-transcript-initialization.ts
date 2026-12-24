@@ -15,8 +15,7 @@ export type TranscriptInitialization = {
   sessionKey: string;
   sessionId: string;
   cwd?: string;
-  transcriptStorage?: "v2";
-  transcriptSourceId?: string;
+  transcriptStorage?: "v1" | "v2";
 };
 
 export async function initializeSessionTranscriptInWorker(

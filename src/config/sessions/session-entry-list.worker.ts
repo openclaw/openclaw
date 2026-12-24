@@ -9,7 +9,6 @@ import {
 } from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -75,6 +74,7 @@ import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,
 } from "./session-store-projection.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
 const RESTART_RECOVERY_MARKER_BYTES = 8 * 1024;
@@ -128,7 +128,7 @@ function cleanupCandidate(
   // folding, so stream the covering ID index before probing any entry JSON.
   const target = cleanup.sessionKey?.trim().toLowerCase();
   const ids: string[] = [];
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const query = db.selectFrom("session_nodes").select("current_session_id").distinct();
   for (const { current_session_id: id } of iterateSqliteQuerySync(database.db, query)) {
     if (id.trim().toLowerCase() === target) {
@@ -171,7 +171,7 @@ function readSessionEntryPage(
   allowOversizedRow = false,
   unseededKeys?: Set<string>,
 ): ListPage {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const {
     activeSubagentCandidates,
     cleanup,

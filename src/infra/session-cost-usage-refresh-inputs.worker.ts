@@ -9,16 +9,13 @@ import {
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
 import { transcriptEventHeaderReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { createTranscriptQueryCache } from "../config/sessions/transcript-v2-reads.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { SessionMetadataUnavailableError } from "../state/session-metadata-unavailable-error.js";
 import { chunkItems } from "../utils/chunk-items.js";
-import {
-  createSqliteQueryCache,
-  executeSqliteQuerySync,
-  prepareSqliteQueryTakeFirstSync,
-} from "./kysely-sync.js";
+import { executeSqliteQuerySync, prepareSqliteQueryTakeFirstSync } from "./kysely-sync.js";
 import { LruCache } from "./lru-cache.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import type { UsageCostCollectionAccess } from "./session-cost-usage-collection.js";
@@ -79,7 +76,7 @@ const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
 });
 const transcriptStatsCache = new LruCache<CachedTranscriptStats>(8_192);
 
-const transcriptStatsQueries = createSqliteQueryCache((database) => ({
+const transcriptStatsQueries = createTranscriptQueryCache((database) => ({
   header: prepareSqliteQueryTakeFirstSync<
     string,
     {

@@ -262,7 +262,7 @@ export function readSessionUsageIndexInputs(db: EngineConnection): void {
   const indexes = new Set(
     readSqliteSchemaObjects(db).flatMap((row) => (row.type === "index" ? [row.name] : [])),
   );
-  const kysely = getNodeSqliteKysely<DB>(db);
+  const kysely = getNodeSqliteKysely<Pick<DB, "session_nodes" | "session_windows">>(db);
   if (!indexes.has("session_nodes_usage_creator")) {
     const facts = sql`(SELECT count(${SESSION_NODE_USAGE_FACTS}) FROM session_nodes)`;
     executeSqliteQuerySync(db, kysely.selectFrom(facts.as("q")).selectAll());

@@ -2,7 +2,6 @@ import type { Expression, ExpressionBuilder, NotNull } from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   prepareSqliteQueryIterator,
   prepareSqliteQueryTakeFirstSync,
@@ -43,6 +42,7 @@ import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
 } from "./transcript-payload.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionDetachmentCursor = { archived_at: number; session_key: string };
 
@@ -52,7 +52,7 @@ export function selectArchivedSessionDetachmentCandidates(
   limit: number,
   cursor?: SessionDetachmentCursor,
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   return executeSqliteQuerySync(
     database.db,
     db
@@ -104,7 +104,7 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
   return Boolean(
     executeSqliteQueryTakeFirstSync(
       database.db,
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .selectFrom("session_windows")
         .select("session_id")
         .where("updated_at", "<", beforeMs)
@@ -142,7 +142,7 @@ export function isColdStoreIdle(
             !isPostgresSqlConnection(database.db) &&
             !executeSqliteQueryTakeFirstSync(
               database.db,
-              getNodeSqliteKysely<DB>(database.db)
+              getTranscriptKysely<DB>(database.db)
                 .selectFrom("session_transcript_cold_archives")
                 .select("session_id")
                 .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
@@ -166,7 +166,7 @@ function selectColdWindows(
   excluded: string[],
   assertCurrent?: () => void,
 ) {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   if (slots <= 0 || !hasOldWindow(database, input.beforeMs)) {
     return [];
   }
@@ -304,7 +304,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
       runSqliteReadSnapshotSync(
         database.db,
         () => {
-          const db = getNodeSqliteKysely<DB>(database.db);
+          const db = getTranscriptKysely<DB>(database.db);
           const admissions = collectSessionAdmissionReferences({
             database,
             admissionIdentities: [...input.admissionIdentities, ...input.liveSessionKeys],
@@ -434,7 +434,7 @@ function projectColdCleanupCandidate(eb: ExpressionBuilder<DB, "transcript_event
 function readSessionColdCleanupFingerprint(database: Pick<OpenClawAgentDatabase, "db">): string {
   const row = executeSqliteQuerySync(
     database.db,
-    getNodeSqliteKysely<DB>(database.db)
+    getTranscriptKysely<DB>(database.db)
       .selectFrom("session_transcript_cold_archives")
       .where("storage", "=", "file")
       .select(({ fn }) => [
@@ -450,7 +450,7 @@ function selectSessionColdCleanupSessions(
   limit: number,
   cursor?: SessionColdCleanupCursor,
 ): SessionColdCleanupSelection {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
   const marks = !postgres && tableExists(database.db, SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE);
   const now = Date.now();
@@ -699,7 +699,7 @@ function readSessionColdMaxSeq(
   return (
     executeSqliteQueryTakeFirstSync(
       database.db,
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .selectFrom("transcript_events")
         .select(({ fn }) => fn.max<number | null>("seq").as("maxSeq"))
         .where("session_id", "=", sessionId),
@@ -719,7 +719,7 @@ export function readSessionAdmissionProtectionKeys(
   }
   const selectedIds = [...selected];
   const postgres = isPostgresSqlConnection(database.db);
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   for (const row of iterateSqliteQuerySync(
     database.db,
     db

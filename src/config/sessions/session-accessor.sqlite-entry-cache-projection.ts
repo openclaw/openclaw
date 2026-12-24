@@ -1,8 +1,4 @@
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  iterateSqliteQuerySync,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { readSqliteDatabaseWriteRevision } from "../../infra/sqlite-database-admission.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
@@ -22,6 +18,7 @@ import { parseSessionEntryJson, selectSessionEntryRows } from "./session-accesso
 import type { ValidatedSessionMetadata } from "./session-canonical-key.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
 import type { SessionEntrySnapshot } from "./session-entry-snapshots.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 type SessionEntryCacheTables = Pick<OpenClawAgentKyselyDatabase, "session_nodes">;
@@ -75,7 +72,7 @@ export function readSessionEntrySideMetadata(
   const ownerRow = hasSqliteSessionOwnerColumns(database.db)
     ? executeSqliteQuerySync(
         database.db,
-        getNodeSqliteKysely<SessionEntryCacheTables>(database.db)
+        getTranscriptKysely<SessionEntryCacheTables>(database.db)
           .selectFrom("session_nodes")
           .select([
             "owner_actor_type",

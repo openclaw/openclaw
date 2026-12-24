@@ -21,6 +21,7 @@ import {
   withTranscriptDatabase,
 } from "./session-transcript-fixture.test-support.js";
 import { messageEvent } from "./transcript-message.test-support.js";
+import { appendSharedFork } from "./transcript-v2-fork.test-support.js";
 
 function initialEvents(sessionId: string) {
   return [
@@ -47,10 +48,7 @@ it("shares V2 fork messages, isolates later appends and keeps the child readable
     const parentEvents = initialEvents(parent.sessionId);
     const childEvents = initialEvents(child.sessionId);
     append(database, parent, parentEvents, { transcriptStorage: "v2" });
-    append(database, child, childEvents, {
-      transcriptStorage: "v2",
-      transcriptSourceId: parent.sessionId,
-    });
+    appendSharedFork(database, parent.sessionId, child, childEvents[0]!, childEvents.length - 1);
     const parentTail = messageEvent("next", "answer", { role: "user", content: "Parent only" });
     const childTail = messageEvent("next", "answer", { role: "user", content: "Child only" });
     append(database, parent, [parentTail]);
@@ -65,53 +63,31 @@ it("shares V2 fork messages, isolates later appends and keeps the child readable
     const heads = () =>
       executeSqliteQuerySync(
         database.db,
-        db
-          .selectFrom("transcript_v2_heads")
-          .select(["session_id", "next_seq"])
-          .orderBy("session_id"),
+        db.selectFrom("transcript_v2_heads").select("session_id").orderBy("session_id"),
       ).rows;
-    const cells = () =>
-      executeSqliteQuerySync(
-        database.db,
-        db.selectFrom("transcript_v2_cells").select(["block_id", "seq"]).orderBy("seq"),
-      ).rows;
-    expect(heads()).toEqual([
-      { session_id: child.sessionId, next_seq: 4 },
-      { session_id: parent.sessionId, next_seq: 4 },
-    ]);
-    const stored = cells();
-    expect(stored.map((cell) => cell.seq)).toEqual([1, 2, 3, 3]);
-    const block = stored[0]?.block_id;
-    expect(stored[1]?.block_id).toBe(block);
-    const spans = executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("transcript_v2_spans")
-        .select(["session_id", "block_id"])
-        .where("first_seq", "<=", 1)
-        .where("end_seq", ">", 2)
-        .orderBy("session_id"),
-    ).rows;
-    expect(spans).toEqual([
-      { session_id: child.sessionId, block_id: block },
-      { session_id: parent.sessionId, block_id: block },
-    ]);
-    const inherited = executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("transcript_events")
-        .select(["event_json", "event_zstd"])
-        .where("seq", "in", [1, 2]),
-    ).rows;
-    expect(inherited).toEqual(
-      Array.from({ length: 4 }, () => ({ event_json: null, event_zstd: null })),
+    expect(heads()).toEqual([{ session_id: child.sessionId }, { session_id: parent.sessionId }]);
+    const stored = () =>
+      database.db
+        .prepare(
+          "SELECT session_id, seq FROM transcript_events WHERE seq > 0 ORDER BY session_id, seq",
+        )
+        .all()
+        .map((row) => String(row.session_id) + ":" + String(row.seq));
+    const [childId, parentId] = [child.sessionId, parent.sessionId];
+    expect(stored()).toEqual(
+      [childId + ":3", ...[1, 2, 3].map((seq) => parentId + ":" + String(seq))].toSorted(),
     );
+    expect(
+      database.db
+        .prepare("SELECT session_id, owner_id, first_seq, end_seq FROM transcript_v2_ranges")
+        .all(),
+    ).toEqual([{ session_id: childId, owner_id: parentId, first_seq: 1, end_seq: 3 }]);
 
     runSqliteImmediateTransactionSync(database.db, () =>
       deleteSqliteSessionStateRows(database, parent.sessionId),
     );
-    expect(heads()).toEqual([{ session_id: child.sessionId, next_seq: 4 }]);
-    expect(cells().map((cell) => cell.seq)).toEqual([1, 2, 3]);
+    expect(heads()).toEqual([{ session_id: child.sessionId }]);
+    expect(stored()).toEqual([1, 2, 3].map((seq) => childId + ":" + String(seq)));
     expect(await loadTranscriptEvents(child)).toEqual([...childEvents, childTail]);
   }));
 
@@ -137,10 +113,7 @@ it("rewrites one V2 history without changing the fork and can append after repla
     const before = initialEvents(parent.sessionId);
     const fork = initialEvents(child.sessionId);
     append(database, parent, before, { transcriptStorage: "v2" });
-    append(database, child, fork, {
-      transcriptStorage: "v2",
-      transcriptSourceId: parent.sessionId,
-    });
+    appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
     const rewritten = [
       before[0]!,
       messageEvent("replacement", null, { role: "user", content: "Different history" }),
@@ -173,10 +146,7 @@ it("replaces a bounded V2 suffix without changing a sibling's shared messages", 
     const events = initialEvents(parent.sessionId);
     const fork = initialEvents(child.sessionId);
     append(database, parent, events, { transcriptStorage: "v2" });
-    append(database, child, fork, {
-      transcriptStorage: "v2",
-      transcriptSourceId: parent.sessionId,
-    });
+    appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
     runSqliteImmediateTransactionSync(database.db, () =>
       replaceSqliteTranscriptSuffixInTransaction(
         database,
@@ -215,10 +185,7 @@ it("rewrites a shared message with logical conflict detection and releases only 
     const events = initialEvents(parent.sessionId);
     const fork = initialEvents(child.sessionId);
     append(database, parent, events, { transcriptStorage: "v2" });
-    append(database, child, fork, {
-      transcriptStorage: "v2",
-      transcriptSourceId: parent.sessionId,
-    });
+    appendSharedFork(database, parent.sessionId, child, fork[0]!, fork.length - 1);
     const changed = messageEvent("question", null, { role: "user", content: "What time?" });
     const rewrite = () =>
       runSqliteImmediateTransactionSync(database.db, () =>
@@ -235,69 +202,34 @@ it("rewrites a shared message with logical conflict detection and releases only 
     runSqliteImmediateTransactionSync(database.db, () =>
       deleteSqliteSessionStateRows(database, child.sessionId),
     );
-    const db = getNodeSqliteKysely<TranscriptV2Database & Pick<DB, "transcript_events">>(
-      database.db,
-    );
-    expect(
-      executeSqliteQuerySync(
-        database.db,
-        db
-          .selectFrom("transcript_events")
-          .select(["event_json", "event_zstd"])
-          .where("session_id", "=", parent.sessionId)
-          .where("seq", "=", 1),
-      ).rows,
-    ).toEqual([{ event_json: null, event_zstd: null }]);
-    const cells = () =>
-      executeSqliteQuerySync(
-        database.db,
-        db.selectFrom("transcript_v2_cells").select("seq").orderBy("seq"),
-      ).rows;
-    expect(cells()).toEqual([{ seq: 1 }, { seq: 2 }]);
     const nextFork = transcriptScope(parent.env, "next-fork", database.path);
     const nextEvents = [
       { type: "session", version: 3, id: nextFork.sessionId },
       changed,
       events[2]!,
     ];
-    append(database, nextFork, nextEvents, {
-      transcriptStorage: "v2",
-      transcriptSourceId: parent.sessionId,
-    });
-    expect(cells()).toEqual([{ seq: 1 }, { seq: 2 }]);
+    appendSharedFork(database, parent.sessionId, nextFork, nextEvents[0]!, nextEvents.length - 1);
     expect(await loadTranscriptEvents(nextFork)).toEqual(nextEvents);
     expect(await loadTranscriptEvents(parent)).toEqual([events[0], changed, events[2]]);
   }));
 
-it.each(["cell", "middle", "tail", "spans"] as const)(
-  "rejects a V2 history with a missing %s",
-  (missing) =>
-    withTranscriptDatabase("corrupt", async ({ database, scope }) => {
-      append(database, scope, initialEvents(scope.sessionId), { transcriptStorage: "v2" });
-      const db = getNodeSqliteKysely<TranscriptV2Database & Pick<DB, "transcript_events">>(
-        database.db,
-      );
-      runSqliteImmediateTransactionSync(database.db, () => {
-        if (missing === "cell") {
-          executeSqliteQuerySync(
-            database.db,
-            db.deleteFrom("transcript_v2_cells").where("seq", "=", 1),
-          );
-        } else if (missing === "spans") {
-          executeSqliteQuerySync(
-            database.db,
-            db.deleteFrom("transcript_v2_spans").where("session_id", "=", scope.sessionId),
-          );
-        } else {
-          executeSqliteQuerySync(
-            database.db,
-            db
-              .deleteFrom("transcript_events")
-              .where("session_id", "=", scope.sessionId)
-              .where("seq", "=", missing === "middle" ? 1 : 2),
-          );
-        }
-      });
-      await expect(loadTranscriptEvents(scope)).rejects.toThrow("Incomplete V2 transcript");
-    }),
+it.each(["middle", "tail"] as const)("rejects a V2 history with a missing %s", (missing) =>
+  withTranscriptDatabase("corrupt", async ({ database, scope }) => {
+    append(database, scope, initialEvents(scope.sessionId), { transcriptStorage: "v2" });
+    database.db
+      .prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq = ?")
+      .run(scope.sessionId, missing === "middle" ? 1 : 2);
+    await expect(loadTranscriptEvents(scope)).rejects.toThrow("Incomplete V2 transcript");
+  }),
 );
+
+it("rejects a fork when shared history is missing from its owner", () =>
+  withTranscriptDatabase("owner", async ({ database, scope: parent }) => {
+    const child = transcriptScope(parent.env, "child", database.path);
+    append(database, parent, initialEvents(parent.sessionId), { transcriptStorage: "v2" });
+    appendSharedFork(database, parent.sessionId, child, initialEvents(child.sessionId)[0]!, 2);
+    database.db
+      .prepare("DELETE FROM transcript_events WHERE session_id = ? AND seq = 1")
+      .run(parent.sessionId);
+    await expect(loadTranscriptEvents(child)).rejects.toThrow("missing shared history");
+  }));

@@ -52,6 +52,7 @@ import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
 import { deleteSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
 import type { SessionEntry } from "./types.js";
 
 export { shouldRemoveSessionEntry } from "./session-entry-lifecycle-removal.js";
@@ -423,6 +424,7 @@ export function deleteSqliteSessionStateRows(
   sessionId: string,
 ): void {
   const db = getSessionKysely(database.db);
+  releaseTranscriptRows(database.db, sessionId);
   deleteSessionTranscriptIndexInTransaction(database.db, sessionId);
   withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(sessionId)], () =>
     executeSqliteQuerySync(

@@ -6,11 +6,7 @@ import {
   needsSessionRowFallbackTitle,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -75,6 +71,7 @@ import {
   type SessionRowFactsWorkerResult,
 } from "./session-transcript-worker.types.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 function selectsChildEntries(
   request: SessionExactEntriesWorkerInput,
@@ -473,7 +470,7 @@ export function readExactSessionEntriesWithLifecycle(
                 const placeholders = missingKeys.length
                   ? executeSqliteQuerySync(
                       database.db,
-                      getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db)
+                      getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db)
                         .selectFrom("session_nodes as node")
                         .leftJoin("session_windows as window", (join) =>
                           join

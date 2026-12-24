@@ -1,7 +1,6 @@
 import type { Selectable } from "kysely";
 import {
   createSqliteQueryCache,
-  getNodeSqliteKysely,
   executeSqliteQuerySync,
   prepareSqliteQuerySync,
   sqliteStringSet,
@@ -20,6 +19,7 @@ import { readSessionActorParticipants } from "./session-actor-entry-publication.
 import type { SessionParticipantRecord } from "./session-membership-facts.types.js";
 import { readParticipantIdentity } from "./session-participant-identity.js";
 import { readPreparedSessionParticipants } from "./session-participant-prepared-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionParticipantRecord } from "./session-membership-facts.types.js";
@@ -27,7 +27,7 @@ export type { SessionParticipantRecord } from "./session-membership-facts.types.
 type SessionParticipantRow = Selectable<OpenClawAgentKyselyDatabase["session_participants"]>;
 
 function selectParticipantRows(database: EngineConnection) {
-  return getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database)
+  return getTranscriptKysely<OpenClawAgentKyselyDatabase>(database)
     .selectFrom("session_participants")
     .select([
       "session_key",

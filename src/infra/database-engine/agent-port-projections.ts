@@ -14,8 +14,9 @@ import {
   selectSessionTranscriptProjectionReadSelection,
 } from "../../config/sessions/session-transcript-projection-rebuild.js";
 import { TRANSCRIPT_INSERT_BATCH_SIZE } from "../../config/sessions/transcript-payload.js";
+import { logicalTranscriptRowsSql } from "../../config/sessions/transcript-v2-reads.js";
 import { SESSION_USAGE_TABLES } from "../../state/openclaw-agent-session-usage-schema.js";
-import type { PortEndpoint } from "./port-types.js";
+import type { PortEndpoint, PortRow } from "./port-types.js";
 
 const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
   "CASE",
@@ -45,7 +46,39 @@ export const AGENT_PORT_PROJECTION_TABLES = [
   ...SESSION_USAGE_TABLES,
 ] as const;
 
+async function readPortRows(
+  target: PortEndpoint,
+  query: string,
+  values: readonly string[] = [],
+): Promise<PortRow[]> {
+  if (target.engine === "postgres") {
+    return (await target.db.query<PortRow>(query, [...values])).rows;
+  }
+  // sqlite-allow-raw -- Offline port reads; the caller supplies only fixed SQL.
+  return target.db.prepare(query.replaceAll(/\$\d+/g, "?")).all(...values);
+}
+
+async function readForkSessions(target: PortEndpoint): Promise<ReadonlySet<string> | undefined> {
+  const [present] = await readPortRows(
+    target,
+    target.engine === "postgres"
+      ? "SELECT 1 AS present WHERE to_regclass('transcript_v2_ranges') IS NOT NULL"
+      : "SELECT 1 AS present FROM sqlite_schema WHERE name = 'transcript_v2_ranges'",
+  );
+  return present
+    ? new Set(
+        (await readPortRows(target, "SELECT DISTINCT session_id FROM transcript_v2_ranges")).map(
+          (row) => String(row.session_id),
+        ),
+      )
+    : undefined;
+}
+
 export async function rebuildAgentPortProjections(target: PortEndpoint): Promise<void> {
+  const forks = await readForkSessions(target);
+  const transcriptRows = forks
+    ? `${logicalTranscriptRowsSql("transcript_events")} AS transcript_events`
+    : "transcript_events";
   const sessions =
     target.engine === "sqlite"
       ? // sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection.
@@ -75,7 +108,7 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
         await target.db.query<{ event_json: string; seq: string; created_at: string }>(
           "SELECT " +
             POSTGRES_TRANSCRIPT_NAVIGATION_SQL +
-            " AS event_json, seq, created_at FROM transcript_events WHERE session_id = $1 ORDER BY seq",
+            ` AS event_json, seq, created_at FROM ${transcriptRows} WHERE session_id = $1 ORDER BY seq`,
           [sessionId],
         )
       ).rows.map((row) => ({
@@ -91,7 +124,7 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
         selection.visibleSeqs === undefined
           ? (
               await target.db.query<{ event_json: string; seq: string; created_at: string }>(
-                "SELECT event_json, seq, created_at FROM transcript_events WHERE session_id = $1 ORDER BY seq",
+                `SELECT event_json, seq, created_at FROM ${transcriptRows} WHERE session_id = $1 ORDER BY seq`,
                 [sessionId],
               )
             ).rows
@@ -99,7 +132,7 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
             ? []
             : (
                 await target.db.query<{ event_json: string; seq: string; created_at: string }>(
-                  "SELECT event_json, seq, created_at FROM transcript_events WHERE session_id = $1 AND seq = ANY($2::bigint[]) ORDER BY seq",
+                  `SELECT event_json, seq, created_at FROM ${transcriptRows} WHERE session_id = $1 AND seq = ANY($2::bigint[]) ORDER BY seq`,
                   [sessionId, selection.visibleSeqs],
                 )
               ).rows;
@@ -121,10 +154,23 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
     if (!plan) {
       continue;
     }
+    const stored = forks?.has(sessionId)
+      ? new Set(
+          (
+            await readPortRows(
+              target,
+              "SELECT event_id FROM transcript_event_identities WHERE session_id = $1",
+              [sessionId],
+            )
+          ).map((row) => String(row.event_id)),
+        )
+      : undefined;
     if (target.engine === "sqlite") {
       const insertFts = createSessionTranscriptFtsInserter(target.db, sessionId);
       for (const row of plan.ftsRows) {
-        insertFts([row]);
+        if (!stored || stored.has(row.messageId)) {
+          insertFts([row]);
+        }
       }
     } else {
       let batch: TranscriptIndexEntry[] = [];
@@ -137,6 +183,9 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
         await target.db.query(write.sql, [...write.parameters]);
       };
       for (const row of plan.ftsRows) {
+        if (stored && !stored.has(row.messageId)) {
+          continue;
+        }
         batch.push(row);
         if (batch.length === TRANSCRIPT_INSERT_BATCH_SIZE) {
           await flush();

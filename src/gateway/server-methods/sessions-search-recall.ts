@@ -240,7 +240,13 @@ export async function searchRecallSessionTranscripts(params: {
         undefined,
         (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
       );
-      pages.push({ target, page, keys: new Set(page.hits.map((hit) => hit.sessionKey)) });
+      const keys = new Set(
+        page.hits.flatMap((hit) => [
+          hit.sessionKey,
+          ...(hit.otherForks ?? []).map((fork) => fork.sessionKey),
+        ]),
+      );
+      pages.push({ target, page, keys });
     }
     const queries = pages.flatMap(({ target, keys }) =>
       Array.from(keys, (key) => ({ ...target, key })).filter(

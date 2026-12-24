@@ -1,0 +1,579 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readSessionRowTranscriptFieldsInDatabase } from "../../gateway/session-row-transcript-backfill.worker.js";
+import { readStoredSessionRowTranscriptProjection } from "../../gateway/session-row-transcript-preview.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+} from "../../infra/kysely-sync.js";
+import { advanceInheritedTranscriptUsageInTransaction } from "../../infra/session-cost-usage-write-through.js";
+import {
+  sqliteSessionIdWriteScope,
+  withSqliteDatabaseWriteScope,
+} from "../../infra/sqlite-database-admission.js";
+import type { DB } from "../../state/openclaw-agent-db.generated.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import type { TranscriptV2Database } from "../../state/openclaw-agent-transcript-v2-schema.js";
+import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import {
+  buildForkedChildTranscriptEvents,
+  resolveParentForkSourceTranscript,
+  type ParentForkSourceTranscript,
+} from "./session-accessor.sqlite-parent-fork.js";
+import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
+import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
+import {
+  readNextTranscriptSeq,
+  readTranscriptContextVersionInTransaction,
+  readTranscriptGenerationInTransaction,
+  touchTranscriptMutationInTransaction,
+} from "./session-accessor.sqlite-transcript-state.js";
+import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
+import {
+  readActiveForkPosition,
+  readSharedForkPath,
+  type SharedForkPath,
+} from "./session-fork-path.js";
+import {
+  canCopySessionForkProjection,
+  copySessionForkProjection,
+} from "./session-fork-projection-copy.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import {
+  applySessionTranscriptActivePathRepoint,
+  prepareSessionTranscriptActivePathRepoint,
+} from "./session-transcript-active-path-repoint.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
+import {
+  isCanonicalSessionTranscriptEntry,
+  isSessionTranscriptLeafControl,
+} from "./transcript-tree.js";
+import { shareTranscriptRuns } from "./transcript-v2-ranges.js";
+import { assertTranscriptV2Coverage, isTranscriptV2 } from "./transcript-v2-read.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
+
+export type SessionSharedForkIntent = {
+  databaseAgentId: string;
+  databasePath: string;
+  sourceSessionId: string;
+  sourceSessionKey: string;
+  forkFrom?: "last-completed";
+  sourceVersion: SessionTranscriptContextVersion;
+  path: SharedForkPath;
+};
+
+function readSharedForkPreview(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  lastSeq: number,
+) {
+  const db = getTranscriptKysely<Pick<DB, "session_windows">>(database.db);
+  const row = executeSqliteQueryTakeFirstSync(
+    database.db,
+    db
+      .selectFrom("session_windows")
+      .select(["row_transcript_json", "row_transcript_updated_at", "transcript_updated_at"])
+      .where("session_id", "=", sessionId),
+  );
+  return row
+    ? readStoredSessionRowTranscriptProjection({
+        json: row.row_transcript_json,
+        updatedAt: row.row_transcript_updated_at,
+        transcriptUpdatedAt: row.transcript_updated_at,
+        indexedSeq: lastSeq,
+      })
+    : undefined;
+}
+
+type SharedForkInput = {
+  sessionKey: string;
+  sessionId: string;
+  targetSessionId: string;
+  parentSessionFile: string;
+  forkFrom?: "last-completed";
+};
+
+function currentSource(database: OpenClawAgentDatabase, sessionKey: string, sessionId: string) {
+  const db = getTranscriptKysely<Pick<DB, "session_nodes">>(database.db);
+  return (
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("session_nodes")
+        .select("current_session_id")
+        .where("session_key", "=", sessionKey)
+        .where("current_session_id", "=", sessionId),
+    ) !== undefined
+  );
+}
+
+export function prepareSharedSessionFork(database: OpenClawAgentDatabase, input: SharedForkInput) {
+  if (!currentSource(database, input.sessionKey, input.sessionId)) {
+    return undefined;
+  }
+  return selectSharedSessionFork(database, input);
+}
+
+const SHARED_FORK_TAIL = 64;
+
+type ForkRow = { seq: number; event: TranscriptEvent };
+
+function getForkSelectionKysely(database: OpenClawAgentDatabase) {
+  return getTranscriptKysely<
+    Pick<
+      DB,
+      "session_transcript_active_events" | "transcript_event_identities" | "transcript_events"
+    >
+  >(database.db);
+}
+
+const FORK_PAYLOAD_BATCH = 500;
+
+function readActiveForkTail(database: OpenClawAgentDatabase, sessionId: string, count: number) {
+  const db = getForkSelectionKysely(database);
+  const selected = executeSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("session_transcript_active_events")
+      .select(["active_position", "event_seq"])
+      .where("session_id", "=", sessionId)
+      .orderBy("active_position", "desc")
+      .limit(count),
+  ).rows.toReversed();
+  const events = new Map<number, TranscriptEvent>();
+  for (let start = 0; start < selected.length; start += FORK_PAYLOAD_BATCH) {
+    const seqs = selected.slice(start, start + FORK_PAYLOAD_BATCH).map((row) => row.event_seq);
+    const rows = executeSqliteQuerySync(
+      database.db,
+      db
+        .selectFrom("transcript_events")
+        .select("seq")
+        .select(transcriptEventJsonSql(database.db).as("event_json"))
+        .where("session_id", "=", sessionId)
+        .where("seq", "in", seqs),
+    ).rows;
+    for (const row of rows) {
+      const event: TranscriptEvent = JSON.parse(row.event_json);
+      events.set(row.seq, event);
+    }
+  }
+  return selected.flatMap((row) => {
+    const event = events.get(row.event_seq);
+    return event === undefined
+      ? []
+      : [{ position: row.active_position, seq: row.event_seq, event }];
+  });
+}
+
+type ForkMarker = { seq: number; event_type: string | null };
+
+function readForkMarkers(database: OpenClawAgentDatabase, sessionId: string): ForkMarker[] {
+  return executeSqliteQuerySync(
+    database.db,
+    getForkSelectionKysely(database)
+      .selectFrom("transcript_event_identities")
+      .select(["seq", "event_type"])
+      .where("session_id", "=", sessionId)
+      .where("event_type", "in", ["leaf", "label", "compaction", "reset"])
+      .orderBy("seq"),
+  ).rows;
+}
+
+function pathIncludes(path: SharedForkPath, seq: number): boolean {
+  return path.runs.some((run) => run.first <= seq && seq < run.end);
+}
+
+function readTrailingForkRows(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  active: ForkRow,
+  markers: readonly ForkMarker[],
+): ForkRow[] | undefined {
+  const leaf = markers.findLast((marker) => marker.event_type === "leaf");
+  const first = leaf && leaf.seq > active.seq ? leaf.seq : active.seq + 1;
+  const rows = executeSqliteQuerySync(
+    database.db,
+    getForkSelectionKysely(database)
+      .selectFrom("transcript_events")
+      .select("seq")
+      .select(transcriptEventJsonSql(database.db).as("event_json"))
+      .where("session_id", "=", sessionId)
+      .where("seq", ">=", first)
+      .orderBy("seq")
+      .limit(SHARED_FORK_TAIL + 1),
+  ).rows;
+  return rows.length > SHARED_FORK_TAIL
+    ? undefined
+    : rows.map((row) => {
+        const event: TranscriptEvent = JSON.parse(row.event_json);
+        return { seq: row.seq, event };
+      });
+}
+
+function readForkEventType(database: OpenClawAgentDatabase, sessionId: string, eventId: string) {
+  return executeSqliteQueryTakeFirstSync(
+    database.db,
+    getForkSelectionKysely(database)
+      .selectFrom("transcript_event_identities")
+      .select("event_type")
+      .where("session_id", "=", sessionId)
+      .where("event_id", "=", eventId),
+  );
+}
+
+function rewritesOlderBoundary(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  path: SharedForkPath,
+  beforeSeq: number,
+  markers: readonly ForkMarker[],
+): boolean {
+  return markers.some((marker) => {
+    if (
+      (marker.event_type !== "compaction" && marker.event_type !== "reset") ||
+      marker.seq >= beforeSeq ||
+      !pathIncludes(path, marker.seq)
+    ) {
+      return false;
+    }
+    const event = readTranscriptEventAtSeqInTransaction(database, sessionId, marker.seq)?.event;
+    const kept = isRecord(event) ? event.firstKeptEntryId : undefined;
+    const target =
+      typeof kept === "string" ? readForkEventType(database, sessionId, kept) : undefined;
+    return target !== undefined && !isCanonicalSessionTranscriptEntry({ type: target.event_type });
+  });
+}
+
+function readForkLabels(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
+  path: SharedForkPath,
+  endPosition: number,
+  markers: readonly ForkMarker[],
+): ParentForkSourceTranscript["labelsToWrite"] | undefined {
+  const rows = markers.filter(
+    (marker) => marker.event_type === "label" && !pathIncludes(path, marker.seq),
+  );
+  if (rows.length > SHARED_FORK_TAIL) {
+    return undefined;
+  }
+  return rows.flatMap((row) => {
+    const event = readTranscriptEventAtSeqInTransaction(database, sessionId, row.seq)?.event;
+    if (
+      !isRecord(event) ||
+      typeof event.label !== "string" ||
+      typeof event.targetId !== "string" ||
+      typeof event.timestamp !== "string"
+    ) {
+      return [];
+    }
+    const position = readActiveForkPosition(database, sessionId, event.targetId);
+    return position !== undefined && position < endPosition
+      ? [{ targetId: event.targetId, label: event.label, timestamp: event.timestamp }]
+      : [];
+  });
+}
+
+function selectSharedSessionFork(
+  database: OpenClawAgentDatabase,
+  input: SharedForkInput,
+): { events: TranscriptEvent[]; sharedFork: SessionSharedForkIntent } | undefined {
+  if (
+    !isTranscriptV2(database.db, input.sessionId) ||
+    readSessionColdTranscript(database.db, input.sessionId)
+  ) {
+    return undefined;
+  }
+  const sourceVersion = readTranscriptContextVersionInTransaction(database, input.sessionId);
+  const head = sourceVersion.rawSeq;
+  if (head === null || head < 1 || !canCopySessionForkProjection(database, input.sessionId, head)) {
+    return undefined;
+  }
+  assertTranscriptV2Coverage(database.db, input.sessionId);
+  const header = readTranscriptEventAtSeqInTransaction(database, input.sessionId, 0)?.event;
+  if (!isRecord(header) || header.type !== "session" || header.id !== input.sessionId) {
+    return undefined;
+  }
+  const markers = readForkMarkers(database, input.sessionId);
+  for (let count = SHARED_FORK_TAIL; ; count *= 4) {
+    const tail = readActiveForkTail(database, input.sessionId, count);
+    const first = tail[0];
+    const active = tail.at(-1);
+    const trailing = active && readTrailingForkRows(database, input.sessionId, active, markers);
+    if (!first || !active || !trailing || !isRecord(active.event)) {
+      return undefined;
+    }
+    const known = new Set(tail.flatMap(({ event }) => (isRecord(event) ? [event.id] : [])));
+    const control = trailing[0]?.event;
+    if (
+      isSessionTranscriptLeafControl(control) &&
+      (control.targetId !== active.event.id ||
+        (typeof control.appendParentId === "string" && !known.has(control.appendParentId)))
+    ) {
+      return undefined;
+    }
+    const entries = tail.map(({ event }, index) =>
+      index === 0 && isRecord(event) ? { ...event, parentId: null } : event,
+    );
+    const source = resolveParentForkSourceTranscript(
+      [header, ...entries, ...trailing.map(({ event }) => event)],
+      input.forkFrom,
+    );
+    const branch = source?.branchEntries ?? [];
+    const complete = tail.length < count;
+    const decided = branch.some(
+      (entry) =>
+        isRecord(entry) &&
+        isRecord(entry.message) &&
+        (entry.message.role === "assistant" ||
+          (complete && !input.forkFrom && entry.message.role === "user")),
+    );
+    if (!source || !decided) {
+      if (complete) {
+        return undefined;
+      }
+      continue;
+    }
+    const last = tail[branch.length - 1];
+    const path = last && readSharedForkPath(database, input.sessionId, last.position + 1);
+    const labelsToWrite =
+      path && readForkLabels(database, input.sessionId, path, last.position + 1, markers);
+    if (
+      !path ||
+      !labelsToWrite ||
+      branch.some((entry, index) => entry !== entries[index]) ||
+      rewritesOlderBoundary(database, input.sessionId, path, first.seq, markers)
+    ) {
+      return undefined;
+    }
+    const events = buildForkedChildTranscriptEvents({
+      source: { ...source, labelsToWrite },
+      parentSessionFile: input.parentSessionFile,
+      targetSessionId: input.targetSessionId,
+    });
+    const own = events.slice(branch.length + 1);
+    if (
+      own.some(
+        (event) =>
+          isRecord(event) &&
+          typeof event.id === "string" &&
+          readForkEventType(database, input.sessionId, event.id) !== undefined,
+      )
+    ) {
+      return undefined;
+    }
+    return {
+      events: [events[0], ...own],
+      sharedFork: {
+        databaseAgentId: database.agentId,
+        databasePath: database.path,
+        sourceSessionId: input.sessionId,
+        sourceSessionKey: input.sessionKey,
+        forkFrom: input.forkFrom,
+        sourceVersion,
+        path,
+      },
+    };
+  }
+}
+
+function appendForkedTail(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  own: readonly TranscriptEvent[],
+): void {
+  const options = { transcriptStorage: "v2", scheduleProjectionReconcile: false } as const;
+  const control = own.at(-1);
+  if (!isSessionTranscriptLeafControl(control)) {
+    if (own.length) {
+      appendTranscriptEventsInTransaction(database, scope, own, options);
+    }
+    return;
+  }
+  if (own.length > 1) {
+    appendTranscriptEventsInTransaction(database, scope, own.slice(0, -1), options);
+  }
+  const targetId = typeof control.targetId === "string" ? control.targetId : null;
+  const repoint = prepareSessionTranscriptActivePathRepoint(
+    database.db,
+    scope.sessionId,
+    targetId,
+    () => undefined,
+  );
+  if (!repoint) {
+    throw new SqliteTranscriptMutationConflictError(scope.sessionId);
+  }
+  appendTranscriptEventsInTransaction(database, scope, [control], options);
+  applySessionTranscriptActivePathRepoint(
+    database.db,
+    scope.sessionId,
+    repoint,
+    readNextTranscriptSeq(database, scope.sessionId) - 1,
+  );
+}
+
+export function commitSharedSessionFork(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  prepared: readonly TranscriptEvent[],
+  intent: SessionSharedForkIntent,
+): void {
+  if (
+    !database.db.isTransaction ||
+    intent.databaseAgentId !== database.agentId ||
+    intent.databasePath !== database.path ||
+    intent.sourceSessionId === scope.sessionId ||
+    !isRecord(prepared[0]) ||
+    prepared[0].type !== "session" ||
+    prepared[0].id !== scope.sessionId ||
+    typeof prepared[0].parentSession !== "string" ||
+    intent.path.lastSeq > (intent.sourceVersion.rawSeq ?? 0) ||
+    !currentSource(database, intent.sourceSessionKey, intent.sourceSessionId) ||
+    readSessionColdTranscript(database.db, intent.sourceSessionId)
+  ) {
+    throw new SqliteTranscriptMutationConflictError(intent.sourceSessionId);
+  }
+  const current = readTranscriptContextVersionInTransaction(database, intent.sourceSessionId);
+  const sourceHead = current.rawSeq;
+  if (
+    current.generation !== intent.sourceVersion.generation ||
+    sourceHead === null ||
+    sourceHead < intent.path.lastSeq
+  ) {
+    throw new SqliteTranscriptMutationConflictError(intent.sourceSessionId);
+  }
+  const db = getTranscriptKysely<
+    TranscriptV2Database &
+      Pick<DB, "transcript_events" | "transcript_event_identities" | "session_windows">
+  >(database.db);
+  if (
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      db
+        .selectFrom("transcript_events")
+        .select("seq")
+        .where("session_id", "=", scope.sessionId)
+        .limit(1),
+    )
+  ) {
+    throw new Error("Shared transcript fork requires a new destination");
+  }
+  let events = prepared;
+  let path = intent.path;
+  if (!sameSessionTranscriptContextVersion(intent.sourceVersion, current)) {
+    const input = {
+      sessionKey: intent.sourceSessionKey,
+      sessionId: intent.sourceSessionId,
+      parentSessionFile: prepared[0].parentSession,
+      targetSessionId: scope.sessionId,
+      forkFrom: intent.forkFrom,
+    };
+    const selected = selectSharedSessionFork(database, input);
+    if (!selected) {
+      const source = resolveParentForkSourceTranscript(
+        loadTranscriptEventsFromDatabase(database, input.sessionId),
+        input.forkFrom,
+      );
+      if (!source) {
+        throw new SqliteTranscriptMutationConflictError(input.sessionId);
+      }
+      appendTranscriptEventsInTransaction(
+        database,
+        scope,
+        buildForkedChildTranscriptEvents({ ...input, source }),
+        { transcriptStorage: "v2" },
+      );
+      return;
+    }
+    events = selected.events;
+    path = selected.sharedFork.path;
+  }
+  const [header, ...own] = events;
+  if (!header) {
+    throw new SqliteTranscriptMutationConflictError(intent.sourceSessionId);
+  }
+  publishSharedTranscript(database, scope, {
+    sourceSessionId: intent.sourceSessionId,
+    sourceHead,
+    header,
+    path,
+  });
+  appendForkedTail(database, scope, own);
+}
+
+export function publishSharedTranscript(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  source: {
+    sourceSessionId: string;
+    sourceHead: number;
+    header: TranscriptEvent;
+    path: SharedForkPath;
+  },
+): void {
+  const { sourceSessionId, sourceHead, path } = source;
+  const { lastSeq } = path;
+  withSqliteDatabaseWriteScope(
+    database.db,
+    [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
+    () => {
+      appendTranscriptEventsInTransaction(database, scope, [source.header], {
+        transcriptStorage: "v2",
+        scheduleProjectionReconcile: false,
+      });
+      shareTranscriptRuns(database.db, sourceSessionId, scope.sessionId, path.runs);
+      copySessionForkProjection(
+        database,
+        sourceSessionId,
+        scope.sessionId,
+        sourceHead,
+        lastSeq,
+        path.leafEventId,
+      );
+      const preview =
+        (lastSeq === sourceHead
+          ? readSharedForkPreview(database, sourceSessionId, lastSeq)
+          : undefined) ??
+        readSessionRowTranscriptFieldsInDatabase(database, {
+          ...scope,
+          storePath: database.path,
+        });
+      if (!preview || preview.indexedSeq !== lastSeq) {
+        throw new SqliteTranscriptMutationConflictError(sourceSessionId);
+      }
+      advanceInheritedTranscriptUsageInTransaction(
+        database.db,
+        { agentId: scope.agentId, sessionId: scope.sessionId, storePath: database.path },
+        lastSeq,
+        () => readTranscriptGenerationInTransaction(database, scope.sessionId),
+      );
+      touchTranscriptMutationInTransaction(database, scope.sessionId, {
+        projectionReady: true,
+        rowTranscript: preview,
+      });
+    },
+  );
+}
+
+export function appendCreatedTranscriptInTransaction(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  events: readonly TranscriptEvent[],
+  options: {
+    transcriptStorage?: "v1" | "v2";
+    sharedFork?: SessionSharedForkIntent;
+  },
+): void {
+  const { sharedFork, ...appendOptions } = options;
+  if (sharedFork) {
+    if (appendOptions.transcriptStorage !== "v2") {
+      throw new Error("Shared transcript creation requires V2 storage");
+    }
+    commitSharedSessionFork(database, scope, events, sharedFork);
+  } else {
+    appendTranscriptEventsInTransaction(database, scope, events, appendOptions);
+  }
+}

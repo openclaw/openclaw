@@ -12,8 +12,7 @@ export function ensureTranscriptHeader(
   scope: ResolvedTranscriptScope,
   cwd: string | undefined,
   options?: {
-    transcriptStorage?: "v2";
-    transcriptSourceId?: string;
+    transcriptStorage?: "v1" | "v2";
     scheduleProjectionReconcile?: boolean;
     onProjectionReconcileNeeded?: () => void;
     onPlaceholderInserted?: (placeholder: { sessionKey: string; sessionId: string }) => void;

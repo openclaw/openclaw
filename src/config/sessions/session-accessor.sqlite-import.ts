@@ -146,7 +146,12 @@ function importSqliteSessionRowsInTransaction(
       database,
       transcriptScope,
       stage.iterateUnseenEvents(source),
-      { allowStoredAlias: true, scheduleProjectionReconcile: false, touchMutation: false },
+      {
+        allowStoredAlias: true,
+        scheduleProjectionReconcile: false,
+        touchMutation: false,
+        transcriptStorage: "v1",
+      },
     );
     reconcileSessionTranscriptIndexInTransaction(database.db, params.entry.sessionId);
     publishSessionEntryCacheInvalidation(database, { sessionKey: resolved.sessionKey });

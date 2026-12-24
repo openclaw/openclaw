@@ -46,7 +46,6 @@ export async function prepareGatewaySessionFork(params: {
     entry: params.entry,
     loadGatewayModelCatalogSnapshot: request.loadGatewayModelCatalogSnapshot,
   });
-  const transcriptSourceId = parent.entry.sessionId;
   const forkFromParent = async (assertSourceCurrent?: () => void) =>
     await prepareSessionForkFromParent({
       parentEntry: parent.entry,
@@ -97,17 +96,10 @@ export async function prepareGatewaySessionFork(params: {
     entry.forkRequesterUserEntryId = requester?.userEntryId;
     rememberCliForkRequester(target, entry, requester);
   }
-  const sameStoreFork =
-    parent.target.agentId === target.agentId &&
-    parent.target.storePath === target.storePath &&
-    !parent.entry.incognito &&
-    !entry.incognito &&
-    transcriptSourceId === parent.entry.sessionId &&
-    transcriptSourceId !== entry.sessionId;
   return {
     ok: true as const,
     transcriptEvents: fork.events,
-    ...(sameStoreFork && transcriptSourceId ? { transcriptSourceId } : {}),
+    ...(fork.sharedFork ? { sharedFork: fork.sharedFork } : {}),
     entry,
   };
 }

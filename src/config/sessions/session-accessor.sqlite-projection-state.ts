@@ -35,11 +35,11 @@ import {
 import { replaceSessionOwnerInTransaction } from "./session-accessor.sqlite-owner.js";
 import { appendSessionResetBoundary } from "./session-accessor.sqlite-reset-boundary.js";
 import type { ResolvedSqliteReadScope } from "./session-accessor.sqlite-scope.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import { SessionEntryLifecycleUpsertConflictError } from "./session-mutation-conflict-error.js";
 import { clearSessionPublicShare, resolveSessionPublicShare } from "./session-public-share.js";
+import { appendCreatedTranscriptInTransaction } from "./session-shared-fork.js";
 import type { SessionEntry } from "./types.js";
 
 type ProjectedLifecycleCommitOptions = Omit<ProjectedLifecycleCommitInput, "maintenance"> & {
@@ -241,7 +241,7 @@ export function commitProjectedSessionEntryLifecycleMutationInDatabase(
   if (options.creation?.preparedTranscript) {
     const { sessionKey, sessionId, events, ...transcriptOptions } =
       options.creation.preparedTranscript;
-    appendTranscriptEventsInTransaction(
+    appendCreatedTranscriptInTransaction(
       database,
       { ...options.resetScope, sessionKey, sessionId },
       events,

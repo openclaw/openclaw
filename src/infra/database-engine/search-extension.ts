@@ -9,7 +9,7 @@ import {
 } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
 import type { SearchSchema } from "./contract.js";
-import { getPostgresPhysicalFacts, publishPostgresSearchExtensionFacts } from "./physical-facts.js";
+import { getPostgresPhysicalFacts, publishPostgresSchemaFacts } from "./physical-facts.js";
 import {
   getAdmittedPostgresSchema,
   retainPostgresSchema,
@@ -149,7 +149,7 @@ DROP TABLE ${pgSearchName(index.table)};`);
         commit: () => publishSqliteDatabaseSchemaChange(db),
       });
       retainPostgresSchema(db, next);
-      publishPostgresSearchExtensionFacts(db, facts, after.catalog, next);
+      publishPostgresSchemaFacts(db, facts, after.catalog, next);
       for (const item of [next.search, ...Object.values(next.searchExtensions)].filter(
         (candidate) => candidate !== undefined,
       )) {

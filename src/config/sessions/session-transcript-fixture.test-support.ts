@@ -1,4 +1,7 @@
-import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  type OpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
@@ -19,3 +22,11 @@ export function withTranscriptDatabase<T>(
     return run({ state, database, scope: transcriptScope(state.env, sessionId, database.path) });
   });
 }
+
+export type WithTranscriptDatabase = <T>(
+  sessionId: string,
+  run: (fixture: {
+    database: OpenClawAgentDatabase;
+    scope: ReturnType<typeof transcriptScope>;
+  }) => Promise<T>,
+) => Promise<T>;

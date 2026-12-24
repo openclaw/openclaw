@@ -1,6 +1,5 @@
 import { sql, type AliasableExpression } from "kysely";
 import {
-  createSqliteQueryCache,
   encodeSqliteStringSet,
   prepareSqliteQuerySync,
   sqliteStringSetEntries,
@@ -11,6 +10,7 @@ import { chunkItems } from "../../utils/chunk-items.js";
 import type { SessionTranscriptStats } from "./session-accessor.sqlite-contract.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type TranscriptStatsRow = Omit<
   SessionTranscriptStats,
@@ -36,7 +36,7 @@ function transcriptStatsFromRow(row: TranscriptStatsRow | undefined): SessionTra
   };
 }
 
-const transcriptStatsQuery = createSqliteQueryCache((database: EngineConnection) => {
+const transcriptStatsQuery = createTranscriptQueryCache((database: EngineConnection) => {
   const db = getSessionKysely(database);
   const prepare = (point: boolean, includeGeneration = false) =>
     prepareSqliteQuerySync<readonly string[], TranscriptStatsRow>(database, (parameter) => {

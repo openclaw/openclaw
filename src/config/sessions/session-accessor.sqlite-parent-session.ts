@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type {
   ForkSessionEntryFromParentTargetParams,
   ForkSessionEntryFromParentTargetResult,
@@ -29,16 +30,26 @@ import {
   forkMemorySessionEntryFromParent,
   readMemoryParentForkSource,
 } from "./session-parent-fork-memory.js";
-import { forkParentEntryInWorker, forkParentTranscriptInWorker } from "./session-parent-fork.js";
+import {
+  forkParentEntryInWorker,
+  forkParentTranscriptInWorker,
+  prepareSharedParentForkInWorker,
+} from "./session-parent-fork.js";
 import type { ParentForkEntryPatch, ParentForkEntryParams } from "./session-parent-fork.types.js";
+import type { SessionSharedForkIntent } from "./session-shared-fork.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
+import { hasSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
+import { newTranscriptStorage } from "./transcript-storage-policy.js";
 import type { SessionEntry } from "./types.js";
 
 export async function prepareSessionForkTranscript(
-  input: ForkSessionFromParentTranscriptParams & { sessionActor?: SessionActorStorageBinding },
+  input: ForkSessionFromParentTranscriptParams & {
+    sessionActor?: SessionActorStorageBinding;
+    transcriptStorage?: "v1" | "v2";
+  },
 ): Promise<
   | { status: "missing-parent" }
   | { status: "failed" }
@@ -47,6 +58,7 @@ export async function prepareSessionForkTranscript(
       status: "prepared";
       transcript: { sessionId: string; sessionFile: string };
       events: ReturnType<typeof buildForkedChildTranscriptEvents>;
+      sharedFork?: SessionSharedForkIntent;
     }
 > {
   const memory = getSessionActorStorageBinding({ sessionActor: input.sessionActor });
@@ -70,6 +82,7 @@ export async function prepareSessionForkTranscript(
   }
   const { commitGuard, sessionActor: _sessionActor, ...data } = input;
   const params = { ...structuredClone(data), commitGuard };
+  const transcriptStorage = params.transcriptStorage ?? newTranscriptStorage();
   params.commitGuard?.();
   const memorySource = memory ? await readMemoryParentForkSource(params, memory) : undefined;
   if (memory && !memorySource) {
@@ -88,15 +101,49 @@ export async function prepareSessionForkTranscript(
     sessionId: params.parentEntry.sessionId,
     storePath: resolved.path ?? params.storePath,
   };
+  const sessionId = params.targetSessionId ?? randomUUID();
   let source: ParentForkSourceTranscript | null;
   if (memorySource) {
     source = memorySource.source;
   } else {
-    if (params.targetStorePath) {
-      await prepareSqliteScope({
-        sessionKey: params.sessionKey,
-        storePath: params.targetStorePath,
+    const target =
+      params.targetStorePath || transcriptStorage === "v2"
+        ? await prepareSqliteScope({
+            sessionKey: params.sessionKey,
+            storePath: params.targetStorePath ?? params.storePath,
+          })
+        : undefined;
+    if (
+      transcriptStorage === "v2" &&
+      !isIncognitoSessionKey(params.sessionKey) &&
+      !hasSessionTranscriptReadFence() &&
+      target !== undefined &&
+      target.path === resolved.path &&
+      target.agentId === resolved.agentId
+    ) {
+      const shared = await prepareSharedParentForkInWorker({
+        agentId: resolved.agentId,
+        storePath: sourceScope.storePath,
+        sessionKey: sourceScope.sessionKey,
+        sessionId: sourceScope.sessionId,
+        targetSessionId: sessionId,
+        forkFrom: params.forkFrom,
+        ...(params.enforceTokenLimit
+          ? { limit: { parentEntry: params.parentEntry, maxTokens: params.maxTokens } }
+          : {}),
+        commitGuard: params.commitGuard,
       });
+      if (shared) {
+        params.commitGuard?.();
+        if ("decision" in shared) {
+          return { status: "too-large", decision: shared.decision };
+        }
+        return {
+          status: "prepared",
+          transcript: { sessionId, sessionFile: params.sessionKey },
+          ...shared,
+        };
+      }
     }
     const hydration = withSessionTranscriptHydrationCaller("parent-fork", () =>
       prepareSessionTranscriptHydration(sourceScope),
@@ -119,7 +166,6 @@ export async function prepareSessionForkTranscript(
   if (decision) {
     return { status: "too-large" as const, decision };
   }
-  const sessionId = params.targetSessionId ?? randomUUID();
   return {
     status: "prepared" as const,
     transcript: {

@@ -1,20 +1,17 @@
-import {
-  executeSqliteQuerySync,
-  getNodeSqliteKysely,
-  sqliteStringSet,
-} from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { ConversationBindingSnapshot } from "./conversation-binding-facts.types.js";
 import { isBindableConversationAddress } from "./conversation-record-policy.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export function selectConversationBindingFacts(
   database: Pick<OpenClawAgentDatabase, "db">,
   conversationRefs: readonly string[],
 ): ConversationBindingSnapshot {
-  const db = getNodeSqliteKysely<OpenClawAgentKyselyDatabase>(database.db);
+  const db = getTranscriptKysely<OpenClawAgentKyselyDatabase>(database.db);
   const rows = executeSqliteQuerySync(
     database.db,
     db

@@ -1,7 +1,6 @@
 import { sql, type RawBuilder } from "kysely";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import {
-  createSqliteQueryCache,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   prepareSqliteQuerySync,
@@ -34,6 +33,7 @@ import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js
 import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type HistoryBoundaryQueryShape = "markers" | "branch" | "reset";
 
@@ -115,7 +115,7 @@ function selectVisibleHistoryBoundaries(
 
 type HistoryCountParameters = { sessionId: string; boundaryActivePosition: number };
 
-const historyCountReaders = createSqliteQueryCache(
+const historyCountReaders = createTranscriptQueryCache(
   () =>
     new Map<
       HistoryBoundaryQueryShape,
@@ -176,7 +176,7 @@ export function resolveVisibleHistoryEventCount(projection: CurrentTranscriptPro
 
 type HistorySequenceParameters = HistoryCountParameters & { beforeActivePosition: number };
 
-const historySequenceReaders = createSqliteQueryCache(
+const historySequenceReaders = createTranscriptQueryCache(
   () =>
     new Map<
       HistoryBoundaryQueryShape,
@@ -228,14 +228,16 @@ type VisibleBoundaryCount = {
 };
 
 const MAX_VISIBLE_BOUNDARY_COUNTS = 512;
-const visibleBoundaryCounts = createSqliteQueryCache(() => new Map<string, VisibleBoundaryCount>());
+const visibleBoundaryCounts = createTranscriptQueryCache(
+  () => new Map<string, VisibleBoundaryCount>(),
+);
 
 type ActiveEdgeReader = (params: {
   sessionId: string;
   position: number;
 }) => { first_position: number | null; head_event_id: string | null } | undefined;
 
-const activeEdgeReaders = createSqliteQueryCache((): { read?: ActiveEdgeReader } => ({}));
+const activeEdgeReaders = createTranscriptQueryCache((): { read?: ActiveEdgeReader } => ({}));
 
 function readActiveEdges(
   database: CurrentTranscriptProjection["database"],
@@ -669,7 +671,7 @@ type ActiveTranscriptCoordinateReader = (params: {
   sessionId: string;
   value: number;
 }) => ActiveTranscriptCoordinate | undefined;
-const activeCoordinateReaders = createSqliteQueryCache(
+const activeCoordinateReaders = createTranscriptQueryCache(
   (): Partial<Record<"event_seq" | "active_position", ActiveTranscriptCoordinateReader>> => ({}),
 );
 

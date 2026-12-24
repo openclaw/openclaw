@@ -1,7 +1,6 @@
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
@@ -18,12 +17,7 @@ import {
   type TranscriptPayloadRecord,
   type PreparedTranscriptPayload,
 } from "./transcript-payload.js";
-import { isTranscriptV2 } from "./transcript-v2-read.js";
-import {
-  insertTranscriptV2Payloads,
-  prepareTranscriptV2Payload,
-  releaseTranscriptV2Range,
-} from "./transcript-v2.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionColdWriteRecord = SessionColdRecord & {
   preparedPayload?: PreparedTranscriptPayload;
@@ -35,11 +29,10 @@ function createColdEventInserter(
   mode: "restore" | "navigation",
 ) {
   type Row = TranscriptPayloadRecord & { session_id: string; seq: number; created_at: number };
-  const restoreV2 = mode === "restore" && isTranscriptV2(database.db, sessionId);
   const inserts = new Map<number, ReturnType<typeof prepareInsert>>();
   const prepareInsert = (count: number) =>
     prepareSqliteQuerySync<readonly Row[]>(database.db, (parameter) =>
-      getNodeSqliteKysely<DB>(database.db)
+      getTranscriptKysely<DB>(database.db)
         .insertInto("transcript_events")
         .values(
           Array.from({ length: count }, (_, index) => ({
@@ -83,35 +76,20 @@ function createColdEventInserter(
       insert = prepareInsert(rows.length);
       inserts.set(rows.length, insert);
     }
-    const cells: { seq: number; payload: TranscriptPayloadRecord }[] = [];
     const events = rows.map((row) => {
       const payload =
         mode === "navigation"
           ? prepareColdTranscriptPayload(database.db, row.eventJson)
           : (row.preparedPayload ?? prepareTranscriptPayloadForReuse(database.db, row.eventJson))
               .payload;
-      const navigation = restoreV2
-        ? prepareTranscriptV2Payload(database.db, row.eventJson, JSON.parse(row.eventJson), payload)
-        : undefined;
-      if (navigation) {
-        cells.push({ seq: row.seq, payload });
-      }
       return {
         session_id: sessionId,
         seq: row.seq,
         created_at: row.createdAt,
-        ...(navigation ?? payload),
+        ...payload,
       };
     });
     insert(events);
-    if (restoreV2) {
-      const first = rows[0]!.seq;
-      if (rows.some((row, i) => row.seq !== first + i)) {
-        throw new Error("Incomplete V2 transcript: noncontiguous archive rows");
-      }
-      releaseTranscriptV2Range(database.db, sessionId, first, first + rows.length);
-      insertTranscriptV2Payloads(database.db, sessionId, cells);
-    }
   };
 }
 
@@ -122,7 +100,7 @@ function invalidateSessionColdCleanupMarkInTransaction(
   if (isPostgresSqlConnection(database.db)) {
     return;
   }
-  const db = getNodeSqliteKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
+  const db = getTranscriptKysely<DB & { sqlite_schema: { name: string | null; type: string } }>(
     database.db,
   );
   if (
@@ -166,7 +144,7 @@ export function writeSessionColdRecordsInTransaction(
   records: Iterable<SessionColdWriteRecord>,
   mode: "restore" | "navigation",
 ): void {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   invalidateSessionColdCleanupMarkInTransaction(database, session_id);
   const insertEvents = createColdEventInserter(database, session_id, mode);
   const eventRows: Parameters<typeof insertEvents>[0][number][] = [];

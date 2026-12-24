@@ -511,6 +511,7 @@ export type ForkSessionFromParentTranscriptParams = {
   maxTokens?: number;
   targetSessionId?: string;
   targetStorePath?: string;
+  transcriptStorage?: "v1" | "v2";
 };
 
 export type ForkSessionEntryFromParentTargetResult =
@@ -536,6 +537,7 @@ export type ForkSessionEntryFromParentTargetParams = {
   agentId?: string;
   commitGuard?: () => void;
   fallbackEntry?: SessionEntry;
+  transcriptStorage?: "v1" | "v2";
   parentTarget: SessionLifecycleStoreTarget;
   sessionTarget: SessionLifecycleStoreTarget;
   storePath: string;
@@ -637,7 +639,7 @@ export type SessionEntryCreateWithTranscriptPrepareResult<TError = string> =
       ok: true;
       entry: SessionEntry;
       transcriptEvents?: readonly TranscriptEvent[];
-      transcriptSourceId?: string;
+      sharedFork?: import("./session-shared-fork.js").SessionSharedForkIntent;
     }
   | { ok: false; error: TError };
 
@@ -652,7 +654,7 @@ export type SessionEntryCreationPhase =
   | "publication";
 
 export type SessionEntryCreateWithTranscriptOptions = {
-  transcriptStorage?: "v2";
+  transcriptStorage?: "v1" | "v2";
   certifyNotCommitted?: true;
   creationOperation?: SessionCreationOperation;
   label?: string;

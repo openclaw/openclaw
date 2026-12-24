@@ -9,6 +9,7 @@ import {
   commitParentFork,
   prepareParentForkEntry,
   readParentForkSource,
+  readSharedParentFork,
 } from "./session-parent-fork.worker.js";
 
 export function bindSqliteWorkerBackend(
@@ -25,6 +26,9 @@ export function bindSqliteWorkerBackend(
       }
       if (command.type === "session.parentFork.source") {
         return readParentForkSource(command.input, context);
+      }
+      if (command.type === "session.parentFork.shared") {
+        return readSharedParentFork(command.input, context);
       }
       if (command.type === "session.parentFork.commit") {
         return commitParentFork(command.input, context);

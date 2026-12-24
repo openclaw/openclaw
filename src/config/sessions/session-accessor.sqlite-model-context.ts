@@ -26,7 +26,6 @@ import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
-import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type {
@@ -514,24 +513,14 @@ function withTranscriptContextSnapshot<T>(
           if (through) {
             assertSessionTranscriptContextAnchorInDatabase(database, resolved, through);
           }
-          const selectRows = (source: "navigation" | "payload") =>
-            db
-              .selectFrom(
-                source === "navigation"
-                  ? sql
-                      .table("transcript_events")
-                      .$castTo<DB["transcript_events"]>()
-                      .as("transcript_events")
-                  : transcriptPayloadRelation(database.db, "transcript_events"),
-              )
-              .where("session_id", "=", resolved.sessionId)
-              .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
-              .$if(through !== undefined, (query) => query.where("seq", "<=", through!.rawSeq));
-          const navigationRows = selectRows("navigation");
-          const payloadRows = selectRows("payload");
+          const transcriptRows = db
+            .selectFrom(transcriptPayloadRelation(database.db, "transcript_events"))
+            .where("session_id", "=", resolved.sessionId)
+            .$if(fence !== undefined, (query) => query.where("seq", "<", fence!.beforeRawSeq))
+            .$if(through !== undefined, (query) => query.where("seq", "<=", through!.rawSeq));
           const header = executeSqliteQueryTakeFirstSync(
             database.db,
-            payloadRows
+            transcriptRows
               .select(transcriptEventJsonSql(database.db).as("event_json"))
               .select(
                 transcriptPredicateSql(database.db, "navigation_valid").as("navigation_valid"),
@@ -551,7 +540,7 @@ function withTranscriptContextSnapshot<T>(
             end: number,
             sequences?: number[],
           ): Generator<ModelContextNavigationRow> {
-            const page = navigationRows
+            const page = transcriptRows
               .where("seq", ">", after)
               .where("seq", "<=", end)
               .$if(sequences !== undefined, (query) =>
@@ -643,7 +632,7 @@ function withTranscriptContextSnapshot<T>(
           const readPayload = prepareSqliteQuerySync<ContextEntry, { event_json: string }>(
             database.db,
             (parameter) =>
-              payloadRows.select(transcriptEventJsonSql(database.db).as("event_json")).where(
+              transcriptRows.select(transcriptEventJsonSql(database.db).as("event_json")).where(
                 "seq",
                 "=",
                 parameter((row) => row.seq),
@@ -662,7 +651,7 @@ function withTranscriptContextSnapshot<T>(
               )) {
                 for (const row of iterateSqliteQuerySync(
                   database.db,
-                  navigationRows
+                  transcriptRows
                     .select(["seq", native.as("native")])
                     .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                     .where((eb) =>
@@ -702,7 +691,7 @@ function withTranscriptContextSnapshot<T>(
             )) {
               for (const row of iterateSqliteQuerySync(
                 database.db,
-                payloadRows
+                transcriptRows
                   .select(["seq", native.as("native")])
                   .where("seq", "in", sqliteNumberSet(batch.map((entry) => entry.seq)))
                   .where((eb) => eb.or([eb(summary, "!=", ""), eb.not(native)])),
@@ -771,7 +760,7 @@ function withTranscriptContextSnapshot<T>(
                   ? []
                   : iterateSqliteQuerySync(
                       database.db,
-                      payloadRows
+                      transcriptRows
                         .select(transcriptEventJsonSql(database.db).as("event_json"))
                         .where("seq", "in", sqliteNumberSet(batch.map(({ entry }) => entry.seq)))
                         .orderBy("seq", "asc"),
@@ -806,7 +795,7 @@ function withTranscriptContextSnapshot<T>(
                 MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
               )) {
                 const bySeq = new Map(batch.map(({ entry }) => [entry.seq, entry]));
-                const query = payloadRows
+                const query = transcriptRows
                   .select((eb) => {
                     const { omitCheckpoint, omission } = modelContextBatchSql(
                       database.db,
@@ -860,7 +849,7 @@ function withTranscriptContextSnapshot<T>(
               });
               for (const batch of chunkItems(native, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
                 const bySeq = new Map(batch.map(({ entry }) => [entry.seq, entry]));
-                const query = payloadRows
+                const query = transcriptRows
                   .select((eb) => {
                     const { omitCheckpoint, omission } = modelContextBatchSql(
                       database.db,

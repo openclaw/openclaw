@@ -652,16 +652,10 @@ it.for(["default", "v2"] as const)(
                 const sharing = executeSqliteQuerySync(
                   database.db,
                   db
-                    .selectFrom("transcript_v2_spans as child")
-                    .innerJoin("transcript_v2_spans as source", (join) =>
-                      join
-                        .onRef("source.block_id", "=", "child.block_id")
-                        .onRef("source.first_seq", "<", "child.end_seq")
-                        .onRef("source.end_seq", ">", "child.first_seq"),
-                    )
-                    .select("child.block_id")
-                    .where("child.session_id", "=", child.sessionId)
-                    .where("source.session_id", "=", source.sessionId),
+                    .selectFrom("transcript_v2_ranges")
+                    .select("owner_id")
+                    .where("session_id", "=", child.sessionId)
+                    .where("owner_id", "=", source.sessionId),
                 ).rows;
                 expect(sharing.length).toBeGreaterThan(0);
               },

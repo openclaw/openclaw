@@ -1,8 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { readInheritedThrough } from "../config/sessions/transcript-header.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
+import { executeSqliteQuerySync } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 
 type CacheDatabase = Pick<DB, "cache_entries">;
@@ -33,7 +34,7 @@ export function readForkRecountCompleteInDatabase(db: EngineConnection): boolean
   return (
     executeSqliteQuerySync(
       db,
-      getNodeSqliteKysely<CacheDatabase>(db)
+      getTranscriptKysely<CacheDatabase>(db)
         .selectFrom("cache_entries")
         .select("key")
         .where("scope", "=", FORK_RECOUNT_SCOPE)
@@ -45,7 +46,7 @@ export function readForkRecountCompleteInDatabase(db: EngineConnection): boolean
 export function writeForkRecountCompleteInDatabase(db: EngineConnection, completedAt: number) {
   executeSqliteQuerySync(
     db,
-    getNodeSqliteKysely<CacheDatabase>(db)
+    getTranscriptKysely<CacheDatabase>(db)
       .insertInto("cache_entries")
       .values({
         scope: FORK_RECOUNT_SCOPE,
