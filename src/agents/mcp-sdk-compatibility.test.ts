@@ -78,9 +78,10 @@ it("drops non-object structured content that a text block mirrors as JSON", () =
   };
   const { structuredContent: _dropped, ...expected } = call;
   expect(callResult(call)).toStrictEqual(expected);
-  expect(
-    callResult({ content: [{ type: "text", text: "42" }], structuredContent: 42 }),
-  ).toStrictEqual({ content: [{ type: "text", text: "42" }] });
+  for (const value of [42, null]) {
+    const content = [{ type: "text" as const, text: JSON.stringify(value) }];
+    expect(callResult({ content, structuredContent: value })).toStrictEqual({ content });
+  }
 });
 
 it.each([
