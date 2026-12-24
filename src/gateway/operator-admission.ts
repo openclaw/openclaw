@@ -830,9 +830,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         grant = access.gatewayAccessGrant;
       }
     }
-    if (secretChanged) {
-      throw new GatewaySecretChangedRefusal();
-    }
     const role = structuredClone(
       profile
         ? openclawIdSubjectRolePolicy(principal, () =>
@@ -861,6 +858,9 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       facts.kind === "person" && facts.operation === "activity-summary" && profile && !role;
     if (scopes.length === 0 && !recapOnly) {
       throw new OperatorRefusalError("role-denies");
+    }
+    if (secretChanged) {
+      throw new GatewaySecretChangedRefusal();
     }
     const originalModels =
       live?.modelPolicy ??

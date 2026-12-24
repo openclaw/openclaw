@@ -2675,7 +2675,7 @@ it("rechecks the requester's sandbox requirement at a scheduled host start", asy
   );
 });
 
-it("turns a chat-made automation back on only for its owner after the Gateway secret changes", async () => {
+it("renews a chat-made automation turned on directly by the same person after the Gateway secret changes", async () => {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
@@ -2759,6 +2759,18 @@ it("turns a chat-made automation back on only for its owner after the Gateway se
           .rejects.toThrow(
             "OpenClaw did not run this automation. OpenClaw's sign-in token or password changed",
           );
+        config.gateway!.roles = {
+          definitions: {
+            elsewhere: {
+              scopes: ["operator.write"],
+              sessions: { others: "none" },
+              agents: ["other"],
+            },
+          },
+          default: "elsewhere",
+        };
+        await expect(admit()).rejects.toThrow('start a session for agent "main"');
+        delete config.gateway!.roles;
         await cron.update(saved.id, { enabled: false });
 
         const enable = async (
