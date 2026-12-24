@@ -122,6 +122,64 @@ it("does not discover standalone sibling credentials when another loadable plugi
   }
 });
 
+it.each(["exec", "no standalone tool", "other selected"] as const)(
+  "only prepares an independently declared standalone file connection: %s",
+  async (kind) => {
+    const ref = {
+      source: kind === "exec" ? ("exec" as const) : ("file" as const),
+      provider: "fixture",
+      id: "/key",
+    };
+    const config = createPluginConfig("scraper", { webSearch: { apiKey: ref } });
+    config.tools = {
+      web: {
+        search: { enabled: false },
+        fetch: kind === "other selected" ? { provider: "preferred" } : {},
+      },
+    };
+    const path = "plugins.entries.scraper.config.webSearch.apiKey";
+    loadPluginManifestRegistryForPluginRegistryMock.mockReturnValue({
+      plugins: [
+        {
+          id: "scraper",
+          origin: "bundled",
+          contracts: {
+            webFetchProviders: ["reader"],
+            webSearchProviders: ["search"],
+            tools: kind === "no standalone tool" ? [] : ["scrape"],
+          },
+        },
+        { id: "preferred", origin: "bundled", contracts: { webFetchProviders: ["preferred"] } },
+      ],
+    });
+    const { createWebFetchTestProvider } =
+      await import("../test-utils/web-provider-runtime.test-helpers.js");
+    const resolve = vi
+      .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([
+        createWebFetchTestProvider({
+          id: "reader",
+          pluginId: "scraper",
+          credentialPath: "plugins.entries.scraper.config.webFetch.apiKey",
+          getConfiguredCredentialFallback: () => ({ path, value: ref }),
+        }),
+      ]);
+    try {
+      const context = makeContext(config);
+      await collectStandaloneWebFetchAssignments({ config, context, defaults: undefined });
+      if (kind === "other selected") {
+        expect(context.assignments.map((a) => a.path)).toEqual([path]);
+        expect(config.tools.web?.fetch?.provider).toBe("preferred");
+      } else {
+        expect(resolve).not.toHaveBeenCalled();
+        expect(context.assignments).toEqual([]);
+      }
+    } finally {
+      resolve.mockRestore();
+    }
+  },
+);
+
 describe("collectPluginConfigAssignments", () => {
   beforeEach(() => {
     loadPluginManifestRegistryForPluginRegistryMock.mockReset();

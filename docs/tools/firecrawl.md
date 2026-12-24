@@ -115,8 +115,7 @@ Notes:
 | `maxAgeMs`           | `172800000` (2 days)        | Maximum age of a cached page                |
 | `timeoutSeconds`     | `60`                        | Request timeout                             |
 
-`firecrawl_scrape` uses the same settings, but it needs an API key. Its configured key (including a SecretRef) works independently of which provider you select for `web_fetch`. It rejects private, loopback, metadata, and
-non-HTTP(S) addresses.
+`firecrawl_scrape` needs an API key, but Firecrawl does not need to be the built-in `web_fetch` provider. If you configured only a `webSearch` connection with a file-backed key, standalone scrape uses that key with the same endpoint after you clear or change the fetch provider. No second connection is needed. Clearing the slot does not start an otherwise unused executable credential provider; for a standalone scrape connection that uses an executable SecretRef, configure the key and its endpoint under `webFetch`. The tool rejects private, loopback, metadata, and non-HTTP(S) addresses.
 
 `openclaw doctor --fix` migrates the old `tools.web.fetch.firecrawl.*` and `tools.web.search.firecrawl.*` config to the corresponding Firecrawl plugin blocks. Existing plugin settings win. The old `tools.web.fetch.firecrawl.enabled: false` switch is removed; to keep the whole plugin off, set `plugins.entries.firecrawl.enabled: false`.
 

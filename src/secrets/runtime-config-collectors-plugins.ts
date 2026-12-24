@@ -123,7 +123,7 @@ export async function collectStandaloneWebFetchAssignments(
   const fetch = config.tools?.web?.fetch;
   const selected = fetch?.enabled === false ? undefined : fetch?.provider?.trim().toLowerCase();
   const primaryOwners = new Set<string>();
-  const siblingOwners = new Set<string>();
+  const siblingOwners = new Map<string, "standalone-file" | "web-fallback">();
   for (const [id, entry] of Object.entries(config.plugins?.entries ?? {})) {
     if (entry?.enabled === false || (loadablePluginOrigins && !loadablePluginOrigins.has(id))) {
       continue;
@@ -132,13 +132,17 @@ export async function collectStandaloneWebFetchAssignments(
     if (hasSecretRefCandidate(pluginConfig?.webFetch, defaults)) {
       primaryOwners.add(id);
     }
-    if (
+    const sibling = isRecord(pluginConfig?.webSearch)
+      ? coerceSecretRef(pluginConfig.webSearch.apiKey, defaults)
+      : undefined;
+    if (sibling?.source === "file") {
+      siblingOwners.set(id, "standalone-file");
+    } else if (
+      sibling &&
       fetch?.enabled !== false &&
-      (selected || isRecord(pluginConfig?.webFetch)) &&
-      isRecord(pluginConfig?.webSearch) &&
-      coerceSecretRef(pluginConfig.webSearch.apiKey, defaults)
+      (selected || isRecord(pluginConfig?.webFetch))
     ) {
-      siblingOwners.add(id);
+      siblingOwners.set(id, "web-fallback");
     }
   }
   if (!primaryOwners.size && !siblingOwners.size) {
@@ -156,9 +160,12 @@ export async function collectStandaloneWebFetchAssignments(
         (!loadablePluginOrigins || loadablePluginOrigins.has(p.id)) &&
         resolveEnableState(p.id, p.origin, policy).enabled,
     );
+  const usesSibling = (id: string) =>
+    siblingOwners.get(id) === "standalone-file" ||
+    (!hasLoadableSelectedOwner && siblingOwners.has(id));
   const owners = registry.plugins.filter(
     (p) =>
-      (primaryOwners.has(p.id) || (!hasLoadableSelectedOwner && siblingOwners.has(p.id))) &&
+      (primaryOwners.has(p.id) || usesSibling(p.id)) &&
       (p.origin === "bundled" || p.trustedOfficialInstall) &&
       p.contracts?.tools?.length &&
       p.contracts.webFetchProviders?.some((id) => id !== selected) &&
@@ -199,8 +206,7 @@ export async function collectStandaloneWebFetchAssignments(
     let value = getPath(config, segments);
     if (
       value === undefined &&
-      !hasLoadableSelectedOwner &&
-      siblingOwners.has(provider.pluginId) &&
+      usesSibling(provider.pluginId) &&
       owner.contracts?.webSearchProviders?.length
     ) {
       segments = [...segments.slice(0, 4), "webSearch", "apiKey"];

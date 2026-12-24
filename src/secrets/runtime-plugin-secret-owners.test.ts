@@ -24,8 +24,9 @@ it.each([
   { scenario: "missing saved reader", scope: "webSearch", prepared: true },
   { scenario: "missing saved reader with one connection", scope: "webSearch", prepared: true },
   { scenario: "primary configured", scope: "webSearch", prepared: false },
-  { scenario: "search only", scope: "webSearch", prepared: false },
-  { scenario: "fetch disabled", scope: "webSearch", prepared: false },
+  { scenario: "cleared slot with standalone tool", scope: "webSearch", prepared: true },
+  { scenario: "disabled plugin with a single connection", scope: "webSearch", prepared: false },
+  { scenario: "fetch disabled", scope: "webSearch", prepared: true },
 ] as const)(
   "prepares only the active standalone Firecrawl credential without selecting fetch: $scenario",
   async ({ scenario, scope, prepared }) => {
@@ -36,7 +37,9 @@ it.each([
     });
     const missing = scenario.startsWith("missing saved reader");
     const single =
-      scenario === "search only" || scenario === "missing saved reader with one connection";
+      scenario === "cleared slot with standalone tool" ||
+      scenario === "disabled plugin with a single connection" ||
+      scenario === "missing saved reader with one connection";
     const connection = {
       ...(single
         ? {}
@@ -69,7 +72,12 @@ it.each([
       agents: { entries: { main: {} } },
       plugins: {
         allow: ["firecrawl"],
-        entries: { firecrawl: { enabled: true, config: connection } },
+        entries: {
+          firecrawl: {
+            enabled: scenario !== "disabled plugin with a single connection",
+            config: connection,
+          },
+        },
       },
       secrets: { providers: { fixture: { source: "file", path: secretFile, mode: "json" } } },
     });
