@@ -1,10 +1,19 @@
 export function splitPostgresApplicationName(connectionString: string) {
-  const dsn = /^([^?#]+)\?([^#]*)/u.exec(connectionString);
-  const params = new URLSearchParams(dsn?.[2]);
-  const label = params.getAll("application_name").at(-1);
-  if (!dsn || label === undefined) {
+  const query = /^[^?#]+\?([^#]*)/u.exec(connectionString)?.[1];
+  if (!query) {
     return { connectionString, label: "" };
   }
-  params.delete("application_name");
-  return { connectionString: `${dsn[1]}?${params}`, label };
+  let label = "";
+  const remaining = query.split("&").filter((field) => {
+    const value = new URLSearchParams(field).get("application_name");
+    if (value === null) {
+      return true;
+    }
+    label = value;
+    return false;
+  });
+  return {
+    connectionString: connectionString.replace("?" + query, () => "?" + remaining.join("&")),
+    label,
+  };
 }

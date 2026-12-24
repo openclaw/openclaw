@@ -1,6 +1,8 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
+import pg from "pg";
 import { expect, it, vi } from "vitest";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
+import { splitPostgresApplicationName } from "../postgres-application-name.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
 import { readSqliteNativeMutationRevision as readRevision } from "../sqlite-schema-facts.js";
@@ -26,6 +28,17 @@ import { observeStatementEvents } from "./sql.test-support.js";
 
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
+
+it("preserves a Unix socket when extracting a label from a DSN with spaces", () => {
+  const { connectionString, label } = splitPostgresApplicationName(
+    "postgresql://localhost/gateway state?application_name=old&host=/socket&sslmode=disable&application_name=west",
+  );
+  const client = new pg.Client({ connectionString });
+  expect(client.host).toBe("/socket");
+  expect(client.database).toBe("gateway state");
+  expect(label).toBe("west");
+  expect(new URL(connectionString).searchParams.has("application_name")).toBe(false);
+});
 
 function transactionFixture() {
   const db = harness.connection();
