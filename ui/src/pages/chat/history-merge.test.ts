@@ -663,3 +663,26 @@ it("keeps a local-presentation usage card above a later same-thread message acro
 
   expect(indexOfId("usage-card-1")).toBeLessThan(indexOfId("srv-later"));
 });
+
+it("keeps a local-presentation usage card above the first message when the thread starts empty", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+
+  publishMessages(owner, [card], { scope });
+  expect(indexOfId("usage-card-1")).toBe(0);
+
+  snapshot(owner, [persistedMessage("user", "hello", "srv-1", 1)], { scope });
+
+  expect(indexOfId("usage-card-1")).toBeLessThan(indexOfId("srv-1"));
+});

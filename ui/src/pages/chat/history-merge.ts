@@ -734,9 +734,6 @@ function retainLocalPresentationEntryOrder(
         break;
       }
     }
-    if (anchorSequence === null) {
-      continue;
-    }
     const withoutCard = entries.filter(
       (entry) =>
         !(
@@ -746,8 +743,14 @@ function retainLocalPresentationEntryOrder(
     );
     const found = withoutCard.findIndex((entry) => {
       const sequence = entry.identity?.sequence;
-      return sequence !== undefined && sequence !== null && sequence > anchorSequence;
+      if (sequence === undefined || sequence === null) {
+        return false;
+      }
+      return anchorSequence === null || sequence > anchorSequence;
     });
+    if (found < 0 && anchorSequence === null) {
+      continue;
+    }
     const at = found < 0 ? withoutCard.length : found;
     const next = [...withoutCard.slice(0, at), cardEntry, ...withoutCard.slice(at)];
     if (next.length === entries.length && next.every((entry, index) => entry === entries[index])) {

@@ -1,8 +1,9 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
@@ -27,6 +28,19 @@ const AGENT_TOKENS = 5_000;
 const PARTIAL_CACHE = { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 };
 const FRESH_CACHE = { status: "fresh", cachedFiles: 3, pendingFiles: 0, staleFiles: 0 };
 const CACHE_NOTE = "Usage totals may be incomplete (partial)";
+
+function cardSnapshotFacts(text: string): Record<string, unknown> {
+  const cardIndex = text.indexOf("Usage cost");
+  const messageIndex = text.indexOf(SAME_THREAD_MESSAGE);
+  return {
+    cardVisible: cardIndex >= 0,
+    cacheNoteVisible: text.includes(CACHE_NOTE),
+    agentCostVisible: text.includes(`$${AGENT_COST.toFixed(2)}`),
+    allAgentsCostVisible: text.includes(`$${ALL_AGENTS_COST.toFixed(2)}`),
+    messageVisible: messageIndex >= 0,
+    cardAboveMessage: cardIndex >= 0 && messageIndex >= 0 ? cardIndex < messageIndex : undefined,
+  };
+}
 
 let instance: OpenClawTestInstance;
 const { resources, getClient } = createChatGatewayFixture(() => instance);
@@ -125,14 +139,22 @@ suite.define(() => {
       });
       const startedAt = Date.now();
       const elapsed = () => Date.now() - startedAt;
-      // Redacted trace: frame methods/ids/timings and card text snapshots only.
-      // No payloads, URLs, credentials, or real session data (everything is synthetic).
+      // Redacted trace: frame methods/ids/timings, request metadata, and derived
+      // card facts only. No payloads, message content, URLs, credentials, or
+      // session identifiers (everything is synthetic).
       const trace: Array<Record<string, unknown>> = [];
-      const cardSnapshots: Array<{ atMs: number; phase: string; paneText: string }> = [];
+      const cardSnapshots: Array<{
+        atMs: number;
+        phase: string;
+        facts: Record<string, unknown>;
+      }> = [];
       const windowReads: Array<{
         role: "command" | "refresh" | "extra";
-        params: Record<string, unknown>;
         atMs: number;
+        agentId: unknown;
+        range: unknown;
+        projection: unknown;
+        agentScope: unknown;
       }> = [];
       const usageRequests: Array<{ method: string; atMs: number; projection?: unknown }> = [];
       const held: Array<{
@@ -141,7 +163,12 @@ suite.define(() => {
         params: Record<string, unknown>;
       }> = [];
       const chatSendDeliveries: Array<{ atMs: number; stillHeld: boolean; ok: boolean }> = [];
-      const chatSendRequests: Array<{ atMs: number; params: Record<string, unknown> }> = [];
+      const chatSendRequests: Array<{
+        atMs: number;
+        paramKeys: string[];
+        deliver: unknown;
+        hasMessage: boolean;
+      }> = [];
       const log: string[] = [];
       let commandSent = false;
       let windowReadCount = 0;
@@ -198,10 +225,14 @@ suite.define(() => {
                         `req sessions.usage id=${String(id).slice(0, 8)} range=${String(params.range)} projection=${String(params.projection)} agentId=${String(params.agentId)} agentScope=${String(params.agentScope)}`,
                       );
                     } else if (method === "chat.send") {
-                      chatSendRequests.push({ atMs: elapsed(), params });
-                      note(
-                        `req chat.send message=${JSON.stringify(String(params.message ?? "").slice(0, 60))}`,
-                      );
+                      const paramKeys = Object.keys(params).toSorted();
+                      chatSendRequests.push({
+                        atMs: elapsed(),
+                        paramKeys,
+                        deliver: params.deliver,
+                        hasMessage: typeof params.message === "string",
+                      });
+                      note(`req chat.send keys=${paramKeys.join(",")} (message content omitted)`);
                     }
                   }
                   server.send(message);
@@ -234,7 +265,14 @@ suite.define(() => {
                           : windowReadCount === 2
                             ? "refresh"
                             : "extra";
-                      windowReads.push({ role, params: meta.params, atMs: elapsed() });
+                      windowReads.push({
+                        role,
+                        atMs: elapsed(),
+                        agentId: meta.params.agentId,
+                        range: meta.params.range,
+                        projection: meta.params.projection,
+                        agentScope: meta.params.agentScope,
+                      });
                       if (role === "command") {
                         // Answer the command's window read with a non-fresh cache so the
                         // card publishes as partial and schedules the background refresh.
@@ -269,9 +307,7 @@ suite.define(() => {
                     if (meta.method === "chat.history") {
                       const payload = asRecord(frame.payload);
                       const list = Array.isArray(payload.messages) ? payload.messages : [];
-                      note(
-                        `chat.history res sessionKey=${String(payload.sessionKey)} count=${list.length}`,
-                      );
+                      note(`chat.history res count=${list.length}`);
                       setTimeout(() => {
                         void chatControls(page)
                           .pane.textContent()
@@ -279,7 +315,7 @@ suite.define(() => {
                             cardSnapshots.push({
                               atMs: elapsed(),
                               phase: "post-chat-history",
-                              paneText: text ?? "",
+                              facts: cardSnapshotFacts(text ?? ""),
                             });
                           })
                           .catch(() => {});
@@ -328,24 +364,20 @@ suite.define(() => {
             cardSnapshots.push({
               atMs: elapsed(),
               phase: "partial-card-published",
-              paneText: await paneText(),
+              facts: cardSnapshotFacts(await paneText()),
             });
 
             // The command's own window read was agent-scoped.
             expect(windowReads[0]?.role).toBe("command");
-            expect(windowReads[0]?.params).toMatchObject({
-              agentId: "main",
-              projection: "overview",
-            });
+            expect(windowReads[0]?.agentId).toBe("main");
+            expect(windowReads[0]?.projection).toBe("overview");
 
             // 2. The background refresh re-reads with the resolved agent (the scoping fix)
             // and its window response is held open.
             await expect.poll(() => held.length, { timeout: 60_000, interval: 500 }).toBe(1);
             expect(windowReads[1]?.role).toBe("refresh");
-            expect(windowReads[1]?.params).toMatchObject({
-              agentId: "main",
-              projection: "overview",
-            });
+            expect(windowReads[1]?.agentId).toBe("main");
+            expect(windowReads[1]?.projection).toBe("overview");
             note("refresh window read captured and held; agentId present");
 
             // 3. A same-thread message is delivered while the refresh read is still held.
@@ -366,7 +398,7 @@ suite.define(() => {
             cardSnapshots.push({
               atMs: elapsed(),
               phase: "post-delivery",
-              paneText: await paneText(),
+              facts: cardSnapshotFacts(await paneText()),
             });
 
             // 4. The send triggers a same-thread history reload; the partial card survives it.
@@ -379,10 +411,13 @@ suite.define(() => {
             const afterReloadText = await paneText();
             expect(afterReloadText.includes(CACHE_NOTE)).toBe(true);
             expect(afterReloadText.match(/Usage cost/g)?.length ?? 0).toBe(1);
+            expect(afterReloadText.indexOf("Usage cost")).toBeLessThan(
+              afterReloadText.indexOf(SAME_THREAD_MESSAGE),
+            );
             cardSnapshots.push({
               atMs: elapsed(),
               phase: "after-send-history-reload",
-              paneText: afterReloadText,
+              facts: cardSnapshotFacts(afterReloadText),
             });
             note("card survived same-thread history reload after send");
 
@@ -428,7 +463,7 @@ suite.define(() => {
             cardSnapshots.push({
               atMs: elapsed(),
               phase: "converged-in-place",
-              paneText: finalText,
+              facts: cardSnapshotFacts(finalText),
             });
             note(`card converged in place with agent-scoped cost $${cost.toFixed(2)}`);
             trace.push({
@@ -440,15 +475,16 @@ suite.define(() => {
           },
         );
       } finally {
-        const dir = path.join(process.cwd(), ".artifacts", "usage-cost-proof");
-        await mkdir(dir, { recursive: true });
+        const dir = createControlUiE2eArtifactDir("usage-cost-proof");
         await writeFile(
           path.join(dir, "trace-scenario-deliver-and-converge.json"),
           JSON.stringify(
             {
               redaction:
                 "Synthetic gateway, session, and message content only; no credentials or real identifiers. " +
-                "WebSocket frames are recorded as method/id/timing metadata plus card text snapshots — payloads are not captured.",
+                "WebSocket frames are recorded as method/id/timing metadata; chat.send is recorded as parameter " +
+                "keys only (no message content, session identifiers, or raw payloads); pane state is recorded as " +
+                "derived booleans (no raw pane text); usage reads as agentId/range/projection metadata.",
               startedAt: new Date(startedAt).toISOString(),
               conditions: {
                 cacheNote: CACHE_NOTE,
@@ -620,6 +656,7 @@ suite.define(() => {
               `after disconnect+settle: freshTotalsApplied=${freshTotalsApplied} (expect false), noteStillPresent=${noteStillPresent}, retryQueuedItems=${retryItems} (expect 0), pageErrors=${pageErrors}`,
             );
             expect(freshTotalsApplied).toBe(false);
+            expect(noteStillPresent).toBe(true);
             expect(retryItems).toBe(0);
             expect(pageErrors).toBe(0);
             trace.push({
@@ -633,8 +670,7 @@ suite.define(() => {
           },
         );
       } finally {
-        const dir = path.join(process.cwd(), ".artifacts", "usage-cost-proof");
-        await mkdir(dir, { recursive: true });
+        const dir = createControlUiE2eArtifactDir("usage-cost-proof");
         await writeFile(
           path.join(dir, "trace-scenario-disconnect.json"),
           JSON.stringify(
@@ -788,6 +824,10 @@ suite.define(() => {
               .getByRole("button", { name: "Retry queued message" })
               .count();
             note(`released held response on thread B; retryQueuedItems=${retryOnB}`);
+            const bTextAfterRelease = await paneText();
+            const cardOnB = bTextAfterRelease.includes("Usage cost");
+            note(`thread B after release: costCardVisible=${cardOnB} (expect false)`);
+            expect(cardOnB).toBe(false);
 
             const aItem = page.locator(
               `.sidebar-recent-session[data-session-key="${sessionKeyA}"] a`,
@@ -823,6 +863,7 @@ suite.define(() => {
               phase: "thread-switch-proof",
               noteOnA,
               freshOnA,
+              cardOnB,
               retryOnB,
               retryOnA,
               pageErrors,
@@ -830,8 +871,7 @@ suite.define(() => {
           },
         );
       } finally {
-        const dir = path.join(process.cwd(), ".artifacts", "usage-cost-proof");
-        await mkdir(dir, { recursive: true });
+        const dir = createControlUiE2eArtifactDir("usage-cost-proof");
         await writeFile(
           path.join(dir, "trace-scenario-thread-switch.json"),
           JSON.stringify(
