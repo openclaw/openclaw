@@ -265,7 +265,7 @@ describe("gateway-cli coverage", () => {
       await expectGatewayExit(["usage-cost", "--days", "7"]);
 
       const output = runtimeLogs.join("\n");
-      expect(output).toContain("Total: $0.15 · 3.0k tokens");
+      expect(output).toContain("Total: ≥ $0.15 (partial) · 3.0k tokens");
       expect(output).toContain("Partial: Usage request ran out of time.");
       expect(runtimeErrors).toEqual([
         "Gateway usage cost failed: Usage request exceeded its 15-second budget.",
