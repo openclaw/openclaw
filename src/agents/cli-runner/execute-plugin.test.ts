@@ -441,6 +441,46 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(starts).toEqual(["first", "second", "internal"]);
   });
 
+  it("marks the deadline before aborting a warm replacement inside the plugin iterator", async () => {
+    vi.useFakeTimers();
+    const { context } = await createExecution({ timeoutMs: 250 });
+    const owner = await registerOwnerSession(context, "old");
+    const exit = createDeferred();
+    vi.spyOn(owner.handle, "waitForExit").mockReturnValue(exit.promise);
+    context.systemPrompt = "Changed prompt";
+    const stop = vi.fn();
+    const sent = vi.fn();
+    try {
+      const pending = runPlugin(
+        context,
+        async function* (request) {
+          const live = request.liveSession;
+          assert(live && request.abortSignal);
+          expect(live.current()?.fingerprint).not.toBe(live.fingerprint);
+          request.abortSignal.addEventListener(
+            "abort",
+            () => stop(hasModelFallbackStop(request.abortSignal?.reason)),
+            { once: true },
+          );
+          await live.restart();
+          sent();
+          yield SUCCESS_RESULT;
+        },
+        { liveSession: true, useResume: true },
+      ).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(250);
+      const failure = await pending;
+      expect(owner.close).toHaveBeenCalledWith("restart");
+      expect(stop).toHaveBeenCalledExactlyOnceWith(true);
+      expect(failure).toMatchObject({ code: CLI_LIVE_SESSION_LIMIT_ERROR_CODE });
+      expect(hasModelFallbackStop(failure)).toBe(true);
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      exit.resolve();
+      await closeCliLiveSession(context, "restart");
+    }
+  });
+
   it("stops fallback when the overall deadline interrupts required predecessor cleanup", async () => {
     vi.useFakeTimers();
     const { context } = await createExecution({ timeoutMs: 250 });

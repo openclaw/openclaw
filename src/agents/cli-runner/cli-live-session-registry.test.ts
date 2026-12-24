@@ -5,7 +5,8 @@ import type {
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
-import { OwnedStdioCleanupError } from "../../process/owned-stdio.js";
+import { createOwnedStdioProcess, OwnedStdioCleanupError } from "../../process/owned-stdio.js";
+import * as childAdapter from "../../process/supervisor/adapters/child.js";
 import { formatSkillsForPromptCore } from "../../skills/loading/skill-contract.js";
 import { materializeSkill } from "../../skills/loading/skill-materializer.js";
 import type { SkillSnapshot } from "../../skills/types.js";
@@ -538,6 +539,51 @@ describe("generic plugin-owned live session registry", () => {
       }
     },
   );
+
+  it("reclaims a cancelled startup only when the owner confirms exit after its deadline", async () => {
+    const cleanup = vi.fn(async () => {});
+    const original = await registeredOwner({ cleanup });
+    for (let index = 1; index < 16; index++) {
+      await registeredOwner();
+    }
+    const next = await createOwner();
+    next.context.params.trigger = "user";
+    const exit = createDeferred();
+    vi.spyOn(childAdapter, "createChildAdapter").mockImplementationOnce(
+      async ({ onSpawnCleanup }) => {
+        onSpawnCleanup?.(exit.promise);
+        throw new Error("cancelled startup");
+      },
+    );
+    vi.useFakeTimers();
+    try {
+      const startup = createOwnedStdioProcess({ argv: ["synthetic"] }).then(() => {});
+      original.waitForExit.mockReturnValue(startup);
+      const lost = expect(closeCliLiveSession(original.context, "abort")).rejects.toBeInstanceOf(
+        OwnedStdioCleanupError,
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      await lost;
+      const started = vi.fn();
+      const pending = next.reserve().then(started, started);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(started).not.toHaveBeenCalled();
+      expect(cleanup).not.toHaveBeenCalled();
+      exit.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toHaveBeenCalledExactlyOnceWith(undefined);
+      await pending;
+      next.register();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(original.waitForExit).toHaveBeenCalledOnce();
+    } finally {
+      exit.resolve();
+      next.controller.abort();
+      original.waitForExit.mockResolvedValue(undefined);
+      await disposeAllCliLiveSessions();
+      vi.useRealTimers();
+    }
+  });
 
   it("wakes the existing waiter on late owner confirmation without new demand", async () => {
     const original = await registeredOwner({ deferExit: true });

@@ -7,7 +7,7 @@ import type {
   CliBackendLiveSessionCloseReason,
   CliBackendLiveSessionHandle,
 } from "../../plugins/cli-backend.types.js";
-import { OwnedStdioCleanupError } from "../../process/owned-stdio.js";
+import { getOwnedStdioStartupCleanup, OwnedStdioCleanupError } from "../../process/owned-stdio.js";
 import { GRACEFUL_CANCEL_TIMEOUT_MS } from "../../process/supervisor/cancellation-policy.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import {
@@ -60,7 +60,9 @@ let exitRecheck: NodeJS.Timeout | undefined;
 let exitRecheckUntil = 0;
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
+let unconfirmedStartups = 0;
 const starting = new Set<AbortSignal>();
+const requiredCleanupWaits = new WeakSet<AbortSignal>();
 const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
 const waiters: Array<{
   signal: AbortSignal;
@@ -88,7 +90,13 @@ function isForegroundStart(context: PreparedCliRunContext): boolean {
 }
 
 function occupiedSlots(): number {
-  return liveSessions.size + starting.size + retiringSessions.size + unconfirmedExits.size;
+  return (
+    liveSessions.size +
+    starting.size +
+    retiringSessions.size +
+    unconfirmedExits.size +
+    unconfirmedStartups
+  );
 }
 
 function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
@@ -192,7 +200,7 @@ async function waitForAdmission(
   const now = performance.now();
   const deadline = slotDeadlines.get(instance) ?? now + INTERNAL_SLOT_WAIT_MS;
   if (!foreground && deadline <= now) {
-    throw createSessionLimitError(context);
+    throw createSessionLimitError(context, signal);
   }
   onWait?.(true);
   if (foreground) {
@@ -206,7 +214,7 @@ async function waitForAdmission(
         Math.ceil(deadline - now),
         () => {
           slotDeadlines.set(instance, 0);
-          throw createSessionLimitError(context);
+          throw createSessionLimitError(context, signal);
         },
         { signal },
       );
@@ -249,17 +257,20 @@ export async function prepareCliLiveSessionStart(
     }
   }
   const entry = { key, signal, foreground, ready: createDeferredCore() };
-  let cleanupPending = live || Boolean(retiring);
+  if (live || retiring) {
+    requiredCleanupWaits.add(signal);
+  }
   try {
     await waitForAdmission(
       context,
       signal,
       () => {
-        const cleanup = cleanupPending
-          ? restartCliLiveSession(context, signal).then(() => {
-              cleanupPending = false;
-            })
-          : undefined;
+        const cleanup =
+          live || retiring
+            ? restartCliLiveSession(context, signal).then(() => {
+                requiredCleanupWaits.delete(signal);
+              })
+            : undefined;
         waiters.push(entry);
         admitWaitingStarts();
         return cleanup ? Promise.all([entry.ready.promise, cleanup]) : entry.ready.promise;
@@ -268,20 +279,16 @@ export async function prepareCliLiveSessionStart(
     );
   } catch (error) {
     starting.delete(signal);
-    const reason = signal.aborted ? signal.reason : error;
     if (
-      cleanupPending &&
-      reason instanceof FailoverError &&
-      reason.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE
+      !signal.aborted &&
+      isRecordedModelFallbackStop(error) &&
+      !(error instanceof FailoverError && error.code === CLI_LIVE_SESSION_LIMIT_ERROR_CODE)
     ) {
-      recordAgentCleanupFailure();
-      throw preserveCliRequiredCleanupStop(reason);
-    }
-    if (!signal.aborted && isRecordedModelFallbackStop(error)) {
       slotDeadlines.delete(context.params.admittedRunContext.operationalRunInstance);
     }
     throw error;
   } finally {
+    requiredCleanupWaits.delete(signal);
     const index = waiters.indexOf(entry);
     if (index !== -1) {
       waiters.splice(index, 1);
@@ -372,6 +379,31 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
 }
 
+async function releaseDetachedExit(record: CliLiveSessionRecord): Promise<void> {
+  retiringSessionHandles.delete(record.handle);
+  admitWaitingStarts();
+  await record.cleanup?.();
+}
+
+function detachUnconfirmedExit(record: CliLiveSessionRecord, error: OwnedStdioCleanupError): void {
+  const startup = getOwnedStdioStartupCleanup(error);
+  if (startup) {
+    unconfirmedStartups++;
+    void startup
+      .then(async (confirmed) => {
+        if (confirmed) {
+          unconfirmedStartups--;
+          await releaseDetachedExit(record);
+        }
+      })
+      .catch(logCleanupFailure);
+    return;
+  }
+  unconfirmedExits.add(record);
+  exitRecheckUntil = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
+  scheduleExitRecheck();
+}
+
 async function recheckUnconfirmedExits(): Promise<void> {
   await Promise.all(
     Array.from(unconfirmedExits, async (record) => {
@@ -383,9 +415,7 @@ async function recheckUnconfirmedExits(): Promise<void> {
       if (!unconfirmedExits.delete(record)) {
         return;
       }
-      retiringSessionHandles.delete(record.handle);
-      admitWaitingStarts();
-      await record.cleanup?.();
+      await releaseDetachedExit(record);
     }),
   );
 }
@@ -408,9 +438,7 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
       } catch (error) {
         if (error instanceof OwnedStdioCleanupError) {
           retiringSessions.delete(key);
-          unconfirmedExits.add(record);
-          exitRecheckUntil = performance.now() + GRACEFUL_CANCEL_TIMEOUT_MS;
-          scheduleExitRecheck();
+          detachUnconfirmedExit(record, error);
         } else {
           record.exitUnconfirmed = true;
         }
@@ -479,12 +507,17 @@ function createCapacityError(context: PreparedCliRunContext, message: string, co
   });
 }
 
-export function createSessionLimitError(context: PreparedCliRunContext) {
-  return createCapacityError(
+export function createSessionLimitError(context: PreparedCliRunContext, signal?: AbortSignal) {
+  const failure = createCapacityError(
     context,
     "Too many CLI live sessions are active.",
     CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
   );
+  if (signal && requiredCleanupWaits.has(signal)) {
+    recordAgentCleanupFailure();
+    preserveCliRequiredCleanupStop(failure);
+  }
+  return failure;
 }
 
 function availableCliMemoryBytes(): number {

@@ -15,6 +15,14 @@ export type OwnedStdioProcess = SpawnProcessAdapter<NodeJS.Signals | null> &
 
 export class OwnedStdioCleanupError extends Error {}
 
+const startupCleanupResults = new WeakMap<OwnedStdioCleanupError, Promise<boolean>>();
+
+export function getOwnedStdioStartupCleanup(
+  error: OwnedStdioCleanupError,
+): Promise<boolean> | undefined {
+  return startupCleanupResults.get(error);
+}
+
 export type OwnedStdioProcessOptions = {
   argv: string[];
   argv0?: string;
@@ -66,10 +74,15 @@ export async function createOwnedStdioProcess(
     if (!("failure" in cleanup)) {
       throw error;
     }
-    throw new OwnedStdioCleanupError(
+    const failure = new OwnedStdioCleanupError(
       `${formatErrorMessage(error)}; stdio startup cleanup also did not confirm closure, so restart the Gateway before retrying`,
       { cause: new AggregateError([error, cleanup.failure], formatErrorMessage(error)) },
     );
+    startupCleanupResults.set(
+      failure,
+      startupCleanup.then((result) => !("failure" in result)),
+    );
+    throw failure;
   }
 }
 
