@@ -42,6 +42,7 @@ import {
   type AcceptedSessionSpawn,
   type AgentHarnessToolExecutionSnapshot,
 } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { exceedsDirectMcpSchemaBudget } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import type { RemoteWorkspaceFileReader } from "openclaw/plugin-sdk/file-access-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -252,11 +253,27 @@ export function createCodexDynamicToolBridge(params: {
   };
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const directToolNames = params.directToolNames;
+  const mode = params.loading ?? "searchable";
+  const loading =
+    typeof mode === "object" &&
+    !exceedsDirectMcpSchemaBudget(
+      registeredSpecTools
+        .filter(
+          ({ name, tool }) => mode.deferredNames.has(name) && tool.catalogMode !== "direct-only",
+        )
+        .map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          parameters: inputSchema,
+        })),
+    )
+      ? "direct"
+      : mode;
   const specs =
     inheritedSpecs ??
     createCodexDynamicToolSpecs({
       entries: registeredSpecTools,
-      loading: params.loading ?? "searchable",
+      loading,
       directToolNames,
       functionToolsOnly: params.functionToolsOnly,
     });
@@ -285,7 +302,7 @@ export function createCodexDynamicToolBridge(params: {
         })
       : createCodexDynamicToolSpecs({
           entries: availableTools,
-          loading: params.loading ?? "searchable",
+          loading,
           directToolNames,
           functionToolsOnly: params.functionToolsOnly,
         }),

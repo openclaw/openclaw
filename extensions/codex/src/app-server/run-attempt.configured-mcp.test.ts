@@ -31,6 +31,7 @@ import {
   registerCodexTestSessionIdentity,
   writeCodexAppServerBinding,
 } from "./session-binding.test-helpers.js";
+import * as shared from "./shared-client.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 
 const { admitLocalOperatorCronAuthority, configureFakeMcp, mcpMocks, setupConfiguredMcpTestHooks } =
@@ -50,6 +51,10 @@ async function startMcpAttempt(
   options?: Parameters<typeof runCodexAppServerAttempt>[1],
 ) {
   const harness = createStartedThreadHarness();
+  if (params.oneShotCliRun) {
+    vi.spyOn(shared, "createIsolatedCodexAppServerClient").mockResolvedValue(harness.client);
+    options = { ...options, clientFactory: shared.createIsolatedCodexAppServerClient };
+  }
   const run = runCodexAppServerAttempt(params, options);
   await harness.waitForMethod("turn/start");
   return {
@@ -68,7 +73,8 @@ function expectMcpDisposed() {
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
   it.each([
-    { large: true, primary: true, fallback: true, deferred: true },
+    { large: true, primary: true, fallback: true, cli: true, deferred: true },
+    { large: true, primary: true, fallback: true, gateway: true, deferred: false },
     { large: true, primary: true, fallback: true, saved: false, deferred: false },
     { large: true, primary: "failed", saved: true, fallback: true, deferred: true },
     { large: true, primary: "failed", saved: true, fallback: false, deferred: false },
@@ -76,9 +82,18 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     { large: true, primary: false, fallback: true, deferred: false },
     { large: true, primary: true, fallback: false, deferred: false },
   ])(
-    "limits MCP discovery to large catalogs with support on every Codex candidate ($large, $primary, $fallback, saved $saved)",
-    async ({ large, primary, fallback, saved, deferred }) => {
+    "limits MCP discovery to large allowed catalogs with support on every candidate (%j)",
+    async ({ large, primary, fallback, saved, cli, gateway, deferred }) => {
       const params = createMcpParams(["fake__show", "session_status"]);
+      params.oneShotCliRun = cli;
+      if (gateway) {
+        mcpMocks.requesterCollisionTool = true;
+        params.toolsAllow?.push("fake__show_2");
+        params.config = {
+          ...params.config,
+          tools: { gatewayPolicy: { allow: ["fake__show_2", "session_status"] } },
+        };
+      }
       if (saved !== undefined) {
         registerCodexTestSessionIdentity(
           params.sessionFile,
@@ -144,15 +159,25 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         const start = harness.requests.find(({ method }) => method === "thread/start")
           ?.params as CodexThreadStartParams;
         const tools = flattenCodexDynamicToolFunctions(start.dynamicTools ?? []);
-        const tool = tools.find((entry) => entry.name === "fake__show");
+        const name = gateway ? "fake__show_2" : "fake__show";
+        const tool = tools.find((entry) => entry.name === name);
         expect(tool).toBeDefined();
         expect(tool?.deferLoading === true).toBe(deferred);
+        if (gateway) {
+          expect(tools.some((entry) => entry.name === "fake__show")).toBe(false);
+        }
+        if (cli) {
+          expect(shared.createIsolatedCodexAppServerClient).toHaveBeenCalledOnce();
+        }
         expect(start.dynamicTools).toContainEqual(
           expect.objectContaining({ name: "session_status" }),
         );
         expect(start.config?.["features.shell_tool"]).toBe(false);
       } finally {
         await finish();
+      }
+      if (cli) {
+        expect(harness.client.getCloseError()).toBeDefined();
       }
     },
   );

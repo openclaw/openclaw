@@ -580,6 +580,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       })) ??
         savedDeferred === true);
     const endpoints = pluginConfig.appServer?.directToolEndpoints;
+    let startupClientFactory: typeof connection.attemptClientFactory | undefined;
     let directToolEndpoint = false;
     if (
       (deferMcp ||
@@ -642,12 +643,33 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
               }),
           });
           directToolEndpoint = matched ?? directToolEndpoint;
+          if (deferMcp && connection.callerOwnedAttemptClient) {
+            let pending = true;
+            runCleanups.push(async () => {
+              if (pending) {
+                await client.closeAndWait();
+              }
+            });
+            startupClientFactory = async (options) => {
+              if (!pending || client.getCloseError()) {
+                return connection.attemptClientFactory(options);
+              }
+              await options?.assertCurrentAsync?.();
+              options?.assertCurrent?.();
+              options?.abandonSignal?.throwIfAborted();
+              options?.onStartedClient?.(client);
+              pending = false;
+              return client;
+            };
+          }
         } finally {
-          await releaseCodexProbeClient(
-            client,
-            connection.attemptClientFactory,
-            connection.callerOwnedAttemptClient,
-          );
+          if (!startupClientFactory) {
+            await releaseCodexProbeClient(
+              client,
+              connection.attemptClientFactory,
+              connection.callerOwnedAttemptClient,
+            );
+          }
         }
       }
     }
@@ -783,6 +805,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       computerContextEpoch,
       toolBridge,
       toolState,
+      startupClientFactory,
       directToolEndpoint: nativeToolSurfaceEnabled && directToolEndpoint,
       toolOutcomeOrdinals,
       suppressedDynamicToolOutcomeOrdinals,
