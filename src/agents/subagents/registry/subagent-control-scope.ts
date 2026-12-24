@@ -30,6 +30,7 @@ import {
 } from "./subagent-exec-request-ownership.js";
 import { observeSubagentExecution } from "./subagent-execution-observation.js";
 import { captureSubagentListReadContext, type SubagentListReadContext } from "./subagent-list.js";
+import { readPendingSubagentResults } from "./subagent-pending-results.js";
 import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import {
   getCurrentSubagentRunOwner,
@@ -371,6 +372,7 @@ export function isSubagentRunVisibleToSession(
 }
 
 export type ControlledSubagentRunsReadContext = {
+  pendingResults?: ReturnType<typeof readPendingSubagentResults>;
   runs: SubagentRunRecord[];
   list: SubagentListReadContext;
   getExecutionObservation(entry: SubagentRunRecord): ReturnType<typeof observeSubagentExecution>;
@@ -448,8 +450,15 @@ export async function buildControlledSubagentRunsReadContext(
   return withSubagentSessionListRead([key], select, (selection, snapshot, readIndex) => {
     const visibleIds = new Set(selection.runIds);
     const runs = [...snapshot.values()].filter((entry) => visibleIds.has(entry.runId));
-    const list = captureSubagentListReadContext(runs, readIndex(), snapshot, recentMinutes);
+    const index = readIndex();
+    const list = captureSubagentListReadContext(runs, index, snapshot, recentMinutes);
     return {
+      pendingResults: readPendingSubagentResults({
+        sessionKey: key,
+        agentId,
+        config: cfg,
+        runs: index.inputs.runs.values(),
+      }),
       runs: list.view.latest,
       list,
       getExecutionObservation: (entry: SubagentRunRecord) =>
