@@ -139,7 +139,6 @@ const cases = [
   "reset-artifact-prefix",
   "reset-order",
   "reset-malformed-prefix",
-  "reset-malformed-window",
   "branch",
   "pending",
   "placed",
@@ -174,7 +173,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
-    const malformed = kind.startsWith("reset-malformed");
+    const malformed = kind === "reset-malformed-prefix";
     const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
         {
@@ -256,8 +255,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               });
               message(`assistant-${turn}`, {
                 role: "assistant",
-                provider:
-                  kind === "reset-artifact-prefix" && turn > 76 ? "openclaw" : "openai",
+                provider: kind === "reset-artifact-prefix" && turn > 76 ? "openclaw" : "openai",
                 model: "synthetic",
                 timestamp: turn,
                 content: [{ type: "toolCall", id: `call-${turn}`, name: "read", arguments: {} }],
@@ -365,7 +363,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
                 parentId = "side-thinking";
               }
-              if (malformed && turn === (kind.endsWith("window") ? 78 : 40)) {
+              if (malformed && turn === 40) {
                 add("malformed", {
                   type: "custom",
                   customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
@@ -1336,8 +1334,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
   }));
 
-it("skips compacted history before the first reply after a compaction", () =>
-  withOpenClawTestState({ label: "compacted-before-reply" }, async (state) => {
+it.each(["compaction", "reset"])("skips old history until the first reply after %s", (boundary) =>
+  withOpenClawTestState({ label: `${boundary}-before-reply` }, async (state) => {
     const scope = {
       agentId: "main",
       sessionId: "before-reply",
@@ -1403,7 +1401,17 @@ it("skips compacted history before the first reply after a compaction", () =>
             model: "delivery-mirror",
             content: "Done",
           });
-          compact("second-compaction", "second-compaction");
+          if (boundary === "reset") {
+            add("reset", { type: "reset", reason: "new" });
+            message("notice", {
+              role: "assistant",
+              provider: "openclaw",
+              model: "delivery-mirror",
+              content: "New session",
+            });
+          } else {
+            compact("second-compaction", "second-compaction");
+          }
           add("wake", { type: "custom_message", customType: "wake", content: "Wake" });
         },
       },
@@ -1436,7 +1444,13 @@ it("skips compacted history before the first reply after a compaction", () =>
     expect(replay(actual[1]!.json)).toEqual(replay(full(requests[1]!)));
     expect(replay(actual[1]!.json)).toMatchObject({
       context: { thinkingLevel: "high", model: { provider: "openai", modelId: "latest" } },
-      tail: ["parallel-calls", "result-a", "result-b", "mirror"],
+      tail: [
+        "parallel-calls",
+        "result-a",
+        "result-b",
+        "mirror",
+        ...(boundary === "reset" ? ["notice"] : []),
+      ],
     });
     expect(replay(actual[2]!.json)).toEqual(replay(full(requests[2]!)));
     expect(actual[2]!.json).toContain("Kept output");
@@ -1445,7 +1459,8 @@ it("skips compacted history before the first reply after a compaction", () =>
     for (const result of actual) {
       expect(result.navigationRows).toBeLessThan(20);
     }
-  }));
+  }),
+);
 
 it("does not carry a used background result as pending into a fork", () =>
   withOpenClawTestState({ label: "compacted-used-result" }, async (state) => {

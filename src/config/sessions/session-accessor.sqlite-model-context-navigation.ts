@@ -426,11 +426,18 @@ export function readCompactedModelContextNavigation(
         }
       };
       loadRows(window.filter((row) => row.event_seq !== seq));
-      // No reply since the compaction: carry the earlier model, and for forks all rows after it.
+      // No reply since the boundary: carry the earlier model, and for forks all rows after it.
       const tail = thinking ? new Map(pending).set(thinking.event_id, thinking) : new Map(pending);
       const isMessage = (entry: ContextEntry) => entry.type === "message";
       const loaded = [...rows.values()].map(({ entry }) => entry);
-      const forkTail = kind === "fork" && !loaded.some(isMessage);
+      // Forks skip delivery rows when they look for the last reply and its tool results.
+      const forkTail =
+        kind === "fork" &&
+        !loaded.some(
+          (entry) =>
+            entry.type === "message" &&
+            (entry.message.role !== "assistant" || isModelContextSource(entry)),
+        );
       if (forkTail || !loaded.some(isModelContextSource)) {
         const candidates = activeRows
           .where("active.active_position", "<", start)
