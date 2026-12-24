@@ -25,7 +25,7 @@ import {
   prepareProjectedSessionList,
   prepareSessionSearchIdentityNames,
 } from "../session-utils-list.js";
-import { findRelatedChats, sessionSearchTitle } from "./session-related-search.js";
+import { sessionSearchTitle } from "./session-related-search.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
 export async function searchProjectedSessionTranscripts(params: {
@@ -143,7 +143,7 @@ export async function searchProjectedSessionTranscripts(params: {
   const signal = params.relatedSignal;
   for (let attempt = 0; attempt < 2; attempt++) {
     let prior: ReturnType<typeof select> | undefined;
-    let related: Awaited<ReturnType<typeof findRelatedChats>> | undefined;
+    let related: Awaited<ReturnType<typeof projection.relatedIndex.search>> | undefined;
     if (signal) {
       signal.throwIfAborted();
       const selected = await projection.withSelectionPreparation(prepare, scope.environmentId);
@@ -156,20 +156,10 @@ export async function searchProjectedSessionTranscripts(params: {
       }
       prior = selected;
       params.onPhase?.("titles");
-      related = await findRelatedChats(
+      related = await projection.relatedIndex.search(
         params.query,
         Array.from(selected.stores.values()).flatMap((store) => Array.from(store.rows.values())),
         signal,
-        async (rows, active) => {
-          if (
-            getSessionRowProjection(params.context) !== projection ||
-            projection.needsSelectionPreparation(selection) ||
-            selected.revision !== projection.disclosureRevision
-          ) {
-            return new Map();
-          }
-          return readSearchTexts(selected.stores, rows, true, active);
-        },
       );
       signal.throwIfAborted();
     }
@@ -275,7 +265,7 @@ export async function searchProjectedSessionTranscripts(params: {
               return [];
             }
             const title =
-              row.sessionId === target.entry.sessionId ? titles?.get(target) : undefined;
+              row.sessionId === target.entry.sessionId ? titles?.get(target)?.[0] : undefined;
             return [row.derivedTitle || !title ? row : { ...row, derivedTitle: title }];
           });
           const archivedTranscriptsExcluded = pages.reduce(
@@ -315,13 +305,14 @@ export async function searchProjectedSessionTranscripts(params: {
   throw new Error("Session search scope changed while reading; retry the request");
 }
 
-async function readSearchTexts(
+export async function readSearchTexts(
   stores: ReadonlyMap<string, { target: SessionStoreTarget }>,
   requested: SelectionRow[],
-  opening: boolean,
+  exchanges: boolean,
   signal = getAsyncWorkSignal(),
+  failed?: Set<string>,
 ) {
-  const titles = new Map<SelectionRow, string>();
+  const titles = new Map<SelectionRow, string[]>();
   const byStore = new Map<SessionStoreTarget, SelectionRow[]>();
   for (const row of requested) {
     const store = stores.get(row.storeTarget.storePath)!.target;
@@ -345,7 +336,7 @@ async function readSearchTexts(
           worker.readSearchTitles(
             {
               env,
-              ...(opening ? { opening: true as const } : {}),
+              ...(exchanges ? { exchanges: true as const } : {}),
               sessions: rows.map((row) => ({
                 sessionKey: row.key,
                 sessionId: row.entry.sessionId,
@@ -355,16 +346,21 @@ async function readSearchTexts(
           ),
         transcriptSearchLane,
       ).catch((error: unknown) => {
-        if (opening) {
+        signal?.throwIfAborted();
+        if (exchanges && !failed) {
           throw error;
         }
-        signal?.throwIfAborted();
+        if (failed) {
+          for (const row of rows) {
+            failed.add(row.key);
+          }
+        }
         return [];
       });
       signal?.throwIfAborted();
       for (const [index, title] of read.entries()) {
         if (title) {
-          titles.set(rows[index]!, title);
+          titles.set(rows[index]!, typeof title === "string" ? [title] : title);
         }
       }
     }),

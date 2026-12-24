@@ -794,9 +794,14 @@ export class CommandPaletteState {
               }),
             );
           let related = await readRelated();
+          let delay = 500;
           while (related?.indexing && isCurrent()) {
             this.sessionItems = relatedChatItems(related.sessions);
             this.changed();
+            await new Promise<void>((resolve) => {
+              globalThis.setTimeout(resolve, delay);
+            });
+            delay = Math.min(5000, delay * 2);
             related = await readRelated();
           }
           if (related && isCurrent()) {

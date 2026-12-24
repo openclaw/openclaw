@@ -43,9 +43,11 @@ These features have left Labs:
 
 ## Local embeddings
 
-When word search finds nothing, **Related chats** can suggest one chat based on its title and opening messages. It works across languages and skips incognito chats. Leave search open to see the suggestion update as OpenClaw checks more chats.
+If word search finds nothing, **Related chats** can suggest one chat. OpenClaw compares your search with the title and up to three exchanges from the beginning, middle and end of each chat. It skips incognito chats. Leave search open to see results update as OpenClaw checks more chats.
 
-First use downloads [Blink](https://huggingface.co/minishlab/blink-multilingual-64M-int8/tree/6221f95907a4522e78e9e7663ec65bf86edcffa7) (76 MB, checked 2026-12-23). Search and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run locally. Deleting a chat removes it from the search cache. Restarting OpenClaw or turning off the feature clears all comparisons and keeps Blink.
+Turning this on downloads [hs-embed-1 and its tokenizer](https://huggingface.co/hindsight-ai/hs-embed-1/tree/241c31fa81801ed1fedc5370a008b89d8ccba025) (187 MB) and the [ONNX runtime](https://registry.npmjs.org/onnxruntime-node/1.31.1) and supporting files (116 MB, checked 2026-12-24). Use an Apple silicon Mac or a supported Linux or Windows computer with an x64 or Arm64 processor. Allow access to `huggingface.co` and `registry.npmjs.org` for the download. OpenClaw checks the files before using them. Searches and [plugin comparisons](/plugins/sdk-runtime/models#local-embeddings) run on that computer.
+
+OpenClaw prepares recent chats first. Large histories can take several minutes. Deleting a chat removes it from the search cache. Restarting OpenClaw or turning off the feature clears the comparisons and keeps the downloaded files.
 
 ## Usage-ranked tool index
 

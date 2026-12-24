@@ -294,11 +294,11 @@ async function prepareHistoryRead(
         }));
     }
     case "session-search-titles": {
-      if (request.opening) {
-        const { readSearchOpenings } = await import("./session-transcript-search.worker.js");
+      if (request.exchanges) {
+        const { readSearchExchanges } = await import("./session-transcript-search.worker.js");
         const read = await prepareDatabaseRead(
           { ...request.database, env: request.env },
-          ({ db }) => readSearchOpenings(db, request.sessions),
+          ({ db }) => readSearchExchanges(db, request.sessions),
           () => [],
           { snapshot: true },
         );

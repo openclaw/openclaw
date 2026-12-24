@@ -128,7 +128,7 @@
       "owner": "src/embeddings/local.ts",
       "start": "lazy",
       "retire": "Exit after two idle seconds once indexing completes. Stop when the experiment is disabled or the Gateway shuts down.",
-      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+      "memory": { "scope": "process-rss", "expectedMiB": 600 }
     }
   },
   "mcpLoopbackStdioBridge": {

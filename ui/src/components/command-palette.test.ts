@@ -554,6 +554,7 @@ describe("CommandPalette search", () => {
     const extra = vi
       .fn()
       .mockRejectedValueOnce({ details: { relatedChats: "model" } })
+      .mockResolvedValueOnce({ ...exact, sessions: [], indexing: true })
       .mockResolvedValueOnce({ ...exact, indexing: true })
       .mockReturnValue(stale.promise);
     const { palette, context, query } = await mountSearch({
@@ -599,17 +600,20 @@ describe("CommandPalette search", () => {
     expect(palette.textContent).toContain("No matching messages in recent history.");
     await searchPalette(palette, "leaky fixture");
     await settlePalette(palette, 500);
+    expect(findPaletteOption(palette, "Dripping tap")).toBeUndefined();
+    await settlePalette(palette, 500);
     expect(query(".cmd-palette__group-label")?.textContent).toContain("Related chats");
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(extra).toHaveBeenCalledTimes(3);
     expect(query('[role="status"][aria-label="Finding related chats…"]')).not.toBeNull();
+    await settlePalette(palette, 1000);
     await searchPalette(palette, "leaking faucet");
     await searchPalette(palette, "leaking faucet repair");
-    expect(extra).toHaveBeenCalledTimes(3);
+    expect(extra).toHaveBeenCalledTimes(4);
     await searchPalette(palette, "dripping tap");
     stale.resolve(createSessionResult("agent:main:old", "Old result"));
     await settlePalette(palette, 0);
-    expect(extra).toHaveBeenCalledTimes(3);
+    expect(extra).toHaveBeenCalledTimes(4);
     expect(findPaletteOption(palette, "Dripping tap")).toBeDefined();
     expect(query(".cmd-palette__group-label")?.textContent).not.toContain("Related chats");
     expect(findPaletteOption(palette, "Old result")).toBeUndefined();

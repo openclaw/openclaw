@@ -29,7 +29,7 @@ import * as transcriptSearch from "../../config/sessions/session-transcript-sear
 import * as sessionTargets from "../../config/sessions/targets-runtime.js";
 import { timedMessageEvent } from "../../config/sessions/transcript-message.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { localEmbeddings } from "../../embeddings/local.js";
+import * as embeddings from "../../embeddings/local.js";
 import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -687,24 +687,19 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       autoLabel: "Leaking faucet",
     });
     await seed("main", "private", "other", "Faucet repair", { visibility: "draft" });
-    const searchEmbeddings = localEmbeddings.search.bind(localEmbeddings);
-    const rank = vi.spyOn(localEmbeddings, "search");
-    const batches: (readonly { title?: string; text: string }[])[] = [];
-    rank.mockImplementation(async ({ documents, signal }) => {
-      const batch =
-        typeof documents === "function"
-          ? await documents(expectDefined(signal, "search lifetime"))
-          : documents;
-      batches.push(batch);
-      return { hits: batch.length ? [{ index: 0, score: 0.8 }] : [] };
-    });
+    const encode = vi.spyOn(embeddings, "encodeLocalTexts").mockImplementation(async (texts) => ({
+      model: "hs",
+      vectors: texts.map((text) =>
+        Float32Array.of(text === "too weak" ? 0.565 : text === "dripping tap" ? 0.5661 : 1),
+      ),
+    }));
     const request = {
       query: "dripping tap",
       scope: { ...paletteScope, relatedChats: true as const },
     };
     const disabled = await search(context, identifiedClient(owner), request);
     expect(disabled.payload).toEqual({ results: [], sessions: [] });
-    expect(rank).not.toHaveBeenCalled();
+    expect(encode).not.toHaveBeenCalled();
     const enabled = requestContext({
       agents: { entries: { main: {} }, defaults: { experimental: { localEmbeddings: true } } },
     });
@@ -717,41 +712,28 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     expect(legacy.payload).not.toHaveProperty("relatedChatsAvailable");
     expect(current.payload).toEqual({ ...legacy.payload, relatedChatsAvailable: true });
     const lookup = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
-    const result = await search(enabled, client, request);
-    expect(result.ok, result.error?.message).toBe(true);
-    expect(batches[0]).toEqual([
-      { sessionKey: key, title: "Leaking faucet", text: "How do I fix a slow leak?" },
-    ]);
-    expect(rank.mock.calls[0]?.[0]).toMatchObject({
-      limit: 1,
-      minScore: 0.3244,
+    const matches = async (query: string) => {
+      const result = await search(enabled, client, { ...request, query });
+      expect(result.ok, result.error?.message).toBe(true);
+      return result.payload?.sessions?.map((row) => row.key);
+    };
+    await expect.poll(() => matches(request.query)).toEqual([key]);
+    expect(
+      encode.mock.calls.some(([texts]) =>
+        texts.includes("Leaking faucet\nHow do I fix a slow leak?"),
+      ),
+    ).toBe(true);
+    expect(await matches("too weak")).toEqual([]);
+    const scope = resolveSqliteTranscriptScope({
+      agentId: "main",
+      sessionKey: key,
+      sessionId: "main-faucet",
     });
-    expect(result.payload?.sessions?.map((row) => row.key)).toEqual([key]);
-    const runtime = await import("../../config/sessions/session-transcript-worker-runtime.js");
-    vi.spyOn(runtime, "withSessionHistoryWorkerDatabase").mockRejectedValueOnce(
-      new Error("History unavailable"),
+    runOpenClawAgentWriteTransaction(
+      (database) => replaceSqliteTranscriptEventsInTransaction(database, scope, []),
+      { agentId: "main" },
     );
-    rank.mockImplementationOnce(searchEmbeddings);
-    const failed = await search(enabled, identifiedClient(owner), request);
-    expect(failed.error).toMatchObject({ details: { relatedChats: "documents" } });
-    rank.mockImplementationOnce(async ({ documents, signal }) => {
-      if (typeof documents === "function") {
-        await documents(expectDefined(signal, "search lifetime"));
-      }
-      const scope = resolveSqliteTranscriptScope({
-        agentId: "main",
-        sessionKey: key,
-        sessionId: "main-faucet",
-      });
-      runOpenClawAgentWriteTransaction(
-        (database) => replaceSqliteTranscriptEventsInTransaction(database, scope, []),
-        { agentId: "main" },
-      );
-      return { hits: [{ index: 0, score: 0.8 }] };
-    });
-    const cleared = await search(enabled, identifiedClient(owner), request);
-    expect(cleared.ok, cleared.error?.message).toBe(true);
-    expect(cleared.payload?.sessions).toEqual([]);
+    expect(await matches(request.query)).toEqual([]);
     expect(lookup).not.toHaveBeenCalled();
   });
 });

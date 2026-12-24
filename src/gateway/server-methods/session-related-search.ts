@@ -1,5 +1,18 @@
-import { localEmbeddings, type EmbeddingFailure } from "../../embeddings/local.js";
+import { hash } from "node:crypto";
+import { registerRuntimeConfigSnapshotPreparer } from "../../config/runtime-snapshot.js";
+import {
+  encodeLocalTexts,
+  localEmbeddingsEnabled,
+  similarity,
+  type EmbeddingFailure,
+} from "../../embeddings/local.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
+import {
+  sessionChanges,
+  sessionChangeScopeAffectsStoredRows,
+} from "../../sessions/session-row-changes.js";
+import { identity as rowId, type Row } from "../session-row-projection-record.js";
 import type { SelectionRow } from "../session-row-selection-facts.js";
 import { deriveSessionTitle } from "../session-utils-core.js";
 import { resolveGatewaySessionDisplayName } from "../session-utils-display.js";
@@ -14,38 +27,282 @@ export class RelatedSearchError extends Error {
   }
 }
 
-export async function findRelatedChats(
-  query: string,
-  rows: SelectionRow[],
-  signal: AbortSignal,
-  readOpenings: (rows: SelectionRow[], signal: AbortSignal) => Promise<Map<SelectionRow, string>>,
-) {
-  let eligible: SelectionRow[] = [];
-  let reason: EmbeddingFailure = "unavailable";
-  const result = await localEmbeddings.search({
-    query,
-    onUnavailable: (cause) => {
-      reason = cause;
-    },
-    documents: async (active) => {
-      const candidates = rows.filter(
-        (row) => !row.entry.incognito && !isIncognitoSessionKey(row.key),
-      );
-      const openings = await readOpenings(candidates, active);
-      active.throwIfAborted();
-      eligible = candidates.filter((row) => openings.has(row));
-      return eligible.map((row) => ({
-        sessionKey: row.key,
-        title: sessionSearchTitle(row)?.slice(0, 256),
-        text: openings.get(row)!,
-      }));
-    },
-    limit: 1,
-    minScore: 0.3244,
-    signal,
-  });
-  if (!result) {
-    throw new RelatedSearchError(reason);
+function eligible(row: SelectionRow) {
+  return !row.entry.incognito && !isIncognitoSessionKey(row.key);
+}
+
+function identity(row: SelectionRow) {
+  return JSON.stringify([row.entry.sessionId, row.entry.lifecycleRevision]);
+}
+
+async function documents(rows: SelectionRow[], signal: AbortSignal, failed?: Set<string>) {
+  const { readSearchTexts } = await import("./sessions-search-projected.js");
+  const stores = new Map(
+    rows.map((row) => [row.storeTarget.storePath, { target: row.storeTarget }]),
+  );
+  const parts = await readSearchTexts(stores, rows, true, signal, failed);
+  for (const [row, texts] of parts) {
+    const title = sessionSearchTitle(row)?.slice(0, 256);
+    if (title) {
+      texts[0] = title + "\n" + texts[0];
+    }
   }
-  return { rows: result.hits.map((hit) => eligible[hit.index]!), indexing: result.indexing };
+  return parts;
+}
+
+type Indexed = { session: string; digest: string; vectors: Float32Array[] };
+
+export function createRelatedIndex(
+  rows: ReadonlyMap<string, Row>,
+  byKey: ReadonlyMap<string, ReadonlySet<string>>,
+  enabled: () => boolean,
+) {
+  const cache = new Map<string, Indexed>();
+  const changed = new Set<string>();
+  let full = true;
+  let active: AbortController | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let failure: EmbeddingFailure | undefined;
+
+  function clear() {
+    clearTimeout(timer);
+    timer = undefined;
+    active?.abort();
+    active = undefined;
+    cache.clear();
+    changed.clear();
+    full = true;
+    failure = undefined;
+  }
+  function schedule(delay = 200) {
+    if (!timer && !active && enabled()) {
+      timer = setTimeout(() => {
+        timer = undefined;
+        void drain();
+      }, delay);
+      timer.unref();
+    }
+  }
+  function select(ids: Iterable<string>) {
+    const result: SelectionRow[] = [];
+    for (const id of ids) {
+      const row = rows.get(id);
+      const entry = row?.entry ?? row?.storedEntry;
+      if (row && entry?.sessionId) {
+        const target = { ...row, entry };
+        if (eligible(target)) {
+          result.push(target);
+          continue;
+        }
+      }
+      cache.delete(id);
+    }
+    return result;
+  }
+  async function index(group: SelectionRow[], signal: AbortSignal, failed: Set<string>) {
+    if (!group.length) {
+      return;
+    }
+    const inputs = await documents(group, signal, failed);
+    for (const row of group) {
+      signal.throwIfAborted();
+      const id = rowId(row);
+      const current = () => !changed.has(row.key) && rows.get(id)?.generation === row.generation;
+      if (!current() || failed.has(row.key)) {
+        continue;
+      }
+      const parts = inputs.get(row);
+      if (!parts?.length) {
+        cache.delete(id);
+        continue;
+      }
+      const digest = hash("sha256", JSON.stringify(parts));
+      const session = identity(row);
+      const previous = cache.get(id);
+      if (previous?.session === session && previous.digest === digest) {
+        continue;
+      }
+      cache.delete(id);
+      const batch = await encodeLocalTexts(parts, {
+        signal,
+        background: true,
+        onUnavailable: (reason) => {
+          failure = reason;
+        },
+      });
+      signal.throwIfAborted();
+      if (!batch) {
+        throw new RelatedSearchError(failure ?? "unavailable");
+      }
+      if (current()) {
+        cache.set(id, { session, digest, vectors: batch.vectors });
+      }
+    }
+  }
+  async function drain() {
+    if (!enabled() || !localEmbeddingsEnabled()) {
+      clear();
+      return;
+    }
+    active = new AbortController();
+    const { signal } = active;
+    failure = undefined;
+    try {
+      const failed = new Set<string>();
+      const pending = full ? Array.from(rows.keys()) : [];
+      if (full) {
+        for (const id of cache.keys()) {
+          if (!rows.has(id)) {
+            cache.delete(id);
+          }
+        }
+        const updated = (id: string) => {
+          const row = rows.get(id);
+          return row?.entry?.updatedAt ?? row?.storedEntry?.updatedAt ?? 0;
+        };
+        pending.sort((a, b) => updated(b) - updated(a));
+      }
+      full = false;
+      for (let offset = 0; offset < pending.length || changed.size;) {
+        if (changed.size) {
+          const ids: string[] = [];
+          for (const key of changed) {
+            changed.delete(key);
+            ids.push(...(byKey.get("key:" + key) ?? []));
+            if (ids.length >= 16) {
+              break;
+            }
+          }
+          await index(select(ids), signal, failed);
+        } else {
+          await index(select(pending.slice(offset, offset + 16)), signal, failed);
+          offset += 16;
+        }
+        signal.throwIfAborted();
+      }
+      for (const key of failed) {
+        changed.add(key);
+      }
+      if (failed.size) {
+        failure = "documents";
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        failure = error instanceof RelatedSearchError ? error.reason : "documents";
+        full = true;
+      }
+    } finally {
+      if (!signal.aborted) {
+        active = undefined;
+        if (full || changed.size) {
+          schedule(failure ? 30_000 : 0);
+        }
+      }
+    }
+  }
+  const stopConfig = registerRuntimeConfigSnapshotPreparer((config) => {
+    if (!localEmbeddingsEnabled(config)) {
+      clear();
+    } else if (full) {
+      queueMicrotask(() => schedule(0));
+    }
+  });
+  const stopRows = sessionChanges.subscribeProjection((change) => {
+    if (!enabled()) {
+      clear();
+      return;
+    }
+    if ("sessionKey" in change) {
+      if (!sessionChangeScopeAffectsStoredRows(change)) {
+        return;
+      }
+      changed.add(change.sessionKey);
+      if (change.facts?.kind === "removed") {
+        forget(change.sessionKey);
+      }
+    } else if (change.scope === "config" || sessionChangeScopeAffectsStoredRows(change)) {
+      full = true;
+    } else {
+      return;
+    }
+    schedule();
+  });
+  function forget(key: string) {
+    for (const id of byKey.get("key:" + key) ?? []) {
+      cache.delete(id);
+    }
+  }
+  const stopIdentity = onSessionIdentityMutation(({ kind, previous }) => {
+    if (kind === "create" || !enabled()) {
+      return;
+    }
+    for (const key of previous.sessionKeys) {
+      forget(key);
+      changed.add(key);
+    }
+    schedule();
+  });
+  schedule(0);
+  return {
+    remove(id: string) {
+      cache.delete(id);
+    },
+    dispose() {
+      stopConfig();
+      stopRows();
+      stopIdentity();
+      clear();
+    },
+    async search(query: string, candidates: SelectionRow[], signal: AbortSignal) {
+      const indexing = () => !failure && Boolean(active || timer || full || changed.size);
+      if (!enabled() || !localEmbeddingsEnabled()) {
+        return { rows: [], indexing: false };
+      }
+      if (failure && !cache.size) {
+        throw new RelatedSearchError(failure);
+      }
+      if (!cache.size) {
+        if (full) {
+          schedule(0);
+        }
+        return { rows: [], indexing: indexing() };
+      }
+      let reason: EmbeddingFailure = "unavailable";
+      const batch = await encodeLocalTexts([query], {
+        signal,
+        onUnavailable: (r) => {
+          reason = r;
+        },
+      });
+      signal.throwIfAborted();
+      if (!batch) {
+        throw new RelatedSearchError(reason);
+      }
+      let best = 0.566;
+      let hit: SelectionRow | undefined;
+      for (const row of candidates) {
+        const entry = eligible(row) && cache.get(rowId(row));
+        if (!entry || entry.session !== identity(row)) {
+          continue;
+        }
+        for (const vector of entry.vectors) {
+          const score = similarity(batch.vectors[0]!, vector);
+          if (score > best || (!hit && score === best)) {
+            best = score;
+            hit = row;
+          }
+        }
+      }
+      if (hit) {
+        const parts = (await documents([hit], signal)).get(hit);
+        if (parts && cache.get(rowId(hit))?.digest === hash("sha256", JSON.stringify(parts))) {
+          return { rows: [hit], indexing: indexing() };
+        }
+        cache.delete(rowId(hit));
+        changed.add(hit.key);
+        schedule();
+      }
+      return { rows: [], indexing: indexing() };
+    },
+  };
 }

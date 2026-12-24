@@ -19,7 +19,7 @@ const enLabs = {
     localEmbeddings: {
       title: "Local embeddings",
       description:
-        "Find related chats across languages when word search finds nothing. Plugins can also compare text locally. First use downloads a 76 MB model to the computer running OpenClaw.",
+        "Suggest one related chat when word search finds nothing. Turning this on downloads about 302 MB to the computer running OpenClaw. Chats stay on that computer. Plugins can compare text locally too.",
     },
     usageRankedToolIndex: {
       title: "Usage-ranked tool index",

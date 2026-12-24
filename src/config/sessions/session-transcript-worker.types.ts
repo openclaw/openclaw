@@ -237,7 +237,7 @@ type SessionTitleFieldsWorkerInput = {
 
 type SessionSearchTitlesWorkerInput = {
   kind: "session-search-titles";
-  opening?: true;
+  exchanges?: true;
   database: { agentId: string; path: string };
   env: NodeJS.ProcessEnv;
   sessions: readonly { sessionKey: string; sessionId: string }[];
@@ -541,7 +541,10 @@ export type SessionTranscriptWorkerValues = SessionTranscriptInventoryWorkerValu
     "history-page": SessionHistoryWorkerResult;
     "session-preview": { kind: "session-preview"; items: SessionPreviewItem[] };
     "session-title-fields": { kind: "session-title-fields"; fields: SessionTitleFields };
-    "session-search-titles": { kind: "session-search-titles"; titles: (string | undefined)[] };
+    "session-search-titles": {
+      kind: "session-search-titles";
+      titles: (string | string[] | undefined)[];
+    };
     "transcript-watermark": { kind: "transcript-watermark"; watermark: SessionTranscriptWatermark };
     "transcript-report": { kind: "transcript-report"; result: SessionTranscriptReportReadResult };
     "transcript-stats": { kind: "transcript-stats"; stats: SessionTranscriptStats };

@@ -8,8 +8,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
-import * as blink from "./blink.js";
+import * as hs from "./hs.js";
 import { localEmbeddings } from "./local.js";
 
 const fork = vi.hoisted(() => vi.fn());
@@ -19,7 +18,7 @@ vi.mock("node:child_process", async (original) => ({
 }));
 
 test("concurrent loaders recover an interrupted download and only publish verified bytes", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "blink-"));
+  const dir = await mkdtemp(join(tmpdir(), "hs-"));
   const data = "verified weights";
   const digest = createHash("sha256").update(data).digest("hex");
   const download = vi
@@ -35,7 +34,7 @@ test("concurrent loaders recover an interrupted download and only publish verifi
     )
     .mockImplementation(async () => new Response(data));
   vi.stubGlobal("fetch", download);
-  const asset = () => blink.ensureAsset(dir, "model.safetensors", digest, 64);
+  const asset = () => hs.ensureAsset(dir, "model.safetensors", digest, 64);
   try {
     await writeFile(join(dir, "model.safetensors.part"), "abandoned");
     const [a, b] = await Promise.all([asset(), asset()]);
@@ -56,7 +55,7 @@ test("concurrent loaders recover an interrupted download and only publish verifi
 test("reports model storage failures to both active and queued searches", async () => {
   setRuntimeConfigSnapshot({ agents: { defaults: { experimental: { localEmbeddings: true } } } });
   const prepare = vi
-    .spyOn(blink, "prepareModel")
+    .spyOn(hs, "prepareModel")
     .mockRejectedValue(Object.assign(new Error(), { code: "ENOSPC" }));
   const reasons: string[] = [];
   const search = () =>
@@ -77,10 +76,11 @@ test("reports model storage failures to both active and queued searches", async 
   }
 });
 
-test("reuses vectors after idle exit and drops them on deletion and switch-off", async () => {
+test("shares hs across callers, reuses plugin vectors after idle exit and clears them on switch-off", async () => {
   const batches: string[][] = [];
+  const controller = new AbortController();
   vi.useFakeTimers();
-  vi.spyOn(blink, "prepareModel").mockResolvedValue("model");
+  vi.spyOn(hs, "prepareModel").mockResolvedValue("model");
   fork.mockImplementation(() => {
     const child = new EventEmitter();
     return Object.assign(child, {
@@ -88,8 +88,12 @@ test("reuses vectors after idle exit and drops them on deletion and switch-off",
       kill: vi.fn(),
       send(texts: string[]) {
         batches.push(texts);
+        if (texts.includes("cancel")) {
+          controller.abort();
+        }
         return child.emit("message", {
-          vectors: texts.map((text) => Float32Array.of(text === "weak" ? 0.5 : 1)),
+          model: "hs",
+          vectors: texts.map((text) => Float32Array.of(text === "garden" ? 0.5 : 1)),
         });
       },
     });
@@ -99,58 +103,32 @@ test("reuses vectors after idle exit and drops them on deletion and switch-off",
   const search = () =>
     localEmbeddings.search({
       query: "taps",
-      documents: async () => [
-        { sessionKey: "agent:main:tap", text: "faucet" },
-        { sessionKey: "agent:main:other", text: "garden" },
-      ],
+      documents: [{ text: "garden" }, { text: "faucet" }],
       limit: 1,
     });
   try {
     enable();
-    await search();
+    const [vector, hits] = await Promise.all([localEmbeddings.embed("garden"), search()]);
+    expect(vector).toEqual({ model: "hs", vector: [0.5] });
+    expect(hits?.hits).toEqual([{ index: 1, score: 1 }]);
+    expect(fork).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(2001);
-    expect((await search())?.hits).toEqual([{ index: 0, score: 1 }]);
-    expect(fork).toHaveBeenCalledTimes(2);
-    let read: AbortSignal | undefined;
-    const cancelled = await localEmbeddings.search({
-      query: "taps",
-      limit: 1,
-      documents: async (signal) => {
-        read = signal;
-        emitSessionIdentityMutation({
-          agentId: "main",
-          databaseIdentity: "main",
-          kind: "delete",
-          previous: { sessionKeys: ["agent:main:tap"] },
-        });
-        return [{ text: "deleted" }];
-      },
-    });
-    expect(read?.aborted).toBe(true);
-    expect(cancelled).toBeNull();
     await search();
+    expect(fork).toHaveBeenCalledTimes(2);
     setRuntimeConfigSnapshot({});
+    expect(await search()).toBeNull();
     enable();
     await search();
-    const cold = ["taps", "faucet", "garden"];
-    expect(batches).toEqual([cold, ["taps"], ["taps", "faucet"], cold]);
-    const history = Array.from({ length: 1000 }, (_, i) => ({
-      sessionKey: "agent:main:history-" + i,
-      text: i === 999 ? "best" : "weak",
-    }));
-    expect(
-      (await localEmbeddings.search({ query: "best", documents: history, limit: 1 }))?.hits[0]
-        ?.index,
-    ).toBe(999);
-    await localEmbeddings.search({
-      query: "best",
-      documents: async () => history.slice(0, 1),
+    const cold = ["taps", "garden", "faucet"];
+    expect(batches).toEqual([["garden"], cold, ["taps"], cold]);
+    const cancelled = await localEmbeddings.search({
+      query: "cancel",
+      documents: Array.from({ length: 20 }, (_, i) => ({ text: "page " + i })),
       limit: 1,
+      signal: controller.signal,
     });
-    const find = () =>
-      localEmbeddings.search({ query: "best", documents: async () => history, limit: 1 });
-    expect(await find()).toEqual({ hits: [{ index: 0, score: 0.5 }], indexing: true });
-    expect(await find()).toEqual({ hits: [{ index: 999, score: 1 }] });
+    expect(cancelled).toBeNull();
+    expect(batches.flat()).not.toContain("page 19");
   } finally {
     setRuntimeConfigSnapshot({});
     clearRuntimeConfigSnapshot();
