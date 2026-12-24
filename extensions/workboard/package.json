@@ -8,6 +8,7 @@
     "@openclaw/gateway-protocol": "workspace:*",
     "@openclaw/workboard-contract": "workspace:*",
     "@solidjs/web": "2.0.5",
+    "kysely": "0.29.9",
     "solid-js": "2.0.5",
     "typebox": "1.4.5",
     "zod": "4.6.7"

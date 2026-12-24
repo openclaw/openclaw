@@ -24,41 +24,96 @@ const suite = createControlUiE2eSuite({ name: "Side chat pending pane" });
 const pendingPane = "openclaw-pending-session-create";
 
 suite.define(() => {
-  it("opens the side chat pane with a working indicator before the fork is created", async () => {
+  it("opens an empty side chat without forking and forks with the first message", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}chat`);
       const parent = chatInputs(page).first();
       await parent.fill("Keep this draft");
-      await gateway.deferNext("sessions.create");
       await openChatSidePanelType(page, "Side chat");
+      const pending = page.locator(pendingPane);
+      await pending.getByText("Side chat", { exact: true }).first().waitFor();
+      const side = pending.getByRole("textbox", { name: "Chat composer", exact: true });
+      await expect.poll(() => side.evaluate((el) => el === document.activeElement)).toBe(true);
+      expect(await pending.locator(".chat-working-indicator").count()).toBe(0);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+
+      await gateway.deferNext("sessions.create");
+      await side.fill("What changed?");
+      await side.press("Enter");
       const create = await gateway.waitForRequest("sessions.create");
       const key = requestedKey(create);
       expect(create.params).toMatchObject({
         fork: true,
         surface: "side-chat",
+        message: "What changed?",
         key: expect.stringMatching(/^agent:main:dashboard:/),
       });
-      const pending = page.locator(pendingPane);
-      await pending.waitFor();
+      await pending.getByText("What changed?", { exact: true }).waitFor();
       await pending.locator(".chat-working-indicator").waitFor();
-      await pending.getByText("Side chat", { exact: true }).first().waitFor();
-      expect(await visibleChats(page).count()).toBe(1);
       expect(await parent.inputValue()).toBe("Keep this draft");
 
       await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => pending.count()).toBe(0);
       await expect.poll(() => chatInputs(page).count()).toBe(2);
-      const side = chatInputs(page).last();
-      await expect.poll(() => side.evaluate((el) => el === document.activeElement)).toBe(true);
-      await side.fill("From the side");
-      await side.press("Enter");
-      expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
-        message: "From the side",
-        sessionKey: key,
-      });
+      await expect.poll(() => page.url()).toContain(key.split(":").at(-1)!);
       expect(await parent.inputValue()).toBe("Keep this draft");
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
+  it("closes an unsent side chat without creating a session", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      const pending = page.locator(pendingPane);
+      const side = pending.getByRole("textbox", { name: "Chat composer", exact: true });
+      await side.fill("Never mind");
+      await openChatSidePanelType(page, "Side chat");
+      expect(await pending.count()).toBe(1);
+      await pending.getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => pending.count()).toBe(0);
+      await expect.poll(() => chatInputs(page).count()).toBe(1);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
+  it("returns to the parent when the draft outlives the parent pane and is closed", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentUrl = page.url();
+      await openChatSidePanelType(page, "Side chat");
+      const pending = page.locator(pendingPane);
+      await pending.getByRole("textbox", { name: "Chat composer" }).waitFor();
+      await visibleChats(page)
+        .first()
+        .getByRole("button", { name: "Close pane", exact: true })
+        .click();
+      await expect.poll(() => visibleChats(page).count()).toBe(0);
+      await pending.getByRole("button", { name: "Close pane", exact: true }).click();
+      await expect.poll(() => pending.count()).toBe(0);
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      await expect.poll(() => chatInputs(page).count()).toBe(1);
+      expect(page.url()).toBe(parentUrl);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
+
+  it("drops an unsent side chat on reload instead of restoring an uncreated session", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openChatSidePanelType(page, "Side chat");
+      await page.locator(pendingPane).getByRole("textbox", { name: "Chat composer" }).waitFor();
+      await page.reload();
+      await chatInputs(page).first().waitFor();
+      await expect.poll(() => visibleChats(page).count()).toBe(1);
+      expect(await page.locator(pendingPane).count()).toBe(0);
+      expect(await chatInputs(page).count()).toBe(1);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     });
   });
 
@@ -132,7 +187,9 @@ suite.define(() => {
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, parentKey));
       await gateway.deferNext("sessions.create");
-      await openChatSidePanelType(page, "Side chat");
+      await chatInputs(page).first().fill("/btw What changed?");
+      await page.locator(".chat-send-btn--send:enabled").waitFor();
+      await chatInputs(page).first().press("Enter");
       const key = requestedKey(await gateway.waitForRequest("sessions.create"));
       await page.locator(pendingPane).waitFor();
       await page.locator(`.sidebar-recent-session[data-session-key="${otherKey}"]`).click();

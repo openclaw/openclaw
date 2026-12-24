@@ -101,7 +101,7 @@ The label and color appear in the page, the browser title, and the favicon. They
 | Theme, theme mode, accent, fonts          | Your Gateway profile      |
 | Language, chat display                    | Gateway config            |
 | Text size, Lobster visits, Lobster sounds | This browser              |
-| Open links outside OpenClaw               | This browser, per Gateway |
+| Browser and GitHub link choices           | This browser, per Gateway |
 
 Without a profile, theme, mode, and accent are saved in Gateway config. A read-only connection changes only its own browser. See [Configuration reference](/gateway/configuration-reference#ui).
 
@@ -226,7 +226,7 @@ Drag sessions, pages, plugins, or people into the rail. The order is saved to yo
 
 ## Opening links
 
-**Settings → Appearance → Chat → Open links outside OpenClaw** (off by default) opens web links in the browser or system default browser instead of built-in readers.
+In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in readers (default off). An explicit [GitHub choice](/plugins/github) takes precedence for supported links.
 
 ## Session sources
 

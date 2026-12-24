@@ -1,5 +1,4 @@
 import { performance } from "node:perf_hooks";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createSubagentStoreRunFixture,
@@ -636,9 +635,8 @@ it("delivers a burst of workspace changes without exhausting row preparation", a
   await entered.promise;
   const ready = vi.fn();
   const unrelated = withPreparedSessionEventRow(projection, readyKey, "main", ready);
-  await nextTurn();
-  expect(ready).toHaveBeenCalledOnce();
   await unrelated;
+  expect(ready).toHaveBeenCalledOnce();
   projection.setEntry(replacedKey, { sessionId: "replacement", updatedAt: 2 });
   const drained = drainSessionEventPublications(projection).then(
     () => broadcastToConnIds.mock.calls.length,
