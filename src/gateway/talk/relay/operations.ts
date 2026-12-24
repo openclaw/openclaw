@@ -368,14 +368,13 @@ export function submitTalkRealtimeRelayToolResult(params: {
       : submitCancellation();
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
   }
-  const { result, options } = session.terminalProviderResults.get(params.callId) ?? params;
   if (
-    options?.suppressResponse === true &&
+    params.options?.suppressResponse === true &&
     session.bridge.bridge.supportsToolResultSuppression === false
   ) {
     throw new Error("Realtime provider does not support suppressed tool results");
   }
-  const final = options?.willContinue !== true;
+  const final = params.options?.willContinue !== true;
   const turnId = ensureRelayTurn(session);
   const epoch = session.toolResultEpoch;
   const onAccepted = () => {
@@ -391,7 +390,7 @@ export function submitTalkRealtimeRelayToolResult(params: {
     broadcastToolResultToOwner(session, {
       callId: params.callId,
       turnId,
-      result,
+      result: params.result,
       final,
     });
   };
@@ -399,8 +398,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
     const completion = submitFinalProviderToolResult({
       session,
       callId: params.callId,
-      result,
-      options,
+      result: params.result,
+      options: params.options,
       onAccepted,
     });
     return trackToolResultCompletion(session.pendingFinalToolResults, params.callId, completion);
@@ -408,8 +407,8 @@ export function submitTalkRealtimeRelayToolResult(params: {
   const submit = () =>
     session.bridge.submitToolResult(
       resolveRelayProviderToolCallId(session, params.callId),
-      result,
-      options,
+      params.result,
+      params.options,
     );
   const pendingWorking = session.pendingWorkingToolResults.get(params.callId);
   if (pendingWorking) {
@@ -448,12 +447,11 @@ export function cancelTalkRealtimeRelayProviderToolCall(
     .find((handle) =>
       session.harness.forcedConsults.nativeCallIds(handle).includes(providerCallId),
     );
-  const relayCallId = session.activeAgentToolCalls.has(mappedRelayCallId)
-    ? mappedRelayCallId
-    : (forcedConsult?.id ?? mappedRelayCallId);
+  const relayCallId = forcedConsult?.id ?? mappedRelayCallId;
   if (
     session.toolCalls.isAgentCompleted(relayCallId) ||
-    session.toolCalls.isAgentCompleted(mappedRelayCallId)
+    session.toolCalls.isAgentCompleted(mappedRelayCallId) ||
+    session.toolCalls.isProviderCompleted(providerCallId)
   ) {
     return undefined;
   }
@@ -655,13 +653,13 @@ export async function cancelTalkRealtimeRelayTurn(params: {
     }
   }
   const terminalEpoch = ++session.toolResultEpoch;
-  session.terminalProviderResults.clear();
+  session.forcedTerminalProviderResults.clear();
   if (!session.toolCalls.markCancelled([...rootCallIds, ...forcedNativeCallIds], turnId)) {
     throw new Error("Realtime relay cancellation could not record tool state");
   }
   for (const { handle, nativeCallIds } of forcedConsults) {
     session.harness.forcedConsults.markCancelled(handle);
-    session.terminalProviderResults.set(handle.id, {
+    session.forcedTerminalProviderResults.set(handle.id, {
       result: buildRealtimeVoiceAgentCancelProviderResult(
         "OpenClaw cancelled this consult before completion. Do not restart it.",
       ),
@@ -673,7 +671,7 @@ export async function cancelTalkRealtimeRelayTurn(params: {
   }
   session.outputOwnership.phase = "cancelling";
   session.outputOwnership.turnId = turnId;
-  const cancellationDrained = (session.outputOwnership.drain ??= createDeferredCore());
+  const cancellationDrained = (session.outputOwnership.drain = createDeferredCore());
   retireRelayAgentRuns(session, reason);
   cancelRelayTurn(session, turnId, reason);
   scheduleRelayCancellationDeadline(session, { turnId, reason, terminalEpoch });

@@ -44,26 +44,21 @@ export function broadcastToolResultToOwner(
 export function completeAfterToolResultSubmissions(
   session: RelaySession,
   submissions: Array<void | Promise<void>>,
-  onAccepted: () => void | Promise<void>,
+  onAccepted: () => void,
 ): void | Promise<void> {
   const pending = submissions.filter(
     (submission): submission is Promise<void> => submission !== undefined,
   );
-  const complete = (): void | Promise<void> => {
+  const complete = () => {
     if (relaySessions.get(session.id) === session) {
-      return onAccepted();
+      onAccepted();
     }
   };
-  return pending.length === 0 ? complete() : Promise.all(pending).then(complete);
-}
-
-export function reportToolResultFailure(session: RelaySession, epoch: number): void {
-  if (relaySessions.get(session.id) === session && session.toolResultEpoch === epoch) {
-    broadcastToOwner(session, {
-      type: "error",
-      message: "Talk couldn't finish sending a reply. Check the chat or ask again.",
-    });
+  if (pending.length === 0) {
+    complete();
+    return;
   }
+  return Promise.all(pending).then(complete);
 }
 
 export function trackToolResultCompletion(
@@ -171,7 +166,6 @@ export function submitFinalProviderToolResult(params: {
 }
 
 export function clearRelayAgentToolCall(session: RelaySession, callId: string): void {
-  session.terminalProviderResults.delete(callId);
   const registration = session.activeAgentToolCalls.get(callId);
   session.activeAgentToolCalls.delete(callId);
   if (!registration) {

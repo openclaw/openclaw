@@ -525,9 +525,6 @@ export async function runActiveReplySteer(
       startIfIdle: typingSignals.shouldStartImmediately,
     });
     await touchActiveSessionEntry();
-    if (replyOperationRunState) {
-      replyOperationRunState.injectedRunId = injectionTarget.runId;
-    }
     return "handled";
   } finally {
     try {

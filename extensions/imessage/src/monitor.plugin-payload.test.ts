@@ -325,7 +325,16 @@ describe("iMessage plugin payload attachments", () => {
         expect(errors.mock.calls).toEqual([
           [expect.stringContaining("belongs to a different chat")],
         ]);
-        expect(nativeClient.request).not.toHaveBeenCalled();
+        expect(nativeClient.request.mock.calls).toEqual([
+          [
+            "send",
+            expect.objectContaining({
+              chat_id: 123,
+              text: "Part of my reply may be missing. Please ask again.",
+            }),
+            expect.any(Object),
+          ],
+        ]);
         return;
       }
       expect(errors.mock.calls).toEqual([]);

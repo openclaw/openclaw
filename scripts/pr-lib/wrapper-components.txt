@@ -504,6 +504,7 @@ src/infra/database-engine/postgres-search.ts
 src/infra/database-engine/postgres-store-metadata.ts
 src/infra/database-engine/postgres-vector.ts
 src/infra/database-engine/registry.ts
+src/infra/database-engine/row-limit.ts
 src/infra/database-engine/scalar.ts
 src/infra/database-engine/schema-floor.ts
 src/infra/database-engine/search-admission.ts
@@ -3039,6 +3040,7 @@ src/config/sessions/session-actor-storage-binding.ts
 src/config/sessions/session-background-result-dependencies.ts
 src/config/sessions/session-bounded-context-selection.ts
 src/config/sessions/session-cache-ttl-prefix-values.ts
+src/config/sessions/session-cache-ttl-prefix.ts
 src/config/sessions/session-entry-key-selection.ts
 src/config/sessions/session-entry-lineage.ts
 src/config/sessions/session-entry-patch-operation.ts

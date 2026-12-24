@@ -47,6 +47,8 @@ import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-tr
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
@@ -74,7 +76,6 @@ import {
   createChatSendInjectionDisposition,
   finalizeAcceptedChatSendMessageInjection,
   settleChatSendMessageInjection,
-  settleSteeredTalkConsult,
 } from "./chat-send-message-injection.js";
 import { applyChatSendReplyContextFields } from "./chat-send-reply-context.js";
 import { createChatSendReplyDispatch } from "./chat-send-reply-dispatch.js";
@@ -90,6 +91,8 @@ import {
 } from "./chat-server-timing.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionWorkspace } from "./session-create-project.js";
+
+const steeredRepliesLoader = createLazyImportLoader(() => import("../talk/relay/steered-replies.js"));
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
   const {
@@ -658,12 +661,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     )
     .then(async (dispatchResult) => {
       if (
-        !acceptedMessageInjection &&
-        !queuedFollowup.isEnqueued() &&
-        !queuedFollowup.isTerminal() &&
-        injectionDisposition.runState.injectedRunId
+        dispatchResult.deferredToActiveRun === "steer" &&
+        resolveClientVoiceRunBinding(clientRunId)
       ) {
-        await settleSteeredTalkConsult(clientRunId, injectionDisposition.runState.injectedRunId);
+        const { settleSteeredRelayConsult } = await steeredRepliesLoader.load();
+        settleSteeredRelayConsult(clientRunId);
       }
       diagnostics.finish(dispatchDisposition);
       if (dispatchResult.deferredToActiveRun === "followup" && queuedFollowup.isEnqueued()) {

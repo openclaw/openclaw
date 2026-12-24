@@ -721,7 +721,6 @@ export type ReplyOperationRunState = {
   queuedBehindStuckRun?: true;
   questionInputHandled?: true;
   messageInjectionAborted?: true;
-  injectedRunId?: string;
   agentTurnOwner?: ReplyOperation;
   messagingToolSentTargets?: MessagingToolSend[];
   backgroundWorkStarted?: boolean;

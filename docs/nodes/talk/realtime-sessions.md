@@ -55,12 +55,7 @@ On Discord, use `/talkvoice`. Setting a voice requires the message-channel owner
 
 Client-owned realtime Talk forwards provider tool calls through `talk.client.toolCall`. In GPT-Live WebRTC sessions, the Gateway handles them. While the agent works, clients can call `talk.client.steer` or `talk.session.steer` to classify spoken input as `status`, `steer`, `cancel`, or `followup`. Rejected steering returns a reason such as `no_active_run` or `injection_unavailable`. A newer GPT-Live spoken task replaces the running one.
 
-With forced agent consultations in Gateway-relay Talk, a spoken follow-up during
-an existing Talk task also enables spoken replies and short progress updates.
-For tasks started by the voice service, early replies require that service to
-speak partial results before the task finishes.
-Replies wait for the current voice response to finish; received audio keeps its
-playback order. Stop and supported voice interruptions still cancel the work.
+With forced agent consultations in Gateway-relay Talk, a spoken follow-up during a running task also turns on spoken replies and short progress updates for that task. If the voice service started the task itself, this needs a voice model that accepts partial results; otherwise you hear only the final answer.
 
 ## Gateway-controlled calls
 

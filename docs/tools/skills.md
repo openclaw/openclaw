@@ -51,7 +51,8 @@ If a session runs in a different workspace, OpenClaw also loads that workspace's
 `.agents/skills/` at the lowest precedence. It does not load skills from a parent repository.
 
 You can group skills in subfolders, up to 6 levels deep. A skill's name, slash command, and allowlist
-entry come from its `name` field, or from the directory name when `name` is missing.
+entry come from its `name` field, or from the directory name when `name` is missing. A Git or local skill
+installed with `--as` uses that name instead.
 
 <Note>
   Codex CLI's native `$CODEX_HOME/skills` directory is **not** an OpenClaw
@@ -356,7 +357,8 @@ change. To manage them from a terminal, see [`openclaw skills workshop`](/cli/sk
 
 - Installs go to the workspace `skills/` directory. `--global` installs to
   `~/.openclaw/skills` for all local agents, subject to allowlists.
-- Git and local installs need `SKILL.md` at the source root. `--as <slug>` overrides the name.
+- Git and local installs need `SKILL.md` at the source root. `--as <slug>` overrides the name,
+  so you can install two skills that share a name.
   `openclaw skills update` covers ClawHub installs only, so reinstall Git and local skills to update them.
 - If the workspace or a skill has a `.clawdhub` directory, rename it to `.clawhub` before you update, and
   merge any existing metadata.

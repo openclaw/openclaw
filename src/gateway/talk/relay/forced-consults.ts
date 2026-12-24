@@ -13,7 +13,6 @@ import {
   broadcastToolResultToOwner,
   clearRelayAgentToolCall,
   completeAfterToolResultSubmissions,
-  reportToolResultFailure,
   submitFinalProviderToolResult,
   suppressedToolResultOptions,
   trackToolResultCompletion,
@@ -24,7 +23,7 @@ import {
   noFallbackRelayOutputFlush,
   relaySessions,
   resolveRelayProviderToolCallId,
-  type TerminalProviderResult,
+  type ForcedTerminalProviderResult,
   type RelayAgentControlProviderSubmission,
   type RelaySession,
 } from "./state.js";
@@ -56,18 +55,18 @@ export function buildAlreadyDeliveredToolResult(): Record<string, string> {
 function completeForcedTerminalProviderResult(
   session: RelaySession,
   callId: string,
-  terminal: TerminalProviderResult,
+  terminal: ForcedTerminalProviderResult,
   submission: void | Promise<void>,
-  onAccepted: () => void | Promise<void>,
+  onAccepted: () => void,
 ): void | Promise<void> {
   const clearTerminal = () => {
-    if (session.terminalProviderResults.get(callId) === terminal) {
-      session.terminalProviderResults.delete(callId);
+    if (session.forcedTerminalProviderResults.get(callId) === terminal) {
+      session.forcedTerminalProviderResults.delete(callId);
     }
   };
   const completion = completeAfterToolResultSubmissions(session, [submission], () => {
     clearTerminal();
-    return onAccepted();
+    onAccepted();
   });
   return trackToolResultCompletion(
     session.pendingFinalToolResults,
@@ -116,13 +115,13 @@ export function submitRelayAgentControlProviderResults(
     if (forcedConsult) {
       const nativeCallIds = session.harness.forcedConsults.nativeCallIds(forcedConsult);
       providerResponseStarted ||= toolResultOptions === undefined && nativeCallIds.length > 0;
-      const terminal: TerminalProviderResult = {
+      const terminal: ForcedTerminalProviderResult = {
         result: providerResult,
         options: toolResultOptions,
         turnId,
         epoch,
       };
-      session.terminalProviderResults.set(callId, terminal);
+      session.forcedTerminalProviderResults.set(callId, terminal);
       const drained = drainForcedTerminalProviderResultsAfterPending(
         session,
         forcedConsult,
@@ -205,12 +204,12 @@ export function scheduleForcedAgentConsult(session: RelaySession, question: stri
 function drainForcedTerminalProviderResults(
   session: RelaySession,
   handle: RealtimeVoiceForcedConsultHandle,
-  terminal: TerminalProviderResult,
+  terminal: ForcedTerminalProviderResult,
 ): void | Promise<void> {
   const isCurrent = () =>
     relaySessions.get(session.id) === session &&
     session.toolResultEpoch === terminal.epoch &&
-    session.terminalProviderResults.get(handle.id) === terminal;
+    session.forcedTerminalProviderResults.get(handle.id) === terminal;
   if (!isCurrent()) {
     return;
   }
@@ -255,7 +254,7 @@ function drainForcedTerminalProviderResults(
 function drainForcedTerminalProviderResultsAfterPending(
   session: RelaySession,
   handle: RealtimeVoiceForcedConsultHandle,
-  terminal: TerminalProviderResult,
+  terminal: ForcedTerminalProviderResult,
 ): void | Promise<void> {
   const pending = (terminal.nativeCallIds ?? session.harness.forcedConsults.nativeCallIds(handle))
     .map((callId) => session.pendingProviderToolResults.get(callId))
@@ -302,31 +301,24 @@ export function submitRealtimeAgentConsultWorkingResponse(
   return trackToolResultCompletion(session.pendingWorkingToolResults, callId, completion);
 }
 
-function sendForcedSpeech(
-  session: RelaySession,
-  callId: string,
-  text: string,
-): void | Promise<void> {
+function speakForcedConsult(session: RelaySession, callId: string, prompt: string): void {
   const epoch = session.toolResultEpoch;
-  const send = () =>
-    session.outputOwnership.submitWhenIdle(
-      () => session.bridge.sendUserMessage(text),
-      () =>
-        relaySessions.get(session.id) === session &&
-        !session.closing &&
-        session.toolResultEpoch === epoch &&
-        !session.toolCalls.isAgentCompleted(callId) &&
-        !session.toolCalls.hasCancelled(callId),
-      () => session.bridge.bridge.isConnected(),
-    );
-  const pending = session.pendingWorkingToolResults.get(callId);
-  return pending ? pending.then(send, send) : send();
+  session.outputOwnership.speak(
+    () => session.bridge.sendUserMessage(prompt),
+    () =>
+      relaySessions.get(session.id) === session &&
+      session.toolResultEpoch === epoch &&
+      !session.toolCalls.hasCancelled(callId),
+  );
 }
 
 export function submitForcedTalkRealtimeRelayToolResult(
   session: RelaySession,
   forcedConsult: RealtimeVoiceForcedConsultHandle,
-  params: { result: unknown; options?: RealtimeVoiceToolResultOptions },
+  params: {
+    result: unknown;
+    options?: RealtimeVoiceToolResultOptions;
+  },
 ): void | Promise<void> {
   const callId = forcedConsult.id;
   const cancelled = session.harness.forcedConsults.isCancelled(forcedConsult);
@@ -340,8 +332,8 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const providerResult = buildRealtimeVoiceAgentCancelProviderResult(
       "OpenClaw cancelled this consult before completion. Do not restart it.",
     );
-    const existing = session.terminalProviderResults.get(forcedConsult.id);
-    const terminal: TerminalProviderResult =
+    const existing = session.forcedTerminalProviderResults.get(forcedConsult.id);
+    const terminal: ForcedTerminalProviderResult =
       existing?.epoch === session.toolResultEpoch
         ? existing
         : {
@@ -350,7 +342,7 @@ export function submitForcedTalkRealtimeRelayToolResult(
             turnId,
             epoch: session.toolResultEpoch,
           };
-    session.terminalProviderResults.set(forcedConsult.id, terminal);
+    session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
     const drained = drainForcedTerminalProviderResultsAfterPending(
       session,
       forcedConsult,
@@ -377,150 +369,71 @@ export function submitForcedTalkRealtimeRelayToolResult(
   }
   const suppressResponse = params.options?.suppressResponse === true;
   const final = params.options?.willContinue !== true;
-  if (!final) {
-    const epoch = session.toolResultEpoch;
-    const pendingSpeech = session.pendingWorkingToolResults.get(callId);
-    const working = asOptionalRecord(params.result)?.status === "working";
-    const text = readSpeakableRealtimeVoiceToolResult(params.result, {
-      maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
-    });
-    const nativeCalls = !suppressedToolResultOptions(session)
-      ? session.harness.forcedConsults
-          .nativeCallIds(forcedConsult)
-          .filter(
-            (id) =>
-              !session.toolCalls.isProviderCompleted(id) &&
-              !session.pendingProviderToolResults.has(id),
-          )
-      : [];
-    const submissions =
-      suppressResponse || (working ? nativeCalls.length > 0 : !text)
-        ? []
-        : nativeCalls.length
-          ? nativeCalls.map((id) => {
-              if (session.bridge.bridge.supportsToolResultContinuation !== true) {
-                return submitFinalProviderToolResult({
-                  session,
-                  callId: id,
-                  result: params.result,
-                });
-              }
-              const send = (): void | Promise<void> => {
-                if (
-                  relaySessions.get(session.id) === session &&
-                  session.toolResultEpoch === epoch &&
-                  !session.toolCalls.isAgentCompleted(callId) &&
-                  !session.toolCalls.hasCancelled(callId) &&
-                  !session.toolCalls.isProviderCompleted(id)
-                ) {
-                  return session.bridge.submitToolResult(id, params.result, { willContinue: true });
-                }
-              };
-              const pending = session.pendingWorkingToolResults.get(id);
-              return trackToolResultCompletion(
-                session.pendingWorkingToolResults,
-                id,
-                pendingSpeech || pending
-                  ? Promise.allSettled([pendingSpeech, pending]).then(send)
-                  : send(),
-              );
-            })
-          : [
-              sendForcedSpeech(
-                session,
-                callId,
-                working ? FORCED_CONSULT_CHECKING_PROMPT : buildForcedConsultSpeechPrompt(text!),
-              ),
-            ];
-    const completion = completeAfterToolResultSubmissions(
-      session,
-      [pendingSpeech?.catch(() => undefined), ...submissions],
-      () => {
-        if (session.harness.forcedConsults.isCancelled(forcedConsult)) {
-          return;
-        }
-        broadcastToolResultToOwner(session, {
-          callId,
-          turnId,
-          result: params.result,
-          forced: true,
-          final: false,
-        });
-      },
-    );
-    const tracked = trackToolResultCompletion(
-      session.pendingWorkingToolResults,
-      callId,
-      completion,
-    );
-    if (working) {
-      void tracked?.catch(() => reportToolResultFailure(session, epoch));
-      return;
-    }
-    return tracked;
-  }
   const text = readSpeakableRealtimeVoiceToolResult(params.result, {
     maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
   });
   const providerOptions = suppressedToolResultOptions(session);
-  const deliveredNativeCallIds = new Set(
-    session.harness.forcedConsults
-      .nativeCallIds(forcedConsult)
-      .filter(
-        (id) =>
-          session.toolCalls.isProviderCompleted(id) || session.pendingProviderToolResults.has(id),
-      ),
-  );
+  const openNativeCallIds = session.harness.forcedConsults
+    .nativeCallIds(forcedConsult)
+    .filter(
+      (id) =>
+        !session.toolCalls.isProviderCompleted(id) && !session.pendingProviderToolResults.has(id),
+    );
+  if (!final) {
+    const working = asOptionalRecord(params.result)?.status === "working";
+    const submissions: Array<void | Promise<void>> = [];
+    if (!suppressResponse && working) {
+      speakForcedConsult(session, callId, FORCED_CONSULT_CHECKING_PROMPT);
+    } else if (!suppressResponse && text) {
+      if (providerOptions || openNativeCallIds.length === 0) {
+        speakForcedConsult(session, callId, buildForcedConsultSpeechPrompt(text));
+      } else {
+        for (const id of openNativeCallIds) {
+          submissions.push(
+            session.bridge.bridge.supportsToolResultContinuation
+              ? session.bridge.submitToolResult(id, params.result, { willContinue: true })
+              : submitFinalProviderToolResult({ session, callId: id, result: params.result }),
+          );
+        }
+      }
+    }
+    return completeAfterToolResultSubmissions(session, submissions, () =>
+      broadcastToolResultToOwner(session, {
+        callId,
+        turnId,
+        result: params.result,
+        forced: true,
+        final: false,
+      }),
+    );
+  }
   const providerResult = providerOptions ? buildAlreadyDeliveredToolResult() : params.result;
-  const terminal: TerminalProviderResult = {
+  const terminal: ForcedTerminalProviderResult = {
     result: providerResult,
     options: providerOptions,
     turnId,
     epoch: session.toolResultEpoch,
   };
-  session.terminalProviderResults.set(forcedConsult.id, terminal);
-  const pending = session.bridge.bridge.supportsToolResultContinuation
-    ? session.pendingWorkingToolResults.get(callId)
-    : undefined;
-  const submit = () => drainForcedTerminalProviderResults(session, forcedConsult, terminal);
-  const submission = pending ? pending.then(submit, submit) : submit();
-  return completeForcedTerminalProviderResult(
-    session,
-    callId,
-    terminal,
-    submission,
-    (): void | Promise<void> => {
-      if (session.toolResultEpoch !== terminal.epoch) {
-        return;
-      }
-      const hasNativeCalls = session.harness.forcedConsults
-        .nativeCallIds(forcedConsult)
-        .some((id) => !deliveredNativeCallIds.has(id));
-      const speech =
-        !suppressResponse && text && (!hasNativeCalls || providerOptions)
-          ? sendForcedSpeech(session, callId, buildForcedConsultSpeechPrompt(text))
-          : undefined;
-      return completeAfterToolResultSubmissions(
-        session,
-        [speech, session.pendingWorkingToolResults.get(callId)?.catch(() => undefined)],
-        () => {
-          if (session.toolResultEpoch !== terminal.epoch) {
-            return;
-          }
-          session.harness.forcedConsults.markDelivered(forcedConsult);
-          clearRelayAgentToolCall(session, callId);
-          if (!session.toolCalls.markAgentCompleted([callId])) {
-            return;
-          }
-          broadcastToolResultToOwner(session, {
-            callId,
-            turnId,
-            result: params.result,
-            forced: true,
-            final: true,
-          });
-        },
-      );
-    },
-  );
+  session.forcedTerminalProviderResults.set(forcedConsult.id, terminal);
+  const submission = drainForcedTerminalProviderResults(session, forcedConsult, terminal);
+  return completeForcedTerminalProviderResult(session, callId, terminal, submission, () => {
+    if (session.toolResultEpoch !== terminal.epoch) {
+      return;
+    }
+    session.harness.forcedConsults.markDelivered(forcedConsult);
+    clearRelayAgentToolCall(session, callId);
+    if (!session.toolCalls.markAgentCompleted([callId])) {
+      return;
+    }
+    if (!suppressResponse && text && (openNativeCallIds.length === 0 || providerOptions)) {
+      speakForcedConsult(session, callId, buildForcedConsultSpeechPrompt(text));
+    }
+    broadcastToolResultToOwner(session, {
+      callId,
+      turnId,
+      result: params.result,
+      forced: true,
+      final: true,
+    });
+  });
 }

@@ -57,7 +57,6 @@ export function createTalkRealtimeRunControlOwner(params: {
   controlSource?: "none" | "delegation" | "transcript";
   supportsToolCalls?: boolean;
   hasActiveRun: () => boolean;
-  prepareSpokenSteerReply?: () => ((message: string) => void) | undefined;
   prepare: (args: unknown) => () => Promise<RealtimeVoiceAgentControlResult>;
   speak: (message: string) => void;
   warn: (message: string) => void;
@@ -112,7 +111,6 @@ export function createTalkRealtimeRunControlOwner(params: {
     text: string,
     respond: (message: string) => void,
     ready?: () => Promise<void>,
-    prepareSteerReply?: typeof params.prepareSpokenSteerReply,
   ): "control" | "consult" => {
     const intent = resolveRealtimeVoiceAgentControlIntent({ text });
     const intrinsic = intent.mode === "status" || intent.mode === "cancel";
@@ -120,8 +118,6 @@ export function createTalkRealtimeRunControlOwner(params: {
     if (!intent.shouldAutoControl || (!params.hasActiveRun() && !(allowIdle && intrinsic))) {
       return "consult";
     }
-    const steeredReply =
-      intent.mode === "steer" || intent.mode === "followup" ? prepareSteerReply?.() : undefined;
     const reply = (message: string) =>
       respond(buildRealtimeVoiceAgentControlSpeechMessage(message));
     if (
@@ -131,11 +127,7 @@ export function createTalkRealtimeRunControlOwner(params: {
           ready,
           onResult: (result) => {
             if (result.speak && !result.suppress && result.message.trim()) {
-              if (result.ok && result.queued && steeredReply) {
-                steeredReply(buildRealtimeVoiceAgentControlSpeechMessage(result.message));
-              } else {
-                reply(result.message);
-              }
+              reply(result.message);
             }
           },
           onError: () => reply(REALTIME_VOICE_AGENT_CONTROL_FAILURE_MESSAGE),
@@ -153,7 +145,7 @@ export function createTalkRealtimeRunControlOwner(params: {
     handleDelegationInput: params.controlSource === "delegation" ? handleInput : undefined,
     handleSpoken: (text: string, ready?: () => Promise<void>): boolean =>
       (params.controlSource ?? "transcript") === "transcript" &&
-      handleInput(text, params.speak, ready, params.prepareSpokenSteerReply) === "control",
+      handleInput(text, params.speak, ready) === "control",
     close: () => {
       queue.seal();
       return queue.flush();

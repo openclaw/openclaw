@@ -1,3 +1,4 @@
+import { noteActiveCronJobOperator } from "../../../cron/active-jobs.js";
 import {
   assertProfileSignInRemains,
   type OperatorAdmissionContext,
@@ -145,6 +146,10 @@ export function markFollowupRunEnqueued(run: FollowupRun): boolean {
       completeFollowupRunLifecycle(run);
       throw error;
     }
+    const automation = run.run.scheduledAutomation;
+    if (automation) {
+      noteActiveCronJobOperator(automation.job.id, undefined);
+    }
     retainQueuedDeliveryCorrelations(run, state);
     startFollowupRunPreAdoptionHeartbeat(run);
   }
@@ -216,6 +221,9 @@ export async function prepareFollowupRunOperatorAuthority(
     });
     const release = state.releaseAuthority;
     run.operatorAuthority = restored.authority;
+    if (automation) {
+      noteActiveCronJobOperator(automation.job.id, restored.authority.profileId);
+    }
     state.releaseAuthority = restored.release;
     release?.();
     state.failure = undefined;

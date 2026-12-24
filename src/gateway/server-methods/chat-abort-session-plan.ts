@@ -22,7 +22,10 @@ import {
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getAttachedBackend } from "../../sessions/session-controller.state.js";
-import { inputMatchesStopIncarnation } from "../../sessions/session-controller.stop-capture.js";
+import {
+  inputMatchesStopIncarnation,
+  isPreparingAgentInput,
+} from "../../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -143,7 +146,11 @@ export function prepareChatSessionAbort(
   };
   const keepQueued = params.keepQueued === true;
   const queuedPlan = selectAuthorizedRpcSourceRuns(
-    keepQueued ? [] : chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    keepQueued
+      ? []
+      : chatSources.filter(
+          ({ entry }) => isRpcSourceQueued(entry) && !isPreparingAgentInput(entry.input),
+        ),
     authority,
   );
   const {
@@ -153,7 +160,9 @@ export function prepareChatSessionAbort(
     hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
     hasProtectedRuns: hasProtectedActiveRuns,
   } = selectAuthorizedRpcSourceRuns(
-    chatSources.filter(({ entry }) => !isRpcSourceQueued(entry)),
+    chatSources.filter(
+      ({ entry }) => !isRpcSourceQueued(entry) || isPreparingAgentInput(entry.input),
+    ),
     authority,
   );
   const hasAuthorizedGatewayRuns =
@@ -175,7 +184,7 @@ export function prepareChatSessionAbort(
     (input) =>
       includesSource(input) &&
       inIncarnation(input) &&
-      (!keepQueued || !isSessionControllerSourceQueued(input)),
+      (!keepQueued || !isSessionControllerSourceQueued(input) || isPreparingAgentInput(input)),
   );
   const candidateOperations = params.requester.participationOnly
     ? []

@@ -61,7 +61,6 @@ import {
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
-import { resolveClientVoiceRunBinding } from "../../talk/client-voice-session.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
@@ -72,17 +71,6 @@ import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import type { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import type { GatewayRequestContext } from "./types.js";
-
-const steeredRelayConsultLoader = createLazyImportLoader(
-  () => import("../talk/relay/steered-replies.js"),
-);
-
-export async function settleSteeredTalkConsult(runId: string, targetRunId: string): Promise<void> {
-  if (resolveClientVoiceRunBinding(runId) || resolveClientVoiceRunBinding(targetRunId)) {
-    const { settleSteeredRelayConsult } = await steeredRelayConsultLoader.load();
-    await settleSteeredRelayConsult(runId, targetRunId);
-  }
-}
 
 const mediaDocumentContextLoader = createLazyImportLoader(
   () => import("../../media-understanding/file-context.js"),
@@ -619,14 +607,6 @@ export async function finalizeAcceptedChatSendMessageInjection(params: {
         ? finalizedCtx.Timestamp
         : undefined,
   });
-  if (
-    finalization.status === "accepted" &&
-    !finalization.aborted &&
-    params.target.runId &&
-    !context.chatRunState.hasAbortMarker(clientRunId)
-  ) {
-    await settleSteeredTalkConsult(clientRunId, params.target.runId);
-  }
   emitInboundMessageAuditTerminal({
     cfg,
     counts: { tool: 0, block: 0, final: 0 },
