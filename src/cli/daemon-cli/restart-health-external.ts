@@ -102,6 +102,7 @@ export async function waitForGatewayHealthyListener(params: {
       config: probeContext.config,
       configuredProbe,
       expectedListenerPid,
+      requireVerifiedListener: port !== params.port,
       signal: params.signal,
     });
     params.signal?.throwIfAborted();

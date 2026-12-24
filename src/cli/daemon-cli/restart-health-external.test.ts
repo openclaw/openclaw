@@ -109,7 +109,7 @@ it.each([
 it.each([
   { listener: "replacement Gateway", listenerPid: 4300, healthy: true },
   { listener: "another Gateway", listenerPid: 4400, healthy: false },
-  { listener: "unidentified process", listenerPid: undefined, healthy: true },
+  { listener: "unidentified process", listenerPid: undefined, healthy: false },
 ])("checks a changed replacement port held by $listener", async ({ listenerPid, healthy }) => {
   inspectPortUsage.mockImplementation(async (port: number) =>
     port === 19773
@@ -122,7 +122,12 @@ it.each([
 
   expect(snapshot.healthy).toBe(healthy);
   expect(snapshot.portUsage.port).toBe(19773);
-  expect(callGateway).toHaveBeenCalledWith(expect.objectContaining({ localPortOverride: 19773 }));
+  if (healthy) {
+    expect(callGateway).toHaveBeenCalledWith(expect.objectContaining({ localPortOverride: 19773 }));
+  } else {
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(snapshot.probeError).toContain("is not confirmed as the restarted Gateway (pid 4300)");
+  }
 });
 
 it("bounds replacement health after an indefinite previous-owner wait", async () => {

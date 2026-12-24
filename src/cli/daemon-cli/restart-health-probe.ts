@@ -530,6 +530,7 @@ export async function inspectGatewayPortHealth(params: {
   config?: OpenClawConfig;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   expectedListenerPid?: number;
+  requireVerifiedListener?: boolean;
   signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   params.signal?.throwIfAborted();
@@ -564,6 +565,13 @@ export async function inspectGatewayPortHealth(params: {
         listener.pid !== undefined &&
         !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
     );
+  if (heldByAnotherProcess || (params.requireVerifiedListener && !listenerOwnershipVerified)) {
+    return {
+      portUsage,
+      healthy: false,
+      probeError: `The process on port ${params.port} is not confirmed as the restarted Gateway${expectedListenerPid === undefined ? "" : ` (pid ${expectedListenerPid})`}, so no health request was sent.`,
+    };
+  }
   const { reachable, probeError } = await confirmGatewayReachable({
     port: params.port,
     auth: params.auth,
@@ -575,7 +583,7 @@ export async function inspectGatewayPortHealth(params: {
   });
   return {
     portUsage,
-    healthy: reachable && !heldByAnotherProcess,
+    healthy: reachable,
     ...(probeError ? { probeError } : {}),
   };
 }
