@@ -92,7 +92,9 @@ import {
 import { emitSessionsChanged } from "./session-change-event.js";
 import { prepareSessionWorkspace } from "./session-create-project.js";
 
-const steeredRepliesLoader = createLazyImportLoader(() => import("../talk/relay/steered-replies.js"));
+const steeredRepliesLoader = createLazyImportLoader(
+  () => import("../talk/relay/steered-replies.js"),
+);
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
   const {
