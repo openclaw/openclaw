@@ -2,8 +2,10 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { assertSandboxUpgradeProjectFiles } from "../../scripts/perf/sandbox-workspace-upgrade-integrity.mjs";
 import { runNodeScript } from "../helpers/run-node-script.js";
@@ -31,6 +33,40 @@ it("checks every generated project filename and payload", async () => {
   await expect(assertSandboxUpgradeProjectFiles(directory, 12)).rejects.toThrow(
     "Project files changed",
   );
+});
+
+it("counts health responses only after receiving their complete bodies", async () => {
+  const server = createHttpServer((_request, response) => {
+    response.writeHead(200, { "Content-Length": "100" });
+    response.write("partial", () => response.socket?.end());
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("Expected a TCP server address");
+  }
+  const request = once(server, "request");
+  const worker = new Worker(
+    new URL("../../scripts/perf/sandbox-workspace-upgrade-health.mjs", import.meta.url),
+    { workerData: { url: `http://127.0.0.1:${address.port}/healthz`, intervalMs: 10 } },
+  );
+  try {
+    await once(worker, "message");
+    await request;
+    const completed = once(worker, "message");
+    worker.postMessage("stop");
+    const [result] = await completed;
+    expect(result).toMatchObject({
+      type: "complete",
+      samples: [expect.objectContaining({ status: 0, error: expect.any(String) })],
+    });
+  } finally {
+    await worker.terminate();
+    server.closeAllConnections();
+    server.close();
+    await once(server, "close");
+  }
 });
 
 it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(

@@ -26,8 +26,10 @@ The Files client runs in the Gateway's network namespace and records each
 request from dispatch until its response arrives. The native Docker and rootless
 Podman chat timing ends when the run settles. Response history
 is verified outside the timed interval.
-It records both verified package digests and checks a seeded file in every
-managed worktree after each measured sample.
+It records both verified package digests, checks a seeded file in every managed
+worktree, and verifies that each previously running runtime is still running
+after every sample. It compares health latency during first and warm chats
+separately. Health timings include the complete response body.
 
 Before the first run, put this acceptance rule in the PR:
 

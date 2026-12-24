@@ -318,6 +318,9 @@ const key = (i) => `agent:${i < managed ? "main" : "other"}:dashboard:native-adm
 const measuredKeys = [
   ...new Set([key(0), ...Array.from({ length: repetitions }, (_, i) => key(i % managed))]),
 ];
+const activeKeys = [
+  ...new Set([...measuredKeys, ...Array.from({ length: Math.min(4, count) }, (_, i) => key(i))]),
+];
 const until = async (fn, label, timeout = 180_000) => {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -469,6 +472,7 @@ async function measured(name, sessionKey, expected) {
         const r = await fetch(`http://127.0.0.1:${port}/healthz`, {
           signal: AbortSignal.timeout(5000),
         });
+        await r.arrayBuffer();
         health.push({ ms: performance.now() - t, ok: r.ok });
       } catch {
         health.push({ ms: performance.now() - t, ok: false });
@@ -554,7 +558,7 @@ async function reset(saved) {
   }
   try {
     await start(fixtureArm, `refresh-${randomUUID()}`);
-    for (const sessionKey of measuredKeys) {
+    for (const sessionKey of activeKeys) {
       await verifyTurn(sessionKey, await turn(sessionKey));
     }
   } finally {
@@ -567,7 +571,11 @@ async function assertPreserved(saved, retainedIds = []) {
   assertInventory(saved, retainedIds);
   const rows = await list();
   for (const old of saved) {
-    assert.equal(inspect(old.name).Id, old.id, "Private runtime generation changed");
+    const current = inspect(old.name);
+    assert.equal(current.Id, old.id, "Private runtime generation changed");
+    if (old.running) {
+      assert(current.State.Running, "Previously running private runtime stopped");
+    }
     const row = rows.find((x) => x.containerName === old.name);
     assert(row, "Private runtime registration disappeared");
     assert.equal(row.sessionKey, old.sessionKey, "Private runtime session registration changed");
@@ -761,8 +769,9 @@ try {
     const hash = createHash("sha256").update(sessionKey).digest("hex").slice(0, 32);
     const matches = saved.filter(
       (row) =>
-        row.sessionKey.startsWith(`agent:main:required-session:${hash}:workspace:`) ||
-        row.sessionKey.startsWith(`${sessionKey}:workspace:`),
+        row.sessionKey.startsWith(
+          `agent:${sessionKey.split(":")[1]}:required-session:${hash}:workspace:`,
+        ) || row.sessionKey.startsWith(`${sessionKey}:workspace:`),
     );
     assert.equal(matches.length, 1, "Expected one runtime for the measured session");
     return matches[0];
@@ -778,15 +787,7 @@ try {
       engine(["stop", "--time", "2", x.id]);
     }
   }
-  const active = measuredKeys.map(runtimeFor);
-  for (const x of saved) {
-    if (active.length >= Math.min(4, count)) {
-      break;
-    }
-    if (!active.includes(x)) {
-      active.push(x);
-    }
-  }
+  const active = activeKeys.map(runtimeFor);
   for (const x of active) {
     engine(["start", x.id]);
     x.running = true;
@@ -1006,9 +1007,8 @@ for line in sys.stdin:
       warmEngineMs: stats(a.flatMap((x) => x.warm.map((y) => y.engineMs))),
       firstInspects: stats(a.map((x) => x.first.counts.inspect ?? 0)),
       warmInspects: stats(a.flatMap((x) => x.warm.map((y) => y.counts.inspect ?? 0))),
-      healthMs: stats(
-        a.flatMap((x) => [x.first, ...x.warm].flatMap((y) => y.health.map((z) => z.ms))),
-      ),
+      firstHealthMs: stats(a.flatMap((x) => x.first.health.map((y) => y.ms))),
+      warmHealthMs: stats(a.flatMap((x) => x.warm.flatMap((y) => y.health.map((z) => z.ms)))),
     };
     for (const operation of operations) {
       const name = operation[0].toUpperCase() + operation.slice(1);

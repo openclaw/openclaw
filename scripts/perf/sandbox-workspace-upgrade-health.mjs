@@ -19,8 +19,8 @@ while (!controller.signal.aborted) {
   let errorName;
   try {
     const response = await fetch(workerData.url, { signal: AbortSignal.timeout(10_000) });
-    status = response.status;
     await response.arrayBuffer();
+    status = response.status;
   } catch (error) {
     errorName = error instanceof Error ? error.name : "unknown";
   }
