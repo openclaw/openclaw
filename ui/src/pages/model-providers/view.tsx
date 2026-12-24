@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -29,6 +29,7 @@ import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import { DefaultModels } from "./default-models-view.tsx";
+import { HowToStart, type HowToStartAnswer } from "./how-to-start.tsx";
 import { ProviderCatalog } from "./provider-catalog.tsx";
 import {
   ApiKeyInput,
@@ -233,9 +234,42 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
+  const [startAnswer, setStartAnswer] = createSignal<HowToStartAnswer>();
+  let catalogSearch: HTMLInputElement | undefined;
+  // A link to one provider or AI already found on this Gateway skips the question. Once asked, it
+  // stays until a model is selected: a saved sign-in whose first reply failed is not a finished setup.
+  const needsStart = createMemo<boolean>(
+    (asked) =>
+      props.freeProvider !== undefined &&
+      !props.providerQuery &&
+      !props.agentModelRef &&
+      (asked === true || (first() === true && !props.aiAlreadyFound)),
+  );
+  const canAskHowToStart = () => needsStart() && !props.error;
+  const asksHowToStart = createMemo(() => canAskHowToStart() && startAnswer() === undefined);
+  const howToStart = () => (
+    <HowToStart
+      freeProvider={props.freeProvider ?? ""}
+      onAnswer={(answer) => {
+        setStartAnswer(answer);
+        onSettled(() => catalogSearch?.focus({ preventScroll: true }));
+      }}
+      onStartFree={() => props.onStartFree?.()}
+      onDiscover={() => props.onDiscover()}
+    />
+  );
+  const catalogProviders = createMemo(() =>
+    needsStart() && startAnswer() === "api-key"
+      ? props.catalogProviders.filter(
+          (provider) =>
+            provider.apiKeyProviders.length > 0 ||
+            provider.choices.some((choice) => choice.kind === "secret"),
+        )
+      : props.catalogProviders,
+  );
   const catalog = () => (
     <ProviderCatalog
-      providers={props.catalogProviders}
+      providers={catalogProviders()}
       connected={connected()}
       first={first() === true}
       agentLabel={props.credentialAgentLabel}
@@ -247,10 +281,18 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       }
       loading={props.loading}
       providerQuery={props.providerQuery}
-      searchRef={props.catalogSearchRef}
+      searchRef={(element) => {
+        catalogSearch = element;
+        props.catalogSearchRef(element);
+      }}
       onConnect={props.onCatalogConnect}
       onDiscover={props.onDiscover}
       discoverDisabled={props.discoverDisabled}
+      onBack={
+        canAskHowToStart() && startAnswer() !== undefined
+          ? () => setStartAnswer(undefined)
+          : undefined
+      }
     />
   );
   const providerDetails = () => (
@@ -295,7 +337,17 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             </div>
           }
         >
-          <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
+          <For
+            each={
+              asksHowToStart()
+                ? first()
+                  ? [howToStart]
+                  : [howToStart, providerDetails]
+                : first()
+                  ? [catalog, providerDetails]
+                  : [providerDetails, catalog]
+            }
+          >
             {(renderSection) => renderSection()}
           </For>
           {props.providerUsageStalled ? (

@@ -41,7 +41,7 @@ export type ModelSetupPageProps = {
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
-  onFirstRunState?: (state: { unresolved: boolean; detected: boolean }) => void;
+  onFirstRunState?: (state: { unresolved: boolean; detected: boolean; found: boolean }) => void;
   resultsBelow?: boolean;
 };
 
@@ -188,7 +188,7 @@ export function createModelSetup(
   const [detectionIdentity, setDetectionRequest] = createSignal<ModelSetupDetection>();
 
   let feedbackState: ModelSetupActivationState | undefined;
-  let reported = { unresolved: false, detected: false };
+  let reported = { unresolved: false, detected: false, found: false };
 
   function afterRender() {
     if (!connected) {
@@ -208,8 +208,13 @@ export function createModelSetup(
       detected:
         reported.detected ||
         (state.detectionRequest === null && state.pageState.phase !== "loading"),
+      found: state.pageState.phase === "ready" && state.pageState.result.candidates.length > 0,
     };
-    if (next.unresolved !== reported.unresolved || next.detected !== reported.detected) {
+    if (
+      next.unresolved !== reported.unresolved ||
+      next.detected !== reported.detected ||
+      next.found !== reported.found
+    ) {
       reported = next;
       props.onFirstRunState?.(next);
     }

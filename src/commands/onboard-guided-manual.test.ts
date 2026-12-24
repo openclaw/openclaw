@@ -271,4 +271,82 @@ describe("guided provider catalog", () => {
     );
     expect(prompter.note).not.toHaveBeenCalled();
   });
+
+  describe("without AI on this computer", () => {
+    function start(selectValues: string[]) {
+      const prompter = createWizardPrompter({}, { selectValues });
+      const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
+      const refreshSavedCandidates = vi.fn(async () => []);
+      const run = () =>
+        runManualStage({
+          detection: {
+            candidates: [],
+            unavailableCandidates: [],
+            manualProviders: [{ id: "fixture-api-key", label: "Fixture API key" }],
+            authOptions: [
+              {
+                id: "fixture-free",
+                label: "Fixture free models",
+                groupLabel: "Fixture",
+                kind: "oauth",
+                featured: false,
+                free: true,
+              },
+            ],
+            recommendedInstalls: [],
+            workspace: "/tmp/fixture-workspace",
+            setupComplete: false,
+          },
+          refreshSavedCandidates,
+          config: {},
+          workspace: "/tmp/fixture-workspace",
+          runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
+          prompter,
+          activate,
+        });
+      const questions = () => vi.mocked(prompter.select).mock.calls.map(([call]) => call.message);
+      return { prompter, activate, refreshSavedCandidates, run, questions };
+    }
+    const question = "Do you already pay for an AI subscription?";
+    const connected = {
+      ok: true as const,
+      lines: ["Connected"],
+      latencyMs: 1,
+      modelRef: "fixture/model:free",
+    };
+
+    it("starts free, and asks again after a failed reply", async () => {
+      const h = start(["free", "free"]);
+      h.activate
+        .mockResolvedValueOnce({ ok: false, status: "rate_limit", error: "Daily limit reached." })
+        .mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.questions()).toEqual([question, question]);
+      expect(h.activate).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-free" }),
+      );
+      expect(h.refreshSavedCandidates).not.toHaveBeenCalled();
+      const notes = vi.mocked(h.prompter.note).mock.calls.map(([message]) => message);
+      expect(notes[0]).toContain("daily limit");
+      expect(notes[0]).toContain("training");
+      expect(notes[1]).toContain("Fixture free models");
+      expect(notes[1]).toContain("Daily limit reached.");
+    });
+
+    it("lists providers only after the person says they have one", async () => {
+      const h = start(["api-key", "fixture"]);
+      h.activate.mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.questions()).toEqual([question, expect.stringContaining("Model/auth provider")]);
+      expect(h.activate).toHaveBeenCalledWith(
+        expect.objectContaining({ authChoice: "fixture-api-key" }),
+      );
+    });
+
+    it("leaves setup without AI when skipped", async () => {
+      const h = start(["skip"]);
+      await expect(h.run()).resolves.toBeNull();
+      expect(h.activate).not.toHaveBeenCalled();
+    });
+  });
 });

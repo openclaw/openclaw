@@ -332,6 +332,7 @@ export function normalizeProviderAuthChoices(
       groupLabel: normalizeOptionalString(entry.groupLabel),
       groupHint: normalizeOptionalString(entry.groupHint),
       onboardingFeatured: entry.onboardingFeatured === true ? true : undefined,
+      onboardingFree: entry.onboardingFree === true ? true : undefined,
       appGuidedDiscovery: entry.appGuidedDiscovery === true ? true : undefined,
       optionKey: normalizeOptionalString(entry.optionKey),
       cliFlag: normalizeOptionalString(entry.cliFlag),

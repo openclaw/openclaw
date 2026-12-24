@@ -388,6 +388,17 @@ export const zh_CN = {
       savedSignInModelNoProfile: "只输入模型 ID。已保存的登录信息保持不变。",
       savedSignInModelNotFound:
         "未找到此模型。要用已保存的登录尝试其他模型，请在下方选择“{group}”。",
+      howToStart: "您是否已付费订阅 AI 服务？",
+      howToStartSubscription: "是，使用我的订阅",
+      howToStartSubscriptionHint: "ChatGPT、Claude、Copilot 等",
+      howToStartFree: "否，免费开始",
+      howToStartFreeHint: "登录 {provider}，无需银行卡",
+      howToStartApiKey: "我有 API 密钥",
+      howToStartLocal: "在此计算机上运行模型",
+      howToStartSkip: "暂时跳过",
+      freeStartTitle: "免费开始",
+      freeStartDetails:
+        "您将在浏览器中登录 {provider}，无需银行卡。\n免费模型有每日用量限制，部分模型可能会将您的消息用于训练。请勿发送私密内容。\n您可以随时连接订阅或其他提供商。",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",

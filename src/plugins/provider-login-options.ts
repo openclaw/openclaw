@@ -20,6 +20,7 @@ export type ProviderLoginOption = {
   docsUrl?: string;
   kind: "oauth" | "device-code" | "secret";
   featured: boolean;
+  free?: true;
   requiresSetup?: true;
 };
 export type ProviderChannelLoginChoice = {
@@ -195,6 +196,7 @@ export function listProviderLoginOptions(
           docsUrl: choice.docsUrl,
           kind,
           featured: choice.onboardingFeatured === true,
+          ...(choice.onboardingFree ? { free: true as const } : {}),
           ...(choice.credentialOnly !== true ? { requiresSetup: true as const } : {}),
         },
       ];
@@ -251,7 +253,10 @@ export function resolveProviderChannelLoginChoice(
   input: string | undefined,
   params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
 ): ProviderChannelLoginResolution {
-  const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(isEligible);
+  // A free start selects the first model during setup; chat login only saves a connection.
+  const metadata = resolveManifestDeclaredProviderAuthChoices(params).filter(
+    (choice) => isEligible(choice) && !choice.onboardingFree,
+  );
   const choices = metadata.map((choice) => projectChannelChoice(choice, params));
   const raw = input?.trim() ?? "";
   const normalized = normalizeInput(input);

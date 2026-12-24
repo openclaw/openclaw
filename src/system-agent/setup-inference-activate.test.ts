@@ -781,15 +781,23 @@ describe("setup activation credentials and configuration", () => {
     );
   });
 
-  it("reports a saved sign-in whose model is at capacity in one plain sentence", async () => {
+  it.each([
+    [
+      "Selected model is at capacity",
+      "the provider is busy or limiting requests. Wait a few minutes, then try again.",
+    ],
+    [
+      "429 Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+      "your daily limit with this provider is used up. Try again tomorrow, add credits with the provider, or connect another one.",
+    ],
+  ])("reports a saved sign-in whose model answered %s in one plain sentence", async (raw, why) => {
     const setup = await fixture();
-    setup.run.mockRejectedValueOnce(new Error("Selected model is at capacity"));
+    setup.run.mockRejectedValueOnce(new Error(raw));
 
     expect(await setup.activate()).toEqual({
       ok: false,
       status: "rate_limit",
-      error:
-        "Your sign-in is saved. The model check failed because the provider is busy or limiting requests. Wait a few minutes, then try again.",
+      error: `Your sign-in is saved. The model check failed because ${why}`,
       disposition: "rejected-before-promotion",
     });
     expect(setup.readProfile()?.[1]).toMatchObject(credential);

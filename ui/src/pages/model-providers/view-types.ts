@@ -20,6 +20,9 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
     : ModelProvidersOwnerProps[Key];
 } & {
   defaultModels: DefaultModelSelection;
+  freeProvider?: string;
+  aiAlreadyFound?: boolean;
+  onStartFree?: () => void;
   loading: boolean;
   catalogDiscovering: boolean;
   catalogDiscoveryError: string | null;

@@ -11,7 +11,7 @@ import type {
 import { t } from "../wizard/i18n/index.js";
 import { runWizardStepWithBackFromFirstPrompt } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
-import type { AuthChoiceGroup } from "./auth-choice-options.static.js";
+import { CORE_AUTH_CHOICE_OPTIONS, type AuthChoiceGroup } from "./auth-choice-options.static.js";
 
 type ActivateSetupInference =
   typeof import("../system-agent/setup-inference.js").activateSetupInference;
@@ -26,6 +26,35 @@ const SETUP_FAILURE_REASON_KEYS: Record<SetupInferenceFailureStatus, string> = {
   unknown: "wizard.guided.failureUnknown",
 };
 
+type HowToStart = "subscription" | "free" | "api-key" | "local" | "skip";
+
+async function promptHowToStart(
+  prompter: WizardPrompter,
+  detection: SetupInferenceDetection,
+  freeProvider: string,
+): Promise<HowToStart> {
+  return await prompter.select<HowToStart>({
+    message: t("wizard.guided.howToStart"),
+    options: [
+      {
+        value: "subscription",
+        label: t("wizard.guided.howToStartSubscription"),
+        hint: t("wizard.guided.howToStartSubscriptionHint"),
+      },
+      {
+        value: "free",
+        label: t("wizard.guided.howToStartFree"),
+        hint: t("wizard.guided.howToStartFreeHint", { provider: freeProvider }),
+      },
+      { value: "api-key", label: t("wizard.guided.howToStartApiKey") },
+      ...(detection.prepareOptions?.length
+        ? [{ value: "local" as const, label: t("wizard.guided.howToStartLocal") }]
+        : []),
+      { value: "skip", label: t("wizard.guided.howToStartSkip") },
+    ],
+  });
+}
+
 export async function runManualStage(params: {
   detection: SetupInferenceDetection;
   refreshSavedCandidates?: () => Promise<SetupInferenceCandidate[]>;
@@ -39,6 +68,9 @@ export async function runManualStage(params: {
   const candidatesByKind = new Map(detection.candidates.map((entry) => [entry.kind, entry]));
   const savedRetryKinds = new Set<SetupInferenceCandidate["kind"]>();
   const { promptAuthChoiceGrouped } = await import("./auth-choice-prompt.js");
+  const freeOption = detection.authOptions.find((option) => option.free);
+  const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
+  let askHowToStart = freeOption !== undefined && detection.candidates.length === 0;
   while (true) {
     const candidates = Array.from(candidatesByKind.values());
     const detectedOptions = candidates.map((candidate) => ({
@@ -59,14 +91,52 @@ export async function runManualStage(params: {
           },
         ]
       : [];
-    const choice = await promptAuthChoiceGrouped({
-      prompter: params.prompter,
-      includeSkip: true,
-      assistantVisibleOnly: false,
-      additionalGroups,
-      config: params.config,
-      workspaceDir: params.workspace,
-    });
+    const pickProvider = (prompter: WizardPrompter, allowedChoices?: ReadonlySet<string>) =>
+      promptAuthChoiceGrouped({
+        prompter,
+        includeSkip: true,
+        assistantVisibleOnly: false,
+        additionalGroups,
+        config: params.config,
+        workspaceDir: params.workspace,
+        ...(allowedChoices ? { allowedChoices } : {}),
+      });
+    let choice: string;
+    let startingFree = false;
+    if (askHowToStart && freeOption) {
+      const start = await promptHowToStart(params.prompter, detection, freeProvider);
+      if (start === "skip") {
+        return null;
+      }
+      if (start === "free") {
+        startingFree = true;
+        choice = freeOption.id;
+        await params.prompter.note(
+          t("wizard.guided.freeStartDetails", { provider: freeProvider }),
+          t("wizard.guided.freeStartTitle"),
+        );
+      } else {
+        const allowedChoices =
+          start === "api-key"
+            ? new Set([
+                ...detection.manualProviders.map((option) => option.id),
+                ...CORE_AUTH_CHOICE_OPTIONS.map((option) => option.value),
+              ])
+            : start === "local"
+              ? new Set(detection.prepareOptions?.map((option) => option.id))
+              : undefined;
+        const picked = await runWizardStepWithBackFromFirstPrompt(
+          params.prompter,
+          async (stepPrompter) => await pickProvider(stepPrompter, allowedChoices),
+        );
+        if (picked.status === "back") {
+          continue;
+        }
+        choice = picked.value;
+      }
+    } else {
+      choice = await pickProvider(params.prompter);
+    }
 
     if (choice === "skip") {
       return null;
@@ -145,13 +215,15 @@ export async function runManualStage(params: {
     }
     if (candidate?.kind.startsWith("saved-auth:")) {
       savedRetryKinds.add(candidate.kind);
-    } else if (!candidate && params.refreshSavedCandidates) {
+    } else if (!candidate && !startingFree && params.refreshSavedCandidates) {
       const saved = await params.refreshSavedCandidates();
       for (const entry of saved) {
         candidatesByKind.set(entry.kind, entry);
         savedRetryKinds.add(entry.kind);
       }
     }
+    // A failed free start returns to the question; other failures keep the saved sign-in list.
+    askHowToStart = startingFree;
     const canChangeSavedModel = Array.from(candidatesByKind.values()).some(
       (entry) => savedRetryKinds.has(entry.kind) && !entry.modelTarget,
     );
@@ -159,7 +231,7 @@ export async function runManualStage(params: {
       await import("../agents/embedded-agent-helpers/error-text.js");
     await params.prompter.note(
       t("wizard.guided.testFailure", {
-        label: candidate?.label ?? choice,
+        label: candidate?.label ?? (startingFree ? freeOption?.label : undefined) ?? choice,
         reason: t(SETUP_FAILURE_REASON_KEYS[result.status]),
         detail: canChangeSavedModel
           ? result.error.replace(

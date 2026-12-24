@@ -390,6 +390,17 @@ export const zh_TW = {
       savedSignInModelNoProfile: "只輸入模型 ID。已儲存的登入資訊保持不變。",
       savedSignInModelNotFound:
         "找不到此模型。若要用已儲存的登入嘗試其他模型，請在下方選擇「{group}」。",
+      howToStart: "您是否已付費訂閱 AI 服務？",
+      howToStartSubscription: "是，使用我的訂閱",
+      howToStartSubscriptionHint: "ChatGPT、Claude、Copilot 等",
+      howToStartFree: "否，免費開始",
+      howToStartFreeHint: "登入 {provider}，無需信用卡",
+      howToStartApiKey: "我有 API 金鑰",
+      howToStartLocal: "在這台電腦上執行模型",
+      howToStartSkip: "暫時略過",
+      freeStartTitle: "免費開始",
+      freeStartDetails:
+        "您將在瀏覽器中登入 {provider}，無需信用卡。\n免費模型有每日用量限制，部分模型可能會將您的訊息用於訓練。請勿傳送私密內容。\n您可以隨時連接訂閱或其他供應商。",
       foundNothing: "未在此機器上偵測到既有 AI 存取方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "建議安裝",

@@ -147,10 +147,16 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               : `${model.provider}/${model.id}`,
           }));
         const recommended = signInModel && normalizeAgentModelRefForConfig(signInModel);
+        const signedInModel = usable.find(
+          ({ ref }) => normalizeAgentModelRefForConfig(ref) === recommended,
+        );
+        if (choice.onboardingFree && !signedInModel) {
+          throw new ProviderCredentialsSavedError(
+            `Your sign-in was saved, but ${choice.groupLabel ?? choice.choiceLabel} has no free model available right now. Try again in a few minutes, or connect another provider.`,
+          );
+        }
         const first =
-          usable.find(({ ref }) => normalizeAgentModelRefForConfig(ref) === recommended) ??
-          usable.find(({ model }) => model.recommended === true) ??
-          usable[0];
+          signedInModel ?? usable.find(({ model }) => model.recommended === true) ?? usable[0];
         if (!first) {
           context.logGateway.info(
             `${choice.choiceLabel}: sign-in saved; the account lists no available model to select`,

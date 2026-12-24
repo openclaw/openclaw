@@ -22,6 +22,7 @@ export type SetupInferenceAuthOption = SetupInferenceOptionPresentation & {
   actionLabel?: string;
   kind: "oauth" | "device-code" | "install" | "custom";
   featured: boolean;
+  free?: true;
   groupLabel?: string;
 };
 
@@ -181,6 +182,7 @@ export function listSetupInferenceAuthOptions(
         : {}),
       kind: choice.appGuidedAuth ?? "install",
       featured: choice.onboardingFeatured === true,
+      ...(choice.onboardingFree ? { free: true as const } : {}),
     }),
   });
 }

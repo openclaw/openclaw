@@ -367,6 +367,28 @@ describe("models.authLogin ownership", () => {
     );
   });
 
+  it("a free start never selects a model its sign-in did not return", async () => {
+    const h = harness();
+    hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
+    hooks.login.mockResolvedValueOnce({ ...result, defaultModel: "fixture/gone:free" });
+    hooks.catalog.mockResolvedValue({
+      models: [
+        { provider: "fixture", id: "paid", name: "Paid", available: true, recommended: true },
+      ],
+    });
+    await h.invoke("models.authLogin", {
+      sessionId: "login",
+      authChoice: "fixture/fixture-device",
+      selectModel: true,
+    });
+    expect(await h.next()).toMatchObject({
+      done: true,
+      status: "error",
+      error: expect.stringContaining("no free model available right now"),
+    });
+    expect(hooks.activate).not.toHaveBeenCalled();
+  });
+
   it.for(["cancel", "choose another model"] as const)(
     "does not activate the sign-in model if the operator chooses to %s during discovery",
     async (action, { signal }) => {

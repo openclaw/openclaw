@@ -278,6 +278,7 @@ export const SystemAgentSetupDetectResultSchema = closedObject({
         website: Type.Optional(SetupInferenceHttpsUrl),
         kind: stringLiteralUnion(["oauth", "device-code", "install", "custom"]),
         featured: Type.Boolean(),
+        free: Type.Optional(withSince("2026.12", Type.Literal(true))),
       }),
     ),
   ),

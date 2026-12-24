@@ -61,6 +61,28 @@ describe("provider login choices", () => {
     expect(options[0]).not.toHaveProperty("requiresSetup");
   });
 
+  it("labels a free start for setup without making chat login ambiguous", () => {
+    const signIn = choice({ choiceId: "browser", methodId: "oauth", appGuidedAuth: "oauth" });
+    const free = choice({
+      choiceId: "free",
+      methodId: "free",
+      appGuidedAuth: "oauth",
+      channelLogin: undefined,
+      onboardingFree: true,
+    });
+    const options = listProviderLoginOptions([signIn, free]);
+    expect(options.filter((option) => option.free).map((option) => option.id)).toEqual([
+      "demo/free",
+    ]);
+    declarations.read.mockReturnValue([signIn, free]);
+    for (const input of ["demo", "oauth/demo/demo"]) {
+      expect(resolveProviderChannelLoginChoice(input)).toMatchObject({
+        status: "resolved",
+        choice: { choiceId: "browser" },
+      });
+    }
+  });
+
   it("orders login methods without mutating declarations", () => {
     const choices = Object.freeze([
       choice({

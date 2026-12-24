@@ -135,6 +135,10 @@ describe("failover user copy", () => {
     `400 ${JSON.stringify({ error: { type: "invalid_request_error", message }, request_id: "req_prompt_size_canary", details: "x".repeat(size) })}`;
   it.each([
     ["Weekly usage limit exhausted; resets 2026-10-20 00:00:00 UTC.", false],
+    [
+      "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day",
+      true,
+    ],
     ["您已达到每周/每月使用上限，您的限额将在 2026-10-20 00:00:00 重置。", true],
   ])("extracts quota reset guidance: %s (structured=%s)", (message, structured) => {
     const raw = structured

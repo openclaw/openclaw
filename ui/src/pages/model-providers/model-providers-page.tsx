@@ -4,7 +4,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { modelCatalogRef } from "./data.ts";
-import { buildLoginProviders } from "./login-providers.ts";
+import { buildLoginProviders, type LoginProvider } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
 import type { ModelProvidersRouteData } from "./route.ts";
@@ -57,7 +57,11 @@ export function ModelProvidersContent(props: {
     />
   );
   const [firstRunDiscovery, setFirstRunDiscovery] = createSignal(false);
-  const [firstRunState, setFirstRunState] = createSignal({ unresolved: false, detected: false });
+  const [firstRunState, setFirstRunState] = createSignal({
+    unresolved: false,
+    detected: false,
+    found: false,
+  });
   const resultsBelow = createMemo<boolean | undefined>((placed) => {
     if (placed !== undefined) {
       return placed;
@@ -95,6 +99,27 @@ export function ModelProvidersContent(props: {
       allowQuickApiKey: true,
     }),
   );
+  const freeStart = createMemo(() => {
+    for (const group of catalogProviders()) {
+      const choice = group.choices.find((entry) => entry.free);
+      if (choice) {
+        return { ...group, choices: [choice], apiKeyProviders: [] };
+      }
+    }
+    return undefined;
+  });
+  const connect = (group: LoginProvider | undefined) => {
+    const { login } = props.controller;
+    if (
+      group &&
+      current().props.canMutate &&
+      !login.busy &&
+      !firstRunState().unresolved &&
+      !login.enter(group)
+    ) {
+      void login.open(group.authProviders, { select: group.id });
+    }
+  };
   const connectableProviders = createMemo(
     () => new Set(catalogProviders().flatMap((group) => group.authProviders)),
   );
@@ -135,19 +160,12 @@ export function ModelProvidersContent(props: {
               providers.has(card.id) || card.credentialProviderIds.some((id) => providers.has(id))
             );
           }}
-          onCatalogConnect={(providerId) => {
-            const { login } = props.controller;
-            const group = catalogProviders().find((entry) => entry.id === providerId);
-            if (
-              group &&
-              current().props.canMutate &&
-              !login.busy &&
-              !firstRunState().unresolved &&
-              !login.enter(group)
-            ) {
-              void login.open(group.authProviders, { select: group.id });
-            }
-          }}
+          onCatalogConnect={(providerId) =>
+            connect(catalogProviders().find((entry) => entry.id === providerId))
+          }
+          freeProvider={freeStart()?.label}
+          aiAlreadyFound={resultsBelow() === false && firstRunState().found}
+          onStartFree={() => connect(freeStart())}
           onDiscover={() =>
             props.firstRun ? setFirstRunDiscovery(true) : current().props.onDiscover()
           }

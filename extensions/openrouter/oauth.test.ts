@@ -7,7 +7,7 @@ import * as oauthRuntime from "openclaw/plugin-sdk/provider-oauth-runtime";
 import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createOpenRouterOAuthAuthMethod } from "./oauth.js";
+import { createOpenRouterFreeAuthMethod, createOpenRouterOAuthAuthMethod } from "./oauth.js";
 
 const REDIRECT = "http://localhost:3000/openrouter-oauth/callback";
 const AUTH = "https://openrouter.ai/auth";
@@ -242,4 +242,21 @@ it("completes local sign-in from paste when the loopback receives no request", a
   expect(text).toHaveBeenCalledOnce();
   expect(openUrl).toHaveBeenCalledOnce();
   expect(requestBody().code).toBe("AUTHCODE");
+});
+
+it.each([
+  ["serving", () => Response.json({ data: { endpoints: [{ status: 0 }] } }), "z-ai/glm-5.3:free"],
+  ["down", () => Response.json({ data: { endpoints: [{ status: -5 }] } }), "free"],
+  ["withdrawn", () => Response.json({ error: { code: 404 } }, { status: 404 }), "free"],
+  ["unreachable", () => Promise.reject(new Error("offline")), "free"],
+] as const)("starts free when the first-choice model is %s", async (_state, status, model) => {
+  fetchImpl
+    .mockResolvedValueOnce(Response.json({ key: "fixture-key" }))
+    .mockImplementationOnce(async () => await status());
+  const result = await createOpenRouterFreeAuthMethod().run(context().ctx);
+  const modelRef = `openrouter/${model}`;
+  expect(result.defaultModel).toBe(modelRef);
+  expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary: modelRef });
+  expect(result.profiles).toMatchObject([{ credential: { key: "fixture-key" } }]);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });

@@ -17,7 +17,12 @@ import {
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { applyOpenrouterConfig, OPENROUTER_DEFAULT_MODEL_REF } from "./onboard.js";
+import {
+  applyOpenrouterConfig,
+  applyOpenrouterFreeConfig,
+  OPENROUTER_DEFAULT_MODEL_REF,
+} from "./onboard.js";
+import { OPENROUTER_BASE_URL } from "./provider-defaults.js";
 
 const PROVIDER_ID = "openrouter";
 const OPENROUTER_OAUTH_METHOD_ID = "oauth";
@@ -33,6 +38,11 @@ const OPENROUTER_OAUTH_TIMEOUT_MS = 5 * 60 * 1000;
 const OPENROUTER_OAUTH_FETCH_TIMEOUT_MS = 30 * 1000;
 const OPENROUTER_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const OPENROUTER_OAUTH_PROFILE_ID = "openrouter:default";
+
+// OpenRouter lists this model's host as keeping no prompts and not training on them.
+const OPENROUTER_FREE_MODEL_ID = "z-ai/glm-5.3:free";
+const OPENROUTER_FREE_ROUTER_REF = "openrouter/free";
+const OPENROUTER_FREE_MODEL_CHECK_TIMEOUT_MS = 5 * 1000;
 
 type OpenRouterOAuthKeyResult = {
   key: string;
@@ -236,5 +246,66 @@ export function createOpenRouterOAuthAuthMethod(): ProviderAuthMethod {
       onboardingFeatured: true,
     },
     run: loginOpenRouterOAuth,
+  };
+}
+
+async function resolveOpenRouterFreeModelRef(ctx: ProviderAuthContext): Promise<string> {
+  const timeout = AbortSignal.timeout(OPENROUTER_FREE_MODEL_CHECK_TIMEOUT_MS);
+  try {
+    const { response, release } = await fetchWithSsrFGuard({
+      url: `${OPENROUTER_BASE_URL}/models/${OPENROUTER_FREE_MODEL_ID}/endpoints`,
+      init: {
+        headers: { Accept: "application/json" },
+        signal: ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout,
+      },
+      mode: "trusted_env_proxy",
+      auditContext: "openrouter.free-model",
+    });
+    try {
+      const body: unknown = response.ok
+        ? await readProviderJsonResponse(response, "OpenRouter free model status")
+        : undefined;
+      const data = isRecord(body) && isRecord(body.data) ? body.data : undefined;
+      // Status 0 is serving; OpenRouter reports outages as negative values.
+      const serving =
+        Array.isArray(data?.endpoints) &&
+        data.endpoints.some((endpoint) => isRecord(endpoint) && endpoint.status === 0);
+      return serving ? `${PROVIDER_ID}/${OPENROUTER_FREE_MODEL_ID}` : OPENROUTER_FREE_ROUTER_REF;
+    } finally {
+      await release();
+    }
+  } catch {
+    ctx.signal?.throwIfAborted();
+    return OPENROUTER_FREE_ROUTER_REF;
+  }
+}
+
+async function loginOpenRouterFree(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
+  const result = await loginOpenRouterOAuth(ctx);
+  const modelRef = await resolveOpenRouterFreeModelRef(ctx);
+  return {
+    ...result,
+    configPatch: applyOpenrouterFreeConfig(ctx.config, modelRef),
+    defaultModel: modelRef,
+  };
+}
+
+export function createOpenRouterFreeAuthMethod(): ProviderAuthMethod {
+  return {
+    id: "free",
+    label: "OpenRouter free models",
+    hint: "Browser sign-in, no card needed",
+    kind: "oauth",
+    wizard: {
+      choiceId: "openrouter-free",
+      choiceLabel: "OpenRouter free models",
+      choiceHint: "Browser sign-in, no card needed",
+      groupId: PROVIDER_ID,
+      groupLabel: "OpenRouter",
+      groupHint: "OAuth or API key",
+      methodId: "free",
+      onboardingScopes: ["text-inference"],
+    },
+    run: loginOpenRouterFree,
   };
 }

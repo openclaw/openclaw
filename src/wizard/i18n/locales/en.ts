@@ -403,6 +403,17 @@ export const en = {
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
       savedSignInModelNotFound:
         'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
+      howToStart: "Do you already pay for an AI subscription?",
+      howToStartSubscription: "Yes, use my subscription",
+      howToStartSubscriptionHint: "ChatGPT, Claude, Copilot and others",
+      howToStartFree: "No, start free",
+      howToStartFreeHint: "{provider} sign-in, no card needed",
+      howToStartApiKey: "I have an API key",
+      howToStartLocal: "Run a model on this computer",
+      howToStartSkip: "Skip for now",
+      freeStartTitle: "Start free",
+      freeStartDetails:
+        "You will sign in to {provider} in your browser. No card is needed.\nFree models have a daily limit, and some may use your messages for training. Avoid sending anything private.\nYou can connect a subscription or another provider at any time.",
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
