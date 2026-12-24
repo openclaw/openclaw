@@ -11,6 +11,7 @@ import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
+import { startCliHookExecution } from "./turn-admission.js";
 import type { RunCliAgentParams } from "./types.js";
 
 export async function runCliBeforeAgentReply(
@@ -39,10 +40,7 @@ export async function runCliBeforeAgentReply(
             ...buildAgentHookContextIdentityFields(params),
           },
           onDispatch: async () => {
-            if (params.onCommandStart) {
-              await params.onCommandStart();
-              assertCurrent?.();
-            }
+            await startCliHookExecution(params, assertCurrent);
             params.onExecutionPhase?.({
               phase: "before_agent_reply",
               provider: params.provider,

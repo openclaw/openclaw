@@ -33,6 +33,25 @@ import {
 } from "./run-diagnostics.js";
 import type { RunCliAgentParams } from "./types.js";
 
+function markStarted(operation: RunCliAgentParams["replyOperation"]): void {
+  if (operation) {
+    markReplyOperationExecutionStarted(operation);
+    if (operation.phase === "queued") {
+      operation.setPhase("running");
+    }
+  }
+}
+
+export async function startCliHookExecution(
+  params: RunCliAgentParams,
+  assertCurrent = params.assertCurrent,
+): Promise<void> {
+  await params.onCommandStart?.();
+  params.abortSignal?.throwIfAborted();
+  assertCurrent?.();
+  markStarted(params.replyOperation);
+}
+
 export async function runWithCliTurn(
   paramsInput: RunCliAgentParams,
   run: (
@@ -94,14 +113,6 @@ export async function runWithCliTurn(
             : undefined,
         });
       const ownedDiagnostics = diagnosticOwner !== params.diagnosticOwner;
-      const markStarted = () => {
-        if (operation) {
-          markReplyOperationExecutionStarted(operation);
-          if (operation.phase === "queued") {
-            operation.setPhase("running");
-          }
-        }
-      };
       const admittedParams: RunCliAgentParams = {
         ...params,
         diagnosticOwner,
@@ -111,12 +122,12 @@ export async function runWithCliTurn(
       if (isClaudeCliBackend(params.provider)) {
         admittedParams.onExecutionPhase = (info) => {
           if (info.phase === "process_spawned") {
-            markStarted();
+            markStarted(operation);
           }
           params.onExecutionPhase?.(info);
         };
       } else {
-        markStarted();
+        markStarted(operation);
       }
       const caller = getGatewayToolCallerIdentity();
       try {

@@ -69,7 +69,7 @@ import type { ClaudeCliRunDiagnosticLifecycle } from "./cli-runner/run-diagnosti
 import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
-import { runWithCliTurn } from "./cli-runner/turn-admission.js";
+import { runWithCliTurn, startCliHookExecution } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
 import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
@@ -843,8 +843,10 @@ async function runPreparedCliAgentOwned(
     const gateImages = inspectedForkImages?.length
       ? [...inspectedForkImages, ...(promptImages ?? [])]
       : promptImages;
-    if (params.beforePrompt && hookRunner?.hasHooks("before_agent_run")) {
-      await params.beforePrompt();
+    const gateContext = buildAgentHookContext(hookContext);
+    if (hookRunner?.hasHooks("before_agent_run", gateContext)) {
+      await params.beforePrompt?.();
+      await startCliHookExecution(params);
     }
     const block = await runBeforeAgentRunGate(
       hookRunner,
@@ -858,7 +860,7 @@ async function runPreparedCliAgentOwned(
         senderId: params.senderId ?? undefined,
         senderIsOwner: params.senderIsOwner,
       },
-      buildAgentHookContext(hookContext),
+      gateContext,
     );
     if (block) {
       return finishBlockedRun(block.message, block.blockedBy);

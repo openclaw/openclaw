@@ -78,7 +78,7 @@ function occupiedSlots(): number {
   return liveSessions.size + starting.size + retiredSessionCleanup.size;
 }
 
-function hasFreeSlot(foreground: boolean): boolean {
+function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
   const host = getGatewayResourceProfile();
   const total = host
     ? Math.min(
@@ -88,24 +88,33 @@ function hasFreeSlot(foreground: boolean): boolean {
       )
     : BASE_LIVE_SESSIONS;
   const limit = Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
-  return occupiedSlots() < limit;
+  if (occupiedSlots() >= limit) {
+    return false;
+  }
+  starting.add(signal);
+  return true;
 }
 
 function admitWaitingStarts(): void {
   while (waiters.length > 0) {
-    const index = waiters.findIndex((entry) => entry.foreground);
-    if (!hasFreeSlot(index !== -1)) {
+    const index = Math.max(
+      0,
+      waiters.findIndex((entry) => entry.foreground),
+    );
+    const next = waiters[index];
+    if (!next || next.signal.aborted) {
+      waiters.splice(index, 1);
+      continue;
+    }
+    if (!tryReserveSlot(next.signal, next.foreground)) {
       if (retiredSessionCleanup.size < waiters.length) {
         const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
         idle?.handle.close("idle");
       }
       return;
     }
-    const [next] = waiters.splice(Math.max(0, index), 1);
-    if (next && !next.signal.aborted) {
-      starting.add(next.signal);
-      next.ready.resolve();
-    }
+    waiters.splice(index, 1);
+    next.ready.resolve();
   }
 }
 
@@ -119,8 +128,7 @@ export async function prepareCliLiveSessionStart(
     return;
   }
   const foreground = isForegroundStart(context);
-  if (waiters.length === 0 && hasFreeSlot(foreground)) {
-    starting.add(signal);
+  if (waiters.length === 0 && tryReserveSlot(signal, foreground)) {
     return ensureCliLiveSessionMemory(context, signal);
   }
   const instance = context.params.admittedRunContext.operationalRunInstance;
@@ -306,6 +314,23 @@ function availableCliMemoryBytes(): number {
     : free;
 }
 
+function minimumFreeBytes(context: PreparedCliRunContext): number {
+  const minFreeMiB =
+    context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
+    DEFAULT_MIN_FREE_MEMORY_MIB;
+  return minFreeMiB * 1024 ** 2;
+}
+
+function assertLaunchMemory(context: PreparedCliRunContext, minFreeBytes: number): void {
+  if (minFreeBytes > 0 && availableCliMemoryBytes() < minFreeBytes) {
+    throw createCapacityError(
+      context,
+      "Host memory is too low for another CLI live session.",
+      CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+    );
+  }
+}
+
 export async function ensureCliLiveSessionMemory(
   context: PreparedCliRunContext,
   signal: AbortSignal,
@@ -313,13 +338,10 @@ export async function ensureCliLiveSessionMemory(
   if (liveSessions.has(buildCliLiveSessionKey(context))) {
     return;
   }
-  const minFreeMiB =
-    context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
-    DEFAULT_MIN_FREE_MEMORY_MIB;
-  if (minFreeMiB === 0) {
+  const minFreeBytes = minimumFreeBytes(context);
+  if (minFreeBytes === 0) {
     return;
   }
-  const minFreeBytes = minFreeMiB * 1024 ** 2;
   for (const record of Array.from(liveSessions.values())) {
     if (!record.handle.isIdle()) {
       continue;
@@ -332,13 +354,7 @@ export async function ensureCliLiveSessionMemory(
     );
     await racePromiseWithAbortSignal(closeRecord(record, "idle"), signal);
   }
-  if (availableCliMemoryBytes() < minFreeBytes) {
-    throw createCapacityError(
-      context,
-      "Host memory is too low for another CLI live session.",
-      CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
-    );
-  }
+  assertLaunchMemory(context, minFreeBytes);
 }
 
 export function acceptsCliLiveSession(context: PreparedCliRunContext): boolean {
@@ -365,6 +381,7 @@ export function createCliLiveSessionCapability(params: {
   onSlotWait?: (waiting: boolean) => void;
 }): CliBackendLiveSessionCapability {
   const ownerKey = buildCliLiveSessionKey(params.context);
+  const admittedWarmSession = liveSessions.has(ownerKey);
   let startedHandle: CliBackendLiveSessionHandle | undefined;
   const context = params.context;
   const managedGrant = context.preparedBackend.mcpClientGrantCapture;
@@ -534,6 +551,17 @@ export function createCliLiveSessionCapability(params: {
         Array.from(liveSessions.values()).some((record) => record.handle === handle)
       ) {
         throw new Error("CLI live session registration does not match its admitted owner.");
+      }
+      if (!starting.has(params.abortSignal) && (admittedWarmSession || startedHandle)) {
+        if (!tryReserveSlot(params.abortSignal, isForegroundStart(context))) {
+          throw createSessionLimitError(context);
+        }
+        try {
+          assertLaunchMemory(context, minimumFreeBytes(context));
+        } catch (error) {
+          finishCliLiveSessionTurn(params.abortSignal);
+          throw error;
+        }
       }
       if (!starting.delete(params.abortSignal)) {
         throw new Error("CLI live session registration requires a reserved slot.");

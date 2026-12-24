@@ -1,5 +1,15 @@
 import path from "node:path";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  assert,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import {
@@ -17,6 +27,8 @@ import { captureGuardedFetchRequestAuthority } from "../infra/net/fetch-request-
 import { withBeforeAgentReplyObserver } from "../plugins/before-agent-reply.js";
 import { readClaimingHookAdmission } from "../plugins/hook-claim-admission.js";
 import type { HookRunner } from "../plugins/hooks.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -511,15 +523,17 @@ describe("runCliAgent before_agent_reply seam", () => {
       decision: { outcome: "block", reason: "test policy", message: "Blocked by policy." },
     });
 
+    const onCommandStart = vi.fn(async () => {});
     const handedOff = vi.fn();
     const beforePrompt = async () => {
       await Promise.resolve();
       handedOff();
     };
     await expect(
-      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt }),
+      runCliAgent({ userTurnTranscriptRecorder: recorder, beforePrompt, onCommandStart }),
     ).resolves.toMatchObject({ meta: { livenessState: "blocked" } });
     expect(handedOff).toHaveBeenCalledBefore(beforeRunMock);
+    expect(onCommandStart).toHaveBeenCalledBefore(beforeRunMock);
 
     expect(executeMock).not.toHaveBeenCalled();
     expect(authFailureMock).not.toHaveBeenCalled();
@@ -593,6 +607,34 @@ describe("runCliAgent before_agent_reply seam", () => {
 
     expect(prepareMock).not.toHaveBeenCalled();
     expect(executeMock).not.toHaveBeenCalled();
+  });
+
+  it("records execution when Stop interrupts a Claude reply hook before provider launch", async () => {
+    const abort = new AbortController();
+    const reason = new DOMException("stopped during hook", "AbortError");
+    hasHooksMock.mockImplementation((name) => name === "before_agent_reply");
+    await withSessionTurn(
+      { sessionId: runParams.sessionId, sessionKey: runParams.sessionKey },
+      async (operation) => {
+        assert(operation);
+        const dispatched = vi.fn();
+        replyMock.mockImplementationOnce(async () => {
+          dispatched(hasReplyOperationExecutionStarted(operation));
+          abort.abort(reason);
+          return undefined;
+        });
+        await expect(
+          runCliAgent({
+            provider: "claude-cli",
+            trigger: "user",
+            replyOperation: operation,
+            abortSignal: abort.signal,
+          }),
+        ).rejects.toBe(reason);
+        expect(dispatched).toHaveBeenCalledExactlyOnceWith(true);
+        expect(executeMock).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it("lets before_agent_reply claim cron runs before the CLI subprocess is invoked", async () => {

@@ -242,6 +242,22 @@ describe("generic plugin-owned live session registry", () => {
     expect(hasCliLiveSession(identity)).toBe(false);
   });
 
+  it("lets a backend directly replace a warm handle only after cleanup releases its slot", async () => {
+    const original = await registeredOwner({ deferExit: true });
+    const next = await createOwner({ sessionId: original.sessionId });
+    await next.reserve();
+    expect(next.capability.current()).toBe(original.session);
+    original.capability.remove(original.session);
+    try {
+      expect(() => next.register()).toThrow("cleanup has not settled");
+    } finally {
+      original.exited.resolve();
+      await closeCliLiveSession(original.context, "restart");
+    }
+    next.register();
+    expect(next.capability.current()).toBe(next.session);
+  });
+
   it("reports only a process an earlier turn started as reused", async () => {
     const startedReused = vi.fn();
     const original = await createOwner({ onProcessReused: startedReused });
