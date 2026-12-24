@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
@@ -9,6 +10,7 @@ import {
   appendSessionTranscriptReport,
   loadExactSessionEntryReadOnly,
   loadTranscriptEvents,
+  replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
 import { decideChannelOwnerPrincipal } from "../../../gateway/operator-admission.js";
 import { captureChannelOperatorRunAuthority } from "../../../gateway/operator-run-authority.js";
@@ -27,6 +29,7 @@ import {
 } from "../../../process/gateway-work-admission.js";
 import { sessionControllerMailboxes } from "../../../sessions/session-controller.mailbox.js";
 import { createSubagentRunParams } from "../../subagent-test-fixtures.test-helpers.js";
+import { maybeWakeRequesterAfterAllChildrenSettled } from "../announce/subagent-announce.requester-settle-wake.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import type { GatewayRequest } from "./subagent-registry.lifecycle-fixture.test-support.js";
@@ -62,6 +65,82 @@ export function registerRequesterRestartDeliveryTests<Response>({
   | "createGatewayContext"
   | "getLifecycleHandler"
 > & { callGatewayMock: Mock<(request: GatewayRequest) => Promise<Response>> }): void {
+  it.each([
+    { reason: "stopped", deferred: false },
+    { reason: "restart-interrupted", deferred: false },
+    { reason: "stopped", deferred: true },
+    { reason: "restart-interrupted", deferred: true },
+  ])(
+    "recovers a saved child wake once only for a resumable parent ($reason, deferred=$deferred)",
+    async ({ reason, deferred }) => {
+      const { sessionStore, sessionStorePath } = getFixture();
+      const requesterRunId = "parent-before-restart";
+      const child = visibleChild("saved-wake");
+      const childSessionIdentity = await prepareChildSession(child.childSessionKey, "sess-child");
+      const parent = {
+        ...sessionStore[requesterSessionKey]!,
+        status: "killed" as const,
+        abortedLastRun: true,
+        lastRunId: requesterRunId,
+        resumeAfterRestart:
+          reason === "restart-interrupted" ? { sourceRunId: requesterRunId } : undefined,
+      };
+      sessionStore[requesterSessionKey] = parent;
+      await replaceSessionEntry(
+        { storePath: sessionStorePath, sessionKey: requesterSessionKey },
+        parent,
+      );
+      await registry.addSubagentRunForTests({
+        ...child,
+        childAgentId: "main",
+        childSessionIdentity,
+        requesterSessionKey,
+        requesterAgentId: "main",
+        completionRequesterSessionId: parent.sessionId,
+        endedAt: Date.now(),
+        outcome: { status: "ok" },
+        completion: { required: true, resultText: "Saved child result" },
+        delivery: { status: "delivered" },
+        cleanupCompletedAt: Date.now(),
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          requesterYieldBatch: true,
+          requesterRunId,
+          batchRunIds: [child.runId],
+          rearmGeneration: 1,
+        },
+      });
+      const context = createGatewayContext();
+      bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
+      await registry.initSubagentRegistry();
+      expect(loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake).toBeDefined();
+      const capacity = deferred ? createDeferred() : undefined;
+      if (capacity) {
+        vi.mocked(maybeWakeRequesterAfterAllChildrenSettled).mockRejectedValueOnce(
+          new WorkerTaskError("worker busy", "overloaded", { capacityAvailable: capacity.promise }),
+        );
+      }
+      await registry.activateSubagentRegistry(() => context);
+      await vi.advanceTimersByTimeAsync(0);
+      await flushOwnedWork();
+      if (capacity) {
+        expect(getRequesterWakeCalls()).toHaveLength(0);
+        expect(
+          loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
+        ).toBeDefined();
+        capacity.resolve();
+        await flushOwnedWork();
+      }
+      expect(
+        loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake,
+      ).toBeUndefined();
+      await registry.testing.sweepOnceForTests();
+      await flushOwnedWork();
+      expect(getRequesterWakeCalls()).toHaveLength(reason === "stopped" ? 0 : 1);
+    },
+  );
+
   it.each([false, true])(
     "settles an ended child's restart-aborted delivery without replay (consumed=%s)",
     async (consumed) => {
