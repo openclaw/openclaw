@@ -16,6 +16,7 @@ import {
   DEFAULT_LLAMA_CPP_MODEL_URI,
   LLAMA_CPP_PROVIDER_ID,
 } from "./defaults.js";
+import { resolveManagedLlamaServerPaths, selectLlamaServerAsset } from "./llama-server-assets.js";
 import { resolveLlamaCppModelCandidates } from "./model-catalog.js";
 import { formatLlamaServerRuntimeError } from "./runtime-error.js";
 import { authContext, config, GIB, mocks, modelPath, tempRoot } from "./setup.test-support.js";
@@ -247,6 +248,105 @@ describe("llama.cpp managed setup", () => {
       chatModel: expect.objectContaining({ id: recipe.model.id, path: modelPath }),
     });
   });
+
+  function useRadeon(hasAmdRenderNode = true) {
+    mocks.hardware.mockResolvedValue({
+      platform: "linux",
+      arch: "x64",
+      accelerator: { kind: "cpu", reason: "No NVIDIA device" },
+      hasAmdRenderNode,
+      totalMemoryBytes: 4 * GIB,
+      availableMemoryBytes: 4 * GIB,
+      sharedDisk: true,
+      availableDiskBytes: 20 * GIB,
+      availableRuntimeDiskBytes: 20 * GIB,
+    });
+  }
+
+  it.each([true, false])(
+    "preserves Vulkan after losing access (unattended=$0)",
+    async (embeddingOnly) => {
+      useRadeon(false);
+      const ctx = authContext(false);
+      ctx.config.memory = localMemory();
+      const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+      providerFor(ctx.config).localService = {
+        ...localService(),
+        command: resolveManagedLlamaServerPaths(asset).command,
+      };
+      const setup = runLlamaCppSetup({ ...ctx, embeddingOnly });
+      if (embeddingOnly) {
+        await setup;
+        expectPrepared({ asset });
+        expect(ctx.prompter.confirm).not.toHaveBeenCalled();
+      } else {
+        await expect(setup).rejects.toThrow(WizardCancelledError);
+        expectConfirmation(ctx, "Switch llama.cpp to CPU?");
+        expect(mocks.ensureServerInstalled).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("uses the chosen Vulkan backend for managed chat with CPU-tier sizing", async () => {
+    useRadeon();
+    mocks.hardware.mockResolvedValue({
+      ...(await mocks.hardware()),
+      totalMemoryBytes: 64 * GIB,
+      availableMemoryBytes: 60 * GIB,
+      availableDiskBytes: 100 * GIB,
+    });
+    const ctx = authContext(true);
+    requestUnconfiguredLocalMemory(ctx);
+    const result = await runLlamaCppSetup(ctx);
+    expectConfirmation(ctx, "using AMD Vulkan");
+    expectPrepared({ asset: expect.objectContaining({ backend: "vulkan" }) });
+    expect(result.defaultModel).toBe("llama-cpp/qwen3.5-9b-q4_k_m");
+  });
+
+  it("stops before preparing models if AMD Vulkan initialization fails", async () => {
+    useRadeon();
+    const ctx = authContext(true);
+    requestUnconfiguredLocalMemory(ctx);
+    mocks.ensureServerInstalled.mockRejectedValueOnce(new Error("No AMD Vulkan device"));
+    await expect(runLlamaCppSetup(ctx)).rejects.toThrow("No AMD Vulkan device");
+    expect(mocks.ensureServerInstalled).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ asset: expect.objectContaining({ backend: "vulkan" }) }),
+    );
+    expect(mocks.prepareServer).not.toHaveBeenCalled();
+    expectNoDownload();
+  });
+
+  it.each([
+    { interactive: true, accept: true, expected: "vulkan" },
+    { interactive: true, accept: false, expected: "cpu" },
+    { interactive: false, accept: true, expected: "cpu" },
+  ])(
+    "prepares $expected embeddings on Radeon (interactive=$interactive, opt-in=$accept)",
+    async ({ interactive, accept, expected }) => {
+      const ctx = authContext(true);
+      requestUnconfiguredLocalMemory(ctx);
+      useRadeon();
+      vi.mocked(ctx.prompter.confirm).mockImplementation(async ({ message }) =>
+        message.includes("Vulkan") ? accept : true,
+      );
+      const result = await runLlamaCppSetup({ ...ctx, embeddingOnly: !interactive });
+      if (interactive) {
+        expect(ctx.prompter.confirm).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining("Vulkan"),
+            initialValue: false,
+          }),
+        );
+      } else {
+        expect(ctx.prompter.confirm).not.toHaveBeenCalled();
+      }
+      expectPrepared({
+        asset: expect.objectContaining({ backend: expected }),
+        chatModel: { mode: "remove" },
+      });
+      expect(result.defaultModel).toBeUndefined();
+    },
+  );
 
   it("makes CPU execution explicit when the NVIDIA host lacks a verified CUDA build", async () => {
     mocks.hardware.mockResolvedValue({

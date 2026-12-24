@@ -21,17 +21,17 @@ function hardware(memoryGiB: number): LlamaCppHardware {
 }
 
 describe("local model recommendation", () => {
-  it.each([{ ram: 64, backend: "cpu" as const, modelId: MEDIUM_MODEL }])(
-    "recommends a resident 64K model for $ram GiB on $backend",
-    ({ ram, backend, modelId }) => {
-      const result = recommendLlamaCppModel(hardware(ram), backend);
+  it.each([
+    { ram: 64, backend: "cpu" as const, modelId: MEDIUM_MODEL },
+    { ram: 64, backend: "vulkan" as const, modelId: MEDIUM_MODEL },
+  ])("recommends a resident 64K model for $ram GiB on $backend", ({ ram, backend, modelId }) => {
+    const result = recommendLlamaCppModel(hardware(ram), backend);
 
-      expect(result).toMatchObject({
-        kind: "recommended",
-        recipe: { model: { id: modelId, contextWindow: 65536 } },
-      });
-    },
-  );
+    expect(result).toMatchObject({
+      kind: "recommended",
+      recipe: { model: { id: modelId, contextWindow: 65536 } },
+    });
+  });
 
   it("uses the smaller cache budget on a 24 GiB NVIDIA card", () => {
     const host = hardware(64);

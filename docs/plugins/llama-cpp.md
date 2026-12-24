@@ -100,17 +100,13 @@ free disk. Each uses a 65,536-token context and supports tools:
 | Muse Glimmer 30B Q4_K_M | About 16.8 GB | 32 GiB and GPU acceleration |
 | Qwen3.8 27B UD-Q4_K_M   | About 16.5 GB | 32 GiB and GPU acceleration |
 
-- These are minimums, not guaranteed fit or speed. Setup may recommend a smaller
-  model when memory or disk is limited. Memory on separate NVIDIA cards is not
-  added together.
-- Qwen3.8 is recommended first when it fits. CPU recommendations stop at
-  Qwen3.5 9B.
-- The download also includes your configured local embedding model, or
-  EmbeddingGemma 2 by default (about 0.3 GB, text-only). Leave extra disk space for
-  the runtime.
+- Fit and speed vary. Setup checks available memory and disk and never pools NVIDIA
+  cards. CPU and Vulkan recommendations stop at Qwen3.5 9B. Other backends prefer
+  Qwen3.8 when it fits.
+- Allow space for the runtime and your local embedding model (default: text-only
+  EmbeddingGemma 2, about 0.3 GB).
 
-If memory search has no settings yet, setup also offers to enable local memory
-search. Interrupted downloads restart from the beginning.
+Setup offers local memory search if unconfigured. Interrupted downloads restart.
 
 ### Execution backends
 
@@ -118,7 +114,8 @@ search. Interrupted downloads restart from the beginning.
 | ---------------------------------------------------- | ------------------------- |
 | macOS on Apple silicon                               | Metal with unified memory |
 | macOS on Intel                                       | CPU                       |
-| Linux x64 or arm64                                   | CPU                       |
+| Linux x64                                            | CPU or AMD Vulkan         |
+| Linux arm64                                          | CPU                       |
 | Windows x64 with a supported NVIDIA GPU              | CUDA 12.4                 |
 | Windows x64 without supported CUDA, or Windows arm64 | CPU                       |
 
@@ -128,12 +125,12 @@ search. Interrupted downloads restart from the beginning.
 | Linux        | glibc 2.34 or later on x64, 2.38 or later on arm64. Install OpenMP (`libgomp1` on Debian/Ubuntu) and OpenSSL 3 (`libssl3t64` or `libssl3`) before setup; minimal servers may lack them. |
 | Windows CUDA | NVIDIA driver 551.78 or newer and compute capability 5.0 or newer.                                                                                                                      |
 
-If an NVIDIA GPU has no compatible managed build, setup uses the CPU and says so.
-For ROCm, SYCL, OpenVINO, Vulkan, or other acceleration, run a compatible server
-yourself and choose **Existing llama-server**.
+Linux x64 defaults to CPU. Interactive setup offers **Vulkan** for accessible
+AMD render nodes without detected NVIDIA GPUs. Install a Vulkan loader and driver
+first. Setup verifies device discovery. Rerun and decline Vulkan to restore CPU.
 
-On Linux, [llmman](/providers/llmman#getting-started) can serve on an NVIDIA, AMD,
-or Vulkan GPU.
+Unsupported NVIDIA GPUs use CPU. For other backends, choose **Existing llama-server**
+or [llmman](/providers/llmman#getting-started) on Linux.
 
 ### Managed embedding settings
 

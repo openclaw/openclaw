@@ -38,6 +38,7 @@ import {
 } from "./embedding-config.js";
 import { detectLlamaCppHardware, formatLlamaCppMemory } from "./hardware.js";
 import {
+  findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
   selectLlamaServerAsset,
   type LlamaServerAsset,
@@ -350,6 +351,38 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "cpu" });
     runtimeNote = error instanceof Error ? error.message : String(error);
   }
+  const command = managedExisting?.localService?.command;
+  const previous = command
+    ? findManagedLlamaServerAsset(command, hardware.platform, hardware.arch)
+    : undefined;
+  if (ctx.embeddingOnly && previous?.backend === "vulkan") {
+    asset = previous;
+  } else if (!ctx.embeddingOnly && !mediaModels && asset.backend === "cpu") {
+    if (hardware.hasAmdRenderNode) {
+      const useVulkan = await ctx.prompter.confirm({
+        message:
+          "Use the verified Vulkan runtime for llama.cpp on this AMD GPU instead of CPU? Requires a working Vulkan driver.",
+        initialValue: previous?.backend === "vulkan",
+      });
+      if (useVulkan) {
+        asset = selectLlamaServerAsset(hardware.platform, hardware.arch, { kind: "vulkan" });
+      }
+    } else if (previous?.backend === "vulkan") {
+      const useCpu = await ctx.prompter.confirm({
+        message: "The previous AMD Vulkan device is unavailable. Switch llama.cpp to CPU?",
+        initialValue: false,
+      });
+      if (!useCpu) {
+        throw new WizardCancelledError("llama.cpp setup cancelled");
+      }
+    }
+  }
+  const backendName = {
+    cpu: "the CPU",
+    metal: "Apple Metal",
+    cuda: "NVIDIA CUDA",
+    vulkan: "AMD Vulkan",
+  }[asset.backend];
   const candidates = await configuredCandidates(ctx.config);
   async function chatPlan(
     candidate: LlamaCppChatCandidate,
@@ -531,7 +564,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
       candidate = { model: recipe.model, provider };
       const plan = await chatPlan(candidate, cachedPath);
       const recommendationSummary = [
-        `Runs on Gateway host ${os.hostname()} (${hardware.platform}/${hardware.arch}), using ${asset.backend === "metal" ? "Apple Metal" : asset.backend === "cuda" ? "NVIDIA CUDA" : "the CPU"}.`,
+        `Runs on Gateway host ${os.hostname()} (${hardware.platform}/${hardware.arch}), using ${backendName}.`,
         `${formatLlamaCppMemory(hardware.totalMemoryBytes)} RAM; ${formatLlamaCppMemory(hardware.availableDiskBytes ?? 0)} free disk.`,
         !hardware.sharedDisk
           ? `${formatLlamaCppMemory(hardware.availableRuntimeDiskBytes ?? 0)} free on the runtime volume.`

@@ -42,6 +42,7 @@ vi.mock("./defaults.js", async (importOriginal) => ({
 }));
 
 import {
+  findManagedLlamaServerAsset,
   LLAMA_SERVER_BUILD,
   LLAMA_SERVER_COMMIT,
   LLAMA_SERVER_RELEASE,
@@ -323,6 +324,7 @@ describe("managed installer archive admission", () => {
     const { destDir, command, install } = await archiveFixture();
     const archiveName = selectLlamaServerAsset("linux", "x64").name;
     const stale = [
+      `.download-${randomUUID()}-llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-vulkan-x64.tar.gz`,
       `.download-${randomUUID()}-${archiveName}`,
       `.download-${randomUUID()}-${archiveName}.partial-${randomUUID()}`,
       `.extract-${randomUUID()}`,
@@ -1208,6 +1210,32 @@ describe("macOS runtime floor", () => {
       expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     },
   );
+});
+
+it("keeps the Vulkan runtime separate and requires an actual device on reuse", async () => {
+  const root = await createRoot("llama-vulkan-", true);
+  const cpu = selectLlamaServerAsset("linux", "x64");
+  expect(cpu.backend).toBe("cpu");
+  const asset = selectLlamaServerAsset("linux", "x64", { kind: "vulkan" });
+  expect(asset.name).toBe(`llama-${LLAMA_SERVER_RELEASE}-bin-ubuntu-vulkan-x64.tar.gz`);
+  const { command, installDir } = resolveManagedLlamaServerPaths(asset);
+  expect(installDir).toBe(path.join(root, LLAMA_SERVER_RELEASE, "linux-x64-vulkan"));
+  expect(command).not.toBe(resolveManagedLlamaServerPaths(cpu).command);
+  expect(findManagedLlamaServerAsset(command, "linux", "x64")).toEqual(asset);
+  await fs.mkdir(installDir, { recursive: true });
+  await fs.writeFile(command, "binary");
+  let devices =
+    "Available devices:\n  Vulkan0: AMD Radeon 780M Graphics (RADV PHOENIX) (32214 MiB, 32122 MiB free)";
+  mockCommand((_, args) => (args[0] === "--list-devices" ? devices : pinnedVersion));
+  await expect(ensureLlamaServerInstalled({ asset })).resolves.toEqual({ command });
+  for (const missing of [
+    "Available devices:\n  (none)",
+    "Vulkan0: llvmpipe (LLVM 22.1.2) (16384 MiB, 16384 MiB free)",
+  ]) {
+    devices = missing;
+    await expect(ensureLlamaServerInstalled({ asset })).rejects.toThrow(/Vulkan device/u);
+  }
+  expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
 });
 
 describe("CUDA runtime selection", () => {

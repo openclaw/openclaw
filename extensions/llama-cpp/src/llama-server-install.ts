@@ -441,18 +441,26 @@ function validateServerVersionOutput(command: string, version: string): void {
 
 export const CUDA_DEVICE_PATTERN = /^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu;
 
-async function validateCudaServer(
+const AMD_VULKAN_DEVICE_PATTERN = /^\s*Vulkan\d+: (?:AMD|Radeon)\b.*\(\d+ MiB, \d+ MiB free\)$/imu;
+
+async function validateServerDevices(
   command: string,
   asset: LlamaServerAsset,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (asset.backend === "cuda") {
-    const devices = await runServerCommand(command, ["--list-devices"], signal);
-    if (!CUDA_DEVICE_PATTERN.test(devices)) {
-      throw new Error(
-        "The verified llama-server could not initialize an NVIDIA CUDA device. Update the NVIDIA driver and rerun setup, or configure a compatible llama-server manually. CPU fallback was not activated.",
-      );
-    }
+  if (asset.backend !== "cuda" && asset.backend !== "vulkan") {
+    return;
+  }
+  const devices = await runServerCommand(command, ["--list-devices"], signal);
+  if (asset.backend === "vulkan" && !AMD_VULKAN_DEVICE_PATTERN.test(devices)) {
+    throw new Error(
+      "The verified llama-server could not initialize an AMD Vulkan device. Check the Vulkan driver and render device permissions, or rerun setup and choose CPU.",
+    );
+  }
+  if (asset.backend === "cuda" && !CUDA_DEVICE_PATTERN.test(devices)) {
+    throw new Error(
+      "The verified llama-server could not initialize an NVIDIA CUDA device. Update the NVIDIA driver and rerun setup, or configure a compatible llama-server manually. CPU fallback was not activated.",
+    );
   }
 }
 
@@ -462,7 +470,7 @@ async function validateInstalledServer(
   signal?: AbortSignal,
 ): Promise<void> {
   validateServerVersionOutput(command, await queryServerVersion(command, signal));
-  await validateCudaServer(command, asset, signal);
+  await validateServerDevices(command, asset, signal);
 }
 
 type LlamaServerInstallOptions = {
@@ -687,7 +695,7 @@ async function installLlamaServer(
         }
       }
       validateServerVersionOutput(extractedCommand, version);
-      await validateCudaServer(extractedCommand, asset, options.signal);
+      await validateServerDevices(extractedCommand, asset, options.signal);
     } else {
       await validateInstalledServer(extractedCommand, asset, options.signal);
     }
