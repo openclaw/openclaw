@@ -18,6 +18,7 @@ export function mergeAuthProfileState(
 
   return {
     order: mergeRecord(base.order, override.order),
+    orderSource: mergeRecord(base.orderSource, override.orderSource),
     lastGood: mergeRecord(base.lastGood, override.lastGood),
     usageStats: mergeRecord(base.usageStats, override.usageStats),
   };
@@ -34,12 +35,13 @@ export function buildPersistedAuthProfileState(
   store: AuthProfileState,
 ): AuthProfileStateStore | null {
   const state = coerceAuthProfileState(store);
-  if (!state.order && !state.lastGood && !state.usageStats) {
+  if (!state.order && !state.orderSource && !state.lastGood && !state.usageStats) {
     return null;
   }
   return {
     version: AUTH_STORE_VERSION,
     ...(state.order ? { order: state.order } : {}),
+    ...(state.orderSource ? { orderSource: state.orderSource } : {}),
     ...(state.lastGood ? { lastGood: state.lastGood } : {}),
     ...(state.usageStats ? { usageStats: state.usageStats } : {}),
   };

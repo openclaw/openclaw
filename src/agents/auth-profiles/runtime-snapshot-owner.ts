@@ -349,6 +349,7 @@ export function runtimeAuthMetadataState(
     : undefined;
   return {
     order: store.order,
+    orderSource: store.orderSource,
     profiles: store.profiles,
     runtimePersistedProfileIds: store.runtimePersistedProfileIds,
     runtimeExternalProfileIds: externalProfileIds,

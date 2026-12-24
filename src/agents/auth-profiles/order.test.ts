@@ -73,6 +73,24 @@ describe("resolveAuthProfileOrder", () => {
     pluginMetadataMocks.loadPluginMetadataSnapshot.mockClear();
   });
 
+  it("honors the same mixed order when set in config", () => {
+    const key = "openai:manual";
+    const plan = "openai:plan";
+    const store = storeWith({ [key]: createApiKeyCredential("openai", "key"), [plan]: oauth() });
+    const order = [key, plan];
+    const request = {
+      store,
+      provider: "openai",
+      forModel: "gpt-5.5",
+      cfg: { auth: { order: { openai: order } } },
+    };
+    expect(resolveAuthProfileOrder(request)).toEqual(order);
+    store.orderSource = { openai: "config:" + JSON.stringify(order) };
+    expect(resolveAuthProfileOrder(request)).toEqual([plan]);
+    order.reverse();
+    expect(resolveAuthProfileOrder(request)).toEqual(order);
+  });
+
   it("keeps an agent's key after use instead of rotating to an unused shared key", () => {
     const store = {
       ...storeWith({

@@ -549,6 +549,17 @@ it("keeps known native timeout details in opted-in shared replies", () => {
   );
 });
 
+it("names the account when the next attempt skips a rejected sign-in", () => {
+  const error = new FailoverError("Sign-in failed.", {
+    reason: "auth",
+    provider: "anthropic",
+    authMode: "token",
+    profileId: "anthropic:work",
+    attempts: [{ provider: "anthropic", model: "model", reason: "auth" }],
+  });
+  expect(appendFailoverErrorDetail("Failed.", error)).toContain("anthropic\\:work");
+});
+
 it("explains subscription limits without sharing the login address", () => {
   const error = new FailoverError("Limit reached.", {
     reason: "rate_limit",

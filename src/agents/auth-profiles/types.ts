@@ -129,6 +129,7 @@ export type UserModelAuthProfile = {
 
 export type AuthProfileState = {
   order?: Record<string, string[]>;
+  orderSource?: Record<string, string>;
   lastGood?: Record<string, string>;
   usageStats?: Record<string, ProfileUsageStats>;
 };

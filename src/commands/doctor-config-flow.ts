@@ -517,6 +517,11 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       params.options.json !== true,
     );
     state = repairSequence.state;
+    if (snapshot.sourceConfig.auth?.order) {
+      const { rememberGeneratedAuthOrders } =
+        await import("./doctor/shared/legacy-config-auth-order.js");
+      await rememberGeneratedAuthOrders(snapshot);
+    }
     configRepairWarnings.push(...repairSequence.repairWarningNotes);
     configAdvisories.push(...repairSequence.advisoryNotes);
     if (referenceSource) {

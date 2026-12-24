@@ -13,6 +13,7 @@ import {
 } from "./mutation-lineage.js";
 import { withOAuthProfileLock } from "./oauth-profile-lock.js";
 import { resolveApiKeyForProfile } from "./oauth.js";
+import { resolveAuthProfileOrder } from "./order.js";
 import { reloadSharedAuthStoreOwnership } from "./path-resolve.async.js";
 import { loadPersistedAuthProfileStore as loadPersisted } from "./persisted.js";
 import {
@@ -892,6 +893,30 @@ describe("auth profile store updates", () => {
 });
 
 describe("setAuthProfileOrder", () => {
+  it("holds an old mixed order until it is saved once, including across reloads", () =>
+    withProfileState(async ({ agentDir }) => {
+      const key = "openai:manual";
+      const plan = "openai:plan";
+      const order = [key, plan];
+      saveProfiles(
+        { [key]: apiKey("openai", "key"), [plan]: oauth("access", "refresh") },
+        agentDir,
+        {
+          order: { openai: order },
+        },
+      );
+      const read = () =>
+        resolveAuthProfileOrder({
+          store: loadPersisted(agentDir)!,
+          provider: "openai",
+          forModel: "gpt-5.5",
+        });
+      expect(read()).toEqual([plan]);
+      expect(loadPersisted(agentDir)?.order?.openai).toEqual(order);
+      await setAuthProfileOrder({ agentDir, provider: "openai", order });
+      expect(read()).toEqual(order);
+    }));
+
   it("canonicalizes every alias-equivalent provider state mutation", () =>
     withProfileState(async ({ agentDir }) => {
       fs.mkdirSync(agentDir, { recursive: true });

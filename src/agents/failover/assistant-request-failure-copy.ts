@@ -489,7 +489,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     !shared &&
     account &&
     error.provider &&
-    !attempts?.length &&
+    (attempts?.length ?? 0) <= 1 &&
     (error.authMode === "oauth" || error.authMode === "token") &&
     !text.includes(describeSignInAccount(account, error.provider))
   ) {
@@ -499,6 +499,13 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     } else if (error.reason === "auth" || error.reason === "auth_permanent") {
       text += ` Sign in to ${label} again or choose another account.`;
     }
+  }
+  if (
+    !shared &&
+    error.confirmation &&
+    (error.reason === "auth" || error.reason === "auth_permanent" || error.reason === "rate_limit")
+  ) {
+    text += ` To allow the paid API key, confirm the account order with \`${error.confirmation}\`.`;
   }
   return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }

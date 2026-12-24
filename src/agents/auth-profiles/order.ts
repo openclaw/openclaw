@@ -156,6 +156,7 @@ export type AuthProfileOrderResolution = {
   hasExplicitOrder: boolean;
   unavailableReason?: "expired";
   subscriptionProfileId?: string;
+  pendingKeyOrder?: string[];
 };
 
 export function prependAuthProfilePin(
@@ -205,6 +206,7 @@ function resolveAuthProfileCandidateOrder(
   const automatic = !explicitOrder || repairedFallbackToStoreProfiles;
   let profileIds = candidates;
   let subscriptionProfileId: string | undefined;
+  let pendingKeyOrder: string[] | undefined;
   if (params.forModel !== undefined) {
     const signIns = (automatic ? storeProfiles : candidates).filter((profileId) => {
       const credential = store.profiles[profileId];
@@ -214,6 +216,24 @@ function resolveAuthProfileCandidateOrder(
       );
     });
     subscriptionProfileId = signIns[0];
+    if (
+      !automatic &&
+      explicitOrder &&
+      signIns.length &&
+      candidates.some((id) => store.profiles[id]?.type === "api_key")
+    ) {
+      const source =
+        findNormalizedProviderValue(store.orderSource, providerAuthKey) ??
+        findNormalizedProviderValue(store.orderSource, providerKey);
+      if (
+        explicitOrderFromStore
+          ? source !== JSON.stringify(explicitOrder)
+          : source === "config:" + JSON.stringify(explicitOrder)
+      ) {
+        profileIds = signIns;
+        pendingKeyOrder = explicitOrder;
+      }
+    }
     if (automatic) {
       const local = store.runtimeLocalProfileIds;
       const ownKeys = storeProfiles.filter(
@@ -234,6 +254,7 @@ function resolveAuthProfileCandidateOrder(
     explicitOrder,
     repairedFallbackToStoreProfiles,
     subscriptionProfileId,
+    pendingKeyOrder,
   };
 }
 
@@ -245,8 +266,13 @@ export function resolveAuthProfileOrderWithMetadata(
   if (params.readinessMode !== "read-only") {
     clearExpiredCooldowns(store, now);
   }
-  const { baseOrder, explicitOrder, repairedFallbackToStoreProfiles, subscriptionProfileId } =
-    resolveAuthProfileCandidateOrder(params);
+  const {
+    baseOrder,
+    explicitOrder,
+    repairedFallbackToStoreProfiles,
+    subscriptionProfileId,
+    pendingKeyOrder,
+  } = resolveAuthProfileCandidateOrder(params);
   if (baseOrder.length === 0) {
     return { profileIds: [], hasExplicitOrder: explicitOrder !== undefined };
   }
@@ -299,6 +325,7 @@ export function resolveAuthProfileOrderWithMetadata(
       profileIds: ordered,
       hasExplicitOrder: explicitOrder !== undefined,
       ...(subscriptionProfileId ? { subscriptionProfileId } : {}),
+      ...(pendingKeyOrder ? { pendingKeyOrder } : {}),
       ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
     },
     preferredProfile && ordered.includes(preferredProfile) ? preferredProfile : undefined,
