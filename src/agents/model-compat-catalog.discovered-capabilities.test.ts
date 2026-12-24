@@ -61,16 +61,6 @@ type Resolve = (
 ) => ModelCompatConfig["supportsUsageInStreaming"];
 
 const entryPoints: Record<string, Resolve> = {
-  "generated provider merge": (configuredModel, live, owners) => {
-    const { provider, api, baseUrl, ...row } = live;
-    const merged = mergeProviderModels(
-      { api, baseUrl, models: [row] },
-      { api, baseUrl, apiKey: "key", models: [configuredModel] },
-      { providerId: provider, ...(owners ? { owners } : {}) },
-    ).models;
-    expect(merged).toHaveLength(1);
-    return merged[0]?.compat?.supportsUsageInStreaming;
-  },
   "inline registry resolution": (configuredModel, live) => {
     const { provider, api, baseUrl } = live;
     const { modelRegistry } = createEmptyAgentDiscoveryStores();
@@ -140,19 +130,39 @@ describe.each(Object.entries(entryPoints))("configured streaming usage: %s", (_,
   });
 });
 
+describe("configured streaming usage in the generated provider merge", () => {
+  it.each([true, false])("does not write a configured %s into the generated row", (saved) => {
+    const { provider, api, baseUrl, ...row } = liveRow(litellm);
+
+    const merged = withCurrent(
+      () =>
+        mergeProviderModels(
+          { api, baseUrl, models: [row] },
+          {
+            api,
+            baseUrl,
+            apiKey: "key",
+            models: [configured({ supportsUsageInStreaming: saved })],
+          },
+          { providerId: provider },
+        ).models,
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.compat?.supportsUsageInStreaming).toBeUndefined();
+  });
+});
+
 describe("configured streaming usage with captured plugin metadata", () => {
   const live = liveRow(arcee);
   const optIn = configured({ supportsUsageInStreaming: true });
   const captured = snapshotHonoring([arcee.provider]).owners;
 
-  it.each(["generated provider merge", "discovered row override"])(
-    "follows the captured owners in the %s",
-    (label) => {
-      const resolve = entryPoints[label];
-      assert(resolve);
+  it("follows the captured owners in the discovered row override", () => {
+    const resolve = entryPoints["discovered row override"];
+    assert(resolve);
 
-      expect(withCurrent(() => resolve(optIn, live, captured))).toBe(true);
-      expect(withCurrent(() => resolve(optIn, live))).not.toBe(true);
-    },
-  );
+    expect(withCurrent(() => resolve(optIn, live, captured))).toBe(true);
+    expect(withCurrent(() => resolve(optIn, live))).not.toBe(true);
+  });
 });

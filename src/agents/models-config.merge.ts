@@ -202,8 +202,6 @@ export function mergeProviderModels(
       catalogCompat: implicitModel.compat,
       configuredRoute,
       configuredCompat: configured.compat,
-      provider: options?.providerId,
-      owners: options?.owners,
     });
     const catalogRouteMatches = modelTransportRoutesMatch(
       catalogRoute,
