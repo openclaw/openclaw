@@ -4,6 +4,7 @@ import { ClawHubReleasePresentationSchema } from "../config/zod-schema.installs.
 import { fetchClawHubJson, resolveClawHubImageUrl } from "../infra/clawhub-client.js";
 import { normalizeClawHubSha256Integrity } from "../infra/clawhub-integrity.js";
 import { normalizeCatalogIconUrl } from "../shared/catalog-icon-url.js";
+import type { ClawHubReleaseArtwork } from "./clawhub-release-presentation.types.js";
 import type { InstalledPluginIndexRecord } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord } from "./manifest-registry.types.js";
 
@@ -127,13 +128,6 @@ function isBundleReleaseVersion(value: unknown): value is string {
     value !== ".."
   );
 }
-
-export type ClawHubReleaseArtwork = {
-  packageIcon?: string;
-  publisherIcon?: string;
-  // Exact pins do not need a package read unless the icon route needs fallback art.
-  packageLookup?: { verifiedVersion?: string };
-};
 
 export async function recoverInstalledClawHubRelease(
   lookup: ClawHubReleaseLookup,

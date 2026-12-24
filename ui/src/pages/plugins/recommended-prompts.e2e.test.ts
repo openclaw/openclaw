@@ -868,6 +868,70 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it.each([400, 1280])(
+    "keeps a visible installed example stationary when the README arrives at %ipx",
+    async (width) => {
+      const context = await newContext({ width, height: 1100 });
+      const page = await context.newPage();
+      const plugin = cachedInstalled([prompts[1]]);
+      const remote = publishedRelease(plugin.version, [prompts[1]]);
+      const gateway = await installMockGateway(page, {
+        featureMethods: methods,
+        methodResponses: {
+          ...responses(plugin),
+          "plugins.list": inventory([plugin]),
+          "plugins.catalog.get": {
+            ...remote,
+            detail: {
+              ...remote.detail,
+              readme:
+                "# Calendar workflows\n\nPlan the week with your team. Find shared availability and schedule a review without leaving the conversation.",
+            },
+          },
+        },
+      });
+      try {
+        await page.goto(new URL("/new", server.baseUrl).href);
+        await waitForControlUiRoute(page, { routeId: "new-session" });
+        await gateway.deferNext("plugins.catalog.get");
+        await navigate(page, "/settings/plugins/calendar-plus");
+        await gateway.waitForRequest("plugins.catalog.get");
+        const example = recommendation(page);
+        await example.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        await settleLaunch(page);
+        const before = await example.boundingBox();
+        expect(before).not.toBeNull();
+        const readme = page.getByText("Calendar workflows", { exact: true });
+        expect(await readme.count()).toBe(0);
+        const dir = capture ? createControlUiE2eArtifactDir(`late-readme-${width}`) : undefined;
+        const frame = async (stage: string) => {
+          if (dir) {
+            const shot = await takeControlUiScreenshotFrame(
+              page,
+              page.locator("#control-ui-main"),
+              [example],
+              { animations: "disabled" },
+            );
+            writeFileSync(`${dir}/${stage}.png`, shot.png);
+          }
+        };
+        await frame("pending");
+        await gateway.resolveDeferred("plugins.catalog.get");
+        await readme.waitFor();
+        await settleLaunch(page);
+        const after = await example.boundingBox();
+        await frame("resolved");
+        if (dir) {
+          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ width, before, after }));
+        }
+        expect(after).toEqual(before);
+        expect((await readme.boundingBox())?.y).toBeGreaterThan(before!.y + before!.height);
+      } finally {
+        await context.close();
+      }
+    },
+  );
   it.each([
     ["mirror", 820],
     ["missing embedded release", 1280],

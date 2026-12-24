@@ -108,6 +108,15 @@ export function renderPluginDetailShell(props: {
   onSettled(() => props.registerHeading?.(heading));
   const titleId = () => `${props.id}-title`;
   const installed = () => props.id === "plugin-installed-detail";
+  const readme = () =>
+    props.readme ? (
+      <section class="plugin-catalog-detail__readme-section">
+        <h2 class="settings-section__heading oc-settings-section-title">
+          {t("pluginsPage.detailTabs.readme")}
+        </h2>
+        <PluginReadmeWell>{props.readme}</PluginReadmeWell>
+      </section>
+    ) : undefined;
   return (
     <section
       class={[
@@ -154,14 +163,7 @@ export function renderPluginDetailShell(props: {
           ) : undefined}
           {props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
-          {props.readme ? (
-            <section class="plugin-catalog-detail__readme-section">
-              <h2 class="settings-section__heading oc-settings-section-title">
-                {t("pluginsPage.detailTabs.readme")}
-              </h2>
-              <PluginReadmeWell>{props.readme}</PluginReadmeWell>
-            </section>
-          ) : undefined}
+          {installed() ? undefined : readme()}
         </div>
         {props.sidebar ? (
           <aside
@@ -175,7 +177,12 @@ export function renderPluginDetailShell(props: {
             {props.sidebar}
           </aside>
         ) : undefined}
-        {props.footer}
+        {installed() ? (
+          <div style={{ display: "grid", gap: "var(--space-7)", "min-width": "0" }}>
+            {props.footer}
+            {readme()}
+          </div>
+        ) : undefined}
       </div>
     </section>
   );

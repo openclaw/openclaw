@@ -492,25 +492,23 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         identity={renderPluginPublisher(catalog(), props.inspection?.overview?.publisherName)}
         footer={
-          <Show when={summary() || props.prompts?.length}>
-            <div class="plugin-catalog-detail__panel">
-              <Show when={summary()}>
-                {(text) => <p class="plugin-catalog-detail__summary">{text()}</p>}
-              </Show>
-              <PluginRecommendedPrompts
-                id={plugin().id}
-                name={plugin().name}
-                prompts={props.prompts}
-                iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
-                registerIcon={props.registerIcon}
-                onIconError={() => props.onIconError(plugin().id)}
-                busy={Boolean(props.busy[pluginRowKey(plugin().id)]) || props.promptBusy}
-                disabled={Boolean(props.promptBlockedReason)}
-                disabledReason={props.promptBlockedReason}
-                onSelect={props.onSelectPrompt}
-              />
-            </div>
-          </Show>
+          <>
+            <Show when={summary()}>
+              {(text) => <p class="plugin-catalog-detail__summary">{text()}</p>}
+            </Show>
+            <PluginRecommendedPrompts
+              id={plugin().id}
+              name={plugin().name}
+              prompts={props.prompts}
+              iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
+              registerIcon={props.registerIcon}
+              onIconError={() => props.onIconError(plugin().id)}
+              busy={Boolean(props.busy[pluginRowKey(plugin().id)]) || props.promptBusy}
+              disabled={Boolean(props.promptBlockedReason)}
+              disabledReason={props.promptBlockedReason}
+              onSelect={props.onSelectPrompt}
+            />
+          </>
         }
         titleAction={
           <Show

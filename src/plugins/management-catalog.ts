@@ -14,12 +14,12 @@ import { isExactRegistryVersion, parseRegistryNpmSpec } from "../infra/npm-regis
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import {
   type ClawHubReleaseLookup,
-  type ClawHubReleaseArtwork,
   isInstalledClawHubBundle,
   matchesInstalledClawHubRelease,
   readInstalledClawHubPresentation,
   recoverInstalledClawHubRelease,
 } from "./clawhub-release-presentation.js";
+import type { ClawHubReleaseArtwork } from "./clawhub-release-presentation.types.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { hashJson } from "./installed-plugin-index-hash.js";
