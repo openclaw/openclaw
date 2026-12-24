@@ -269,7 +269,7 @@ An invited collaborator can approve only requests from their own messages, and o
 
 ### OpenClaw ID member roles
 
-OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. A role change disconnects the person and stops their work.
+OpenClaw ID members use the role of their linked Gateway profile. An invitation assigns its role. Change it with `users.setRole` or in **Settings → Team → Roles**. Changes disconnect the person; [lowering the role](/concepts/multi-user#lowering-someones-role) stops their work.
 
 Turning on OpenClaw ID adds any missing preset below and keeps your own roles. This rewrites the config file as JSON and removes its comments, even with `gateway.reload.mode: "off"`. Restart the Gateway if the OpenClaw ID status asks for it.
 
