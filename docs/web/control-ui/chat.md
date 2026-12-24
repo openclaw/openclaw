@@ -165,9 +165,9 @@ Later requests may omit older clips. Unconfirmed clips remain playable but won�
 
 ### Voice dictation
 
-When recordings are off or direct audio or uploads are unavailable, use **Dictation** or **Dictate** with browser support and microphone permission. Choose your input under **+ → Microphone options**. Click the microphone to start, again to keep editable text or press **Escape** to discard. Mobile browsers may stop background recording.
+If recording or uploads are unavailable, **Dictation** or **Dictate** needs a supported browser, microphone permission and a working Gateway transcription provider. Choose **Set up dictation** if prompted. Select input under **+ → Microphone options**. Click the microphone to start, again for editable text. **Escape** discards it. Mobile browsers may interrupt background recording.
 
-After disconnection, reopen the existing chat within 30 minutes using the same browser and account to recover dictation. Gateway restarts erase it.
+Disconnected? Reopen the chat within 30 minutes in the same browser and account to recover dictation. Gateway restarts erase it.
 
 <a id="talk-mode-browser-realtime" />
 
