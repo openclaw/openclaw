@@ -144,6 +144,7 @@ export function createAdmittedRunOperatorAuthority(
     device: source.device && Object.freeze({ ...source.device }),
     deviceScopeCeiling: source.deviceScopeCeiling && Object.freeze([...source.deviceScopeCeiling]),
     authPolicy: source.authPolicy && Object.freeze({ ...source.authPolicy }),
+    roleOnly: source.roleOnly,
     sharedGeneration: source.sharedGeneration,
     ingress:
       source.ingress &&
