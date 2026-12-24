@@ -29,6 +29,7 @@ import {
   resolveWorkspaceBootstrapPath,
   WORKSPACE_BOOTSTRAP_FILENAMES,
 } from "./workspace-bootstrap-policy.js";
+import { isUnreadableWorkspaceBootstrapFile } from "./workspace-bootstrap-read.js";
 import { loadPersonalUserBootstrapFile } from "./workspace-personal-bootstrap.js";
 import { isFileMemoryStarter, loadOptionalWorkspaceTemplate } from "./workspace-template-load.js";
 import {
@@ -181,7 +182,7 @@ async function loadSharedAgentsFile(
   }
   file.origin = { kind: "other", rootPath };
   file.sharedAgents = true;
-  if (file.content?.trim()) {
+  if (file.content?.trim() && !isUnreadableWorkspaceBootstrapFile(file)) {
     file.content = `${SHARED_AGENTS_NOTICE}\n\n${file.content}`;
   }
   return file;

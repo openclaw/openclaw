@@ -266,6 +266,24 @@ describe("Codex app-server attempt context", () => {
       },
     ]);
 
+    const unsentShared = buildCodexSystemPromptReport({
+      ...reportParams,
+      workspaceBootstrapContext: {
+        bootstrapFiles: [
+          {
+            name: "AGENTS.md",
+            path: "/shared/AGENTS.md",
+            content: "Shared rules.",
+            missing: false,
+            sharedAgents: true,
+          },
+        ],
+        contextFiles: [],
+      },
+    }).injectedWorkspaceFiles[0];
+    expect(unsentShared).toMatchObject({ injectedChars: 0, truncated: true });
+    expect(unsentShared?.injectionStatus).toBeUndefined();
+
     const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";
     const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;

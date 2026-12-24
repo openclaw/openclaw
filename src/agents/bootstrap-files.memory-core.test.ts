@@ -166,6 +166,8 @@ it("loads a symlinked shared AGENTS.md before the workspace file only for agents
     expect(await load("alpha", "agent:alpha:subagent:task")).toEqual([sharedRules, "alpha rules"]);
     expect(await load("beta")).toEqual(["beta rules"]);
     expect(warnings).toEqual([]);
+    await fs.writeFile(source, "x".repeat(2 * 1024 * 1024 + 1));
+    expect((await load("alpha"))[0]).toMatch(/^\[UNREADABLE: /u);
     await fs.rm(source);
     expect(await load("alpha")).toEqual(["alpha rules"]);
     expect(warnings).toEqual([`shared AGENTS.md not found in ${sharedAgentsDir}`]);
