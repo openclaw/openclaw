@@ -41,10 +41,15 @@ describe("config merge supplied value intent", () => {
 
   it("maps model IDs to destination indices under parent merge", () => {
     const first = { id: "first", name: "$${FIRST}", input: ["text"] };
-    const second = { id: "second", name: "$${SECOND}", contextWindow: 1000 };
+    const second = {
+      id: "second",
+      name: "$${SECOND}",
+      contextWindow: 1000,
+      params: { temperature: 0.3, top_p: 0.8 },
+    };
     const root = { models: { providers: { custom: { models: [first, second] } } } };
     const update = [
-      { id: "second", contextWindow: 2000 },
+      { id: "second", contextWindow: 2000, params: { temperature: 0.6 } },
       { id: "third", name: "${THIRD}" },
     ];
     const supplied = mergeAtPath(root, ["models"], {
@@ -52,17 +57,19 @@ describe("config merge supplied value intent", () => {
     });
     expect(root.models.providers.custom.models).toEqual([
       first,
-      { ...second, contextWindow: 2000 },
+      { ...second, contextWindow: 2000, params: { temperature: 0.6, top_p: 0.8 } },
       update[1],
     ]);
     const prefix = ["models", "providers", "custom", "models"];
     expect(supplied).toEqual([
       [...prefix, "1", "id"],
       [...prefix, "1", "contextWindow"],
+      [...prefix, "1", "params", "temperature"],
       [...prefix, "2"],
     ]);
     expect(first).toEqual({ id: "first", name: "$${FIRST}", input: ["text"] });
     expect(second.contextWindow).toBe(1000);
+    expect(second.params.temperature).toBe(0.3);
   });
 
   it("retains numeric object-key identity and does not mark an empty descendant merge explicit", () => {
