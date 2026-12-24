@@ -3,10 +3,11 @@ import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionStorePathCore, type SessionEntry } from "../../config/sessions.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { resolveAbortCutoffFromContext, shouldPersistAbortCutoff } from "./abort-cutoff.js";
+import { shouldPersistAbortCutoff } from "./abort-cutoff.js";
 import {
   abortSessionRunTargetWithOutcome,
   captureChannelSessionStop,
+  prepareChannelStop,
   stopSubagentsForRequester,
 } from "./abort-operation.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
@@ -78,16 +79,19 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       throw new Error("The selected session changed before it could be stopped.");
     }
   };
-  const stopMessage = resolveAbortCutoffFromContext(params.ctx);
+  const request = prepareChannelStop(params.ctx);
   const abortCutoff = shouldPersistAbortCutoff({
     commandSessionKey: params.sessionKey,
     targetSessionKey: abortTarget.key,
   })
-    ? stopMessage
+    ? request.messageIdentity
     : undefined;
   const current = params.opts?.isCommandTargetCurrent?.();
   if ((typeof current === "boolean" || current === undefined ? current : await current) === false) {
     throw new Error("The selected session changed before it could be stopped.");
+  }
+  if (request.hasNewerReply(capture)) {
+    return commandReply(formatAbortReplyText({ aborted: false }));
   }
   const stop = abortSessionRunTargetWithOutcome({
     capture,
@@ -102,8 +106,7 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       commandSource: params.command.surface,
       senderId: params.command.senderId,
     },
-    messageIdentity: stopMessage,
-    accountId: params.ctx.AccountId,
+    stop: request,
     recordAbortTarget: async ({ recordCutoff }) => {
       assertCurrent();
       await persistAbortTargetEntry({

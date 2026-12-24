@@ -69,6 +69,7 @@ import { enqueueFollowupRun } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearSessionQueues } from "./queue/cleanup.js";
 import { getExistingFollowupQueue } from "./queue/state.js";
+import { prepareReplySourceInput } from "./reply-source-binding.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const dirs = createSuiteTempRootTracker({ prefix: "openclaw-stop-owner-" });
@@ -279,6 +280,27 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
       ? tryFastAbortFromMessage({ ...state, isCommandTargetCurrent })
       : handleStopCommand({ ...state.params, opts: { isCommandTargetCurrent } }, true);
   }
+
+  it("keeps the command owned by a newer channel reply running", async () => {
+    const state = await setupStop();
+    state.ctx.Timestamp = 1000;
+    const { input } = await prepareReplySourceInput(
+      { SessionKey: sessionKey, Provider: "slack", Timestamp: 2000 },
+      state.cfg,
+      undefined,
+    );
+    const identity = { sessionKey, sessionId: state.entry.sessionId, agentId: "main", runId: "Y" };
+    await withSessionTurn(
+      { ...identity, target: state.target, controllerInput: expectDefined(input, "reply source") },
+      async (_operation, abortSignal) =>
+        withExecRequestTurn({ identity, abortSignal }, async () => {
+          const owner = expectDefined(captureExecRequestOwners(identity)?.[0], "request owner");
+          await stop(state);
+          expect(owner.signal.aborted).toBe(false);
+          expect(abortSignal.aborted).toBe(false);
+        }),
+    );
+  });
 
   it.each(["completed", "running", "backend-error", "cleanup-error"] as const)(
     "stops a %s request's command while preserving its independent service",
