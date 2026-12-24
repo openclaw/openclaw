@@ -151,6 +151,36 @@ describe("POSIX process tree metrics", () => {
 
     expect(readProcessTreeRssBytes(100)).toBeNull();
     expect(readFileSyncMock).toHaveBeenCalledWith("/proc/101/status", "utf8");
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds the tree once when a required child exits during RSS collection", () => {
+    usePsOutput("100 0 0\n102 100 0");
+    spawnSyncMock.mockReturnValueOnce({ status: 0, stdout: "100 0 0\n101 100 0" });
+    readFileSyncMock
+      .mockReturnValueOnce("VmRSS:\t1024 kB\n")
+      .mockReturnValueOnce("State:\tZ (zombie)\nThreads:\t2\n")
+      .mockReturnValueOnce("VmRSS:\t2048 kB\n")
+      .mockReturnValueOnce("VmRSS:\t512 kB\n");
+
+    expect(readProcessTreeRssBytes(100)).toBe(2_621_440);
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+    expect(readFileSyncMock).toHaveBeenLastCalledWith("/proc/102/status", "utf8");
+  });
+
+  it("does not count an exited root as a zero-byte gateway", () => {
+    usePsOutput("100 0 0");
+    readFileSyncMock.mockReturnValue("State:\tZ (zombie)\nThreads:\t1\n");
+    expect(readProcessTreeRssBytes(100)).toBeNull();
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a missing root or failed snapshot", () => {
+    usePsOutput("101 0 0");
+    expect(readProcessTreeRssBytes(100)).toBeNull();
+    spawnSyncMock.mockReturnValue({ status: null, stdout: "", signal: "SIGKILL" });
+    expect(readProcessTreeRssBytes(100)).toBeNull();
+    expect(spawnSyncMock).toHaveBeenCalledTimes(2);
   });
 
   it("reports unreadable process memory as unavailable", () => {

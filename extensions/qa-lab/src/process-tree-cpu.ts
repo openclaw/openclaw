@@ -54,7 +54,7 @@ function parsePsRssBytes(raw: string): number | null {
   return Math.round(rssKiB * 1024);
 }
 
-function readLinuxProcessRssBytes(pid: number): number | null {
+function readLinuxProcessRssBytes(pid: number, rootPid: number): number | null {
   try {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
     const match = status.match(/^VmRSS:[ \t]+(\d+)[ \t]+kB[ \t]*$/mu);
@@ -64,7 +64,11 @@ function readLinuxProcessRssBytes(pid: number): number | null {
     }
     // A fully exited process has no address space. A zombie leader with live
     // threads does, so only accept zero when the leader is the sole thread.
-    return /^State:[ \t]+Z\b/mu.test(status) && /^Threads:[ \t]+1[ \t]*$/mu.test(status) ? 0 : null;
+    return pid !== rootPid &&
+      /^State:[ \t]+Z\b/mu.test(status) &&
+      /^Threads:[ \t]+1[ \t]*$/mu.test(status)
+      ? 0
+      : null;
   } catch {
     return null;
   }
@@ -183,6 +187,7 @@ function readProcessTreeMetric(params: {
   posixColumn: "time=" | "rss=";
   parsePosixMetric: (raw: string) => number | null;
   windowsMetric: "cpuByPid" | "rssByPid";
+  retryUnavailableRss?: boolean;
 }): number | null {
   const { rootPid } = params;
   if (typeof rootPid !== "number" || !Number.isInteger(rootPid) || rootPid <= 0) {
@@ -208,7 +213,7 @@ function readProcessTreeMetric(params: {
   // Keep that process in the tree; only fully exited members can contribute zero.
   const readRequiredMetric =
     process.platform === "linux" && params.posixColumn === "rss="
-      ? readLinuxProcessRssBytes
+      ? (pid: number) => readLinuxProcessRssBytes(pid, rootPid)
       : undefined;
   const childrenByParent = new Map<number, number[]>();
   const metricByPid = new Map<number, number | null>();
@@ -234,7 +239,22 @@ function readProcessTreeMetric(params: {
     childrenByParent.set(ppid, children);
   }
 
-  return collectProcessTreeMetric(rootPid, childrenByParent, metricByPid, readRequiredMetric);
+  const total = collectProcessTreeMetric(
+    rootPid,
+    childrenByParent,
+    metricByPid,
+    readRequiredMetric,
+  );
+  if (
+    total === null &&
+    readRequiredMetric &&
+    metricByPid.has(rootPid) &&
+    params.retryUnavailableRss
+  ) {
+    // A child can exit between ps and /proc. Rebuild membership, not just the failed read.
+    return readProcessTreeMetric({ ...params, retryUnavailableRss: false });
+  }
+  return total;
 }
 
 export function readProcessTreeCpuMs(rootPid: number | null | undefined): number | null {
@@ -252,5 +272,6 @@ export function readProcessTreeRssBytes(rootPid: number | null | undefined): num
     posixColumn: "rss=",
     parsePosixMetric: parsePsRssBytes,
     windowsMetric: "rssByPid",
+    retryUnavailableRss: true,
   });
 }
