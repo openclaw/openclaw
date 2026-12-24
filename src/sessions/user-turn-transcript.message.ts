@@ -121,6 +121,7 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("nativeAudio", fact.nativeAudio);
     set("audioUpload", fact.audioUpload);
     set("audioCaption", fact.audioCaption);
+    set("transcribed", fact.transcribed);
     set("origin", fact.origin);
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);

@@ -613,6 +613,9 @@ async function materializeAudioFact(
     if (upload) {
       return { type: "text", text: upload };
     }
+    if (fact.audioUpload && fact.transcribed) {
+      return { type: "text", text: "" };
+    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }

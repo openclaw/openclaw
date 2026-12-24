@@ -52,6 +52,8 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   restrictToConfiguredAudio?: boolean;
+  attachNativeAudio?: boolean;
+  signal?: AbortSignal;
   recordAudioApiKeyFailures?: UserTurnTranscriptRecorder["recordAudioApiKeyFailures"];
 }): Promise<ApplyMediaUnderstandingResult | undefined> {
   if (!hasInboundMediaForUnderstanding(params.ctx)) {
@@ -65,7 +67,19 @@ export async function applyMediaUnderstandingIfNeeded(params: {
         ? "audio-and-files"
         : "files-only"
       : params.processingMode;
+    const attachOriginals = async () => {
+      if (params.attachNativeAudio && (audio?.native === "all" || audio?.native === "quoted")) {
+        const { attachNativeAudio } = await mediaUnderstandingApplyRuntimeLoader.load();
+        await attachNativeAudio(params);
+      }
+    };
+    if (audio?.enabled === false) {
+      await attachOriginals();
+    }
     const result = await applyMediaUnderstanding({ ...params, processingMode });
+    if (audio?.enabled !== false) {
+      await attachOriginals();
+    }
     if (params.recordAudioApiKeyFailures) {
       const audioDecision = params.ctx.MediaUnderstandingDecisions?.findLast(
         (decision) => decision.capability === "audio",

@@ -13,6 +13,24 @@ When audio understanding is on, OpenClaw transcribes the first audio attachment.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
+## Let the reply model hear the recording
+
+A transcript drops tone, music and other sounds. To also send the original recording to reply models that accept audio, set `tools.media.audio.native`:
+
+```json5
+{
+  tools: { media: { audio: { native: "all" } } },
+}
+```
+
+- `"all"` sends every inbound voice note or audio file.
+- `"quoted"` sends only a recording you reply to, on channels that supply the quoted media.
+- `"off"` is the default.
+
+The transcript stays in the message for commands, search and history. To send audio without transcribing first, also set `enabled: false`; models that cannot accept audio then see only the attachment. `tools.media.audio.scope` applies to both.
+
+OpenClaw converts formats such as OGG/Opus and M4A with `ffmpeg`. Without `ffmpeg`, or when the recordings in a message exceed 16 MiB after conversion, those recordings use the transcript only. Recordings stay in the conversation and are sent again on later turns, which uses more input tokens. The provider of the reply model receives the audio.
+
 ## Auto-detection (default)
 
 If you have not configured models and `tools.media.audio.enabled` is not `false`, OpenClaw uses the first option that works:

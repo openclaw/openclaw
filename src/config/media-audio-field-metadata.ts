@@ -17,6 +17,8 @@ export const MEDIA_AUDIO_FIELD_HELP = {
     "Restrict audio understanding by channel, chat type, or source key. Keep this narrow where automatic transcription is sensitive or expensive.",
   "tools.media.audio.attachments":
     "Choose which matching audio attachments are processed. Use first-only handling unless multi-attachment transcription is intentional.",
+  "tools.media.audio.native":
+    'Also send original recordings to reply models that accept audio: "all" for every inbound voice note, "quoted" only for ones a message replies to, or "off" (default). Other models receive the transcript.',
   "tools.media.audio.echoTranscript":
     "Echo the audio transcript to the originating chat before agent processing. Enable this when users need to verify what the system heard.",
   "tools.media.audio.echoFormat":
@@ -33,6 +35,7 @@ export const MEDIA_AUDIO_FIELD_LABELS: Record<keyof typeof MEDIA_AUDIO_FIELD_HEL
   "tools.media.audio.language": "Audio Understanding Language",
   "tools.media.audio.scope": "Audio Understanding Scope",
   "tools.media.audio.attachments": "Audio Understanding Attachment Policy",
+  "tools.media.audio.native": "Send Original Audio to Model",
   "tools.media.audio.echoTranscript": "Echo Transcript to Chat",
   "tools.media.audio.echoFormat": "Transcript Echo Format",
 };

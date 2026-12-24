@@ -1,0 +1,100 @@
+import { isNativeAudioMime, MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
+import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
+import type { MsgContext } from "../auto-reply/templating.js";
+import type { OpenClawConfig } from "../config/types.js";
+import { logWarn } from "../logger.js";
+import { transcodeAudioBufferForModel } from "../media/audio-transcode.js";
+import { normalizeMediaFacts, resolveMediaFactKind } from "../media/media-facts.js";
+import { saveMediaBuffer } from "../media/store.js";
+import { resolveScopeDecision } from "./resolve.js";
+import {
+  createScopedMediaAttachmentCache,
+  normalizeMediaAttachments,
+} from "./runner.attachments.js";
+
+const NATIVE_AUDIO_LOAD_TIMEOUT_MS = 60_000;
+
+export async function attachNativeAudio(params: {
+  ctx: MsgContext;
+  cfg: OpenClawConfig;
+  workspaceDir?: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { ctx, cfg, signal } = params;
+  const audio = cfg.tools?.media?.audio;
+  const mode = audio?.native;
+  if (!mode || mode === "off" || resolveScopeDecision({ scope: audio.scope, ctx }) === "deny") {
+    return;
+  }
+  const facts = normalizeMediaFacts(ctx.media);
+  const attachments = normalizeMediaAttachments(ctx).filter(({ index }) => {
+    const fact = facts[index];
+    return (
+      fact !== undefined &&
+      resolveMediaFactKind(fact) === "audio" &&
+      (mode === "all" || fact.source === "quote")
+    );
+  });
+  if (attachments.length === 0) {
+    return;
+  }
+  const cache = createScopedMediaAttachmentCache(attachments, params);
+  let remaining = MAX_AUDIO_BYTES;
+  try {
+    for (const { index } of attachments) {
+      signal?.throwIfAborted();
+      const fact = facts[index];
+      if (!fact) {
+        continue;
+      }
+      try {
+        const source = await cache.getBuffer({
+          attachmentIndex: index,
+          maxBytes: MAX_AUDIO_BYTES,
+          timeoutMs: NATIVE_AUDIO_LOAD_TIMEOUT_MS,
+        });
+        const mime = await detectMime({
+          buffer: source.buffer,
+          headerMime: source.mime ?? fact.contentType,
+          filePath: source.fileName,
+        });
+        const clip = isNativeAudioMime(mime)
+          ? { buffer: source.buffer, contentType: mime }
+          : await transcodeAudioBufferForModel({
+              audioBuffer: source.buffer,
+              inputExtension: extensionForMime(mime),
+              inputFileName: source.fileName,
+            });
+        signal?.throwIfAborted();
+        if (clip.buffer.length > remaining) {
+          throw new Error("the recordings exceed the audio input limit");
+        }
+        const saved = await saveMediaBuffer(
+          clip.buffer,
+          clip.contentType,
+          "inbound",
+          MAX_AUDIO_BYTES,
+        );
+        remaining -= clip.buffer.length;
+        const { workspaceDir: _workspaceDir, staged: _staged, ...rest } = fact;
+        facts[index] = {
+          ...rest,
+          path: saved.path,
+          url: `media://inbound/${saved.id}`,
+          contentType: clip.contentType,
+          sizeBytes: clip.buffer.length,
+          nativeAudio: true,
+          audioUpload: true,
+        };
+      } catch (error) {
+        signal?.throwIfAborted();
+        logWarn(
+          `media-understanding: could not attach original audio ${index + 1}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  } finally {
+    await cache.cleanup();
+  }
+  ctx.media = facts;
+}

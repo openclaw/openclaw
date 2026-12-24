@@ -637,6 +637,7 @@ const ToolsMediaCapabilitySchema = z
 
 const ToolsMediaAudioSchema = ToolsMediaCapabilitySchema.unwrap()
   .extend({
+    native: z.enum(["off", "quoted", "all"]).optional(),
     echoTranscript: z.boolean().optional(),
     echoFormat: z.string().optional(),
   })

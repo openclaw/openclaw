@@ -102,6 +102,77 @@ export async function transcodeAudioBufferToOpus(params: {
   );
 }
 
+export async function transcodeAudioBufferForModel(params: {
+  audioBuffer: Buffer;
+  inputExtension?: string;
+  inputFileName?: string;
+  timeoutMs?: number;
+}): Promise<{ buffer: Buffer; contentType: "audio/mpeg" | "audio/wav" }> {
+  return await withTempWorkspace(
+    { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "audio-model-" },
+    async (workspace) => {
+      const candidate = (
+        params.inputExtension ?? path.extname(params.inputFileName ?? "")
+      ).toLowerCase();
+      const extension = /^\.[a-z0-9]{1,12}$/.test(candidate) ? candidate : ".audio";
+      const inputPath = await workspace.store.write(`input${extension}`, params.audioBuffer, {
+        durable: false,
+      });
+      const encode = async (outputFileName: string, codec: string[]) => {
+        await writeExternalFileWithinRoot({
+          rootDir: workspace.dir,
+          path: outputFileName,
+          write: async (outputPath) => {
+            await runFfmpeg(
+              [
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                inputPath,
+                "-map",
+                "0:a:0",
+                "-map_metadata",
+                "-1",
+                "-ac",
+                "1",
+                ...codec,
+                outputPath,
+              ],
+              { timeoutMs: params.timeoutMs },
+            );
+          },
+        });
+        return await workspace.read(outputFileName);
+      };
+      try {
+        const buffer = await encode("audio.mp3", [
+          "-ar",
+          "24000",
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "64k",
+          "-f",
+          "mp3",
+        ]);
+        return { buffer, contentType: "audio/mpeg" };
+      } catch {
+        const buffer = await encode("audio.wav", [
+          "-ar",
+          "16000",
+          "-c:a",
+          "pcm_s16le",
+          "-f",
+          "wav",
+        ]);
+        return { buffer, contentType: "audio/wav" };
+      }
+    },
+  );
+}
+
 type AudioContainerTranscodeOutcome =
   | { ok: true; buffer: Buffer }
   | {
