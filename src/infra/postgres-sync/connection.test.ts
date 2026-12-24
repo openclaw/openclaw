@@ -29,6 +29,29 @@ import { observeStatementEvents } from "./sql.test-support.js";
 const harness = usePostgresFixture();
 const writeBegin = "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(-42)";
 
+it("keeps PGAPPNAME unless the driver recognizes a nonempty DSN label", () => {
+  vi.stubEnv("PGAPPNAME", "ops");
+  try {
+    for (const [query, expected] of [
+      ["application%5Fname=west office", ""],
+      ["application_name=", ""],
+      ["application_name=&application%5Fname=west office", ""],
+      ["application_name=ops", "ops"],
+      ["application%5Fname=west", "west"],
+    ]) {
+      const { client, startupName } = createNamedPostgresClient(pg.Client, {
+        connectionString: `postgresql://localhost/store?${query}`,
+      });
+      expect(startupName).toBe(expected);
+      expect(client).toMatchObject({
+        connectionParameters: { application_name: expected || "ops" },
+      });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("preserves a Unix socket when extracting a label from a DSN with spaces", () => {
   const { client, startupName } = createNamedPostgresClient(pg.Client, {
     connectionString:

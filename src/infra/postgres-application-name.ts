@@ -2,13 +2,26 @@ import type { Client, ClientConfig } from "pg";
 
 export const APPLICATION_NAME_BYTES = 63;
 
+function hasPostgresApplicationName(connectionString: string) {
+  const query = /^[^?#]+(\?[^#]*)/u.exec(connectionString)?.[1];
+  if (!query) {
+    return false;
+  }
+  // pg-connection-string 2.14.1 escapes the whole URI before parsing when it contains spaces or invalid escapes.
+  const normalized = / |%[^a-f0-9]|%[a-f0-9][^a-f0-9]/iu.test(connectionString)
+    ? encodeURI(query).replace(/%25(\d\d)/gu, "%$1")
+    : query;
+  return Boolean(
+    new URL(normalized, "postgres://base").searchParams.getAll("application_name").at(-1),
+  );
+}
+
 export function createNamedPostgresClient(
   ClientClass: typeof Client,
   config: ClientConfig & { connectionString: string },
 ) {
   const client = new ClientClass(config);
-  const query = /^[^?#]+\?([^#]*)/u.exec(config.connectionString)?.[1];
-  if (!config.application_name && !new URLSearchParams(query).getAll("application_name").at(-1)) {
+  if (!config.application_name && !hasPostgresApplicationName(config.connectionString)) {
     return { client, startupName: "" };
   }
   if (
