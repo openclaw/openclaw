@@ -224,6 +224,16 @@ describe("runConfigureWizard", () => {
     },
   );
 
+  it("offers desktop setup without changing settings or installing a service on skip", async () => {
+    setupBaseWizardState({ gateway: { mode: "local" } });
+    const prompter = mocks.createClackPrompter();
+    prompter.select.mockResolvedValueOnce("skip");
+    await configureCommandFromSectionsArg(["desktop"]);
+    expect(prompter.select).toHaveBeenCalledWith(expect.objectContaining({ initialValue: "skip" }));
+    expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+    expect(mocks.maybeInstallDaemon).not.toHaveBeenCalled();
+  });
+
   it("disables search when plugin policy leaves no available provider", async () => {
     mocks.resolveSearchProviderOptions.mockReturnValue([]);
     queueWizardPrompts({ select: [], confirm: [true, false] });

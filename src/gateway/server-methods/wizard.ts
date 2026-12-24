@@ -144,8 +144,8 @@ export const wizardHandlers: GatewayRequestHandlers = {
     const flow = params.flow ?? "setup";
     const operatorProfile =
       flow === "channels" ? await resolveChannelSetupOperatorProfile(request) : undefined;
-    const createSession = () =>
-      new WizardSession((prompter, _signal, wizardSession) =>
+    const createSession = (assertCurrent: () => void) =>
+      new WizardSession((prompter, signal, wizardSession) =>
         runHostedWizard((runtime) =>
           flow === "channels"
             ? context.channelWizardRunner(
@@ -165,6 +165,13 @@ export const wizardHandlers: GatewayRequestHandlers = {
                   mode: params.mode,
                   workspace: params.workspace,
                   installDaemon: params.installDaemon,
+                  desktopSetupScope: {
+                    signal,
+                    assertCurrent() {
+                      assertCurrent();
+                      wizardSession.assertPersistentEffectCurrent();
+                    },
+                  },
                 },
                 runtime,
                 prompter,

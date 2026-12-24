@@ -40,7 +40,11 @@ Agents use the `screen` tool with `action: "desktop_show"` and an `environmentId
 
 ## Gateway desktop
 
-Enable `cua-computer` on the Gateway host and check its files:
+During interactive local onboarding, choose **Allow and test** to let agents with the `computer` tool see and control the signed-in desktop on the named Gateway computer, not the device running your browser. Screenshots can include private information. **Skip for now** leaves access unchanged.
+
+Stay at that computer to approve OS permissions. The test must see a temporary window, click a field, type and read the text back. If it fails, follow the prompt and retry, or finish setup without it. To try again or turn access off, run `openclaw configure --section desktop` on the Gateway computer. Turning it off does not revoke OS permissions.
+
+To enable the provider manually and check its files without testing desktop control:
 
 ```bash
 openclaw plugins enable cua-computer

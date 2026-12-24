@@ -645,6 +645,15 @@ async function runGuidedOnboardingFlow(
     }
     await recommendationOutcome.commitResult();
   }
+  if (!alreadyConfigured && !opts.nonInteractive && opts.mode !== "remote") {
+    const { setupGatewayDesktop } = await import("../wizard/setup.desktop.js");
+    persistedConfig = await setupGatewayDesktop({
+      config: persistedConfig,
+      configPath: snapshot.path,
+      agentId: handoffAgentId,
+      prompter,
+    });
+  }
   const hatchWorkspace = handoffAgentId
     ? agentWorkspace
     : alreadyConfigured
