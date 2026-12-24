@@ -201,11 +201,11 @@ the update continues with a warning, leaves unverified service definitions
 unchanged, and skips the automatic restart. If an update rolls back and leaves
 your terminal Gateway stopped, retry the update before starting it again.
 
-If a systemd user service has a launcher override pointing at another
-installation, interactive `openclaw update` can offer to move the Gateway to
-the invoking installation. The existing launcher entry forwards to the selected
-release without rewriting the service unit or its drop-ins. The update still
-uses the normal release checks. Decline to leave everything unchanged.
+If an OpenClaw-managed systemd user service starts from a different
+installation, `openclaw update` updates the Gateway's installation, not the
+CLI on your PATH. Supported package entrypoints forward to the selected
+release without rewriting the unit or its drop-ins. For an unrecognized or
+deployment-managed launcher, use the service owner's update process.
 
 To change a systemd `ExecStart` override:
 

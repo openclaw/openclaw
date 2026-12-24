@@ -35,12 +35,6 @@ import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./sto
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
 
-const clackPrompts = vi.hoisted(() => ({ confirm: vi.fn() }));
-vi.mock("@clack/prompts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@clack/prompts")>()),
-  confirm: clackPrompts.confirm,
-}));
-
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
   VERSION: "2026.12.1",
@@ -1019,16 +1013,20 @@ it("refuses --no-restart from another checkout before preparation or creating a 
 });
 
 it.runIf(process.platform === "linux").each([
-  { confirmed: false, yes: false, downgrade: false },
-  { confirmed: true, yes: false, downgrade: false },
-  { confirmed: true, yes: false, downgrade: true },
-  { confirmed: true, yes: true, downgrade: false },
+  { json: false, yes: false, downgrade: false },
+  { json: true, yes: false, downgrade: false },
+  { json: false, yes: true, downgrade: false },
+  { json: false, yes: false, downgrade: true },
 ])(
-  "honors service move and downgrade consent ($confirmed/$yes/$downgrade)",
-  async ({ confirmed, yes, downgrade }) => {
+  "updates the serving installation without an installation prompt ($json/$yes/$downgrade)",
+  async ({ json, yes, downgrade }) => {
     const installed = path.join(home.home, "installation-a");
     await fs.mkdir(installed);
-    await fs.writeFile(path.join(installed, "package.json"), JSON.stringify({ version: VERSION }));
+    await fs.writeFile(
+      path.join(installed, "package.json"),
+      JSON.stringify({ version: "2026.12.2" }),
+    );
+    packageTarget.version = "2026.12.3";
     if (downgrade) {
       packageTarget.version = "2026.11.1";
       confirmDowngrade.mockResolvedValueOnce("cancelled");
@@ -1052,35 +1050,27 @@ it.runIf(process.platform === "linux").each([
       new installationIdentity.UpdateInstallationMismatchError(installed, "install mismatch"),
     );
     vi.spyOn(systemdLauncher, "inspectSystemdLauncherDropIn").mockResolvedValue(launcherDropIn);
-    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
-    const confirm = clackPrompts.confirm.mockReset().mockResolvedValue(confirmed);
-    const run = runReleaseUpdateCli({ json: false, yes, restart: true, runningRoot: root });
-    if (yes) {
-      await expect(run).rejects.toThrow("install mismatch");
-      expect(confirm).not.toHaveBeenCalled();
-    } else {
-      await run;
-      expect(confirm).toHaveBeenCalledTimes(1);
-    }
+    await runReleaseUpdateCli({ json, yes, restart: true, runningRoot: root });
     if (downgrade) {
       expect(confirmDowngrade).toHaveBeenCalledWith(
-        expect.objectContaining({ currentVersion: VERSION, targetVersion: packageTarget.version }),
+        expect.objectContaining({
+          currentVersion: "2026.12.2",
+          targetVersion: packageTarget.version,
+        }),
       );
+      expect(prepared).toEqual([]);
+      expect(createRun).not.toHaveBeenCalled();
     } else {
       expect(confirmDowngrade).not.toHaveBeenCalled();
-    }
-    if (confirmed && !yes && !downgrade) {
       expect(prepared).toEqual([
         expect.objectContaining({
           runningRoot: installed,
-          tag: `file:${root}`,
+          runningVersion: "2026.12.2",
+          tag: undefined,
           launcherDropIn,
-          launcherMoveVersion: packageTarget.version,
+          expectedTargetVersion: yes ? undefined : packageTarget.version,
         }),
       ]);
-    } else {
-      expect(prepared).toEqual([]);
-      expect(createRun).not.toHaveBeenCalled();
     }
     expect(sent).toEqual([]);
   },

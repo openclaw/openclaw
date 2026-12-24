@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
+import { resolveGitReleaseEntrypointForForwardingTree } from "../infra/git-release-paths.js";
 import { parseTcpPortFromArgs } from "../infra/tcp-port.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import {
@@ -11,7 +12,11 @@ import { fingerprintGatewayServiceDefinition } from "./service-rebind.js";
 import { readSystemdServiceExecStart, resolveSystemdUnitPath } from "./systemd-service-files.js";
 import { captureSystemdServiceIdentity } from "./systemd-service-identity.js";
 
-export async function inspectSystemdLauncherDropIn(root: string, env: NodeJS.ProcessEnv) {
+export async function inspectSystemdLauncherDropIn(
+  root: string,
+  env: NodeJS.ProcessEnv,
+  options?: { followingRelease?: boolean },
+) {
   const unit = resolveSystemdUnitPath(env);
   const command = await readSystemdServiceExecStart(env, {
     requireEffective: true,
@@ -46,18 +51,26 @@ export async function inspectSystemdLauncherDropIn(root: string, env: NodeJS.Pro
   }
   const entrypoint = await fs.realpath(args[entry]!);
   const packageRoot = await fs.realpath(root);
-  if (
-    entrypoint !== path.join(packageRoot, "dist", "index.js") &&
-    entrypoint !== path.join(packageRoot, "openclaw.mjs")
-  ) {
-    return undefined;
-  }
-  if (
-    !(
-      await fs.stat(path.join(packageRoot, "release-launcher-forward.mjs")).catch(() => null)
-    )?.isFile()
-  ) {
-    return undefined;
+  const direct =
+    entrypoint === path.join(packageRoot, "dist", "index.js") ||
+    entrypoint === path.join(packageRoot, "openclaw.mjs");
+  if (direct) {
+    if (
+      !(
+        await fs.stat(path.join(packageRoot, "release-launcher-forward.mjs")).catch(() => null)
+      )?.isFile()
+    ) {
+      return undefined;
+    }
+  } else {
+    const forwarded =
+      options?.followingRelease && resolveGitReleaseEntrypointForForwardingTree(entrypoint);
+    if (
+      !forwarded ||
+      (await fs.realpath(forwarded)) !== path.join(packageRoot, "dist", "index.js")
+    ) {
+      return undefined;
+    }
   }
   return {
     node: args[0]!,

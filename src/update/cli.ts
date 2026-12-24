@@ -38,6 +38,7 @@ import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { createNullWriter } from "../shared/null-writer.js";
@@ -136,7 +137,7 @@ export type ReleaseUpdateOptions = {
   acceptCapabilities?: boolean;
   yes?: boolean;
   launcherDropIn?: SystemdLauncherDropIn;
-  launcherMoveVersion?: string;
+  expectedTargetVersion?: string;
   servingVersion?: string;
 };
 
@@ -218,15 +219,31 @@ async function delegateInstalledPackageUpdate(
     installKind: "package",
     timeoutMs: opts.timeoutMs ?? 10_000,
   });
-  const { order, sameBuild, installedTarget } = frontend;
+  const ownedPinnedRelease =
+    !action &&
+    !opts.tag &&
+    !opts.sha &&
+    !opts.channel &&
+    process.platform === "linux" &&
+    !isNamedProfile()
+      ? await (
+          await import("../daemon/systemd-launcher-drop-in.js")
+        )
+          .inspectSystemdLauncherDropIn(frontend.active.releaseRoot, process.env, {
+            followingRelease: true,
+          })
+          .catch(ignoreNonCleanupCommandError)
+      : undefined;
+  const { order, sameBuild } = frontend;
+  const installedTarget = ownedPinnedRelease ? undefined : frontend.installedTarget;
   const notice = (message: string) =>
     opts.json ? defaultRuntime.error(message) : defaultRuntime.log(message);
-  if (order === -1) {
+  if (!ownedPinnedRelease && order === -1) {
     notice(
       `The managed Gateway is newer than this installed package. It was not downgraded. To try switching to ${frontend.version}, run: ${formatCliCommand(`openclaw update --tag ${frontend.version}`)}`,
     );
   }
-  if (sameBuild || order === -1) {
+  if (!ownedPinnedRelease && (sameBuild || order === -1)) {
     await markForwarding(opts.runningRoot, launcher).catch((error: unknown) =>
       notice(
         `The installed CLI could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
@@ -321,7 +338,6 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
   const pin = opts.gitTag ?? localGitCommit(opts);
-  let movingFrom: string | undefined;
   let prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
@@ -331,12 +347,9 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
       process.platform === "linux" &&
       !isNamedProfile() &&
       opts.restart &&
-      !opts.json &&
-      !opts.yes &&
       !prepareLocally &&
       !opts.channel &&
-      !opts.sha &&
-      isTerminalInteractive()
+      !opts.sha
     ) {
       const { inspectSystemdLauncherDropIn } =
         await import("../daemon/systemd-launcher-drop-in.js");
@@ -349,20 +362,9 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
       if (!launcherDropIn || !servingVersion) {
         throw error;
       }
-      const { confirm, isCancel } = await import("@clack/prompts");
-      const approved = await confirm({
-        message: `The Gateway uses ${error.installedRoot}. Move it to this OpenClaw installation (${opts.runningRoot})? Other service settings stay unchanged.`,
-        initialValue: false,
-      });
-      if (isCancel(approved) || !approved) {
-        defaultRuntime.log("Kept the current Gateway installation. No changes made.");
-        return;
-      }
       requireUpdateBudget(deadline);
-      movingFrom = opts.runningRoot;
       opts = {
         ...opts,
-        tag: `file:${movingFrom}`,
         runningRoot: error.installedRoot,
         servingVersion,
         launcherDropIn,
@@ -382,12 +384,12 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
     const currentVersion = opts.servingVersion ?? VERSION;
     const { status } = await installStatus();
-    if (status.installKind === "package" || switchingToPackage || movingFrom) {
+    if (status.installKind === "package" || switchingToPackage || opts.launcherDropIn) {
       const selected = await resolveTarget({
         kind: "package",
         channel: resolveEffectiveUpdateChannel({
           configChannel: opts.channel ?? opts.storedChannel,
-          currentVersion: VERSION,
+          currentVersion,
           installKind: "package",
         }).channel,
         tag: opts.tag,
@@ -396,9 +398,9 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
       const comparison = compareSemverStrings(currentVersion, selected.version);
       if (opts.launcherDropIn) {
         if (comparison == null) {
-          throw new Error("Cannot verify the version for this Gateway move. No changes made.");
+          throw new Error("Cannot verify the update target version. No changes made.");
         }
-        opts = { ...opts, launcherMoveVersion: selected.version };
+        opts = { ...opts, expectedTargetVersion: selected.version };
       }
       if ((comparison ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
@@ -492,7 +494,7 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
         const connection = await prepareLocalGatewayRestartConnection();
         const { restartSystemdService } = await import("../daemon/systemd-lifecycle.js");
         await releaseOpenClawStateDatabaseCustody();
-        const changed = new Error("The Gateway launcher changed after confirmation.");
+        const changed = new Error("The Gateway launcher changed during the update.");
         try {
           await restartSystemdService({
             env: process.env,
@@ -570,14 +572,6 @@ export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promis
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
-  }
-  if (movingFrom && record?.status === "succeeded") {
-    await markForwarding(movingFrom, path.join(resolvePrefix(), "openclaw-launcher.mjs")).catch(
-      (error: unknown) =>
-        defaultRuntime.error(
-          `The Gateway updated, but this CLI could not follow it: ${formatErrorMessage(error)}`,
-        ),
-    );
   }
   if (opts.json) {
     defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
@@ -868,7 +862,7 @@ async function updateWithoutGateway(
   const pin = opts.gitTag ?? localGitCommit(opts);
   const { runId } = await createUpdateRunAsync({
     trigger: "cli",
-    before: pin ? {} : { version: VERSION },
+    before: pin ? {} : { version: opts.servingVersion ?? VERSION },
   });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
@@ -877,8 +871,9 @@ async function updateWithoutGateway(
     opts.channel ??
     opts.storedChannel ??
     resolveEffectiveUpdateChannel({
-      currentVersion: VERSION,
       ...(await installStatus()).status,
+      ...(opts.launcherDropIn ? { installKind: "package" as const, git: undefined } : {}),
+      currentVersion: opts.servingVersion ?? VERSION,
     }).channel;
   const outcome = await runWithSignalExitAbort({ hangup: true }, (signal) =>
     prepareUpdate({
@@ -892,7 +887,7 @@ async function updateWithoutGateway(
       sha: opts.sha,
       tag: opts.tag,
       launcherDropIn: opts.launcherDropIn,
-      launcherMoveVersion: opts.launcherMoveVersion,
+      expectedTargetVersion: opts.expectedTargetVersion,
       gitPin: pin
         ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
         : undefined,

@@ -110,7 +110,7 @@ export async function prepareUpdate(params: {
   channel: UpdateChannel;
   tag?: string;
   launcherDropIn?: SystemdLauncherDropIn;
-  launcherMoveVersion?: string;
+  expectedTargetVersion?: string;
   gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
   requestedChannel?: UpdateChannel;
   sha?: string;
@@ -402,10 +402,10 @@ export async function prepareUpdate(params: {
           await recordStep({ step: "prepare:local-replay", status: "completed", detail });
         },
       });
-      if (params.launcherDropIn && target.version !== params.launcherMoveVersion) {
+      if (params.expectedTargetVersion && target.version !== params.expectedTargetVersion) {
         return await fail(
-          "launcher-move-version-changed",
-          "The selected package version changed after confirmation. Rerun the update.",
+          "update-target-version-changed",
+          "The selected package version changed during the update. Rerun the update.",
         );
       }
       await recordPhase("staging", {
@@ -416,7 +416,6 @@ export async function prepareUpdate(params: {
         },
       });
       if (
-        !params.launcherDropIn &&
         target.kind === "package" &&
         packageInstall &&
         isPackageTargetAlreadyCurrent({
@@ -532,7 +531,6 @@ export async function prepareUpdate(params: {
         });
       }
       if (
-        !params.launcherDropIn &&
         target.kind === "package" &&
         packageInstall &&
         buildId &&
@@ -608,7 +606,7 @@ export async function prepareUpdate(params: {
         if (!isDeepStrictEqual(currentLauncher, params.launcherDropIn)) {
           return await fail(
             "service-launcher-changed",
-            "The Gateway launcher changed after confirmation. No service files were changed. Rerun the update.",
+            "The Gateway launcher changed during the update. No service files were changed. Rerun the update.",
           );
         }
       }

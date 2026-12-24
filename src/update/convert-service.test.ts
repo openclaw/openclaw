@@ -11,6 +11,7 @@ import type * as ServiceReconciliation from "../daemon/service-reconciliation.js
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import type * as Service from "../daemon/service.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import * as systemdLauncher from "../daemon/systemd-launcher-drop-in.js";
 import * as systemd from "../daemon/systemd-scope.js";
 import { writePackageRoot } from "../infra/package-update-steps.test-support.js";
 import * as globalInstall from "../infra/update-global.js";
@@ -153,6 +154,30 @@ it.each(["npm", "pnpm"] as const)(
     });
   },
 );
+
+it("leaves the verified pinned systemd definition unchanged during release conversion", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockResolvedValue({ ...command, managedOverrides: { launcher: "command" } });
+  const inspect = vi.spyOn(systemdLauncher, "inspectSystemdLauncherDropIn").mockResolvedValue({
+    node: "/runtime/node",
+    port: 19999,
+    identity: {
+      scope: "user",
+      unitName: "openclaw-gateway.service",
+      unitPath: command.sourcePath!,
+      bus: { address: "unix:path=/run/user/1000/bus" },
+      busId: "bus",
+      managerOwner: ":1.1",
+      managerUid: 1000,
+      serviceUser: "user",
+    },
+    fingerprint: "fingerprint",
+  });
+  await stageReleaseService(params);
+  expect(inspect).toHaveBeenCalledWith(params.runningRoot, params.env);
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
+});
 
 it("replaces an older per-build Bun with the given service runtime and pins it", async () => {
   mocks.readCommand.mockResolvedValue({
