@@ -282,15 +282,45 @@ export function clearPluginIconCacheForTest(): void {
 async function loadPluginIcon(
   sources: Awaited<ReturnType<typeof resolveManagedPluginIconSources>>,
 ): Promise<HttpImageRepresentation | null> {
-  // A release, package and publisher can share artwork. Never spend the request
-  // budget retrying a failed URL before moving on to distinct fallback images.
+  // The Control UI gives this whole request 10s, including release discovery.
+  // Leave transport headroom and reserve time for distinct fallback images.
+  const deadline = performance.now() + 9_500;
   const attempted = new Set<string>();
-  const loadOnce = async (params: Parameters<typeof loadCatalogIcon>[0]) => {
-    if (attempted.has(params.iconUrl)) {
-      return null;
+  const loadArtwork = async (
+    candidates: (string | undefined)[],
+    requireHttps: boolean | undefined,
+    pendingPackage = false,
+  ) => {
+    const urls = [...new Set(candidates)].filter((url): url is string =>
+      Boolean(url && !attempted.has(url)),
+    );
+    for (const [index, iconUrl] of urls.entries()) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) {
+        return null;
+      }
+      // An unresolved package may supply both its own image and a publisher avatar.
+      const fallbacks = urls.length - index - 1 + (pendingPackage ? 2 : 0);
+      const budget = Math.min(
+        PLUGIN_ICON_REQUEST_TIMEOUT_MS,
+        remaining,
+        Math.max(1_000, remaining - fallbacks * 2_250),
+      );
+      const controller = new AbortController();
+      attempted.add(iconUrl);
+      const icon = await raceWithTimeout(
+        loadCatalogIcon({ iconUrl, requireHttps, signal: controller.signal }),
+        budget,
+        () => {
+          controller.abort();
+          return null;
+        },
+      );
+      if (icon) {
+        return icon;
+      }
     }
-    attempted.add(params.iconUrl);
-    return loadCatalogIcon(params);
+    return null;
   };
   const readPackage = (source: ManagedPluginClawHubIconSource) =>
     fetchClawHubJson<unknown>({
@@ -326,7 +356,7 @@ async function loadPluginIcon(
       if (source.kind === "clawhub-release" && source.iconUrl) {
         const next = sources[index + 1];
         const icon = await withFallback(
-          loadOnce({ iconUrl: source.iconUrl, requireHttps: true }),
+          loadArtwork([source.iconUrl], true, next?.kind === "clawhub"),
           next?.kind === "clawhub" ? next : undefined,
         );
         if (icon) {
@@ -350,19 +380,13 @@ async function loadPluginIcon(
             prepareInstalledClawHubRelease(source.legacyRelease),
             source.legacyRelease.pinned ? source : undefined,
           );
-          if (release?.iconUrl) {
-            const icon = await loadOnce({ iconUrl: release.iconUrl, requireHttps: true });
-            if (icon) {
-              return icon;
-            }
-          }
-          for (const iconUrl of [artwork.packageIcon, artwork.publisherIcon]) {
-            if (iconUrl) {
-              const image = await loadOnce({ iconUrl, requireHttps: true });
-              if (image) {
-                return image;
-              }
-            }
+          const icon = await loadArtwork(
+            [release?.iconUrl, artwork.packageIcon, artwork.publisherIcon],
+            true,
+            Boolean(artwork.packageLookup),
+          );
+          if (icon) {
+            return icon;
           }
           if (!artwork.packageLookup) {
             continue;
@@ -391,14 +415,12 @@ async function loadPluginIcon(
         const urls = [packageIcon, image].flatMap((url) =>
           url ? [resolveClawHubImageUrl(url, source.baseUrl) ?? url] : [],
         );
-        for (const iconUrl of urls) {
-          const icon = await loadOnce({
-            iconUrl,
-            requireHttps: Boolean(source.legacyRelease || verifiedVersion) || undefined,
-          });
-          if (icon) {
-            return icon;
-          }
+        const icon = await loadArtwork(
+          urls,
+          Boolean(source.legacyRelease || verifiedVersion) || undefined,
+        );
+        if (icon) {
+          return icon;
         }
       } catch {}
     }

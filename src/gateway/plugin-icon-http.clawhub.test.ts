@@ -653,6 +653,61 @@ it("tries a shared legacy release and package icon once before the publisher ava
   ]);
 });
 
+it("reserves time for distinct package and publisher art after a slow exact lookup", async () => {
+  const releaseUrl = "https://cdn.example.test/distinct.png";
+  const integrity = "a".repeat(64);
+  mocks.resolveIconSource.mockResolvedValue([
+    {
+      ...source,
+      legacyRelease: {
+        baseUrl: source.baseUrl,
+        packageName,
+        version: "1.0.0",
+        integrity,
+        pinned: true,
+      },
+    },
+  ]);
+  mocks.fetchMetadata.mockImplementation(async (input) => {
+    if ((input instanceof Request ? input.url : String(input)) === metadataUrl) {
+      return Response.json({
+        package: { name: packageName, latestVersion: "1.0.0", icon: packageUrl },
+        owner: { image: publisherUrl },
+      });
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 4_000);
+    });
+    return Response.json({
+      package: { name: packageName, family: "bundle-plugin" },
+      version: { version: "1.0.0", sha256hash: integrity, icon: releaseUrl },
+    });
+  });
+  const cancelled: string[] = [];
+  mocks.readRemoteMediaBuffer.mockImplementation(async ({ url, requestInit }) => {
+    if (url === publisherUrl) {
+      return imageResult;
+    }
+    const signal: AbortSignal | undefined = requestInit?.signal;
+    if (!signal) {
+      throw new Error("No cancellation signal");
+    }
+    await new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    cancelled.push(url);
+    throw signal.reason;
+  });
+  const response = await request();
+  expect(response.status).toBe(200);
+  expect(cancelled).toEqual([releaseUrl, packageUrl]);
+  expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual([
+    releaseUrl,
+    packageUrl,
+    publisherUrl,
+  ]);
+}, 12_000);
+
 it("starts publisher metadata before a slow pin settles without fetching unverified artwork", async () => {
   const pin = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
