@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -635,6 +636,8 @@ it.each([
   { change: "unchanged", streaming: true, arrives: false },
   { change: "optimized", streaming: false, arrives: false },
   { change: "deleted", streaming: false, arrives: false },
+  { change: "resized", streaming: false, arrives: true },
+  ...(process.platform === "win32" ? [] : [{ change: "piped", streaming: false, arrives: false }]),
 ])(
   "delivers a repeated $change file from the final answer: $arrives (streaming=$streaming)",
   async ({ change, streaming, arrives }) => {
@@ -681,16 +684,22 @@ it.each([
         );
 
         if (change === "rewritten") {
-          await fs.writeFile(file, "second version\n");
-        } else if (change === "deleted") {
+          await fs.writeFile(file, "third version\n");
+        } else if (change === "resized") {
+          await fs.writeFile(file, "a much longer version\n");
+        } else if (change === "deleted" || change === "piped") {
           await fs.rm(file);
         }
-        emitMessageStartAndEndForAssistantText({ emit, text });
+        if (change === "piped") {
+          execFileSync("mkfifo", [file]);
+        }
+        const finalText = change === "piped" ? "The report is done." : text;
+        emitMessageStartAndEndForAssistantText({ emit, text: finalText });
         await subscription.waitForPendingEvents();
         expect(onBlockReply).not.toHaveBeenCalled();
 
         const { replyPayloads } = await buildReplyPayloads({
-          payloads: [{ text, mediaUrls: [file] }],
+          payloads: [{ text: finalText, mediaUrls: [file] }],
           blockStreamingEnabled: streaming,
           blockReplyPipeline: null,
           replyToMode: "off",
@@ -703,6 +712,9 @@ it.each([
         expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
           arrives ? [file] : [],
         );
+        if (change === "piped") {
+          expect(replyPayloads.map((payload) => payload.text)).toEqual([finalText]);
+        }
 
         for (const saved of [
           JSON.stringify(result),
@@ -749,8 +761,8 @@ it("keeps the contents of two parallel sends of one path apart", async () => {
         return delivery[sentMediaDigestsKey]?.get(file);
       });
       expect(digests[0]).toBeDefined();
-      expect(digests[0]).not.toBe(sha256("second version\n"));
-      expect(digests[1]).toBe(sha256("second version\n"));
+      expect(digests[0]).not.toContain(sha256("second version\n"));
+      expect(digests[1]).toBe(`15:${sha256("second version\n")}`);
     },
     { prepared: true, coreMedia: true },
   );

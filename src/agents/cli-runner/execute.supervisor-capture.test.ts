@@ -1555,9 +1555,9 @@ it("retains confirmed implicit reply current-target evidence", async () => {
   });
 });
 it.each([
-  { change: "rewritten", sent: ["first"], final: "second", arrives: true },
+  { change: "rewritten", sent: ["first"], final: "third", arrives: true },
   { change: "unchanged", sent: ["first"], final: "first", arrives: false },
-  { change: "rewritten and resent", sent: ["first", "second"], final: "second", arrives: false },
+  { change: "rewritten and resent", sent: ["first", "third"], final: "third", arrives: false },
 ])(
   "delivers a repeated $change file from the final answer: $arrives",
   async ({ sent, final, arrives }) => {
@@ -1581,7 +1581,7 @@ it.each([
             partialDelivery: false,
             createdThreadIds: [],
             [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([
-              [file, createHash("sha256").update(sent[call]!).digest("hex")],
+              [file, `5:${createHash("sha256").update(sent[call]!).digest("hex")}`],
             ]),
           },
         },
