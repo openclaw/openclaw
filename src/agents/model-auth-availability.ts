@@ -711,7 +711,9 @@ export function createModelAuthAvailabilityResolver(
           ),
       explicitOrder: order.hasExplicitOrder,
       preserveProfilePriority: options.preserveProfilePriority,
-      ...(policy.hasDirectFallback ? { fallback: policy.direct } : {}),
+      ...(policy.hasDirectFallback && !order.subscriptionProfileId
+        ? { fallback: policy.direct }
+        : {}),
     });
   };
   const evaluateModelAuthSources = (
@@ -890,7 +892,7 @@ export function createModelAuthAvailabilityResolver(
       materializedModelId
         ? params.preparedRuntimeAuthMaterializations?.find(
             (fact) =>
-              (!orderResolution.hasExplicitOrder ||
+              ((!orderResolution.hasExplicitOrder && !orderResolution.subscriptionProfileId) ||
                 (fact.authProfileId !== undefined &&
                   orderResolution.profileIds.includes(fact.authProfileId))) &&
               normalizeProvider(fact.provider) === provider &&

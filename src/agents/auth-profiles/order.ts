@@ -155,6 +155,7 @@ export type AuthProfileOrderResolution = {
   profileIds: string[];
   hasExplicitOrder: boolean;
   unavailableReason?: "expired";
+  subscriptionProfileId?: string;
 };
 
 export function prependAuthProfilePin(
@@ -172,7 +173,7 @@ export function prependAuthProfilePin(
 function resolveAuthProfileCandidateOrder(
   params: Pick<
     ResolveAuthProfileOrderParams,
-    "cfg" | "store" | "provider" | "authAliasLookupParams"
+    "cfg" | "store" | "provider" | "authAliasLookupParams" | "forModel"
   >,
 ) {
   const { cfg, store, provider } = params;
@@ -200,8 +201,23 @@ function resolveAuthProfileCandidateOrder(
     !baseOrder.some((profileId) =>
       isConfiguredAwsSdkAuthProfileForProvider({ ...params, profileId }),
     );
+  const candidates = repairedFallbackToStoreProfiles ? storeProfiles : baseOrder;
+  const isSignIn = (profileId: string) => {
+    const credential = store.profiles[profileId];
+    return (
+      (credential?.type === "oauth" || credential?.type === "token") &&
+      matchesStoredProvider(credential.provider) &&
+      isSetupCredentialAccessible({ profileId, credential })
+    );
+  };
+  const automatic = !explicitOrder || repairedFallbackToStoreProfiles;
+  const signIns = params.forModel === undefined ? [] : candidates.filter(isSignIn);
+  if (params.forModel !== undefined && automatic && !signIns.length) {
+    signIns.push(...storeProfiles.filter(isSignIn));
+  }
   return {
-    baseOrder: repairedFallbackToStoreProfiles ? storeProfiles : baseOrder,
+    baseOrder: automatic && signIns.length ? signIns : candidates,
+    subscriptionProfileId: signIns[0],
     explicitOrder,
     repairedFallbackToStoreProfiles,
   };
@@ -215,7 +231,7 @@ export function resolveAuthProfileOrderWithMetadata(
   if (params.readinessMode !== "read-only") {
     clearExpiredCooldowns(store, now);
   }
-  const { baseOrder, explicitOrder, repairedFallbackToStoreProfiles } =
+  const { baseOrder, explicitOrder, repairedFallbackToStoreProfiles, subscriptionProfileId } =
     resolveAuthProfileCandidateOrder(params);
   if (baseOrder.length === 0) {
     return { profileIds: [], hasExplicitOrder: explicitOrder !== undefined };
@@ -268,6 +284,7 @@ export function resolveAuthProfileOrderWithMetadata(
     {
       profileIds: ordered,
       hasExplicitOrder: explicitOrder !== undefined,
+      ...(subscriptionProfileId ? { subscriptionProfileId } : {}),
       ...(allProfilesExpired ? { unavailableReason: "expired" as const } : {}),
     },
     preferredProfile && ordered.includes(preferredProfile) ? preferredProfile : undefined,

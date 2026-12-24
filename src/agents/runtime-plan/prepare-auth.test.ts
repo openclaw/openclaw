@@ -519,6 +519,29 @@ it("defers ambiguous routes to native Codex auth", () => {
   expect(resolveAgentHarnessPreparedAuthSupport({ plan })).toEqual({ source: "harness" });
 });
 
+it("keeps automatic retries on sign-ins even when only the pasted key is listed", () => {
+  const { attempts } = prepare({
+    ...subscription,
+    config: { auth: { profiles: { "openai:platform": { provider: "openai", mode: "api_key" } } } },
+    profiles: { ...pair(), "openai:other": oauth() },
+    env: { OPENAI_API_KEY: "ambient-key" },
+    sessionAuthProfileId: "openai:platform",
+    sessionAuthProfileSource: "auto",
+  });
+  expect(attempts.map((attempt) => attempt.plan.forwardedAuthProfileId)).toEqual([
+    "openai:chatgpt",
+    "openai:other",
+  ]);
+});
+
+it("keeps an expired sign-in from unlocking stored or ambient keys", () => {
+  expectAuthError({
+    ...subscription,
+    profiles: { ...pair(), "openai:chatgpt": oauth({ refreshExpiresAt: 1 }) },
+    env: { OPENAI_API_KEY: "ambient-key" },
+  }).toThrow(/sign in.*openai:chatgpt/iu);
+});
+
 it("does not hide Platform cooldown behind clear OAuth or literal fallback", () => {
   const store = authStore(pair(), { openai: ["openai:chatgpt", "openai:platform"] });
   setProfileCooldown(store, "openai:platform");

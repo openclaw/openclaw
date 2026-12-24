@@ -29,9 +29,13 @@ import {
 } from "./auth-profiles.js";
 import { OAuthRefreshFailureError } from "./auth-profiles/oauth-refresh-failure.js";
 import { isFailedOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
-import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
+import {
+  isStoredCredentialCompatibleWithAuthProvider,
+  resolveAuthProfileOrderWithMetadata,
+} from "./auth-profiles/order.js";
 import { resolveAuthStorePathForDisplayAsync } from "./auth-profiles/paths.js";
 import { catalogAuthProfileScope } from "./auth-profiles/runtime-scope.js";
+import { createSignInRequiredError } from "./auth-profiles/selection-error.js";
 import { recordObservedProviderAuthResolution } from "./model-auth-failure-provenance.js";
 import { isNonSecretApiKeyMarker, resolveExplicitProviderNoAuth } from "./model-auth-markers.js";
 import { assertAuthModeAllowedForModel, isAuthModeAllowedForModel } from "./model-auth-policy.js";
@@ -515,7 +519,19 @@ async function resolveApiKeyForProviderCoreInner(input: {
       mode,
     };
   };
-  if (params.credentialPrecedence === "env-first") {
+  const store = await getScopedStore();
+  const selection =
+    params.allowAuthProfileFallback === false
+      ? undefined
+      : resolveAuthProfileOrderWithMetadata({
+          cfg,
+          store,
+          provider,
+          preferredProfile,
+          forModel: params.modelId,
+          includePendingOAuthRefresh: true,
+        });
+  if (params.credentialPrecedence === "env-first" && !selection?.subscriptionProfileId) {
     const auth = await resolveEnvAuth();
     if (auth) {
       return auth;
@@ -565,18 +581,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
   if (localMarkerEnv && isNonSecretApiKeyMarker(localMarkerEnv.apiKey)) {
     return { ...localMarkerEnv, mode: "api-key" };
   }
-  const store = await getScopedStore();
-  const order =
-    params.allowAuthProfileFallback === false
-      ? []
-      : resolveAuthProfileOrder({
-          cfg,
-          store,
-          provider,
-          preferredProfile,
-          forModel: params.modelId,
-          includePendingOAuthRefresh: true,
-        });
+  const order = selection?.profileIds ?? [];
   let deferredAuthProfileResult: ResolvedProviderAuth | null = null;
   let refreshFailure: OAuthRefreshFailureError | undefined;
   for (const candidate of order) {
@@ -651,6 +656,9 @@ async function resolveApiKeyForProviderCoreInner(input: {
     throw refreshFailure;
   }
 
+  if (selection?.subscriptionProfileId) {
+    throw createSignInRequiredError(selection.subscriptionProfileId, provider, params.modelId);
+  }
   const envAuth = await resolveEnvAuth();
   if (envAuth) {
     return envAuth;

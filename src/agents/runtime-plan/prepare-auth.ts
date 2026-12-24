@@ -13,6 +13,7 @@ import {
 import { resolveStoredCredentialReadOnlyAvailability } from "../auth-profiles/read-only-availability.js";
 import {
   createSelectedAuthProfileUnavailableError,
+  createSignInRequiredError,
   NoUsableProviderAuthSourceError,
 } from "../auth-profiles/selection-error.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
@@ -336,6 +337,13 @@ export function prepareAgentRuntimeAuth(
         eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
+        if (eligibility.reasonCode === "expired" || eligibility.reasonCode === "refresh_failed") {
+          throw createSignInRequiredError(
+            lockedProfileId,
+            authProfileSelectionProvider,
+            params.modelId,
+          );
+        }
         throw createSelectedAuthProfileUnavailableError({
           profileId: lockedProfileId,
           provider: authProfileSelectionProvider,
@@ -412,6 +420,14 @@ export function prepareAgentRuntimeAuth(
           includePendingOAuthRefresh: true,
         });
   const automaticOrderResolution = prependAuthProfilePin(resolvedAutomaticOrder, lockedProfileId);
+  const { subscriptionProfileId } = automaticOrderResolution;
+  if (subscriptionProfileId && !automaticOrderResolution.profileIds.length) {
+    throw createSignInRequiredError(
+      subscriptionProfileId,
+      authProfileSelectionProvider,
+      params.modelId,
+    );
+  }
   const providerPreferredProfileId =
     harnessAllowsAuthProfileForwarding &&
     !selectedProfileId &&
@@ -516,7 +532,7 @@ export function prepareAgentRuntimeAuth(
       : {}),
     explicitOrder: automaticOrderResolution.hasExplicitOrder,
     preserveProfilePriority: Boolean(lockedProfileId),
-    ...(fallbackDirectSource ? { fallback: fallbackDirectSource } : {}),
+    ...(fallbackDirectSource && !subscriptionProfileId ? { fallback: fallbackDirectSource } : {}),
     allowCooldown: params.allowTransientCooldownProbe,
   });
   const pinnedSource =
