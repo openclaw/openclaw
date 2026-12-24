@@ -479,6 +479,33 @@ it("clears a retained alert account when a declaration moves the report", async 
   });
 });
 
+it.each([
+  ["last", "telegram:"],
+  [undefined, "tg:"],
+])(
+  "uses the report topic when a declared alert returns to its chat (channel %s, prefix %s)",
+  async (channel, prefix) => {
+    await withCronGatewayState(async (fixture) => {
+      const to = "-1002222222222";
+      const report = { mode: "announce" as const, channel, to: `${prefix}${to}`, threadId: 77 };
+      const alertTo = (chat: string) => ({
+        ...report,
+        failureDestination: { mode: "announce" as const, channel: "telegram", to: chat },
+      });
+      const input = makeCronJob({
+        id: crypto.randomUUID(),
+        declarationKey: crypto.randomUUID(),
+        delivery: alertTo("-1003333333333"),
+        failureAlert: { after: 1, threadId: 41 },
+      });
+      const job = await fixture.cron.add(input);
+      const next = { ...input, delivery: alertTo(to), failureAlert: undefined };
+      expect(await fixture.cron.add(next)).toMatchObject({ id: job.id, updated: true });
+      expect((await readJob(fixture, job.id))?.failureAlert).toEqual({ after: 1, threadId: 77 });
+    });
+  },
+);
+
 it("keeps nested accounts with their channel beneath an overriding alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
     fixture.state.deps.cronConfig = {

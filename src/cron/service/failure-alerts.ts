@@ -381,6 +381,15 @@ function hasDirectAlertTopic(job: Pick<CronJob, "delivery">) {
   return destination?.mode === "announce" && Object.hasOwn(destination, "threadId");
 }
 
+function resolveReportRoute(state: Parameters<typeof resolveFailureAlert>[0], job: CronStoredJob) {
+  const defaults = resolveCronDeliveryDefaultsScope(
+    state.deps.cronConfig,
+    job,
+    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+  );
+  return resolveCronDeliveryPlan(job, defaults);
+}
+
 export function prepareDeclaredFailureAlert(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
@@ -393,7 +402,8 @@ export function prepareDeclaredFailureAlert(
   const before = original.threadId != null && resolveFailureAlert(state, asAnnouncement(previous));
   const candidate = { ...next, failureAlert: { ...original } };
   if (before && before.to && before.mode === "announce") {
-    const after = resolveFailureAlert(state, asAnnouncement(next));
+    const announcement = asAnnouncement(next);
+    const after = resolveFailureAlert(state, announcement);
     if (after?.mode === "announce" && after.to) {
       const channel = before.channel === "last" ? after.channel : before.channel;
       const sameChat = sameFailureAlertRecipient({ channel, to: before.to }, after);
@@ -404,7 +414,7 @@ export function prepareDeclaredFailureAlert(
       if (
         !sameChat &&
         delivery?.failureDestination?.to &&
-        !sameFailureAlertRecipient(delivery, after)
+        !sameFailureAlertRecipient(resolveReportRoute(state, announcement), after)
       ) {
         delete candidate.failureAlert.threadId;
       }
@@ -518,12 +528,7 @@ export function retargetFailureDelivery(
   ) {
     return patch;
   }
-  const defaults = resolveCronDeliveryDefaultsScope(
-    state.deps.cronConfig,
-    announcement,
-    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
-  );
-  const primary = resolveCronDeliveryPlan(announcement, defaults);
+  const primary = resolveReportRoute(state, announcement);
   if (primary.mode !== "announce" || !sameFailureAlertRecipient(primary, after)) {
     return patch;
   }
