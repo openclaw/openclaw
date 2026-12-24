@@ -69,9 +69,8 @@ import {
   createRequesterSettleBatchCompletion,
   needsRequesterSettleFindings,
   captureRequesterRunOwner,
-  hasRequesterWork,
   isRequesterSettleDeliveryClosed,
-  isStaleRequesterWake,
+  isRequesterStopped,
   resolveRequesterSettlePolicy,
   waitForRequesterDescendants,
   type RequesterSettleWakeParams,
@@ -350,15 +349,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (
       params.isRecovering &&
       settledBatch.some(params.isRecovering) &&
-      !hasRequesterWork(requester)
+      isRequesterStopped(requester)
     ) {
-      const stale = settledBatch.filter((member) => isStaleRequesterWake(member, requesterEntry));
-      if (stale.length > 0) {
-        if (params.isSourceCurrent() && isBatchCurrent()) {
-          await completeBatch(stale, selectedState);
-        }
-        return false;
+      if (params.isSourceCurrent() && isBatchCurrent()) {
+        await completeBatch(settledBatch, selectedState);
       }
+      return false;
     }
 
     const completionRows = currentCompletionRows(settledBatch);

@@ -3,9 +3,7 @@ import {
   isRestartResumeEntryOutOfScope,
   restartResumeMarkerMatchesRun,
 } from "../../../config/sessions/session-restart-resume-scope.js";
-import type { InternalSessionEntry } from "../../../config/sessions/types.js";
-import { hasSessionControllerQueuedWork } from "../../../sessions/session-controller.context.js";
-import { isSessionControllerWorkActive } from "../../../sessions/session-controller.lifecycle-observation.js";
+import { hasSessionControllerRestartTurn } from "../../../sessions/session-controller.context.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.shared.js";
 import { isSubagentDeliveryClosed } from "../registry/subagent-delivery-state.js";
 import type {
@@ -22,35 +20,26 @@ export function needsRequesterSettleFindings(entry: SubagentRunRecord): boolean 
   return entry.delivery?.status !== "delivered";
 }
 
-export function hasRequesterWork({
+export function isRequesterStopped({
   agentId,
   canonicalKey,
   entry,
   storePath,
 }: Awaited<ReturnType<typeof loadRequesterSessionEntry>>): boolean {
-  if (!storePath) {
+  if (!entry?.abortedLastRun || entry.status === "interrupted") {
     return false;
   }
-  const identities = [canonicalKey, entry?.sessionId];
-  return (
-    isSessionControllerWorkActive(storePath, identities, agentId) ||
-    hasSessionControllerQueuedWork(storePath, identities, agentId)
-  );
-}
-
-export function isStaleRequesterWake(
-  entry: SubagentRunRecord,
-  requester: InternalSessionEntry,
-): boolean {
-  if (!requester.abortedLastRun || requester.status === "interrupted") {
+  const marker = entry.resumeAfterRestart;
+  if (
+    marker &&
+    !isRestartResumeEntryOutOfScope(entry) &&
+    restartResumeMarkerMatchesRun(marker, entry.lifecycleRunId ?? entry.lastRunId)
+  ) {
     return false;
   }
-  const runId = entry.requesterSettleWake?.requesterRunId ?? entry.requesterTurnRunId;
-  const marker = requester.resumeAfterRestart;
   return (
-    !marker ||
-    isRestartResumeEntryOutOfScope(requester) ||
-    !restartResumeMarkerMatchesRun(marker, runId ?? requester.lastRunId)
+    !storePath ||
+    !hasSessionControllerRestartTurn(storePath, [canonicalKey, entry.sessionId], agentId)
   );
 }
 
