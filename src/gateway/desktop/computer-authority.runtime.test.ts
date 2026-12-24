@@ -379,24 +379,29 @@ const { registerComputerUseProvider } = require("openclaw/plugin-sdk/computer-us
 const record = (event) => appendFileSync(${JSON.stringify(lifecycleFile)}, event + "\\n");
 process.once("exit", (code) => record("exit:" + code));
 record("runtime:" + process.execPath);
+let available = true;
+let onAvailabilityChange;
 module.exports = {
   id: ${JSON.stringify(pluginId)},
   register: (api) => registerComputerUseProvider(api, {
       id: ${JSON.stringify(pluginId)},
       label: "Synthetic computer",
       supportsRevocableDesktop: true,
-      isAvailable: () => true,
-      watchAvailability: () => () => {
-        record("watch-stop:start");
-        const finish = () => {
-          record("watch-stop:done");
-          if (${JSON.stringify(cleanupMode)} === "reject") {
-            throw new Error("synthetic watcher cleanup failed");
-          }
+      isAvailable: () => available,
+      watchAvailability: (_, onChange) => {
+        onAvailabilityChange = onChange;
+        return () => {
+          record("watch-stop:start");
+          const finish = () => {
+            record("watch-stop:done");
+            if (${JSON.stringify(cleanupMode)} === "reject") {
+              throw new Error("synthetic watcher cleanup failed");
+            }
+          };
+          return ${JSON.stringify(cleanupMode)} === "sync"
+            ? finish()
+            : require("node:fs/promises").readFile(${JSON.stringify(lifecycleFile)}).then(finish);
         };
-        return ${JSON.stringify(cleanupMode)} === "sync"
-          ? finish()
-          : require("node:fs/promises").readFile(${JSON.stringify(lifecycleFile)}).then(finish);
       },
       capabilities: () => (${JSON.stringify(computerCapabilities(provider))}),
       async openExecution({ executionId, sessionKey }) {
@@ -424,7 +429,11 @@ module.exports = {
             }
             return JSON.stringify({ ok: true, action: params.action, details: { executionId, sessionKey } });
           },
-          async close(reason) { record("close:" + reason); },
+          async close(reason) {
+            record("close:" + reason);
+            available = false;
+            onAvailabilityChange();
+          },
         };
       },
     }),

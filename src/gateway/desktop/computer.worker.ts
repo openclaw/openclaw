@@ -120,6 +120,9 @@ async function runComputerHost(): Promise<void> {
           );
         }
         stopWatching = watchRegisteredNodeHostCommandAvailability(context, () => {
+          if (stopping) {
+            return;
+          }
           const next = listRegisteredNodeHostCapsAndCommands(context);
           if (!next.computerUse || !next.commands.includes("screen.snapshot")) {
             stopAfterError(new Error("COMPUTER_DRIVER_UNAVAILABLE: the desktop provider closed"));
