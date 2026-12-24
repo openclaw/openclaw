@@ -360,6 +360,35 @@ describe("attachEventBridge", () => {
     ]);
   });
 
+  it.each(["ordered", "repeated", "late", "missing"] as const)(
+    "totals distinct model calls while retaining final-call context (%s receipts)",
+    (order) => {
+      const { emit: send, assistant, bridge, message } = setup();
+      const first = {
+        apiCallId: "call-1",
+        ...(order === "missing" ? {} : { inputTokens: 100, outputTokens: 10 }),
+      };
+      send("assistant.usage", first);
+      assistant("Checking.", { apiCallId: "call-1", messageId: "first" }, { id: "first" });
+      send("tool.execution_start", { toolCallId: "tool-1", toolName: "echo" });
+      send("tool.execution_complete", { toolCallId: "tool-1", success: true });
+      const last = { apiCallId: "call-2", inputTokens: 200, outputTokens: 20 };
+      send("assistant.usage", last);
+      assistant("Done.", { apiCallId: "call-2", messageId: "last" }, { id: "last" });
+      if (order === "repeated") {
+        send("assistant.usage", last);
+      } else if (order === "late") {
+        send("assistant.usage", first);
+      }
+      expect(bridge.snapshot().usage).toMatchObject(
+        order === "missing"
+          ? { usageReport: { state: "unavailable" } }
+          : { input: 300, output: 30, total: 330 },
+      );
+      expect(message()?.usage).toMatchObject({ input: 200, output: 20, totalTokens: 220 });
+    },
+  );
+
   it("replaces prior usage and terminal token fallback with an invalid usage zero snapshot", () => {
     const { bridge, emit: send, message } = setup();
 
