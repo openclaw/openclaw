@@ -1275,39 +1275,37 @@ const configs: UserConfig[] = [
             {
               name: "openclaw:retained-doctor-chunks",
               generateBundle(_options, bundle) {
-                const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                // Emitted chunks count as entries, and emitted assets have no importer. Keep
+                // only what the retained entries import or name in their code.
                 const live = new Set(
-                  chunks
+                  Object.values(bundle)
                     .filter(
-                      (chunk) =>
-                        chunk.isEntry ||
-                        (retention && (chunk.isDynamicEntry || chunk.facadeModuleId)),
+                      (file) =>
+                        file.type === "chunk" &&
+                        ((file.isEntry && Object.hasOwn(entry, file.name)) ||
+                          (retention && (file.isDynamicEntry || file.facadeModuleId))),
                     )
-                    .map((chunk) => chunk.fileName),
+                    .map((file) => file.fileName),
                 );
                 for (const name of live) {
                   const chunk = bundle[name];
-                  if (chunk?.type === "chunk") {
-                    for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
-                      live.add(dep);
+                  if (chunk?.type !== "chunk") {
+                    continue;
+                  }
+                  for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                    live.add(dep);
+                  }
+                  if (chunk.sourcemapFileName) {
+                    live.add(chunk.sourcemapFileName);
+                  }
+                  for (const file of Object.keys(bundle)) {
+                    if (chunk.code.includes(path.posix.basename(file))) {
+                      live.add(file);
                     }
                   }
                 }
-                for (const chunk of chunks) {
-                  if (!live.has(chunk.fileName)) {
-                    delete bundle[chunk.fileName];
-                    if (chunk.sourcemapFileName) {
-                      delete bundle[chunk.sourcemapFileName];
-                    }
-                  }
-                }
-                // Schema catalogs are emitted while transforming, before their readers are dropped.
-                const code = chunks.filter((chunk) => live.has(chunk.fileName)).map((c) => c.code);
                 for (const name of Object.keys(bundle)) {
-                  if (
-                    name.startsWith("assets/sqlite-schema/") &&
-                    !code.some((source) => source.includes(path.posix.basename(name)))
-                  ) {
+                  if (!live.has(name)) {
                     delete bundle[name];
                   }
                 }
