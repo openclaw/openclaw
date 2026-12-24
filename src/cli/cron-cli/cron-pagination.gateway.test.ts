@@ -7,6 +7,7 @@ import { createMockCronStateForJobs } from "../../cron/service.test-harness.js";
 import { listPage } from "../../cron/service/ops-read.js";
 import type { CronJob } from "../../cron/types.js";
 import { callCron } from "../../gateway/server-methods/cron-read.test-support.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
@@ -89,6 +90,8 @@ function installGateway(
   jobs: CronJob[],
   options: {
     config?: OpenClawConfig;
+    schedulerEnabled?: boolean;
+    beforeStatus?: () => void;
     beforeList?: (params: Record<string, unknown>, listCall: number, jobs: CronJob[]) => void;
     transformListPage?: (page: unknown, listCall: number) => unknown;
     getError?: Error;
@@ -100,6 +103,10 @@ function installGateway(
   state.deps.defaultAgentId = tryResolveAmbientOwnerAgentId(config);
   let listCalls = 0;
   const cron = {
+    status: async () => {
+      options.beforeStatus?.();
+      return { enabled: options.schedulerEnabled ?? true };
+    },
     listPage: async (params: Parameters<typeof listPage>[1]) => {
       listCalls += 1;
       options.beforeList?.(params ?? {}, listCalls, jobs);
@@ -533,6 +540,43 @@ it("keeps the selected profile in the commands after disabling an automation", a
     "openclaw --profile work cron list --all",
     "openclaw --profile work cron enable <id>",
   );
+});
+
+it.each([true, false])("shows upcoming runs only when scheduling, enabled=%s", async (enabled) => {
+  installGateway([createJob(0, { state: { nextRunAtMs: Date.now() + 75 * 60_000 } })], {
+    schedulerEnabled: enabled,
+  });
+  for (const args of [["list"], ["show", "job-000"]]) {
+    runtime.log.mockClear();
+    runtime.error.mockClear();
+    await runCron(args);
+    expect(output("log")).toContain("job-000");
+    expect(output("log").includes("in 1h")).toBe(enabled);
+    expect(output("error").includes("scheduler is disabled")).toBe(!enabled);
+  }
+});
+
+it.each([
+  { args: ["list"], cancel: true },
+  { args: ["show", "job-000"], cancel: true },
+  { args: ["list"], cancel: false },
+])("prints after a failed scheduler check unless cancelled: $args $cancel", async (testCase) => {
+  const { args, cancel } = testCase;
+  const scope = new AsyncWorkScope();
+  const reason = new DOMException("CLI stopping (SIGINT)", "AbortError");
+  installGateway([createJob(0, { state: { nextRunAtMs: Date.now() + 75 * 60_000 } })], {
+    beforeStatus: () => {
+      if (cancel) {
+        scope.beginClose(reason);
+        throw reason;
+      }
+      throw new Error("Gateway unavailable");
+    },
+  });
+  await scope.track(() => runCron(args));
+  expect(output("log").includes("job-000")).toBe(!cancel);
+  expect(output("log").includes("in 1h")).toBe(!cancel);
+  expect(runtime.error).not.toHaveBeenCalled();
 });
 
 it("reports visibility and scheduler hints when toggling jobs", async () => {

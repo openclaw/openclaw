@@ -597,6 +597,7 @@ export function ApplicationShell(props: {
           prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
           prop:onNavigate={props.host.shellNavigation.navigate}
+          prop:onSheetOpen={props.host.openAssistantSheet}
           prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
           prop:pageAgentId={view().selectedAgentId}
           prop:pageRouteId={view().activeRoute}
