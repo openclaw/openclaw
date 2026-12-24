@@ -39,6 +39,7 @@ export type ChatSessionAbortParams = {
   keepQueued?: true;
   yieldedRequesterRunId?: string;
   includeProtectedRuns?: boolean;
+  onSessionQueueClearApplied?: () => void;
   onControllerTargets?: (targets: Array<{ runId: string; entry: RpcSourceRef }>) => void;
   onCancellationStarted?: () => void;
   markPhase?: (phase: ChatAbortPhase) => void;
@@ -53,6 +54,7 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
+  pointRead?: true;
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,

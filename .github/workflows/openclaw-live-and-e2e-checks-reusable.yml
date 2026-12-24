@@ -1946,7 +1946,7 @@ jobs:
             --required-packages-json "$REQUIRED_PACKAGES_JSON"
 
       - name: Validate Docker E2E image artifact binding
-        if: contains(matrix.profiles, inputs.release_test_profile) && inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
+        if: contains(matrix.profiles, inputs.release_test_profile) && inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1' && steps.plan.outputs.needs_e2e_image == '1'
         env: &docker_e2e_image_binding_env
           ARTIFACT_DIGEST: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_digest }}
           ARTIFACT_ID: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_id }}
@@ -1963,7 +1963,7 @@ jobs:
             "$ARTIFACT_RUN_ID" "$ARTIFACT_RUN_ATTEMPT"
 
       - name: Download Docker E2E image artifact
-        if: contains(matrix.profiles, inputs.release_test_profile) && inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
+        if: contains(matrix.profiles, inputs.release_test_profile) && inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1' && steps.plan.outputs.needs_e2e_image == '1'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: &docker_e2e_image_download_with
           artifact-ids: ${{ needs.prepare_docker_e2e_image.outputs.image_artifact_id }}
@@ -1972,7 +1972,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Verify and load Docker E2E image artifact
-        if: contains(matrix.profiles, inputs.release_test_profile) && inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
+        if: contains(matrix.profiles, inputs.release_test_profile) && inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1' && steps.plan.outputs.needs_e2e_image == '1'
         env: &docker_e2e_image_load_env
           BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.bare_image }}
           FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.functional_image }}
@@ -2259,7 +2259,13 @@ jobs:
           sudo docker image prune --all --force >/dev/null 2>&1 || true
           df -h /
 
+      - name: Materialize trusted release harness
+        if: github.repository == needs.validate_selected_ref.outputs.workflow_repository && needs.validate_selected_ref.outputs.selected_sha == needs.validate_selected_ref.outputs.workflow_sha
+        shell: bash
+        run: git worktree add --quiet --detach .release-harness "$OPENCLAW_TOOLING_SHA"
+
       - name: Checkout trusted release harness
+        if: github.repository != needs.validate_selected_ref.outputs.workflow_repository || needs.validate_selected_ref.outputs.selected_sha != needs.validate_selected_ref.outputs.workflow_sha
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -2347,20 +2353,20 @@ jobs:
 
       - &docker_e2e_image_binding_step
         name: Validate Docker E2E image artifact binding
-        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
+        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1' && steps.plan.outputs.needs_e2e_image == '1'
         env: *docker_e2e_image_binding_env
         shell: bash
         run: *docker_e2e_image_binding_run
 
       - &docker_e2e_image_download_step
         name: Download Docker E2E image artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
+        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1' && steps.plan.outputs.needs_e2e_image == '1'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: *docker_e2e_image_download_with
 
       - &docker_e2e_image_load_step
         name: Verify and load Docker E2E image artifact
-        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1'
+        if: inputs.shared_image_policy == 'no-push-artifact' && needs.prepare_docker_e2e_image.outputs.needs_e2e_image == '1' && steps.plan.outputs.needs_e2e_image == '1'
         env: *docker_e2e_image_load_env
         shell: bash
         run: *docker_e2e_image_load_run

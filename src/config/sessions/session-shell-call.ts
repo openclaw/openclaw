@@ -114,7 +114,7 @@ export async function admitSessionShellCall(params: {
     },
     recordDeferredOutcome: async (
       outcome: DeferredShellOutcome,
-      options?: { requireAdmittingWriter: true },
+      options?: { requireAdmittingWriter: true; noticeStored?: boolean },
     ) => {
       try {
         const { persistSessionTranscriptTurn } = await import("./session-accessor.js");
@@ -133,6 +133,7 @@ export async function admitSessionShellCall(params: {
                 role: "custom",
                 customType: "openclaw:shell-approval-outcome",
                 display: false,
+                ...(options?.noticeStored ? { excludeFromContext: true } : {}),
                 content:
                   outcome.kind === "exited"
                     ? `The shell command exited with code ${outcome.exitCode}.`
