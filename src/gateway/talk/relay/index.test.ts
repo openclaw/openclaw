@@ -2130,15 +2130,22 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
-  it.each([false, true])(
-    "keeps queued speech before late native results (another reply=%s)",
-    async (anotherReply) => {
+  it.each([
+    { anotherReply: false, cancelled: false },
+    { anotherReply: true, cancelled: false },
+    { anotherReply: true, cancelled: true },
+  ])(
+    "keeps queued speech before late native results (another reply=$anotherReply, cancelled=$cancelled)",
+    async ({ anotherReply, cancelled }) => {
       const fixture = await createForcedConsultFixture([], {
         supportsToolResultContinuation: true,
       });
       providerEvent(fixture.bridgeRequest, "response.created", { responseId: "earlier-response" });
       const first = fixture.submit({ result: "forty-two" }, { willContinue: true });
       consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
+      if (cancelled) {
+        consultCall(fixture.bridgeRequest, "second-item", "second-call", "Can you check this?");
+      }
       const accepted = createDeferred();
       fixture.submitToolResult.mockReturnValueOnce(accepted.promise);
       const second = anotherReply
@@ -2146,6 +2153,9 @@ describe("talk realtime gateway relay", () => {
         : undefined;
       const final = fixture.submit({ result: "Original task complete" });
       const beforeRelease = fixture.submitToolResult.mock.calls.slice();
+      if (cancelled) {
+        providerEvent(fixture.bridgeRequest, "tool.call.cancelled", { itemId: "native-call" });
+      }
       fixture.bridgeRequest?.onResponseDone?.({
         status: "completed",
         responseId: "earlier-response",
@@ -2154,6 +2164,14 @@ describe("talk realtime gateway relay", () => {
       await vi.advanceTimersByTimeAsync(0);
       accepted.resolve();
       await Promise.all([first, second, final]);
+      if (cancelled) {
+        expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+        expect(fixture.submitToolResult.mock.calls).toEqual([
+          ["native-call", WORKING_RESULT, { willContinue: true }],
+          ["second-call", WORKING_RESULT, { willContinue: true }],
+        ]);
+        return;
+      }
       expect(beforeRelease).toEqual([["native-call", WORKING_RESULT, { willContinue: true }]]);
       expect(fixture.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining("forty-two"),
