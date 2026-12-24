@@ -32,7 +32,10 @@ import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js"
 import { applyAuthProfileConfig } from "../../plugins/provider-auth-helpers.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../../plugins/provider-auth-persistence.js";
-import { sortProvidersForLogin } from "../../plugins/provider-login-options.js";
+import {
+  createSetupOnlyLoginError,
+  sortProvidersForLogin,
+} from "../../plugins/provider-login-options.js";
 import { applyPrimaryModel } from "../../plugins/provider-model-primary.js";
 import type {
   ProviderAuthMethod,
@@ -693,9 +696,7 @@ async function runModelsAuthLoginFlow(
     (choice) => choice.methodId === opts.method?.trim().toLowerCase(),
   );
   if (requestedSetup) {
-    throw new Error(
-      `${requestedSetup.choiceLabel} can only be started from setup, which also selects the free model. Run ${formatCliCommand(`openclaw onboard --auth-choice ${requestedSetup.choiceId}`)}.`,
-    );
+    throw createSetupOnlyLoginError(requestedSetup);
   }
   const chosenMethod = opts.ownerPluginId
     ? selectedProvider.auth.find((method) => method.id === opts.method)

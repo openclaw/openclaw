@@ -291,7 +291,10 @@ describe("guided provider catalog", () => {
   });
 
   describe("without AI on this computer", () => {
-    function start(selectValues: string[]) {
+    function start(
+      selectValues: string[],
+      candidates: Parameters<typeof runManualStage>[0]["detection"]["candidates"] = [],
+    ) {
       const prompter = createWizardPrompter({}, { selectValues });
       const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
       // An older account that may cost money. A free start must never fall back to it.
@@ -308,7 +311,7 @@ describe("guided provider catalog", () => {
       const run = () =>
         runManualStage({
           detection: {
-            candidates: [],
+            candidates,
             unavailableCandidates: [],
             manualProviders: [{ id: "fixture-api-key", label: "Fixture API key" }],
             authOptions: [
@@ -385,6 +388,25 @@ describe("guided provider catalog", () => {
       expect(notes[0]).toContain("training");
       expect(notes[1]).toContain("Fixture free models");
       expect(notes[1]).toContain("Daily limit reached.");
+    });
+
+    it("still asks when the only saved sign-in was refused", async () => {
+      const h = start(
+        ["free"],
+        [
+          {
+            ...saved,
+            label: "Saved fixture sign-in",
+            detail: "Verify this saved sign-in to use it.",
+            recommended: false,
+            credentials: false,
+          },
+        ],
+      );
+      h.activate.mockResolvedValueOnce(connected);
+      await expect(h.run()).resolves.toContain("Connected");
+      expect(h.questions()).toEqual([question]);
+      expect(h.activate).toHaveBeenCalledWith(expect.objectContaining(signIn));
     });
 
     it("lists providers only after the person says they have one", async () => {

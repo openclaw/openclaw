@@ -245,7 +245,12 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     first() === true ||
     (first() === false &&
       props.firstRunSetup !== undefined &&
-      props.cards.every((card) => card.id === props.freeProvider?.id || !isProviderUsable(card)));
+      props.cards.every(
+        (card) =>
+          card.id === props.freeProvider?.id ||
+          !isProviderUsable(card) ||
+          providerSignInRejected(card),
+      ));
   const needsStart = createMemo<boolean>(
     (asked) =>
       canStartFree() && (asked === true || (props.aiAlreadyFound === false && unfinished())),

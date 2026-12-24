@@ -20,6 +20,7 @@ import {
   type ProviderAuthFailureReason,
 } from "../../plugins/provider-auth-failure.js";
 import {
+  createSetupOnlyLoginError,
   sortProviderLoginChoices,
   formatProviderLoginChoiceRef,
   isProviderCliLoginChoiceStartable,
@@ -49,17 +50,21 @@ export async function readGatewayLoginParams(
   if (!snapshot.valid) {
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
-  const choices = resolveManifestDeclaredProviderAuthChoices({
+  const matching = resolveManifestDeclaredProviderAuthChoices({
     config: snapshot.runtimeConfig,
     includeUntrustedWorkspacePlugins: false,
     includeWorkspacePlugins: false,
   }).filter(
     (choice) =>
-      isProviderCliLoginChoiceStartable(choice) &&
       (provider === undefined || choice.providerId === provider) &&
       (!method || matchesProviderLoginMethod(choice, method)),
   );
+  const choices = matching.filter(isProviderCliLoginChoiceStartable);
   if (!choices.length) {
+    const setupOnly = matching.find((choice) => choice.onboardingFree);
+    if (setupOnly) {
+      throw createSetupOnlyLoginError(setupOnly);
+    }
     throw new Error(
       "No Gateway-compatible login matches this provider and method. Choose a declared credential-only sign-in method, or stop the Gateway through its service owner and rerun this command offline.",
     );

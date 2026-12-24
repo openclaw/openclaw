@@ -1,5 +1,6 @@
 import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   supportsSetupManualSecret,
@@ -105,6 +106,12 @@ export function isProviderCliLoginChoiceStartable(choice: ProviderAuthChoiceMeta
     !choice.onboardingFree &&
     (isProviderLoginChoiceStartable(choice) ||
       (isEligible(choice) && choice.methodId === "api-key" && choice.appGuidedSecret === true))
+  );
+}
+
+export function createSetupOnlyLoginError(choice: ProviderAuthChoiceMetadata): Error {
+  return new Error(
+    `${choice.choiceLabel} can only be started from setup, which also selects the free model. Run ${formatCliCommand(`openclaw onboard --auth-choice ${choice.choiceId}`)}.`,
   );
 }
 

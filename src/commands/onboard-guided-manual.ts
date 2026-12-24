@@ -91,7 +91,12 @@ export async function runManualStage(params: {
   const freeProvider = freeOption?.groupLabel ?? freeOption?.label ?? "";
   let freeStartFailed = false;
   let savedFreeSignIn: Pick<SetupInferenceCandidate, "kind" | "modelRef"> | undefined;
-  let askHowToStart = freeOption !== undefined && detection.candidates.length === 0;
+  // A saved sign-in the provider refused cannot answer, so the question stays.
+  let askHowToStart =
+    freeOption !== undefined &&
+    detection.candidates.every(
+      ({ kind, credentials }) => credentials === false && kind.startsWith("saved-auth:"),
+    );
   while (true) {
     const candidates = Array.from(candidatesByKind.values());
     const detectedOptions = candidates.map((candidate) => ({
