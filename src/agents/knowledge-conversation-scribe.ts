@@ -657,7 +657,9 @@ export class ConversationScribeWork {
     }
     const retry = this.batch && incomplete.find(([, window]) => !window.exhausted);
     if (!hint && retry) {
-      hint = `Retry ${JSON.stringify(retry[0])} at offset ${retry[1].nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000 before reporting incomplete.`;
+      const [key, { nextOffset, nextPartCursor }] = retry;
+      const part = nextPartCursor ? `, partCursor: ${JSON.stringify(nextPartCursor)}` : "";
+      hint = `Retry ${JSON.stringify(key)} at offset ${nextOffset ?? 0} with conversationOnly: true, limit: 1, maxChars: 64000${part} before reporting incomplete.`;
     }
     if (!hint && incomplete.length && !allowIncomplete) {
       hint =

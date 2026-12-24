@@ -1179,39 +1179,95 @@ it.each([0, 2])("reassembles mixed-width child history at offset %i", async (off
   }
 });
 
+function plannedHistory(batch: boolean, archived: boolean, offset = 0) {
+  const key = archived ? "agent:main:archive" : "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    `- Conversations: active and archived, from any time.\n${batch ? "- Each run: learn up to 1 pending conversations.\n" : ""}Use knowledge_plan_conversations.`,
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", {
+    sessions: [{ key, archived, updatedAt: 1046 }],
+    hasMore: false,
+  });
+  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  const messages = [{ ...largeRow, timestamp: 1000 }];
+  const { tool } = historyFixture(
+    {
+      messages,
+      offset,
+      hasMore: false,
+    },
+    {
+      historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+      recoveryExhausted: (sessionKey, pageOffset) => work.recoveryExhausted(sessionKey, pageOffset),
+    },
+  );
+  return { key, work, observe, messages, tool };
+}
+
+it.each([0, 2, "stall", "reset"])("resumes outstanding Scribe parts (%s)", async (scenario) => {
+  const offset = typeof scenario === "number" ? scenario : 0;
+  const { key, work, observe, tool } = plannedHistory(true, offset > 0, offset);
+  if (offset) {
+    const page = {
+      sessionKey: key,
+      messages: [{ timestamp: 1001 }],
+      offset: 0,
+      hasMore: true,
+      nextOffset: offset,
+    };
+    work.historyAfter(key, page);
+    observe("sessions_history", page);
+  }
+  let partCursor: string | undefined;
+  for (const reply of ["Scribe status: on", "", "Scribe status: needs attention"]) {
+    const details = await readHistory(tool, { ...recovery, offset, sessionKey: key, partCursor });
+    observe("sessions_history", details);
+    partCursor = historyPart(details)?.nextCursor;
+    expect(partCursor).toBeDefined();
+    expect(work.checkReply("Scribe status: failed — timeout")).toBeUndefined();
+    observe("sessions_history", {});
+    const hint = work.checkReply(reply);
+    expect(hint).toContain(key);
+    expect(hint).toContain(`offset ${offset}`);
+    expect(hint).toContain(`partCursor: "${partCursor}"`);
+    expect(work.failure).toBeUndefined();
+    if (scenario === "stall") {
+      work.checkReply(reply);
+      work.checkReply(reply);
+      expect(work.failure).toContain("failed");
+      return;
+    }
+    if (scenario === "reset") {
+      observe("sessions_history", { sessionKey: key, windowReset: true, messages: [] });
+      expect(work.check()).toContain("offset 0");
+      observe("sessions_history", {
+        sessionKey: key,
+        offset,
+        messages: [],
+        contentTruncated: true,
+      });
+      const retry = work.check();
+      expect(retry).toContain("maxChars: 64000");
+      expect(retry).not.toContain("partCursor");
+      return;
+    }
+  }
+  observe(
+    "sessions_history",
+    await readHistory(tool, { ...recovery, offset, sessionKey: key, partCursor }),
+  );
+  expect(work.check()).toContain("knowledge_finish_conversation");
+  expect(work.failure).toBeUndefined();
+});
+
 it.each(["ordinary", "batch", "changed", "empty", "replaced"])(
   "requires contiguous parts and releases rejected recovery (%s)",
   async (mode) => {
     const batch = mode !== "ordinary";
-    const key = "agent:main:archive";
-    const work = ConversationScribeWork.fromPrompt(
-      "agent:main:scribe",
-      `- Conversations: active and archived, from any time.\n${batch ? "- Each run: learn up to 1 pending conversations.\n" : ""}Use knowledge_plan_conversations.`,
-    )!;
-    work.observe(
-      "sessions_list",
-      {
-        details: { sessions: [{ key, archived: true, updatedAt: 1046 }], hasMore: false },
-      },
-      false,
-    );
-    work.observe(
-      "knowledge_plan_conversations",
-      { details: { pending: [key], covered: [] } },
-      false,
-    );
-    const messages = [{ ...largeRow, timestamp: 1000 }];
-    const { tool } = scribeFixture(
-      {
-        messages,
-        offset: 0,
-        hasMore: false,
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
-      },
-    );
+    const { key, work, messages, tool } = plannedHistory(batch, true);
     const pages = [];
     let partCursor: string | undefined;
     do {
@@ -1246,6 +1302,7 @@ it.each(["ordinary", "batch", "changed", "empty", "replaced"])(
       work.observe("sessions_history", last, false);
       expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
       expect(work.inventory()).toMatchObject({ outstanding: [], batchLimit: 1 });
+      expect(work.check() ?? "").not.toContain("partCursor");
       return;
     }
     work.observe("sessions_history", last, false);
