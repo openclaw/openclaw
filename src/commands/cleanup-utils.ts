@@ -740,6 +740,12 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
+function ignoreLauncherLoop(error: unknown): undefined {
+  if (!hasNodeErrorCode(error, "ELOOP")) {
+    throw error;
+  }
+}
+
 async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
@@ -809,7 +815,7 @@ async function resolveStateCleanupWorkspaces(
   if (
     path.dirname(prefix) === tools &&
     isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
-    (await lstatIfExists(launcher))?.isFile() &&
+    (await lstatIfExists(launcher).catch(ignoreLauncherLoop))?.isFile() &&
     (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
   ) {
     paths.add(launcher);
