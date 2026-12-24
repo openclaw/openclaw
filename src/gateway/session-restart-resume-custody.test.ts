@@ -1,6 +1,9 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  createSubagentRunRecord,
+  type SubagentRunRecordOverrides,
+} from "../agents/subagent-test-fixtures.test-helpers.js";
 import * as announceRuntime from "../agents/subagents/announce/subagent-announce.runtime.js";
 import { deliverLateExecCompletion } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import { createLifecycleControllerFixture } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
@@ -22,6 +25,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
+import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
@@ -832,6 +836,137 @@ it("recovers a sibling child when another child's saved requester is refused", (
     } finally {
       subagentRuns.delete(refused!.runId);
       subagentRuns.delete(current!.runId);
+    }
+  }));
+
+it("matches saved child results without rescanning every batch for each result", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      physicalAgentId: "main",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const sessionKey = "agent:main:dashboard:many-batches";
+    const spawned = await createOperatorRecoveryFixture({
+      stateDir,
+      profileId: ensureProfileForEmail("many-batches@example.test").id,
+      context: createContext(),
+      config: {},
+      scopes: [READ_SCOPE, WRITE_SCOPE],
+      device: pairedOperator(),
+      sessionKey,
+      sessionId: "many-batches",
+    });
+    const requesterOperatorSource = captureQueuedOperatorRecoverySource(spawned.sourceAuthority);
+    const entry = { sessionId: "many-batches", lifecycleRevision: "rev", updatedAt: 1 };
+    replaceSessionEntrySync({ ...target, sessionKey }, entry);
+    const batches = 12;
+    const settled = Array.from({ length: 40 }, (_, index) => `settled-${index}`);
+    const childKey = (runId: string) => `agent:main:subagent:${runId}`;
+    const child = (runId: string, overrides: Partial<SubagentRunRecordOverrides>) =>
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: childKey(runId),
+        requesterSessionKey: sessionKey,
+        requesterAgentId: "main",
+        requesterStorePath: target.storePath,
+        completionRequesterSessionId: entry.sessionId,
+        completionRequesterLifecycleRevision: entry.lifecycleRevision,
+        expectsCompletionMessage: true,
+        requesterOperatorSource,
+        endedAt: 1,
+        ...overrides,
+      });
+    let memberReads = 0;
+    const waiting = Array.from({ length: batches }, (_, index) => {
+      const runId = `waiting-${index}`;
+      const batchRunIds = [runId, ...settled];
+      return child(runId, {
+        delivery: { status: "pending" },
+        requesterSettleWake: {
+          status: "pending",
+          attemptCount: 0,
+          rearmGeneration: index + 1,
+          batchRunIds: new Proxy(batchRunIds, {
+            get(ids, property, receiver) {
+              if (typeof property === "string" && /^\d+$/u.test(property)) {
+                memberReads++;
+              }
+              return Reflect.get(ids, property, receiver);
+            },
+          }),
+        },
+      });
+    });
+    const runs = [
+      ...settled.map((runId) => child(runId, { delivery: { status: "delivered" } })),
+      ...waiting,
+    ];
+    for (const run of runs) {
+      subagentRuns.set(run.runId, run);
+    }
+    for (const run of waiting) {
+      subagentRuns.retireCompletionAuthority(run);
+    }
+    try {
+      const context = spawned.context;
+      context.resolveGatewayContext ??= () => context;
+      const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
+      const custody = await prepareRestartCompletionCustody(restart, {
+        target,
+        entries: [{ sessionKey, entry }],
+      });
+      expect(restart.log.warn).not.toHaveBeenCalled();
+      const input = (index: number, source = `waiting-${index}`): SessionPendingInputRow => {
+        const runId = `announce:requester-settle:main:${sessionKey}:waiting-${index}:yield-${index + 1}`;
+        return {
+          seq: index,
+          input_id: `input-${index}`,
+          session_key: sessionKey,
+          session_id: entry.sessionId,
+          idempotency_key: `${runId}:user`,
+          run_id: runId,
+          request_hash: "request:hash",
+          message_json: JSON.stringify({
+            role: "user",
+            content: "result",
+            provenance: {
+              kind: "inter_session",
+              sourceTool: "subagent_settle",
+              sourceSessionKey: childKey(source),
+            },
+          }),
+          lifecycle_generation: "previous",
+          state: "queued",
+          accepted_at: 1,
+          consumed_event_id: null,
+          end_cause: null,
+          origin_source_json: null,
+        };
+      };
+      const owned = (index: number, source?: string) =>
+        custody.ownsInput(input(index, source), "main");
+      memberReads = 0;
+      expect(owned(0)).toBe(true);
+      const firstReads = memberReads;
+      memberReads = 0;
+      expect(waiting.slice(1).map((_, index) => owned(index + 1))).toEqual(
+        waiting.slice(1).map(() => true),
+      );
+      expect(memberReads).toBeLessThanOrEqual(firstReads);
+      expect(owned(1, "waiting-2")).toBe(false);
+
+      const [, retired, removed] = waiting;
+      subagentRuns.retireCompletionAuthority(retired!);
+      expect(owned(1)).toBe(false);
+      subagentRuns.delete(removed!.runId);
+      expect(owned(2)).toBe(false);
+      expect(owned(3)).toBe(true);
+    } finally {
+      for (const run of runs) {
+        subagentRuns.delete(run.runId);
+      }
     }
   }));
 

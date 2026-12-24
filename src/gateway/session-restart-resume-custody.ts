@@ -22,6 +22,7 @@ import { hasRequesterWakeForRun } from "../agents/subagents/registry/subagent-re
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import {
+  createRequesterSettleWakeRunIdResolver,
   isRequesterSettleWakeForRun,
   owesRequesterCompletion,
 } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
@@ -172,6 +173,50 @@ export async function prepareRestartCompletionCustody(
       recoveredByRuntimeKey.set(key, [owner]);
     }
   }
+  let recoveredWakes:
+    | {
+        revision: number;
+        sessionKey: string;
+        agentId: string;
+        runsById: ReadonlyMap<string, SubagentRunRecord>;
+        byRunId: ReadonlyMap<string, readonly SubagentRunRecord[]>;
+      }
+    | undefined;
+  const readRecoveredWakes = (sessionKey: string, agentId: string) => {
+    const revision = subagentRuns.mutationRevision;
+    if (
+      recoveredWakes?.revision === revision &&
+      recoveredWakes.sessionKey === sessionKey &&
+      recoveredWakes.agentId === agentId
+    ) {
+      return recoveredWakes;
+    }
+    const runs = getSubagentRunsForRequesterSession(sessionKey);
+    const runsById = new Map(runs.map((run) => [run.runId, run]));
+    const resolveRunId = createRequesterSettleWakeRunIdResolver({
+      requesterSessionKey: sessionKey,
+      requesterAgentId: agentId,
+      runsById,
+    });
+    const byRunId = new Map<string, SubagentRunRecord[]>();
+    for (const entry of runs) {
+      if (
+        !entry.requesterSettleWake?.batchRunIds?.length ||
+        !recoveredByRuntimeKey.has(getSubagentRunRuntimeKey(entry))
+      ) {
+        continue;
+      }
+      const runId = resolveRunId(entry);
+      const wakes = runId && byRunId.get(runId);
+      if (wakes) {
+        wakes.push(entry);
+      } else if (runId) {
+        byRunId.set(runId, [entry]);
+      }
+    }
+    recoveredWakes = { revision, sessionKey, agentId, runsById, byRunId };
+    return recoveredWakes;
+  };
   return {
     assertCurrent,
     ownsInput: (row, agentId, yieldedRunId) => {
@@ -210,8 +255,8 @@ export async function prepareRestartCompletionCustody(
           }
         }
       }
-      let runsById: Map<string, SubagentRunRecord> | undefined;
-      for (const entry of runs) {
+      const { runsById, byRunId } = readRecoveredWakes(row.session_key, agentId);
+      for (const entry of byRunId.get(row.run_id) ?? []) {
         const wake = entry.requesterSettleWake;
         if (
           !wake?.batchRunIds?.length ||
@@ -225,19 +270,10 @@ export async function prepareRestartCompletionCustody(
         if (!owners?.some((owner) => isSameSubagentRunOwner(entry, owner))) {
           continue;
         }
-        runsById ??= new Map(Array.from(runs, (run) => [run.runId, run]));
-        const batch = runsById;
         if (
           wake.batchRunIds.some(
-            (runId) => batch.get(runId)?.childSessionKey === sourceSessionKey,
-          ) &&
-          isRequesterSettleWakeForRun({
-            entry,
-            runId: row.run_id,
-            requesterSessionKey: row.session_key,
-            requesterAgentId: agentId,
-            runsById,
-          })
+            (runId) => runsById.get(runId)?.childSessionKey === sourceSessionKey,
+          )
         ) {
           return true;
         }
