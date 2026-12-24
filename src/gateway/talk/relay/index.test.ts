@@ -2067,18 +2067,17 @@ describe("talk realtime gateway relay", () => {
   });
 
   it.each([false, true])(
-    "keeps the relay and original final after a rejected streamed reply (async=%s)",
-    async (asynchronous) => {
+    "keeps the relay and original final after a rejected streamed reply (queued=%s)",
+    async (queued) => {
       const fixture = await createForcedRunRelay();
       const received = vi.fn();
-      const rejected = createDeferred();
       fixture.sendUserMessage.mockImplementation(received).mockImplementationOnce(() => {
-        if (asynchronous) {
-          return rejected.promise;
-        }
         throw new Error("send rejected");
       });
       fixture.request?.onTranscript?.("user", "What is the number?", true);
+      if (queued) {
+        fixture.request?.onTranscript?.("assistant", "An earlier line", false);
+      }
       emitAgentEvent({
         runId: "run-1",
         stream: "assistant",
@@ -2093,10 +2092,8 @@ describe("talk realtime gateway relay", () => {
           () => false,
         );
       await Promise.resolve();
-      if (asynchronous) {
-        rejected.reject(new Error("send rejected"));
-      } else {
-        rejected.resolve();
+      if (queued) {
+        fixture.request?.onResponseDone?.({ status: "completed" });
       }
       await vi.advanceTimersByTimeAsync(0);
       expect(await original).toBe(true);

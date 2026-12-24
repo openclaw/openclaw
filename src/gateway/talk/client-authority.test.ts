@@ -124,7 +124,7 @@ it.each([
         : undefined;
       request?.onTranscript?.("user", "Start the original task", true);
       const callId = relay ? await call.promise : undefined;
-      const runId = "talk-authority-run";
+      const runId = `talk-authority-${beforePublication}-${spoken}-${immediateReply}`;
       const registration = registerChatAbortController({
         runId,
         sessionId: "queued-session",
