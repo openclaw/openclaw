@@ -428,8 +428,36 @@ export class ChatLog extends Container {
     this.updateAssistantSegment(text, runId, false);
   }
 
+  // A steering prompt renders below the streaming segment. When the gateway
+  // commits that segment and streams only the unsaved continuation, the next
+  // snapshot no longer extends the previous text: freeze the committed
+  // segment above the prompt and let the continuation append below it,
+  // instead of overwriting the segment in place. Snapshots that still extend
+  // the previous text keep updating the same component.
+  private freezeSegmentBeforeSteeringPrompt(run: TrackedAssistantRun, nextText: string) {
+    const streaming = run.streaming;
+    const previousText = run.latestText;
+    if (!streaming || !previousText || !nextText || nextText.startsWith(previousText)) {
+      return;
+    }
+    const streamingIndex = this.children.indexOf(streaming);
+    const hasUserBelow = this.children.some(
+      (component, index) =>
+        index > streamingIndex &&
+        component instanceof MarkdownMessageComponent &&
+        component.role === "user",
+    );
+    if (!hasUserBelow) {
+      return;
+    }
+    run.frozen.add(streaming);
+    run.streaming = undefined;
+    run.committedText = undefined;
+  }
+
   private updateAssistantSegment(text: string, runId: string, reserveEmpty: boolean) {
     const run = this.getAssistantRun(runId);
+    this.freezeSegmentBeforeSteeringPrompt(run, text);
     run.latestText = text;
     const segmentText = this.resolveAssistantSegment(runId, text);
     if (run.streaming) {
@@ -448,6 +476,7 @@ export class ChatLog extends Container {
   finalizeAssistant(text: string, runId?: string, images: readonly TuiImageSource[] = []) {
     const effectiveRunId = runId ?? "default";
     const run = this.getAssistantRun(effectiveRunId);
+    this.freezeSegmentBeforeSteeringPrompt(run, text);
     const segmentText = this.resolveAssistantSegment(effectiveRunId, text);
     const existing = run.streaming;
     const finalized = new Set([...run.finalized, ...run.frozen]);

@@ -89,6 +89,52 @@ describe("ChatLog run state", () => {
     expect(chatLog.countPendingUsers()).toBe(1);
   });
 
+  it("keeps the saved segment above a steering prompt when the continuation replaces the stream", () => {
+    chatLog.updateAssistant("First segment before steering.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    // Gateway commits the first segment, then streams only the unsaved
+    // continuation as a replace snapshot for the same run.
+    chatLog.updateAssistant("Continuation after steering.", "run");
+    chatLog.updateAssistant("Continuation after steering, finished.", "run");
+
+    let rendered = render();
+    for (const text of [
+      "First segment before steering.",
+      "Steering prompt.",
+      "Continuation after steering, finished.",
+    ]) {
+      expect(rendered.split(text)).toHaveLength(2);
+    }
+    expectOrder(rendered, "First segment before steering.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Continuation after steering, finished.");
+
+    chatLog.finalizeAssistant("Continuation after steering, finished.", "run");
+    rendered = render();
+    expectOrder(rendered, "First segment before steering.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Continuation after steering, finished.");
+  });
+
+  it("keeps the saved segment above a steering prompt when only the final continuation arrives", () => {
+    chatLog.updateAssistant("First segment before steering.", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.finalizeAssistant("Final continuation after steering.", "run");
+
+    const rendered = render();
+    expectOrder(rendered, "First segment before steering.", "Steering prompt.");
+    expectOrder(rendered, "Steering prompt.", "Final continuation after steering.");
+  });
+
+  it("keeps extending the streaming segment above a pending steering prompt", () => {
+    chatLog.updateAssistant("First segment", "run");
+    chatLog.addPendingUser("steer-send", "Steering prompt.");
+    chatLog.updateAssistant("First segment still streaming.", "run");
+
+    const rendered = render();
+    expect(rendered.split("First segment still streaming.")).toHaveLength(2);
+    expectOrder(rendered, "First segment still streaming.", "Steering prompt.");
+    expect(chatLog.children).toHaveLength(2);
+  });
+
   it("re-keys a pending user in place without moving its position", () => {
     chatLog.addPendingUser("local", "queued hello");
     chatLog.updateAssistant("hi there", "r-accepted");
