@@ -83,7 +83,7 @@ export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScop
     {
       batchRunIds: string[];
       wake: RequesterSettleWakeState;
-      runId: string;
+      admitted: string;
     }
   >();
   return (entry: SubagentRunRecord, runId: string): boolean => {
@@ -113,32 +113,36 @@ export function createRequesterSettleWakeMatcher(params: RequesterSettleWakeScop
       return false;
     }
     const firstRunId = batchRunIds[0]!;
-    const previous = !pauseNotice && batches.get(firstRunId);
+    const previous = !pauseNotice ? batches.get(firstRunId) : undefined;
+    let admitted: string;
     if (
       previous &&
       previous.wake.attemptCount === wake.attemptCount &&
+      previous.wake.status === wake.status &&
+      (previous.wake.nextAttemptAt !== undefined) === (wake.nextAttemptAt !== undefined) &&
       previous.wake.yieldedFinalDeliverable === wake.yieldedFinalDeliverable &&
       previous.wake.rearmGeneration === wake.rearmGeneration &&
       isDeepStrictEqual(previous.batchRunIds, batchRunIds)
     ) {
-      return runId === previous.runId;
+      admitted = previous.admitted;
+    } else {
+      const identity = buildRequesterSettleWakeIdentity({
+        requesterSessionKey,
+        requesterAgentId,
+        batchRunIds,
+        rearmGeneration: wake.rearmGeneration,
+        pause: Boolean(pauseNotice),
+        retainedWake: wake,
+        hasPrivateCompletion: batchRunIds.some(
+          (id) => runsById.get(id)?.completionTarget === "parent",
+        ),
+      });
+      admitted = identity.retainedRunId ?? identity.runId;
+      if (!pauseNotice) {
+        batches.set(firstRunId, { batchRunIds, wake, admitted });
+      }
     }
-    const identity = buildRequesterSettleWakeIdentity({
-      requesterSessionKey,
-      requesterAgentId,
-      batchRunIds,
-      rearmGeneration: wake.rearmGeneration,
-      pause: Boolean(pauseNotice),
-      retainedWake: wake,
-      hasPrivateCompletion: batchRunIds.some(
-        (id) => runsById.get(id)?.completionTarget === "parent",
-      ),
-    });
-    const admittedRunId = identity.retainedRunId ?? identity.runId;
-    if (!pauseNotice) {
-      batches.set(firstRunId, { batchRunIds, wake, runId: admittedRunId });
-    }
-    return runId === admittedRunId;
+    return runId === admitted;
   };
 }
 
