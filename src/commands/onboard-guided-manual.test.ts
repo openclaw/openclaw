@@ -11,7 +11,8 @@ vi.mock("../agents/auth-profiles.runtime.js", () => ({
 vi.mock("../plugins/provider-setup-availability.js", () => ({
   detectAvailableSetupProviderIds: async () => new Set(),
 }));
-vi.mock("../flows/provider-flow.js", () => ({
+vi.mock("../flows/provider-flow.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../flows/provider-flow.js")>()),
   resolveProviderSetupFlowContributions: () => [
     {
       providerId: "fixture",
