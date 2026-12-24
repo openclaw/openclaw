@@ -19,6 +19,7 @@ import {
 import { readPackageVersion } from "../../infra/package-json.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "../../infra/restart-budget.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
+import { beginGatewayUpdatePreparation } from "../../infra/restart-pending.js";
 import {
   writeRestartSentinel,
   formatDoctorNonInteractiveHint,
@@ -218,6 +219,7 @@ export const updateHandlers: GatewayRequestHandlers = {
     };
     let ownsUpdateOutcome = false;
     const updateLifecycle = currentUpdateCheckLifecycle();
+    using _ = beginGatewayUpdatePreparation(updateLifecycle.signal);
     let adoptedCampaignId: string | undefined;
     const ownsAdoptedCampaign = () =>
       adoptedCampaignId === undefined ||

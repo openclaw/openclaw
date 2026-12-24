@@ -1174,6 +1174,10 @@ when the installed updater includes it, not in an older updater already running.
 
 ### Restart handoff
 
+While the Gateway prepares an update, automatic plugin and config reload
+restarts wait. If preparation fails, the pending restart can proceed.
+An explicit restart can still interrupt the update.
+
 Service-manager commands and helper acknowledgements share the activation or
 recovery allowance. Slow inspection or teardown does not impose a separate
 five- or thirty-second command cutoff. Service installation also forwards one

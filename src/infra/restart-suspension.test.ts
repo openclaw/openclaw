@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -16,6 +25,10 @@ import {
   resumeGatewaySuspend,
 } from "./gateway-suspend-coordinator.js";
 import { inspectors } from "./gateway-suspend-coordinator.test-support.js";
+import {
+  beginGatewayUpdatePreparation,
+  deferConfigRestartUntilHandoffClose,
+} from "./restart-pending.js";
 import {
   isGatewayRestartExternallyAllowed,
   setGatewayRestartPolicy,
@@ -101,6 +114,75 @@ afterEach(() => {
 });
 
 describe("deferGatewayRestartUntilIdle timeout", () => {
+  it("restarts once for the prepared update even after the reload deadline expires", async () => {
+    const recovery = forceAfterBudget({ emitRestart }, () => 1);
+    {
+      using _ = beginGatewayUpdatePreparation();
+      await advanceRestart(6_000, 0);
+      expect(recovery.onTimeout).not.toHaveBeenCalled();
+      scheduleGatewayRestart({
+        reason: "update.run",
+        successorOwner: {
+          kind: "managed-update-handoff",
+          handoffId: "prepared",
+          installRoot: "/fixture",
+        },
+        delayMs: 1_000,
+      });
+    }
+    await advanceRestart(500, 0);
+    expect(emitRestart).not.toHaveBeenCalled();
+    await advanceRestart(500, 1);
+    expect(consumeGatewayRestartIntent()).toMatchObject({
+      successorOwner: {
+        kind: "managed-update-handoff",
+        handoffId: "prepared",
+        installRoot: "/fixture",
+      },
+    });
+    await advanceRestart(6_000, 1);
+    expect(emitRestart).not.toHaveBeenCalled();
+  });
+
+  it("releases recovery after the last active update stops", async () => {
+    const stopped = new AbortController();
+    const first = beginGatewayUpdatePreparation(stopped.signal);
+    onTestFinished(() => first[Symbol.dispose]());
+    forceAfterBudget({ emitRestart });
+    {
+      using _ = beginGatewayUpdatePreparation();
+      stopped.abort();
+      await advanceRestart(1_000, 0);
+      expect(emitRestart).not.toHaveBeenCalled();
+    }
+    await advanceRestart(500, 0);
+    expect(emitRestart).toHaveBeenCalledOnce();
+  });
+
+  it("honors an explicit safe restart deadline during an update", async () => {
+    using _ = beginGatewayUpdatePreparation();
+    setPreRestartDeferralCheck(() => 1);
+    scheduleGatewayRestart({ reason: "gateway.restart.safe", delayMs: 0 });
+    await advanceRestart(299_500, 0);
+    await advanceRestart(500, 1);
+    expect(consumeGatewayRestartIntent()).toMatchObject({ force: true });
+  });
+
+  it.each([true, false])("waits for transferred helper close (successful: %s)", async (ok) => {
+    const closed = createDeferred<void>();
+    deferConfigRestartUntilHandoffClose(closed.promise);
+    forceAfterBudget({ emitRestart });
+    await advanceRestart(6_000, 0);
+    expect(emitRestart).not.toHaveBeenCalled();
+    if (ok) {
+      closed.resolve();
+    } else {
+      closed.reject(new Error("helper failed"));
+    }
+    await advanceRestart(500, 0);
+    expect(emitRestart).toHaveBeenCalledOnce();
+  });
+
   it("waits indefinitely when maxWaitMs is not specified", () => {
     const hooks: RestartDeferralHooks = {
       onTimeout: vi.fn(),

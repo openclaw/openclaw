@@ -6,6 +6,7 @@ import {
   deferGatewayRestartUntilIdle,
   type RestartDeferralHandle,
   setGatewayRestartPolicy,
+  shouldDeferConfigRestart,
 } from "../infra/restart.js";
 import { runOutsidePluginInvocationScope } from "../plugins/plugin-instance-scope.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
@@ -179,7 +180,12 @@ class GatewayRestartTransaction {
 
     const active = this.options.getActiveCounts();
 
-    if (active.totalActive > 0 || options?.prepareRuntimeConfig || params.assertRestartReady) {
+    if (
+      active.totalActive > 0 ||
+      options?.prepareRuntimeConfig ||
+      params.assertRestartReady ||
+      shouldDeferConfigRestart()
+    ) {
       if (active.totalActive > 0) {
         const initialDetails = this.options.formatActiveDetails(active);
         params.logReload.warn(

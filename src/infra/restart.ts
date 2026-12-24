@@ -11,6 +11,7 @@ import {
 import { formatErrorMessage } from "./errors.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
 import { type GatewayRestartIntent, normalizeRestartIntentReason } from "./restart-intent.js";
+import { isGatewayUpdatePreparing } from "./restart-pending.js";
 import {
   GatewayRestartRequest,
   PendingGatewayRestart,
@@ -76,6 +77,12 @@ export function hasPendingGatewayRestart(): boolean {
     pendingRestartTimer !== null ||
     activeDeferralPolls.size > 0 ||
     pendingRestartSignalAdmission !== null
+  );
+}
+
+export function shouldDeferConfigRestart(): boolean {
+  return (
+    isGatewayUpdatePreparing() || pendingRestartSuccessorOwner?.kind === "managed-update-handoff"
   );
 }
 
@@ -724,6 +731,7 @@ export function deferGatewayRestartUntilIdle(
       return undefined;
     }
   };
+  const waitingForUpdate = () => !scheduledRequest && shouldDeferConfigRestart();
   const isIdleOutsideCaller = () => {
     const current = readPendingCount();
     return (
@@ -830,6 +838,10 @@ export function deferGatewayRestartUntilIdle(
     if (cancelled) {
       return;
     }
+    if (waitingForUpdate()) {
+      prepared = false;
+      return;
+    }
     const current = readPendingCount();
     const now = monotonicNow();
     const elapsedMs = now - startedAt;
@@ -863,7 +875,7 @@ export function deferGatewayRestartUntilIdle(
   const pending = readPendingCount();
   poll = setInterval(inspectPending, DEFAULT_DEFERRAL_POLL_MS);
   activeDeferralPolls.add(poll);
-  if (pending !== undefined && pending <= 0) {
+  if (pending !== undefined && pending <= 0 && !waitingForUpdate()) {
     attemptEmission(false);
   }
   return {

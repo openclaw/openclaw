@@ -25,6 +25,7 @@ import { resolveNodeSqliteLocation } from "./node-sqlite.js";
 import { resolveOpenClawCliEntryPath } from "./openclaw-cli-invocation.js";
 import { probePortUsage } from "./ports-probe.js";
 import type { GatewayRestartIntent } from "./restart-intent.js";
+import { deferConfigRestartUntilHandoffClose } from "./restart-pending.js";
 import { resolveRuntimeScriptEntrypointUrl } from "./runtime-process-url.js";
 import { resolveRuntimeArgs } from "./runtime-worker-url.js";
 import {
@@ -1715,6 +1716,9 @@ export async function transferManagedServiceUpdateHandoff(
   if ((await sendManagedServiceUpdateHandoffCommand(identity, "transfer")) !== "transferred") {
     active.transferred = false;
     return false;
+  }
+  if (active.closed) {
+    deferConfigRestartUntilHandoffClose(active.closed);
   }
   // The acknowledged helper may already have bound its lease to the validating
   // child. Only acknowledged transfer releases the child and its control pipes;

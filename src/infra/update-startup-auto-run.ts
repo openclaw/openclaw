@@ -7,6 +7,7 @@ import {
   isGatewayExternallySupervised,
 } from "./gateway-supervision.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "./restart-budget.js";
+import { beginGatewayUpdatePreparation } from "./restart-pending.js";
 import {
   readRestartSentinelSnapshot,
   writeRestartSentinelIfUnchanged,
@@ -354,6 +355,7 @@ export async function runCampaignUpdate(params: {
     );
     return "failed";
   }
+  using _ = beginGatewayUpdatePreparation(params.signal);
   const run = await createUpdateRun({
     trigger: "campaign",
     origin: { campaignId },
