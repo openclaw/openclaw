@@ -3928,9 +3928,8 @@ class ChatController internal constructor(
           clearPendingRun(runId)
         }
         if (history?.consumedInputIds?.contains(runId) == true) {
-          val row = acceptedOutboxRow(runId) ?: return@launch
-          confirmDeliveredOutboxAttempts(mapOf(row.id to row.attemptVersion))
-          publishOutbox()
+          // Orphan recovery records branch continuity before it retires the delivered row.
+          kickFlushForRoutedBacklog()
         } else {
           parkUnconfirmedDurableSend(runId)
         }
@@ -8075,15 +8074,13 @@ class ChatController internal constructor(
       }
   }
 
-  private fun acceptedOutboxRow(runId: String): ChatOutboxItem? =
-    _outboxItems.value.firstOrNull {
-      it.status == ChatOutboxStatus.Accepted &&
-        (it.id == runId || acknowledgedRunIdByRowId[it.id] == runId)
-    }
-
   /** Parks a still-accepted journaled row as delivery-unconfirmed once local ownership expires. */
   private suspend fun parkUnconfirmedDurableSend(runId: String) {
-    val row = acceptedOutboxRow(runId) ?: return
+    val row =
+      _outboxItems.value.firstOrNull {
+        it.status == ChatOutboxStatus.Accepted &&
+          (it.id == runId || acknowledgedRunIdByRowId[it.id] == runId)
+      } ?: return
     val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
     if (persisted == null) {
       rearmOutboxRecovery()

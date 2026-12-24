@@ -246,6 +246,7 @@ class ChatControllerOutboxTest {
     private val deliveredSends = mutableListOf<DeliveredSend>()
     val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
+    var branchesJson = "[]"
     var pendingInputsJson = "[]"
     var offPageRunId: String? = null
     var offPageQueued = true
@@ -359,6 +360,10 @@ class ChatControllerOutboxTest {
           val deltaCursorField = deltaCursor?.let { ""","deltaCursor":"$it"""" }.orEmpty()
           val kindField = if (params?.get("cursor") != null && deltaCursor != null) ""","kind":"delta"""" else ""
           """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]$pendingInputsField$inFlightField$deltaCursorField$kindField}"""
+        }
+
+        "sessions.branches.list" -> {
+          """{"branches":$branchesJson}"""
         }
 
         "models.list" -> {
@@ -2291,6 +2296,43 @@ class ChatControllerOutboxTest {
       runCurrent()
       assertEquals(0, chat.pendingRunCount.value)
       assertNull(chat.errorText.value)
+      assertEquals(2, gateway.sentMessages.size)
+    }
+
+  @Test
+  fun consumedHiddenFirstSendKeepsItsQueuedFollowUpOnTheSameBranch() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.echoDeliveredSendsInHistory = false
+      chat.load("agent:main:main")
+      runCurrent()
+      assertTrue(chat.sendMessageAwaitAcceptance("first in an empty chat", "off", emptyList()))
+      assertTrue(chat.sendMessageAwaitAcceptance("follow-up", "off", emptyList()))
+      runCurrent()
+      val (firstId, followUpId) = gateway.sentIdempotencyKeys
+
+      chat.switchSession("agent:other:main")
+      gateway.consumedRunId = firstId
+      gateway.offPageRunId = followUpId
+      gateway.historyMessagesByAgent["main"] =
+        """[{"role":"user","content":"first in an empty chat","timestamp":1,"idempotencyKey":"$firstId:user","__openclaw":{"id":"entry-first"}}]"""
+      gateway.branchesJson = """[{"leafEntryId":"entry-first","headline":"Current","messageCount":1,"active":true}]"""
+      advanceTimeBy(130_000)
+      runCurrent()
+      assertEquals(setOf(followUpId), outbox.rows().keys)
+
+      chat.switchSession("agent:main:main")
+      runCurrent()
+      val followUp = outbox.rows().values.single()
+      assertNull(followUp.lastError)
+      assertEquals(ChatOutboxStatus.Accepted, followUp.status)
+
+      gateway.offPageRunId = null
+      gateway.consumedRunId = followUpId
+      advanceTimeBy(121_000)
+      runCurrent()
+      assertTrue(outbox.rows().isEmpty())
       assertEquals(2, gateway.sentMessages.size)
     }
 
