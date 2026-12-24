@@ -769,6 +769,7 @@ src/config/legacy.shared.ts
 src/config/legacy.ts
 src/config/materialize.ts
 src/config/mcp-config-normalize.ts
+src/config/mcp-traceparent-origin.ts
 src/config/merge-missing.ts
 src/config/merge-patch.ts
 src/config/model-config-vocabulary.ts
