@@ -1327,14 +1327,9 @@ export function createOpenClawIdService(params: {
       const owner = enabled() ? await startupAuthority() : undefined;
       const record = await owner?.load();
       const config = params.getConfig();
-      // V2 can't start until an earlier v1 claw's unlink settles, so by default v1 stays available.
-      const v1UnlinkPending =
-        !record?.authority && !record?.client_trust && Boolean(record?.pending_unlinks?.length);
       return describeProtocol(
         record,
-        config?.protocol === undefined && v1UnlinkPending
-          ? "v1"
-          : offeredOpenClawIdProtocol(config),
+        offeredOpenClawIdProtocol(config),
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
         upgradeHold,
