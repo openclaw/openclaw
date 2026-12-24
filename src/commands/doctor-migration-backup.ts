@@ -424,14 +424,12 @@ export async function backupDoctorMigrationDatabases(params: {
   };
 }
 
-/** A direct read of such a database rewrites its `-shm`, or fails on a hot rollback journal. */
 function hasUnappliedSqliteSidecar(pathname: string): boolean {
   return ["-journal", "-wal"].some(
     (suffix) => (statSync(`${pathname}${suffix}`, { throwIfNoEntry: false })?.size ?? 0) > 0,
   );
 }
 
-/** Reads a crash-left database from a private copy, which must be gone before this returns. */
 async function withPreservedReadLocations<T>(
   read: (resolveReadLocation: (pathname: string) => Promise<string>) => Promise<T>,
 ): Promise<T> {

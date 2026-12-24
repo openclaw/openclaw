@@ -522,7 +522,6 @@ describe("Doctor table-scoped migration backup selection", () => {
     );
   });
 
-  // Copies a database out from under an open writer, as a killed Gateway leaves it.
   function leaveUnappliedSidecar(databasePath: string, sidecar: "-wal" | "-journal") {
     const crashed = path.join(tempDirs.make("openclaw-doctor-crashed-"), "writer.sqlite");
     fs.copyFileSync(databasePath, crashed);
