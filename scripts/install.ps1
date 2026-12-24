@@ -1189,6 +1189,8 @@ function Invoke-OpenClawCommand {
         throw "openclaw command not found on PATH."
     }
 
+    # Windows PowerShell 5.1 treats redirected native stderr warnings as PowerShell errors.
+    $ErrorActionPreference = "Continue"
     & $commandPath @Arguments
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
