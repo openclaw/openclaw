@@ -146,6 +146,20 @@ suite.define(() => {
           entryId: "persisted-failed-five-image-input",
         });
         await gateway.setHistoryMessages([]);
+        const settled = await gateway.getSessionRow(sessionKey);
+        await gateway.setSessionsListResponse({
+          sessions: [
+            {
+              ...settled,
+              lifecycleRevision: "rewound-five-image-session",
+              status: undefined,
+              lastRunId: undefined,
+              lastRunError: undefined,
+              hasActiveRun: false,
+              activeRunIds: [],
+            },
+          ],
+        });
         await gateway.resolveDeferred("sessions.rewind", {
           editorText: prompt,
           editorAttachments: params.attachments?.map(({ mimeType, content, fileName }) => ({

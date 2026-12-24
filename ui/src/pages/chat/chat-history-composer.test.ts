@@ -63,26 +63,59 @@ function rewind(state: ReturnType<typeof createRewindHost>, entryId: string) {
 }
 
 describe("rewind composer ownership", () => {
-  it("keeps the committed prefix visible while rewind history reloads, without retaining its removed tail", async () => {
-    const { state, history, started } = createHeldHistory();
-    const prefix = untimedMessage("assistant", "Earlier reply", { id: "before", seq: 1 });
-    const selected = { role: "user", content: "edit me", __openclaw: { id: "selected", seq: 2 } };
-    const removed = untimedMessage("assistant", "Old answer", { id: "removed", seq: 3 });
-    state.chatMessages = [prefix, selected, removed];
-    reduceChatSessionProjection(state, {
-      type: "sendPending",
-      runId: "pending-send",
-      message: untimedMessage("user", "Pending old send", { idempotencyKey: "pending-send" }),
-    });
-    const pending = rewind(state, "selected");
-    await started.promise;
-    expect(state.chatMessages).toEqual([prefix]);
-    expect(state.chatMessages[0]).toBe(prefix);
-    history.resolve({ messages: [prefix] });
-    await pending;
-    expect(state.chatMessages).toEqual([prefix]);
-    expect(state.chatMessage).toBe("edit me");
-  });
+  it.each(["removed", "retained", "replaced"] as const)(
+    "keeps the committed prefix while rewind reloads with a %s failure",
+    async (failureState) => {
+      const { state, history, started } = createHeldHistory();
+      const prefix = untimedMessage("assistant", "Earlier reply", { id: "before", seq: 1 });
+      const selected = { role: "user", content: "edit me", __openclaw: { id: "selected", seq: 3 } };
+      const removed = untimedMessage("assistant", "Old answer", { id: "removed", seq: 4 });
+      const diagnostic = { runId: "failed-run", summary: "Original failure" };
+      const failure = {
+        role: "custom",
+        customType: "run-failed-before-reply",
+        content: diagnostic.summary,
+        openclawRunError: diagnostic,
+        __openclaw: {
+          id: "failure",
+          seq: failureState === "retained" ? 2 : 5,
+          runId: diagnostic.runId,
+        },
+      };
+      const retained = failureState === "retained" ? [prefix, failure] : [prefix];
+      state.chatMessages = [
+        ...retained,
+        selected,
+        removed,
+        ...(failureState === "retained" ? [] : [failure]),
+      ];
+      state.chatRunError = diagnostic;
+      reduceChatSessionProjection(state, {
+        type: "sendPending",
+        runId: "pending-send",
+        message: untimedMessage("user", "Pending old send", { idempotencyKey: "pending-send" }),
+      });
+      const pending = rewind(state, "selected");
+      const expectedError =
+        failureState === "replaced"
+          ? { ...diagnostic, summary: "Newer diagnostic" }
+          : failureState === "retained"
+            ? diagnostic
+            : null;
+      if (failureState === "replaced") {
+        state.chatRunError = expectedError;
+      }
+      await started.promise;
+      expect(state.chatMessages).toEqual(retained);
+      expect(state.chatMessages[0]).toBe(prefix);
+      expect(state.chatRunError).toEqual(expectedError);
+      history.resolve({ messages: retained });
+      await pending;
+      expect(state.chatMessages).toEqual(retained);
+      expect(state.chatMessage).toBe("edit me");
+      expect(state.chatRunError).toEqual(expectedError);
+    },
+  );
 
   it("refills the composer before the rewind history reload resolves", async () => {
     const { state, history, started } = createHeldHistory();

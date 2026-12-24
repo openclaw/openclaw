@@ -6,6 +6,7 @@ import {
   MAX_VIDEO_BYTES,
   mediaKindFromMime,
 } from "@openclaw/media-core/constants";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -218,6 +219,15 @@ export async function rewindChatHistory(
       state.chatReplyTarget,
     );
   const composerSignature = readComposer();
+  const errorBeforeRewind = state.chatRunError;
+  const entriesBeforeRewind = getChatSessionProjection(state).entries;
+  const cutIndex = entriesBeforeRewind.findIndex((entry) => entry.identity?.id === entryId);
+  const removesRunError =
+    errorBeforeRewind?.runId &&
+    cutIndex >= 0 &&
+    entriesBeforeRewind
+      .slice(cutIndex)
+      .some((entry) => readRunFailureNotice(entry.message)?.runId === errorBeforeRewind.runId);
   const attachmentReadSignal = attachmentReads.readSignal;
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
   const finishChange = beginChatBranchChange(state, viewIsCurrent);
@@ -236,6 +246,9 @@ export async function rewindChatHistory(
         .filter((entry) => !entry.pending)
         .map((entry) => entry.message);
       clearRetainedReconnectReply(state);
+      if (viewIsCurrent() && removesRunError && state.chatRunError === errorBeforeRewind) {
+        state.chatRunError = null;
+      }
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
       const history = loadChatHistory(state);
       finishChange(history);
