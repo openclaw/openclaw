@@ -60,6 +60,7 @@ import {
   readFollowupRequest,
   SessionFollowupCompletion,
 } from "../subagents/completion/session-followup-completion.js";
+import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import * as inProcessGateway from "./in-process-gateway.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
@@ -954,6 +955,93 @@ describe("sessions_send dispatch admission", () => {
       expect.soft(runSessionsSendA2AFlow).not.toHaveBeenCalled();
       expect.soft(requestParams(callGateway, "agent")).toHaveLength(1);
       expect.soft(requestParams(callGateway, "agent.wait")).toHaveLength(0);
+    },
+  );
+
+  it.each([true, false])(
+    "limits async followup subagent settlement to supervised children (createdIndependently=%s)",
+    async (createdIndependently) => {
+      // Seed a fresh key per case because replaceSessionEntry preserves existing provenance.
+      const childSessionKey = createdIndependently
+        ? "agent:main:dashboard:independent-followup-target"
+        : "agent:main:dashboard:supervised-followup-target";
+      await putSession(childSessionKey, {
+        sessionId: "target-session",
+        updatedAt: 1,
+        spawnedBy: requesterSessionKey,
+        spawnDepth: 1,
+        ...(createdIndependently ? { createdIndependently: true } : {}),
+      });
+      const { context, owner, source } = operatorFixture(`settlement-${createdIndependently}`);
+      const callGateway = vi.fn(async (request: GatewayRequest) => {
+        if (request.method === "sessions.resolve") {
+          return { key: childSessionKey, agentId: "main" };
+        }
+        if (request.method === "sessions.list") {
+          return {
+            sessions: [{ key: childSessionKey, agentId: "main", kind: "direct" }],
+          };
+        }
+        if (request.method === "agent") {
+          return { runId, status: "accepted" };
+        }
+        return unexpectedRequest(request);
+      });
+      try {
+        const result = await inOperatorScope(context, owner, source, async () => {
+          const participants = createReplyTurnParticipants({
+            operatorAuthority:
+              getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority,
+          });
+          try {
+            return await withGatewayToolCallerIdentity(
+              {
+                agentId: "main",
+                sessionKey: requesterSessionKey,
+                personalToolParticipants: participants,
+                gatewayContextResolver: () => context,
+                receiptAuthority: () => true,
+              },
+              () =>
+                execute(
+                  createTool({
+                    agentSessionKey: requesterSessionKey,
+                    requesterTurnRunId: "requester-turn",
+                    callGateway,
+                  }),
+                  "send-followup",
+                  { sessionKey: childSessionKey, mode: "followup", timeoutSeconds: 0 },
+                ),
+            );
+          } finally {
+            participants.close();
+          }
+        });
+        if (createdIndependently) {
+          expect(result.details).toMatchObject({
+            runId,
+            status: "accepted",
+            sessionKey: childSessionKey,
+            delivery: { status: "skipped" },
+          });
+          expect(subagentRuns.get(runId)).toBeUndefined();
+        } else {
+          expect(result.details).toMatchObject({
+            runId,
+            status: "accepted",
+            sessionKey: childSessionKey,
+            delivery: { status: "pending" },
+          });
+          expect(subagentRuns.get(runId)).toMatchObject({
+            childSessionKey,
+            requesterSessionKey,
+            completionTarget: "parent",
+            expectsCompletionMessage: true,
+          });
+        }
+      } finally {
+        subagentRuns.delete(runId);
+      }
     },
   );
 });

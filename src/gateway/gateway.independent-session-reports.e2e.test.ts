@@ -734,3 +734,187 @@ it("keeps an independent opening's result obligation while accepting its peer si
     note: { result: { status: "no_reply", sessionKey: childKey }, modelCalls: 1 },
   });
 }, 60_000);
+
+it("skips automatic subagent settlement for async follow-ups to independent sessions", async () => {
+  for (const independent of [true, false]) {
+    const marker = `PROVENANCE_SOURCE_followup_settlement_${independent}`;
+    const parentKey = `agent:main:dashboard:followup-settlement-${independent}`;
+    const explicitMessage = `${marker}_EXPLICIT_REPORT`;
+    const settlementPrompts: string[] = [];
+    let created: Record<string, unknown> | undefined;
+    let childKey: string | undefined;
+    let followup1: Record<string, unknown> | undefined;
+    let followup2: Record<string, unknown> | undefined;
+    let explicitReport: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, (request) => {
+      if (request.tools.length === 0) {
+        return { text: "Followup settlement" };
+      }
+      const { prompt, result } = request;
+      if (prompt.includes("[Subagent Context]")) {
+        settlementPrompts.push(prompt);
+        return { text: `${marker}_SETTLED` };
+      }
+      if (prompt.includes(`${marker}_CREATE`)) {
+        if (!result) {
+          return {
+            tool: {
+              name: independent ? "sessions_create" : "sessions_spawn",
+              args: independent
+                ? { label: marker }
+                : { task: `${marker}_INIT`, visible: true, label: marker },
+            },
+          };
+        }
+        created = result;
+        const key = independent ? result.sessionKey : result.childSessionKey;
+        if (typeof key === "string") {
+          childKey = key;
+        }
+        return { text: `${marker}_CREATED` };
+      }
+      if (prompt.includes(`${marker}_INIT`)) {
+        return { text: `${marker}_INIT_READY` };
+      }
+      if (prompt.includes(`${marker}_FOLLOWUP_1`)) {
+        if (!result) {
+          return {
+            tool: {
+              name: "sessions_send",
+              args: {
+                sessionKey: childKey,
+                mode: "followup",
+                timeoutSeconds: 0,
+                message: `${marker}_TASK_1`,
+              },
+            },
+          };
+        }
+        followup1 = result;
+        return { text: `${marker}_SENT_1` };
+      }
+      if (prompt.includes(`${marker}_FOLLOWUP_2`)) {
+        if (!result) {
+          return {
+            tool: {
+              name: "sessions_send",
+              args: {
+                sessionKey: childKey,
+                mode: "followup",
+                timeoutSeconds: 0,
+                message: `${marker}_TASK_2`,
+              },
+            },
+          };
+        }
+        followup2 = result;
+        return { text: `${marker}_SENT_2` };
+      }
+      if (prompt.includes(`${marker}_TASK_1`)) {
+        return { text: "NO_REPLY" };
+      }
+      if (prompt.includes(`${marker}_TASK_2`)) {
+        return { text: `${marker}_DONE_2` };
+      }
+      if (prompt.includes(`${marker}_REPORT`)) {
+        if (!result) {
+          return {
+            tool: {
+              name: "sessions_send",
+              args: {
+                sessionKey: parentKey,
+                message: explicitMessage,
+                timeoutSeconds: 0,
+              },
+            },
+          };
+        }
+        explicitReport = result;
+        return { text: `${marker}_REPORTED` };
+      }
+      if (prompt.includes(explicitMessage)) {
+        return { text: `${marker}_REPORT_ACK` };
+      }
+      throw new Error(`Unexpected followup settlement prompt ${prompt.slice(0, 300)}`);
+    });
+
+    await gateway.client.request("sessions.create", { key: parentKey, agentId: "main" });
+    await start(parentKey, `${marker}_CREATE`);
+    expect(childKey).toBeDefined();
+    if (!childKey) {
+      throw new Error(`creation did not return a session key: ${JSON.stringify(created)}`);
+    }
+    if (independent) {
+      expect(created).toMatchObject({ runStarted: false });
+      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })).toMatchObject({
+        createdIndependently: true,
+        spawnedBy: parentKey,
+        spawnDepth: 1,
+      });
+    } else {
+      if (typeof created?.runId === "string") {
+        await waitForProofRun(created.runId);
+      }
+      await expectProofIdle();
+      const entry = loadSessionEntry({ agentId: "main", sessionKey: childKey });
+      expect(entry).toMatchObject({ spawnedBy: parentKey, spawnDepth: 1 });
+      expect(entry?.createdIndependently).toBeUndefined();
+      settlementPrompts.length = 0;
+    }
+
+    await start(parentKey, `${marker}_FOLLOWUP_1`);
+    expect(followup1).toMatchObject({
+      status: "accepted",
+      delivery: { status: independent ? "skipped" : "pending" },
+    });
+    if (typeof followup1?.runId === "string") {
+      await waitForProofRun(followup1.runId);
+    }
+    await expectProofIdle();
+
+    await start(parentKey, `${marker}_FOLLOWUP_2`);
+    expect(followup2).toMatchObject({
+      status: "accepted",
+      delivery: { status: independent ? "skipped" : "pending" },
+    });
+    if (typeof followup2?.runId === "string") {
+      await waitForProofRun(followup2.runId);
+    }
+    await expectProofIdle();
+
+    if (independent) {
+      expect(settlementPrompts).toEqual([]);
+      await start(childKey, `${marker}_REPORT`);
+      expect(explicitReport).toMatchObject({ status: "accepted" });
+      if (typeof explicitReport?.runId === "string") {
+        await waitForProofRun(explicitReport.runId);
+      }
+      await expectProofIdle();
+      const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+        sessionKey: parentKey,
+        limit: 100,
+      });
+      const incoming = history.messages
+        .filter(isRecord)
+        .find(
+          (message) =>
+            isRecord(message.provenance) &&
+            message.provenance.sourceTool === "sessions_send" &&
+            JSON.stringify(message.content).includes(explicitMessage),
+        );
+      expect(incoming).toMatchObject({
+        role: "assistant",
+        provenance: {
+          kind: "inter_session",
+          sourceSessionKey: childKey,
+          sourceTool: "sessions_send",
+        },
+      });
+      expect(incoming?.display).not.toBe(false);
+    } else {
+      await vi.waitFor(() => expect(settlementPrompts.length).toBeGreaterThan(0), {
+        timeout: 20_000,
+      });
+    }
+  }
+}, 90_000);

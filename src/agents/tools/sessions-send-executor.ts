@@ -624,7 +624,8 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
-        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        const ownChild =
+          targetIsSubagent && targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
