@@ -278,14 +278,30 @@ function PendingSessionCreateContent(
                   : undefined
               }
               actions={
-                <button
-                  type="button"
-                  class="mobile-header__control"
-                  disabled
-                  aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                <Show
+                  when={view().header.onClosePane}
+                  fallback={
+                    <button
+                      type="button"
+                      class="mobile-header__control"
+                      disabled
+                      aria-label={t("chat.sidebar.sessionMenu", { session: view().header.title })}
+                    >
+                      <Icon name="moreHorizontal" />
+                    </button>
+                  }
                 >
-                  <Icon name="moreHorizontal" />
-                </button>
+                  {(close) => (
+                    <button
+                      type="button"
+                      class="mobile-header__control"
+                      aria-label={t("chat.splitView.closePane")}
+                      onClick={() => close()()}
+                    >
+                      <Icon name="x" />
+                    </button>
+                  )}
+                </Show>
               }
             />
           </Show>

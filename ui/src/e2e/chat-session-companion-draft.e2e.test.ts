@@ -257,4 +257,25 @@ suite.define(() => {
       expect(saved.columnWeights[1]).toBeCloseTo(0.25);
     });
   });
+  it("closes a reopened draft from the mobile header", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const parentUrl = page.url();
+      const side = await openSideDraft(page);
+      await side.fill("Never mind");
+      await chatInputs(page).first().click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.keyboard.press("ControlOrMeta+Shift+S");
+      await expect.poll(() => side.isVisible()).toBe(true);
+      await sideDraftPane(page)
+        .getByRole("button", { name: "Close pane", exact: true })
+        .filter({ visible: true })
+        .click();
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+      await expect.poll(() => chatInputs(page).filter({ visible: true }).count()).toBe(1);
+      expect(page.url()).toBe(parentUrl);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    });
+  });
 });
