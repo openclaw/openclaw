@@ -1,4 +1,11 @@
-import { createContext, createSignal, createUniqueId, onCleanup } from "solid-js";
+import {
+  createContext,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  onSettled,
+  type Element as SolidElement,
+} from "solid-js";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 
 export type ChatModelSearchRow = {
@@ -28,7 +35,8 @@ export type ChatModelSearchCatalog = {
 
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
-  focusSearch(): void;
+  onSearchKeydown(event: KeyboardEvent): void;
+  status?: () => SolidElement;
   focusOnRowMount(key: string): void;
   onPickerKeydown(event: KeyboardEvent): void;
   rowRef(readKey: () => string): (node: HTMLElement) => HTMLElement;
@@ -61,7 +69,6 @@ type ModelSearchState = {
   pendingSearchFocus?: Element | null;
   focusRow?: string;
   rows: Map<string, HTMLElement>;
-  query(): string;
   setQuery(value: string): void;
   view?: ChatModelSearchView;
 };
@@ -71,10 +78,57 @@ export function createChatModelSearch() {
   const prefix = `chat-model-picker-${createUniqueId()}`;
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const state: ModelSearchState = { rows: new Map(), query, setQuery };
+  const state: ModelSearchState = { rows: new Map(), setQuery };
   const optionId = (key: string) => `${prefix}-option-${encodeURIComponent(key)}`;
   const listId = (key: string) => `${prefix}-list-${encodeURIComponent(key)}`;
+  const [inputView, setInputView] = createSignal<ChatModelSearchView>();
+  function focusSearch() {
+    const details = state.details;
+    if (state.pendingSearchFocus === undefined || !details) {
+      return;
+    }
+    if (
+      !details.isConnected ||
+      !details.open ||
+      details.ownerDocument.activeElement !== state.pendingSearchFocus
+    ) {
+      state.pendingSearchFocus = undefined;
+    } else if (state.input?.isConnected) {
+      state.pendingSearchFocus = undefined;
+      state.input.focus({ preventScroll: true });
+    }
+  }
   return {
+    inputView,
+    activeDescendant() {
+      const key = inputView()?.highlighted();
+      return key ? optionId(key) : undefined;
+    },
+    updateQuery(this: void, value: string) {
+      setQuery(value);
+      const view = state.view;
+      if (!view) {
+        return;
+      }
+      view.highlight(undefined);
+      onSettled(() => {
+        const key = view.highlighted();
+        if (key) {
+          view.reveal(key);
+        }
+      });
+    },
+    inputRef() {
+      return elementRef<HTMLInputElement>((element) => {
+        state.input = element;
+        queueMicrotask(focusSearch);
+        return () => {
+          if (state.input === element) {
+            state.input = undefined;
+          }
+        };
+      });
+    },
     query,
     open,
     optionId,
@@ -90,7 +144,9 @@ export function createChatModelSearch() {
     },
     focusOnOpen() {
       state.pendingSearchFocus = state.details?.ownerDocument.activeElement;
-      requestAnimationFrame(() => state.view?.focusSearch());
+      if (state.input) {
+        queueMicrotask(focusSearch);
+      }
     },
     rowRef(readKey: () => string) {
       return state.view?.rowRef(readKey);
@@ -102,6 +158,10 @@ export function createChatModelSearch() {
     isHighlighted: (key: string) => state.view?.isHighlighted(key) ?? false,
     bindView(view: ChatModelSearchView) {
       state.view = view;
+      onSettled(() => {
+        setInputView(view);
+        return () => setInputView(undefined);
+      });
       onCleanup(() => {
         if (state.view === view) {
           state.view = undefined;

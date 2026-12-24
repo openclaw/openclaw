@@ -3,9 +3,11 @@ import { resolveConfigPathCandidate } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import type { DatabaseEngineId } from "../infra/database-engine/types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { pathEntryExists } from "../infra/path-existence.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { resolveDaemonRuntimePinStorePath } from "./runtime-pin-paths.js";
 import {
   completeUnshippedDaemonRuntimePinMigration,
   daemonRuntimePinMigrationSourcesMatch,
@@ -100,6 +102,7 @@ function definition(command: GatewayServiceCommandConfig | null): string | undef
 export function readDaemonRuntimePin(
   scope: PinScope,
   command: GatewayServiceCommandConfig | null,
+  previousCommands?: (pin: z.infer<typeof pinSchema>) => GatewayServiceCommandConfig[],
 ): DaemonRuntimePinSnapshot {
   const value = readPinValue(scope);
   const snapshot: DaemonRuntimePinSnapshot = {
@@ -111,12 +114,25 @@ export function readDaemonRuntimePin(
     return snapshot;
   }
   const record = recordSchema.parse(value);
-  if (record.definition !== snapshot.definition) {
+  if (
+    record.definition !== snapshot.definition &&
+    !previousCommands?.(record.pin).some((previous) => record.definition === definition(previous))
+  ) {
     throw new Error(
       "Managed service changed since its runtime pin was saved. Reinstall with an explicit --runtime or --runtime-path to select runtime intent.",
     );
   }
   return { ...snapshot, pin: record.pin };
+}
+
+export async function readDaemonRuntimePinForUninstall(scope: PinScope) {
+  if (
+    !(await pathEntryExists(resolveDaemonRuntimePinStorePath(scope.env))) &&
+    !(await pathEntryExists(resolveOpenClawStateSqlitePath(scope.env)))
+  ) {
+    return undefined;
+  }
+  return withDaemonRuntimePinMigration(scope.env, () => readDaemonRuntimePin(scope, null));
 }
 
 export function readDaemonRuntimePinForInstall(

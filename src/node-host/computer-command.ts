@@ -1,4 +1,8 @@
 import {
+  computerUseForGateway,
+  GATEWAY_SERVER_CAPS,
+} from "../../packages/gateway-protocol/src/frame-guards.js";
+import {
   COMPUTER_CONTRACT_MISMATCH,
   parseComputerActResult,
   parseScreenSnapshotResult,
@@ -13,6 +17,7 @@ export type NodeWorkerComputer = {
 export async function invokeNodeWorkerComputerCommand(params: {
   paramsJSON?: string | null;
   computer: NodeWorkerComputer;
+  serverCapabilities?: ReadonlySet<string>;
   invoke(command: string, paramsJSON: string): Promise<string | null>;
 }): Promise<string> {
   const input = parseNodeWorkerComputerInput(params.paramsJSON);
@@ -21,7 +26,12 @@ export async function invokeNodeWorkerComputerCommand(params: {
     throw new Error("COMPUTER_DRIVER_UNAVAILABLE: worker computer provider is unavailable");
   }
   if (input.operation === "capabilities") {
-    return JSON.stringify(capabilities);
+    return JSON.stringify(
+      computerUseForGateway(
+        capabilities,
+        params.serverCapabilities?.has(GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS) === true,
+      ),
+    );
   }
   if (
     input.operation !== "close" &&

@@ -15,7 +15,7 @@ import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js"
 import type { PendingContinuationSettlement } from "./get-reply.types.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
-export const STEERED_INPUT_WAITING_STATUS_TEXT =
+const STEERED_INPUT_WAITING_STATUS_TEXT =
   "Got your message. Still working on it; the result will follow.";
 
 export function buildWaitingStatusPayload(params: {

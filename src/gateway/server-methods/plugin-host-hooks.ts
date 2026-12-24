@@ -17,7 +17,9 @@ import { isPluginJsonValue } from "../../plugins/host-hooks.js";
 import { isPluginReloadingError } from "../../plugins/plugin-replacement-retry.js";
 import { getPluginRegistryVersion } from "../../plugins/runtime-state.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
+import { withSessionActionModelScope } from "../../plugins/runtime/session-action-model-scope.js";
 import { validateJsonSchemaValue, type JsonSchemaValue } from "../../plugins/schema-validator.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
 import {
   listControlUiPluginDescriptors,
@@ -26,6 +28,7 @@ import {
   listControlUiPluginWidgetKinds,
 } from "../control-ui-plugin-tabs.js";
 import { authorizeOperatorScopesForRequiredScope } from "../method-scopes.js";
+import { captureAmbientGatewayOperatorAuthority } from "../operator-invocation-authority.js";
 import { resolveOperatorRoleAgents } from "../operator-role-policy.js";
 import { WRITE_SCOPE } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -53,13 +56,17 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
         return;
       }
       const scopes = client?.connect.scopes ?? [];
+      const gateway = context.getRuntimeConfig().gateway;
+      const advertised = methods.listAdvertisedMethods();
       const result: PluginsUiDescriptorsResult = {
         ok: true,
         generation: getPluginRegistryVersion(getPluginRegistryForContext()),
         descriptors: listControlUiPluginDescriptors(scopes),
-        methods: methods.listAdvertisedMethods(),
+        methods: isOpenClawIdEnabled(gateway?.openclawId)
+          ? advertised
+          : advertised.filter((method) => !method.startsWith("openclawId.")),
         controlUiTabs: listControlUiPluginTabs(scopes, {
-          requireGatewayAuthGrant: context.getRuntimeConfig().gateway?.auth?.mode !== "none",
+          requireGatewayAuthGrant: gateway?.auth?.mode !== "none",
         }),
         controlUiWidgetKinds: listControlUiPluginWidgetKinds(scopes),
         controlUiLinkReaders: listControlUiLinkReaders(scopes, methods),
@@ -176,7 +183,7 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
             }
           }
           handlerStartedAt = performance.now();
-          const result = await registration.action.handler({
+          const action = {
             pluginId,
             actionId,
             ...(sessionKey ? { sessionKey } : {}),
@@ -195,7 +202,62 @@ export const pluginHostHookHandlers: GatewayRequestHandlers = {
               isSharedGateway: () => hasMultipleResidentSessionSharingIdentities(),
               assertCurrent: () => readGatewayRequestMutationAuthority(options).assertCurrent(),
             },
-          });
+          };
+          const { agentId } = action;
+          const target =
+            agentId &&
+            sessionKey &&
+            authorizeOperatorScopesForRequiredScope(WRITE_SCOPE, scopes).allowed
+              ? { agentId, sessionKey }
+              : undefined;
+          const result = await withSessionActionModelScope(
+            {
+              pluginId,
+              target,
+              ownerConnId: client?.connId,
+              captureOperator: async () => {
+                action.client.assertCurrent();
+                return captureAmbientGatewayOperatorAuthority({
+                  missingBindingError: () =>
+                    new Error("Plugin model completion requires its current Gateway binding."),
+                  retainInherited: true,
+                });
+              },
+              retainSession: options.sessionMutationAuthorization?.retain,
+              resolveStopTarget: (selected) => {
+                const sharing = options.sessionMutationAuthorization?.readTargetSharing?.(selected);
+                if (sharing) {
+                  return {
+                    ...selected,
+                    storePath: sharing.storageTarget.storePath,
+                    sessionId: sharing.target?.entry.sessionId,
+                  };
+                }
+                return {
+                  prepare: async () => {
+                    const read = await (
+                      await import("../session-sharing-preparation.js")
+                    ).prepareSessionMutationFacts({
+                      ...selected,
+                      cfg: context.getRuntimeConfig(),
+                      allowMissing: true,
+                    });
+                    try {
+                      return {
+                        ...selected,
+                        storePath: read.storageTarget.storePath,
+                        sessionId: read.readCurrent(context.getRuntimeConfig()).target?.entry
+                          .sessionId,
+                      };
+                    } finally {
+                      read.release();
+                    }
+                  },
+                };
+              },
+            },
+            () => registration.action.handler(action),
+          );
           handlerMs += performance.now() - handlerStartedAt;
           handlerStartedAt = undefined;
           if (result !== undefined && !isRecord(result)) {

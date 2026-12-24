@@ -71,7 +71,33 @@ const cardSend = (params: Record<string, unknown>, options?: Omit<SendInput, "pa
 describe("runMessageAction plugin dispatch", () => {
   beforeEach(() => {
     resetMessageActionRunnerMocks();
+    vi.mocked(resolveOutboundSessionRoute).mockReset();
   });
+  it("requests an exact route before a checked send and does not send if refused", async () => {
+    registerGatewayChat();
+    const checkSessionRoute = vi.fn(async () => {
+      throw new Error("inexact route");
+    });
+
+    await expect(
+      gatewaySend({ message: "hello" }, { agentId: "main", checkSessionRoute }),
+    ).rejects.toThrow("inexact route");
+    expect(resolveOutboundSessionRoute).toHaveBeenLastCalledWith(
+      expect.objectContaining({ requireExactSession: true }),
+    );
+    expect(checkSessionRoute).toHaveBeenCalledTimes(1);
+    const [route, resolvedAccount] = checkSessionRoute.mock.calls[0] as unknown[];
+    expect(route).toBeNull();
+    expect(resolvedAccount).toBeUndefined();
+    expect(mocks.executeSendAction).not.toHaveBeenCalled();
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+
+    await gatewaySend({ message: "hello" }, { agentId: "main" });
+    expect(vi.mocked(resolveOutboundSessionRoute).mock.lastCall?.[0]).not.toHaveProperty(
+      "requireExactSession",
+    );
+  });
+
   describe("alias-based plugin action dispatch", () => {
     useActionHubPluginFixture();
     it("routes an inherited reply through its canonical root", async () => {
@@ -292,6 +318,7 @@ describe("runMessageAction plugin dispatch", () => {
 
       await gatewaySend(
         {
+          forceDocument: true,
           path: "/sandbox/chart.txt",
           filePath: "/sandbox/chart.txt",
           fileUrl: "/sandbox/chart.txt",
@@ -318,6 +345,10 @@ describe("runMessageAction plugin dispatch", () => {
       );
 
       const messageParams = gatewayMessageParams();
+      expect(mocks.loadWebMedia).toHaveBeenCalledWith(
+        "/host-mirror/chart.txt",
+        expect.objectContaining({ optimizeImages: false }),
+      );
       const stagedPath = String(messageParams.media);
       expect(stagedPath).not.toBe("/sandbox/chart.txt");
       expect(messageParams.mediaUrl).toBe(stagedPath);

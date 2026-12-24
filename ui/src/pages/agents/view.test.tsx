@@ -67,6 +67,15 @@ function renderCron(
   return { container, cronState, presenter };
 }
 
+function agentFilesList(files: { name: string; missing: boolean; expectedAbsent?: boolean }[]) {
+  const workspace = "/tmp/workspace";
+  return {
+    agentId: "alpha",
+    workspace,
+    files: files.map(({ name, ...state }) => ({ name, path: `${workspace}/${name}`, ...state })),
+  };
+}
+
 function renderFiles(
   params: Partial<
     Parameters<typeof AgentFiles>[0] & ReturnType<Parameters<typeof AgentFiles>[0]["readData"]>
@@ -362,6 +371,15 @@ describe("renderAgentChannels", () => {
     };
   }
 
+  it("counts only connected accounts while another worker reconnects", () => {
+    expect(
+      renderChannelStatus([
+        { accountId: "online", connected: true },
+        { accountId: "recovering", connected: false, running: true, probe: { ok: true } },
+      ]).label,
+    ).toBe("1/2 connected");
+  });
+
   it("does not let a successful probe override an explicitly stopped runtime", () => {
     expect(
       renderChannelStatus([
@@ -400,22 +418,10 @@ describe("renderAgentFiles", () => {
 
     renderFiles(
       {
-        agentFilesList: {
-          agentId: "alpha",
-          workspace: "/tmp/workspace",
-          files: [
-            {
-              name: "AGENTS.md",
-              path: "/tmp/workspace/AGENTS.md",
-              missing: false,
-            },
-            {
-              name: "SOUL.md",
-              path: "/tmp/workspace/SOUL.md",
-              missing: false,
-            },
-          ],
-        },
+        agentFilesList: agentFilesList([
+          { name: "AGENTS.md", missing: false },
+          { name: "SOUL.md", missing: false },
+        ]),
         agentFilesLoading: true,
         agentFileActive: "AGENTS.md",
         agentFileEditors: createAgentFileEditors({
@@ -440,25 +446,11 @@ describe("renderAgentFiles", () => {
 
     renderFiles(
       {
-        agentFilesList: {
-          agentId: "alpha",
-          workspace: "/tmp/workspace",
-          files: [
-            { name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: true },
-            {
-              name: "SOUL.md",
-              path: "/tmp/workspace/SOUL.md",
-              missing: true,
-              expectedAbsent: true,
-            },
-            {
-              name: "MEMORY.md",
-              path: "/tmp/workspace/MEMORY.md",
-              missing: true,
-              expectedAbsent: true,
-            },
-          ],
-        },
+        agentFilesList: agentFilesList([
+          { name: "AGENTS.md", missing: true },
+          { name: "SOUL.md", missing: true, expectedAbsent: true },
+          { name: "MEMORY.md", missing: true, expectedAbsent: true },
+        ]),
         agentFileActive: "AGENTS.md",
         agentFileEditors: createAgentFileEditors({
           content: { "AGENTS.md": "" },
@@ -508,19 +500,10 @@ describe("renderAgentFiles", () => {
 
       renderFiles(
         {
-          agentFilesList: {
-            agentId: "alpha",
-            workspace: "/tmp/workspace",
-            files: [
-              { name: "AGENTS.md", path: "/tmp/workspace/AGENTS.md", missing: false },
-              {
-                name: "SOUL.md",
-                path: "/tmp/workspace/SOUL.md",
-                missing: true,
-                expectedAbsent,
-              },
-            ],
-          },
+          agentFilesList: agentFilesList([
+            { name: "AGENTS.md", missing: false },
+            { name: "SOUL.md", missing: true, expectedAbsent },
+          ]),
           agentFileActive: "SOUL.md",
           agentFileEditors: createAgentFileEditors({
             content: { "SOUL.md": "" },

@@ -19,6 +19,7 @@ import type {
   PersistedUserTurnMessage,
   UserTurnInput,
 } from "./user-turn-input.types.js";
+import { MEDIA_ONLY_USER_TEXT } from "./user-turn-media.js";
 import { buildPersistedUserTurnMetadata } from "./user-turn-transcript.metadata.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
@@ -79,6 +80,9 @@ function normalizeStructuredMediaEntryForTranscript(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(media.nativeAudio === true ? { nativeAudio: true } : {}),
+    ...(media.audioUpload === true ? { audioUpload: true } : {}),
+    ...(media.audioCaption ? { audioCaption: media.audioCaption } : {}),
     ...(media.transcribed === true ? { transcribed: true } : {}),
     ...(messageId ? { messageId } : {}),
     ...(workspaceDir ? { workspaceDir } : {}),
@@ -114,6 +118,9 @@ export function buildPersistedUserTurnMediaInputsFromFields(
     set("url", url);
     set("kind", fact.kind);
     set("fileName", fact.fileName);
+    set("nativeAudio", fact.nativeAudio);
+    set("audioUpload", fact.audioUpload);
+    set("audioCaption", fact.audioCaption);
     set("origin", fact.origin);
     set("sizeBytes", fact.sizeBytes);
     set("durationMs", fact.durationMs);
@@ -160,24 +167,19 @@ export function readModelPromptProjection(message: unknown): string | undefined 
   return projection.text;
 }
 
-export function omitRecordedModelPrompt<T extends Extract<AgentMessage, { role: "user" }>>(
-  message: T,
-): T {
-  const metadata = readOpenClawMessageMeta(message);
-  if (!metadata || !Object.hasOwn(metadata, "modelPromptProjection")) {
-    return message;
-  }
-  const { modelPromptProjection: _projection, ...retained } = metadata;
-  return { ...message, __openclaw: retained };
-}
-
 export function prepareModelPromptProjection(
   message: unknown,
-  text: string,
+  promptText: string,
 ): PersistedUserTurnMessage | undefined {
   if (!isUserMessage(message)) {
     throw new Error("Model prompt projection lost its canonical user turn");
   }
+  const text =
+    promptText === MEDIA_ONLY_USER_TEXT &&
+    message.content === "" &&
+    readPersistedMediaFacts(message)?.some((fact) => fact.nativeAudio)
+      ? ""
+      : promptText;
   const existing = readModelPromptProjection(message);
   if (existing !== undefined) {
     if (existing !== text) {

@@ -7,6 +7,7 @@ import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
   hasInternalDiagnosticEventInterest,
   isInternalDiagnosticEventInterested,
@@ -564,6 +565,7 @@ type DiagnosticHarnessRunCompletedEvent = DiagnosticHarnessRunBaseEvent & {
   type: "harness.run.completed";
   durationMs: number;
   outcome: DiagnosticHarnessRunOutcome;
+  errorCategory?: string;
   resultClassification?: "empty" | "reasoning-only" | "planning-only";
   yieldDetected?: boolean;
   itemLifecycle?: {
@@ -648,7 +650,7 @@ type DiagnosticTelemetryExporterEvent = DiagnosticBaseEvent & {
   errorCategory?: string;
 };
 
-export type DiagnosticEventPayload =
+export type PublicDiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticGatewayFields)
   | (DiagnosticBaseEvent & DiagnosticRuntimeMeasurementFields)
   | (DiagnosticBaseEvent & DiagnosticWorkerRequestFields)
@@ -720,7 +722,14 @@ export type DiagnosticEventPayload =
   | (DiagnosticBaseEvent & DiagnosticAsyncQueueDroppedFields)
   | DiagnosticFailoverEvent;
 
-type DiagnosticNonSecurityEventPayload = Exclude<DiagnosticEventPayload, DiagnosticSecurityEvent>;
+export type DiagnosticEventPayload =
+  | PublicDiagnosticEventPayload
+  | (DiagnosticBaseEvent & DiagnosticAuditHealthFields);
+
+type DiagnosticNonSecurityEventPayload = Exclude<
+  PublicDiagnosticEventPayload,
+  DiagnosticSecurityEvent
+>;
 
 export type DiagnosticEventInput = DiagnosticNonSecurityEventPayload extends infer Event
   ? Event extends DiagnosticEventPayload
@@ -734,7 +743,11 @@ type TrustedToolExecutionEventInput = Extract<
 >;
 type TrustedSkillUsedEventInput = Extract<DiagnosticEventInput, { type: "skill.used" }>;
 
-type DiagnosticDispatchInput = DiagnosticEventInput | Omit<DiagnosticSecurityEvent, "seq" | "ts">;
+type InternalDiagnosticEventInput = DiagnosticEventInput | DiagnosticAuditHealthFields;
+
+type DiagnosticDispatchInput =
+  | InternalDiagnosticEventInput
+  | Omit<DiagnosticSecurityEvent, "seq" | "ts">;
 
 type InternalDiagnosticEventMetadata = DiagnosticEventMetadata &
   Readonly<{
@@ -764,17 +777,23 @@ export type DiagnosticEventPrivateData = Readonly<{
 }>;
 
 type DiagnosticEventListener = (
-  evt: DiagnosticEventPayload,
+  evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
 ) => void;
 
 type TrustedDiagnosticEventListener = (
-  evt: DiagnosticEventPayload,
+  evt: PublicDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
   privateData: DiagnosticEventPrivateData,
 ) => void;
 
-type TrustedDiagnosticEventListenerOptions = Readonly<{ includePrivateData?: boolean }>;
+type TrustedDiagnosticEventListenerOptions = Readonly<{
+  includePrivateData?: boolean;
+  onAuditHealth?: (
+    event: DiagnosticBaseEvent & DiagnosticAuditHealthFields,
+    metadata: DiagnosticEventMetadata,
+  ) => void;
+}>;
 type TrustedDiagnosticEventInterest = InternalDiagnosticEventInterest<
   DiagnosticEventPayload["type"]
 > &
@@ -801,6 +820,7 @@ type QueuedDiagnosticEvent = {
   privateData?: DiagnosticEventPrivateData;
   hostPluginId?: string;
   trustedListenersOnly?: boolean;
+  otelListenersOnly?: boolean;
 };
 
 type DiagnosticEventsGlobalState = {
@@ -870,7 +890,11 @@ function dispatchDiagnosticEvent(
   enriched: DiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticEventPrivateData,
-  options: { hostPluginId?: string; trustedListenersOnly?: boolean } = {},
+  options: {
+    hostPluginId?: string;
+    trustedListenersOnly?: boolean;
+    otelListenersOnly?: boolean;
+  } = {},
 ): void {
   if (state.dispatchDepth > 100) {
     console.error(
@@ -883,13 +907,16 @@ function dispatchDiagnosticEvent(
   try {
     const eventForListener = createDiagnosticValueForListeners(enriched, true);
     const privateValues = privateData && createDiagnosticValueForListeners(privateData);
-    if (!options.trustedListenersOnly) {
+    if (!options.trustedListenersOnly && !options.otelListenersOnly) {
       for (const [listener, interest] of state.listeners) {
         if (!isInternalDiagnosticEventInterested(interest, enriched.type, metadata.trusted)) {
           continue;
         }
         try {
-          listener(eventForListener(), metadata);
+          const event = eventForListener();
+          if (event.type !== "audit.health") {
+            listener(event, metadata);
+          }
         } catch (err) {
           const errorMessage =
             err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
@@ -903,9 +930,16 @@ function dispatchDiagnosticEvent(
       if (!isInternalDiagnosticEventInterested(interest, enriched.type, metadata.trusted)) {
         continue;
       }
+      const otel = isTrustedOtelDiagnosticListener(listener);
+      if (options.otelListenersOnly && !otel) {
+        continue;
+      }
       try {
         const event = eventForListener();
-        const otel = isTrustedOtelDiagnosticListener(listener);
+        if (event.type === "audit.health") {
+          interest?.onAuditHealth?.(event, metadata);
+          continue;
+        }
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
@@ -1028,6 +1062,7 @@ type EmitDiagnosticEventOptions = {
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
+  otelListenersOnly?: true;
 };
 
 function emitDiagnosticEventWithTrust(
@@ -1043,7 +1078,10 @@ function emitDiagnosticEventWithTrust(
   if (!state.enabled) {
     return;
   }
-  if (event.type === "security.event" && options.allowSecurityEvent !== true) {
+  if (
+    (event.type === "security.event" && options.allowSecurityEvent !== true) ||
+    (event.type === "audit.health" && !options.internal)
+  ) {
     return;
   }
 
@@ -1125,7 +1163,13 @@ function emitDiagnosticEventWithTrust(
         noteAsyncDiagnosticDrop(state, droppedEntry);
       }
     }
-    const entry = { event: enriched, metadata, privateData, hostPluginId };
+    const entry = {
+      event: enriched,
+      metadata,
+      privateData,
+      hostPluginId,
+      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+    };
     if (!captureQueuedDiagnosticEvent(entry, state.trustedListeners.values())) {
       return;
     }
@@ -1203,7 +1247,7 @@ export function emitDiagnosticEventWithTrustedTraceContext(event: DiagnosticEven
 }
 
 export function emitInternalDiagnosticEvent(
-  event: DiagnosticEventInput,
+  event: InternalDiagnosticEventInput,
   privateData?: DiagnosticEventPrivateData,
 ): void {
   emitDiagnosticEventWithTrust(event, false, { internal: true, privateData });
@@ -1229,23 +1273,27 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
 
 export function createQueuedDiagnosticPhaseEmitter() {
   const state = diagnosticEventsState;
-  const interested = () => {
+  const interested = (traceInterval: boolean) => {
     if (!state.enabled) {
       return false;
     }
-    for (const interest of state.trustedListeners.values()) {
-      if (isInternalDiagnosticEventInterested(interest, "diagnostic.phase.completed", true)) {
+    for (const [listener, interest] of state.trustedListeners) {
+      if (
+        (!traceInterval || isTrustedOtelDiagnosticListener(listener)) &&
+        isInternalDiagnosticEventInterested(interest, "diagnostic.phase.completed", true)
+      ) {
         return true;
       }
     }
     return false;
   };
-  if (!interested()) {
+  if (!interested(false)) {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
   return (phase: DiagnosticPhaseSnapshot) => {
-    if (!interested()) {
+    const traceInterval = phase.details?.interval === true;
+    if (!interested(traceInterval)) {
       return;
     }
     emitDiagnosticEventWithTrust(
@@ -1256,7 +1304,7 @@ export function createQueuedDiagnosticPhaseEmitter() {
         details: phase.details,
       },
       true,
-      { queuedPhase: true },
+      { queuedPhase: true, ...(traceInterval ? { otelListenersOnly: true } : {}) },
     );
   };
 }
@@ -1367,21 +1415,40 @@ function registerDiagnosticEventListener<
 
 export function onInternalDiagnosticEvent(
   listener: DiagnosticEventListener,
-  filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
 ): () => void {
   const state = diagnosticEventsState;
-  return registerDiagnosticEventListener(state, state.listeners, listener, filter);
+  return registerDiagnosticEventListener(state, state.listeners, listener, {
+    ...filter,
+    exclude: [...(filter?.exclude ?? []), "audit.health"],
+  });
 }
 
 export function onTrustedInternalDiagnosticEvent(
   listener: TrustedDiagnosticEventListener,
-  filter?: InternalDiagnosticEventInterest<DiagnosticEventPayload["type"]>,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
+  options?: Readonly<{ includePrivateData?: boolean }>,
+): () => void {
+  return registerDiagnosticExporterListener(listener, filter, {
+    includePrivateData: options?.includePrivateData,
+  });
+}
+
+export function registerDiagnosticExporterListener(
+  listener: TrustedDiagnosticEventListener,
+  filter?: InternalDiagnosticEventInterest<PublicDiagnosticEventPayload["type"]>,
   options?: TrustedDiagnosticEventListenerOptions,
 ): () => void {
   const state = diagnosticEventsState;
+  const onAuditHealth =
+    typeof options?.onAuditHealth === "function" ? options.onAuditHealth : undefined;
   return registerDiagnosticEventListener(state, state.trustedListeners, listener, {
     ...filter,
+    include:
+      onAuditHealth && filter?.include ? [...filter.include, "audit.health"] : filter?.include,
+    exclude: onAuditHealth ? filter?.exclude : [...(filter?.exclude ?? []), "audit.health"],
     includePrivateData: options?.includePrivateData,
+    onAuditHealth,
   });
 }
 
@@ -1394,11 +1461,14 @@ export function onTrustedToolExecutionEvent(
 }
 
 export function hasPendingInternalDiagnosticEvent(
-  predicate: (event: DiagnosticEventPayload, metadata: DiagnosticEventMetadata) => boolean,
+  predicate: (event: PublicDiagnosticEventPayload, metadata: DiagnosticEventMetadata) => boolean,
 ): boolean {
   const state = diagnosticEventsState;
   for (const entry of state.asyncQueue) {
-    let event: DiagnosticEventPayload;
+    if (entry.event.type === "audit.health") {
+      continue;
+    }
+    let event: PublicDiagnosticEventPayload;
     try {
       event = cloneDiagnosticValueForListener(entry.event);
     } catch {
@@ -1411,8 +1481,11 @@ export function hasPendingInternalDiagnosticEvent(
   return false;
 }
 
-export function onDiagnosticEvent(listener: (evt: DiagnosticEventPayload) => void): () => void {
-  return onInternalDiagnosticEvent((event) => listener(event), {
+export function onDiagnosticEvent(
+  listener: (evt: PublicDiagnosticEventPayload) => void,
+): () => void {
+  const state = diagnosticEventsState;
+  return registerDiagnosticEventListener(state, state.listeners, (event) => listener(event), {
     includeTrusted: [],
     exclude: PUBLIC_EXCLUDED_DIAGNOSTIC_EVENT_NAMES,
   });

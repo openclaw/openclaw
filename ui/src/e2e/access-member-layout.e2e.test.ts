@@ -360,7 +360,7 @@ suite.define(() => {
           state: "on",
           tunnel: { state: "ready", relayUrl: "https://relay.example.test" },
         };
-        const link = { linked: true, clawId: "synthetic-claw" };
+        const link = { linked: true, clawId: "synthetic-claw", rootPub: "ed25519:root" };
         const gateway = await installMockGateway(page, {
           openclawIdEnabled: true,
           operatorScopes: ["operator.admin", "operator.read", "operator.write"],

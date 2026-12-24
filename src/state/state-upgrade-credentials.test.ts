@@ -6,11 +6,11 @@ import {
   generateStoredDeviceIdentity,
   readStoredDeviceIdentity,
 } from "../infra/device-identity-store.js";
-import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import * as migrations from "../infra/state-migrations.doctor.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { closeOpenClawAgentDatabasesAsync } from "./openclaw-agent-db-lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
+import { withUpgradeLock } from "./state-upgrade-lock.test-support.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
 afterEach(async () => {
@@ -56,21 +56,16 @@ it.each([
         const apply = vi.spyOn(migrations, "autoMigrateLegacyState");
         const repair = vi.spyOn(transcripts, "noteSessionTranscriptHealth");
         const warn = vi.fn();
-        const lock = await acquireGatewayLock({
-          env: state.env,
-          role: "sqlite-maintenance",
-          allowInTests: true,
-        });
-        try {
+        await withUpgradeLock(state.env, async (lock) => {
           const start = () =>
-            lock!.run(() => upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }));
+            lock.run(() => upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }));
           expect(await start()).toEqual({ status: "upgraded" });
           expect(apply).toHaveBeenCalledTimes(1);
           for (let attempt = 0; attempt < 3; attempt++) {
             expect((await start()).status).toBe("current");
           }
           expect(apply).toHaveBeenCalledTimes(1);
-          expect(repair).toHaveBeenCalledTimes(1);
+          expect(repair).not.toHaveBeenCalled();
           expect(await Promise.all(sources.map((source) => fs.readFile(source)))).toEqual(before);
           if (kind !== "auth") {
             expect(readStoredDeviceIdentity({ env: state.env })?.deviceId).toBe(identity.deviceId);
@@ -88,14 +83,12 @@ it.each([
           }
           if (kind === "identity") {
             const orphan = await state.writeText("agent/openclaw-agent.sqlite-wal", "retained WAL");
-            expect(await start()).toMatchObject({ status: standalone ? "refused" : "upgraded" });
-            expect(apply).toHaveBeenCalledTimes(2);
+            expect(await start()).toMatchObject({ status: standalone ? "refused" : "current" });
+            expect(apply).toHaveBeenCalledTimes(1);
             expect(warn).toHaveBeenCalledWith(expect.stringContaining("main database is missing"));
             expect(await fs.readFile(orphan, "utf8")).toBe("retained WAL");
           }
-        } finally {
-          await lock?.release();
-        }
+        });
       },
     );
   },
@@ -119,14 +112,9 @@ it("does not enter legacy apply for unrelated plugin discovery warnings", async 
         };
       });
       const apply = vi.spyOn(migrations, "autoMigrateLegacyState");
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
+      await withUpgradeLock(state.env, async (lock) => {
         expect(
-          await lock!.run(() =>
+          await lock.run(() =>
             upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
           ),
         ).toEqual({ status: "upgraded" });
@@ -135,9 +123,7 @@ it("does not enter legacy apply for unrelated plugin discovery warnings", async 
           "session.reset.idleMinutes",
           45,
         );
-      } finally {
-        await lock?.release();
-      }
+      });
     },
   );
 });

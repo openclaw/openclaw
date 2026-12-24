@@ -18,10 +18,12 @@ internal enum class TalkModeRoute {
 
 internal data class TalkModeGatewayConfigState(
   val mainSessionKey: String,
+  val speechProvider: String?,
   val speechLocale: String?,
   val interruptOnSpeech: Boolean?,
   val silenceTimeoutMs: Long,
   val route: TalkModeRoute,
+  val webRtcCallConfigured: Boolean = false,
 ) {
   val realtimeRelayModelSupported: Boolean get() = route == TalkModeRoute.RealtimeRelay
 }
@@ -56,9 +58,29 @@ internal object TalkModeGatewayConfigParser {
     val sessionCfg = config?.get("session").asObjectOrNull()
     return TalkModeGatewayConfigState(
       mainSessionKey = normalizeMainKey(sessionCfg?.get("mainKey").asStringOrNull()),
+      speechProvider =
+        (
+          talk
+            ?.get("resolved")
+            .asObjectOrNull()
+            ?.get("provider")
+            .asStringOrNull()
+            ?: talk?.get("provider").asStringOrNull()
+        )?.trim()
+          ?.lowercase(Locale.ROOT)
+          ?.takeIf(String::isNotEmpty),
       speechLocale = normalizeSpeechLocaleTag(talk?.get("speechLocale").asStringOrNull()),
       interruptOnSpeech = talk?.get("interruptOnSpeech").asBooleanOrNull(),
       silenceTimeoutMs = resolvedSilenceTimeoutMs(talk),
+      webRtcCallConfigured =
+        realtimeProvider?.trim()?.lowercase(Locale.ROOT) == "openai" &&
+          realtimeModel?.trim()?.lowercase(Locale.ROOT) == "gpt-live-1.2" &&
+          realtime
+            ?.get("transport")
+            .asStringOrNull()
+            ?.trim()
+            ?.lowercase(Locale.ROOT) == "webrtc" &&
+          realtime?.get("mode").asStringOrNull().let { it == null || it == "realtime" },
       // gateway-relay carries only realtime sessions; stt-tts runs as native Talk
       // (device STT, chat.send, talk.speak) so the configured Talk voice is used.
       route =

@@ -198,7 +198,7 @@ describe("ClawRouter provider catalog", () => {
 
   it("honors declared input before native facts or family heuristics and fails malformed input closed", async () => {
     const rows = [
-      { id: "declared-vision", upstream: "unknown", input: ["text", "image"] },
+      { id: "declared-vision", upstream: "unknown", input: ["text", "image", "audio"] },
       { id: "image-only", upstream: "unknown", input: ["image"] },
       { id: "text-sol", upstream: "gpt-6.1-sol", input: ["text"] },
       { id: "openai/gpt-5.6", upstream: "gpt-5.6", input: ["text"] },
@@ -238,6 +238,29 @@ describe("ClawRouter provider catalog", () => {
       contextTokens: 272_000,
       maxOutputTokens: 128_000,
     };
+    const googleRow = (id: string, input: string[]) =>
+      catalogProvider(
+        "google-gemini",
+        "Google",
+        id,
+        ["llm.stream"],
+        [
+          [
+            "/v1beta/models/${model}:streamGenerateContent",
+            "google.generate_content",
+            "stream_generate_content",
+          ],
+        ],
+        {
+          nativeCapabilities: {
+            version: "clawrouter.native-capabilities.v1",
+            endpoints: {
+              stream_generate_content: { input, contextWindow: 8192 },
+              generate_content: facts,
+            },
+          },
+        },
+      );
     const rows = [
       catalogProvider("openai", "OpenAI", "gpt-6.1-terra", ["llm.responses", "llm.chat"], [], {
         input: ["text"],
@@ -256,28 +279,8 @@ describe("ClawRouter provider catalog", () => {
           endpoints: { chat_completions: { ...facts, maxOutputTokens: 4096 } },
         },
       }),
-      catalogProvider(
-        "google-gemini",
-        "Google",
-        "gemini-test",
-        ["llm.stream"],
-        [
-          [
-            "/v1beta/models/${model}:streamGenerateContent",
-            "google.generate_content",
-            "stream_generate_content",
-          ],
-        ],
-        {
-          nativeCapabilities: {
-            version: "clawrouter.native-capabilities.v1",
-            endpoints: {
-              stream_generate_content: { input: ["text"], contextWindow: 8192 },
-              generate_content: facts,
-            },
-          },
-        },
-      ),
+      googleRow("gemini-test", ["text"]),
+      googleRow("gemini-audio", ["text", "audio"]),
     ];
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
       response: Response.json({ providers: rows }),
@@ -286,7 +289,8 @@ describe("ClawRouter provider catalog", () => {
     });
     const provider = await buildClawRouterProviderConfig({ apiKey: "fixture-key" });
     expect(provider.models.find((model) => model.id === "openai/gpt-6.1-terra")).toMatchObject({
-      input: ["text", "image"],
+      api: "openai-responses",
+      input: ["text", "image", "audio"],
       contextWindow: 1_050_000,
       contextTokens: 272_000,
       maxTokens: 64_000,
@@ -294,13 +298,16 @@ describe("ClawRouter provider catalog", () => {
     expect(
       provider.models.find((model) => model.id === "deepseek/deepseek-v4-flash"),
     ).toMatchObject({
-      input: ["text", "image"],
+      input: ["text", "image", "audio"],
       contextWindow: 1_050_000,
       maxTokens: 4096,
     });
     const google = provider.models.find((model) => model.id === "google-gemini/gemini-test");
     expect(google).toMatchObject({ input: ["text"], contextWindow: 8192 });
     expect(google).not.toHaveProperty("contextTokens");
+    expect(
+      provider.models.find((model) => model.id === "google-gemini/gemini-audio"),
+    ).toMatchObject({ api: "google-generative-ai", input: ["text", "audio"] });
   });
 
   it("rejects malformed endpoint input and ignores unknown capability versions", async () => {

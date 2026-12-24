@@ -11,6 +11,10 @@ import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -66,9 +70,13 @@ export function projectChatStatusEvent(
   return Value.Check(ChatStatusEventSchema, payload) ? payload : undefined;
 }
 
-function projectChatWireDelta(value: unknown): ChatEvent {
+function chatDeliveryDelta(value: unknown) {
   // SAFETY: the private delivery key binds this callback to the typed chat producer.
-  const { message: _message, ...payload } = value as Extract<ChatEvent, { state: "delta" }>;
+  return value as Extract<ChatEvent, { state: "delta" }>;
+}
+
+function projectChatWireDelta(value: unknown): ChatEvent {
+  const { message: _message, ...payload } = chatDeliveryDelta(value);
   return payload;
 }
 
@@ -190,6 +198,7 @@ export function prepareAgentWirePayload(
   clientRunId: string,
   state: ChatRunState,
   isCurrent: () => boolean,
+  includeProviderDetails = true,
 ): AgentEventPayload {
   let payload = event.runId === clientRunId ? event : { ...event, runId: clientRunId };
   const phase = event.data.phase;
@@ -201,7 +210,7 @@ export function prepareAgentWirePayload(
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
       const facts = projectChatErrorDetail(observation) ?? {};
-      if (notice.source !== "provider") {
+      if (notice.source !== "provider" || !includeProviderDetails) {
         delete facts.providerErrorMessagePreview;
       }
       const {
@@ -213,10 +222,36 @@ export function prepareAgentWirePayload(
         ...payload,
         data: {
           ...data,
-          ...(phase === "finishing" ? {} : { error: notice.text }),
+          ...(phase === "finishing"
+            ? {}
+            : {
+                error: includeProviderDetails
+                  ? notice.text
+                  : stripProviderErrorDetails(notice.text),
+              }),
+          ...(!includeProviderDetails && typeof data.errorNotice === "string"
+            ? { errorNotice: stripProviderErrorDetails(data.errorNotice) }
+            : {}),
           errorObservation: facts,
         },
       };
+    }
+    if (!includeProviderDetails) {
+      const data = { ...payload.data };
+      const safeNotice =
+        typeof data.errorNotice === "string"
+          ? stripProviderErrorDetails(data.errorNotice)
+          : undefined;
+      for (const field of ["error", "errorNotice"] as const) {
+        if (typeof data[field] === "string") {
+          data[field] = safeNotice ?? renderProviderErrorWithoutDetails(data[field], observation);
+        }
+      }
+      if (observation) {
+        const { providerErrorMessagePreview: _, ...facts } = observation;
+        data.errorObservation = facts;
+      }
+      return { ...payload, data };
     }
   }
   if (
@@ -317,11 +352,16 @@ export function mergeAgentTextPayload(previous: unknown, next: unknown): AgentEv
 }
 
 export function mergeChatTextPayload(previous: unknown, next: unknown): ChatEvent {
-  type Delta = Extract<ChatEvent, { state: "delta" }>;
-  // SAFETY: only append deltas use this callback; replacements and terminal events flush it.
-  const payload = next as Delta;
-  // SAFETY: both values share the same chat-delta delivery key and buffering generation.
-  return { ...payload, deltaText: `${(previous as Delta).deltaText}${payload.deltaText}` };
+  const payload = chatDeliveryDelta(next);
+  if (payload.replace) {
+    return payload;
+  }
+  const prior = chatDeliveryDelta(previous);
+  return {
+    ...payload,
+    ...(prior.replace ? { replace: true } : {}),
+    deltaText: `${prior.deltaText}${payload.deltaText}`,
+  };
 }
 
 export function cancelPendingLiveTextFlush(

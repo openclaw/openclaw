@@ -471,6 +471,10 @@ function inlineLocalRefsForMatch(
   ) as JsonSchemaValue;
 }
 
+export function inlineLocalSchemaRefs(schema: JsonSchemaValue): JsonSchemaValue {
+  return inlineLocalRefsForMatch(schema, schema, schema, undefined);
+}
+
 function schemaMatches(
   schema: JsonSchemaValue,
   value: unknown,

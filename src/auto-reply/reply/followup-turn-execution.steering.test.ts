@@ -185,7 +185,6 @@ describe("queued turn steering", () => {
             },
             session: {
               ...target,
-              resolvedSessionModel: { provider: "anthropic", model: "claude" },
               cfg: {},
               entry: turn.session.current(),
               clientRunId,
@@ -570,7 +569,7 @@ describe("queued ingress acceptance", () => {
           expect(replies).toEqual(
             failure === "user-abort"
               ? []
-              : [expect.objectContaining({ text: expect.stringContaining("⚠️") })],
+              : [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
           );
           if (ingressFailed) {
             await expect(ingressFailed).resolves.toBe(true);

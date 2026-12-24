@@ -1,8 +1,10 @@
 import type { ChannelDoctorAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { listAccountIds, resolveAccount } from "./accounts.js";
+import { normalizeCompatibilityConfig } from "./doctor-contract.js";
 import { resolveSynologyHostedMediaRoute } from "./hosted-media-route.js";
 
 export const synologyChatDoctor: ChannelDoctorAdapter = {
+  normalizeCompatibilityConfig,
   collectPreviewWarnings: ({ cfg }) => {
     const warnings: string[] = [];
     for (const accountId of listAccountIds(cfg)) {

@@ -20,6 +20,17 @@ describe("native protocol build artifacts", () => {
       throw new Error("Missing generated Swift model output");
     }
     expect(swift).not.toContain("UserBackgroundAssetId");
+    const add = swift
+      .split("public struct CronDeclarativeAddResult: Codable, Sendable {")[1]
+      ?.split("\n}")[0];
+    expect(add).toContain("public let job: CronJob\n");
+    expect(add).toContain("        job: CronJob,\n");
+    const job = swift.split("public struct CronJob: Codable, Sendable {")[1]?.split("\n}")[0];
+    expect(job).toContain("public let canaccepttransfer: Bool?\n");
+    expect(job).toContain("        canaccepttransfer: Bool? = nil");
+    expect(job).toContain("public let transferblockedbysuspension: Bool?\n");
+    expect(job).toContain("        transferblockedbysuspension: Bool? = nil");
+    expect(job).toContain('case transferblockedbysuspension = "transferBlockedBySuspension"');
     expect(swift).toContain("public enum TemplateSkillAcknowledgement: Codable, Sendable");
     expect(swift).toContain("public let acknowledgeskillwarnings: [TemplateSkillAcknowledgement]?");
     expect(swift).toContain(
@@ -47,10 +58,21 @@ describe("native protocol build artifacts", () => {
         "ProgressCardChangedEvent.revision: Double?",
         "SessionsTitlePrepareResult.title: String?",
         "UpdateRunRecord.confirmedatms: Int64?",
+        "UpdateRunResult.runid: String?",
       ]),
     );
     expect(nullableScalars.some((field) => field.endsWith(": Int?"))).toBe(false);
     console.info("Generated required nullable Swift scalars:", JSON.stringify(nullableScalars));
+    const updateRunResult = swift
+      .split("public struct UpdateRunResult: Codable, Sendable {")[1]
+      ?.split("\npublic ")[0];
+    expect(updateRunResult).toBeDefined();
+    expect(updateRunResult).toContain("public let runid: String?");
+    expect(updateRunResult).toContain("        runid: String?,\n");
+    expect(updateRunResult).toContain(
+      "self.runid = try container.decode(String?.self, forKey: .runid)",
+    );
+    expect(updateRunResult).toContain("try container.encode(runid, forKey: .runid)");
   });
 
   it("generates through a symlink, skips unchanged outputs, recovers deletion, and invalidates schema changes", () => {

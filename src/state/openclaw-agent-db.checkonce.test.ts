@@ -208,7 +208,9 @@ it.for(["compatible", "raised"] as const)(
     renameSync(replacement, first.path);
     using observation = observeReads();
     if (floor === "raised") {
-      expect(() => openReader(options)).toThrow(/OpenClaw 2026\.10\.8;.*doctor --fix/isu);
+      expect(() => openReader(options)).toThrow(
+        /OpenClaw 2026\.10\.8, a different build with a newer schema/u,
+      );
     } else {
       expect(
         withFreshOpenClawAgentDatabaseReadOnly(
@@ -221,43 +223,31 @@ it.for(["compatible", "raised"] as const)(
   },
 );
 
-it.for(["tracked", "raw"] as const)(
-  "retains admission only from tracked maintenance after registration (%s)",
-  async (opener, { state: { env } }) => {
-    const options = { agentId: "main", env };
-    const first = openAgent(options);
-    using quarantine = openNodeSqliteDatabase(resolveQuarantineStorePath(env), { readOnly: true });
-    admitQuarantine(quarantine, first.path, env);
-    first.db.exec(`INSERT INTO auth_profile_state (state_key, state_json, updated_at)
-        VALUES ('maintenance-handoff', '{"preserved":true}', 1)`);
-    await closeAgent(first.path);
-    using database =
-      opener === "tracked"
-        ? openNodeSqliteDatabase(first.path)
-        : new (requireNodeSqlite().DatabaseSync)(first.path);
-    ensureAgentSchema(database, { ...options, path: first.path, register: true });
-    expect(registeredAgents({ env })).toContainEqual(
-      expect.objectContaining({ agentId: "main", path: first.path }),
-    );
-    {
-      using observation = observeReads();
-      const reopened = openAgent(options);
-      expect(reopened.path).toBe(first.path);
-      if (opener === "tracked") {
-        expect(validationStatements(observation.queries)).toEqual([]);
-      } else {
-        expect(validationStatements(observation.queries).length).toBeGreaterThan(0);
-      }
-      expect(
-        reopened.db
-          .prepare(
-            "SELECT state_json FROM auth_profile_state WHERE state_key = 'maintenance-handoff'",
-          )
-          .get(),
-      ).toEqual({ state_json: '{"preserved":true}' });
-    }
-  },
-);
+it("revalidates an agent file after untracked maintenance registration", async ({
+  state: { env },
+}) => {
+  const options = { agentId: "main", env };
+  const first = openAgent(options);
+  using quarantine = openNodeSqliteDatabase(resolveQuarantineStorePath(env), { readOnly: true });
+  admitQuarantine(quarantine, first.path, env);
+  first.db.exec(`INSERT INTO auth_profile_state (state_key, state_json, updated_at)
+      VALUES ('maintenance-handoff', '{"preserved":true}', 1)`);
+  await closeAgent(first.path);
+  using database = new (requireNodeSqlite().DatabaseSync)(first.path);
+  ensureAgentSchema(database, { ...options, path: first.path, register: true });
+  expect(registeredAgents({ env })).toContainEqual(
+    expect.objectContaining({ agentId: "main", path: first.path }),
+  );
+  using observation = observeReads();
+  const reopened = openAgent(options);
+  expect(reopened.path).toBe(first.path);
+  expect(validationStatements(observation.queries).length).toBeGreaterThan(0);
+  expect(
+    reopened.db
+      .prepare("SELECT state_json FROM auth_profile_state WHERE state_key = 'maintenance-handoff'")
+      .get(),
+  ).toEqual({ state_json: '{"preserved":true}' });
+});
 
 it.for(["compatible", "raised"] as const)(
   "admits a newer agent writer only at its declared reader floor (%s)",

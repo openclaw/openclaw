@@ -23,6 +23,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { GatewayClientRegistry } from "../server/client-registry.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { startOpenClawIdPeopleEvents } from "./people-events.js";
 
@@ -78,7 +79,7 @@ describe("OpenClaw ID People invalidations", () => {
     const invite = await ownerInvite(h.claw, { email: "member@example.test" });
     const registered = h.next();
     await h.service.registerInvite("tunnel", { cap: invite.cap, proofKey: invite.proofKey });
-    await registered;
+    expect((await registered).payload).toEqual({});
     const mail = await redemptionMail({
       clawId: h.claw.clawId,
       inviteId: invite.inviteId,
@@ -96,13 +97,7 @@ describe("OpenClaw ID People invalidations", () => {
     const admitted = h.next();
     await h.service.submitStatement(
       "tunnel",
-      await h.claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [mail.peerKey],
-        invite_id: invite.inviteId,
-      }),
+      await h.claw.sign(memberAddition("member", "operator", [mail.peerKey], invite.inviteId)),
     );
     await admitted;
     const connected = h.next();
@@ -110,7 +105,7 @@ describe("OpenClaw ID People invalidations", () => {
     h.clients.add(member);
     expect(await connected).toEqual({
       event: "openclawId.people.changed",
-      payload: {},
+      payload: { activityOnly: true },
       ids: ["local", "owner"],
     });
     const lan = client("lan");
@@ -123,7 +118,7 @@ describe("OpenClaw ID People invalidations", () => {
     await readerAdded;
     const run = h.next();
     notifyGatewayWorkMetricsChanged();
-    expect((await run).ids).toEqual(["local", "owner"]);
+    expect(await run).toMatchObject({ payload: { activityOnly: true }, ids: ["local", "owner"] });
     const disconnected = h.next();
     h.clients.delete(member);
     expect((await disconnected).ids).toEqual(["local", "owner"]);
@@ -220,13 +215,9 @@ describe("OpenClaw ID People invalidations", () => {
     const approved = h.next();
     await h.service.submitStatement(
       "tunnel",
-      await h.claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [second.mail.peerKey],
-        invite_id: second.invite.inviteId,
-      }),
+      await h.claw.sign(
+        memberAddition("member", "operator", [second.mail.peerKey], second.invite.inviteId),
+      ),
     );
     await approved;
     expect((await h.service.linkStatus()).members).toHaveLength(1);

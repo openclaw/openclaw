@@ -14,7 +14,11 @@ import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
 } from "./gateway-shutdown-budget.mjs";
-import { nodeRuntimePathEntries, withNodeRuntimePath } from "./node-runtime-env.mjs";
+import {
+  nodeRuntimePathEntries,
+  resolveSystemdUserUnitDir,
+  withNodeRuntimePath,
+} from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
 import { formatNodeSecurityWarning } from "./node-version.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
@@ -84,6 +88,14 @@ export const runRespawnedChild = ({ command, args, env }) => {
     env,
     windowsHide: !stdioIsTerminal,
   });
+  const sendToChild = (message) => child.connected && child.send(message, () => {});
+  const answerForLostParent = () => sendToChild({ type: "openclaw.trial", trial: null });
+  if (process.send) {
+    process.on("message", sendToChild).once("disconnect", answerForLostParent);
+    child.on("message", (message) =>
+      process.connected ? process.send(message, () => {}) : answerForLostParent(),
+    );
+  }
   const listeners = new Map();
   // Keep signal forwarding and bounded shutdown in sync with src/entry.compile-cache.ts,
   // which drives src/process/respawn-child-runner.ts. That runner shares this escalation
@@ -106,6 +118,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
   };
   const detach = () => {
     clearEscalation();
+    process.off("message", sendToChild).off("disconnect", answerForLostParent);
     for (const [signal, listener] of listeners) {
       process.off(signal, listener);
     }
@@ -204,8 +217,8 @@ export const runRespawnedChild = ({ command, args, env }) => {
   });
 };
 
-function readSmallFile(filename, encoding = "utf8") {
-  const resolved = resolveRecoveryPath(filename);
+function readSmallFile(filename, { encoding = "utf8", trustedRoot } = {}) {
+  const resolved = resolveRecoveryPath(filename, undefined, { trustedRoot });
   if (!resolved) {
     return null;
   }
@@ -271,7 +284,7 @@ const WINDOWS_SERVICE_CODEPAGE_LABELS = {
 };
 
 function readWindowsServiceScript(filename) {
-  let buffer = readSmallFile(filename, null);
+  let buffer = readSmallFile(filename, { encoding: null });
   if (!buffer) {
     return null;
   }
@@ -531,7 +544,9 @@ function managedServiceNode(homeDir, env) {
       return null;
     }
     const filename = name.endsWith(".service") ? name : `${name}.service`;
-    const text = readSmallFile(path.join(homeDir, ".config", "systemd", "user", filename));
+    const text = readSmallFile(
+      path.join(resolveSystemdUserUnitDir(homeDir, env.XDG_CONFIG_HOME), filename),
+    );
     const service = text?.split(/^\s*\[Service\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
     const executable = service?.match(/^\s*ExecStart=\s*(?:"((?:[^"\\]|\\.)*)"|(\S+))/m);
     command = (executable?.[1] ?? executable?.[2])?.replace(/\\(.)/g, "$1");
@@ -756,6 +771,30 @@ export async function findUsableNodeRuntime({
     reason = "private OpenClaw runtime";
   }
   return nodePath ? { nodePath, reason } : null;
+}
+
+// A converted npm shim forwards before its own runtime check. Only claim the
+// adjacent Windows npm prefix when that package selected this resident launcher.
+export async function recoverWindowsNpmLauncherRuntime(env) {
+  const launcher = globalThis[Symbol.for("openclaw.gitReleaseLauncher")];
+  if (
+    typeof launcher !== "string" ||
+    process.versions.bun ||
+    !formatNodeSecurityWarning(process.versions.node)
+  ) {
+    return false;
+  }
+  const prefix = path.dirname(process.execPath);
+  const root = path.join(prefix, "node_modules", "openclaw");
+  const marker = readSmallFile(path.join(root, ".openclaw-launcher"), {
+    trustedRoot: root,
+  })?.trim();
+  const forwarded = marker && path.isAbsolute(marker) && realNodePath(marker);
+  if (!forwarded || forwarded !== realNodePath(launcher)) {
+    return false;
+  }
+  const hasPrefix = Object.keys(env).some((key) => key.toUpperCase() === "NPM_CONFIG_PREFIX");
+  return recoverNodeRuntime({ env: hasPrefix ? env : { ...env, NPM_CONFIG_PREFIX: prefix } });
 }
 
 /**

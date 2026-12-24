@@ -14,10 +14,8 @@ import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import {
-  isUpdateRunTerminalNoticeText,
-  renderUpdateRunSummary,
-} from "../../infra/update-run-notice.js";
+import { isUpdateRunTerminalNoticeText } from "../../infra/update-run-conversation-notice.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { summarizeUpdateStepFailure } from "../../infra/update-run-record.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import * as nativeExec from "../../process/exec.js";

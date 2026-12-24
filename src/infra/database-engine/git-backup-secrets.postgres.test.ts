@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import "./backup-worker.test-support.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";

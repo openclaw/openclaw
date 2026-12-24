@@ -7,10 +7,17 @@ import {
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
+import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
-import { captureUserMessageExcerptResolver } from "./tools/user-message-excerpt.js";
+import { resolveSandboxRuntimeSettings } from "./sandbox/config.js";
+import {
+  captureUserMessageExcerptResolver,
+  selectLatestAuthorMessages,
+} from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -53,11 +60,13 @@ export type OpenClawPluginToolOptions = Pick<
   | "allowLocalBrowserLoopback"
   | "assertLocalBrowserLoopbackCurrent"
   | "sandboxed"
+  | "sandboxWorkspace"
   | "allowGatewaySubagentBinding"
   | "toolBindings"
   | "sandbox"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
+  | "resolveSessionExec"
   | "pluginExecutionAuthority"
 > & {
   pluginToolSandbox?: {
@@ -78,6 +87,16 @@ export type ToolFactoryOptions = OpenClawToolsOptions &
 
 export type ListedFactoryOptions = ToolFactoryOptions & OpenClawToolsWithListing;
 
+export function sessionSandboxToolOptions(
+  runtime: { sandboxed: boolean; sandboxRequired: boolean },
+  workspace: OpenClawToolsOptions["sandboxWorkspace"],
+) {
+  return {
+    sandboxed: runtime.sandboxed,
+    sandboxWorkspace: runtime.sandboxRequired ? undefined : workspace,
+  };
+}
+
 export function resolveOpenClawPluginToolInputs(params: {
   options?: OpenClawPluginToolOptions;
   resolvedConfig?: OpenClawConfig;
@@ -89,11 +108,49 @@ export function resolveOpenClawPluginToolInputs(params: {
   if (options?.memoryAudience) {
     assertMemoryAudienceSession(options.memoryAudience, sessionKey);
   }
+  const scribe = options?.toolBindings?.knowledge_scribe;
+  const audience = options?.memoryAudience;
+  const config = resolvedConfig ?? options?.config ?? {};
+  const selected = isMemoryScribeSelection(scribe) && scribe.sources.includes("lancedb");
+  const canRead =
+    audience?.kind === "owner-private" &&
+    !options?.sandboxed &&
+    !options?.sandbox?.enabled &&
+    !options?.pluginToolSandbox;
+  const toolBindings = selected
+    ? {
+        ...options?.toolBindings,
+        knowledge_memory_import_expects_lancedb: hasLanceDbImportSource(config),
+        ...(canRead
+          ? {
+              knowledge_memory_import_lancedb: {
+                read: async (cursor?: string, signal?: AbortSignal) => {
+                  const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
+                  return readLanceDbImportPage(config, audience.agentId, cursor, signal);
+                },
+              },
+            }
+          : {}),
+      }
+    : options?.toolBindings;
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,
     agentId: options?.requesterAgentIdOverride,
   });
+  const sandbox = options?.sandbox ?? options?.sandboxWorkspace;
+  const sandboxConfig = runtimeConfig ?? config;
+  const sandboxWorkspaceWritable = Boolean(
+    sessionKey &&
+    options?.sandboxed &&
+    (sandbox === "session"
+      ? options.sessionId
+      : sandbox?.enabled && !sandbox.required && sandbox.workspaceAccess === "rw") &&
+    resolveSandboxRuntimeSettings(
+      sandboxConfig.agents?.defaults?.sandbox,
+      readAgentConfigEntry(sandboxConfig, sessionAgentId)?.sandbox,
+    ).workspaceAccess === "rw",
+  );
   const inferredWorkspaceDir =
     options?.workspaceDir || !resolvedConfig
       ? undefined
@@ -147,7 +204,7 @@ export function resolveOpenClawPluginToolInputs(params: {
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings: options?.toolBindings,
+      toolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,
@@ -174,7 +231,9 @@ export function resolveOpenClawPluginToolInputs(params: {
         ? options.memoryFlush.resolveUserMessageExcerpt
         : getCurrentUserMessages &&
           ((excerpt: string) =>
-            captureUserMessageExcerptResolver(getCurrentUserMessages())(excerpt)),
+            captureUserMessageExcerptResolver(selectLatestAuthorMessages(getCurrentUserMessages()))(
+              excerpt,
+            )),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,
@@ -182,6 +241,7 @@ export function resolveOpenClawPluginToolInputs(params: {
         options?.conversationReadOrigin,
       ),
       sandboxed: options?.sandboxed,
+      sandboxWorkspaceWritable,
       oneShotCliRun: options?.oneShotCliRun,
     },
     allowGatewaySubagentBinding: options?.allowGatewaySubagentBinding,

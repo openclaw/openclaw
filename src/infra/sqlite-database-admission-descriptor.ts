@@ -2,12 +2,9 @@ import fs, { type BigIntStats } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { threadId } from "node:worker_threads";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { hasErrnoCode } from "./errno.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
-import {
-  readSqliteCleanCloseSealAsync,
-  type SqliteCleanCloseSealRefusal,
-} from "./sqlite-clean-close-seal.js";
 import {
   exchangeSqliteDatabaseAdmission as exchange,
   sqliteDatabaseAdmissionState as state,
@@ -17,8 +14,8 @@ import {
   isSqliteDatabaseAdmissionRetired as isRetired,
   type Admission,
   type SqliteDatabaseAdmissionLocation,
+  type SqliteDatabaseDescriptorCustody,
 } from "./sqlite-database-admission-record.js";
-import type { SqliteDatabaseCleanCloseSeals } from "./sqlite-database-admission-seal.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import {
   assertDatabaseFileIdentity,
@@ -44,9 +41,28 @@ function fileIdentity(file: BigIntStats, canonicalPath: string): DatabasePathIde
   };
 }
 
-export function createSqliteDatabaseDescriptorOwner(
-  seals: Pick<SqliteDatabaseCleanCloseSeals, "load" | "markLoaded" | "isLoaded">,
-) {
+const preparedDescriptors = resolveGlobalSingleton(
+  Symbol.for("openclaw.sqliteDatabasePreparedDescriptors"),
+  () => new WeakSet<Admission | SqliteDatabaseDescriptorCustody>(),
+);
+
+export function createSqliteDatabaseDescriptorOwner() {
+  function markPrepared(record: Admission): void {
+    preparedDescriptors.add(state.registry.getDescriptorCustody(record.identity) ?? record);
+  }
+
+  function loadPrepared(record: Admission): void {
+    if (threadId !== 0) {
+      return;
+    }
+    const custody = state.registry.getDescriptorCustody(record.identity) ?? record;
+    if (preparedDescriptors.has(custody)) {
+      return;
+    }
+    preparedDescriptors.add(custody);
+    state.registry.publish(record);
+  }
+
   function prepareOwnedSqliteDatabaseAdmission(params: {
     location: string;
     expectedIdentity: DatabaseFileIdentity;
@@ -129,6 +145,10 @@ export function createSqliteDatabaseDescriptorOwner(
         params.assertCurrent();
         return observed;
       }
+      if (params.observedLocation?.retire) {
+        state.registry.retireDescriptor(key, params.observedLocation);
+        return observed;
+      }
       const custody = exists ? state.registry.getDescriptorCustody(key) : undefined;
       if (custody) {
         assertDatabaseFileIdentity(custody.file, observed);
@@ -181,20 +201,6 @@ export function createSqliteDatabaseDescriptorOwner(
           retained = true;
         }
         const physical = exists ? observed : fileIdentity(opened, observed.canonicalPath);
-        let refusal: SqliteCleanCloseSealRefusal | undefined;
-        const seal = exists
-          ? await readSqliteCleanCloseSealAsync(physical.canonicalPath, opened, (reason) => {
-              refusal = reason;
-            })
-          : undefined;
-        const checkpointedSchemaVersion = seal
-          ? await new Promise<number | undefined>((resolve) => {
-              const cookie = Buffer.alloc(4);
-              fs.read(descriptor, cookie, 0, cookie.length, 40, (error, bytesRead) => {
-                resolve(!error && bytesRead === cookie.length ? cookie.readInt32BE() : undefined);
-              });
-            })
-          : undefined;
         if (privateStaging) {
           assertDatabaseFileIdentity(
             await fs.promises.stat(filename, { bigint: true }),
@@ -216,9 +222,9 @@ export function createSqliteDatabaseDescriptorOwner(
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);
         if (exists) {
-          seals.load(record, { seal, refusal, checkpointedSchemaVersion });
+          loadPrepared(record);
         } else {
-          seals.markLoaded(record);
+          markPrepared(record);
           creator?.created?.(physical);
         }
         return physical;
@@ -269,12 +275,16 @@ export function createSqliteDatabaseDescriptorOwner(
     const expected = expectedIdentity === "recorded" ? bound?.physicalIdentity : expectedIdentity;
     const custodyIdentity = observedLocation?.identity ?? bound?.identity;
     const custody = custodyIdentity && state.registry.getDescriptorCustody(custodyIdentity);
-    if (!custody || !seals.isLoaded(custody)) {
+    if (!custody || !preparedDescriptors.has(custody)) {
       return false;
     }
     if (observedLocation) {
       if (expected) {
         assertDatabaseFileIdentity(custody.file, expected);
+      }
+      if (observedLocation.retire) {
+        state.registry.retireDescriptor(observedLocation.identity, observedLocation);
+        return true;
       }
       const canonicalPath = observedLocation.canonicalPath;
       const retained =
@@ -283,7 +293,7 @@ export function createSqliteDatabaseDescriptorOwner(
           : state.registry.retainDescriptor(canonicalPath, custody.descriptor, custody.file);
       state.registry.observeLocation(canonicalPath, retained.identity);
       state.registry.observeLocation(location, retained.identity);
-      seals.markLoaded(retained);
+      markPrepared(retained);
       return true;
     }
     if (
@@ -293,7 +303,7 @@ export function createSqliteDatabaseDescriptorOwner(
       bound.physicalIdentity.birthtime === expected.birthtime &&
       custody.descriptor === bound.descriptor
     ) {
-      seals.markLoaded(bound);
+      markPrepared(bound);
       return true;
     }
     return false;
@@ -322,7 +332,7 @@ export function createSqliteDatabaseDescriptorOwner(
         retained = state.registry.forLocation(location);
       }
       if (retained) {
-        seals.load(retained);
+        loadPrepared(retained);
         return retained;
       }
       const observed = runWithMainThreadTask(
@@ -337,7 +347,7 @@ export function createSqliteDatabaseDescriptorOwner(
       const previous = state.registry.records.get(key);
       if (previous && !isRetired(previous)) {
         state.registry.observeLocation(location, key);
-        seals.load(previous);
+        loadPrepared(previous);
         return previous;
       }
       if (threadId !== 0) {
@@ -355,7 +365,7 @@ export function createSqliteDatabaseDescriptorOwner(
         opened,
       );
       state.registry.observeLocation(location, record.identity);
-      seals.load(record);
+      loadPrepared(record);
       return record;
     } catch (error) {
       if (hasErrnoCode(error, "ENOENT")) {
@@ -437,7 +447,7 @@ export function createSqliteDatabaseDescriptorOwner(
           descriptor,
           opened,
         );
-        seals.markLoaded(record);
+        markPrepared(record);
         if (prepareSqliteDatabaseAdmission(filename) !== record.identity) {
           throw new Error("SQLite database changed identity during file creation", {
             cause: error,

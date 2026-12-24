@@ -2,7 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PluginsListResultSchema } from "../../packages/gateway-protocol/src/schema/plugins.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -18,6 +20,8 @@ import {
   metadataSnapshot,
   mockHostedOfficialCatalog,
 } from "./management-service.test-helpers.js";
+import { buildPluginManifestRecord } from "./manifest-record.js";
+import * as officialEntries from "./official-external-plugin-catalog.js";
 
 const mocks = vi.hoisted(() => ({
   metadata: vi.fn(),
@@ -111,6 +115,70 @@ describe("managed plugin catalog", () => {
     mocks.pluginDetail.mockResolvedValue({});
     mocks.recommendedInstalls.mockReturnValue([]);
     mockHostedOfficialCatalog(mocks.officialCatalog, []);
+  });
+
+  it("keeps catalog-supplemented contracts out of installed capability matches and public inventory", async () => {
+    const metadata = installedMemory("https://clawhub.ai", "1.0.0");
+    const id = "community-memory";
+    const rootDir = tempDirs.make("installed-artifact-contracts-");
+    const packageName = "@openclaw/community-memory";
+    using overlay = vi
+      .spyOn(officialEntries, "getOfficialExternalPluginCatalogEntryForPackage")
+      .mockReturnValue({
+        name: packageName,
+        openclaw: { plugin: { id }, contracts: { webFetchProviders: ["published-reader"] } },
+      });
+    const manifest = buildPluginManifestRecord({
+      manifest: {
+        id,
+        configSchema: { type: "object" },
+        version: "1.0.0",
+        categories: ["web"],
+        contracts: { webSearchProviders: ["installed-finder"] },
+      },
+      candidate: {
+        idHint: id,
+        origin: "global",
+        rootDir,
+        source: path.join(rootDir, "index.js"),
+        packageName,
+      },
+      manifestPath: path.join(rootDir, "openclaw.plugin.json"),
+      trust: { origin: "global", reason: "trusted-official", registryPath: null },
+      rejectHardlinks: true,
+      diagnostics: [],
+    });
+    expect(overlay).toHaveBeenCalledWith(packageName);
+    expect(manifest.contracts?.webFetchProviders).toEqual(["published-reader"]);
+    metadata.byPluginId.set(id, manifest);
+    mocks.metadata.mockReturnValue(metadata);
+    const local = await listLocalPlugins();
+    expect(local.plugins[0]).not.toHaveProperty("capabilities");
+    expect(Value.Check(PluginsListResultSchema, local)).toBe(true);
+    const remote = [
+      {
+        packageName: "community/memory",
+        displayName: "Published Reader",
+        latestVersion: "2.0.0",
+        family: "code-plugin" as const,
+        isOfficial: true,
+        categories: ["web"],
+      },
+    ];
+    const browse = (slug: string, published = remote) =>
+      joinClawHubPluginCatalog({
+        local,
+        remote: published,
+        intent: "all",
+        capabilityFilter: { slugs: [slug], manifests: metadata.byPluginId },
+      });
+    expect(browse("web-fetch", [])).toEqual([]);
+    expect(browse("web-search", []).map((row) => row.local.pluginId)).toEqual([id]);
+    expect(browse("web-fetch")[0]?.local).toMatchObject({
+      installed: true,
+      pluginId: id,
+      publishedOnlyCapabilityMatch: true,
+    });
   });
 
   describe("authored credential validation", () => {

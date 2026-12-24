@@ -9,19 +9,44 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   bindSessionControllerSource,
+  releaseSessionControllerSourceTurn,
   reserveSessionControllerSource,
   retargetSessionControllerSource,
   retireSessionControllerInput,
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
-import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import {
+  isExplicitFollowupCommandTurn,
+  resolveCommandBody,
+  resolveCommandTurnTargetSessionKey,
+} from "../command-turn-context.js";
+import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
+import {
+  isActiveRunSafeCommandTurn,
+  normalizeCommandBody,
+  resolveTextCommand,
+} from "../commands-registry.js";
+import { canRunWithoutModel } from "../commands-registry.shared.js";
 import type { TurnAdoptionLifecycle } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
+import { parseSoftResetCommand } from "./commands-reset-mode.js";
+import { splitCommandAction } from "./commands-slash-parse.js";
+import {
+  isModelIndependentDirectiveCommand,
+  parseInlineSessionDirectives,
+  resolveReplyDirectiveCommand,
+} from "./directive-handling.parse.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveQueueSettingsCore } from "./queue/settings.js";
 import type { FollowupRun } from "./queue/types.js";
-import { replySource, type ReplySourceBinding } from "./reply-source-binding.types.js";
+import { extractInlineSimpleCommand, stripInlineStatus } from "./reply-inline.js";
+import {
+  readReplyInputLane,
+  replySource,
+  type ReplySourceBinding,
+} from "./reply-source-binding.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
 const sourcePreparationRetry = Symbol("openclaw.replySourcePreparationRetry");
@@ -68,6 +93,14 @@ export function readReplySourceInput(
   return direct[replySource] ?? lifecycle?.[replySource];
 }
 
+export function releaseReplyInputLane(options: InternalGetReplyOptions | undefined): void {
+  const input = readReplySourceInput(options);
+  if (input) {
+    releaseSessionControllerSourceTurn(input);
+  }
+  readReplyInputLane(options?.turnAdoptionLifecycle)?.release();
+}
+
 export async function prepareReplySourceInput(
   ctx: MsgContext,
   cfg: OpenClawConfig,
@@ -76,7 +109,48 @@ export async function prepareReplySourceInput(
   const prepared = { ...options };
   const sourceSessionKey = ctx.SessionKey?.trim() || ctx.CommandTargetSessionKey?.trim();
   const existing = readReplySourceInput(prepared);
+  const classifyControl = (): SessionControllerInput["resolvingControl"] => {
+    const commandTurn = resolveDetectedCommandTurnContext(ctx, cfg);
+    if (!commandTurn.authorized) {
+      return false;
+    }
+    const body = normalizeCommandBody(resolveCommandBody(ctx) ?? commandTurn.body ?? "", {
+      botUsername: ctx.BotUsername,
+      preserveArguments: true,
+    });
+    const parsed = resolveTextCommand(body, cfg);
+    if (parsed?.command.key === "reset") {
+      const reset = parseSoftResetCommand(body);
+      if (reset.matched && reset.tail) {
+        return false;
+      }
+    }
+    const directive =
+      commandTurn.kind === "text-slash" && resolveReplyDirectiveCommand(parsed?.command.key);
+    if (commandTurn.kind === "text-slash") {
+      const { action, args } = splitCommandAction(body);
+      if (directive && !isModelIndependentDirectiveCommand(directive, args)) {
+        return false;
+      }
+      if (args && (extractInlineSimpleCommand(action) || stripInlineStatus(action).didStrip)) {
+        const { cleaned } = stripInlineStatus(parseInlineSessionDirectives(body).cleaned);
+        if (extractInlineSimpleCommand(cleaned)?.cleaned ?? cleaned) {
+          return false;
+        }
+      }
+    }
+    if (isActiveRunSafeCommandTurn({ commandTurn, cfg, provider: ctx.Provider ?? ctx.Surface })) {
+      return "concurrent";
+    }
+    return directive || canRunWithoutModel(parsed?.command.modelIndependent, parsed?.args)
+      ? "serialized"
+      : false;
+  };
+  // /followup asks to run after the work already queued, so it keeps its place.
+  const fromPerson = isPersonInput(ctx) && !isExplicitFollowupCommandTurn(ctx);
   if (existing) {
+    existing.resolvingControl ??= classifyControl();
+    existing.fromPerson ??= fromPerson;
     const signal = existing.claim?.operation?.abortSignal ?? existing.abortSignal;
     prepared.abortSignal =
       prepared.abortSignal && prepared.abortSignal !== signal
@@ -126,6 +200,7 @@ export async function prepareReplySourceInput(
     await preparation;
     signal?.throwIfAborted();
   }
+  const resolvingControl = classifyControl();
   const input = reserveSessionControllerSource(sessionKey, {
     sourceTurnId: readChannelSourceTurnId(ctx),
     protocolRunId: options?.runId,
@@ -141,9 +216,12 @@ export async function prepareReplySourceInput(
       signal,
       authority: options?.operatorAuthority,
       initiatingPersonalOperator: options?.operatorAuthority,
+      ...(options?.senderPermissionMode ? { permissionCeiling: options.senderPermissionMode } : {}),
     },
   });
   prepared.abortSignal = input.abortSignal;
+  input.resolvingControl = resolvingControl;
+  input.fromPerson = fromPerson;
   return { options: bindReplySourceInput(prepared, input), input, created: true };
 }
 
@@ -172,6 +250,7 @@ export function retargetReplySourceForExecution(params: {
   if (!input || !params.sessionKey) {
     return;
   }
+  input.resolvingControl = false;
   const target = input.mailbox.owner.target;
   if (
     target?.storeScope === params.storePath &&

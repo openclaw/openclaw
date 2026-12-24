@@ -5,6 +5,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
@@ -308,7 +309,7 @@ it.for([
           const { tools, close } = await openEventToolHost(params, "ordinary reply admission");
           let restoreDatabase: (() => void) | undefined;
           try {
-            observedMode = params.permissionMode;
+            observedMode = readRunExecutionGrant(params)?.permissionMode;
             const read = expectDefined(
               tools.find((tool) => tool.name === "read"),
               "read tool",
@@ -726,9 +727,9 @@ it.for([
             expect(runEmbeddedAgentMock.mock.calls[1]?.[0].terminalReplyExpectation).toBe(
               "optional",
             );
-            expect(runEmbeddedAgentMock.mock.calls[1]?.[0].permissionMode).toBe(
-              watchCount === 2 ? "read-only" : "full",
-            );
+            expect(
+              readRunExecutionGrant(runEmbeddedAgentMock.mock.calls[1]?.[0] ?? {})?.permissionMode,
+            ).toBe(watchCount === 2 ? "read-only" : "full");
           }
           expect(starts[0]).toContain("First admitted work");
           for (const noticeState of observed) {
@@ -1007,6 +1008,44 @@ it.for([
         writeRejected: change === "revoked-before-write",
       });
       expect(await fs.readFile(filePath, "utf8")).toBe(writes ? "completed\n" : "original\n");
+    });
+  },
+);
+
+it.for([
+  { permissionCeiling: "read-only", expected: "read-only" },
+  { permissionCeiling: undefined, expected: undefined },
+] as const)(
+  "keeps the turn settings saved with an event: $permissionCeiling",
+  async ({ permissionCeiling, expected }, { signal, onTestFinished }) => {
+    await runEventFixture("session-event-permission-ceiling", onTestFinished, async (state) => {
+      await configureEventState(state);
+      const scope = { agentId: "main", sessionKey: "agent:main:permission-ceiling" };
+      await replaceSessionEntry(scope, {
+        sessionId: "permission-ceiling",
+        updatedAt: Date.now(),
+        sessionStartedAt: Date.now(),
+      });
+      const grants: ReturnType<typeof readRunExecutionGrant>[] = [];
+      runEmbeddedAgentMock
+        .mockReset()
+        .mockImplementation(async (params: RunEmbeddedAgentParams) => {
+          await startEmbeddedTurn(params, "ceiling reply admission");
+          grants.push(readRunExecutionGrant(params));
+          return { payloads: [{ text: "Done" }], meta: { durationMs: 1 } };
+        });
+      const receipt = handoff.enqueueSessionEventForHost("Continue the work.", {
+        ...scope,
+        source: "exec",
+        abortSignal: signal,
+        expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
+          permissionCeiling,
+        }),
+        deliver: false,
+      });
+      await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      await receipt.settled;
+      expect(grants.map((grant) => grant?.permissionCeiling)).toEqual([expected]);
     });
   },
 );

@@ -1,3 +1,4 @@
+import { LruCache } from "../infra/lru-cache.js";
 import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
@@ -6,6 +7,31 @@ import type { AgentDatabaseExecutionFileIdentity } from "../state/openclaw-agent
 import type { TrajectoryRuntimeWindowFacts } from "./runtime-store.contract.js";
 
 const MAX_RETAINED_WINDOWS = 64;
+const coldOwners = new LruCache<AgentDatabaseExecutionFileIdentity>(MAX_RETAINED_WINDOWS);
+
+export function trajectoryWindowOwner(
+  native: AgentDatabaseExecutionFileIdentity | undefined,
+  observed: AgentDatabaseExecutionFileIdentity | undefined,
+) {
+  if (native) {
+    coldOwners.delete(native.nativeLocation);
+    return native;
+  }
+  if (!observed) {
+    return undefined;
+  }
+  const previous = coldOwners.get(observed.nativeLocation);
+  if (
+    previous &&
+    previous.physicalIdentity === observed.physicalIdentity &&
+    previous.birthtime === observed.birthtime
+  ) {
+    return previous;
+  }
+  coldOwners.set(observed.nativeLocation, observed);
+  return observed;
+}
+
 let windows = new WeakMap<
   AgentDatabaseExecutionFileIdentity,
   Map<string, TrajectoryRuntimeWindowFacts>
@@ -56,6 +82,13 @@ export function publishTrajectoryRuntimeWindowFacts(
   if (retained.size > MAX_RETAINED_WINDOWS) {
     retained.delete(retained.keys().next().value!);
   }
+}
+
+export function clearTrajectoryRuntimeExpiry(
+  identity: AgentDatabaseExecutionFileIdentity,
+  sessionId: string,
+) {
+  delete windows.get(identity)?.get(sessionId)?.expired;
 }
 
 export function invalidateTrajectoryRuntimeWindowFacts(

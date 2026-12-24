@@ -133,7 +133,7 @@ export type ChatDetailsMobilePage =
       content: Omit<GitHubPublicationMobileProps, "presented" | "branch">;
     };
 
-export type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
+type ChatDetailsMobileContentProps = ChatDetailsMobileRegionProps & {
   page: ChatDetailsMobilePage;
 };
 
@@ -389,6 +389,7 @@ export function ChatDetailsMobileContent(props: ChatDetailsMobileContentProps) {
           <ChatDetailsGoal
             {...page().content}
             goal={props.details.selectedSession?.goal ?? undefined}
+            goalRunState={props.details.selectedSession?.goalRunState}
             presented={props.presented}
             onScrollPortRef={props.details.onScrollPortRef}
           />

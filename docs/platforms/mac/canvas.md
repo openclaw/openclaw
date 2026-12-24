@@ -8,19 +8,13 @@ title: "Widget panel"
 doc-schema-version: 1
 ---
 
-The macOS app includes a native panel for presenting hosted widget documents.
-The Canvas plugin owns this presentation path. It is not a standalone visual
-workspace.
+The macOS app has a native panel for widgets that an agent creates. Ask the agent to use
+[`show_widget`](/tools/show-widget) with `presentation.target: "node_panel"`. If no
+eligible Mac is connected, the widget still appears inline in chat and the result
+explains how to retry.
 
-The recommended agent path is [`show_widget`](/tools/show-widget) with
-`presentation.target: "node_panel"`. OpenClaw stores the widget as a hosted
-document, selects a connected macOS node, opens the panel, and navigates it to
-that document. If no eligible Mac is connected or presentation fails, the
-widget still appears inline in chat and the tool result explains how to retry.
-
-Widgets in the native panel are render-only. Host-integrated widget actions
-remain available in Control UI chat and [session dashboard](/web/dashboards)
-surfaces, not in the panel.
+The panel only displays widgets. To use a widget's actions, open it in Control UI chat or
+a [session dashboard](/web/dashboards).
 
 ## Panel behavior
 
@@ -35,8 +29,7 @@ panel commands return `CANVAS_DISABLED`.
 
 ## Agent path
 
-Ask the agent to use `show_widget` and target the node panel. The tool exposes
-`node_panel` only while a widget presenter plugin is active.
+The tool offers `node_panel` only while a widget presenter plugin is active.
 
 ```json
 {
@@ -46,12 +39,12 @@ Ask the agent to use `show_widget` and target the node panel. The tool exposes
 }
 ```
 
-The result identifies the selected Mac when presentation succeeds. OpenClaw
-currently selects only a connected macOS node that declares `canvas.present`.
+The result names the Mac that was used. It must be a connected macOS node that declares
+`canvas.present`.
 
 ## Node commands
 
-The paired-node command surface contains three commands:
+You can also control the panel from the CLI:
 
 ```bash
 openclaw nodes canvas present --node <id>
@@ -59,40 +52,22 @@ openclaw nodes canvas navigate --node <id> "/__openclaw__/canvas/documents/<docu
 openclaw nodes canvas hide --node <id>
 ```
 
-- `canvas.present` shows the panel. It also accepts the existing optional
-  target and placement arguments.
-- `canvas.navigate` loads a hosted widget-document path or an app-local Canvas
-  URL.
-- `canvas.hide` hides the panel without changing its current document.
+- `present` shows the panel. It also accepts optional target and placement arguments.
+- `navigate` loads a hosted widget path or an app-local URL. Pass the document path; do
+  not build or copy a capability URL.
+- `hide` hides the panel without changing its document.
 
-Hosted paths under `/__openclaw__/canvas/` are resolved through the node
-session's current scoped `pluginSurfaceUrls.canvas` URL. The app refreshes that
-short-lived capability before navigation. Callers should pass the document
-path, not construct or copy a capability URL.
-
-The app-local scheme remains available for app-owned content:
-
-```text
-openclaw-canvas://<session>/<path>
-```
-
-Files addressed by that scheme must remain inside the session's Canvas root in
-Application Support. Directory traversal is blocked.
+App-local content uses `openclaw-canvas://<session>/<path>`. Files must stay inside the
+session's Canvas folder in Application Support.
 
 ## Migrating documents from a custom root
 
-Run `openclaw doctor --fix` to move documents from the retired
-`plugins.entries.canvas.config.host.root` (or the older `canvasHost.root`) into
-the state directory's `canvas/documents` folder. An explicit plugin root takes
-precedence over the older setting. Doctor removes the root setting only after no
-legacy documents remain. If directory access or a document copy fails, doctor
-warns and retains the source locator for retry. It may move the older setting
-into the plugin config while preserving the path. A root that already points to
-the default storage folder, including through a symlink, needs no copy.
+If you set `plugins.entries.canvas.config.host.root` or the older `canvasHost.root`, run
+`openclaw doctor --fix`. It moves your documents into `canvas/documents` in the state
+directory. Documents left in the old folder are unavailable until then.
 
-Fix the reported permissions or target conflict, then rerun the command. Do not
-remove the root setting yourself. Hosted routes serve only the default storage folder,
-so remaining legacy documents are unavailable until migration completes.
+If doctor warns about permissions or a target conflict, fix that and rerun it. Do not
+remove the root setting yourself; doctor removes it when no documents remain.
 
 ## Related
 

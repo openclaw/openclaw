@@ -5,6 +5,7 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
+import { readExternalReplyReference } from "../chat/external-reply.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
@@ -21,6 +22,11 @@ export function buildRunUserTurnIdempotencyKey(runId: string): string {
 export function normalizePersistedSteerTargetRunId(value: unknown): string | undefined {
   const normalized = normalizeOptionalString(value);
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
+}
+
+export function isSteeredTurnInput(message: object): boolean {
+  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  return typeof meta?.steerTargetRunId === "string";
 }
 
 export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["sender"] {
@@ -65,6 +71,9 @@ export function buildPersistedUserTurnMetadata(
   const senderIdentity = externalChannelTurn
     ? readTranscriptSenderIdentity(input.sender?.identity)
     : undefined;
+  const externalReply = externalChannelTurn
+    ? readExternalReplyReference(input.externalReply)
+    : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
@@ -88,6 +97,7 @@ export function buildPersistedUserTurnMetadata(
     ...(senderIdentity && senderIdentity.id === senderId ? { senderIdentity } : {}),
     ...(suggestedBy ? { suggestedBy } : {}),
     ...(externalChannelTurn && input.sender?.forwarded === true ? { forwarded: true } : {}),
+    ...(externalReply ? { externalReply } : {}),
     ...(input.workContext ? { workContext: structuredClone(input.workContext) } : {}),
     ...(input.appContext ? { appContext: structuredClone(input.appContext) } : {}),
     ...(input.mentions?.length
@@ -237,12 +247,18 @@ export function applyTranscriptSenderIdentityToWrite(
   return Object.assign({ ...next }, { __openclaw: redacted });
 }
 
+function holdRecordingForReplay(message: PersistedUserTurnMessage): PersistedUserTurnMessage {
+  return message["__openclaw"]?.chatSendRuntime?.recordingRevision
+    ? { ...message, excludeFromContext: true }
+    : message;
+}
+
 export function preparePersistedUserTurnMessageForTranscriptWrite(
   message: PersistedUserTurnMessage,
   params: Pick<UserTurnMessagePersistenceParams, "agentId" | "sessionKey" | "beforeMessageWrite">,
 ): PersistedUserTurnMessage | undefined {
   if (!params.beforeMessageWrite) {
-    return message;
+    return holdRecordingForReplay(message);
   }
   const originalIdempotencyKey = Reflect.get(message, "idempotencyKey");
   const idempotencyKey =
@@ -275,6 +291,7 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
         ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
       }
     : undefined;
+  const externalReply = readExternalReplyReference(originalMeta?.externalReply);
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;
@@ -310,6 +327,11 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
     ...(mediaImageLayout === undefined ? {} : { mediaImageLayout }),
     ...(intent === undefined ? {} : { intent }),
   };
+  if (externalReply) {
+    protectedMeta.externalReply = externalReply;
+  } else {
+    delete protectedMeta.externalReply;
+  }
   if (intent === undefined) {
     delete protectedMeta.intent;
   }
@@ -347,5 +369,5 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (Object.keys(protectedMeta).length > 0) {
     protectedMessage["__openclaw"] = protectedMeta;
   }
-  return protectedMessage;
+  return holdRecordingForReplay(protectedMessage);
 }

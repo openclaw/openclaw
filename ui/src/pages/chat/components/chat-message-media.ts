@@ -73,10 +73,13 @@ export function assistantMediaPolicyKey(
   ]);
 }
 
-export type AttachmentItem = Extract<MessageContentItem, { type: "attachment" }>;
+export type AttachmentItem = Extract<MessageContentItem, { type: "attachment" }> & {
+  audioCaption?: string;
+};
 type AttachmentFailureItem = Extract<MessageContentItem, { type: "attachment_error" }>;
 export type AssistantAttachmentItem = AttachmentItem | AttachmentFailureItem;
 export type ProjectedMessageContent =
+  | Extract<MessageContentItem, { type: "clawhub" }>
   | { type: "text"; text: string }
   | { type: "image"; image: ImageBlock }
   | AssistantAttachmentItem;

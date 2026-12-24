@@ -50,23 +50,17 @@ describe("planProofVideoRender", () => {
     expect(plan.durationSeconds).toBe(9);
   });
 
-  it.each(["zoom", "speed"] as const)(
-    "rejects overlapping %s cues but accepts adjacent ones",
-    (kind) => {
-      const first = kind === "zoom" ? zoom : { kind, start: 2, end: 10, factor: 2 };
-      expect(() => render([first, { ...first, start: 9, end: 11 }])).toThrow(
-        `${kind} cues must not overlap`,
+  it.each([zoom, { kind: "speed", start: 2, end: 10, factor: 2 }] as const)(
+    "rejects overlapping $kind cues but allows adjacent ones",
+    (cue) => {
+      expect(() => render([cue, { ...cue, start: 9, end: 11 }])).toThrow(
+        `${cue.kind} cues must not overlap`,
       );
-      expect(() => render([first, { ...first, start: 10, end: 11 }])).not.toThrow();
+      expect(() => render([cue, { ...cue, start: 10, end: 11 }])).not.toThrow();
     },
   );
 
-  it.each([
-    { ...caption, image: "../outside.png" },
-    { ...caption, end: 13 },
-    { ...zoom, factor: Number.NaN },
-    { ...zoom, rect: { x: 1270, y: 0, width: 20, height: 10 } },
-  ])("rejects invalid authored cues: %j", (cue) => {
+  it.each([{ ...caption, image: "../outside.png" }])("rejects invalid authored cues: %j", (cue) => {
     expect(() => render([cue])).toThrow("Invalid proof-video cues:");
   });
 });

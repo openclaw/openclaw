@@ -38,11 +38,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
-import {
-  claimSubagentRunKill,
-  releaseSubagentRunKillClaim,
-  retireSubagentObligations,
-} from "./subagent-registry.js";
+import { claimSubagentRunKill, releaseSubagentRunKillClaim } from "./subagent-registry.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const subagentKillRuntimeLoader = createLazyImportLoader(
@@ -55,7 +51,7 @@ export async function mutateSubagentRunForKill(
   stopAcceptance: { accepted: boolean; queuedOnly?: boolean },
   captureCleanup: (capture: ReturnType<typeof captureSessionControllerStop>) => void,
 ): Promise<SubagentRunKillResult> {
-  const { stateContext } = params;
+  const { stateContext, limitClaim, limitSettlement } = params;
   let killClaim: Awaited<ReturnType<typeof claimSubagentRunKill>>;
   const currentEntry = () => getCurrentSubagentRunOwner(subagentRuns, params.entry);
   const assertKnownOutcome = () => {
@@ -93,60 +89,60 @@ export async function mutateSubagentRunForKill(
       throw new Error("Subagent kill settlement lost its original run");
     }
   };
-  const markKilledBestEffort = () => {
+  const markKilledBestEffort = (suppressTaskDelivery = params.suppressTaskDelivery) => {
     const selected = currentEntry();
     return selected
-      ? markSubagentRunTerminatedBestEffort({
+      ? limitSettlement(markSubagentRunTerminatedBestEffort, {
           runId: selected.runId,
           session: params.session,
           killClaim,
           withdrawQueuedReservation: params.withdrawQueuedReservation,
           reason: "killed",
-          suppressTaskDelivery: params.suppressTaskDelivery,
+          suppressTaskDelivery,
           suppressSessionEffects: stopAcceptance.queuedOnly,
           context: stateContext,
           assertCurrent: assertSelectedNativeRun,
         })
       : Promise.resolve(0);
   };
+  const killSettlement = createSubagentKillSettlementOwner({
+    retirementBatch: params.retirementBatch,
+    currentEntry,
+    isCurrent,
+    assertState,
+    assertCancellationCurrent: params.cancellationControl.assertCurrent,
+    targetState,
+    getClaim: () => killClaim,
+    session: params.session,
+    stateContext,
+    stopAcceptance,
+    suppressTaskDelivery: params.suppressTaskDelivery,
+    withdrawQueuedReservation: params.withdrawQueuedReservation,
+  });
   const initial = currentEntry();
   if (!initial || !isCurrent()) {
     return { killed: false, superseded: true };
   }
   if (resolveSubagentKillTargetState(initial)) {
-    let continuationRetired = false;
-    if (params.suppressTaskDelivery) {
-      await retireSubagentObligations(
-        initial,
-        () => {
-          params.cancellationControl.assertCurrent();
-          if (!isCurrent()) {
-            throw new Error("Subagent ownership changed during cancellation; retry.");
-          }
-        },
-        { requesterNotified: params.suppressTaskDelivery },
-      );
-      continuationRetired =
-        initial.requesterSettleWake !== undefined &&
-        initial.execution.status === "terminal" &&
-        initial.pauseReason !== "sessions_yield";
-      if (continuationRetired) {
-        params.onCancelled?.(initial);
-      }
-    }
+    const retired: SubagentRunKillResult = params.suppressTaskDelivery
+      ? await limitSettlement(killSettlement.retireObligations, {
+          killed: false,
+          targetState: targetState(),
+        })
+      : { killed: false };
     if (
+      !retired.error &&
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {
-      await markKilledBestEffort();
+      await markKilledBestEffort(retired.continuationRetired ? params.suppressTaskDelivery : false);
     }
     if (!isCurrent()) {
       return { killed: false, superseded: true };
     }
     return {
-      killed: false,
+      ...retired,
       targetState: targetState(),
-      ...(continuationRetired ? { continuationRetired: true as const } : {}),
     };
   }
   const childSessionKey = params.entry.childSessionKey;
@@ -230,7 +226,7 @@ export async function mutateSubagentRunForKill(
   const releaseKillClaim = (claim: NonNullable<typeof killClaim>) => {
     const selected = currentEntry();
     return selected
-      ? releaseSubagentRunKillClaim({
+      ? limitSettlement(releaseSubagentRunKillClaim, {
           runId: selected.runId,
           expected: params.entry,
           claim,
@@ -275,18 +271,6 @@ export async function mutateSubagentRunForKill(
     }
     return { killed: false, error: reason };
   };
-  const killSettlement = createSubagentKillSettlementOwner({
-    currentEntry,
-    isCurrent,
-    assertState,
-    targetState,
-    getClaim: () => killClaim,
-    session: params.session,
-    stateContext,
-    stopAcceptance,
-    suppressTaskDelivery: params.suppressTaskDelivery,
-    withdrawQueuedReservation: params.withdrawQueuedReservation,
-  });
   const acceptance = createSubagentKillAcceptance({
     stopAcceptance,
     assertNativeCurrent: assertSelectedNativeRun,
@@ -364,7 +348,7 @@ export async function mutateSubagentRunForKill(
         beforeInterruption.swarmLaunchPending !== true &&
         !resolveSubagentKillTargetState(beforeInterruption)
       ) {
-        await observeWait("kill-intent", claimSelectedRunKill());
+        await observeWait("kill-intent", limitClaim(claimSelectedRunKill));
         if (preparationResult) {
           return;
         }
@@ -439,7 +423,7 @@ export async function mutateSubagentRunForKill(
         !resolveSubagentKillTargetState(afterInterruption) &&
         isCurrent()
       ) {
-        await observeWait("kill-intent", claimSelectedRunKill());
+        await observeWait("kill-intent", limitClaim(claimSelectedRunKill));
       }
     }),
     run: async (): Promise<Awaited<ReturnType<typeof mutateSubagentRunForKill>>> => {
@@ -449,7 +433,10 @@ export async function mutateSubagentRunForKill(
       }
       if (acceptance.preparationFailed) {
         return killClaim
-          ? await observeWait("registry-settlement", killSettlement.settle(killClaim))
+          ? await observeWait(
+              "registry-settlement",
+              limitSettlement(killSettlement.settle, killClaim),
+            )
           : { killed: false };
       }
       switch (admission) {
@@ -496,7 +483,7 @@ export async function mutateSubagentRunForKill(
         }
         return await observeWait(
           "registry-retirement",
-          killSettlement.retireObligations({
+          limitSettlement(killSettlement.retireObligations, {
             killed: killedTarget && claimedCurrentKill,
             targetState: targetStateAfterAdmission,
             ...(readFailure ? { error: formatErrorMessage(readFailure.error) } : {}),
@@ -504,23 +491,20 @@ export async function mutateSubagentRunForKill(
         );
       }
       if (!killClaim) {
-        await observeWait("kill-intent", claimSelectedRunKill());
+        await observeWait("kill-intent", limitClaim(claimSelectedRunKill));
         if (preparationResult) {
           return preparationResult;
         }
       }
       if (!killClaim) {
-        return {
-          killed: false,
-          superseded: true,
-        };
+        return { killed: false, superseded: true };
       }
       const claimedKill = killClaim;
       try {
         if (readFailure) {
           const settled: Awaited<ReturnType<typeof mutateSubagentRunForKill>> = await observeWait(
             "registry-settlement",
-            killSettlement.settle(claimedKill),
+            limitSettlement(killSettlement.settle, claimedKill),
           );
           return {
             ...settled,
@@ -605,7 +589,7 @@ export async function mutateSubagentRunForKill(
           }
           return await observeWait(
             "registry-retirement",
-            killSettlement.retireObligations({
+            limitSettlement(killSettlement.retireObligations, {
               killed: killedTarget,
               targetState: settledTarget,
             }),
@@ -613,7 +597,7 @@ export async function mutateSubagentRunForKill(
         }
         const settled = await observeWait(
           "registry-settlement",
-          killSettlement.settle(claimedKill),
+          limitSettlement(killSettlement.settle, claimedKill),
         );
         return noControllerRecord ? { ...settled, reason: "no_controller_record" } : settled;
       } catch (error) {

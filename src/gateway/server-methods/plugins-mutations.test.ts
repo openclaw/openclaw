@@ -346,9 +346,12 @@ describe("plugin management Gateway mutation handlers", () => {
       });
       const result = await callHandler(
         "plugins.uninstall",
-        { pluginId: "diffs" },
+        { pluginId: "diffs", exactOnly: true },
         {},
         applyRuntime,
+      );
+      expect(managementMocks.uninstall).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginId: "diffs", exactOnly: true }),
       );
       if (rejectLater) {
         expectFailure(result, {

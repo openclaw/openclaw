@@ -62,49 +62,42 @@ const BASE_ACTIONS = [
   "template_review",
 ] as const;
 
-const GITHUB_IDENTITY_SETTINGS_ACTION = "github_identity_settings" as const;
-const ACTIONS = [...BASE_ACTIONS, GITHUB_IDENTITY_SETTINGS_ACTION] as const;
+const ACTIONS = [...BASE_ACTIONS, "github_identity_settings"] as const;
 
-function screenToolSchema(githubIdentitySettingsAvailable: boolean) {
-  return Type.Object(
-    {
-      action: Type.String({
-        enum: githubIdentitySettingsAvailable ? [...ACTIONS] : [...BASE_ACTIONS],
-        description: "Action",
+const ScreenParameters = Type.Object(
+  {
+    action: Type.String({
+      enum: [...ACTIONS],
+      description: "Action",
+    }),
+    user: requesterProfileSchema(),
+    draftId: Type.Optional(
+      Type.String({
+        description: "Request-specific private Template draft ID for template_review",
       }),
-      user: requesterProfileSchema(),
-      draftId: Type.Optional(
-        Type.String({
-          description: "Request-specific private Template draft ID for template_review",
-        }),
-      ),
-      sessionKey: Type.Optional(Type.String({ description: "Session. Default: current" })),
-      environmentId: Type.Optional(
-        Type.String({ description: "Desktop source, or a pending portal's environment ID" }),
-      ),
-      portalId: Type.Optional(
-        Type.String({ description: "Portal ID returned by portal open/list" }),
-      ),
-      expanded: Type.Optional(
-        Type.Boolean({
-          description: "On show, fill the conversation pane; false restores split view",
-        }),
-      ),
-      dock: Type.Optional(
-        Type.String({ enum: ["bottom", "right"], description: "Panel dock on show" }),
-      ),
-    },
-    { additionalProperties: false },
-  );
-}
-
-const ScreenParameters = screenToolSchema(false);
-const ScreenWithGithubIdentityParameters = screenToolSchema(true);
+    ),
+    sessionKey: Type.Optional(Type.String({ description: "Session. Default: current" })),
+    environmentId: Type.Optional(
+      Type.String({ description: "Desktop source, or a pending portal's environment ID" }),
+    ),
+    portalId: Type.Optional(Type.String({ description: "Portal ID returned by portal open/list" })),
+    expanded: Type.Optional(
+      Type.Boolean({
+        description: "On show, fill the conversation pane; false restores split view",
+      }),
+    ),
+    dock: Type.Optional(
+      Type.String({ enum: ["bottom", "right"], description: "Panel dock on show" }),
+    ),
+  },
+  { additionalProperties: false },
+);
 
 type ScreenToolOptions = {
   agentSessionKey?: string;
   agentId?: string;
   githubIdentitySettingsAvailable?: boolean;
+  clientCaps?: readonly string[];
 };
 
 function resolveSessionKey(
@@ -212,19 +205,29 @@ function commandForAction(
 }
 
 export function createScreenTool(opts: ScreenToolOptions = {}): AnyAgentTool {
-  const githubIdentitySettingsAvailable = opts.githubIdentitySettingsAvailable === true;
+  const desktopOnly =
+    opts.clientCaps?.includes(GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS) === true &&
+    !opts.clientCaps.includes(GATEWAY_CLIENT_CAPS.UI_COMMANDS);
   return {
     label: "Screen",
     name: "screen",
-    description: `Drive the requesting user's Control UI. Never create/expand a dashboard to open a panel. browser_show is for agent Browser only; app previews use portal_show(portalId). Generic "side panel" needs intended content. Optional dock="right"|"bottom" on show. Inspect widgets in their chat/dashboard frame, not hosting URLs as browser pages; verify interaction or say unverified. desktop_show opens a native app's remote desktop using environmentId; portal_show opens a running web app's portal using portalId. Both default to the right chat sidebar. Panel show actions accept expanded:true to fill the conversation pane, or expanded:false to restore split view while retaining the selected panel and dock. desktop_hide/portal_hide hide the view without stopping the app. browser_show/browser_hide toggle the agent Browser panel; terminal_show/terminal_hide toggle Terminal; sidebar_show/sidebar_hide toggle the session list.${githubIdentitySettingsAvailable ? " github_identity_settings opens the current agent's GitHub identity settings so the operator can reconnect without exposing authorization data to the model." : ""} template_review renders native inline human review of a request-specific private Template draft in the current agent conversation using draftId; it does not publish or send another model turn. Also supports split_right/split_down, close_pane, focus, navigate. Optional sessionKey selects the conversation; default current. Only the selected person's requesting browser is changed; it must still be connected. This changes presentation only; it does not control application input. delivery=dispatched means only that the command was sent. portal_show returns the requesting browser’s presentation diagnosis: blocked/new-tab-required needs action; unverified is not a working-preview claim, including network-reachable. Inspect the actual app before claiming delivery.`,
-    parameters: githubIdentitySettingsAvailable
-      ? ScreenWithGithubIdentityParameters
-      : ScreenParameters,
+    description: `Drive the selected person's connected Control UI; presentation only, never application input or question settlement. Never create/expand a dashboard to open a panel. Generic side panel needs intended content. Inspect widgets in chat/dashboard frames, not hosting URLs. browser_* targets agent Browser; app previews use portal_show(portalId). desktop_show(environmentId=gateway|node:<nodeId>|task cloud ID) opens view-only; human explicitly takes control. Native apps: desktop_show/desktop_hide only; explicit source on show. Show dock=right|bottom; desktop/portal default right. expanded:true fills conversation; false restores split view, retaining panel/dock. Hiding never stops the app. terminal_* toggles Terminal; sidebar_* the session list. sessionKey defaults current. github_identity_settings reconnects this agent's GitHub account without exposing auth. template_review(draftId) is native inline human review of a request-specific private Template draft in this agent conversation; no publishing/new model turn. delivery=dispatched proves only command sending, not visible pixels. portal_show blocked/new-tab-required needs action; unverified, even network-reachable, is not a working preview. Inspect interaction or say unverified.`,
+    parameters: ScreenParameters,
     outputSchema: ScreenToolResultSchema,
-    requiredClientCaps: [GATEWAY_CLIENT_CAPS.UI_COMMANDS],
+    requiredClientCaps: [
+      desktopOnly ? GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS : GATEWAY_CLIENT_CAPS.UI_COMMANDS,
+    ],
     execute: async (_toolCallId, rawArgs) => {
       const params = rawArgs as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
+      if (desktopOnly) {
+        if (action !== "desktop_show" && action !== "desktop_hide") {
+          throw new ToolInputError("This native app supports only desktop_show and desktop_hide.");
+        }
+        if (action === "desktop_show" && !readToolStringParam(params, "environmentId")) {
+          throw new ToolInputError("desktop_show needs the exact desktop source ID.");
+        }
+      }
       const payload: UiCommandParams = {
         command: commandForAction(action, params, opts.agentSessionKey, opts),
         ...(opts.agentSessionKey || readToolStringParam(params, "sessionKey")

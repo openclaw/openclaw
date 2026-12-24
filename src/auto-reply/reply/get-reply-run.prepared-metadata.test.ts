@@ -78,7 +78,7 @@ it.each([false, true])("keeps the admitted generation with native ownership=%s",
   mocks.acquireRuntime.mockImplementation(async (_input, options) => ({
     snapshot: {
       config,
-      metadataSnapshot: options.pluginGeneration.pluginMetadataSnapshot,
+      metadataSnapshot: options.selectedPluginGeneration.pluginMetadataSnapshot,
       pluginRegistry: selectedGeneration.pluginRegistry,
       workspaceDir,
     },
@@ -102,6 +102,7 @@ it.each([false, true])("keeps the admitted generation with native ownership=%s",
       expect(selected).toBeUndefined();
     } else {
       expect(selected).not.toBe(previousProfile);
+      expect(selected.modelProfile.resolved.context.modelSizeClass).toBe("large");
       expect(selected.policy.resolveModelProfileClasses).toBe(resolveModelProfileClasses);
     }
     return inSelectedScope({ kind: "ready" });
@@ -136,6 +137,14 @@ it.each([false, true])("keeps the admitted generation with native ownership=%s",
           sessionKey: "fixture-session",
           workspaceDir,
           preparedModelProfile: previousProfile,
+          preparedThinkingCatalog: [
+            {
+              provider: "anthropic",
+              id: "claude-opus-4-1",
+              name: "Selected",
+              parameterCount: 50_000_000_001,
+            },
+          ],
         }),
       ),
   );

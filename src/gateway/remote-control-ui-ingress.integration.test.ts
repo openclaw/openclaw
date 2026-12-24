@@ -891,7 +891,7 @@ describe("remote Control UI ingress production composition", () => {
             expect(recovered.authority.rolePolicy?.sessionAccessCap).toBe("write");
             expect(recovered.authority.scopes).not.toContain("operator.admin");
           } else {
-            await expect(restore()).rejects.toThrow("I did not run your queued request.");
+            await expect(restore()).rejects.toThrow("OpenClaw did not run your queued request.");
           }
           resumable = false;
           await expect(restore()).rejects.toThrow("The sign-in it was started with");

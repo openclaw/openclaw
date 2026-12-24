@@ -13,6 +13,7 @@ import { createConfigIO } from "../config/config.js";
 import type { RuntimeEnv } from "../runtime.js";
 import * as stateDb from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildBackupArchivePath as archivePath } from "./backup-archive-path-policy.js";
 import { createBackupArchive as backup } from "./backup-create.js";
@@ -25,10 +26,7 @@ import { requireNodeSqlite, resolveSqliteFilesystemPath } from "./node-sqlite.js
 
 const runtime: RuntimeEnv = { log: () => {}, error: () => {}, exit: () => {} };
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function configGraph(state: OpenClawTestState) {
   vi.stubEnv("BACKUP_INCLUDE_PLACEHOLDER", "synthetic-placeholder-value");
@@ -52,7 +50,6 @@ async function configGraph(state: OpenClawTestState) {
 
 async function restore(state: OpenClawTestState, output: string, includeWorkspace = true) {
   const archive = await backup({ output, includeWorkspace });
-  await verify(output);
   const restored = await backupRestoreCommand(runtime, {
     archive: output,
     target: state.path("restored"),

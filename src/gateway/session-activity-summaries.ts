@@ -26,7 +26,9 @@ import { computeBackoff } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import {
   isCronSessionKey,
   isIncognitoSessionKey,
@@ -319,6 +321,7 @@ export function createSessionActivitySummaries(deps: {
       state.calls = 0;
     }
     const { ref } = route;
+    const callsBeforeRun = state.calls;
     const priorBackoff = ref ? modelBackoffs.get(ref) : undefined;
     let authority: ReturnType<typeof createActivitySummaryAuthority> | undefined;
     let partial = false;
@@ -352,6 +355,7 @@ export function createSessionActivitySummaries(deps: {
       });
       authority = recapAuthority;
       const source = await readActivitySummarySource({
+        cfg: deps.getConfig(),
         scope: { ...scope(state), sessionId: state.sessionId },
         previous: readSessionActivitySummary(state.entry),
         assertCurrent,
@@ -451,6 +455,7 @@ export function createSessionActivitySummaries(deps: {
               assertCurrent: assertRequestCurrent,
               answerTokenBudget: 240,
               streamParams: { temperature: 0.2 },
+              streamParamsMode: "preferred",
             });
             assertRequestCurrent();
             return result.text;
@@ -531,7 +536,13 @@ export function createSessionActivitySummaries(deps: {
             hasLongWindowRateLimitEvidence(formatErrorMessage(candidate)) ? true : undefined,
           );
         state.failures += 1;
-        state.retryPending = transient && state.failures <= MAX_RETRIES;
+        const busyRegistration =
+          state.calls === callsBeforeRun &&
+          error instanceof PluginStateStoreError &&
+          error.operation === "register" &&
+          error.code === "PLUGIN_STATE_WRITE_FAILED" &&
+          isSqliteLockError(error.cause);
+        state.retryPending = (transient || busyRegistration) && state.failures <= MAX_RETRIES;
         let delay = RETRY_MS;
         if (transient && ref) {
           const failures = (modelBackoffs.get(ref)?.failures ?? 0) + 1;

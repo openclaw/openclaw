@@ -123,6 +123,37 @@ function expectMetadataBroadcast(broadcast: Mock, payload: Record<string, unknow
   });
 }
 
+it("refreshes a cooling account at the earliest eligibility change and cancels on retirement", async () => {
+  vi.useFakeTimers({ now: 1_000 });
+  mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);
+  const broadcast = vi.fn();
+  await attachLifecycle({ broadcast });
+  const retirement = new AbortController();
+  const changed = () =>
+    notifyPreparedModelRuntimePublication({
+      phase: "catalog-observation",
+      agentId: "main",
+      modelFactsChanged: false,
+    });
+  const account = createPreparedAccountCatalogAccess(() => true, retirement.signal, {}, changed);
+  account.invalidateAt(31_000);
+  account.invalidateAt(3_000);
+  account.invalidateAt(15_000);
+  vi.advanceTimersByTime(1_999);
+  expect(broadcast).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expectMetadataBroadcast(broadcast, {
+    agentId: "main",
+    modelCatalogChanged: true,
+    authChanged: false,
+    commandsChanged: false,
+  });
+  account.invalidateAt(31_000);
+  retirement.abort();
+  vi.advanceTimersByTime(31_000);
+  expect(broadcast).toHaveBeenCalledOnce();
+});
+
 it("broadcasts only downgrade onset and recovery for alternating service-tier responses", async () => {
   vi.useFakeTimers({ now: 1_000 });
   mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);

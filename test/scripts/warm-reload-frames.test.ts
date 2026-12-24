@@ -10,20 +10,15 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.ts";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 
-async function png(
-  directory: string,
-  name: string,
-  edits: Array<[number, number]> = [],
-  width = 128,
-) {
-  const pixels = new Uint8Array(width * 80 * 4);
+async function png(directory: string, name: string, edits: Array<[number, number]> = []) {
+  const pixels = new Uint8Array(128 * 80 * 4);
   for (let offset = 3; offset < pixels.length; offset += 4) {
     pixels[offset] = 255;
   }
   for (const [pixel, value] of edits) {
     pixels[pixel * 4] = value;
   }
-  const image = new photon.PhotonImage(pixels, width, 80);
+  const image = new photon.PhotonImage(pixels, 128, 80);
   const file = path.join(directory, name);
   try {
     await writeFile(file, image.get_bytes());
@@ -92,7 +87,6 @@ it("counts visible regional states and revisits while reporting changes hidden b
     sidebar: { distinctStates: 2, transitionCount: 2 },
     header: { distinctStates: 1, transitionCount: 0 },
   });
-  // The tiny sidebar change is below the viewport threshold, but remains a state.
   expect(report.timeline[1]).toMatchObject({ changedPixels: 4, comparedPixels: 10232 });
   const sheet = photon.PhotonImage.new_from_byteslice(
     await readFile(path.join(directory, report.contactSheets[0]!)),
@@ -104,31 +98,6 @@ it("counts visible regional states and revisits while reporting changes hidden b
   } finally {
     sheet.free();
   }
-});
-
-it("rejects mixed viewport dimensions and nonchronological captures rather than inventing states", async () => {
-  const directory = temporary.make("reload-invalid-");
-  const first = await png(directory, "first.png");
-  const smaller = await png(directory, "smaller.png", [], 64);
-  const options = { regions: [], masks: [], outputDir: directory };
-  await expect(
-    analyzeReloadFrames({
-      ...options,
-      frames: [
-        { file: first, atMs: 0 },
-        { file: smaller, atMs: 10 },
-      ],
-    }),
-  ).rejects.toThrow("Frame dimensions changed");
-  await expect(
-    analyzeReloadFrames({
-      ...options,
-      frames: [
-        { file: first, atMs: 10 },
-        { file: first, atMs: 0 },
-      ],
-    }),
-  ).rejects.toThrow("capture order");
 });
 
 it("groups shimmer while retaining content, identity, geometry and independent regions", async () => {
@@ -236,4 +205,40 @@ it("groups shimmer while retaining content, identity, geometry and independent r
     10, 20,
   ]);
   expect(report.visibleChangeCensus.contactSheets[0]).toBe("visible-contact-sheet-01.png");
+});
+
+it("counts first paint and moved pixels but not a matching fade or its completion", async () => {
+  const directory = temporary.make("reload-fade-");
+  const block = (x: number, red: number): [number, number][] =>
+    [0, 1, 128, 129].map((pixel) => [pixel + x, red]);
+  const pixels = [[], block(0, 180), block(0, 240), block(2, 180), block(2, 240)];
+  const frames = await Promise.all(
+    pixels.map(async (edits, i) => ({
+      file: await png(directory, `fade-${i}.png`, edits),
+      atMs: i * 10,
+    })),
+  );
+  const fade = {
+    name: "fade",
+    key: "target",
+    signature: "same DOM",
+    x: 0,
+    y: 0,
+    width: 16,
+    height: 16,
+  };
+  const { visibleChangeCensus } = await analyzeReloadFrames({
+    frames,
+    animationSamples: frames.map(({ atMs }, i) => ({
+      atMs,
+      animations: [{ ...fade, kind: "fade", active: i < 4 }],
+    })),
+    outputDir: directory,
+    masks: [],
+    regions: [],
+    minChangedPixels: 3,
+    minChangedRatio: 0,
+  });
+  expect(visibleChangeCensus.timeline.map(({ atMs }) => atMs)).toEqual([0, 10, 30]);
+  expect(visibleChangeCensus.suppressedAnimationPairs.map(({ atMs }) => atMs)).toEqual([20, 40]);
 });

@@ -820,6 +820,12 @@ CREATE TABLE IF NOT EXISTS web_push_approval_deliveries (
 CREATE INDEX IF NOT EXISTS idx_web_push_approval_deliveries_subscription
   ON web_push_approval_deliveries(subscription_id, approval_id);
 
+CREATE TABLE IF NOT EXISTS web_push_subscription_openclaw_id_grants (
+  subscription_id TEXT NOT NULL PRIMARY KEY
+    REFERENCES web_push_subscriptions(subscription_id) ON DELETE CASCADE,
+  principal_json TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS apns_registrations (
   node_id TEXT NOT NULL PRIMARY KEY,
   transport TEXT NOT NULL,
@@ -1637,6 +1643,7 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   controller_store_path TEXT,
   requester_session_key TEXT NOT NULL,
   requester_store_path TEXT,
+  maintenance_protected INTEGER,
   created_at INTEGER NOT NULL,
   payload_json TEXT NOT NULL DEFAULT '{}'
 ) STRICT;
@@ -1647,6 +1654,9 @@ CREATE INDEX IF NOT EXISTS idx_subagent_runs_requester_session_key
   ON subagent_runs(requester_session_key, created_at DESC, run_id);
 CREATE INDEX IF NOT EXISTS idx_subagent_runs_controller_session_key
   ON subagent_runs(controller_session_key, created_at DESC, run_id);
+CREATE INDEX IF NOT EXISTS idx_subagent_runs_maintenance_protected
+  ON subagent_runs(created_at, run_id)
+  WHERE maintenance_protected IS NULL OR maintenance_protected != 0;
 
 CREATE TABLE IF NOT EXISTS current_conversation_bindings (
   binding_key TEXT NOT NULL PRIMARY KEY,

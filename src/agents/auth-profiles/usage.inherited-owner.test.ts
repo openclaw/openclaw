@@ -20,9 +20,11 @@ import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
+import { personalSignInChanges } from "./personal-store.js";
 import { markAuthProfileSuccess, removeAuthProfilesAcrossOwnerStores } from "./profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
+  getRuntimeAuthProfileStoreMetadataRevision,
   replaceRuntimeAuthProfileStoreSnapshots,
   setRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
@@ -332,9 +334,33 @@ describe("inherited auth-profile usage persistence", () => {
     expect(turnStore.profiles[aliceId]?.provider).toBe("anthropic");
     expect(turnStore.profiles[bobId]).toBeUndefined();
 
-    await fail(turnStore, aliceId, "timeout");
-    expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
-    await succeed(turnStore, aliceId, "anthropic");
+    const concurrent = ensureAuthProfileStore(childAgentDir, { profileId: aliceId });
+    const changes = vi.fn();
+    const stop = personalSignInChanges.subscribe(changes);
+    try {
+      const reject = () =>
+        markAuthProfileFailure({
+          store: turnStore,
+          profileId: aliceId,
+          reason: "auth_permanent",
+          agentDir: childAgentDir,
+        });
+      await reject();
+      expect(readUserModelAuthProfile(aliceId)?.usageStats?.signInRejected).toBe(true);
+      expect(changes).toHaveBeenCalledOnce();
+      await succeed(concurrent, aliceId, "anthropic");
+      expect(changes).toHaveBeenCalledTimes(2);
+      await reject();
+      expect(changes).toHaveBeenCalledTimes(3);
+      await succeed(turnStore, aliceId, "anthropic");
+      changes.mockClear();
+      await fail(turnStore, aliceId, "timeout");
+      expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
+      await succeed(turnStore, aliceId, "anthropic");
+      expect(changes).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
     expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
       errorCount: 0,
       lastUsed: expect.any(Number),
@@ -504,6 +530,44 @@ describe("inherited auth-profile usage persistence", () => {
     },
   );
 
+  it("keeps a saved rejection when a quota block replaces the cooldown", async () => {
+    const store = createMainStore();
+    store.usageStats = {
+      [PRIMARY_ID]: { cooldownReason: "auth_permanent", cooldownUntil: Date.now() + 60_000 },
+    };
+    writeMainStore(store);
+    const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+    const target = ensureAuthProfileStore(childAgentDir);
+    const blockedUntil = Date.now() + 120_000;
+    await markAuthProfileBlockedUntil({
+      store: target,
+      profileId: PRIMARY_ID,
+      blockedUntil,
+      source: "codex_rate_limits",
+      agentDir: childAgentDir,
+      modelId: "limited",
+    });
+    expect(read()?.cooldownReason).toBeUndefined();
+    expect(read()).toMatchObject({ blockedUntil, signInRejected: true });
+    const revision = () => getRuntimeAuthProfileStoreMetadataRevision(mainAgentDir);
+    const rejected = revision();
+    const useOtherModel = () =>
+      markAuthProfileSuccess({
+        store: target,
+        profileId: PRIMARY_ID,
+        provider: "openai",
+        agentDir: childAgentDir,
+        modelId: "available",
+      });
+    await useOtherModel();
+    expect(read()?.signInRejected).toBeUndefined();
+    expect(read()?.blockedUntil).toBe(blockedUntil);
+    const recovered = revision();
+    expect(recovered).toBeGreaterThan(rejected);
+    await useOtherModel();
+    expect(revision()).toBe(recovered);
+  });
+
   it("keeps an inherited primary blocked for the next child run", async () => {
     writeMainStore();
     const localCooldownUntil = Date.now() + 30 * 60 * 1000;
@@ -599,6 +663,7 @@ describe("inherited auth-profile usage persistence", () => {
     expect(persistedMain?.lastGood?.openai).toBe(BACKUP_ID);
     expect(persistedMain?.usageStats?.[PRIMARY_ID]).toMatchObject({
       lastUsed,
+      lastInheritedUse: expect.any(Number),
       errorCount: 0,
     });
     for (const field of [

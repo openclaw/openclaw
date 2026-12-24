@@ -6,6 +6,7 @@ import { expectFilesEqual } from "../../test/helpers/file-snapshots.js";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import * as fileLocks from "./file-lock-sync.js";
 import * as rollback from "./sqlite-rollback-recovery.js";
 import { recoverManagedUpdateLeaseJournal } from "./update-managed-service-handoff-database-recovery.js";
@@ -29,10 +30,7 @@ beforeEach(() => {
   databasePath = path.join(directory, "handoffs.sqlite");
   retained = path.join(root, "retained");
 });
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 function fixture() {
   fs.mkdirSync(directory, { mode: 0o700 });

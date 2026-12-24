@@ -19,6 +19,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import * as settlementOwner from "./session-run-settlement.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
@@ -128,11 +129,7 @@ it.each(["committed", "failed"] as const)(
         expect(respond).not.toHaveBeenCalled();
         operation.complete();
         await compact;
-        expect(respond).toHaveBeenCalledWith(
-          true,
-          expect.objectContaining({ compacted: true, kept: 2 }),
-          undefined,
-        );
+        expectRpcResult(respond, expect.objectContaining({ compacted: true, kept: 2 }));
         expect(await loadTranscriptEvents(scope)).toContainEqual(
           expect.objectContaining({
             message: expect.objectContaining({ content: "Final answer" }),
@@ -178,15 +175,11 @@ it.each(["compact", "rewind"] as const)(
         expect(settlement.result()).toBe(false);
         vi.useRealTimers();
         await mutation;
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            message: expect.stringContaining(
-              action === "compact" ? "has an active run" : "while the agent is working",
-            ),
-          }),
-        );
+        expectRpcError(respond, {
+          message: expect.stringContaining(
+            action === "compact" ? "has an active run" : "while the agent is working",
+          ),
+        });
         expect(live.isActive()).toBe(true);
         expect(getRpcSource("older-terminal")).toBe(terminal.entry);
       } finally {

@@ -101,6 +101,30 @@ function runSessionKeyFor(job: CronStoredJob, agentId: string) {
 
 type ParentRow = NonNullable<ScheduledAdmissionFacts["parentRow"]>;
 
+type RecoveryPrincipal = NonNullable<
+  ReturnType<typeof decodeGatewayOperatorRecoverySource>["snapshot"]["openclawIdPrincipal"]
+>;
+
+function anonymizePrincipal(principal: RecoveryPrincipal): RecoveryPrincipal {
+  const peerKey = `iroh:${"00".repeat(32)}`;
+  const listing = (ownerDevice: string | undefined) => ({
+    clawId: "claw-1",
+    rootPub: "root-1",
+    listedSeq: 1,
+    ...(ownerDevice ? { ownerDevice: "owner-device-1" } : {}),
+  });
+  if (principal.kind === "node") {
+    return { kind: "node", peerKey, authority: listing(principal.authority.ownerDevice) };
+  }
+  const authority =
+    "v" in principal.authority
+      ? { v: 2 as const, clawId: "claw-1", generation: "generation-1", grantId: "grant-1" }
+      : listing(principal.authority.ownerDevice);
+  return principal.kind === "member"
+    ? { kind: "member", accountId: "account-1", role: principal.role, peerKey, authority }
+    : { kind: "owner", peerKey, authority };
+}
+
 function anonymizeOperatorSource(
   operatorSource: NonNullable<CronStoredJob["operatorSource"]>,
   agentId: string,
@@ -116,22 +140,7 @@ function anonymizeOperatorSource(
   const principal = snapshot.openclawIdPrincipal;
   const fixtureBase = {
     profileId: "profile-1",
-    ...(principal
-      ? {
-          openclawIdPrincipal: {
-            ...(principal.kind === "member"
-              ? { kind: principal.kind, accountId: "account-1", role: principal.role }
-              : { kind: principal.kind }),
-            peerKey: `iroh:${"00".repeat(32)}`,
-            authority: {
-              clawId: "claw-1",
-              rootPub: "root-1",
-              listedSeq: 1,
-              ...(principal.authority.ownerDevice ? { ownerDevice: "owner-device-1" } : {}),
-            },
-          },
-        }
-      : {}),
+    ...(principal ? { openclawIdPrincipal: anonymizePrincipal(principal) } : {}),
     scopes: [...snapshot.scopes],
     assignedRole: snapshot.assignedRole === null ? null : "role",
     githubLogin: null,
@@ -204,7 +213,7 @@ export function anonymizeParentRow(
     sandboxRequired: row.sandboxRequired,
     ...(row.workspaceDir ? { workspaceDir: "/work/parent" } : {}),
     ...(row.cwd ? { cwd: row.cwd === row.worktree?.path ? worktreePath : "/work/parent/cwd" } : {}),
-    ...(row.worktree ? { worktree: { path: worktreePath, exists: row.worktree.exists } } : {}),
+    ...(row.worktree ? { worktree: { path: worktreePath } } : {}),
   };
 }
 
@@ -418,11 +427,7 @@ async function main() {
               ...(node.archived_at ? { archivedAt: node.archived_at } : {}),
             }
           : undefined;
-        const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-        parentRow = parentRowFactsFromEntry(
-          entry,
-          worktreePath ? await exists(worktreePath) : false,
-        );
+        parentRow = parentRowFactsFromEntry(entry);
       }
       const requester = resolveScheduledRequester(job);
       let owner: boolean | undefined;

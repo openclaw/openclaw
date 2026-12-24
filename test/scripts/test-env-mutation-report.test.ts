@@ -43,7 +43,6 @@ process.env.NOT_OPENCLAW = "ignored";
 });
 
 it("caps active and allowed sections independently", () => {
-  // CLI errors/unlimited output: inventory-report-cli.test.ts; grouping: test-skip-inventory.test.ts.
   const repoRoot = makeRepo({
     "src/z.test.ts": 'vi.stubEnv("HOME", "z");\ndelete process.env.HOME;\n',
     "src/test-utils/openclaw-test-state.ts":

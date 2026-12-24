@@ -38,11 +38,10 @@ export function compiledSubprocessesPlugin(): Plugin {
       ) {
         return;
       }
-      defineCacheKeyGenerator(
-        () =>
-          (nativeSchtasksIntegrationEnabled
-            ? "openclaw:compiled-subprocesses:native-schtasks"
-            : "openclaw:compiled-subprocesses") + `:${supplied.preset ?? "full"}`,
+      defineCacheKeyGenerator(() =>
+        nativeSchtasksIntegrationEnabled
+          ? "openclaw:compiled-subprocesses:native-schtasks"
+          : "openclaw:compiled-subprocesses",
       );
       const instance = vitest as WorkerVitest;
       if (!instance[ownerKey]) {

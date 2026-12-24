@@ -11,6 +11,7 @@ import {
 } from "../app/gateway-store.test-support.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { setAvatarGatewayOrigin } from "./identity-avatar-context.ts";
 import {
   createGateway,
@@ -30,9 +31,7 @@ const completedCard = () => ({
   steps: [{ step: "Done", status: "completed" as const }],
 });
 const deniedError = () =>
-  new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: "Participation required",
+  gatewayRequestError("INVALID_REQUEST", "Participation required", {
     details: { code: "SESSION_PARTICIPATION_REQUIRED" },
   });
 
@@ -247,10 +246,7 @@ describe("session progress card read recovery", () => {
       if (timing === "during") {
         coalescedSharing();
       }
-      const failure = new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Session was not found.",
-      });
+      const failure = gatewayRequestError("INVALID_REQUEST", "Session was not found.");
       sharingRead.reject(failure);
       await expect(pending).rejects.toBe(failure);
       if (timing === "after") {
@@ -268,10 +264,7 @@ describe("session progress card read recovery", () => {
   it("coalesces keyed and keyless sharing notices while a fresh read is pending", async () => {
     vi.useFakeTimers();
     const { gateway, request, emit } = createGateway();
-    const failure = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Session was not found.",
-    });
+    const failure = gatewayRequestError("INVALID_REQUEST", "Session was not found.");
     const fresh = createDeferred<{ card: ProgressCard }>();
     request
       .mockRejectedValueOnce(failure)
@@ -293,10 +286,7 @@ describe("session progress card read recovery", () => {
   it("keeps a matching sharing change that arrives during a catalog recovery read", async () => {
     vi.useFakeTimers();
     const { gateway, request, emit } = createGateway();
-    const failure = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Session was not found.",
-    });
+    const failure = gatewayRequestError("INVALID_REQUEST", "Session was not found.");
     const stale = createDeferred<{ card: ProgressCard }>();
     const restored = progress();
     request
@@ -354,11 +344,7 @@ describe("session progress card read recovery", () => {
     request.mockResolvedValueOnce({ card: cached });
     const { store } = watchCards(gateway);
     await store.load(target);
-    const failure = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Session was not found.",
-      retryable,
-    });
+    const failure = gatewayRequestError("INVALID_REQUEST", "Session was not found.", { retryable });
     request.mockRejectedValueOnce(failure);
     emitChange(sessionKey, 2);
     await expect(store.load(target)).rejects.toBe(failure);
@@ -408,9 +394,7 @@ describe("session progress card refresh", () => {
       if (outcome === "retry" || outcome === "terminal") {
         acceptance.reject(
           outcome === "terminal"
-            ? new GatewayRequestError({
-                code: "UNAVAILABLE",
-                message: "Refresh completed without updating the card",
+            ? gatewayRequestError("UNAVAILABLE", "Refresh completed without updating the card", {
                 details: { code: "PROGRESS_CARD_REFRESH_TERMINAL" },
               })
             : new Error("Admission reply unavailable"),

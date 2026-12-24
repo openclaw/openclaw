@@ -4,13 +4,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { createMainThreadStallMonitor } from "./main-thread-stall.js";
 import * as databaseAdmission from "./sqlite-database-admission.js";
@@ -46,11 +42,9 @@ it("retains both descriptors when a synchronous lookup races database creation",
   const pool = createPool();
   const result = pool.run({ path: location, nested: true, broker: true, writeProof: true }, {});
   let pair: number[] = [];
+  let lookup: ReturnType<typeof databaseAdmission.retainSqliteDatabaseAdmissionForPath> = undefined;
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(held.entered, result, "Expected async creation"),
-      signal,
-    );
+    await waitForGate(held.entered, result, "Expected async creation", signal);
     let now = 0;
     const monitor = createMainThreadStallMonitor(() => now);
     const statSync = nativeFs.statSync;
@@ -61,7 +55,7 @@ it("retains both descriptors when a synchronous lookup races database creation",
       return statSync(...args);
     });
     try {
-      databaseAdmission.readSqliteDatabaseCleanClose(location);
+      lookup = databaseAdmission.retainSqliteDatabaseAdmissionForPath(location);
       expect(monitor.drain().stalls).toEqual([
         expect.objectContaining({ task: "sync-wait:sqlite-path-admission", taskMs: 300 }),
       ]);
@@ -86,6 +80,7 @@ it("retains both descriptors when a synchronous lookup races database creation",
     held.release();
     await Promise.allSettled([result]);
     await pool.close();
+    lookup?.release();
     databaseAdmission.retireSqliteDatabaseAdmissionForPath(location);
   }
   for (const fd of pair) {
@@ -220,12 +215,10 @@ it("refuses nested creation when its actual task relay retires during physical p
   const result = pool.run({ path: databasePath, nested: true, broker: true, writeProof: true }, {});
   const outcome = Promise.allSettled([result]);
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        inspecting.entered,
-        result,
-        "Nested creation bypassed async qualification",
-      ),
+    await waitForGate(
+      inspecting.entered,
+      result,
+      "Nested creation bypassed async qualification",
       signal,
     );
     assert(host && worker, "Expected the actual host and outer task worker");
@@ -283,12 +276,10 @@ it.for([
     const nextCompleted = vi.fn();
     const closed = vi.fn();
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          creation.entered,
-          result,
-          "Nested creation bypassed callback descriptor ownership",
-        ),
+      await waitForGate(
+        creation.entered,
+        result,
+        "Nested creation bypassed callback descriptor ownership",
         signal,
       );
       expect((await fs.stat(databasePath)).size).toBe(0);

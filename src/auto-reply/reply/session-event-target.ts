@@ -1,38 +1,59 @@
+import { isDeepStrictEqual } from "node:util";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
-import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { resolveAgentConfig, resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
 import {
+  captureRequesterOrigin,
+  hasSameRequesterOrigin,
   resolveRequesterPrincipalKey,
   requesterCreatorProfileId,
+  type RequesterOrigin,
 } from "../../agents/requester-origin.js";
-import { createRuntimeToolMatcher } from "../../agents/tool-policy-match.js";
-import {
-  attachToolAllowlistIntersection,
-  expandToolGroups,
-  normalizeToolPolicyName,
-  readToolAllowlistIntersection,
-} from "../../agents/tool-policy-shared.js";
+import { resolveSenderToolPolicy } from "../../agents/sender-tool-policy.js";
+import { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 import {
   getGatewayToolCallerIdentity,
+  resolveGatewayToolOperatorSelection,
+  resolveGatewayToolCallerSteerEligible,
+  resolveGatewayToolCallerSteerNarrowed,
   prepareGatewayToolCallerAssertion,
 } from "../../agents/tools/gateway-caller-context.js";
+import type { BuiltChannelInboundEventContext } from "../../channels/inbound-event/context.types.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
+import { isSessionDeliveryGenerationUnavailableError } from "../../config/sessions/session-delivery-generation-errors.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
+import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
-import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
-import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import {
+  admitScheduledRequesterGrant,
+  decideChannelOwnerPrincipal,
+  prepareChannelSenderAdmission,
+} from "../../gateway/operator-admission.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import type {
+  QueuedOperatorRecoverySource,
+  RestartRecoveryOperatorSource,
+} from "../../gateway/operator-run-recovery-source.codec.js";
+import { captureQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.js";
+import {
+  restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
   type RestoredGatewayOperatorAuthority,
 } from "../../gateway/operator-run-recovery.js";
@@ -41,28 +62,67 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import { listSessionBindingsBySessionAsync } from "../../infra/outbound/session-binding-service.js";
-import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { channelRouteDedupeKey, stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
+import { hasActivePluginClaimOwner } from "../../plugins/hook-runner-global.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
   getInProcessGatewayRequestContext,
+  getPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import {
+  normalizeAccountId,
   normalizeAgentId,
   parseAgentSessionKey,
+  parseSessionDeliveryRoute,
   toAgentStoreSessionKey,
 } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
+import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
 } from "../command-owner-facts.js";
+import {
+  getRequesterProfile,
+  readChannelOperatorRefusal,
+  readVerifiedChannelRequester,
+} from "../requester-profile.js";
+import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
+import { resolveElevatedPermissions } from "./reply-elevated.js";
 import type { SessionEventTarget } from "./session-event-contract.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
+
+type InteractionSender = {
+  bindingPluginId?: string;
+  senderName?: string;
+  unavailableProfile?: { conversationSenderKeys: string[] };
+};
+
+export type SessionEventInteraction = Readonly<{
+  context: BuiltChannelInboundEventContext;
+  bindingPluginId?: string;
+  reauthorize: () => Promise<false | InteractionSender>;
+}>;
+
+function assertInteractionRouteAvailable(bindingPluginId: string | undefined) {
+  if (bindingPluginId && hasActivePluginClaimOwner(bindingPluginId)) {
+    throw new Error("A plugin handles this conversation. Send a message instead.");
+  }
+}
+
+type CapturedSessionEventInteraction = SessionEventInteraction & {
+  senderName?: string;
+  readConfig: typeof getSessionEventRuntimeConfig;
+};
 
 const targetScopes = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionEvents.targetScopes"),
@@ -73,14 +133,22 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
+        queuedRequester?: {
+          source: QueuedOperatorRecoverySource;
+          liveAuthority: AdmittedRunOperatorAuthority;
+        };
+        permissionCeiling?: SessionPermissionMode;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
+        requesterOrigin?: RequesterOrigin;
+        requesterSteerEligible?: true;
         runtimePolicySessionKey?: string;
         commandOwner?: {
           authority: PreparedCommandOwnerAuthority;
           requester: CommandOwnerRequester;
         };
+        interaction?: CapturedSessionEventInteraction;
         scheduledRequester?: SessionEventScheduledRequester;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
@@ -114,6 +182,10 @@ export function resolveSessionEventKey(agentId: string, sessionKey: string) {
   });
 }
 
+function hasCurrentInteractionRequester(context: BuiltChannelInboundEventContext): boolean {
+  return Boolean(readVerifiedChannelRequester(context)) && !readChannelOperatorRefusal(context);
+}
+
 export async function captureSessionEventTargetForHost(
   requestedAgentId: string,
   requestedSessionKey: string,
@@ -126,6 +198,9 @@ export async function captureSessionEventTargetForHost(
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
+    /** Mode of the narrower session whose request this event resumes. */
+    permissionCeiling?: SessionPermissionMode;
+    interaction?: SessionEventInteraction;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -140,6 +215,34 @@ export async function captureSessionEventTargetForHost(
   const agentId = normalizeAgentId(requestedAgentId);
   const sessionKey = resolveSessionEventKey(agentId, requestedSessionKey);
   const cfg = getSessionEventRuntimeConfig();
+  let interaction: CapturedSessionEventInteraction | undefined;
+  if (options.interaction) {
+    const { context, reauthorize } = options.interaction;
+    assertInteractionRouteAvailable(options.interaction.bindingPluginId);
+    const gateway = readChannelContextGatewayContextResolver(context)?.();
+    const destinationChannel = parseSessionDeliveryRoute(sessionKey)?.channel;
+    const policyChannel = resolveSessionKeyConversationScope(sessionKey)?.channel;
+    if (
+      !context.SenderId ||
+      !context.AccountId ||
+      context.OriginatingChannel !== getPluginRuntimeGatewayRequestScope()?.pluginId ||
+      (destinationChannel && destinationChannel !== context.OriginatingChannel) ||
+      (policyChannel && policyChannel !== context.OriginatingChannel) ||
+      context.AgentId !== agentId ||
+      resolveSessionEventKey(agentId, context.SessionKey) !== sessionKey ||
+      !gateway ||
+      gateway !== getInProcessGatewayRequestContext() ||
+      !hasCurrentInteractionRequester(context)
+    ) {
+      throw new Error("Session event requires a verified channel interaction for its target");
+    }
+    interaction = {
+      context: Object.freeze({ ...context }),
+      reauthorize,
+      readConfig: () => gateway.getCommittedRuntimeConfig?.() ?? gateway.getRuntimeConfig(),
+      senderName: context.SenderName,
+    };
+  }
   const env = options.env ? { ...options.env } : undefined;
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
   const generation = getAgentEventLifecycleGeneration();
@@ -151,16 +254,15 @@ export async function captureSessionEventTargetForHost(
     resolveSessionEventKey(agentId, caller.sessionKey);
   }
   const deliver =
-    callerAgentMatches &&
-    (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false)
+    (interaction && !interaction.context.To) ||
+    (callerAgentMatches &&
+      (caller.sessionEventDelivery === false || callerRun?.sessionEventDelivery === false))
       ? false
       : undefined;
-  const scheduledOrigin =
-    options.retainScheduledOrigin &&
-    ((callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
-      lookupCronRunExecSource(callerRunId)?.agentId === agentId)
-      ? true
-      : undefined;
+  const scheduledCaller =
+    (callerRun?.agentId === agentId && callerRun.sessionEventScheduledOrigin === true) ||
+    Boolean(callerRunId && lookupCronRunExecSource(callerRunId)?.agentId === agentId);
+  const scheduledOrigin = options.retainScheduledOrigin && scheduledCaller ? true : undefined;
   const producingRunModel = callerAgentMatches ? caller.sessionEventModel : undefined;
   const preparedCaller =
     callerAgentMatches && caller?.operationalRunInstance
@@ -197,7 +299,7 @@ export async function captureSessionEventTargetForHost(
         return read.value;
       },
     );
-    let toolsAllow: string[] | undefined;
+    let toolsAllow: ToolGrant | undefined;
     if (caller && callerAgentMatches) {
       assertCaptureCurrent();
       const sessionScopedSurface =
@@ -206,8 +308,8 @@ export async function captureSessionEventTargetForHost(
       if (caller.sessionEventToolsAllow && !sessionScopedSurface) {
         if (
           !caller.sessionEventToolsAllowHostPrepared &&
-          (caller.sessionEventToolsAllow.length > 512 ||
-            caller.sessionEventToolsAllow.some((name) => name.length > 256))
+          (toolGrantNames(caller.sessionEventToolsAllow).length > 512 ||
+            toolGrantNames(caller.sessionEventToolsAllow).some((name) => name.length > 256))
         ) {
           throw new Error("Session event producer tool surface exceeds the supported bound");
         }
@@ -248,6 +350,20 @@ export async function captureSessionEventTargetForHost(
         (binding) => binding.status === "active",
       );
     assertCaptureCurrent();
+    const inheritCallerRequester =
+      callerAgentMatches && !interaction && !options.scheduledRequester;
+    const requesterAuthority =
+      inheritCallerRequester && !operatorAuthority && !options.operatorSource
+        ? resolveGatewayToolOperatorSelection().operatorAuthority
+        : undefined;
+    const queuedRequester = requesterAuthority
+      ? {
+          source: captureQueuedOperatorRecoverySource(requesterAuthority) ?? {
+            kind: "unavailable" as const,
+          },
+          liveAuthority: requesterAuthority,
+        }
+      : undefined;
     const target: SessionEventTarget = {
       agentId,
       sessionKey,
@@ -266,14 +382,55 @@ export async function captureSessionEventTargetForHost(
         ? narrowSessionEventSettings(producerSettings, destinationSettings)
         : structuredClone(destinationSettings),
     };
+    const inheritedOrigin =
+      !caller?.requesterOrigin?.conversationId?.trim() &&
+      callerRun?.agentId === agentId &&
+      callerRun.sessionEventRequesterOrigin &&
+      caller?.requesterOrigin &&
+      hasSameRequesterOrigin(caller.requesterOrigin, callerRun.sessionEventRequesterOrigin)
+        ? callerRun.sessionEventRequesterOrigin
+        : undefined;
+    const origin = caller?.requesterOrigin?.conversationId?.trim()
+      ? caller.requesterOrigin
+      : inheritedOrigin;
+    const originSessionKey = origin?.sessionKey?.trim();
+    const originAgentId = originSessionKey
+      ? parseAgentSessionKey(originSessionKey)?.agentId
+      : undefined;
+    const requesterOrigin =
+      inheritCallerRequester &&
+      origin &&
+      originSessionKey &&
+      target.deliver !== false &&
+      !scheduledCaller &&
+      (!originAgentId || originAgentId === agentId) &&
+      resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
+      resolveSessionEventKey(agentId, originSessionKey) === sessionKey
+        ? captureRequesterOrigin({ requesterOrigin: origin })
+        : undefined;
+    const requesterSteerEligible =
+      requesterOrigin &&
+      !options.producerPolicy &&
+      (inheritedOrigin
+        ? callerRun?.sessionEventRequesterSteerEligible &&
+          !resolveGatewayToolCallerSteerNarrowed(caller)
+        : resolveGatewayToolCallerSteerEligible(caller))
+        ? (true as const)
+        : undefined;
     targetScopes.set(target, {
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      queuedRequester,
+      permissionCeiling: options.permissionCeiling,
       scheduledOrigin,
       producingRunModel,
+      requesterOrigin,
+      requesterSteerEligible,
       runtimePolicySessionKey: options.runtimePolicySessionKey,
-      ...(options.scheduledRequester ||
+      interaction,
+      ...(interaction ||
+      options.scheduledRequester ||
       options.operatorSource ||
       (callerAgentMatches &&
         (resolveRequesterPrincipalKey(caller) ||
@@ -301,6 +458,9 @@ export async function captureSessionEventTargetForHost(
         : {}),
       deletion,
     });
+    if (queuedRequester) {
+      bindGatewayContextResolver(target, caller?.gatewayContextResolver);
+    }
     return target;
   } finally {
     preparedCaller?.release();
@@ -330,7 +490,12 @@ export function assertSessionEventTargetCurrent(target: SessionEventTarget): voi
 
 export async function prepareSessionEventTargetForHost(
   target: SessionEventTarget,
-  options: { createIfMissing?: true; assertAcceptanceCurrent?: () => void } = {},
+  options: {
+    createIfMissing?: true;
+    assertAcceptanceCurrent?: () => void;
+    recoveringScriptWake?: true;
+    recoveryGrant?: import("../../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
+  } = {},
 ) {
   assertSessionEventTargetCurrent(target);
   if (!target.agentId || !target.sessionKey || !target.storePath) {
@@ -379,6 +544,15 @@ export async function prepareSessionEventTargetForHost(
       lease = await prepareChatLease(chatRef({ agentId, storePath, sessionKey }), {
         env,
         ...(target.sessionId ? {} : { absent: true }),
+      }).catch((error: unknown) => {
+        if (
+          options.recoveringScriptWake &&
+          isSessionDeliveryGenerationUnavailableError(error) &&
+          classifyGatewayStorageFailure(error) === "unavailable"
+        ) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        throw error;
       });
       prepared?.assertCurrent();
       assertAcceptance();
@@ -392,30 +566,61 @@ export async function prepareSessionEventTargetForHost(
       target.sessionId = current.sessionId;
       target.lifecycleRevision = current.lifecycleRevision;
     }
-    if (scope?.operatorSource) {
+    if (scope?.operatorSource || scope?.queuedRequester) {
       const context = getInProcessGatewayRequestContext(getGatewayContextResolver(target));
       if (!context) {
         throw new GatewayOperatorAccessUnavailableError();
       }
-      restored = await restoreScheduledAutomationOperator({
+      const restore = scope.operatorSource
+        ? restoreScheduledAutomationOperator
+        : restoreGatewayQueuedOperatorRecovery;
+      restored = await restore({
         agentId: target.agentId,
-        source: { kind: "gateway", snapshot: scope.operatorSource.snapshot },
+        source: scope.operatorSource
+          ? {
+              kind: "gateway",
+              snapshot:
+                options.recoveryGrant && !scope.operatorSource.snapshot.grant
+                  ? { ...scope.operatorSource.snapshot, grant: options.recoveryGrant }
+                  : scope.operatorSource.snapshot,
+            }
+          : scope.queuedRequester?.source,
+        liveAuthority: scope.queuedRequester?.liveAuthority,
+        requiredQueuedStartScope: target.requiredQueuedStartScope,
         context,
         assertCurrent: assertAcceptance,
       });
       scope.operatorAuthority = restored.authority;
     }
     if (scope?.scheduledRequester) {
+      const { requester } = scope.scheduledRequester;
+      const admission = await admitScheduledRequesterGrant(
+        getSessionEventRuntimeConfig(),
+        target.agentId,
+        requester,
+        options.recoveryGrant,
+      ).catch((error: unknown) => {
+        if (options.recoveringScriptWake) {
+          if (error instanceof GatewayOperatorAccessUnavailableError) {
+            throw error;
+          }
+          if (
+            (error instanceof OperatorRefusalError &&
+              error.refusal === "access-check-unavailable") ||
+            (requester.kind === "channel" &&
+              error instanceof WorkerTaskError &&
+              error.code === "overloaded")
+          ) {
+            throw new GatewayOperatorAccessUnavailableError();
+          }
+        }
+        return undefined;
+      });
       scope.scheduledRequester = {
-        requester: scope.scheduledRequester.requester,
-        grant: await admitScheduledRequesterGrant(
-          getSessionEventRuntimeConfig(),
-          target.agentId,
-          scope.scheduledRequester.requester,
-        ).then(
-          (admission) => admission?.grant,
-          () => undefined,
-        ),
+        requester,
+        grant: admission?.grant,
+        gatewayAccessGrant: admission?.gatewayAccessGrant,
+        principal: admission?.principal,
       };
     }
     if (scope?.commandOwner) {
@@ -509,6 +714,172 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+export function readSessionEventTargetPermissionCeiling(
+  target: SessionEventTarget,
+): SessionPermissionMode | undefined {
+  return targetScopes.get(target)?.permissionCeiling;
+}
+
+export function readSessionEventInteraction(target: SessionEventTarget) {
+  const interaction = targetScopes.get(target)?.interaction;
+  if (interaction && !hasCurrentInteractionRequester(interaction.context)) {
+    throw new Error("Channel interaction requester is no longer current");
+  }
+  return interaction;
+}
+
+function interactionSenderPolicyChanged(
+  context: RuntimeMsgContext,
+  refreshed: InteractionSender,
+  inbound: typeof import("./reply-tool-authority-inbound.js"),
+) {
+  if (!refreshed.unavailableProfile && context.SenderName === refreshed.senderName) {
+    return false;
+  }
+  const { AgentId: agentId, Provider: provider } = context;
+  if (!agentId || !provider) {
+    throw new Error("Channel interaction lost its agent or provider before execution");
+  }
+  const config = getSessionEventRuntimeConfig();
+  const elevated = (ctx: RuntimeMsgContext) =>
+    resolveElevatedPermissions({ cfg: config, agentId, ctx, provider }).allowed;
+  const elevatedChanged =
+    context.SenderName !== refreshed.senderName &&
+    elevated(context) !== elevated({ ...context, SenderName: refreshed.senderName });
+  const policies = (senderName?: string) => {
+    const ctx = { ...context, SenderName: senderName };
+    return {
+      sender: resolveSenderToolPolicy({
+        ...inbound.captureInboundRequesterOrigin(ctx),
+        config,
+        agentId,
+      }),
+      conversation: inbound.resolveInboundConversationToolPolicy({ ctx, config }),
+    };
+  };
+  const current = policies(refreshed.senderName);
+  if (!refreshed.unavailableProfile) {
+    return elevatedChanged || !isDeepStrictEqual(current, policies(context.SenderName));
+  }
+  const agent = resolveAgentConfig(config, agentId);
+  const keys = [
+    ...Object.keys(agent?.tools?.toolsBySender ?? {}),
+    ...Object.keys(config.tools?.toolsBySender ?? {}),
+    ...refreshed.unavailableProfile.conversationSenderKeys,
+  ];
+  const names = new Set<string>();
+  if (context.SenderName) {
+    names.add(context.SenderName);
+  }
+  for (const key of keys) {
+    const parsed = parseToolsBySenderTypedKey(key);
+    if (parsed?.type === "name") {
+      names.add(parsed.value);
+    }
+  }
+  if (
+    elevatedChanged ||
+    Array.from(names).some((name) => !isDeepStrictEqual(current, policies(name)))
+  ) {
+    throw new Error(
+      "OpenClaw couldn't confirm the sender's tool policy. Try the interaction again.",
+    );
+  }
+  return false;
+}
+
+function interactionRights(authority: AdmittedRunOperatorAuthority | undefined) {
+  const membership = readOperatorModelPolicyMembership(authority?.modelPolicy);
+  if (membership === undefined) {
+    throw new Error("Channel interaction model permissions could not be verified");
+  }
+  return (
+    authority && {
+      profileId: authority.profileId,
+      owner: authority.channelOwner,
+      reference: authority.channelRecoverySource?.reference,
+      scopes: authority.scopes,
+      grant: authority.grant,
+      access: authority.gatewayAccessGrant,
+      role: authority.rolePolicy,
+      membership,
+      models: authority.modelPolicy?.models,
+    }
+  );
+}
+
+async function assertInteractionSenderAdmission({
+  context,
+  readConfig,
+}: CapturedSessionEventInteraction) {
+  const { OriginatingChannel: channelId, AccountId: accountId, SenderId: senderId } = context;
+  const captured = readVerifiedChannelRequester(context);
+  if (!captured || !channelId || !accountId || !senderId) {
+    throw new Error("Channel interaction requester is no longer current");
+  }
+  const principal = { channelId, accountId, senderId };
+  const config = readConfig();
+  const current = await prepareChannelSenderAdmission(
+    { ...principal, authentication: "verified" },
+    () => config,
+  );
+  const owner = getCommandOwnerAuthority(context);
+  const ownerNow = current.commandOwnerAuthority;
+  if (
+    Boolean(owner) !== Boolean(ownerNow?.source) ||
+    (owner &&
+      (!owner.isCurrent() ||
+        !ownerNow?.isCurrent(config) ||
+        (owner.recoveryReference?.version === 1 &&
+          !isDeepStrictEqual(owner.recoveryReference, ownerNow.recoveryReference))))
+  ) {
+    throw new Error("Channel interaction owner access ended before execution");
+  }
+  const operator = current.operatorAuthority;
+  const configuredOwner = decideChannelOwnerPrincipal(config, principal);
+  const original = getRequesterProfile(context)?.operatorAuthority ?? owner?.operatorAuthority;
+  if (
+    readConfig() !== config ||
+    !hasCurrentInteractionRequester(context) ||
+    captured.profileId !== (current.requester?.linked.profileId ?? null) ||
+    (current.requester && !current.requester.isCurrent()) ||
+    !operator ||
+    (!configuredOwner &&
+      (operator.state === "denied" ||
+        (operator.state === "linked" && !operator.isCurrent(config)))) ||
+    (original && "refusal" in original)
+  ) {
+    throw new Error("Channel interaction requester is no longer current");
+  }
+  const admitted =
+    configuredOwner ??
+    (operator.state === "linked"
+      ? { ...operator.operatorProfile, recoveryReference: operator.recoveryReference }
+      : undefined);
+  const fresh =
+    admitted && captureChannelOperatorRunAuthority({ ...admitted, getRuntimeConfig: () => config });
+  if (!isDeepStrictEqual(interactionRights(original), interactionRights(fresh))) {
+    throw new Error("Channel interaction permissions changed before execution");
+  }
+}
+
+export async function reauthorizeSessionEventInteraction(
+  interaction: CapturedSessionEventInteraction,
+  admitted: RuntimeMsgContext,
+) {
+  const inbound = await import("./reply-tool-authority-inbound.js");
+  const refreshed = await interaction.reauthorize();
+  if (!refreshed) {
+    throw new Error("Channel interaction access ended before execution");
+  }
+  await assertInteractionSenderAdmission(interaction);
+  assertInteractionRouteAvailable(refreshed.bindingPluginId);
+  const changed = interactionSenderPolicyChanged(admitted, refreshed, inbound);
+  interaction.senderName = refreshed.senderName;
+  admitted.SenderName = refreshed.senderName;
+  return changed;
+}
+
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
 ): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
@@ -530,6 +901,18 @@ export function readSessionEventTargetProducingRunModel(
   return targetScopes.get(target)?.producingRunModel;
 }
 
+export function readSessionEventTargetRequesterOrigin(
+  target: SessionEventTarget,
+): RequesterOrigin | undefined {
+  return targetScopes.get(target)?.requesterOrigin;
+}
+
+export function readSessionEventTargetRequesterSteerEligible(
+  target: SessionEventTarget,
+): true | undefined {
+  return targetScopes.get(target)?.requesterSteerEligible;
+}
+
 export function readSessionEventTargetRuntimePolicySessionKey(
   target: SessionEventTarget,
 ): string | undefined {
@@ -539,6 +922,8 @@ export function readSessionEventTargetRuntimePolicySessionKey(
 export type SessionEventScheduledRequester = Readonly<{
   requester: Extract<ScheduledRequesterRef, { kind: "channel" | "profile" }>;
   grant?: TurnGrant;
+  gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+  principal?: NonNullable<Awaited<ReturnType<typeof admitScheduledRequesterGrant>>>["principal"];
 }>;
 
 export function readSessionEventTargetScheduledRequester(
@@ -593,10 +978,13 @@ export function combineSessionEventTargetsForHost(
       target.agentId !== first.agentId ||
       target.sessionKey !== first.sessionKey ||
       target.storePath !== first.storePath ||
-      target.sessionId !== first.sessionId ||
-      target.lifecycleRevision !== first.lifecycleRevision ||
+      !isSameSessionOccurrence(target, first) ||
       target.chatType !== first.chatType ||
+      targetScopes.get(target)?.interaction !== targetScopes.get(first)?.interaction ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
+      targetScopes.get(target)?.queuedRequester?.liveAuthority !==
+        targetScopes.get(first)?.queuedRequester?.liveAuthority ||
+      targetScopes.get(target)?.permissionCeiling !== targetScopes.get(first)?.permissionCeiling ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||
@@ -631,34 +1019,39 @@ export function combineSessionEventTargetsForHost(
     toolsAllow: intersectSessionEventToolsAllow(...retained.map((target) => target.toolsAllow)),
     deliver: retained.some((target) => target.deliver === false) ? false : first.deliver,
   };
-  targetScopes.set(combined, targetScopes.get(first) ?? {});
+  const firstOrigin = readSessionEventTargetRequesterOrigin(first);
+  const requesterOrigin =
+    combined.deliver !== false &&
+    firstOrigin &&
+    retained.every((t) => {
+      const next = readSessionEventTargetRequesterOrigin(t);
+      return (
+        next !== undefined &&
+        hasSameRequesterOrigin(firstOrigin, next) &&
+        normalizeMessageChannel(firstOrigin.messageProvider) ===
+          normalizeMessageChannel(next.messageProvider) &&
+        normalizeAccountId(firstOrigin.accountId) === normalizeAccountId(next.accountId) &&
+        firstOrigin.conversationId?.trim() === next.conversationId?.trim() &&
+        stringifyRouteThreadId(firstOrigin.messageThreadId) ===
+          stringifyRouteThreadId(next.messageThreadId)
+      );
+    })
+      ? firstOrigin
+      : undefined;
+  targetScopes.set(combined, {
+    ...targetScopes.get(first),
+    requesterOrigin,
+    requesterSteerEligible:
+      requesterOrigin &&
+      retained.every((target) => targetScopes.get(target)?.requesterSteerEligible === true)
+        ? true
+        : undefined,
+  });
   bindGatewayContextResolver(combined, getGatewayContextResolver(first));
   return combined;
 }
 
-export function intersectSessionEventToolsAllow(
-  ...allowlists: Array<readonly string[] | undefined>
-): string[] | undefined {
-  const restrictions = allowlists.flatMap((allow) =>
-    allow === undefined
-      ? []
-      : (readToolAllowlistIntersection(allow) ?? [allow]).map((restriction) => restriction.slice()),
-  );
-  if (restrictions.length === 0) {
-    return undefined;
-  }
-  const matchers = restrictions.map((restriction) => createRuntimeToolMatcher(restriction));
-  const candidates = [
-    ...new Set(
-      restrictions
-        .flat()
-        .flatMap((entry) =>
-          normalizeToolPolicyName(entry).startsWith("group:") ? expandToolGroups([entry]) : [entry],
-        ),
-    ),
-  ].filter((name) => matchers.every((matches) => matches(name)));
-  return attachToolAllowlistIntersection(candidates, restrictions);
-}
+export { intersectRuntimeToolGrants as intersectSessionEventToolsAllow } from "../../agents/tool-policy-match.js";
 
 export function assertSessionEventSettingsCurrent(
   admitted: SessionEventTarget["settings"],

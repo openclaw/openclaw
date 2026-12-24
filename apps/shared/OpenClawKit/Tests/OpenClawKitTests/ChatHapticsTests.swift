@@ -20,7 +20,7 @@ private final class HapticRecorder: @unchecked Sendable {
     }
 }
 
-private final class HapticsTestTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class HapticsTestTransport: @unchecked Sendable, ChatTransportStub {
     private let response: OpenClawChatSendResponse
     // History rows are built per fetch so fixtures can stamp timestamps at
     // request time; every fetch in the send flow happens after the optimistic
@@ -49,14 +49,6 @@ private final class HapticsTestTransport: @unchecked Sendable, OpenClawChatTrans
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
         self.response
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }
 

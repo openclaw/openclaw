@@ -136,7 +136,11 @@ type ChatAbortTestContext = Record<string, unknown> & {
   agentRunSeq: Map<string, number>;
   broadcast: (...args: unknown[]) => void;
   nodeSendToSession: (...args: unknown[]) => void;
-  logGateway: { info: (...args: unknown[]) => void; warn: (...args: unknown[]) => void };
+  logGateway: {
+    info: (...args: unknown[]) => void;
+    warn: (...args: unknown[]) => void;
+    isEnabled: (level: string) => boolean;
+  };
 };
 
 type ChatAbortRespondMock = Mock<RespondFn>;
@@ -157,7 +161,7 @@ export function createChatAbortContext(
     getRuntimeConfig: () => ({}),
     broadcast: vi.fn(),
     nodeSendToSession: vi.fn(),
-    logGateway: { info: vi.fn(), warn: vi.fn() },
+    logGateway: { info: vi.fn(), warn: vi.fn(), isEnabled: () => false },
     ...contextOverrides,
   } as unknown as ChatAbortTestContext;
   for (const [runId, ref] of rpcSourceTesting) {

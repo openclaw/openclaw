@@ -20,6 +20,7 @@ import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/target
 import type { OptionalBootstrapFileName } from "../config/types.agent-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { FsSafeError } from "../infra/fs-safe.js";
+import { validateLocalWorkspaceForCreation } from "../infra/workspace-path.js";
 import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { runWithAgentCreationClaim } from "../state/agent-creation-claim.js";
 import {
@@ -51,6 +52,7 @@ import {
   mergeIdentityMarkdownContent,
   sanitizeAgentIdentityLine,
 } from "./identity-file.js";
+import { getAgentWorkspaceAccess } from "./workspace-access.js";
 import { assertCurrentAgentDeletionRecoveryHolds } from "./workspace-file-mutation-guard.js";
 import {
   DEFAULT_IDENTITY_FILENAME,
@@ -75,6 +77,7 @@ export type CreateAgentSuccess = {
 type CreateError = {
   status: "error";
   reason:
+    | "invalid-workspace"
     | "invalid-name"
     | "reserved-id"
     | "already-exists"
@@ -127,6 +130,7 @@ type CreateAgentParams = {
   provenance?: { createdVia: AgentCreatedVia; creatorAgentId?: string };
 };
 
+class InvalidWorkspaceError extends Error {}
 class InvalidAgentBindingsError extends Error {}
 class UnfinishedRoleBootstrapError extends Error {}
 
@@ -275,14 +279,16 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
 
   const template = params.role ? await loadAgentRole(params.role) : undefined;
   const safeName = sanitizeAgentIdentityLine(rawName);
+  const name = isBootstrapMain && !params.entry?.name && !params.name ? undefined : safeName;
   const model = normalizeOptionalString(params.model);
-  const identity = (template ? { ...template.identity, ...params.entry?.identity } : undefined) ??
+  const identity =
+    (template ? { ...template.identity, ...params.entry?.identity } : undefined) ??
     params.entry?.identity ??
     createAgentIdentityConfig({
-      name: safeName,
+      name,
       emoji: params.emoji,
       avatar: params.avatar,
-    }) ?? { name: safeName };
+    });
   const requestedWorkspace = params.entry?.workspace ?? params.workspace;
   const explicitWorkspace = requestedWorkspace?.trim()
     ? resolveUserPath(requestedWorkspace.trim())
@@ -459,6 +465,12 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           creating = true;
           const workspaceDir =
             explicitWorkspace ?? resolveAgentWorkspaceDir(currentConfig, agentId);
+          if (explicitWorkspace && !getAgentWorkspaceAccess(workspaceDir)) {
+            const error = await validateLocalWorkspaceForCreation(workspaceDir);
+            if (error) {
+              throw new InvalidWorkspaceError(`Invalid --workspace: ${error}`);
+            }
+          }
           const agentDir = explicitAgentDir ?? resolveAgentDir(currentConfig, agentId);
           const creationBase = bootstrappingFirstAgent
             ? {
@@ -471,7 +483,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             : (params.stagedConfig?.config ?? currentConfig);
           let nextConfig = applyAgentConfig(creationBase, {
             agentId,
-            name: safeName,
+            name,
             workspace: workspaceDir,
             agentDir,
             model,
@@ -495,7 +507,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
                 : {}),
               ...params.entry,
               id: agentId,
-              name: safeName,
+              name,
               workspace: workspaceDir,
               agentDir,
               identity,
@@ -555,15 +567,16 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             purpose: params.purpose,
             ...(template
               ? {
-                  templates: params.entry?.identity
-                    ? {
-                        ...template.files,
-                        [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
-                          template.files[DEFAULT_IDENTITY_FILENAME],
-                          identity,
-                        ),
-                      }
-                    : template.files,
+                  templates:
+                    params.entry?.identity && identity
+                      ? {
+                          ...template.files,
+                          [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
+                            template.files[DEFAULT_IDENTITY_FILENAME],
+                            identity,
+                          ),
+                        }
+                      : template.files,
                 }
               : {}),
             skipOptionalBootstrapFiles: template
@@ -590,6 +603,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           beforePersistentApply();
           await fs.mkdir(resolveSessionTranscriptsDirForAgent(agentId), { recursive: true });
           if (
+            identity &&
             !template &&
             !workspace.bootstrapPending &&
             !skipBootstrap &&
@@ -695,6 +709,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
         error.message || `agent "${agentId}" already exists`,
         agentId,
       );
+    }
+    if (error instanceof InvalidWorkspaceError) {
+      return createError("invalid-workspace", error.message, agentId);
     }
     if (error instanceof InvalidAgentBindingsError) {
       return createError("invalid-bindings", error.message, agentId);

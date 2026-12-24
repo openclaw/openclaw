@@ -181,7 +181,6 @@ export function restoreRetainedWorkerOwnerInDatabase(
       currentPlacement.remoteWorkspaceDir !== placement.remoteWorkspaceDir ||
       currentPlacement.workspaceBaseManifestRef !== placement.workspaceBaseManifestRef ||
       currentPlacement.workerBundleHash !== placement.workerBundleHash ||
-      currentPlacement.executionMode !== placement.executionMode ||
       currentPlacement.turnClaim ||
       isForceAbandonedWorkerPlacement(currentPlacement) ||
       !["active", "failed"].includes(currentPlacement.state))
