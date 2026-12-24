@@ -37,6 +37,7 @@ import type { AgentStreamParams, ClientToolDefinition } from "./shared-types.js"
 export type ImageContent = Pick<LlmImageContent, "type" | "data" | "mimeType">;
 
 export type AgentRunContext = {
+  currentInboundEventKind?: "user_request";
   messageChannel?: string;
   accountId?: string;
   groupId?: string | null;

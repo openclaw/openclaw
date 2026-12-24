@@ -519,6 +519,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             images: params.opts.images,
             imageOrder: params.opts.imageOrder,
             ...buildCommandAttemptToolContext(params),
+            currentInboundEventKind: params.runContext.currentInboundEventKind,
             toolBindings: params.opts.toolBindings,
             currentChannelId:
               params.runContext.currentChannelId ??
