@@ -15,8 +15,8 @@ export function migrateSessionLookups(db: EngineConnection) {
       ? undefined
       : new Set(
           db
-            .prepare(`PRAGMA table_info(${table})`)
-            .all()
+            .prepare(`SELECT * FROM ${table} LIMIT 0`)
+            .columns()
             .map((row) => row.name),
         );
     for (const column of columns) {
