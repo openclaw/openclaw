@@ -357,26 +357,28 @@ export async function resolveFollowupDeliveryDecision(params: {
   if (accounting.diagnosticsPayload && payloads.length > 0) {
     payloads.push(...preparePayloads([accounting.diagnosticsPayload]));
   }
-  const responseUsageLine = await resolveResponseUsageLine({
-    preparePricing: accounting.preparePricing,
-    config: turn.config,
-    sessionRaw: turn.session.current()?.responseUsage,
-    channel: resolveOriginMessageProvider({
-      originatingChannel: turn.queued.originatingChannel,
-      provider: turn.queued.run.messageProvider,
-    }),
-    usage: accounting.usage,
-    provider: accounting.providerUsed,
-    model: accounting.modelUsed,
-    preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
-    replyUsageState: accounting.replyUsageState,
-  });
+  const completedSourceUsageFooter =
+    sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" && completedSourceDelivery;
+  const responseUsageLine =
+    payloads.length > 0 || completedSourceUsageFooter
+      ? await resolveResponseUsageLine({
+          preparePricing: accounting.preparePricing,
+          config: turn.config,
+          sessionRaw: turn.session.current()?.responseUsage,
+          channel: resolveOriginMessageProvider({
+            originatingChannel: turn.queued.originatingChannel,
+            provider: turn.queued.run.messageProvider,
+          }),
+          usage: accounting.usage,
+          provider: accounting.providerUsed,
+          model: accounting.modelUsed,
+          preserveUserFacingSessionState: accounting.preserveUserFacingSessionState,
+          replyUsageState: accounting.replyUsageState,
+        })
+      : undefined;
   let sourceUsageFooter: ReplyPayload | undefined;
   if (responseUsageLine) {
-    if (
-      sourcePolicy.sourceReplyDeliveryMode === "message_tool_only" &&
-      hasCompletedSourceReplyDeliveryEvidence(result)
-    ) {
+    if (completedSourceUsageFooter) {
       sourceUsageFooter = markReplyPayloadForSourceSuppressionDelivery({
         text: responseUsageLine,
         isStatusNotice: true,
