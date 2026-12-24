@@ -2495,8 +2495,11 @@ that mandatory join cannot be abandoned at the append deadline.
 
 Periodic incremental vacuum uses the same write-admission boundary, so it can
 service reclamation approval before taking the writer lock. Each connection starts
-with eight-page units and adjusts toward a 25 ms hold target, growing at most twice
-per unit up to 512 pages. The scheduling estimate expires with the connection.
+with eight-page units and adjusts toward a 100 ms hold target, growing at most twice
+per unit up to 512 pages. The measured hold is the vacuum transaction plus the
+checkpoint that follows it. A slow disk sync costs much the same at any size, so it
+cannot push the size below 128 pages. The scheduling estimate expires with the
+connection.
 Periodic maintenance retains its 512-page total budget per tick, reacquiring
 admission between units; passive checkpoints remain outside the write transaction.
 
@@ -2504,6 +2507,11 @@ The WAL owner supplies one checkpoint-before-vacuum operation for periodic,
 reclamation, and archive maintenance. An incomplete checkpoint skips vacuum.
 Each unit releases at most 512 pages and uses zero busy timeout for online lock
 admission; checkpoint frame copying itself is not bounded by that page limit.
+Before session page reclamation asks for the writer, a WAL of at least 1 MiB is copied
+and synced with `PASSIVE` checkpoints on a separate worker connection. Writers keep
+running, and the time limit for the reclamation starts afterwards. A flush that fails,
+or finds another checkpoint running, is logged and leaves that work to the checkpoint
+under the writer.
 Archive pruning drains its initially observed free pages in these units and stops
 before deleting archives when checkpointing is incomplete. Its outcome records
 completion, checkpoint facts, and physical bytes before and after. Budget cleanup

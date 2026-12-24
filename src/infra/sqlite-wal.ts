@@ -27,6 +27,7 @@ import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.j
 import { schemaAdmission } from "./sqlite-schema-admission.js";
 import {
   createSqliteWalCheckpoint,
+  enableMacosCheckpointFullfsync,
   type SqliteWalCheckpointMode,
   type SqliteWalCheckpointOptions,
   type SqliteWalCheckpointSnapshot,
@@ -287,15 +288,6 @@ export function enableSqliteWalJournalMode(
       setSqliteBusyTimeout(db, retryTimeoutMs);
     }
   }
-}
-
-function enableMacosCheckpointFullfsync(db: DatabaseSync): void {
-  if (process.platform !== "darwin") {
-    return;
-  }
-  try {
-    db.exec("PRAGMA checkpoint_fullfsync = 1;");
-  } catch {}
 }
 
 function refuseUnsupportedFilesystem(options: SqliteWalMaintenanceOptions): never {

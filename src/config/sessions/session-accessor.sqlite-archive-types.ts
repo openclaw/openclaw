@@ -219,6 +219,7 @@ export type SqliteArchiveOneShotWorkerData = (
       sourceStorePath: string;
       trajectoryDirectory?: string;
     }
+  | { operation: "flush-wal"; databasePath: string }
 ) & { type: "sqlite-transcript-archive-v2" };
 
 export type SqliteArchiveSessionRequest = SqliteArchiveOperation & {

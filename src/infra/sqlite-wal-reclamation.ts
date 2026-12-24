@@ -8,7 +8,9 @@ import type {
   SqliteWalCheckpointSnapshot,
 } from "./sqlite-wal-checkpoint.js";
 
-const VACUUM_UNIT_TARGET_MS = 25;
+const VACUUM_UNIT_TARGET_MS = 100;
+const VACUUM_UNIT_INITIAL_PAGES = 8;
+const VACUUM_UNIT_SHRINK_FLOOR_PAGES = 128;
 const vacuumPageBudgets = new WeakMap<DatabaseSync, number>();
 
 export type SqliteWalReclamationOptions = {
@@ -121,13 +123,16 @@ export function reclaimSqliteWalFreePages(
     if (!Number.isSafeInteger(before) || before <= 0) {
       return result;
     }
-    const pages = Math.min(vacuumPageBudgets.get(database) ?? 8, before, options.maxPages ?? 512);
+    const pages = Math.min(
+      vacuumPageBudgets.get(database) ?? VACUUM_UNIT_INITIAL_PAGES,
+      before,
+      options.maxPages ?? 512,
+    );
     if (!Number.isSafeInteger(pages) || pages <= 0) {
       throw new Error("SQLite page reclamation requires a positive integer page limit");
     }
     const startedAt = performance.now();
     let entered = false;
-    let completed = false;
     try {
       runSqliteImmediateTransactionSync(
         database,
@@ -146,31 +151,30 @@ export function reclaimSqliteWalFreePages(
           operationLabel: "incremental-vacuum",
         },
       );
-      completed = true;
     } catch (error) {
       if (entered || !isSqliteLockError(error)) {
         throw error;
       }
       return result;
     } finally {
-      const elapsedMs = performance.now() - startedAt;
-      result.vacuumMs += elapsedMs;
-      if (completed) {
-        vacuumPageBudgets.set(
-          database,
-          Math.max(
-            1,
-            Math.min(
-              512,
-              pages * 2,
-              Math.floor((pages * VACUUM_UNIT_TARGET_MS) / Math.max(elapsedMs, 0.001)),
-            ),
-          ),
-        );
-      }
+      result.vacuumMs += performance.now() - startedAt;
     }
     options.afterCommit?.();
-    if (checkpoint()) {
+    const checkpointMsBefore = result.checkpointMs;
+    const checkpointed = checkpoint();
+    const unitMs = result.vacuumMs + result.checkpointMs - checkpointMsBefore;
+    vacuumPageBudgets.set(
+      database,
+      Math.min(
+        512,
+        pages * 2,
+        Math.max(
+          VACUUM_UNIT_SHRINK_FLOOR_PAGES,
+          Math.floor((pages * VACUUM_UNIT_TARGET_MS) / Math.max(unitMs, 0.001)),
+        ),
+      ),
+    );
+    if (checkpointed) {
       result.remainingFreePages = readSqliteFreePageCount(database, result);
     }
     return result;

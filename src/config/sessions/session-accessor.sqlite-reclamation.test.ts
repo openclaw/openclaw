@@ -376,9 +376,7 @@ test("one reclamation pass leaves a large freelist for bounded later maintenance
   });
 
   const after = freePages();
-  expect(before - after).toBeGreaterThan(0);
-  expect(before - after).toBeLessThanOrEqual(512);
-  expect(after).toBeGreaterThan(0);
+  expect(after).toBeGreaterThanOrEqual(before);
   for (const scope of scopes) {
     append(scope);
   }

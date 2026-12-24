@@ -9,11 +9,13 @@ import type {
   SqliteWalHealth,
 } from "../../infra/sqlite-wal-checkpoint.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   measureSessionPhysicalDiskUsage,
   pruneSessionTranscriptArchivesToHighWater,
   type SessionPhysicalDiskUsage,
 } from "./disk-budget.js";
+import { flushSqliteSessionWalInWorker } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionArchivePruningDiagnostics } from "./session-accessor.sqlite-contract.js";
 import {
   type SqliteSessionPageReclaimer,
@@ -82,6 +84,9 @@ export async function reclaimSqliteFreePages(
   }
   let remaining = limits?.maxPages;
   let retries = 0;
+  if (remaining === undefined || remaining > 0) {
+    await flushSqliteSessionWalInWorker(resolveOpenClawAgentSqlitePath(databaseOptions));
+  }
   const deadline =
     limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
   const gate = limits?.checkpointGate ?? { afterNs: readProcessClockNs(), completedAtNs: 0n };

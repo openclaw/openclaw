@@ -166,6 +166,33 @@ function checkpoint(database: DatabaseSync, mode: SqliteWalCheckpointMode) {
 
 export class SqliteWalCheckpointBusyError extends Error {}
 
+export function enableMacosCheckpointFullfsync(db: DatabaseSync): void {
+  if (process.platform !== "darwin") {
+    return;
+  }
+  try {
+    db.exec("PRAGMA checkpoint_fullfsync = 1;");
+  } catch {}
+}
+
+const SQLITE_WAL_FLUSH_MAX_PASSES = 5;
+
+// SQLite skips the database sync when a commit lands during a PASSIVE copy; repeat to cover it.
+export function flushSqliteWal(database: DatabaseSync): void {
+  enableMacosCheckpointFullfsync(database);
+  let flushedFrames = 0;
+  for (let pass = 0; pass < SQLITE_WAL_FLUSH_MAX_PASSES; pass++) {
+    const { busy, logFrames } = readCheckpointResult(checkpoint(database, "PASSIVE"));
+    if (busy !== 0) {
+      throw new SqliteWalCheckpointBusyError("Another SQLite checkpoint is running");
+    }
+    if (logFrames === flushedFrames) {
+      return;
+    }
+    flushedFrames = logFrames;
+  }
+}
+
 export function truncateSqliteWal(database: DatabaseSync, sqlitePath: string): void {
   const row = checkpoint(database, "TRUNCATE");
   const busy = readFiniteSqliteNumber(row?.busy ?? (row ? Object.values(row)[0] : undefined));

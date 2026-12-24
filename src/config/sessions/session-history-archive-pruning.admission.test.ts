@@ -11,6 +11,7 @@ import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
+import { createSqliteWalReclamationResult } from "../../infra/sqlite-wal-reclamation.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as workerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { drainAgentDatabaseResources } from "../../state/openclaw-agent-db-resources.js";
@@ -533,6 +534,27 @@ it("admits queued foreground writes before the next archive page reclaim pass", 
       },
     ),
   );
+});
+
+it("flushes a large log before page cleanup asks for the writer or starts its time limit", async () => {
+  const options = { agentId: "main", env: state.env };
+  const database = openOpenClawAgentDatabase(options);
+  expect(database.walMaintenance.checkpoint()).toBe(true);
+  database.db.exec("PRAGMA wal_autocheckpoint = 0");
+  const bytes = 4 * 1024 * 1024;
+  database.db
+    .prepare(
+      "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('flush', 'padding', zeroblob(?), 1)",
+    )
+    .run(bytes);
+  expect(fs.statSync(database.path).size).toBeLessThan(bytes);
+  const reclaimPages = vi.fn(async (_maxPages?: number, deadline?: number) => {
+    expect(fs.statSync(database.path).size).toBeGreaterThan(bytes);
+    expect(deadline! - performance.now()).toBeGreaterThan(900);
+    return createSqliteWalReclamationResult();
+  });
+  await own(reclaimSqliteFreePages(options, undefined, { reclaimPages, maxElapsedMs: 1_000 }));
+  expect(reclaimPages).toHaveBeenCalledOnce();
 });
 
 it("bounds broker page reclamation and stops when its owner is revoked between units", async () => {
