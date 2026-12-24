@@ -7,7 +7,7 @@ import type { AuthProfileCredential, AuthProfileSecretsStore } from "./types.js"
 export type AuthProfileAuthorizationLifetimes = Record<string, string>;
 type AuthorizationWriteIntent =
   | { kind: "replace" }
-  | { kind: "refresh"; previous: AuthProfileCredential };
+  | { kind: "refresh"; previous: AuthProfileCredential | undefined };
 type WriteIntent = AuthorizationWriteIntent & { used: boolean };
 export type AuthProfileAuthorizationWriteIntents = Array<{
   profileId: string;
@@ -40,7 +40,7 @@ export function copyAuthProfileAuthorizationInheritance(source: object, target: 
 
 /** Only refresh-owner CAS producers carry continuity; a supplied JSON field cannot grant it. */
 export function continueAuthProfileAuthorization<T extends AuthProfileCredential>(
-  previous: AuthProfileCredential,
+  previous: AuthProfileCredential | undefined,
   next: T,
 ): T {
   intents.set(next, { kind: "refresh", previous: structuredClone(previous), used: false });
@@ -87,7 +87,7 @@ export function restoreAuthProfileAuthorizationWriteIntents(
   captured: AuthProfileAuthorizationWriteIntents,
 ): void {
   for (const { profileId, inherited, intent } of captured) {
-    if (inherited && intent.kind === "refresh") {
+    if (inherited && intent.kind === "refresh" && intent.previous) {
       continueAuthProfileAuthorizationInheritance(profiles, profileId, intent.previous);
     } else if (!inherited && Object.hasOwn(profiles, profileId)) {
       intents.set(profiles[profileId]!, { ...intent, used: false });

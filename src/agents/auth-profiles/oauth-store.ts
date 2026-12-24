@@ -20,6 +20,7 @@ import {
 import type { OAuthRefreshPeerClaim } from "./oauth-refresh-peers.js";
 import {
   hasMatchingOAuthIdentity,
+  hasOAuthIdentity,
   isSafeOAuthPostClaimSettlement,
   selectNewerMainOAuthCredential,
 } from "./oauth-shared.js";
@@ -152,7 +153,14 @@ async function resolveAuthoritativeSharedOAuthCredentialUnderLock(params: {
       if (existing?.type === "oauth" && !acceptAuthoritative(existing)) {
         return false;
       }
-      store.profiles[params.profileId] = { ...params.candidate };
+      const next = { ...params.candidate };
+      store.profiles[params.profileId] =
+        !existing ||
+        (existing.type === "oauth" &&
+          existing.authFlow === next.authFlow &&
+          hasOAuthIdentity(existing))
+          ? continueAuthProfileAuthorization(existing, next)
+          : next;
       validatedAuthoritative = true;
       return true;
     },
