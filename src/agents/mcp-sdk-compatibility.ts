@@ -30,13 +30,6 @@ export class McpSdkCompatibilityError extends Error {
   }
 }
 
-/**
- * Some MCP servers (e.g. AWeber) send `mimeType` on text content blocks.
- * Neither v1 nor v2 TextContent Zod schemas declare mimeType, so Zod strips
- * it during safeParse, but preservesWireFields detects the mismatch.
- * Tolerate a string mimeType on text content blocks by removing it before
- * validation. Non-string mimeType values still fail validation normally.
- */
 function normalizeTextContentMimeType(value: unknown): unknown {
   if (isRecord(value) && Array.isArray(value.content)) {
     const hasTextMimeType = value.content.some(
