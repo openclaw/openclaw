@@ -63,6 +63,7 @@ export function createProviderModelSelection(options: {
       authProviderId: string | undefined,
       activating: boolean,
       verifiedModelRef: string | undefined,
+      free: boolean,
     ) {
       const available = (model: ModelCatalogEntry) =>
         canonicalModelAuthProviderId(model.provider) === authProviderId &&
@@ -76,7 +77,8 @@ export function createProviderModelSelection(options: {
         // The dialog already offers a chat with this model. Add the picker beside that
         // button instead of swapping the button's action under the pointer.
         choosing ||= Boolean(retained);
-        select(retained);
+        // A free start works even if this list omits its model, and the list may only have paid ones.
+        select(retained ?? (free ? selected : undefined));
         return;
       }
       select(

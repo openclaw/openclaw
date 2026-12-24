@@ -117,6 +117,7 @@ export async function runManualStage(params: {
         prompter,
         includeSkip: true,
         assistantVisibleOnly: false,
+        includeFreeStart: true,
         additionalGroups,
         config: params.config,
         workspaceDir: params.workspace,

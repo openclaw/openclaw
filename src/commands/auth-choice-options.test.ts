@@ -51,6 +51,22 @@ describe("buildAuthChoiceOptions", () => {
     resolveProviderSetupFlowContributions.mockReset();
   });
 
+  it("offers a free start only in setup, which keeps it apart from saved accounts", () => {
+    resolveProviderSetupFlowContributions.mockReturnValue([
+      groupedFlow("router", "router-api-key", "Router API key", "Router"),
+      groupedFlow("router", "router-free", "Router free models", "Router", {
+        onboardingFree: true,
+      }),
+    ]);
+    const values = (includeFreeStart?: boolean) =>
+      requireChoiceGroup(
+        buildAuthChoiceGroups({ includeSkip: false, includeFreeStart }).groups,
+        "router",
+      ).options.map((option) => option.value);
+    expect(values()).toEqual(["router-api-key"]);
+    expect(values(true)).toEqual(["router-api-key", "router-free"]);
+  });
+
   it("offers a detected-only provider after detection", () => {
     resolveProviderSetupFlowContributions.mockReturnValue([
       groupedFlow("native", "native-local", "Native local model", "Native", {

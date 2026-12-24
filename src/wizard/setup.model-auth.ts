@@ -213,6 +213,7 @@ export async function runSetupModelAuthStep(params: {
       authChoice = await promptAuthChoiceGrouped!({
         prompter,
         includeSkip: true,
+        includeFreeStart: true,
         config: nextConfig,
         workspaceDir: target.workspaceDir,
         allowKeepCurrentProvider: true,
@@ -324,12 +325,13 @@ export async function runSetupModelAuthStep(params: {
     prompter.disableBackNavigation?.();
     const agentScopedModels = nextConfig.agents?.ownership === "explicit";
     let authResult: PreparedAuthChoiceResult;
+    let startsFree = false;
     try {
       assertCurrent?.();
       const selectedAuthChoice = authChoice;
       // Keeping the current model would check a possibly paid model with the free sign-in, so a
       // free choice returns its model to be selected for this agent below.
-      const startsFree =
+      startsFree =
         resolveManifestProviderAuthChoice(selectedAuthChoice, {
           config: nextConfig,
           workspaceDir: target.workspaceDir,
@@ -417,10 +419,11 @@ export async function runSetupModelAuthStep(params: {
       resolvePreferredProviderForAuthChoice,
     });
     const shouldPromptModelSelection =
-      authChoiceFromPrompt ||
-      (authChoiceModelSelectionPolicy.promptWhenAuthChoiceProvided &&
-        (!params.preserveExistingModelSelection ||
-          !authChoiceModelSelectionPolicy.allowKeepCurrent));
+      !startsFree &&
+      (authChoiceFromPrompt ||
+        (authChoiceModelSelectionPolicy.promptWhenAuthChoiceProvided &&
+          (!params.preserveExistingModelSelection ||
+            !authChoiceModelSelectionPolicy.allowKeepCurrent)));
     if (shouldPromptModelSelection) {
       const modelSelection = await promptDefaultModel({
         config: nextConfig,

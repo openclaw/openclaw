@@ -374,12 +374,12 @@ describe("models.authLogin ownership", () => {
   });
 
   it.each([
-    ["signs in the first time", {}, undefined],
-    ["checks the account it already saved", {}, "fixture-device"],
-    ["signs in again once that account was refused", { signInRejected: true }, "fixture-device"],
-    ["never takes over an account from another sign-in", {}, "fixture-key"],
-  ])("leaves a free start to setup, which %s", async (_case, usage, authChoice) => {
-    const reuses = authChoice === "fixture-device" && !("signInRejected" in usage);
+    ["signs in the first time", false, undefined],
+    ["checks the account it already saved", false, "fixture-device"],
+    ["signs in again once that account was refused", true, "fixture-device"],
+    ["never takes over an account from another sign-in", false, "fixture-key"],
+  ])("leaves a free start to setup, which %s", async (_case, signInRejected, authChoice) => {
+    const reuses = authChoice === "fixture-device" && !signInRejected;
     hooks.store.mockResolvedValue({
       version: 1,
       profiles: {
@@ -400,7 +400,7 @@ describe("models.authLogin ownership", () => {
             : {}),
         },
       },
-      usageStats: { "fixture:setup-1": usage },
+      usageStats: { "fixture:setup-1": signInRejected ? { signInRejected } : {} },
     });
     const { h } = browserHarness({
       origin: publishedOrigin.origin,

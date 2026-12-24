@@ -116,6 +116,7 @@ export function createModelProviderLogin(options: {
         signIn.authProviderId,
         signIn.mode === "activate",
         verifiedModelRef,
+        signIn.free,
       ),
   });
   const view = projectSource(null, {

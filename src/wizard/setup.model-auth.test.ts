@@ -318,6 +318,7 @@ describe("runSetupModelAuthStep", () => {
       { defaults: { model: "openai/shared" }, entries: { ops: { model: "openrouter/auto" } } },
     ],
   ])("selects the free model for an agent whose model is in %s", async (_case, agents) => {
+    promptAuthChoiceGrouped.mockResolvedValueOnce("openrouter-free");
     resolveManifestProviderAuthChoice.mockReturnValueOnce({
       pluginId: "openrouter",
       providerId: "openrouter",
@@ -331,8 +332,11 @@ describe("runSetupModelAuthStep", () => {
       ...candidate(config),
       agentModelOverride: "openrouter/free",
     });
-    const result = await runStep({ config, opts: { authChoice: "openrouter-free" } });
+    const result = await runStep({ config });
+    expectCall(promptAuthChoiceGrouped, { includeFreeStart: true });
     expectCall(applyAuthChoice, { setDefaultModel: false });
+    // The person already chose the free model; the picker would offer paid ones.
+    expect(promptDefaultModel).not.toHaveBeenCalled();
     expect(resolveAgentEffectiveModelPrimary(result.config, "ops")).toBe("openrouter/free");
     if (agents.defaults.model === "openai/shared") {
       expect(result.config.agents?.defaults?.model).toBe("openai/shared");

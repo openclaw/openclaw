@@ -165,9 +165,10 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
 });
 
 it.each([
-  ["named", "Example Free"],
-  ["not named yet", undefined],
-])("offers a chat with the free model it verified (%s)", async (_case, modelName) => {
+  ["named", "Example Free", true],
+  ["not named yet", undefined, true],
+  ["missing from the model list", "Example Free", false],
+])("offers a chat with the free model it verified (%s)", async (_case, modelName, listed) => {
   const { context, request, answer } = startHarness();
   const originalRequest = request.getMockImplementation()!;
   // Some providers list model IDs that already start with the provider's own name.
@@ -181,7 +182,12 @@ it.each([
   let signedIn = false;
   request.mockImplementation(async (method, ...args) =>
     method === "models.list" && signedIn
-      ? { models: [model("auto", "Example Auto", true), model("free", "Example Free")] }
+      ? {
+          models: [
+            model("auto", "Example Auto", true),
+            ...(listed ? [model("free", "Example Free")] : []),
+          ],
+        }
       : originalRequest(method, ...args),
   );
   const create = vi.fn(async () => null);
@@ -198,10 +204,15 @@ it.each([
       status: "done",
       modelActivation: { modelRef: "example/free", ...(modelName ? { modelName } : {}) },
     });
-    // The picker appears once the model list has loaded.
-    await waitForSolid(() =>
-      expect(page.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull(),
-    );
+    // The picker, or the button that opens it, appears once the model list has loaded.
+    await waitForSolid(() => {
+      const done = page.querySelector(".model-setup-wizard")!;
+      if (listed) {
+        expect(done.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull();
+      } else {
+        expect(done.textContent).toContain("Choose a model");
+      }
+    });
     expect(startChat()?.textContent).toBe("Start a new chat with Example Free");
     startChat()!.click();
     await waitForSolid(() =>
