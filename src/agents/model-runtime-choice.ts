@@ -60,7 +60,7 @@ export async function prepareModelChoice(params: {
   resolvedRef?: ModelRef;
   fallbacks?: string[];
 }): Promise<PreparedModelChoice> {
-  const { withPreparedModelCatalogOwner, materializePreparedModelCatalogOwner } =
+  const { withPublishedPreparedModelCatalogOwner, materializePreparedModelCatalogOwner } =
     await loadPreparedModelCatalog();
   const { resolveModelAsync } = await loadModelResolver();
   const {
@@ -78,7 +78,7 @@ export async function prepareModelChoice(params: {
   const { resolveModelCandidateChain } = await loadModelFallbackCandidates();
   const { resolveProviderIdForAuth } = await loadProviderAuthAliases();
   const { withPluginRuntimeGenerationScope } = await loadPluginGenerationScope();
-  return await withPreparedModelCatalogOwner(
+  return await withPublishedPreparedModelCatalogOwner(
     {
       config: params.cfg,
       agentId: params.agentId,
