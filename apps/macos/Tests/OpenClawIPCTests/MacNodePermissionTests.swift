@@ -50,6 +50,44 @@ struct MacNodePermissionTests {
         }
     }
 
+    @Test func `per-app access admits only clicks that Peekaboo can deliver through Accessibility`() async throws {
+        let services = MacNodeRuntimeTests.MainActorServicesProbe()
+        services.permissionStates = [.eventPosting: .denied]
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true },
+            computerControlProvider: { .peekaboo })
+        let cases: [(OpenClawComputerActParams, Bool)] = [
+            (.init(action: .listWindows), true),
+            (.init(action: .getWindowState, windowRef: "w"), true),
+            (.init(action: .leftClick, windowRef: "w", elementRef: "7", observationId: "s"), true),
+            (.init(action: .rightClick, windowRef: "w", elementRef: "7", observationId: "s"), true),
+            (.init(action: .leftClick, x: 10, y: 20, windowRef: "w", observationId: "s"), true),
+            (.init(action: .rightClick, x: 10, y: 20, windowRef: "w", observationId: "s"), false),
+            (.init(action: .doubleClick, windowRef: "w", elementRef: "7", observationId: "s"), false),
+            (
+                .init(
+                    action: .leftClick,
+                    windowRef: "w",
+                    elementRef: "7",
+                    observationId: "s",
+                    deliveryMode: .foreground),
+                false),
+        ]
+        for (params, scoped) in cases {
+            let json = try #require(String(bytes: JSONEncoder().encode(params), encoding: .utf8))
+            let response = await runtime.handleInvoke(BridgeInvokeRequest(
+                id: params.action.rawValue, command: "computer.act", paramsJSON: json))
+            if #available(macOS 27, *), scoped {
+                #expect(response.ok)
+                #expect(services.receivedParams == params)
+            } else {
+                #expect(response.error?.details?.capabilities == ["eventPosting"])
+            }
+        }
+    }
+
     @Test func `possible stale Accessibility still requests first-use registration`() {
         #expect(PermissionManager.accessibilityMissingState(
             .accessibilityGrantMayBeStale, requestAttempted: false) == .notDetermined)
