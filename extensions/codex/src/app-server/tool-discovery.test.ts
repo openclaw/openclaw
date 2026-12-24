@@ -5,6 +5,7 @@ import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures
 import { createModelFixture } from "./model-fixture.test-support.js";
 import {
   acquireCodexToolDiscoveryClient,
+  isCodexDefaultProviderOpenAI,
   isCodexModelListedOnConnection,
 } from "./tool-discovery.js";
 
@@ -38,6 +39,21 @@ it.each([true, false])(
 );
 
 describe("same-connection Codex discovery membership", () => {
+  it.each([
+    [{}, true],
+    [{ model_provider: null }, true],
+    [{ model_provider: "openai" }, true],
+    [{ model_provider: "gateway" }, false],
+  ])(
+    "trusts the model catalog only for the OpenAI default provider (%j)",
+    async (config, expected) => {
+      const request = vi.fn().mockResolvedValue({ config });
+      await expect(isCodexDefaultProviderOpenAI({ request, signal })).resolves.toBe(expected);
+      request.mockRejectedValue(new Error("config unavailable"));
+      await expect(isCodexDefaultProviderOpenAI({ request, signal })).resolves.toBe(false);
+    },
+  );
+
   it("paginates only the supplied request and compares native model, including hidden rows", async () => {
     const request = vi
       .fn()

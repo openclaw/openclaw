@@ -42,6 +42,7 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import * as sharedClient from "./shared-client.js";
 import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
 
 function callTool(
@@ -129,11 +130,16 @@ it.each([
   { turn: "policy-restricted", listed: true, deferred: true },
   { turn: "policy-restricted", listed: false, deferred: false },
   { turn: "collector", listed: true, deferred: true },
+  { turn: "custom provider", listed: true, deferred: false },
+  { turn: "custom default provider", listed: true, deferred: false },
 ])(
   "keeps tools callable with same-connection discovery ($turn, listed: $listed)",
   async ({ turn, listed, deferred }) => {
     const params = createTestParams();
     const harness = createStartedThreadHarness(async (method) => {
+      if (method === "config/read" && turn === "custom default provider") {
+        return { config: { model_provider: "gateway" }, origins: {}, layers: [] };
+      }
       if (method === "model/list") {
         return { data: listed ? [createModelFixture(params.modelId)] : [], nextCursor: null };
       }
@@ -150,6 +156,8 @@ it.each([
       harness,
       pluginHarnessToolPolicyRestricted: true,
       swarmCollector: turn === "collector",
+      ...(turn === "custom provider" ? { provider: "gateway" } : {}),
+      ...(turn === "custom default provider" ? { provider: "codex" } : {}),
       clock: true,
     });
     await run.waitForTurnAccepted();
@@ -176,6 +184,27 @@ it.each([
     expect(tool.execute).toHaveBeenCalledOnce();
   },
 );
+
+it("releases the startup client when preparation fails after discovery", async () => {
+  using release = vi.spyOn(sharedClient, "releaseLeasedSharedCodexAppServerClient");
+  const params = Object.assign(createTestParams(), {
+    runtimePlan: createCodexRuntimePlanFixture(),
+    pluginHarnessToolPolicyRestricted: true,
+  });
+  const harness = createStartedThreadHarness(async (method) =>
+    method === "model/list"
+      ? { data: [createModelFixture(params.modelId)], nextCursor: null }
+      : undefined,
+  );
+  setCodexTestToolFactory(params, () => {
+    throw new Error("tool preparation failed");
+  });
+  setCodexTestModelSupportsTools(params, true);
+  onTestFinished(await bindProductionHarnessHostCapabilitiesForTest(params));
+  await expect(runCodexAppServerAttempt(params)).rejects.toThrow("tool preparation failed");
+  expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(1);
+  expect(release).toHaveBeenCalledExactlyOnceWith(harness.client);
+});
 
 it("does not read the model catalog for unrestricted searchable turns", async () => {
   const { harness, run } = await startTool(createRuntimeDynamicTool("lookup_record"));
@@ -787,7 +816,6 @@ it("re-evaluates discovery on startup client replacement and falls back to direc
       return { data: [createModelFixture(params.modelId)], nextCursor: null };
     }
     if (method === "configRequirements/read") {
-      // Fault at startup admission, before native registration or inference.
       throw new CodexThreadClientReplacementError();
     }
     return undefined;

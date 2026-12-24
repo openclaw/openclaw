@@ -72,7 +72,6 @@ function createInput(params?: {
     },
     agentDir: "/tmp/openclaw-agent",
     sessionAgentId: "main",
-    // Exercise prewarm independently of the catalog's awaited startup lease.
     pluginConfig: { appServer: { enabled: true }, codexDynamicToolsLoading: "direct" },
     startupAuthProfileId: "profile-1",
     startupClientAuthProfileId: "profile-1",

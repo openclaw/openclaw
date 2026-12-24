@@ -51,6 +51,7 @@ import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 import {
   acquireCodexToolDiscoveryClient,
   createCodexToolDiscoveryRequest,
+  isCodexDefaultProviderOpenAI,
   isCodexModelListedOnConnection,
 } from "./tool-discovery.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
@@ -422,7 +423,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     }
     const hookChannelId = resolveCodexAppServerHookChannelId(params, sandboxSessionKey);
     preDynamicStartupStages.mark("context-engine-support");
-    if (
+    const discoverySelection =
       !nativeToolSurfaceEnabled &&
       !usesSupervisionConnection &&
       !mutable.startupBinding?.preserveNativeModel &&
@@ -434,6 +435,22 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       appServer.connectionClass !== "remote" &&
       resolveCodexDynamicToolsLoading(pluginConfig) === "searchable" &&
       !shouldDisableCodexToolSearchForModel(effectiveRuntimeModelId)
+        ? await resolveCodexAppServerThreadModelSelection({
+            homeScope: appServer.start.homeScope,
+            provider: runtimeParams.provider,
+            model: effectiveRuntimeModelId,
+            binding: mutable.startupBinding,
+            authProfileId: runtimeParams.authProfileId,
+            authProfileStore: runtimeParams.authProfileStore,
+            agentDir,
+            config: params.config,
+          })
+        : undefined;
+    connection.assertCurrent();
+    if (
+      discoverySelection &&
+      (discoverySelection.modelProvider === undefined ||
+        discoverySelection.modelProvider === "openai")
     ) {
       const assertDiscoveryCurrent = () => {
         connection.assertCurrent();
@@ -459,26 +476,18 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       toolDiscoveryClient = { ...lease, modelListedOnConnection: false };
       const { client } = lease;
       connection.assertCurrent();
-      const selection = await resolveCodexAppServerThreadModelSelection({
-        homeScope: appServer.start.homeScope,
-        provider: runtimeParams.provider,
-        model: effectiveRuntimeModelId,
-        binding: mutable.startupBinding,
-        authProfileId: runtimeParams.authProfileId,
-        authProfileStore: runtimeParams.authProfileStore,
-        agentDir,
-        config: params.config,
-      });
-      toolDiscoveryClient.modelListedOnConnection = await isCodexModelListedOnConnection({
+      const discovery = {
         request: createCodexToolDiscoveryRequest({
           client,
           signal: runAbortController.signal,
           timeoutMs: appServer.requestTimeoutMs,
           assertCurrent: assertDiscoveryCurrent,
         }),
-        model: selection.model,
         signal: runAbortController.signal,
-      });
+      };
+      toolDiscoveryClient.modelListedOnConnection =
+        (await isCodexDefaultProviderOpenAI(discovery)) &&
+        (await isCodexModelListedOnConnection({ ...discovery, model: discoverySelection.model }));
       connection.assertCurrent();
     }
     handedOff = true;

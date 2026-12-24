@@ -2,6 +2,7 @@ import { closeCodexStartupClientBestEffort } from "./attempt-client-cleanup.js";
 import { withCodexStartupTimeout } from "./attempt-timeouts.js";
 import type { CodexAppServerClient } from "./client.js";
 import { listAllCodexAppServerModels, DEFAULT_MODEL_DISCOVERY_TIMEOUT_MS } from "./models.js";
+import type { CodexConfigReadResponse } from "./protocol.js";
 import { requestCodexAppServerClientJson } from "./request.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
 import {
@@ -12,6 +13,23 @@ import {
   type CodexAppServerClientFactory,
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
+
+export async function isCodexDefaultProviderOpenAI(params: {
+  request: CodexAppServerScopedRequest;
+  signal: AbortSignal;
+}): Promise<boolean> {
+  try {
+    const { config } = await params.request<CodexConfigReadResponse>({
+      method: "config/read",
+      requestParams: { includeLayers: false },
+    });
+    params.signal.throwIfAborted();
+    return (config.model_provider ?? "openai") === "openai";
+  } catch {
+    params.signal.throwIfAborted();
+    return false;
+  }
+}
 
 export async function isCodexModelListedOnConnection(params: {
   request: CodexAppServerScopedRequest;

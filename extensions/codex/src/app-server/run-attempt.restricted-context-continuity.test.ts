@@ -47,8 +47,6 @@ function restrictedHarness(threadId = "thread-1", previousThread?: string, cwd?:
   );
 }
 
-// Mirrors thread-lifecycle-adoption.ts: the previous owner's unload confirmation is
-// bounded at 10s before the replacement client resumes (#191830).
 const CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS = 10_000;
 
 setupRunAttemptTestHooks();
@@ -69,7 +67,6 @@ it.each(["changed", "failed", "rejected"])(
     };
     const assemble = vi.fn(async () => prepared);
     if (reassembly === "rejected") {
-      // A prior ordinary assembly failure leaves a compatible, unprojected binding.
       assemble.mockRejectedValue(new Error("initial assembly unavailable"));
     }
     params.contextEngine = createContextEngine({ assemble });
