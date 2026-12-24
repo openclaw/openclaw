@@ -59,8 +59,12 @@ export async function commitBackgroundPayloadsToSession(
   let replies = params.payloads;
   if (webchatReply?.prepareFinal) {
     const prepared: ReplyPayload[] = [];
+    params.assertCurrent?.();
+    params.signal?.throwIfAborted();
     for (const payload of params.payloads) {
       const reply = await webchatReply.prepareFinal(payload);
+      params.assertCurrent?.();
+      params.signal?.throwIfAborted();
       if (reply) {
         prepared.push(reply);
       }

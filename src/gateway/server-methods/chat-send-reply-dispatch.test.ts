@@ -519,6 +519,27 @@ describe("createChatSendReplyDispatch", () => {
     expect(markBlocked).not.toHaveBeenCalled();
   });
 
+  it("stops preparing a moved reply when Stop arrives during a plugin hook", async () => {
+    const controller = new AbortController();
+    const stopped = new Error("Stopped");
+    const prepareFinal = vi.fn(async () => {
+      controller.abort(stopped);
+      return null;
+    });
+    await expect(
+      commitBackgroundPayloadsToSession({
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        config: {},
+        webchatReply: { requesterContext: { Surface: "webchat" }, prepareFinal },
+        payloads: [{ text: "First" }, { text: "Second" }],
+        idempotencyKey: "chat:background:stopped",
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(stopped);
+    expect(prepareFinal).toHaveBeenCalledTimes(1);
+  });
+
   it("saves only the projected reply with its image and downloadable document after a move", async () => {
     await withReplyTranscript(async ({ dispatch, scope, runId, inputId }, state) => {
       const mediaUrl = await writeMedia(state.statePath("media", "chart.png"));
