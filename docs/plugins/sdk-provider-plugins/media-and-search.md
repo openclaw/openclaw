@@ -61,11 +61,19 @@ merge a nested value such as voice settings.
 
     If a model embeds images or audio into the same space as text, return them
     from `mediaModalities({ model })` (for example `["image", "audio"]`), and
-    send `inline-data` parts of `EmbeddingInput` in the request. Omitting media
-    capability means text only. Memory rejects unsupported configured modalities
-    unless the user sets `memory.search.multimodal.allowPartial`. The
+    send `inline-data` parts of `EmbeddingInput` in the request. `model` is the
+    configured model, not a local file path. Local adapters can use the optional
+    second argument, `{ config, local }`, to resolve the same file as `create`.
+    Omitting media capability means text only. Memory rejects unsupported
+    modalities unless the user sets `memory.search.multimodal.allowPartial`.
+    The adapter receives only supported, requested `mediaModalities` at creation. The
     `supportsMultimodalEmbeddings({ model })` boolean is deprecated; `true`
     counts as image and audio.
+
+    The transport from `getEmbeddingProvider("openai-compatible")` accepts
+    `openAICompatibleMedia: { model, serialize }` on `create`. It uses this model
+    for batches containing inline data and calls `serialize` only for those inputs.
+    Text-only batches use the normal model.
 
     OpenAI-compatible endpoints can use `createRemoteEmbeddingProvider`
     from `openclaw/plugin-sdk/memory-core-host-engine-embeddings`. Its optional

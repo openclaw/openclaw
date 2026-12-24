@@ -372,13 +372,15 @@ export async function downloadVerifiedFile(params: {
   }
 }
 
+type ServerLaunch = { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals };
+
 export async function runServerCommand(
   command: string,
   args: string[],
   signal?: AbortSignal,
   timeoutMs = PROBE_TIMEOUT_MS,
   formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
-  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
+  launch?: ServerLaunch,
 ): Promise<string> {
   return await new Promise((resolve, reject) => {
     if (launch) {
@@ -423,11 +425,15 @@ function formatRuntimeDependencyError(error: unknown): Error {
   return formatLlamaServerRuntimeError(error);
 }
 
-function queryServerVersion(command: string, signal?: AbortSignal): Promise<string> {
-  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS);
+export function queryServerVersion(
+  command: string,
+  signal?: AbortSignal,
+  launch?: ServerLaunch,
+): Promise<string> {
+  return runServerCommand(command, ["--version"], signal, VERSION_TIMEOUT_MS, undefined, launch);
 }
 
-function validateServerVersionOutput(command: string, version: string): void {
+export function validateServerVersionOutput(command: string, version: string): void {
   const versionLine = version.split(/\r?\n/u, 1)[0]?.trim() ?? "";
   const match = versionLine.match(/^version: .+ \(build (\d+), commit ([a-f\d]{9})\)$/u);
   const build = match?.[1] ? Number(match[1]) : undefined;

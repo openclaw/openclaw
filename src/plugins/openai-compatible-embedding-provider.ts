@@ -42,6 +42,7 @@ import {
 import type {
   EmbeddingProviderAdapter,
   EmbeddingProviderCreateOptions,
+  EmbeddingProviderCreateResult,
 } from "./embedding-provider-types.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
@@ -513,7 +514,20 @@ async function createOpenAICompatibleEmbeddingClient(
   };
 }
 
-export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
+export type OpenAICompatibleEmbeddingProviderCreateOptions = EmbeddingProviderCreateOptions & {
+  openAICompatibleMedia?: {
+    model: string;
+    serialize: (input: Exclude<EmbeddingInput, string>) => Record<string, unknown>;
+  };
+};
+
+export type OpenAICompatibleEmbeddingProviderAdapter = Omit<EmbeddingProviderAdapter, "create"> & {
+  create: (
+    options: OpenAICompatibleEmbeddingProviderCreateOptions,
+  ) => Promise<EmbeddingProviderCreateResult>;
+};
+
+export const openAICompatibleEmbeddingProviderAdapter: OpenAICompatibleEmbeddingProviderAdapter = {
   id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   transport: "remote",
   resolveIndexModel: normalizeModel,

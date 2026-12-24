@@ -490,10 +490,12 @@ search, including keyword search, pauses until the index is rebuilt.
 
 ### Upgrading local embeddings
 
-New setups use EmbeddingGemma 2 Q8_0 (768 dimensions). Text is the default.
+New setups default to text-only EmbeddingGemma 2 Q8_0 (768 dimensions).
 [Image and audio indexing](/reference/memory-config#multimodal-memory) requires
-a managed loopback preset and downloads a verified 555 MB projector on first use.
-Media runs on a separate CPU worker. Text keeps its configured backend.
+the current managed build and loopback preset. To upgrade, run
+`openclaw models auth login --provider llama-cpp --method local`.
+First use downloads a verified 555 MB projector for a CPU worker.
+Text keeps its backend.
 
 Existing setups without `memory.search.local.modelPath` keep EmbeddingGemma 300M.
 Set that path explicitly for hand-written routers (otherwise treated as 300M)

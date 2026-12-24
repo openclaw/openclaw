@@ -15,9 +15,14 @@ import {
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import type { ConfiguredProviderLocalServiceTarget } from "../agents/provider-local-service-target.js";
 import type { EmbeddingProviderCreateOptions } from "./embedding-provider-types.js";
-import { openAICompatibleEmbeddingProviderAdapter } from "./openai-compatible-embedding-provider.js";
+import {
+  openAICompatibleEmbeddingProviderAdapter,
+  type OpenAICompatibleEmbeddingProviderCreateOptions,
+} from "./openai-compatible-embedding-provider.js";
 
-async function createProvider(options: Partial<EmbeddingProviderCreateOptions> = {}) {
+async function createProvider(
+  options: Partial<OpenAICompatibleEmbeddingProviderCreateOptions> = {},
+) {
   const result = await openAICompatibleEmbeddingProviderAdapter.create({
     config: {},
     provider: "openai-compatible",
@@ -93,7 +98,7 @@ function localProvider(baseUrl: string, options: Partial<EmbeddingProviderCreate
 
 async function providerAt(
   baseUrl: string,
-  overrides: Partial<EmbeddingProviderCreateOptions> = {},
+  overrides: Partial<OpenAICompatibleEmbeddingProviderCreateOptions> = {},
 ) {
   return createProvider({ remote: { baseUrl }, ...overrides });
 }
@@ -154,7 +159,7 @@ const EMBEDDING_ERROR_BOUNDARY_BODY = `${EMBEDDING_ERROR_BOUNDARY_PREFIX}😀${"
 
 async function embeddingFixture(
   serverOptions?: Parameters<typeof startEmbeddingServer>[0],
-  options: Partial<EmbeddingProviderCreateOptions> = {},
+  options: Partial<OpenAICompatibleEmbeddingProviderCreateOptions> = {},
 ) {
   const server = await startEmbeddingServer(serverOptions);
   return {

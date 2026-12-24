@@ -2,7 +2,6 @@ import type { AcquireConfiguredProviderLocalService } from "../agents/provider-l
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import type {
-  EmbeddingInput,
   EmbeddingProvider,
   EmbeddingProviderIndexIdentity,
   EmbeddingProviderRuntime,
@@ -30,11 +29,6 @@ export type EmbeddingProviderCreateOptions = {
   taskType?: string;
   /** Resolved opt-in, after checking the selected model and agent overrides. */
   mediaModalities?: readonly EmbeddingMediaModality[];
-  /** A provider can supply its own inline media format to the compatible transport. */
-  openAICompatibleMedia?: {
-    model: string;
-    serialize: (input: Exclude<EmbeddingInput, string>) => Record<string, unknown>;
-  };
 };
 
 export type EmbeddingProviderCreateResult = {
@@ -56,7 +50,10 @@ export type EmbeddingProviderAdapter = {
   resolveIndexIdentity?: (
     options: EmbeddingProviderCreateOptions,
   ) => EmbeddingProviderIndexIdentity;
-  mediaModalities?: (params: { model: string }) => readonly EmbeddingMediaModality[];
+  mediaModalities?: (
+    params: { model: string },
+    selection?: Pick<EmbeddingProviderCreateOptions, "config" | "local">,
+  ) => readonly EmbeddingMediaModality[];
   create: (options: EmbeddingProviderCreateOptions) => Promise<EmbeddingProviderCreateResult>;
   formatSetupError?: (err: unknown) => string;
 };

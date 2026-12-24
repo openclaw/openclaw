@@ -11,7 +11,9 @@ import {
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
 
-function readIdentityLocalOptions(options: EmbeddingProviderCreateOptions) {
+function readIdentityLocalOptions(
+  options: Pick<EmbeddingProviderCreateOptions, "config" | "local">,
+) {
   const local = options.local ?? {};
   const provider = options.config.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
   return provider?.localService
@@ -53,8 +55,10 @@ export const llamaCppEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: "local",
   defaultModel: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
   transport: "local",
-  mediaModalities: ({ model }) =>
-    resolveLlamaCppEmbeddingModel({ modelPath: model }).isDefault ? ["image", "audio"] : [],
+  mediaModalities: ({ model }, selection) => {
+    const local = selection ? readIdentityLocalOptions(selection) : { modelPath: model };
+    return resolveLlamaCppEmbeddingModel(local).isDefault ? ["image", "audio"] : [];
+  },
   formatSetupError: (error) =>
     `Managed local embeddings are unavailable. Run \`openclaw configure\`, choose llama.cpp, and retry. ${error instanceof Error ? error.message : String(error)}`,
   resolveIndexIdentity: (options) => {

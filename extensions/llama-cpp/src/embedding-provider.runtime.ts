@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   getEmbeddingProvider,
   type EmbeddingInput,
@@ -21,7 +22,12 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
-import { sha256File } from "./llama-server-install.js";
+import { LLAMA_SERVER_RELEASE } from "./llama-server-assets.js";
+import {
+  queryServerVersion,
+  sha256File,
+  validateServerVersionOutput,
+} from "./llama-server-install.js";
 import { resolveManagedLlamaCppProviderConfig } from "./managed-provider-config.js";
 import { inspectLlamaServerRuntime } from "./managed-server-inspection.js";
 import {
@@ -97,6 +103,25 @@ async function prepareEmbeddingServer(
       !isLoopbackHost(new URL(provider.baseUrl ?? "").hostname))
   ) {
     throw new Error("Local media embeddings require the managed loopback EmbeddingGemma 2 preset.");
+  }
+  if (media) {
+    const service = provider.localService;
+    try {
+      if (!service || !path.isAbsolute(service.command)) {
+        throw new Error("Expected an absolute llama-server path.");
+      }
+      const version = await queryServerVersion(service.command, undefined, {
+        cwd: service.cwd,
+        env: { ...process.env, ...service.env },
+        killSignal: "SIGKILL",
+      });
+      validateServerVersionOutput(service.command, version);
+    } catch (cause) {
+      throw new Error(
+        `Local media embeddings require the managed llama-server ${LLAMA_SERVER_RELEASE} build. Run \`openclaw models auth login --provider llama-cpp --method local\` and retry.`,
+        { cause },
+      );
+    }
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
   const cacheDir = resolveLlamaCppModelCacheDir(provider);

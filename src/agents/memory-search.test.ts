@@ -430,12 +430,13 @@ describe("memory search config", () => {
     });
   });
 
-  it("checks a local provider's selected file rather than the adapter default", () => {
+  it("lets a local provider check the selected file instead of the adapter default", () => {
     registerEmbeddingProvider({
       id: "local",
       transport: "local",
       defaultModel: "media.gguf",
-      mediaModalities: ({ model }) => (model === "media.gguf" ? ["image"] : []),
+      mediaModalities: ({ model }, selection) =>
+        (selection?.local?.modelPath ?? model) === "media.gguf" ? ["image"] : [],
       create: async () => ({ provider: null }),
     });
     const config = multimodalSearch({
@@ -445,6 +446,29 @@ describe("memory search config", () => {
       local: { modelPath: "legacy.gguf" },
     });
     expect(() => resolve(config)).toThrow("Unsupported modalities: image");
+    expect(resolve(config, { multimodal: { allowPartial: true } })?.multimodal).toMatchObject({
+      modalities: [],
+      skippedModalities: ["image"],
+    });
+  });
+
+  it("preserves a local adapter's configured model despite an inherited model path", () => {
+    registerEmbeddingProvider({
+      id: "local-vision",
+      transport: "local",
+      mediaModalities: ({ model }) => (model === "vision" ? ["image"] : []),
+      create: async () => ({ provider: null }),
+    });
+    const defaults = multimodalSearch({
+      provider: "local",
+      local: { modelPath: "/models/legacy.gguf" },
+      multimodal: { enabled: true, modalities: ["all"] },
+    });
+    const overrides = { provider: "local-vision", model: "vision" };
+    expect(() => resolve(defaults, overrides)).toThrow("Unsupported modalities: audio.");
+    expect(
+      resolve(defaults, { ...overrides, multimodal: { allowPartial: true } })?.multimodal,
+    ).toMatchObject({ modalities: ["image"], skippedModalities: ["audio"] });
   });
 
   it.each(["gemini-embedding-2-preview", "gemini-embedding-001"])(
