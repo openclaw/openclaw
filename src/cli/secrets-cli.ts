@@ -320,6 +320,7 @@ export function registerSecretsCli(program: Command): void {
             return { plan: configured.plan, preflight: configured.preflight };
           },
           (err) => {
+            rethrowExpectedCliError(err);
             defaultRuntime.error(
               danger(
                 terminalText`Secrets configure failed: ${formatErrorMessage(err)}. Re-run ${formatCliCommand("openclaw secrets audit")} before applying changes.`,
