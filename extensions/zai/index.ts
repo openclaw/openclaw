@@ -60,14 +60,11 @@ const PLAN_WINDOW_CODES = new Set([
 ]);
 
 const EXPIRED_ENTERPRISE_PLAN =
-  "429 Your enterprise package has expired. Please contact your enterprise administrator.";
+  "Your enterprise package has expired. Please contact your enterprise administrator.";
 
-function isCodeOnly429(text: string, code: string): boolean {
-  const detail = /^429\b:?\s*(.*)$/s.exec(text)?.[1];
-  if (detail === undefined) {
-    return false;
-  }
-  if (!detail || detail === "status code (no body)") {
+function isPlanWindowDetail(detail: string, code: string): boolean {
+  const expiry = code === "1314" ? EXPIRED_ENTERPRISE_PLAN : undefined;
+  if (!detail || detail === "status code (no body)" || detail === expiry) {
     return true;
   }
   if (!detail.startsWith("{")) {
@@ -80,7 +77,10 @@ function isCodeOnly429(text: string, code: string): boolean {
       (error.code === code || error.code === Number(code)) &&
       Object.entries(error).every(
         ([key, value]) =>
-          key === "code" || value == null || (typeof value === "string" && !value.trim()),
+          key === "code" ||
+          value == null ||
+          (typeof value === "string" && !value.trim()) ||
+          (key === "message" && value === expiry),
       )
     );
   } catch {
@@ -102,10 +102,12 @@ function withPlanWindowErrors(streamFn: StreamFn): StreamFn {
             return;
           }
           const text = message.errorMessage?.replace(/; Retry-After: \S+ seconds$/, "");
-          if (
-            isCodeOnly429(text ?? "", code) ||
-            (code === "1314" && text === EXPIRED_ENTERPRISE_PLAN)
-          ) {
+          const detail = /^429\b:?\s*(.*)$/s.exec(text ?? "")?.[1];
+          if (detail === undefined || !isPlanWindowDetail(detail, code)) {
+            return;
+          }
+          const body = message.errorBody?.trim();
+          if (!body || body === detail || isPlanWindowDetail(body, code)) {
             message.errorType = "usage_limit_reached";
           }
         },

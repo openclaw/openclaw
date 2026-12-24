@@ -187,17 +187,14 @@ it.each([
   },
 );
 
-it.each([{ type: "insufficient_quota" }, { detail: "Insufficient balance" }])(
-  "preserves structured billing on an empty Z.AI 429 (%j)",
-  async (evidence) => {
-    const { assistant, provider } = await fetchRateLimit("zai", {
-      code: "1113",
-      message: "",
-      ...evidence,
-    });
-    expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
-  },
-);
+it.each([
+  { message: "", type: "insufficient_quota" },
+  { message: "", detail: "Insufficient balance" },
+  { message: "   ", detail: "Insufficient balance" },
+])("preserves structured billing on a blank Z.AI 429 (%j)", async (evidence) => {
+  const { assistant, provider } = await fetchRateLimit("zai", { code: "1113", ...evidence });
+  expect(classifyAssistantFailoverReason(assistant, { providerOwner: provider })).toBe("billing");
+});
 
 it.each([
   ["1308", "proceed", 0],
