@@ -51,6 +51,10 @@ export function isPreparingAgentInput(input: SessionControllerInput): boolean {
   if (input.phase !== "preparing" || input.custody.enqueued || hasEarlierWaitingInput(input)) {
     return false;
   }
+  const active = input.mailbox.owner.active;
+  if (active && active !== input.claim?.operation) {
+    return false;
+  }
   const writer = input.mailbox.claim;
   if (writer && writer !== input.claim && !writer.released && !writer.operation?.result) {
     return false;
