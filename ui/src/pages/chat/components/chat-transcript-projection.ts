@@ -212,7 +212,7 @@ export function projectChatTranscript(
   ) {
     state.standaloneTalkStatusRun = undefined;
   }
-  if (statusRunId && props.realtimeTalkActive && realtimeConversation.hasConversation()) {
+  if (statusRunId && props.realtimeTalkActive && realtimeConversation.hasVisibleEntries()) {
     state.standaloneTalkStatusRun ??= { sessionKey: props.sessionKey, runId: statusRunId };
   }
   const transcriptChainOptions = {
