@@ -1,4 +1,5 @@
 import { logWarn } from "../../logger.js";
+import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
@@ -74,8 +75,7 @@ export async function prepareWorkerTurnFailure(
   }
   const pendingWorkspaceResult = await findPendingWorkerWorkspaceResult(placements, claim);
   if (pendingWorkspaceResult) {
-    if (claim.owner.kind === "local") {
-      // Record terminal reconciliation before teardown releases the claim.
+    if (claim.owner.kind === "local" && !isGatewayRestartDraining()) {
       await placements.failWorkspaceResultAndReleaseTurn(pendingWorkspaceResult, error);
     } else {
       // Recovery owns the live claim and its durably fenced file results.

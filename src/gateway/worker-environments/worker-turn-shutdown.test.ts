@@ -7,7 +7,9 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { waitForSessionRunEnd } from "../../sessions/session-controller.native-runtime.js";
+import { placementTurnOwner } from "./placement-record.js";
 import type { WorkerTurnTunnelHandle } from "./tunnel-contract.js";
+import { prepareWorkerTurnFailure } from "./worker-turn-failure.js";
 import * as fixture from "./worker-turn-launcher.test-support.js";
 
 const unexpected = (): never => {
@@ -78,4 +80,49 @@ it("lets a worker turn that committed its terminal outcome finish through restar
     await waitForSessionRunEnd(SESSION_ID);
     turn.preparedRunAdmission.close();
   }
+});
+
+it("retains a cancelled local save during restart drain", async () => {
+  const { placements, SESSION_ID, sessionTarget } = fixture;
+  await fixture.seedActivePlacement("remote-exec");
+  const active = placements.get(SESSION_ID);
+  if (active?.state !== "active") {
+    throw new Error("expected active placement");
+  }
+  const claim = await placements.claimTurn({
+    ...sessionTarget,
+    claimId: "interrupted-claim",
+    runId: "interrupted-save",
+    owner: placementTurnOwner(active),
+  });
+  expect(claim.owner.kind).toBe("local");
+  await placements.markWorkspaceResultPending(claim);
+  const environments = shutdownEnvironments(
+    fixture.createWorkerTurnTunnel({ launchTurn: unexpected, reconcileWorkspace: unexpected }),
+  );
+  const cancelled = new Error("save cancelled");
+  markGatewayRestartDraining("stop (SIGTERM)");
+  await expect(
+    prepareWorkerTurnFailure(
+      {
+        placements,
+        environments,
+        reconcileActivePlacement: async () => {},
+        waitForAdmissionNode: unexpected,
+      },
+      active,
+      { ...sessionTarget, ...claim },
+      cancelled,
+      () => {},
+      undefined,
+    ),
+  ).rejects.toBe(cancelled);
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([
+    expect.objectContaining({
+      sessionId: SESSION_ID,
+      claimId: claim.claimId,
+      workspaceAcceptedAtMs: null,
+    }),
+  ]);
+  expect(environments.destroy).not.toHaveBeenCalled();
 });
