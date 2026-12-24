@@ -47,7 +47,8 @@ const sheetAdapter: OverlayNativeAdapter = {
     surface.hidden = true;
   },
 };
-const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
+const normalizeSearch = (value: string) =>
+  value.normalize("NFKC").toLocaleLowerCase().normalize("NFC");
 
 export function PickerContent<Option extends PickerOption>(props: {
   params: PickerParams<Option>;
