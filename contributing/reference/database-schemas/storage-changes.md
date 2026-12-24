@@ -2507,11 +2507,11 @@ The WAL owner supplies one checkpoint-before-vacuum operation for periodic,
 reclamation, and archive maintenance. An incomplete checkpoint skips vacuum.
 Each unit releases at most 512 pages and uses zero busy timeout for online lock
 admission; checkpoint frame copying itself is not bounded by that page limit.
-Before session page reclamation asks for the writer, a WAL of at least 1 MiB is copied
+Before session page reclamation asks for the writer, a WAL of at least 4 MiB is copied
 and synced with `PASSIVE` checkpoints on a separate worker connection. Writers keep
-running, and the time limit for the reclamation starts afterwards. A flush that fails,
-or finds another checkpoint running, is logged and leaves that work to the checkpoint
-under the writer.
+running, and the time limit for the reclamation starts afterwards. A flush waits up to 10
+seconds for another running checkpoint. If it fails, it is logged and leaves that work
+to the checkpoint under the writer.
 Archive pruning drains its initially observed free pages in these units and stops
 before deleting archives when checkpointing is incomplete. Its outcome records
 completion, checkpoint facts, and physical bytes before and after. Budget cleanup

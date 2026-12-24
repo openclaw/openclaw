@@ -68,7 +68,7 @@ import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-ru
 
 export { runExclusiveSqliteTranscriptArchiveWorker };
 
-const SQLITE_WAL_FLUSH_MIN_BYTES = 1024 * 1024;
+const SQLITE_WAL_FLUSH_MIN_BYTES = 4 * 1024 * 1024;
 
 export function createSqliteTranscriptArchiveWorker(
   workerData: object,

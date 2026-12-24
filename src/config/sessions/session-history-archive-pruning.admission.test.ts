@@ -541,7 +541,7 @@ it("flushes a large log before page cleanup asks for the writer or starts its ti
   const database = openOpenClawAgentDatabase(options);
   expect(database.walMaintenance.checkpoint()).toBe(true);
   database.db.exec("PRAGMA wal_autocheckpoint = 0");
-  const bytes = 4 * 1024 * 1024;
+  const bytes = 8 * 1024 * 1024;
   database.db
     .prepare(
       "INSERT INTO cache_entries(scope, key, blob, updated_at) VALUES ('flush', 'padding', zeroblob(?), 1)",
