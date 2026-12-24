@@ -550,7 +550,9 @@ it.each(["first Files access", "resumed repair", "private access during discover
       } else {
         await runSharedSandboxWorkspaceRepair(params);
       }
-      const firstCompletion = report.mock.calls.find(([state]) => state.state === "completed")?.[0];
+      const firstCompletion = report.mock.calls.find(
+        ([progress]) => progress.state === "completed",
+      )?.[0];
       expect(firstCompletion).toMatchObject({
         completed: 1,
         remaining: 0,

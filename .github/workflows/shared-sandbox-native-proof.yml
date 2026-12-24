@@ -177,6 +177,21 @@ jobs:
           cache-mode: "off"
           install-bun: "false"
       - uses: ./.github/actions/setup-ripgrep
+      - name: Check formatting, lint and types
+        shell: bash
+        run: |
+          set -euo pipefail
+          product_commit="$(git rev-parse HEAD^2)"
+          base=6ce8cff2a2d28fbd8b7e9c8ace993101d5c63499
+          git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 origin "$base"
+          mapfile -t source_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts')
+          mapfile -t format_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts' '*.md')
+          OPENCLAW_FORMAT_TOOL=oxfmt node scripts/run-format.mts --check "${format_files[@]}"
+          node scripts/run-oxlint.mjs --tsconfig tsconfig.core.json "${source_files[@]}"
+          node scripts/run-tsgo.mjs -p tsconfig.core.json --incremental
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.agents-tools.json --incremental
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.commands-doctor.json --incremental
+          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
       - name: Prove recovery history before and after the fix
         shell: bash
         run: |
@@ -268,17 +283,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          product_commit="$(git rev-parse HEAD^2)"
-          base=6ce8cff2a2d28fbd8b7e9c8ace993101d5c63499
-          git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 origin "$base"
-          mapfile -t source_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts')
-          mapfile -t format_files < <(git diff --name-only "$base" "$product_commit" -- '*.ts' '*.mts' '*.md')
-          OPENCLAW_FORMAT_TOOL=oxfmt node scripts/run-format.mts --check "${format_files[@]}"
-          node scripts/run-oxlint.mjs --tsconfig tsconfig.core.json "${source_files[@]}"
-          node scripts/run-tsgo.mjs -p tsconfig.core.json --incremental
-          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.agents-tools.json --incremental
-          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.core.test.commands-doctor.json --incremental
-          node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
           node scripts/run-vitest.mjs src/agents/sandbox/shared-workspace-files.test.ts src/agents/sandbox/shared-workspace-migration.test.ts src/agents/sandbox/workspace-layout.repair.test.ts src/agents/sandbox/host-paths.test.ts src/agents/sandbox/prune.test.ts src/agents/sandbox/validate-sandbox-security.test.ts src/commands/sandbox.test.ts src/commands/sandbox-recreate-targets.test.ts src/commands/doctor-sandbox-workspaces.test.ts src/gateway/server-methods/sessions-files.shared-upgrade.test.ts src/infra/fs-safe-pinned-write-errno.test.ts src/plugin-sdk/fs-safe-compat.test.ts src/plugins/contracts/extension-runtime-dependencies.contract.test.ts src/plugins/contracts/package-manifest.contract.test.ts test/scripts/worker-deploy-build-plugin.test.ts test/scripts/runtime-script-assets.test.ts --maxWorkers=2
           node scripts/run-vitest.mjs src/agents/worktrees/service.gc-performance.test.ts --maxWorkers=1 -t 'defers an oversized fold independently until explicitly retried'
           main=4c83574fef79d7cc472e20962caf8a30545f11cd
