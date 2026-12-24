@@ -31,6 +31,7 @@ export function captureWaitingRestartTurns(
   target: {
     sessionKeys: readonly (string | undefined)[];
     agentId?: string;
+    acceptsRun?: (runId: string | undefined) => boolean;
   },
   resolveGatewayContext: GatewayContextResolver | undefined,
 ) {
@@ -39,18 +40,18 @@ export function captureWaitingRestartTurns(
     (turn) =>
       matchesGateway(turn) &&
       target.sessionKeys.includes(turn.sessionKey) &&
-      (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)),
+      (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)) &&
+      (!target.acceptsRun || target.acceptsRun(turn.runId)),
   );
   let settled: Promise<void> | undefined;
   return {
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
     stop(): boolean {
-      const active = turns.filter((turn) => waitingTurns.has(turn));
-      if (settled || active.length === 0) {
+      if (settled || turns.length === 0) {
         return false;
       }
-      settled = Promise.all(active.map((turn) => turn.stop())).then(() => undefined);
+      settled = Promise.all(turns.map((turn) => turn.stop())).then(() => undefined);
       void settled.catch(() => {});
       return true;
     },
