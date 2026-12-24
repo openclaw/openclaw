@@ -401,7 +401,14 @@ export function createChatPageState(
     }
   }
 
+  function paneCreating(pane: ChatSplitPane): boolean {
+    return context().chatSubmissions.creationFor(pane.sessionKey)?.admitted === false;
+  }
+
   function updateRouteToPane(pane: ChatSplitPane): void {
+    if (paneCreating(pane)) {
+      return;
+    }
     if (retainedSessions.unboundPaneIds.has(pane.id)) {
       retainedSessions.capturePendingNavigation();
       unboundRoute = paneData();
@@ -442,7 +449,7 @@ export function createChatPageState(
       return;
     }
     const pane = findPane(layout, paneId)?.pane;
-    if (!pane) {
+    if (!pane || paneCreating(pane)) {
       return;
     }
     persistLayout(setActivePane(layout, paneId));
@@ -472,6 +479,47 @@ export function createChatPageState(
         state.splitLayout ??
         classicLayout(ownedChatPaneRouteData(context(), props.data)?.sessionKey);
       const next = insertPane(parentLayout, paneId, trimmed, "right");
+      const pending = options.splitRight.pending;
+      if (pending) {
+        const newPaneId = next.activePaneId;
+        const ownsPane = () => {
+          const layout = state.splitLayout;
+          const located = layout && findPane(layout, newPaneId)?.pane;
+          return layout && located?.sessionKey === trimmed ? layout : undefined;
+        };
+        persistLayout(setActivePane(next, paneId));
+        pending({
+          open: (draft) => {
+            const layout = ownsPane();
+            if (!layout) {
+              return;
+            }
+            const source = findPane(layout, paneId)?.pane;
+            const foreground =
+              props.presented &&
+              (layout.activePaneId === newPaneId ||
+                (layout.activePaneId === paneId &&
+                  source !== undefined &&
+                  areUiSessionKeysEquivalent(source.sessionKey, sourceSessionKey)));
+            preparePaneSessionHandoff(context(), newPaneId, trimmed, {
+              draft,
+              focus: foreground,
+              attachments: [],
+            });
+            if (foreground) {
+              persistLayout(setActivePane(layout, newPaneId));
+              updateRoute(trimmed, true);
+            }
+          },
+          close: () => {
+            const layout = ownsPane();
+            if (layout) {
+              closeSplitPane(layout, newPaneId);
+            }
+          },
+        });
+        return true;
+      }
       preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
         draft: options.splitRight.draft,
         focus: true,

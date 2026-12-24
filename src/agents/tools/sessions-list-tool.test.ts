@@ -142,6 +142,22 @@ describe("sessions-list-tool", () => {
     },
   );
 
+  it("keeps the inventory scan width after filtering rows", async () => {
+    const rows = Array.from({ length: 252 }, (_, i) =>
+      i >= 199 && i < 250
+        ? sessionRow(`agent:other:dashboard:${i}`, "dashboard", "other")
+        : sessionRow(`agent:main:dashboard:${i}`),
+    );
+    mocks.gatewayCall.mockImplementation(async ({ params: { offset, limit } }) => ({
+      sessions: rows.slice(offset, offset + limit),
+      hasMore: offset + limit < rows.length,
+      nextOffset: offset + limit < rows.length ? offset + limit : undefined,
+    }));
+    const page = await list({ limit: 200 }, { inventoryScan: () => ({}) });
+    expect(page).toMatchObject({ count: 200, nextOffset: 251 });
+    expect(mocks.gatewayCall).toHaveBeenCalledTimes(2);
+  });
+
   it("lists an unsearched kind filter in one owner-backed page", async () => {
     const rows = [
       sessionRow("agent:main:main", "main"),
@@ -289,6 +305,29 @@ describe("sessions-list-tool", () => {
       expect(rows?.every((row) => !Object.hasOwn(row, "archivedAt"))).toBe(true);
     },
   );
+
+  it.each([
+    ["true", true],
+    [" TRUE ", true],
+    ["false", false],
+    [false, false],
+    [undefined, false],
+    [null, false],
+    ["yes", false],
+    ["ALL", false],
+    [1, false],
+  ] as const)("forwards archived=%j as %j", async (input, archived) => {
+    mocks.gatewayCall.mockResolvedValue({ sessions: [] });
+
+    await createTool().execute("call-archived", { archived: input });
+
+    expect(mocks.gatewayCall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "sessions.list",
+        params: expect.objectContaining({ archived }),
+      }),
+    );
+  });
 
   it.each([true, false])("preserves fixed-store owner attribution (owned=%s)", async (owned) => {
     const store = owned ? "/tmp/shared-sessions.sqlite" : "/tmp/ownerless-shared.sqlite";

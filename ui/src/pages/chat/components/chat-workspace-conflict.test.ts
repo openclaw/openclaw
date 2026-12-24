@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "../../../i18n/index.ts";
 import { pt_BR } from "../../../i18n/locales/pt-BR.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { ChatComposerNoticesContent } from "../chat-view-notices-content.tsx";
+import { ChatConversationNoticesContent } from "../chat-view-notices-content.tsx";
 
 const conflict = {
   paths: ["src/local.ts"],
@@ -43,8 +43,7 @@ describe("workspace conflict copy actions", () => {
     const container = document.body.appendChild(document.createElement("div"));
 
     mountSolid(
-      () =>
-        createComponent(ChatComposerNoticesContent, { messages: [], workspaceConflict: conflict }),
+      () => createComponent(ChatConversationNoticesContent, { workspaceConflict: conflict }),
       {
         container,
       },
@@ -72,8 +71,7 @@ describe("workspace conflict copy actions", () => {
     });
     const container = document.body.appendChild(document.createElement("div"));
     mountSolid(
-      () =>
-        createComponent(ChatComposerNoticesContent, { messages: [], workspaceConflict: conflict }),
+      () => createComponent(ChatConversationNoticesContent, { workspaceConflict: conflict }),
       {
         container,
       },

@@ -9,6 +9,7 @@ import { stripUserEnvelopeForDisplay } from "../auto-reply/reply/user-envelope-d
 import { isToolCallContentType } from "../chat/tool-content.js";
 import { createUsageDayKeyFormatter } from "./session-cost-usage-projection.js";
 import type {
+  ParsedTranscriptEntry,
   SessionLogEntry,
   SessionUsageTimePoint,
   SessionUsageTimeSeries,
@@ -34,7 +35,26 @@ export function usageTimestampMatcher(filter?: UsageTimeFilter): (timestamp: num
     (!days.size || days.has(formatDay(new Date(timestamp))));
 }
 
-type UsagePoint = Omit<SessionUsageTimePoint, "cumulativeTokens" | "cumulativeCost">;
+type UsagePoint = Omit<
+  SessionUsageTimePoint,
+  "cumulativeTokens" | "cumulativeCost" | "cumulativeCostPartial"
+>;
+
+/** Known subtotal for one entry, flagged when some of its usage has no price. */
+export function usagePointCost(
+  entry: Pick<ParsedTranscriptEntry, "costTotal" | "costBreakdown">,
+): Pick<UsagePoint, "cost" | "costPartial"> {
+  const cost = entry.costTotal ?? 0;
+  return completeEntryCost(entry) === undefined ? { cost, costPartial: true } : { cost };
+}
+
+/** The entry's whole cost, or undefined when some of its usage has no price. */
+export function completeEntryCost(
+  entry: Pick<ParsedTranscriptEntry, "costTotal" | "costBreakdown">,
+): number | undefined {
+  const status = entry.costBreakdown?.status;
+  return status === "partial" || status === "unavailable" ? undefined : entry.costTotal;
+}
 
 export function isSessionLogRole(role: unknown): role is SessionLogEntry["role"] {
   return role === "user" || role === "assistant" || role === "tool" || role === "toolResult";
@@ -52,10 +72,17 @@ export async function foldSessionUsageTimeSeries(
   let index = 0;
   let cumulativeTokens = 0;
   let cumulativeCost = 0;
+  let cumulativeCostPartial = false;
   const emit = (point: UsagePoint) => {
     cumulativeTokens += point.totalTokens;
     cumulativeCost += point.cost;
-    points.push({ ...point, cumulativeTokens, cumulativeCost });
+    cumulativeCostPartial ||= point.costPartial === true;
+    points.push({
+      ...point,
+      cumulativeTokens,
+      cumulativeCost,
+      ...(cumulativeCostPartial ? { cumulativeCostPartial } : {}),
+    });
   };
   for await (const point of ordered) {
     if (step === 1) {
@@ -79,6 +106,9 @@ export async function foldSessionUsageTimeSeries(
         (bucket.cacheUnmeasuredInput ?? 0) + (point.cacheUnmeasuredInput ?? 0);
       bucket.totalTokens += point.totalTokens;
       bucket.cost += point.cost;
+      if (point.costPartial) {
+        bucket.costPartial = true;
+      }
     }
   }
   if (bucket) {

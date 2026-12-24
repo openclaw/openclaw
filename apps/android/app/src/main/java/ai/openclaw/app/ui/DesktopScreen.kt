@@ -1,7 +1,7 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.i18n.nativeString
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -35,7 +35,7 @@ internal fun DesktopScreen(
 /** Shared viewer; native presentation never takes control or settles a pending question. */
 @Composable
 internal fun DesktopViewer(
-  page: NodeRuntime.GatewayControlPage?,
+  page: GatewayControlPage?,
   isConnected: Boolean,
   source: String? = null,
   session: String? = null,

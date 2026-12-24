@@ -320,7 +320,11 @@ function AppSidebarContent(
     return source ? projectOwner(source, (current) => current.read()) : null;
   });
   const narrationState = createParkedProjection(
-    () => narrationProjection()?.read(),
+    () => {
+      const activity = narrationProjection()?.read();
+      owner.sessionProjection.refreshSubtitles(activity);
+      return activity;
+    },
     () => {
       projection.revision();
       return props.navigationVisible && owner.sessionsShowPreview;
@@ -460,8 +464,12 @@ function AppSidebarContent(
     </Show>,
   );
   const subtitleRefresh = createTimeout(() => {
-    owner.sessionProjection.invalidate();
-    owner.invalidate();
+    const source = narration()?.();
+    if (source) {
+      source.refresh();
+    } else {
+      owner.invalidate();
+    }
   });
   createEffect(
     () => {
@@ -482,7 +490,7 @@ function AppSidebarContent(
         synchronizePage();
       }
       const deadline = owner.sessionProjection.subtitleDeadline;
-      if (owner.isConnected && Number.isFinite(deadline)) {
+      if (owner.isConnected && owner.navigationVisible && Number.isFinite(deadline)) {
         subtitleRefresh.schedule(Math.max(0, deadline - Date.now()));
         return subtitleRefresh.cancel;
       }

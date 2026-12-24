@@ -9,19 +9,13 @@ title: "Logging"
 
 <a id="logging" />
 
-OpenClaw has two log surfaces:
-
-- **File logs**: JSON lines written by the Gateway.
-- **Console output**: what you see in the terminal running the Gateway or CLI.
-
-The Control UI **Logs** tab and `openclaw logs` tail the Gateway file log.
+The Gateway writes a log file and prints to the terminal. Read the file with `openclaw logs` or on the **Logs** tab of the Control UI.
 
 ## Where logs live
 
-For file logs, run `openclaw logs --limit 1 --plain` to see the active file path
-(`Log file:`) and up to one entry.
+To see the path of the active log file, run `openclaw logs --limit 1 --plain`.
 
-The Gateway rolls its JSONL file daily (host local time).
+The Gateway starts a new file each day.
 
 | Platform and profile       | Default path                                                   |
 | -------------------------- | -------------------------------------------------------------- |
@@ -29,34 +23,13 @@ The Gateway rolls its JSONL file daily (host local time).
 | macOS/Linux, default       | `~/.openclaw/logs/openclaw-YYYY-MM-DD.log`                     |
 | macOS/Linux, named profile | `~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log` |
 
-On Windows, `~/.openclaw/logs/` can still contain health and monitor logs.
-Named profiles use their own state directory and profile-qualified filename.
+- `OPENCLAW_STATE_DIR` moves the logs together with the state.
+- Log files are deleted after 24 hours.
+- A file that reaches `logging.maxFileBytes` (default 100 MB) is renamed, for example to `openclaw-YYYY-MM-DD.1.log`. OpenClaw keeps five of these.
+- `logging.file` overrides the path. Give each Gateway its own.
+- If `logs/` is not safe or writable, logs go to `tmp/openclaw-<uid>` in the state directory. If neither works, a warning names the directory to fix. Remove write access for others with `chmod go-w`, or set the sticky bit on a shared temp directory with `chmod +t`. Logging then continues without a restart.
 
-- `--dev` writes `openclaw-dev-YYYY-MM-DD.log`.
-- `OPENCLAW_STATE_DIR` relocates state and default logs together.
-- The filename encodes profiles with lowercase letters, digits and dashes. Reversible dash
-  escapes distinguish case, underscores and literal dashes. Very long values get
-  a bounded hash suffix.
-- When `logs/` is unsafe or unwritable (wrong owner, world-writable, a symlink),
-  and always on Windows, OpenClaw uses `tmp/openclaw-<uid>` under the same state
-  directory (`tmp/openclaw` without a numeric user ID). It never writes to another
-  Gateway's logs.
-- Dated log files are pruned after 24 hours.
-- A file rotates when the next write would exceed `logging.maxFileBytes`
-  (default 100 MB). OpenClaw keeps up to five numbered archives (`.1` through
-  `.5`, such as `openclaw-YYYY-MM-DD.1.log`) and continues in a fresh active file.
-- An explicit `logging.file` overrides all of these defaults. Distinct Gateways
-  must use distinct `logging.file` paths.
-
-When upgrading from `/tmp/openclaw/`, repoint collectors to the active
-state directory. Old files aren't moved or imported. On macOS,
-`scripts/clawlog.sh` reads unified logs instead of JSONL.
-
-If a group- or world-writable ancestor without the sticky bit blocks both log
-directories, the dropped-record warning names that ancestor. Remove group and
-other write access (`chmod go-w`) for a private directory, or set the sticky bit
-(`chmod +t`) for a shared temp directory. Writing resumes without a restart once
-the path is repaired; records dropped during the failure are not replayed.
+If a log collector still reads `/tmp/openclaw/`, point it to the new path.
 
 ## Reading logs
 
@@ -68,30 +41,21 @@ openclaw --dev logs --follow
 openclaw --profile work logs --follow
 ```
 
-The root profile selector resolves the same profile-specific file the Gateway
-uses, including for fallback file reads.
+| Flag                | Default  | Behavior                                           |
+| ------------------- | -------- | -------------------------------------------------- |
+| `--follow`          | off      | Keep reading new lines; reconnects by itself       |
+| `--limit <n>`       | `200`    | Max lines per fetch                                |
+| `--max-bytes <n>`   | `250000` | Max bytes to read per fetch                        |
+| `--interval <ms>`   | `1000`   | Poll interval while following                      |
+| `--json`            | off      | Line-delimited JSON (one event per line)           |
+| `--plain`           | off      | Force plain text in TTY sessions                   |
+| `--no-color`        | —        | Disable ANSI colors                                |
+| `--utc`             | off      | Render timestamps in UTC (local time is default)   |
+| `--local-time`      | on       | Render timestamps in local time                    |
+| `--url` / `--token` | —        | Gateway to read from. `--url` also needs `--token` |
+| `--timeout <ms>`    | `30000`  | Gateway RPC timeout                                |
 
-| Flag                | Default  | Behavior                                                                   |
-| ------------------- | -------- | -------------------------------------------------------------------------- |
-| `--follow`          | off      | Keep tailing; reconnects with backoff on disconnect                        |
-| `--limit <n>`       | `200`    | Max lines per fetch                                                        |
-| `--max-bytes <n>`   | `250000` | Max bytes to read per fetch                                                |
-| `--interval <ms>`   | `1000`   | Poll interval while following                                              |
-| `--json`            | off      | Line-delimited JSON (one event per line)                                   |
-| `--plain`           | off      | Force plain text in TTY sessions                                           |
-| `--no-color`        | —        | Disable ANSI colors                                                        |
-| `--utc`             | off      | Render timestamps in UTC (local time is default)                           |
-| `--local-time`      | off      | Accepted spelling for the local-time default; no other effect              |
-| `--url` / `--token` | —        | Standard Gateway RPC flags                                                 |
-| `--timeout <ms>`    | `30000`  | Gateway RPC timeout                                                        |
-| `--expect-final`    | off      | Agent-backed RPC final-response wait flag (accepted via the shared client) |
-
-TTY sessions get pretty, colorized, structured lines; non-TTY sessions get plain
-text. With an explicit `--url`, the CLI does not apply config or environment
-credentials: pass `--token`, or the call fails with
-`gateway url override requires explicit credentials`.
-
-In JSON mode, the CLI emits `type`-tagged objects:
+With `--json`, each line is an object with a `type`:
 
 | `type`   | Content                                                           |
 | -------- | ----------------------------------------------------------------- |
@@ -101,29 +65,15 @@ In JSON mode, the CLI emits `type`-tagged objects:
 | `raw`    | Unparsed log line                                                 |
 | `error`  | Gateway connection failures (written to stderr)                   |
 
-If the implicit local loopback Gateway asks for pairing, closes during connect,
-or times out before `logs.tail` answers, `openclaw logs` reads the configured
-file log instead. Explicit `--url` targets do not fall back. With `--follow`, on
-Linux the CLI uses the active user-systemd Gateway journal when available, and
-otherwise retries the live Gateway with backoff. If the Gateway is unreachable,
-the CLI suggests `openclaw doctor`.
+If the local Gateway does not answer, the command reads the log file directly. On Linux, `--follow` can read the journal of the systemd service instead. With `--url` there is no such fallback.
 
-Each tail response is capped at 5,000 lines and 1 MB.
+`gateway url override requires explicit credentials` means that you used `--url` without credentials. Add `--token`.
+
+One response has at most 5,000 lines and 1 MB.
 
 ### Control UI
 
-The Control UI **Logs** tab tails the same file through `logs.tail`. See
-[Control UI](/web/control-ui) to open it.
-
-- The tab retains the latest 2,000 lines. Filter and Export cover all retained
-  lines; browser Find and text selection cover only the rendered window.
-- Filter ignores case and matches composed and decomposed Unicode forms.
-  Displayed and exported lines keep their original text.
-- Scroll to the bottom, or focus the log stream and press End, to reach the
-  newest line. Turn on Auto-follow to keep following new lines.
-- If the active file disappears, the tab clears and follows the recreated file.
-  Read errors, such as a log path that points to a directory, stay visible while
-  the tab keeps the last good records as stale data.
+The **Logs** tab shows the latest 2,000 lines of the same file. Filter and Export cover all of them, but the browser's own Find covers only the lines on screen. Turn on **Auto-follow** to keep up with new lines. See [Control UI](/web/control-ui).
 
 ### Channel-only logs
 
@@ -131,8 +81,7 @@ The Control UI **Logs** tab tails the same file through `logs.tail`. See
 openclaw channels logs --channel whatsapp
 ```
 
-`--channel` defaults to `all`; `--lines <n>` (default 200) and `--json` are also
-available.
+`--channel` defaults to `all`. You can also use `--lines <n>` (default 200) and `--json`.
 
 ## Configuration
 
@@ -162,312 +111,169 @@ All logging configuration lives under `logging` in `~/.openclaw/openclaw.json`:
 
 Levels: `silent`, `fatal`, `error`, `warn`, `info`, `debug`, `trace`.
 
-- `OPENCLAW_LOG_LEVEL` (for example `OPENCLAW_LOG_LEVEL=debug`) overrides both
-  `logging.level` and `logging.consoleLevel` for one run.
-- The global `--log-level <level>` option (for example
-  `openclaw --log-level debug gateway run`) overrides the environment variable
-  for that command.
-- `--verbose` affects only console output and WebSocket log verbosity. It does
-  not raise the file log level. To capture verbose-only detail in file logs, set
-  `logging.level` to `debug` or `trace`.
-- With config hot reload enabled, changes to `logging.level`, `logging.file`, and
-  `logging.maxFileBytes` apply to the next record, including from long-lived
-  channel loggers. Explicit logger-level overrides, such as Baileys verbosity,
-  stay in effect.
-- `TSLOG_SOURCE_MAPS=on` enables synchronous source-map lookups for call-site
-  metadata. It is off by default.
-
-Update and config previews, CLI argument errors, and Gateway startup refusals
-print to the terminal without writing file logs.
+- For one run, use `openclaw --log-level debug gateway run` or `OPENCLAW_LOG_LEVEL=debug`. The flag wins. Both change the file and the console.
+- `--verbose` changes only the console. To get more detail in the file, set `logging.level` to `debug` or `trace`.
+- Changes to `logging.level`, `logging.file`, and `logging.maxFileBytes` apply without a restart.
+- `TSLOG_SOURCE_MAPS=on` adds source file positions. It is off by default.
 
 ## Log formats
 
 ### File logs (JSONL)
 
-Each line is one JSON object. The CLI and Control UI parse these entries to
-render time, level, subsystem, and message. Records also include these
-top-level fields when available:
+Each line is one JSON object. It can have these fields:
 
-| Field                                             | Meaning                                          |
-| ------------------------------------------------- | ------------------------------------------------ |
-| `hostname`                                        | Gateway host name                                |
-| `message`                                         | Flattened message text for full-text search      |
-| `agent_id`                                        | Active agent ID                                  |
-| `session_id`                                      | Active session ID or key                         |
-| `channel`                                         | Active channel                                   |
-| `traceId`, `spanId`, `parentSpanId`, `traceFlags` | Diagnostic trace context, for joining OTEL spans |
+| Field                                             | Meaning                                           |
+| ------------------------------------------------- | ------------------------------------------------- |
+| `hostname`                                        | Gateway host name                                 |
+| `message`                                         | The message text                                  |
+| `agent_id`                                        | Active agent ID                                   |
+| `session_id`                                      | Active session ID or key                          |
+| `channel`                                         | Active channel                                    |
+| `traceId`, `spanId`, `parentSpanId`, `traceFlags` | Trace IDs, to match logs with OpenTelemetry spans |
 
-The original structured log arguments (numbered tslog keys) are preserved
-alongside these fields.
-
-Gateway HTTP requests and WebSocket frames open a request trace. Logs, agent
-runs, and model calls inside that request inherit its `traceId`, so local logs,
-diagnostic snapshots, OTEL spans, and trusted provider `traceparent` headers can
-be joined without logging request or model content.
-
-Subsystem records keep call-site metadata (`_meta.path`) only for `error` and
-`fatal`, and for other non-`info` levels while diagnostics are enabled and a log
-consumer such as [OTLP export](/gateway/opentelemetry/privacy-and-trace-context)
-is subscribed.
-
-Talk, realtime voice, and managed-room activity writes bounded lifecycle records
-(event type, mode, transport, provider, size, and timing). Transcript text,
-audio payloads, turn IDs, call IDs, and provider item IDs are never logged.
-These records also flow to OTEL log export when enabled; set
-`diagnostics.otel.logsExporter` to `otlp`, `stdout`, or `both`.
+Logs for Talk and realtime voice contain only events, sizes, and timing, never transcripts or audio.
 
 ### Console output
 
-The console formatter is TTY-aware:
+| `logging.consoleStyle` | Output                                         |
+| ---------------------- | ---------------------------------------------- |
+| `pretty`               | Colored text with timestamps                   |
+| `json`                 | One JSON object per line, for log processors   |
+| unset                  | `pretty` in a terminal, shorter text elsewhere |
 
-- **Subsystem prefixes** on every line (for example `[gateway]`, `[canvas]`,
-  `[tailscale]`). A leading `gateway/`, `channels/`, or `providers/` segment is
-  dropped, then at most the last two segments remain (`channels/turn/execution`
-  shows as `turn/execution`). Known channel subsystems (`telegram`, `whatsapp`,
-  `slack`, and others) collapse to the channel name.
-- **Colors**: stable per-subsystem colors plus level coloring, when output is a
-  TTY or the environment looks like a rich terminal (`TERM`, `COLORTERM`,
-  `TERM_PROGRAM`). `NO_COLOR` and `FORCE_COLOR` are respected.
-- **Structured fields** on `warn`, `error`, and `fatal` lines are appended as one
-  compact `key=value ...` tail (nested values as JSON, capped at 2 KiB), so
-  plain-text sinks such as journald keep the diagnostics. Fields are redacted
-  before flattening. `info` and lower lines stay message-only; the file log
-  always has the full record.
-- **`logRaw()`** prints QR and UX output without prefix or formatting.
-- **WhatsApp message bodies** log at `debug` (use `--verbose` to see them).
-
-`logging.consoleStyle` accepts:
-
-- `pretty`: human-friendly, colored, with timestamps.
-- `json`: one JSON object per line, for log processors.
-
-When unset, output off a TTY uses an automatic `compact` style (tighter output).
-`compact` is not a settable value; `openclaw doctor --fix` maps a stored
-`consoleStyle: "compact"` to `"pretty"`.
-
-The CLI captures `console.log`, `info`, `warn`, `error`, `debug`, and `trace`,
-writes them to file logs, and still prints to stdout and stderr.
-`console.trace()` keeps its redacted stack in every console style; file capture
-records it once at `trace` level.
+- Each line starts with its subsystem, such as `[gateway]` or `[telegram]`.
+- `warn`, `error`, and `fatal` lines end with extra details as `key=value`. The file always has the full record.
+- `NO_COLOR` and `FORCE_COLOR` control the colors.
+- WhatsApp message text is logged only at `debug`.
 
 ### Startup lines
 
-At startup, the Gateway logs the resolved default agent model and new-session
-mode defaults:
+At startup, the Gateway logs the default model and its settings:
 
 ```text
 agent model: openai/gpt-6-astra (thinking=medium, fast=on)
 ```
 
-`thinking` comes from the default agent, model params, or the global agent
-default (`medium` when unset). `fast` comes from the default agent or the model's
-`fastMode` params.
-
-`startup phase:` lines report elapsed time per startup phase, plus `rssMb` and
-`heapUsedMb` when each phase finishes. Plugin loads taking at least 250 ms log a
-detail line. Set `OPENCLAW_GATEWAY_STARTUP_TRACE=1` for the complete breakdown,
-including faster plugin loads and per-plugin import and registration timings.
-Startup notices for `OPENCLAW_RAW_STREAM` and `OPENCLAW_RAW_STREAM_PATH` name
-the configured flags without printing their values.
+`startup phase:` lines show how long each part of the startup took. Set `OPENCLAW_GATEWAY_STARTUP_TRACE=1` to see more, including each plugin.
 
 ## Gateway WebSocket logs
 
-`openclaw gateway` logs WebSocket RPC traffic in two modes:
+By default, `openclaw gateway` logs failed requests, parse errors, and requests that take at least one second. With `--verbose`, it logs all requests. Fast successful requests are logged at `debug`.
 
-- **Normal mode**: failed RPC results (`ok=false`), slow calls (at least 1,000
-  ms), and parse errors. Faster successful responses log at `debug`; set
-  `logging.level: "debug"` to keep them in file logs, or
-  `logging.consoleLevel: "debug"` to print them.
-- **Verbose mode (`--verbose`)**: all request and response traffic.
-
-| Flag               | Behavior                                                    |
-| ------------------ | ----------------------------------------------------------- |
-| `--ws-log auto`    | Default. Optimized normal mode; compact output when verbose |
-| `--ws-log compact` | Paired request/response output when verbose                 |
-| `--ws-log full`    | Full per-frame output when verbose                          |
-| `--compact`        | Alias for `--ws-log compact`                                |
+| Flag               | Behavior                                    |
+| ------------------ | ------------------------------------------- |
+| `--ws-log auto`    | Default. Same as `compact` when verbose     |
+| `--ws-log compact` | Paired request/response output when verbose |
+| `--ws-log full`    | Full per-frame output when verbose          |
+| `--compact`        | Alias for `--ws-log compact`                |
 
 ```bash
-# optimized (connections, errors, and slow responses)
-openclaw gateway
-
-# show all WS traffic (paired)
-openclaw gateway --verbose --ws-log compact
-
-# show all WS traffic (full meta)
 openclaw gateway --verbose --ws-log full
 ```
 
-Normal logging emits one `client connected` record per admitted operator or node
-connection, with connection ID, client ID and display name, mode, role, auth
-method, version, platform, build, remote address, and authenticated user.
-Client metadata is caller-declared. Compare these records with the `connect` RPC
-counter when investigating connection churn; the counter also includes failed
-handshakes. External pollers should reuse one authenticated connection;
-Gateway-hosted plugins should use `api.runtime.gateway.request` or
-`api.runtime.nodes` (see [Gateway and node runtime](/plugins/sdk-runtime/gateway-and-nodes)).
+Each new connection logs one `client connected` line with the client, role, version, address, and user. Many of these lines from one client mean that it reconnects too often. A polling script should keep one connection open.
 
 ## Model transport diagnostics
 
 <a id="targeted-model-transport-diagnostics" />
 
-Model transport failures log `Model request failed` at warning level with the
-provider, model, error name, status, code, type, cause, and request and response
-IDs. Provider error messages and response bodies are not logged. Use status,
-`code`, and `type` to tell an unknown model (for example `404 model_not_found`)
-from a bad key (`401 invalid_api_key`). Embedded attempts also log
-`Assistant attempt failed` before choosing recovery.
+When a model call fails, the log has a `Model request failed` line with the provider, model, status, and error code. The status tells you the cause, for example `404 model_not_found` for an unknown model or `401 invalid_api_key` for a bad key. The provider's own message is not logged.
 
-When the request was aborted, `abortReason` uses a fixed label: `idle_timeout`,
-`no_progress`, `first_event_timeout`, `request_deadline`, `session_watchdog`,
-`restart`, `superseded`, or `caller_abort`.
+If OpenClaw stopped the request, `abortReason` says why:
 
-To debug provider calls, use targeted environment flags instead of raising all
-logs to `debug`:
+| `abortReason`                                        | Meaning                                        |
+| ---------------------------------------------------- | ---------------------------------------------- |
+| `first_event_timeout`, `idle_timeout`, `no_progress` | The provider did not answer or stopped sending |
+| `request_deadline`, `session_watchdog`               | The request or session took too long           |
+| `restart`                                            | The Gateway restarted                          |
+| `superseded`                                         | A newer run replaced this one                  |
+| `caller_abort`                                       | Someone cancelled it                           |
+
+To see more about model calls only, set these variables when you start the Gateway:
 
 ```bash
 OPENCLAW_DEBUG_MODEL_TRANSPORT=1 openclaw gateway
 OPENCLAW_DEBUG_MODEL_PAYLOAD=tools OPENCLAW_DEBUG_SSE=events openclaw gateway
 ```
 
-| Flag                                         | Effect                                                                                                                    |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `OPENCLAW_DEBUG_MODEL_TRANSPORT=1`           | Log request start, fetch response, SDK headers, first event, stream completion, and transport errors at `info`            |
-| `OPENCLAW_DEBUG_MODEL_PAYLOAD=summary`       | Add a bounded request payload summary                                                                                     |
-| `OPENCLAW_DEBUG_MODEL_PAYLOAD=tools`         | Add all model-facing tool names to the summary                                                                            |
-| `OPENCLAW_DEBUG_MODEL_PAYLOAD=full-redacted` | Add a redacted, capped JSON payload snapshot. Secrets are redacted, but prompts and message text may remain               |
-| `OPENCLAW_DEBUG_SSE=events`                  | Log first-event and stream-completion timing                                                                              |
-| `OPENCLAW_DEBUG_SSE=peek`                    | Also log the first five redacted SSE payloads, capped per event, where supported. Responses transports stay metadata-only |
-| `OPENCLAW_DEBUG_CODE_MODE=1`                 | Log code-mode model-surface diagnostics; also promotes general model-transport diagnostics to `info`                      |
+| Flag                                         | Effect                                                                                    |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `OPENCLAW_DEBUG_MODEL_TRANSPORT=1`           | Log each step of a request at `info`                                                      |
+| `OPENCLAW_DEBUG_MODEL_PAYLOAD=summary`       | Add a short summary of the request                                                        |
+| `OPENCLAW_DEBUG_MODEL_PAYLOAD=tools`         | Add the names of all tools sent to the model                                              |
+| `OPENCLAW_DEBUG_MODEL_PAYLOAD=full-redacted` | Add the request as JSON. Secrets are removed, but **prompts and message text can remain** |
+| `OPENCLAW_DEBUG_SSE=events`                  | Log when the reply starts and ends                                                        |
+| `OPENCLAW_DEBUG_SSE=peek`                    | Also log the first five reply events, where supported                                     |
+| `OPENCLAW_DEBUG_CODE_MODE=1`                 | Log Code Mode details and model calls at `info`                                           |
 
-These flags log through normal logging, so `openclaw logs --follow` and the
-Control UI show them. Without them, `[model-fetch]` start and success metadata
-logs at `debug`; non-2xx responses log at `info` and transport failures as
-warnings. HTTP `400` records include a bounded, redacted `providerError` when
-available, to separate request validation failures from upstream credit
-failures.
+For an HTTP `400`, the log includes a redacted `providerError` when available.
 
-To capture the free-form cause of a reply that failed after partial output,
-enable `diagnostics.enabled` and set the effective file `logging.level` to
-`debug` or `trace`. `logging.consoleLevel` or `--verbose` alone do not enable it.
-Debug causes can contain provider or user content: treat debug logs and
-telemetry as sensitive, and return to `info` after diagnosis.
+To see why a reply failed after it had started, set `logging.level` to `debug` and keep `diagnostics.enabled` on. Debug logs can contain message content. Set the level back to `info` when you are done.
 
 ## Diagnosing slow replies
 
-To inspect a reply that spends a long time preparing:
+When a reply takes a long time to start, look for these lines:
 
 ```bash
 openclaw logs --follow --plain | rg 'timings|agent turn milestone|liveness warning'
 ```
 
-Preparation milestones warn at 10 seconds elapsed or 5 seconds in one stage.
-`slow chat send` reports sends whose acknowledgement or startup takes at least
-one second. A simultaneous `liveness warning` with high event-loop delay can
-explain delays across several sessions. [Profiler flags](/diagnostics/flags#profiler-flags)
-lower these thresholds for shorter delays. See
-[CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay)
-for `main-thread stall` reports.
+A warning appears when preparation takes 10 seconds, or 5 seconds in one stage. A `liveness warning` at the same time means that the whole Gateway was slow; see [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay). To log shorter delays, use [profiler flags](/diagnostics/flags#profiler-flags).
 
-Local llama.cpp and native Ollama requests show "Waiting for the local model to
-respond" after one second without a response event. Cancelling during that wait
-adds "Cancellation requested; the local model may still be finishing." Completed
-calls report `providerProcessingMs` and `providerWaitEstimateMs`, which
-`openclaw gateway stability` shows as `processing` and `wait~`.
+For local models, "Waiting for the local model to respond" means that the model server has not answered yet. `openclaw gateway stability` shows its `processing` and `wait~` times.
 
 ## Diagnostic log messages
 
-These records contain IDs, counts, fixed labels, and timings, never message
-text, prompts, or tool content. Many timing records require diagnostics (on by
-default) and emit only above a threshold, usually one second, so a missing record
-does not prove there was no delay. Field definitions live in the
-[logging diagnostic record reference](https://github.com/openclaw/openclaw/blob/main/contributing/gateway/logging.md).
+These lines contain IDs, counts, and times, never message text. Most appear only when something takes longer than about one second.
 
-| Message                                                                                                                                     | Meaning                                                                                                                         |
-| ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `lane task error`                                                                                                                           | A run stopped; includes `staleReason`, `pendingTools`, or `operatorAuthorityReason` when relevant                               |
-| `reply watchdog:`                                                                                                                           | The reply watchdog requested a stop, cleanup expired, or a stop hung                                                            |
-| `steering rejected; applying follow-up policy`                                                                                              | Steering fell back to the channel's follow-up policy                                                                            |
-| `chat steering rejected; falling back to follow-up dispatch`                                                                                | Retained reply-delivery state prevented steering                                                                                |
-| `chat pending input aborted`                                                                                                                | An accepted input was cancelled or interrupted before use                                                                       |
-| `Chat input is being admitted`                                                                                                              | A `chat.send` was refused while earlier input was still being admitted                                                          |
-| `Model request failed`, `Assistant attempt failed`, `provider-error`                                                                        | Provider call failures (see [Model transport diagnostics](#model-transport-diagnostics))                                        |
-| `[anthropic] replayed thinking dropped: N block(s)`                                                                                         | Anthropic dropped invalidated thinking from replay                                                                              |
-| `[anthropic] server-side context edit: cleared N tool results`                                                                              | Anthropic cleared tool results server-side (see [Session pruning](/concepts/session-pruning#direct-anthropic-api-key-requests)) |
-| `slow chat send`                                                                                                                            | Send acknowledgement or startup took at least one second                                                                        |
-| `main-thread stall`, `main-thread stall profile`, `main-thread stall in progress`                                                           | The Gateway event loop was blocked                                                                                              |
-| `model catalog worker failed`                                                                                                               | A model-catalog worker ran out of memory, exited, or timed out                                                                  |
-| `slow OpenClaw agent database open`                                                                                                         | Opening an agent database took at least one second                                                                              |
-| `slow SQLite reclamation Worker operation`, `SQLite reclamation Worker failed`                                                              | Slow or failed SQLite reclamation or cold-storage work                                                                          |
-| `state lease expired`                                                                                                                       | A state lease expired before renewal                                                                                            |
-| `slow SQLite transaction hold`, `slow SQLite transaction step`, `SQLite transaction lock wait failed`                                       | Slow or contended SQLite transactions                                                                                           |
-| `slow SQLite session write`, `SQLite session write failed`, `slow agent database reservation`                                               | Slow or failed session database writes                                                                                          |
-| `session lifecycle queue waiting`, `slow session lifecycle operation`                                                                       | Session lifecycle queue waits and slow mutations                                                                                |
-| `slow session catalog provider list`, `slow Codex catalog list phases`, `slow Codex catalog page producer`, `slow Codex catalog cache wait` | Slow session catalog providers                                                                                                  |
-| `slow session list`, `slow session messages subscribe`, `slow workboard cards list`                                                         | Slow session and Workboard RPCs                                                                                                 |
-| `cron: slow list page`, `cron: slow list request`                                                                                           | Slow cron listing                                                                                                               |
-| `slow Git content read`, `slow managed worktree removal`, `slow Git ref mutation`                                                           | Slow Git and worktree operations                                                                                                |
-| `plugins/cleanup`                                                                                                                           | A plugin cleanup hook failed during session reset or deletion                                                                   |
+| Message                                                                                                                               | Meaning                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `lane task error`                                                                                                                     | A run stopped. `staleReason`, `pendingTools`, or `operatorAuthorityReason` can say why.                                 |
+| `reply watchdog:`                                                                                                                     | A stuck reply was stopped, or could not be stopped.                                                                     |
+| `steering rejected; applying follow-up policy`, `chat steering rejected; falling back to follow-up dispatch`                          | Your message could not change the current run, so it was handled as a follow-up.                                        |
+| `chat pending input aborted`                                                                                                          | A waiting message was cancelled before the agent used it.                                                               |
+| `Chat input is being admitted`                                                                                                        | A message was refused because an earlier one was still being accepted. Send it again.                                   |
+| `Model request failed`, `Assistant attempt failed`, `provider-error`                                                                  | A model call failed. See [Model transport diagnostics](#model-transport-diagnostics).                                   |
+| `[anthropic] replayed thinking dropped: N block(s)`                                                                                   | Anthropic removed old thinking from the history.                                                                        |
+| `[anthropic] server-side context edit: cleared N tool results`                                                                        | Anthropic removed old tool results. See [Session pruning](/concepts/session-pruning#direct-anthropic-api-key-requests). |
+| `slow chat send`                                                                                                                      | A message took at least one second to be accepted or started.                                                           |
+| `main-thread stall`                                                                                                                   | The Gateway was blocked. See [Main-thread stall logs](/gateway/health#main-thread-stall-logs).                          |
+| `model catalog worker failed`                                                                                                         | Loading the model list ran out of memory, crashed, or timed out.                                                        |
+| `slow SQLite ...`, `SQLite ... failed`, `slow agent database reservation`, `slow OpenClaw agent database open`, `state lease expired` | The database is slow or busy. Check the disk and free space.                                                            |
+| `session lifecycle queue waiting`, `slow session ...`, `slow Codex catalog ...`, `slow workboard cards list`                          | Loading or changing sessions is slow.                                                                                   |
+| `cron: slow list page`, `cron: slow list request`                                                                                     | Loading automation jobs is slow.                                                                                        |
+| `slow Git content read`, `slow managed worktree removal`, `slow Git ref mutation`                                                     | Git work is slow.                                                                                                       |
+| `plugins/cleanup`                                                                                                                     | A plugin failed to clean up after a session was reset or deleted.                                                       |
 
 ## Redaction
 
-File logs store raw records under the Gateway account with owner-only (`0600`)
-permissions. Redaction runs when logs leave that file: `logs.tail` (CLI and
-Control UI), console output, diagnostic and support bundles, and remote or OTLP
-export. Direct file reads are raw: protect log files like the state databases
-and review them before sharing.
+<Warning>
+The log file itself is **not redacted**. Only its owner can read it (mode `0600`). Review it before you share it, or use `openclaw logs` or a [diagnostics export](/gateway/diagnostics).
+</Warning>
 
-- Egress log and diagnostic redaction is always enabled.
-- `logging.redactPatterns` replaces the default regex list. Use raw regex
-  strings (auto `gi`) or `/pattern/flags` for custom flags.
-- Built-in protections for form bodies, structured authorization headers, and
-  bare AWS secret access keys always apply. Text and JSON console output also
-  keep masking for credential headers, URL credentials, token flags, and Telegram
-  bot tokens.
-- Defaults cover common key assignments, CLI flags, JSON fields, bearer headers,
-  PEM blocks, popular vendor token prefixes, and payment credential field names
-  (card number, CVC/CVV, shared payment token, payment credential).
-- Matches keep the first 6 and last 4 characters (values of 18 characters or
-  more). Shorter values become `***`.
-- JSON console output and log tails stay valid JSON. Structured credential fields
-  are fully masked; matched numbers, booleans, and null become `"***"`.
-- Malformed or rejected patterns are skipped with one warning per process;
-  valid patterns and the default protections still apply. Fix the entry in
-  `logging.redactPatterns`.
+OpenClaw redacts secrets when logs leave the file: in `openclaw logs`, the Control UI, the console, support exports, and OpenTelemetry. You cannot turn this off.
 
-Tool arguments, tool results, and session transcripts are not secret-masked.
-This includes model context, tool events in the Control UI, session history and
-search, source-code output, and reads of `.env` files. Active transcripts live in
-the [per-agent SQLite database](/reference/database-schemas#database-layout) and
-can contain credentials; protect the state directory and review transcripts
-before sharing them. Already-masked historical content cannot be reconstructed.
-Config snapshots, audit output, and credential-bearing URLs
-and command-line options keep their masking.
+- The default patterns cover API keys, tokens, passwords in flags and JSON fields, authorization headers, PEM blocks, and payment card fields.
+- `logging.redactPatterns` replaces these defaults. Use a regular expression, or `/pattern/flags` for your own flags. Some protections, such as authorization headers and AWS secret keys, always apply.
+- Values of 18 characters or more keep their first 6 and last 4 characters. Shorter ones become `***`.
+- An invalid pattern is skipped with a warning.
 
-Gateway agent replies, including nested-agent replies, are not echoed to service
-logs; interactive `openclaw agent` commands still print replies to stdout.
+<Warning>
+Session transcripts, tool arguments, and tool results are not redacted. If an agent reads a `.env` file, its content is in the session history and in the [agent database](/reference/database-schemas#database-layout). Protect the state directory, and review transcripts before you share them.
+</Warning>
 
 ## Diagnostics and OpenTelemetry
 
-Diagnostics are structured events for model runs and message flow (webhooks,
-queueing, session state). They feed metrics, traces, and exporters rather than
-replacing logs. Events are emitted in-process by default; set
-`diagnostics.enabled: false` to turn them off.
+OpenClaw also records diagnostic events for metrics and traces. They are on by default; turn them off with `diagnostics.enabled: false`.
 
-- **[OpenTelemetry export](/gateway/opentelemetry)**: send metrics, traces, and
-  logs over OTLP/HTTP to any compatible collector or backend.
-- **[Diagnostics flags](/diagnostics/flags)**: targeted debug-log flags that
-  write extra logs to `logging.file` without raising `logging.level`. Flags are
-  case-insensitive and support wildcards (`telegram.*`, `*`). Configure them under
-  `diagnostics.flags` or with `OPENCLAW_DIAGNOSTICS=...`.
-- **[Prometheus metrics](/gateway/prometheus)** count egress outcomes, catalog
-  preparations, and model calls independently of log levels.
+- [OpenTelemetry export](/gateway/opentelemetry) sends metrics, traces, and logs to a collector. To send logs too, set `diagnostics.otel.logsExporter` to `otlp`, `stdout`, or `both`.
+- [Prometheus metrics](/gateway/prometheus) can be scraped from the Gateway.
+- [Diagnostics flags](/diagnostics/flags) add debug logs for one area, such as `telegram.*`. Set `diagnostics.flags` or `OPENCLAW_DIAGNOSTICS=...`.
 
 ## Troubleshooting
 
 - **Gateway not reachable?** Run `openclaw doctor` first.
-- **Logs empty?** Check that the Gateway is running and writing to the path in
-  `logging.file`, or run `openclaw logs` to find the active path.
+- **Logs empty?** Check that the Gateway is running, and check the path in `logging.file`.
 - **Need more detail?** Set `logging.level` to `debug` or `trace` and retry.
 
 ## Related

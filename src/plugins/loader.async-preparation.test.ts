@@ -3,6 +3,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
+import type { StandaloneBuildInfo } from "../../cli-invocation.mjs";
 import { createGatewayStartupTrace } from "../gateway/server-startup-trace.js";
 import { NativeWorker } from "../infra/worker-native-handle.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -27,6 +28,7 @@ import { loadValidatedPublicSurfaceModule } from "./public-surface-loader.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetPluginLoaderTestStateForTest();
 });
 afterAll(cleanupPluginLoaderFixturesForTest);
@@ -78,6 +80,63 @@ it.each(["async", "sync"] as const)(
           worker instanceof NativeWorker && worker.sourcePath?.includes("fs-safe-copy") === true,
       ),
     ).toEqual([]);
+  },
+);
+
+it.each(["async", "sync"] as const)(
+  "resolves state operations from the standalone image with %s loading",
+  async (mode) => {
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "image-operations",
+      dir: path.join(bundled, "image-operations"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    const operation = path.join(plugin.dir, "upload-operation-api.cjs");
+    vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", (filename: string) =>
+      [plugin.file, operation].includes(filename),
+    );
+    vi.stubGlobal("__openclawStandaloneBuildInfo", {
+      mode: "aot",
+      openclaw: { version: "2026.12.21" },
+      bun: { version: "1.5.0" },
+      build: {
+        id: "image-one",
+        flavor: "standard",
+        pluginSetSha256: "a".repeat(64),
+        moduleGraphSha256: "b".repeat(64),
+      },
+    } satisfies StandaloneBuildInfo);
+    process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundled;
+    delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
+    await using cache = createPluginCache();
+    const options = {
+      activate: false,
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    const registry = await withPluginCache(cache, () =>
+      mode === "async" ? loadOpenClawPluginsAsync(options) : loadOpenClawPlugins(options),
+    );
+    const record = registry.plugins.find(({ id }) => id === plugin.id);
+    expect(record).toMatchObject({ origin: "bundled", status: "loaded" });
+    const source = capturePluginStateOperationModuleSource(getPluginInstance(record!), () => {});
+
+    expect(source?.resolve("upload-operation-api.js")).toMatchObject({
+      modulePath: operation,
+      boundaryRoot: plugin.dir,
+      origin: "bundled",
+      pluginId: plugin.id,
+    });
+    expect(() => source?.resolve("missing-operation-api.js")).toThrow(
+      "absent from its captured source family",
+    );
   },
 );
 

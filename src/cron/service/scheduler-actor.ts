@@ -485,6 +485,7 @@ export function refreshCronScheduler(state: CronServiceState): void {
             channelName: connection.channelName,
             paused: state.schedulingPaused,
             nowMs: state.deps.nowMs(),
+            monotonicMs: performance.now(),
           },
         }),
         observedRevision,

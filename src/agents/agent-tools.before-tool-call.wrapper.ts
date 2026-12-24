@@ -33,6 +33,7 @@ import {
 import {
   buildToolContentPrivateData,
   emitToolBlockedSecurityEvent,
+  findSkillReadMatch,
   findSkillUsageMatch,
   observeToolOutcome,
   prepareToolTerminalPresentation,
@@ -504,8 +505,10 @@ export function wrapToolWithBeforeToolCallHook(
                 ctx?.watchdogAttempt,
               );
               recordAdjustedParamsForToolCall(toolCallId, executeParams, ctx?.runId);
-              const skillUseScope = createToolSkillUseRecorder((match) =>
-                recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+              const skillUseScope = createToolSkillUseRecorder(
+                (match) =>
+                  recordSkillUsed({ ctx, match, toolName: normalizedToolName, toolCallId }),
+                (filePath) => findSkillReadMatch(filePath, ctx),
               );
               skillUse = skillUseScope;
               return liveness.run(() => {

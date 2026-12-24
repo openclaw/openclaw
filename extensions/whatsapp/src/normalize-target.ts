@@ -98,12 +98,17 @@ export function normalizeWhatsAppAllowFromEntry(entry: string): string | null {
   return normalized.startsWith("+") ? normalized.slice(1) : normalized;
 }
 
-export function resolveWhatsAppCommandOwnerKey(value: string): string | undefined {
+export function resolveWhatsAppPhoneTarget(value: string): string | undefined {
   const target = stripWhatsAppTargetPrefixes(value);
   const phone =
     target.match(WHATSAPP_USER_JID_RE)?.[1] ??
     target.match(WHATSAPP_LEGACY_USER_JID_RE)?.[1] ??
     (/^\+?[\d .()-]+$/.test(target) ? target : undefined);
+  return phone && normalizeE164(phone);
+}
+
+export function resolveWhatsAppCommandOwnerKey(value: string): string | undefined {
+  const phone = resolveWhatsAppPhoneTarget(value);
   const normalized = phone && normalizeWhatsAppIngressPhone(phone);
   return normalized ? `phone:${normalized}` : undefined;
 }

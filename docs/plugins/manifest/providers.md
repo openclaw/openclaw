@@ -8,13 +8,11 @@ title: "Manifest provider fields"
 sidebarTitle: "Provider fields"
 ---
 
-Manifest fields that tell core what a provider can do, and how to reach it, without importing the provider runtime. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
+Manifest fields that describe a provider without loading its runtime. Part of the [Plugin manifest](/plugins/manifest) reference; the [top-level field reference](/plugins/manifest#top-level-field-reference) lists every field.
 
 ## Generation provider metadata reference
 
-The generation provider metadata fields describe static auth signals for providers declared in the matching `contracts.*GenerationProviders` list. OpenClaw reads these fields before provider runtime loads so core tools can decide whether a generation provider is available without importing every provider plugin.
-
-Use these fields only for cheap, declarative facts. Transport, request transforms, token refresh, credential validation, and actual generation behavior stay in the plugin runtime.
+These fields tell OpenClaw when a generation provider is available. Keys must match the ids in the `contracts.*GenerationProviders` list. Declare simple facts only; credential validation and requests stay in your plugin runtime.
 
 ```json
 {
@@ -77,10 +75,7 @@ Each `configSignals` entry supports:
 | `requiredAny`    | No       | `string[]` | Dot paths inside the effective config where at least one must have a configured value.                                                                                                    |
 | `mode`           | No       | `object`   | Optional string mode guard inside the effective config. Use this when config-only availability applies only to one mode.                                                                  |
 
-Config signals inspect normalized SecretRefs for provider and environment availability.
-Other nonempty objects are configured metadata; an object containing only `source`
-and `id` is not interpreted as a SecretRef. Doctor repairs legacy refs on declared
-credential paths without rewriting opaque plugin data.
+A SecretRef counts only when its provider or environment variable is available. An object with only `source` and `id` is not treated as a SecretRef.
 
 Each `mode` guard supports:
 
@@ -108,7 +103,7 @@ Each `providerBaseUrl` guard supports:
 
 ## mediaUnderstandingProviderMetadata reference
 
-Use `mediaUnderstandingProviderMetadata` when a media-understanding provider has default models, auto-auth fallback priority, or native document support that generic core helpers need before runtime loads. Keys must also be declared in `contracts.mediaUnderstandingProviders`.
+Use `mediaUnderstandingProviderMetadata` to declare default models, fallback priority, and native document support. Keys must also be declared in `contracts.mediaUnderstandingProviders`.
 
 ```json
 {
@@ -149,17 +144,13 @@ Each provider entry can include:
 
 ## providerEndpoints reference
 
-Use `providerEndpoints` for endpoint classification that generic request policy must know before provider runtime loads. Core still owns the meaning of each `endpointClass`; plugin manifests own the host and base URL metadata.
+Use `providerEndpoints` to map hosts and base URLs to a core `endpointClass`.
 
-When a custom provider uses a matching endpoint, its resolved endpoint class also selects the declaring plugin for lazy runtime loading. Provider hooks must opt into that class with `hookAliases`; endpoint metadata does not replace hook registration. Explicit plugin disablement, denylists, and allowlists still apply.
+- When a custom provider uses a matching endpoint, OpenClaw can load your plugin for it. Your provider hooks must opt into that class with `hookAliases`. Plugin disablement, denylists, and allowlists still apply.
+- If you declare endpoints and an operator sets `models.providers.<id>.baseUrl` to one that does not match, your catalog models are hidden. Models the operator configured stay listed. Base URLs in your model catalog also count as declared.
+- A match does not prove that a request can succeed.
 
-The same endpoint metadata controls implicit model catalog eligibility when an operator sets `models.providers.<id>.baseUrl`. Catalog, alias, and native model base URLs also count as declared endpoints. A nonmatching provider-level URL excludes manifest, discovered, static, and generated catalog rows; explicitly authored models remain in the inventory. Plugins without native endpoint declarations keep their existing discovery behavior. Host and suffix matching retain their request-classification rules, so catalog eligibility does not establish exact-origin trust or prove a request can succeed.
-
-Officially externalized provider plugins are excluded from the core dist, so
-their manifests are invisible until installed. Their `providerEndpoints` must
-also be mirrored in `scripts/lib/official-external-provider-catalog.json` so
-endpoint classification keeps working without the plugin; a contract test
-enforces the mirror.
+If your provider is an official plugin that ships outside the core package, also add its endpoints to `scripts/lib/official-external-provider-catalog.json`, so they work before installation.
 
 Endpoint fields:
 
@@ -174,7 +165,7 @@ Endpoint fields:
 
 ## providerRequest reference
 
-Use `providerRequest` for cheap request-compatibility metadata that generic request policy needs without loading provider runtime. Keep behavior-specific payload rewriting in provider runtime hooks or shared provider-family helpers.
+Use `providerRequest` for request-compatibility metadata. Keep payload rewriting in provider runtime hooks.
 
 ```json
 {
@@ -201,14 +192,8 @@ Provider fields:
 | `modelParamsSchema`   | `object`     | JSON Schema for this provider's per-model runtime params.                               |
 
 `modelParamsSchema` validates `params` in `agents.defaults.models["provider/model"]`
-and `agents.entries.<agentId>.models["provider/model"]`. It applies only to the
-declared provider, and only provider IDs owned by the plugin are accepted.
-Keep `additionalProperties: true` so shared runtime parameters remain available.
-Use property `title` and `description` for labels and help in schema lookup.
-Schema defaults are descriptive: validation does not insert defaults into model
-override layers or change their inheritance. Global and per-agent `params` are
-not covered by this per-model schema.
+and `agents.entries.<agentId>.models["provider/model"]`. It does not cover global or
+per-agent `params`. Only provider IDs owned by the plugin are accepted.
 
-For example, the vLLM plugin declares the optional boolean `priorityScheduling`
-here. Operators enable it under an exact `vllm/<model>` entry's `params`, after
-starting the server with `--scheduling-policy priority`.
+Keep `additionalProperties: true` so shared runtime parameters still work. Property
+`title` and `description` supply labels and help. Schema defaults are not applied.

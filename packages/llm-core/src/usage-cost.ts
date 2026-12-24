@@ -53,6 +53,7 @@ export function normalizeModelCostConfig(cost: RawModelCostConfig): ModelCostCon
     output: cost.output,
     cacheRead: cost.cacheRead,
     cacheWrite: cost.cacheWrite,
+    ...(cost.unpriced?.length ? { unpriced: cost.unpriced } : {}),
     ...(normalizedTiers ? { tieredPricing: normalizedTiers } : {}),
   };
 }
@@ -63,6 +64,7 @@ export function normalizeResolvedPricing(cost: Partial<RawModelCostConfig>): Mod
     output: finiteOrZero(cost.output),
     cacheRead: finiteOrZero(cost.cacheRead),
     cacheWrite: finiteOrZero(cost.cacheWrite),
+    ...(cost.unpriced?.length ? { unpriced: cost.unpriced } : {}),
     ...(cost.tieredPricing ? { tieredPricing: cost.tieredPricing } : {}),
   });
 }
@@ -87,7 +89,9 @@ function selectPricingRates(cost: RawModelCostConfig, promptTokens: number): Mod
 }
 
 export function calculateUsageCost(
-  usage: Partial<Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h">>,
+  usage: Partial<
+    Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite" | "cacheWrite1h" | "cacheTelemetry">
+  >,
   pricing: RawModelCostConfig,
 ): Usage["cost"] {
   const input = finiteOrZero(usage.input);
@@ -97,14 +101,31 @@ export function calculateUsageCost(
   const rates = selectPricingRates(pricing, input + cacheRead + cacheWrite);
   const cacheWrite1h = Math.min(cacheWrite, Math.max(0, finiteOrZero(usage.cacheWrite1h)));
   const cacheWrite5m = cacheWrite - cacheWrite1h;
-  const cost = {
-    input: (input * rates.input) / 1_000_000,
-    output: (output * rates.output) / 1_000_000,
-    cacheRead: (cacheRead * rates.cacheRead) / 1_000_000,
-    cacheWrite: (cacheWrite5m * rates.cacheWrite + cacheWrite1h * rates.input * 2) / 1_000_000,
+  const unknown = pricing.unpriced;
+  const knownInputRate = unknown?.includes("input") ? 0 : rates.input;
+  const cost: Usage["cost"] = {
+    input: (input * knownInputRate) / 1_000_000,
+    output: unknown?.includes("output") ? 0 : (output * rates.output) / 1_000_000,
+    cacheRead: unknown?.includes("cacheRead") ? 0 : (cacheRead * rates.cacheRead) / 1_000_000,
+    // An unknown provider write tariff cannot inherit an Anthropic retention multiplier.
+    cacheWrite: unknown?.includes("cacheWrite")
+      ? 0
+      : (cacheWrite5m * rates.cacheWrite + cacheWrite1h * knownInputRate * 2) / 1_000_000,
     total: 0,
   };
   cost.total = cost.input + cost.output + cost.cacheRead + cost.cacheWrite;
+  if (
+    unknown?.some(
+      (bucket) =>
+        finiteOrZero(usage[bucket]) > 0 ||
+        (bucket === "input" && cacheWrite1h > 0) ||
+        ((bucket === "cacheRead" || bucket === "cacheWrite") &&
+          usage.cacheTelemetry?.state === "unavailable"),
+    )
+  ) {
+    // Keep the known components as a lower bound, not a price for the whole call.
+    cost.status = cost.total > 0 ? "partial" : "unavailable";
+  }
   return cost;
 }
 

@@ -131,20 +131,26 @@ describe.skipIf(process.platform === "win32")(
       ).toMatchObject({ kind: "one-shot" });
     });
 
-    it.each([
-      ["/bin/sh /opt/tools/report.sh", true],
-      ["/bin/sh -e /opt/tools/report.sh", true],
-      ["/bin/sh ./report.sh", false],
-    ] as const)("checks manual script path independence after cd: %s", async (script, expected) => {
-      const result = await evaluateShellAllowlistWithAuthorization({
-        command: "cd /tmp && " + script,
-        cwd: "/opt/tools",
-        allowlist: [{ pattern: "/opt/tools/report.sh" }],
-        safeBins: new Set(),
-      });
-      expect(result.analysisOk).toBe(true);
-      expect(result.allowlistSatisfied).toBe(expected);
-    });
+    it.each(["/bin/sh", "/bin/sh -e"])(
+      "checks manual script path independence after cd: %s",
+      async (shell) => {
+        const cwd = makeExecApprovalsTempDir();
+        const pattern = makeExecutable(cwd, "report.sh");
+        for (const [script, expected] of [
+          [pattern, true],
+          ["./report.sh", false],
+        ] as const) {
+          const result = await evaluateShellAllowlistWithAuthorization({
+            command: `cd /tmp && ${shell} "${script}"`,
+            cwd,
+            allowlist: [{ pattern }],
+            safeBins: new Set(),
+          });
+          expect(result.analysisOk).toBe(true);
+          expect(result.allowlistSatisfied, script).toBe(expected);
+        }
+      },
+    );
 
     it("requires independent executable lookup after cd", async () => {
       const cwd = makeExecApprovalsTempDir();

@@ -8,6 +8,7 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { log } from "../logger.js";
 import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import { createUsageAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
 import {
@@ -78,6 +79,7 @@ async function resolveTerminal(
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
     terminalState: input.terminalState,
+    runParams: { oneShotCliRun: options.oneShotCliRun },
     ...(usageAccumulator ? { usageAccumulator } : {}),
   });
   const timeout = resolveEmbeddedRunTerminalTimeout({
@@ -94,6 +96,29 @@ async function resolveTerminal(
   expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
   expect(attempt.messagesSnapshot).toEqual(messages);
   return { input, attempt, result: resolved.result };
+}
+
+function resolveCommandWait(options: {
+  text: string;
+  stopReason?: "stop" | "aborted" | "toolUse";
+  oneShotCliRun?: boolean;
+  lastToolError?: EmbeddedRunAttemptResult["lastToolError"];
+}) {
+  const { text, stopReason = "stop", oneShotCliRun = true, lastToolError } = options;
+  const answer = buildEmbeddedRunnerAssistant({ stopReason, content: [{ type: "text", text }] });
+  return resolveTerminal(
+    {
+      terminal: { ...timeoutTerminal, source: "run_budget" },
+      promptTimeoutOutcome: { replayInvalid: true },
+      assistantTexts: [text],
+      messagesSnapshot: [answer],
+      lastAssistant: answer,
+      currentAttemptAssistant: answer,
+      currentAttemptCompletedAssistant: answer,
+      lastToolError,
+    },
+    { oneShotCliRun },
+  );
 }
 
 function sentProgress(sourceProgress: boolean): Partial<EmbeddedRunAttemptResult> {
@@ -250,6 +275,58 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { name: "text", text: "Build is green.", answer: { text: "Build is green." } },
+  {
+    name: "media",
+    text: "Here is the chart.\nMEDIA:https://example.com/chart.png",
+    answer: { text: "Here is the chart.", mediaUrls: ["https://example.com/chart.png"] },
+  },
+  {
+    name: "media-only",
+    text: "MEDIA:https://example.com/chart.png",
+    answer: { mediaUrls: ["https://example.com/chart.png"] },
+  },
+])("keeps a finished $name answer when a one-shot run times out on commands", async (test) => {
+  const { result } = await resolveCommandWait({ text: test.text });
+  expect(result.payloads).toEqual([
+    expect.objectContaining(test.answer),
+    { text: expect.stringContaining("before all commands finished"), isError: true },
+  ]);
+  expect(result.meta).toMatchObject({
+    timeoutPhase: "tool_execution",
+    replayInvalid: true,
+    livenessState: "blocked",
+    error: { kind: "incomplete_turn", fallbackSafe: false },
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+});
+
+it.each([
+  { name: "interrupted answer", stopReason: "aborted" as const },
+  { name: "mid-turn tool call", stopReason: "toolUse" as const },
+  { name: "control-only reply", text: "[[reply_to_current]]" },
+  { name: "Gateway run", oneShotCliRun: false },
+])("does not present a $name as finished", async ({ name: _name, ...options }) => {
+  const { result } = await resolveCommandWait({ text: "Partial text", ...options });
+  expect(result.payloads).toEqual([
+    { text: expect.stringContaining("unknown outcome"), isError: true },
+  ]);
+});
+
+it("keeps the tool failure warning when a timed-out one-shot answer is silent", async () => {
+  const { result } = await resolveCommandWait({
+    text: "NO_REPLY",
+    lastToolError: { toolName: "write", error: "disk full", mutatingAction: true },
+  });
+  expect(result.payloads).toEqual([
+    expect.objectContaining({ text: expect.stringContaining("Write"), isError: true }),
+    { text: expect.stringContaining("unknown outcome"), isError: true },
+  ]);
+});
+
 it.each([true, false])(
   "keeps compaction retry guidance consistent with replayInvalid=%s",
   async (replayInvalid) => {
@@ -290,6 +367,18 @@ it("names the run limit that fired and how to raise it", async () => {
   expect(text).toContain("reached its 1s limit");
   expect(text).toContain("`--timeout <seconds>`");
   expect(text).toContain("`agents.defaults.timeoutSeconds`");
+});
+
+it("keeps idle timeout settings in the log, not the reply", async () => {
+  const text =
+    "The AI model stopped responding, so check any completed work before asking it to continue.";
+  const warn = vi.spyOn(log, "warn");
+  const { result } = await resolveTerminal({
+    terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true },
+  });
+  expect(result.payloads?.find((payload) => payload.isError)?.text).toBe(text);
+  expect(result.meta.error?.message).toBe(text);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("timeoutSeconds"));
 });
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {

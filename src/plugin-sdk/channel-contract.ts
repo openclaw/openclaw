@@ -30,6 +30,8 @@ export type {
 export type { ChannelLegacyStateMigrationPlan } from "../channels/plugins/legacy-state-migration.types.js";
 
 export type {
+  ChannelBotSettingChange,
+  ChannelBotSettingsAdapter,
   ChannelDirectoryAdapter,
   ChannelDoctorAdapter,
   ChannelDoctorConfigMutation,

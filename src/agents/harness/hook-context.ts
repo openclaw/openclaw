@@ -50,6 +50,7 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
     ...(params.workspaceDir ? { workspaceDir: params.workspaceDir } : {}),
     ...(params.modelProviderId ? { modelProviderId: params.modelProviderId } : {}),
     ...(params.modelId ? { modelId: params.modelId } : {}),
+    ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
     ...(params.messageProvider ? { messageProvider: params.messageProvider } : {}),
     ...(params.accountId ? { accountId: params.accountId } : {}),
     ...(params.channel ? { channel: params.channel } : {}),

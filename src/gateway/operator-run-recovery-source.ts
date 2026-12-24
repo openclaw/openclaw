@@ -33,6 +33,7 @@ export function captureChatRunRecoveryStart(params: {
   sessionKey: string;
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
+  permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
   originatingChannel: string | undefined;
   memoryImport?: unknown;
 }) {
@@ -50,16 +51,35 @@ export function captureChatRunRecoveryStart(params: {
   ) {
     return undefined;
   }
-  const admittedSource = captureQueuedOperatorRecoverySource(params.authority);
+  const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
   return admittedSource?.kind === "gateway"
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
-          admittedSource,
+          admittedSource: params.permissionCeiling
+            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+            : admittedSource,
           ...(memoryImport && { memoryImport }),
         }),
       }
     : undefined;
+}
+
+/** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
+export function isScheduledOnlyOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): boolean {
+  const grant = authority?.openclawIdPrincipal?.authority;
+  return authority?.originStartGrant === "operator.cron" && grant !== undefined && "v" in grant;
+}
+
+/** Captures a source that will be saved and later restored outside scheduled admission. */
+export function captureOrdinaryOperatorRecoverySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  return isScheduledOnlyOperatorAuthority(authority)
+    ? { kind: "unavailable", reason: "no-source" }
+    : captureQueuedOperatorRecoverySource(authority);
 }
 
 export function captureQueuedOperatorRecoverySource(

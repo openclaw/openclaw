@@ -86,6 +86,7 @@ export type TemplateOpenClawAgentSettings = {
   };
   tools?: {
     profile?: ToolProfileId;
+    toolSearch?: boolean;
     allow?: string[];
     alsoAllow?: string[];
     deny?: string[];

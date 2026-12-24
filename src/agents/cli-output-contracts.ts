@@ -39,9 +39,13 @@ export type CliNativeReply = {
   cliSessionId: string;
   externalId: string;
   timestamp: number;
+  tainted?: boolean;
 };
 
-export type CliPreToolText = Pick<CliNativeReply, "messageId" | "text" | "timestamp"> & {
+export type CliPreToolText = Pick<
+  CliNativeReply,
+  "messageId" | "tainted" | "text" | "timestamp"
+> & {
   line: number;
   sourceText?: string;
   offset: number;
@@ -51,8 +55,10 @@ export type CliOutput = {
   text: string;
   preToolText?: CliPreToolText[];
   textParts?: string[];
+  streamedTextParts?: string[];
   answerTextParts?: number[];
   pendingNativeText?: string;
+  coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;
   sessionId?: string;
@@ -135,6 +141,7 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
   nativeCheckpoint?: { resultId: string; assistantId?: string };
+  webSearchResults?: Array<{ url: string; title: string }>;
   isError: boolean;
   result?: unknown;
 };
@@ -150,6 +157,9 @@ export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {
   providerId: string;
   parseJsonlEvent?: CliBackendParseJsonlEvent;
   parseJsonlLifecycleEvent?: CliBackendParseJsonlLifecycleEvent;
+  captureWebSearch?: boolean;
+  omitPreToolText?: boolean;
+  turnTaint?: { observed: boolean };
   onJsonlLine?: (line: string) => void;
   onAssistantDelta: (delta: CliStreamingDelta) => void;
   onNativeReplyStreamed?: (externalId: string, cliSessionId: string, end: number) => void;

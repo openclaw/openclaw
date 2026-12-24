@@ -10,10 +10,7 @@ read_when:
 
 Channel plugins expose outbound message behavior from `openclaw/plugin-sdk/channel-outbound`. Use [`openclaw/plugin-sdk/channel-inbound`](/plugins/sdk-channel-inbound) for receive, context, and dispatch.
 
-| Owner  | Responsibility                                                                                                                                                                                                                                                                               |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Core   | Queueing, durability, the ingress monitor and drain (`createChannelIngressMonitor`, `createChannelIngressDrain`, `openChannelIngressDrain`), generic retry policy, turn adoption (`turnAdoptionLifecycle`, `bindIngressLifecycleToReplyOptions`), hooks, receipts, the shared `message` tool |
-| Plugin | Native send/edit/delete calls, target normalization, threading, quotes, notification flags, account state, ingress inspection and payload encoding, lane keys, non-retryable predicates, optional supersede authorization, platform side effects                                             |
+OpenClaw handles queueing, durability, retries, hooks, receipts, and the shared `message` tool. Your plugin supplies native send/edit/delete calls, target normalization, threading, quotes, notification flags, and account state.
 
 ## Durable ingress monitors
 
@@ -30,22 +27,22 @@ Required options:
 | `pollIntervalMs`                 | Schedules abandoned-claim and external-enqueue recovery sweeps, with a minimum interval of five minutes. Admissions and retry deadlines wake the drain directly.                                                                                                                                                 |
 | `retention`                      | Supplies the prune cadence and completed/failed TTL and entry caps.                                                                                                                                                                                                                                              |
 
-Optional settings: custom append delays, a `drain` block (ordering, concurrency, retry), an external `abortSignal`, a clock, pump error reporting, a stopped-error factory, and admission policy.
+Optional settings: custom append delays, a `drain` block (ordering, concurrency, retry), an external `abortSignal`, a clock, error reporting, and admission policy.
 
 The monitor exposes `admit`, `admitBatch`, `ensureQueueAvailable`, `start`, `pause`, `stop`, `waitForIdle`, `isRunning`, and `isStopped`. Call `ensureQueueAvailable()` when plugin migration must run after the queue opens but before the drain starts.
 
 ### Timing and shutdown
 
-- Startup recovery runs immediately. External writes, including `openclaw channels dead-letters resubmit`, and dead-owner claims wait for the next recovery sweep. An unrefreshed claim from a live remote process first expires its lease: up to 35 minutes after the last refresh with the default 30-minute lease and five-minute sweep, plus scheduling and execution time. A larger `pollIntervalMs` increases that bound.
-- During a plugin reload, claimed work can settle, and new deliveries wait until the plugin resumes or a successor takes over.
-- `stop()` settles accepted admissions, joins delivery waits, and retires the drain even when a settlement write fails; `onError` receives that failure. Aborting `abortSignal` does the same.
-- Claims with an unresolved terminal write or uncertain outcome are not replayed until the Gateway exits.
+- Recovery runs at startup, then on a regular sweep. External writes, including `openclaw channels dead-letters resubmit`, wait for the next recovery sweep. With default settings, an event held by a crashed process can take up to about 35 minutes to recover. A larger `pollIntervalMs` increases that.
+- During a plugin reload, work in progress can finish, and new deliveries wait for the reloaded plugin.
+- `stop()` and aborting `abortSignal` finish accepted admissions and wait for deliveries. `onError` receives write failures.
+- An event with an uncertain outcome is not replayed until the Gateway restarts.
 
 ### Admission
 
 - Acknowledge webhooks only after `admit` resolves. Append retries default to `0`, `100`, and `300` ms; then `admit` rejects instead of dispatching an event that is not durable. Non-replay transports should report that failure.
-- At claim time the monitor re-runs `inspect` and rejects an id or lane mismatch. A monitor can [reuse fresh admission facts](/plugins/sdk-channel-plugins/durable-ingress) when inspection neither prepares delivery data nor authorizes effects.
-- `inspectAsync(raw, context)` is the optional asynchronous form. Keep `inspect` as the fallback for older hosts, and derive the same identity and lane in both. The standard raw-event convenience monitor stays synchronous.
+- The monitor runs `inspect` again before delivery and rejects a different id or lane. It can [reuse fresh admission facts](/plugins/sdk-channel-plugins/durable-ingress) when inspection neither prepares delivery data nor authorizes effects.
+- `inspectAsync(raw, context)` is the optional asynchronous form. Keep `inspect` as the fallback for older hosts, and return the same identity and lane from both.
 - `onDurableAdmission(raw, context)` runs after every durable enqueue, including duplicates. `context.isNew` is `true` only when this admission inserted the row. An event whose row was pruned can report `isNew: true` again.
 - `admitBatch(rawEvents)` commits a transport batch atomically and deduplicates it. Results keep input order. Custom queues can implement `enqueueBatch(events)` with the same contract.
 
@@ -57,15 +54,14 @@ To run `before_channel_ingress` policies, await `prepareChannelIngressEvent(raw,
 
 `deliver` receives `abortSignal` and these callbacks. Returning without a handoff marks a no-dispatch event adopted. `admission` is always `exclusive`.
 
-| Callback               | Use                                                                                                                                                                                                                                                                      |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `onAdopted`            | The turn took ownership of the event.                                                                                                                                                                                                                                    |
-| `onDeferred`           | The claim stays held. Shutdown or abort leaves unadopted work retryable.                                                                                                                                                                                                 |
-| `onAdoptionFinalizing` | Adoption is being finalized.                                                                                                                                                                                                                                             |
-| `onFailed`             | Delivery error.                                                                                                                                                                                                                                                          |
-| `onCancelled`          | Explicit cancellation before adoption that must not consume a retry.                                                                                                                                                                                                     |
-| `onAbandoned`          | A non-adopted turn that should consume a retry attempt.                                                                                                                                                                                                                  |
-| `onDropped(reason)`    | Queue-cap policy drop: terminal, no failure notice, no replay. Forward and await it. A wrapper with cleanup in `onAbandoned` must put the same cleanup in `onDropped`, without calling `onAbandoned`. Expose it only when the underlying sources support terminal drops. |
+| Callback            | Use                                                                                                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onAdopted`         | The turn took ownership of the event.                                                                                                                                                                   |
+| `onDeferred`        | The claim stays held. Shutdown or abort leaves unadopted work retryable.                                                                                                                                |
+| `onFailed`          | Delivery error.                                                                                                                                                                                         |
+| `onCancelled`       | Explicit cancellation before adoption that must not consume a retry.                                                                                                                                    |
+| `onAbandoned`       | A non-adopted turn that should consume a retry attempt.                                                                                                                                                 |
+| `onDropped(reason)` | The queue was full and the event was dropped: no failure notice, no replay. Forward and await it. If your wrapper cleans up in `onAbandoned`, do the same in `onDropped` without calling `onAbandoned`. |
 
 Use optional `drain.onDeadLetter(claim, { reason, message }, signal)` for a failure reply or reaction. It runs only after the claim's failure write commits. Notices are best effort with a 15-second timeout. Check the signal and current transport access immediately before sending; a durable receipt alone does not authorize a reply.
 
@@ -79,13 +75,13 @@ When one turn answers several inbound events, every claim must reach a terminal 
 
 ### Start slots and deferral
 
-`drain.startLimit` bounds concurrent delivery starts. With the default `deferredLaneOccupancy: "hold"`, a deferred delivery keeps its slot and its lane. With `deferredLaneOccupancy: "release"`, it gives back the lane and its slot, up to a budget equal to `startLimit`. After that, deferrals keep their slots.
+`drain.startLimit` bounds concurrent delivery starts. With the default `deferredLaneOccupancy: "hold"`, a deferred delivery keeps its slot and its lane. With `"release"`, up to `startLimit` deferred deliveries give both back.
 
-`drain.prioritizePending(record)` prefers pending events and keeps snapshot order within each priority. It does not preempt active claims or bypass lanes in retry backoff.
+`drain.prioritizePending(record)` moves pending events ahead without interrupting active ones.
 
 ### Deferred claim heartbeats
 
-Forward both `onDeferredHeartbeat` and `deferredHeartbeatIntervalMs` when you wrap the ingress lifecycle or map it to `turnAdoptionLifecycle`. `bindIngressLifecycleToReplyOptions(...)` forwards both. Without the cadence, a deferred claim can reach the adoption watchdog timeout. A heartbeat does not adopt or complete a claim. Do not run your own timers that keep abandoned work alive.
+When you wrap the ingress lifecycle or map it to `turnAdoptionLifecycle`, forward both `onDeferredHeartbeat` and `deferredHeartbeatIntervalMs`, or use `bindIngressLifecycleToReplyOptions(...)`. Otherwise a deferred event can time out. Do not run your own timers that keep abandoned work alive.
 
 ## Adapter
 
@@ -185,9 +181,11 @@ Bundled channels use these targets:
 | Google Chat     | `users/<numeric id>`                | The send fails unless the app already has a DM with the user. |
 | Matrix          | `user:<mxid>`                       | The send fails unless a DM room with the user already exists. |
 
-## Progress and preview delivery ownership
+<a id="progress-and-preview-delivery-ownership" />
 
-Create one `createLivePreviewLifecycle<TPayload, TId>(options)` from `openclaw/plugin-sdk/channel-outbound` for each admitted reply. It owns final-delivery facts and the preview. Do not keep parallel `finalDelivered` or `previewCommitted` flags.
+## Live previews
+
+Create one `createLivePreviewLifecycle<TPayload, TId>(options)` from `openclaw/plugin-sdk/channel-outbound` for each admitted reply. It tracks both the preview and the final delivery, so do not keep your own `finalDelivered` or `previewCommitted` flags.
 
 The optional `draft` supplies `flush`, `id`, `discardPending`, `clear`, and, when supported, `seal`. `discardPending` must stop new updates before it awaits in-flight work. `clear` deletes the provider artifact; `false` means deletion was not confirmed. Omit `draft` for native streams without a deletable preview.
 
@@ -226,11 +224,11 @@ Read-only state:
 | `finalSuppressed`  | The final send was intentionally suppressed.                                                        |
 | `previewFinalized` | The preview was promoted or retained, or an accepted replacement means it cannot be promoted again. |
 
-The published `defineFinalizableLivePreviewAdapter` and `deliverWithFinalizableLivePreviewAdapter` helpers keep their signatures and the legacy convention that `void` means delivered. New integrations should use the lifecycle and explicit results.
+The older `defineFinalizableLivePreviewAdapter` and `deliverWithFinalizableLivePreviewAdapter` helpers still work and treat `void` as delivered. Use the lifecycle in new code.
 
 ## Outbound echo suppression
 
-When a platform can redeliver your outbound message as inbound, call `recordOutboundMessageIdentity(...)` with the channel, account, conversation, and a stable message or source identity. The inbound path drops matches for 30 seconds before session recording or dispatch. You can reserve a source identity before the send. `isRecentOutboundMessageIdentity(...)` runs the same query for diagnostics and tests. Do not keep a parallel channel-local cache.
+When a platform can send your own message back as inbound, call `recordOutboundMessageIdentity(...)` with the channel, account, conversation, and a stable message or source identity. Matching inbound messages are dropped for 30 seconds. You can record a source identity before the send. `isRecentOutboundMessageIdentity(...)` checks for a match. Do not keep your own cache.
 
 ## Plain-text sanitization
 
@@ -245,13 +243,15 @@ const markdownText = sanitizeForPlainText(text, { style: "markdown" });
 
 The Markdown style uses `**bold**` and `~~strikethrough~~`. Italic and inline code use `_italic_` and backticks in both styles.
 
-## Delivery Evidence
+## Delivery evidence
 
-A `MessageReceipt` records the adapter's result. Platform message identifiers show that the platform accepted the message, not that a device displayed it. Chat, channel, room, conversation, and recipient JIDs are metadata, never `platformMessageIds`. A provider-observed thread overrides the requested one. If a batch has conflicting provider threads, each part keeps its thread and the aggregate omits `threadId`.
+A `MessageReceipt` records that the platform accepted the message, not that a device displayed it. Chat, channel, room, conversation, and recipient JIDs are metadata, never `platformMessageIds`. A thread the provider reports overrides the requested one.
 
-When an adapter intentionally omits a send before dispatch, return `outcome: "not_sent"` with an empty receipt and no message ID (an empty `messageId` for legacy adapters). Core records `adapter_returned_no_send`, and skips send-success and commit hooks. Do not use it for an acknowledged send without an ID or for an unknown result.
+When an adapter intentionally skips a send, return `outcome: "not_sent"` with an empty receipt and no message ID (an empty `messageId` for legacy adapters). OpenClaw records the reason `adapter_returned_no_send`. Do not use it for an acknowledged send without an ID or for an unknown result.
 
-Throw `new PlatformMessageNotDispatchedError("...", options)` from `openclaw/plugin-sdk/error-runtime` only when you can prove that a retry cannot duplicate a visible send. Never throw it after a send call begins or returns an ambiguous result; a false claim can duplicate messages.
+<Warning>
+Throw `new PlatformMessageNotDispatchedError("...", options)` from `openclaw/plugin-sdk/error-runtime` only when you can prove that a retry cannot duplicate a visible send. Never throw it after a send call begins or returns an ambiguous result.
+</Warning>
 
 | Options                                         | Use                                                                                                                                                                                      |
 | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -278,7 +278,7 @@ export const messageAdapter = createChannelMessageAdapterFromOutbound({
 });
 ```
 
-Deriving an adapter does not make a channel-owned prepared dispatcher durable. Route its final sends through the durable helpers. `message.send.lifecycle.afterSendSuccess` runs after the native send succeeds; for queued sends, `afterCommit` runs after queue acknowledgment.
+Deriving an adapter does not make your own prepared dispatcher durable. Route its final sends through the durable helpers. `message.send.lifecycle.afterSendSuccess` runs after the native send succeeds; for queued sends, `afterCommit` runs after queue acknowledgment.
 
 ## Durable sends
 
@@ -292,11 +292,7 @@ Use `sendDurableMessageBatch` or `withDurableMessageSendContext` from `channel-o
 | `signal`                           | Cancels the send. The deprecated `abortSignal` still works; `signal` wins when both are set.                                                                                                              |
 | `mirror`                           | Deprecated and ignored, with one warning per plugin per process. Confirmed sends record content in the [destination conversation](/plugins/sdk-migration#durable-send-destination-history) automatically. |
 
-Queued deliveries with completion retention must record the send start before the platform call. If that write fails, delivery stays pending for recovery.
-
-Other exports include `deliverInboundReplyWithMessageSendContext` and draft streaming helpers such as `resolveChannelDraftStreamingChunking`.
-
-`sendDurableMessageBatch(...)` returns one explicit outcome:
+`sendDurableMessageBatch(...)` returns one outcome:
 
 | Outcome          | Meaning                                                                                 |
 | ---------------- | --------------------------------------------------------------------------------------- |
@@ -305,15 +301,17 @@ Other exports include `deliverInboundReplyWithMessageSendContext` and draft stre
 | `partial_failed` | at least one platform message was accepted before a later payload or side effect failed |
 | `failed`         | no platform receipt was produced                                                        |
 
-Use `payloadOutcomes` when a batch mixes results. A `suppressed` result is ambiguous when its reason is `adapter_returned_no_identity`, or when any payload outcome records a send, an identityless send, or a failure with `sentBeforeError`. For a known omission, an action can return `{ status: "suppressed", reason: result.reason }` without a tool error. Keep free-form hook diagnostics private.
+Use `payloadOutcomes` when a batch mixes results. A `suppressed` result is ambiguous when its reason is `adapter_returned_no_identity`, or when any payload outcome records a send or a failure with `sentBeforeError`. For a known omission, an action can return `{ status: "suppressed", reason: result.reason }`. Do not show free-form hook diagnostics to users.
 
-A failure is not permission to send the same payload through another path: the queue owns retry and reconciliation. `OUTBOUND_DELIVERY_QUEUED` means delivery is pending and must not be resent. Do not report an unconfirmed `ask_user` prompt as visible.
+<Warning>
+Do not send a failed payload again through another path. The queue handles retries. `OUTBOUND_DELIVERY_QUEUED` means delivery is pending.
+</Warning>
 
 When a transport creates a thread during its first send, implement `adoptTargetFromDelivery(...)` and return the typed thread ID. Core uses it for later payloads, pins, and hooks in that batch, and never replaces an explicit caller thread.
 
 ### Automatic unknown-send reconciliation
 
-Set `message.durableFinal.automaticUnknownSendReconciliation` only when the plugin can reconcile an ambiguous send from persisted state without rerunning hooks or regenerating payloads. Core uses it only for a single prepared payload.
+Set `message.durableFinal.automaticUnknownSendReconciliation` only when the plugin can check an ambiguous send from saved state, without rerunning hooks or regenerating payloads. It applies only to a single prepared payload.
 
 Also advertise `capabilities.reconcileUnknownSend: true` and provide `reconcileUnknownSend(...)`. List the branches you can prove, such as `text` or `media`, in `reconcileUnknownSendKinds`; without the map, the callback claims every branch.
 
@@ -329,16 +327,14 @@ Implement `afterUnknownSendTerminal(...)` to remove provider-owned evidence afte
 
 ## Deferred delivery admission
 
-Use `message.durableFinal.admitDeferredDelivery(...)` when a resolved account cannot safely accept core-managed outbound or deferred delivery. Core calls it synchronously before live outbound work and again before replaying a recovered intent. The context includes `cfg`, `channel`, `to`, `accountId`, and a `phase` of `live` or `recovery`.
+Use `message.durableFinal.admitDeferredDelivery(...)` when an account cannot safely accept proactive or deferred delivery. Core calls it before live outbound work and again before replaying a recovered message. The context includes `cfg`, `channel`, `to`, `accountId`, and a `phase` of `live` or `recovery`.
 
 - `{ status: "allowed" }` continues. Omitting the hook means allowed.
-- `{ status: "permanent_rejection", reason }` stops the delivery before queueing, hooks, or platform work, or marks the recovered record failed without replay.
+- `{ status: "permanent_rejection", reason }` stops the delivery, or marks the recovered record failed without replay.
 
-Read only already-loaded config or runtime state; do not perform I/O. Test both phases and both results through `ChannelMessageDurableFinalAdapter` from `openclaw/plugin-sdk/channel-outbound`.
+The hook is synchronous. Read only config or runtime state that is already loaded; do not perform I/O.
 
-## Compatibility dispatch
-
-Assemble inbound reply dispatch through `dispatchChannelInboundReply(...)` from `channel-inbound`. Keep platform delivery in the delivery adapter.
+<a id="compatibility-dispatch" />
 
 ### Migrating from channel-message
 
@@ -354,8 +350,8 @@ Update plugin imports before you upgrade the host. See the [removal timeline](/p
 
 ## Related
 
-- [Channel inbound API](/plugins/sdk-channel-inbound) — the receive side that records and dispatches before a reply is sent
-- [Channel ingress API](/plugins/sdk-channel-ingress) — the resolver that produces the participant identity a send is attributed to
-- [Building channel plugins](/plugins/sdk-channel-plugins) — the full channel plugin walkthrough
-- [Plugin SDK subpaths](/plugins/sdk-subpaths) — which subpath exports each helper
-- [Plugin SDK migration](/plugins/sdk-migration) — removal-eligibility windows for legacy outbound exports
+- [Channel inbound API](/plugins/sdk-channel-inbound): the receive side
+- [Channel ingress API](/plugins/sdk-channel-ingress): the resolver that identifies participants
+- [Building channel plugins](/plugins/sdk-channel-plugins): the full walkthrough
+- [Plugin SDK subpaths](/plugins/sdk-subpaths): which subpath exports each helper
+- [Plugin SDK migration](/plugins/sdk-migration): removal dates for legacy exports

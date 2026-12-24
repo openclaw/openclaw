@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import {
@@ -9,6 +9,7 @@ import {
   releasePendingReconnectReply,
 } from "../../app/connection-bootstrap.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { GatewayBoardProvider } from "./gateway-provider.ts";
 import { BoardMcpAppViewCache } from "./mcp-app-view-cache.ts";
 import {
@@ -105,11 +106,7 @@ function acquire(
   onTestFinished(() => lease.release());
   return lease;
 }
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 describe("board leases", () => {
   it.each(["hidden", "before render", "explicit", "visible sibling", "retired"] as const)(
     "observes a second foreground hold on a warm board: %s",

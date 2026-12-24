@@ -4,16 +4,11 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
+import { projectProviderMessages } from "../provider-transcript-transform.js";
 import {
-  projectProviderMessages,
-  supportsResponsesAudioInput,
-} from "../provider-transcript-transform.js";
-import {
-  PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
-  resolveProviderContext,
 } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
@@ -75,6 +70,7 @@ import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
 } from "./openai-responses-replay-internal.js";
+import { resolveResponsesAudioHandoff } from "./openai-responses-replay-messages-internal.js";
 import { createResponsesRequestFetch } from "./openai-responses-request-fetch.js";
 import {
   responsesRequestLifecycle,
@@ -214,11 +210,16 @@ function createResponsesTransportExecutor(config: {
         );
         const client = await config.createClient(model, apiKey, httpHeaders, fetchOverride);
         const nativeEndpoint = supportsNativeOpenAIResponsesEndpoint(model);
-        const nativeAstra = model.id === "gpt-6-astra" && nativeEndpoint;
+        const astraModel = "gpt-6-astra";
+        const nativeAstra = nativeEndpoint && model.id === astraModel;
         const asyncToolExecutionEligible =
           nativeAstra &&
           options?.asyncToolExecution === true &&
           !responsesOptions?.openclawCodeModeToolSurface;
+        const allowAsyncTools = (request: ReturnType<typeof config.buildRequest>) =>
+          asyncToolExecutionEligible &&
+          request.model === astraModel &&
+          request.multi_agent?.enabled !== true;
         const prepareRequest = async (request: ReturnType<typeof config.buildRequest>) => {
           let params = request;
           const validatePayload =
@@ -287,12 +288,7 @@ function createResponsesTransportExecutor(config: {
             );
             assertCodeModeResponsesToolSurface(params, visibleToolNames, allowedHostedToolTypes);
           }
-          if (
-            asyncToolExecutionEligible &&
-            params.model === "gpt-6-astra" &&
-            params.multi_agent?.enabled !== true &&
-            params.tools
-          ) {
+          if (allowAsyncTools(params) && params.tools) {
             const synchronousTools = new Set(
               context.tools?.flatMap((tool) => (tool.async === false ? [tool.name] : [])),
             );
@@ -305,17 +301,15 @@ function createResponsesTransportExecutor(config: {
           return params;
         };
         let requestContext = context;
-        if (
-          responsesOptions?.[PROVIDER_CONTEXT_HANDOFF] &&
-          supportsResponsesAudioInput(model.api, responsesOptions[PROVIDER_MODEL_INPUT])
-        ) {
-          const providerContext = await resolveProviderContext(context, responsesOptions);
+        const handoff = resolveResponsesAudioHandoff(model.api, context, responsesOptions);
+        if (handoff) {
+          const providerContext = await handoff;
           if (providerContext !== context) {
             requestContext = {
               ...providerContext,
               messages: projectProviderMessages(providerContext.messages, {
                 ...model,
-                input: responsesOptions[PROVIDER_MODEL_INPUT] ?? model.input,
+                input: responsesOptions?.[PROVIDER_MODEL_INPUT] ?? model.input,
               }),
             };
           }
@@ -333,10 +327,7 @@ function createResponsesTransportExecutor(config: {
           );
         const buildItemConflictRequest = () => itemRecovery.retry(buildRequest);
         let params = await buildRequest();
-        const asyncTools =
-          asyncToolExecutionEligible &&
-          params.model === "gpt-6-astra" &&
-          params.multi_agent?.enabled !== true;
+        const asyncTools = allowAsyncTools(params);
         const providerState = responsesOptions?.[PROVIDER_STATE_SCOPE];
         const httpContinuationEligible =
           config.httpContinuation &&
@@ -349,7 +340,6 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
-          signal: options?.signal,
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
@@ -528,9 +518,7 @@ function createResponsesTransportExecutor(config: {
               callerSignal: options?.signal,
               degradeCooldownMs: websocketSessionPolicy?.degradeCooldownMs,
               onActiveResponse:
-                nativeAstra && params.model === "gpt-6-astra"
-                  ? options?.onActiveResponse
-                  : undefined,
+                nativeAstra && params.model === astraModel ? options?.onActiveResponse : undefined,
               steeringInput: (messages) =>
                 projectResponsesSteeringInput(params, () =>
                   buildRequest(undefined, {

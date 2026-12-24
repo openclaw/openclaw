@@ -40,14 +40,10 @@
   gap: 2px;
 }
 
-.session-automation-mobile__list-row > svg,
-.session-automation-mobile__list-icon > svg {
+.session-automation-mobile__list-row > svg {
   flex: none;
   width: 16px;
   height: 16px;
-}
-
-.session-automation-mobile__list-row > svg:last-child {
   color: var(--muted);
 }
 
@@ -67,13 +63,27 @@
   font-variant-numeric: tabular-nums;
 }
 
+.session-automation-mobile__actions {
+  text-align: end;
+}
+
+.session-automation-mobile__actions > button,
 .session-automation-mobile__more,
 .session-automation-mobile__message > button {
-  min-height: 36px;
   border: 0;
   background: transparent;
   color: var(--accent);
   font: inherit;
+}
+
+.session-automation-mobile__actions > button {
+  min-height: 44px;
+  padding-inline: 12px;
+}
+
+.session-automation-mobile__more,
+.session-automation-mobile__message > button {
+  min-height: 36px;
   font-size: 13px;
 }
 
@@ -103,21 +113,6 @@
   margin-bottom: 12px;
   color: var(--muted);
   font-size: 13px;
-}
-
-.session-automation-mobile__list-icon {
-  position: relative;
-  display: flex;
-  flex: none;
-  color: var(--muted);
-}
-
-.session-automation-mobile__list-row:hover .chat-summary__automation-paused {
-  background: var(--bg-hover);
-}
-
-.session-automation-mobile__list-row:hover .chat-summary__automation-attention {
-  box-shadow: 0 0 0 2px var(--bg-hover);
 }
 
 .session-automation-mobile__empty.session-automation-mobile__message {

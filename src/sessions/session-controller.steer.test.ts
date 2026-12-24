@@ -354,6 +354,39 @@ it("reports a promoted queue row while it waits without granting tool interrupti
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
 });
 
+it("keeps a clicked message steering until the runtime reads it after the running command", async () => {
+  const commandEnded = createDeferredCore();
+  const { input } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      await commandEnded.promise;
+      onQueueAccepted?.(true);
+    },
+  });
+  const source = createQueueTestRun({ prompt: "Change the label" });
+  bindSessionControllerSource(input, source);
+  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    timing: "after-tool",
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  const sent = sendSessionControllerSteer(input, () => {});
+  try {
+    await vi.waitFor(() => expect(input.phase).toBe("injecting"));
+    expect(readSessionControllerSteerNow(input)).toEqual({ status: "blocked", tools: [] });
+  } finally {
+    commandEnded.resolve();
+  }
+  expect(await sent).toEqual({ status: "accepted" });
+  await input.injection?.settled;
+  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+});
+
 describe("submitSessionControllerSteer", () => {
   it.each([
     [1, new GatewayOperatorAccessUnavailableError()],

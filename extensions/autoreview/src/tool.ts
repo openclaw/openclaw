@@ -373,6 +373,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                 scope.assertCurrent();
                 const config =
                   context.getRuntimeConfig?.() ?? context.runtimeConfig ?? context.config ?? {};
+                const callerTools = resolveAgentConfig(config, scope.agentId)?.tools;
                 const callerOverride = {
                   agents: {
                     defaults: { systemAgent: { agentId: scope.agentId } },
@@ -382,9 +383,10 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
                         contextInjection: "never",
                         nativeRuntimeConsent: [],
                         model: { primary: scope.model, fallbacks: [] },
-                        tools: clearToolAllowances(
-                          resolveAgentConfig(config, scope.agentId)?.tools?.byProvider,
-                        ),
+                        tools: {
+                          ...clearToolAllowances(callerTools?.byProvider),
+                          ...(callerTools?.toolSearch ? { toolSearch: false } : {}),
+                        },
                       },
                     },
                   },
