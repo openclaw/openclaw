@@ -94,7 +94,10 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
+    Pick<
+      CronRunFinalizationOutcome,
+      "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked" | "triggerEval"
+    >,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
