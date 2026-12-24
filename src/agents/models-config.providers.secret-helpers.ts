@@ -161,7 +161,7 @@ export function resolveApiKeyFromProfiles(params: {
   const ids = params.profileIds ?? listProfilesForProvider(params.store, params.provider);
   for (const id of ids) {
     const credential = params.store.profiles[id];
-    if (!credential) {
+    if (!credential || (params.profileIds && credential.type === "api_key" && credential.setup)) {
       continue;
     }
     const resolved = resolveApiKeyFromCredential(credential, params.env);

@@ -27,9 +27,10 @@ import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.j
 import { formatOpenClawPathLookupCommand } from "../../infra/openclaw-path-lookup.js";
 import { formatGatewayRestartHandoffDiagnostic } from "../../infra/restart-handoff.js";
 import { isWSLEnv } from "../../infra/wsl.js";
+import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import {
   resolvePluginVersionDriftRegistryLag,
-  resolvePluginVersionDriftUpdateCommand,
+  resolvePluginVersionDriftUpdateTarget,
 } from "../../plugins/plugin-version-drift.js";
 import { defaultRuntime } from "../../runtime.js";
 import { displayPath } from "../../utils.js";
@@ -635,13 +636,13 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           `- ${warnText(terminalText`${entry.pluginId}`)}${terminalText`: ${entry.installedVersion} (${sourceLabel}) → expected ${expectedVersion}${resolvedTarget}`}`,
         );
       }
-      const updateCommands: string[] = [];
+      const updateTargets: string[] = [];
       const unresolvedRepairs: typeof drift.drifts = [];
       for (const entry of drift.drifts) {
-        const command = resolvePluginVersionDriftUpdateCommand(entry);
+        const updateTarget = resolvePluginVersionDriftUpdateTarget(entry);
         const registryLag = resolvePluginVersionDriftRegistryLag(entry);
-        if (command) {
-          updateCommands.push(formatCliCommand(terminalText`${command}`));
+        if (updateTarget) {
+          updateTargets.push(updateTarget);
         } else if (!registryLag) {
           unresolvedRepairs.push(entry);
         }
@@ -666,21 +667,15 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
           "No install command was generated for unresolved plugin targets. Retry gateway status --deep after checking registry availability.",
         );
       }
-      if (updateCommands.length === 1 && !hasUnresolvedTargets) {
-        defaultRuntime.log(
-          `${label("Fix:")} ${formatCliCommand("openclaw gateway stop")} && ${updateCommands[0]} && ${formatCliCommand("openclaw gateway start")}.`,
-        );
-      } else if (updateCommands.length > 0) {
-        defaultRuntime.log(
-          hasUnresolvedTargets
-            ? "Confirmed plugin updates. Wait to apply them until every target above resolves:"
-            : `${label("Fix:")} run ${formatCliCommand("openclaw gateway stop")}, then update each drifted plugin:`,
-        );
-        for (const command of updateCommands) {
-          defaultRuntime.log(`- ${command}`);
-        }
-        if (!hasUnresolvedTargets) {
-          defaultRuntime.log(`Then run ${formatCliCommand("openclaw gateway start")}.`);
+      if (updateTargets.length > 0) {
+        const updateHint = terminalText`${formatOfflinePluginUpdateHint(updateTargets)}`;
+        if (hasUnresolvedTargets) {
+          defaultRuntime.log(
+            "Confirmed plugin updates. Wait to apply them until every target above resolves:",
+          );
+          defaultRuntime.log(`- ${updateHint}`);
+        } else {
+          defaultRuntime.log(`${label("Fix:")} ${updateHint}`);
         }
       }
     } else {

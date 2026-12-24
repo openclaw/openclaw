@@ -26,7 +26,7 @@ Codex needs three things: an allowed `codex.exec-server.stdio.v1` command, appro
 | **Allow always** | Later launches in the same session placement and workspace, for up to 30 days or until the Gateway restarts. |
 
 <Warning>
-The workspace is not an OS sandbox. Approved Codex work can use any process or file that the node's account can. Use a separate low-privilege account when you need isolation.
+Approving the launch does not override [Codex's native execution permissions](/plugins/codex-harness/placement#native-execution-permissions). The workspace is not an OS sandbox. Use a separate low-privilege node account to limit what the exec-server itself can access.
 </Warning>
 
 ## Related

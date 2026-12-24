@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
-import { isCronScriptClonerSource } from "../cron/human-owner.js";
+import { resolveScheduledRequester } from "../cron/execution-context.js";
+import { CronHumanOwnerUnavailableError, isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { retainCronOperatorSource } from "../cron/operator-source-retention.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
@@ -12,6 +13,7 @@ import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { assertProfileSignInRemains } from "./operator-admission.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type {
@@ -133,6 +135,27 @@ export async function restoreCronOperatorSource(params: {
       throw error;
     }
     throw new CronOperatorSourceError(error);
+  }
+}
+
+export async function assertCronOwnerSignIn(
+  job: CronStoredJob,
+  context: GatewayRequestContext | undefined,
+): Promise<void> {
+  const requester = job.operatorSource ? undefined : resolveScheduledRequester(job);
+  if (!context || requester?.kind !== "profile") {
+    return;
+  }
+  try {
+    await assertProfileSignInRemains(requester.profileId, context);
+  } catch (error) {
+    if (isOperatorAuthorityUnavailable(error)) {
+      throw new CronHumanOwnerUnavailableError("access-check-unavailable", true);
+    }
+    if (error instanceof OperatorRefusalError) {
+      throw new CronHumanOwnerUnavailableError(error.refusal);
+    }
+    throw error;
   }
 }
 

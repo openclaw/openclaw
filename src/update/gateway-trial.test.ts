@@ -571,7 +571,7 @@ it("logs consent advice when boot maintenance has no update history", async () =
   await Promise.all(backgroundWork);
 
   expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(
-    "linear wants new permissions: run `openclaw plugins update linear` to review and approve.",
+    "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
   );
 });
 
@@ -1223,7 +1223,7 @@ it.each([undefined, true, false])(
       expect(pluginStep?.detail).toContain('Plugin "broken" requires capability consent.');
       expect(pluginStep?.detail).toContain("command with --accept-capabilities");
       expect(summary).toContain("Plugin maintenance didn't finish.");
-      expect(summary).toContain("Run `openclaw plugins update broken` to retry.");
+      expect(summary).toContain("run `openclaw plugins update broken` to retry");
     } else if (acceptCapabilities === false) {
       expect(pluginStep?.detail).toContain("changed after the installation batch");
       expect(summary).toContain(
@@ -1383,6 +1383,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   const prefix = resolvePrefix();
   const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
+  await fs.mkdir(path.join(prefix, "releases"), { recursive: true });
   const publish = async (id: string) => {
     const staging = await allocateStaging({ id }, prefix);
     await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });

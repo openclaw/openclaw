@@ -855,7 +855,7 @@ test.each([
                           install: "bundle",
                           settings: { device: "new-node", inference: "gateway" },
                         }
-                      : profileSnapshot,
+                      : { ...profileSnapshot, executionMode: "remote-exec" },
                   },
                 }),
           }),
@@ -993,7 +993,10 @@ test.each(["failed", "reclaimed"] as const)(
           profileId: "dedicated-native",
           requiredProfile: "dedicated-native",
           deviceId: "original-node",
-          inheritedProfile: { providerId: "device", profileSnapshot },
+          inheritedProfile: {
+            providerId: "device",
+            profileSnapshot: { ...profileSnapshot, executionMode: "remote-exec" },
+          },
           expectedPlacement: {
             state,
             generation: terminal.generation,

@@ -658,7 +658,7 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                   });
                   handle.messageInjectionV2 = createSteeredCliMessageInjection({
                     context: {
-                      params: { workspaceDir: state.workspaceDir },
+                      params: { runId: "run", workspaceDir: state.workspaceDir },
                       backendResolved: { id: "claude-cli" },
                     },
                     signal: source.signal,

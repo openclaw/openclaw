@@ -20,6 +20,235 @@ describeControlUiE2e("Control UI installed plugin catalog", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
 
+  it.each(["unsupported", "unavailable", "bounded", "rate-limited"] as const)(
+    "explains a %s capability window",
+    async (scenario) => {
+      const local = {
+        ...matrixDiscoveryPlugin,
+        catalog: {
+          ...matrixDiscoveryPlugin.catalog,
+          name: "Local Page Reader",
+          categories: ["web"],
+        },
+      };
+      const later = {
+        ...local,
+        id: "ch_published",
+        catalog: { ...local.catalog, name: "Published Reader" },
+      };
+      const resumable = scenario === "bounded" || scenario === "rate-limited";
+      const response = resumable
+        ? {
+            items: [local],
+            manualContinuation: true,
+            nextCursor: "later",
+            capabilityFilterIncomplete: "unavailable",
+            ...(scenario === "rate-limited"
+              ? {
+                  remoteError: "Rate limited (resets in 9s)",
+                }
+              : {}),
+          }
+        : { items: [], capabilityFilterIncomplete: scenario };
+      const { page, gateway } = await setupPluginPage({
+        "plugins.list": inventory([]),
+        "plugins.catalog.browse": {
+          cases: [
+            { match: { cursor: "later" }, response: { items: [later] } },
+            { match: { category: "web", capabilities: "web-fetch" }, response },
+            { match: { category: "web" }, response: { items: [later] } },
+          ],
+        },
+      });
+      await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
+      await page.getByRole("button", { name: "Filter plugins, 1 active", exact: true }).waitFor();
+      const resume = page.getByRole("button", {
+        name: scenario === "rate-limited" ? "Try again" : "Show more",
+        exact: true,
+      });
+      if (resumable) {
+        await page.getByRole("link", { name: "Local Page Reader", exact: true }).waitFor();
+        if (scenario === "rate-limited") {
+          await page.getByText(/resets in 9s/).waitFor();
+          await page.getByText(/Results may be incomplete/).waitFor();
+          expect(await page.getByRole("button", { name: "Retry capability check" }).count()).toBe(
+            0,
+          );
+        }
+        if (scenario === "bounded") {
+          await page.getByRole("button", { name: "Retry capability check" }).waitFor();
+        }
+        await resume.waitFor();
+      } else {
+        await page.getByText(/Results may be incomplete/).waitFor();
+        expect(await page.getByText("No plugins found.", { exact: true }).count()).toBe(0);
+      }
+      await captureScreenshot(page, "review-after-" + scenario + ".png", "content");
+      if (resumable) {
+        expect(await gateway.getRequests("plugins.catalog.browse")).not.toContainEqual(
+          expect.objectContaining({ params: expect.objectContaining({ cursor: "later" }) }),
+        );
+        await resume.click();
+      } else if (scenario === "unsupported") {
+        await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+      } else {
+        await gateway.setMethodResponse("plugins.catalog.browse", { items: [later] });
+        await page.getByRole("button", { name: "Retry capability check", exact: true }).click();
+      }
+      await page.getByRole("link", { name: "Published Reader", exact: true }).waitFor();
+      if (resumable) {
+        await page.getByRole("button", { name: "Retry capability check" }).waitFor();
+        const requests = await gateway.getRequests("plugins.catalog.browse");
+        const filters = {
+          intent: "all",
+          category: "web",
+          capabilities: "web-fetch",
+          pageSize: 100,
+        };
+        expect(requests.map((request) => request.params)).toEqual([
+          filters,
+          { ...filters, cursor: "later" },
+        ]);
+      } else {
+        expect(await page.getByText(/Results may be incomplete/).count()).toBe(0);
+      }
+    },
+  );
+
+  it("shows an installed published-only match for a capability but not ordinary Official browse", async () => {
+    const published = {
+      ...matrixDiscoveryPlugin,
+      catalog: {
+        ...matrixDiscoveryPlugin.catalog,
+        name: "Page Reader",
+        official: true,
+        summary: "Fetch the contents of a page by URL.",
+        categories: ["web"],
+        latestVersion: "2.0.0",
+      },
+      local: {
+        ...matrixDiscoveryPlugin.local,
+        pluginId: "page-reader",
+        present: true,
+        installed: true,
+        enabled: true,
+        state: "enabled",
+        action: "manage",
+        publishedOnlyCapabilityMatch: true,
+      },
+    };
+    const { page, gateway } = await setupPluginPage({
+      "plugins.list": inventory([]),
+      "plugins.catalog.browse": { items: [published] },
+    });
+    await page.goto(server.baseUrl + "plugins?capabilities=web-fetch");
+    await page.getByRole("link", { name: "Page Reader", exact: true }).waitFor();
+    await page.getByText("Installed", { exact: true }).last().waitFor();
+    await page
+      .getByText(
+        "Only the published release is verified to match these capabilities, not the installed copy.",
+        { exact: true },
+      )
+      .waitFor();
+    expect(
+      await page.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    await captureScreenshot(page, "all-section-after.png", "content");
+
+    const reads = (await gateway.getRequests("plugins.list")).length;
+    await page.getByRole("button", { name: "Filter plugins, 1 active", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Official only", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Web fetching", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.getByText("Everything here is already installed.", { exact: true }).waitFor();
+    expect(new URL(page.url()).search).toBe("?intent=official");
+    expect(await page.getByRole("link", { name: "Page Reader", exact: true }).count()).toBe(0);
+    await captureScreenshot(page, "official-all-installed.png", "content");
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    await page.getByRole("button", { name: "Filter plugins", exact: true }).waitFor();
+    expect(new URL(page.url()).search).toBe("");
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
+  });
+
+  it("clears a linked capability by keyboard and restores rapid filter changes on Back", async () => {
+    const items = [
+      ["Page Reader", "Fetch the contents of a web page."],
+      ["Site Finder", "Search for pages across the web."],
+    ].map(([name, summary], index) => ({
+      local: matrixDiscoveryPlugin.local,
+      id: "ch_web_" + index,
+      catalog: { name, summary, official: true, categories: ["web"], author: "openclaw" },
+    }));
+    const { page, gateway } = await setupPluginPage({
+      "plugins.list": inventory([]),
+      "plugins.catalog.browse": {
+        cases: [
+          {
+            match: { category: "web", capabilities: "web-fetch" },
+            response: { items: items.slice(0, 1) },
+          },
+          { match: { category: "web" }, response: { items } },
+        ],
+      },
+    });
+    await page.goto(server.baseUrl + "plugins?category=web&capabilities=web-fetch");
+    await page.getByRole("link", { name: "Page Reader", exact: true }).waitFor();
+    const searchOnly = page.getByRole("link", { name: "Site Finder", exact: true });
+    expect(await searchOnly.count()).toBe(0);
+    const filtered = page.getByRole("button", { name: "Filter plugins, 1 active", exact: true });
+    await filtered.waitFor();
+    expect(await page.getByRole("button", { name: "Remove web-fetch" }).count()).toBe(0);
+    await captureScreenshot(page, "web-fetch-after.png", "viewport");
+    const reads = (await gateway.getRequests("plugins.list")).length;
+    expect(reads).toBeGreaterThan(0);
+
+    await filtered.focus();
+    await page.keyboard.press("Enter");
+    const fetching = page.getByRole("menuitemcheckbox", { name: "Web fetching", exact: true });
+    await fetching.waitFor();
+    expect(await fetching.getAttribute("aria-checked")).toBe("true");
+    const focusedItem = () =>
+      page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+    await expect.poll(focusedItem).toBe("Search capabilities");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(focusedItem).toBe("Web fetching");
+    await captureScreenshot(page, "web-fetch-filter-menu-after.png", "viewport");
+    await page.keyboard.press("Enter");
+    await searchOnly.waitFor();
+    expect(new URL(page.url()).search).toBe("?category=web");
+    await expect.poll(() => fetching.getAttribute("aria-checked")).toBe("false");
+    await page.keyboard.press("Escape");
+    const unfiltered = page.getByRole("button", { name: "Filter plugins", exact: true });
+    await unfiltered.waitFor();
+    await expect.poll(() => unfiltered.getAttribute("aria-expanded")).toBe("false");
+    expect(await unfiltered.evaluate((button) => button === document.activeElement)).toBe(true);
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
+
+    await page.goBack();
+    await filtered.waitFor();
+    expect(await searchOnly.count()).toBe(0);
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
+
+    await filtered.focus();
+    await page.keyboard.press("Enter");
+    await fetching.waitFor();
+    await page.getByRole("menuitemcheckbox", { name: "Web search", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Official only", exact: true }).click();
+    await page.getByRole("button", { name: "Filter plugins, 3 active", exact: true }).waitFor();
+    await expect
+      .poll(() => Object.fromEntries(new URL(page.url()).searchParams))
+      .toEqual({ category: "web", intent: "official", capabilities: "web-fetch,web-search" });
+    await page.goBack();
+    await page.getByRole("button", { name: "Filter plugins, 2 active", exact: true }).waitFor();
+    await page.getByRole("menuitemcheckbox", { name: "Web search", exact: true }).click();
+    await filtered.waitFor();
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+      category: "web",
+      capabilities: "web-fetch",
+    });
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(reads);
+  });
+
   it.each([
     { width: 1440, height: 900 },
     { width: 390, height: 844 },

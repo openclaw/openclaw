@@ -17,12 +17,13 @@ suite.define(() => {
       await openChatSidePanelType(page, "Side chat");
       await gateway.waitForRequest("sessions.create");
       await page.keyboard.press("ControlOrMeta+Shift+S");
-      await inputs.click();
-      await inputs.fill("/btw Keep this question");
-      await inputs.press("Enter");
-      await expect.poll(() => inputs.inputValue()).toBe("/btw Keep this question");
+      const parent = inputs.first();
+      await parent.click();
+      await parent.fill("/btw Keep this question");
+      await parent.press("Enter");
+      await expect.poll(() => parent.inputValue()).toBe("/btw Keep this question");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      await inputs.fill("Keep typing here");
+      await parent.fill("Keep typing here");
       await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => inputs.count()).toBe(2);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);

@@ -181,9 +181,7 @@ appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
 stay separate. **Project** groups by checkout, **Person** by owner, and **None**
 shows a flat list. **Home** opens the main session.
 
-In **Other**, even without its heading, **Show more** flags hidden activity and
-attention while connected. Saved **Coding** chats remain accessible offline
-after upgrading. Reconnect for more.
+Saved **Coding** chats remain accessible offline after upgrading. Reconnect for more.
 
 **Custom groups.** The **+** in a group header starts a session in that group. The group
 menu offers **New session defaults** (working directory and Local or Worktree),

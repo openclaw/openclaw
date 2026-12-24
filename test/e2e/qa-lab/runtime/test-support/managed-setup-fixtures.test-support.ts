@@ -284,10 +284,13 @@ export async function gitWrapper(root: string, origin: string, caPath?: string) 
     'void import("node:child_process").then(({spawnSync})=>{',
     "const args=process.argv.slice(2);",
     'const mapped=args.some(x=>["clone","fetch","ls-remote","push"].includes(x));',
+    "const env=mapped&&" +
+      JSON.stringify(new URL(origin).protocol === "http:") +
+      '&&process.env.GIT_ALLOW_PROTOCOL==="https"?{...process.env,GIT_ALLOW_PROTOCOL:"http"}:process.env;',
     'const r=spawnSync("/usr/bin/git",[...(mapped?["-c",' +
       JSON.stringify("url." + origin + ".insteadOf=" + SETUP_PROOF_REMOTE) +
       (caPath ? ',"-c",' + JSON.stringify("http.sslCAInfo=" + caPath) : "") +
-      ']:[]),...args],{stdio:"inherit",env:process.env});',
+      ']:[]),...args],{stdio:"inherit",env});',
     "if(r.error)throw r.error;process.exitCode=r.status??1;",
     "});",
     "",

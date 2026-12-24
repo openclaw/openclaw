@@ -171,6 +171,27 @@ it.each([
     );
   },
 );
+it.each(["", "Listen to this"])(
+  'submits accepted recordings in the user input with prompt "%s"',
+  async (prompt) => {
+    const params = paramsForTurn(undefined, { prompt });
+    const prepareInputAudio = vi.fn(async () => [
+      { mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" },
+      { mimeType: "audio/mpeg", data: "SUQzBAAA" },
+    ]);
+    const turn = await buildTurnStartParams(
+      { ...params, hostCapabilities: { ...params.hostCapabilities, prepareInputAudio } },
+      turnOptions(),
+    );
+    expect(turn.input).toEqual([
+      ...(prompt ? textInput(prompt) : []),
+      { type: "audio", url: "data:audio/wav;base64,UklGRgQAAABXQVZF" },
+      { type: "audio", url: "data:audio/mpeg;base64,SUQzBAAA" },
+    ]);
+    expect(prepareInputAudio).toHaveBeenCalledOnce();
+  },
+);
+
 it("carries explicit current policy without changing native turn input", async () => {
   const params = paramsForTurn(undefined, {
     prompt: "unchanged current request",

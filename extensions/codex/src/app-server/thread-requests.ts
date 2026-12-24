@@ -502,7 +502,7 @@ export function buildCodexRuntimeThreadConfigForRun(
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||
         params.requireWorkspaceOnly === true
-        ? buildRestrictedToolConfigPatch(
+        ? buildCodexRestrictedToolConfigPatch(
             restrictedToolSurfaceMcpServerNames,
             Boolean(params.scheduledRuntimeAuthority) &&
               !isCodexResponsesOAuthRun(params) &&
@@ -543,12 +543,12 @@ export function buildCodexRingZeroThreadConfigPatch(
     return undefined;
   }
   return {
-    ...buildRestrictedToolConfigPatch(inheritedMcpServerNames),
+    ...buildCodexRestrictedToolConfigPatch(inheritedMcpServerNames),
     ...CODEX_NO_PROJECT_DOCS_CONFIG,
   };
 }
 
-function buildRestrictedToolConfigPatch(
+export function buildCodexRestrictedToolConfigPatch(
   inheritedMcpServerNames: readonly string[],
   scheduledAppAuthorityActive = false,
 ): JsonObject {
@@ -589,7 +589,7 @@ export async function readCodexInheritedMcpServerNames(
         layer.name.type === "legacyManagedConfigTomlFromFile"
           ? 'migrate /etc/codex/managed_config.toml to /etc/codex/requirements.toml before running restricted or isolated turns. For ChatGPT-only authentication, use allowed_login_methods = ["chatgpt"] in /etc/codex/requirements.toml'
           : 'replace the legacy MDM payload with base64-encoded TOML requirements in the com.openai.codex managed preference requirements_toml_base64 before running restricted or isolated turns. For ChatGPT-only authentication, include allowed_login_methods = ["chatgpt"] in that TOML payload';
-      throw new Error(
+      throw new CodexManagedPolicyConflictError(
         `Codex restricted tool surface cannot override config layer ${layer.name.type}; ${migrationGuidance}.`,
       );
     }
@@ -608,6 +608,9 @@ export async function readCodexInheritedMcpServerNames(
   }
   return Object.keys(configuredServers).toSorted();
 }
+
+/** Administrator requirements forbid the requested tool limits. Invalid responses are not conflicts. */
+export class CodexManagedPolicyConflictError extends Error {}
 
 export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
   client: Pick<CodexAppServerClient, "request">,
@@ -654,7 +657,9 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
       }
       hasManagedHooks ||= hasNonEmptyJsonValue(hooks);
       if (hasManagedHooks && !managedHooksAllowed) {
-        throw new Error("Codex restricted tool surface cannot override managed hooks");
+        throw new CodexManagedPolicyConflictError(
+          "Codex restricted tool surface cannot override managed hooks",
+        );
       }
     }
   }
@@ -672,7 +677,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
           options.restrictedToolSurface && "select an agent tool policy that allows web_search",
           options.denyWebSearch === true && "remove web_search from this agent's tools.deny",
         );
-        throw new Error(
+        throw new CodexManagedPolicyConflictError(
           `Codex tool policy cannot override required web_search modes: managed requirements set allowedWebSearchModes without "disabled". Ask your administrator to allow "disabled", or ${recovery}; no turn was started.`,
         );
       }
@@ -715,7 +720,7 @@ export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(
               options.scheduledAppsDenied,
             ),
         );
-        throw new Error(
+        throw new CodexManagedPolicyConflictError(
           `Codex tool policy cannot override required feature ${feature}: managed requirements pin features.${feature} on. Ask your administrator to allow disabling features.${feature}, or ${recovery}; no turn was started.`,
         );
       }

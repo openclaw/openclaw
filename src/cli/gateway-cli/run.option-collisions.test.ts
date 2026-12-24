@@ -363,7 +363,8 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
   defaultRuntime,
 }));
 
-vi.mock("../command-format.js", () => ({
+vi.mock("../command-format.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../command-format.js")>()),
   formatCliCommand: (cmd: string) => cmd,
 }));
 

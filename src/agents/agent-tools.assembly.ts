@@ -76,7 +76,11 @@ import {
   expandToolGroups,
   normalizeToolPolicyName,
 } from "./tool-policy.js";
-import { boundPreparedToolSearchConfig, listsFixedToolSet } from "./tool-search-config.js";
+import {
+  boundPreparedToolSearchConfig,
+  listsFixedToolSet,
+  resolveAgentToolSearchOverride,
+} from "./tool-search-config.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "./tool-search-protocol.js";
 import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
@@ -126,7 +130,12 @@ export function* assembleOpenClawCodingTools(
 
   const toolSearchConfig = options?.toolSearchConfig
     ? boundPreparedToolSearchConfig(options.toolSearchConfig)
-    : resolveToolSearchConfig(options?.config);
+    : resolveToolSearchConfig(
+        options?.config,
+        undefined,
+        undefined,
+        resolveAgentToolSearchOverride(options?.config, executionAgentId),
+      );
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;
   const toolSearchControlAllowlist = toolSearchControlsEnabled
