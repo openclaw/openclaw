@@ -436,23 +436,26 @@ it.skipIf(!posixDirectoryAccess).each(["same", "different", "file"] as const)(
     const workspaceDir = path.join(rootDir, "shared-a4d26868");
     await fs.mkdir(workspaceDir, { recursive: true });
     await fs.writeFile(path.join(rootDir, "notes.txt"), "shared work");
-    const sourceLink = path.join(await fs.realpath(rootDir), "shortcut");
+    const sourceLink = path.join(rootDir, "shortcut");
     const publishedLink = path.join(workspaceDir, "shortcut");
     await fs.symlink("notes.txt", sourceLink);
     const stopped = new Error("Gateway stopped before removing the source link");
-    __setFsSafeTestHooksForTest({
-      beforeRootFallbackMutation(operation, targetPath) {
-        if (operation === "remove" && targetPath === sourceLink) {
+    let interrupt = true;
+    const params = {
+      rootDir,
+      workspaceDir,
+      assertCurrent() {
+        owner.assertCurrent();
+        if (interrupt && existsSync(publishedLink)) {
           throw stopped;
         }
       },
-    });
-    const params = { rootDir, workspaceDir, assertCurrent: owner.assertCurrent };
-    await expect(migrateSharedWorkspaceFiles(params)).rejects.toThrow(stopped.message);
+    };
+    await expect(migrateSharedWorkspaceFiles(params)).rejects.toBe(stopped);
     expect(await fs.readlink(sourceLink)).toBe("notes.txt");
     expect(await fs.readlink(publishedLink)).toBe("notes.txt");
     expect(await sharedWorkspaceFilesReady(params)).toBe(false);
-    __setFsSafeTestHooksForTest(undefined);
+    interrupt = false;
     if (destination !== "same") {
       await fs.unlink(publishedLink);
       if (destination === "different") {
