@@ -19,6 +19,7 @@ import {
   deleteSession,
   markBackgrounded,
   markCancellationRequested,
+  recordsExitWakes,
   resolveProcessCleanupMs,
   settleExecSessionFinalization,
   waitForExecSession,
@@ -154,7 +155,10 @@ export async function followMcpTask(
     settleExecSessionFinalization(session);
   };
   const finish = async (outcome: ExecProcessOutcome) => {
-    if (!session.cancellationRequested && isAgentRunRestartAbortReason(requestSignal?.reason)) {
+    if (
+      (!session.cancellationRequested && isAgentRunRestartAbortReason(requestSignal?.reason)) ||
+      (session.backgrounded && isGatewayRestartDraining() && !recordsExitWakes())
+    ) {
       leaveToRestartNotice();
       return;
     }

@@ -144,7 +144,9 @@ async function drainExecSessions(
   try {
     for (const session of sessions) {
       assertCurrent();
-      accepted.push(session);
+      if (!session.mcpTask || !session.exited) {
+        accepted.push(session);
+      }
       session.requestCancelled = true;
       if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);

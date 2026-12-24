@@ -9,6 +9,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import { z } from "zod";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { McpSessionInputRefusalError, redactMcpDiagnosticError } from "./mcp-error.js";
@@ -17,6 +18,7 @@ import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
 const TASK_META_KEY = `openclaw/mcpTask:${randomUUID()}`;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
+const MAX_POLL_INTERVAL_MS = 60_000;
 const UNREACHABLE_SERVER_GRACE_MS = 5 * 60_000;
 const JSON_RPC_INTERNAL_ERROR = -32603;
 const CANCEL_CONFIRMATION_MS = 10_000;
@@ -94,20 +96,41 @@ export function createFollowedMcpTask(params: {
   assertCurrent?: () => void;
   validateResult?: (result: CallToolResult) => void;
 }): McpFollowedTask<CallToolResult> {
-  return {
-    async cancel() {
-      const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
-      try {
-        await params.cancel(signal);
-        while (["working", "input_required"].includes((await params.get(signal)).status)) {
-          await sleepWithAbort(MIN_POLL_INTERVAL_MS, signal);
-        }
-      } catch (error) {
-        throw signal.aborted
-          ? new Error("the server did not report in time that the job ended")
-          : error;
+  const stop = async () => {
+    const signal = AbortSignal.timeout(CANCEL_CONFIRMATION_MS);
+    try {
+      await params.cancel(signal).catch(() => undefined);
+      while (["working", "input_required"].includes((await params.get(signal)).status)) {
+        await sleepWithAbort(MIN_POLL_INTERVAL_MS, signal);
       }
-    },
+    } catch (error) {
+      throw signal.aborted
+        ? new Error("the server did not report in time that the job ended")
+        : error;
+    }
+  };
+  const cancel = () => runInDetachedAsyncContext(stop);
+  const stopAndFail = async (error: unknown): Promise<never> => {
+    try {
+      await cancel();
+    } catch (cancelError) {
+      throw new Error(
+        `${redactMcpDiagnosticError(error)} ${describeUnconfirmedMcpStop(cancelError)}`,
+        { cause: cancelError },
+      );
+    }
+    throw error;
+  };
+  const lostAccess = () => {
+    try {
+      params.assertCurrent?.();
+      return undefined;
+    } catch (error) {
+      return { error };
+    }
+  };
+  return {
+    cancel,
     async settle(options) {
       const { signal, onStatus } = options ?? {};
       const ended = signal ? AbortSignal.any([signal, params.retired]) : params.retired;
@@ -115,11 +138,9 @@ export function createFollowedMcpTask(params: {
       let reported: string | undefined;
       let unreachableSince: number | undefined;
       for (;;) {
-        try {
-          params.assertCurrent?.();
-        } catch (error) {
-          await params.cancel().catch(() => undefined);
-          throw error;
+        const lost = lostAccess();
+        if (lost) {
+          return await stopAndFail(lost.error);
         }
         if (task.statusMessage && task.statusMessage !== reported) {
           reported = task.statusMessage;
@@ -135,17 +156,24 @@ export function createFollowedMcpTask(params: {
           case "cancelled":
             throw new Error("The MCP task was cancelled on the server");
           case "input_required":
-            await params.cancel().catch(() => undefined);
-            throw new McpSessionInputRefusalError(
-              Object.values(task.inputRequests ?? {})[0]?.method ?? "unknown",
+            return await stopAndFail(
+              new McpSessionInputRefusalError(
+                Object.values(task.inputRequests ?? {})[0]?.method ?? "unknown",
+              ),
             );
           case "working":
         }
         try {
           await sleepWithAbort(
-            Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
+            Math.min(
+              Math.max(task.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS, MIN_POLL_INTERVAL_MS),
+              MAX_POLL_INTERVAL_MS,
+            ),
             ended,
           );
+          if (lostAccess()) {
+            continue;
+          }
           task = await params.get(ended);
           unreachableSince = undefined;
         } catch (error) {

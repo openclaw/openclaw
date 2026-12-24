@@ -213,6 +213,10 @@ function hasPendingExitWake(chat: { agentId: string; sessionKey: string }): bool
   return exitWakeRecorder?.hasPendingWake?.(chat) === true;
 }
 
+export function recordsExitWakes(): boolean {
+  return exitWakeRecorder !== undefined;
+}
+
 type ExecChat = { agentId: string; sessionKey: string };
 const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
 const processChat = (session: ProcessSession) =>

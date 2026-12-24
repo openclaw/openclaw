@@ -868,9 +868,7 @@ function createServerMcpRuntime(
         handle,
         get: (signal) => runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/get")),
         cancel: (signal) =>
-          runInDetachedAsyncContext(() =>
-            runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
-          ),
+          runWithSessionMcpRequestSignal(signal, () => requestTask("tasks/cancel")),
         retired: lifecycleAbortController.signal,
         assertCurrent: () => {
           options?.assertCurrent?.();
@@ -879,7 +877,7 @@ function createServerMcpRuntime(
         validateResult,
       });
       const followed: McpFollowedTask = {
-        cancel: () => runInDetachedAsyncContext(task.cancel),
+        cancel: task.cancel,
         settle: async (settleOptions) =>
           toLegacyMcpCallToolResult(await task.settle(settleOptions)),
       };
@@ -891,11 +889,7 @@ function createServerMcpRuntime(
         return await followed.settle({ signal });
       } catch (error) {
         if (signal?.aborted) {
-          try {
-            await followed.cancel();
-          } catch (cancelError) {
-            throw new Error(tasks.describeUnconfirmedMcpStop(cancelError), { cause: cancelError });
-          }
+          await runInDetachedAsyncContext(() => requestTask("tasks/cancel")).catch(() => undefined);
         }
         throw error;
       }

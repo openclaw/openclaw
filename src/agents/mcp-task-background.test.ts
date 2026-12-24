@@ -14,11 +14,15 @@ import {
   captureExecRequestOwners,
   withExecRequestTurn,
 } from "../infra/exec-request-context.js";
+import {
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import * as controllerQueries from "../sessions/session-controller.queries.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
-import { captureExecRequestCancellation } from "./bash-process-control.js";
+import { captureExecRequestCancellation, drainAgentExecProcesses } from "./bash-process-control.js";
 import {
   addSession,
   getFinishedSession,
@@ -37,12 +41,13 @@ import { createAgentRunRestartAbortError } from "./run-termination.js";
 afterEach(() => {
   vi.restoreAllMocks();
   resetProcessRegistryForTests();
+  resetGatewayWorkAdmission();
 });
 
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-it.each(["finishes", "stopped", "unconfirmed", "restarting"] as const)(
+it.each(["finishes", "stopped", "unconfirmed", "restarting", "shutting down"] as const)(
   "hands a background job over once: %s",
   async (end) => {
     await withOpenClawTestState({ label: `mcp-task-${end}` }, async () => {
@@ -100,6 +105,8 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting"] as const)(
       } else {
         if (end === "restarting") {
           cancelExecRequestOwners(requestOwners ?? [], createAgentRunRestartAbortError());
+        } else if (end === "shutting down") {
+          markGatewayRestartDraining();
         }
         result.resolve({
           content: [
@@ -108,7 +115,7 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting"] as const)(
           ],
         });
       }
-      if (end === "restarting") {
+      if (end === "restarting" || end === "shutting down") {
         await expect.poll(() => listRunningSessions()).toEqual([]);
         expect(getFinishedSession(job.id)).toBeUndefined();
         expect(enqueue).not.toHaveBeenCalled();
@@ -143,6 +150,7 @@ it.each(["finishes", "stopped", "unconfirmed", "restarting"] as const)(
       expect(JSON.stringify(log)).toMatch(
         end === "unconfirmed" ? /may still be running/ : /Image: [^"]+\.png/,
       );
+      await expect(drainAgentExecProcesses("main", () => {})).resolves.toBeUndefined();
     });
   },
 );
@@ -234,7 +242,9 @@ it.each(["reports the end", "keeps working", "does not answer"] as const)(
         }
         return { taskId: "job", status: server === "reports the end" ? "cancelled" : "working" };
       },
-      cancel: async () => {},
+      cancel: async () => {
+        throw new Error("already ended");
+      },
       retired: new AbortController().signal,
     });
     const outcome = expect(task.cancel());
