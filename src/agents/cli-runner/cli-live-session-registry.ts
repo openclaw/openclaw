@@ -135,7 +135,8 @@ function tryReserveSlot(
     const hostFree = readHostFreeMemoryBytes();
     const free = extra ? Math.min(hostFree, readProcessMemory().availableBytes ?? 0) : hostFree;
     const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
-    if (free < required) {
+    const reserved = extra ? (launching.size + retiringLaunches) * BYTES_PER_LIVE_SESSION : 0;
+    if (free - reserved < required) {
       if (canWait) {
         if (!Array.from(exitingProcesses).some((record) => !record.slowRetirement)) {
           for (const candidate of liveSessions.values()) {
@@ -149,14 +150,14 @@ function tryReserveSlot(
           return "memory";
         }
       }
+      if (free >= required) {
+        return "memory";
+      }
       throw createCapacityError(
         context,
         "Host memory is too low for another CLI live session.",
         CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
       );
-    }
-    if (extra && free - (launching.size + retiringLaunches) * BYTES_PER_LIVE_SESSION < required) {
-      return "memory";
     }
   }
   starting.add(signal);

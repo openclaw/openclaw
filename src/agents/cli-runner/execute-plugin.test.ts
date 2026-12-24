@@ -530,6 +530,39 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("reclaims one idle slot when a pending launch consumes the extra headroom", async () => {
+    vi.useFakeTimers();
+    setCapacity(64, 16);
+    const { context: owner } = await createExecution();
+    await fillLiveSessions(owner, 13);
+    owner.params.sessionId = "older";
+    const older = await registerOwnerSession(owner, "older");
+    owner.params.sessionId = "recent";
+    const recent = await registerOwnerSession(owner, "recent");
+    const exited = createDeferred();
+    vi.mocked(older.handle.waitForExit).mockReturnValue(exited.promise);
+    hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
+    const signal = new AbortController().signal;
+    owner.params.sessionId = "starting";
+    await prepareCliLiveSessionStart(owner, signal);
+    const { context } = await createExecution();
+    const launched = vi.fn();
+    const turn = runTurn(context, launched, { liveSession: true });
+    try {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(older.close).toHaveBeenCalledWith("idle");
+      expect(launched).not.toHaveBeenCalled();
+      exited.resolve();
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(launched).toHaveBeenCalledOnce();
+      expect(recent.close).not.toHaveBeenCalled();
+    } finally {
+      exited.resolve();
+      finishCliLiveSessionTurn(signal);
+      await turn;
+    }
+  });
+
   it.each(["status", "startup record"] as const)(
     "keeps launch memory charged after an early %s",
     async (event) => {
