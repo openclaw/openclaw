@@ -263,7 +263,7 @@ function projectStableMSTeamsTeams(
       ...teamConfig,
       channels: projectStableMSTeamsChannels(teamConfig.channels, {
         keepConfigured: true,
-        allowGraphChatIds: teamKey === "*",
+        allowGraphChatIds: teamKey === "*" && !teamConfig.channels?.["*"],
       }),
     };
   }
