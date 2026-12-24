@@ -530,6 +530,7 @@ export async function inspectGatewayPortHealth(params: {
   config?: OpenClawConfig;
   configuredProbe?: ConfiguredGatewayLocalProbe;
   expectedListenerPid?: number;
+  requireVerifiedOwner?: boolean;
   signal?: AbortSignal;
 }): Promise<GatewayPortHealthSnapshot> {
   params.signal?.throwIfAborted();
@@ -553,21 +554,23 @@ export async function inspectGatewayPortHealth(params: {
     return { portUsage, healthy: false };
   }
   const expectedListenerPid = params.expectedListenerPid;
-  // A replacement can acquire its lock before it binds. Never send the probe
-  // to a listener already identified as a different process.
-  if (
-    expectedListenerPid !== undefined &&
-    portUsage.listeners.some(
-      (listener) =>
-        listener.pid !== undefined &&
-        !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
-    )
-  ) {
-    return { portUsage, healthy: false };
-  }
   const listenerOwnershipVerified =
     expectedListenerPid !== undefined &&
     allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid);
+  // A lock can precede the bind. A new endpoint needs positive attribution;
+  // on the original port keep the fallback for missing process information.
+  if (
+    !listenerOwnershipVerified &&
+    (params.requireVerifiedOwner ||
+      (expectedListenerPid !== undefined &&
+        portUsage.listeners.some(
+          (listener) =>
+            listener.pid !== undefined &&
+            !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
+        )))
+  ) {
+    return { portUsage, healthy: false };
+  }
   const { reachable, probeError } = await confirmGatewayReachable({
     port: params.port,
     auth: params.auth,

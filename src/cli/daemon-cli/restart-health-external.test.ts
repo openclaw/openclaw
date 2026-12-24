@@ -87,16 +87,26 @@ it("follows the new lock port when a foreground Gateway restarts in place", asyn
   );
 });
 
-it("does not probe a different Gateway occupying the replacement port", async () => {
-  const previousLockIdentity = mockGatewayLockReplacement({ port: 19773, pid: 4300 });
-  inspectPortUsage.mockResolvedValue(
-    portUsage([{ pid: 4400, commandLine: "openclaw-gateway" }], { port: 19773 }),
-  );
+it.each([4400, undefined])(
+  "skips a moved port without verified ownership (pid=%s)",
+  async (pid) => {
+    const previousLockIdentity = mockGatewayLockReplacement({ port: 19773, pid: 4300 });
+    inspectPortUsage.mockResolvedValue(
+      portUsage([{ pid, commandLine: "openclaw-gateway" }], { port: 19773 }),
+    );
 
-  const snapshot = await waitForListener({ previousLockIdentity });
+    const snapshot = await waitForListener({ previousLockIdentity });
 
-  expect(snapshot.healthy).toBe(false);
-  expect(callGateway).not.toHaveBeenCalled();
+    expect(snapshot.healthy).toBe(false);
+    expect(callGateway).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps the original port probe when listener details are missing", async () => {
+  const previousLockIdentity = mockGatewayLockReplacement({ port: 18789 });
+  inspectPortUsage.mockResolvedValue(portUsage([{ commandLine: "" }]));
+  expect((await waitForListener({ previousLockIdentity })).healthy).toBe(true);
+  expect(callGateway).toHaveBeenCalledTimes(1);
 });
 
 it("checks replacement ownership and health in the selected Gateway state directory", async () => {
