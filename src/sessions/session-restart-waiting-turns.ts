@@ -31,7 +31,7 @@ export function captureWaitingRestartTurns(
   target: {
     sessionKeys: readonly (string | undefined)[];
     agentId?: string;
-    acceptsRun?: (runId: string | undefined) => boolean;
+    runIds?: readonly (string | undefined)[];
   },
   resolveGatewayContext: GatewayContextResolver | undefined,
 ) {
@@ -41,7 +41,7 @@ export function captureWaitingRestartTurns(
       matchesGateway(turn) &&
       target.sessionKeys.includes(turn.sessionKey) &&
       (!target.agentId || normalizeAgentId(target.agentId) === normalizeAgentId(turn.agentId)) &&
-      (!target.acceptsRun || target.acceptsRun(turn.runId)),
+      (!target.runIds || target.runIds.includes(turn.runId)),
   );
   let settled: Promise<void> | undefined;
   return {

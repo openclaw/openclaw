@@ -621,7 +621,7 @@ export async function handleChatAbortRequestWithLifecycle(
       {
         sessionKeys: [canonicalAbortSessionKey],
         agentId: abortAgentId,
-        acceptsRun: (waitingRunId) => waitingRunId === runId,
+        runIds: [runId],
       },
       resolveGatewayContext,
     );

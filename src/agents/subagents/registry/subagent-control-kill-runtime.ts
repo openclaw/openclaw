@@ -170,7 +170,7 @@ export async function mutateSubagentRunForKill(
     {
       sessionKeys: [childSessionKey],
       agentId: resolved.agentId,
-      acceptsRun: (runId) => !exactRun || !runId || runId === initial.runId,
+      runIds: exactRun ? [undefined, initial.runId] : undefined,
     },
     getGatewayContextResolver(subagentRuns),
   );

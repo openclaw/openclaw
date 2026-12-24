@@ -52,7 +52,11 @@ import { resolveControllerSessionKey } from "./subagent-registry-read-topology.j
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
-import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import {
+  compareSubagentRunGeneration,
+  isSameSubagentRunOwner,
+  isSameSubagentTask,
+} from "./subagent-run-generation.js";
 
 type KillBinding = {
   entry: SubagentRunRecord;
@@ -289,7 +293,7 @@ export async function withSubagentKillScope<T>(
         if (
           resumed &&
           !isSameSubagentRunOwner(resumed, entry) &&
-          resumed.taskRunId === (entry.taskRunId ?? entry.runId)
+          isSameSubagentTask(resumed, entry)
         ) {
           followsResume = false;
           tree.release?.();
