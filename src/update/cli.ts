@@ -39,6 +39,7 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { isSecretResolutionError } from "../secrets/resolve-errors.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -547,7 +548,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
 
 const connectBeforeUpdate = () =>
   prepareLocalGatewayRestartConnection().catch((error: unknown) => {
-    if (!isGatewaySecretRefUnavailableError(error)) {
+    if (!isGatewaySecretRefUnavailableError(error) && !isSecretResolutionError(error)) {
       throw error;
     }
     const text = `No new version was activated. ${error.message}\nThen run the update again. Or rerun now with --no-restart to apply the update the next time the Gateway starts.`;

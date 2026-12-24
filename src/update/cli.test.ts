@@ -1142,8 +1142,16 @@ it("offers recovery before exiting a failed interactive tagged update", async ()
   expect(process.exitCode).toBe(1);
 });
 
-it("prints the missing credential without offering recovery actions", async () => {
-  await configureGatewayToken();
+it.each([
+  { cause: "missing", value: undefined, fix: "variable UPDATE_TEST_GATEWAY_TOKEN is missing" },
+  {
+    cause: "redacted",
+    value: REDACTED_SENTINEL,
+    fix: "resolves to a redaction placeholder. Run openclaw doctor --fix",
+  },
+])("prints the $cause credential without offering recovery actions", async ({ value, fix }) => {
+  const config = await configureGatewayToken();
+  vi.stubEnv("UPDATE_TEST_GATEWAY_TOKEN", value);
   prepareReply.mockImplementationOnce(async (params) => {
     const refusal: unknown = await params.admitTarget?.(false).catch((error: unknown) => error);
     const { reason, message } = refusal as UpdatePreMutationError; // SAFETY: the credential refuses this update.
@@ -1158,10 +1166,9 @@ it("prints the missing credential without offering recovery actions", async () =
   const select = vi.spyOn(prompts, "select").mockResolvedValue("dismiss");
   const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
   await runReleaseUpdateCli({ json: false, restart: true, runningRoot: root, tag: VERSION });
-  expect(error).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("variable UPDATE_TEST_GATEWAY_TOKEN is missing"),
-  );
+  expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(fix));
   expect(select).not.toHaveBeenCalled();
+  expect(await config.read()).toBe(config.raw);
   expect(process.exitCode).toBe(1);
 });
 
