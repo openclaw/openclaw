@@ -5,6 +5,8 @@ import "../../styles/chat.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
+import { createRealtimeTalkConversationState } from "./talk/conversation-state.ts";
+import { updateRealtimeTalkConversation } from "./talk/conversation.ts";
 
 let fixture: HTMLElement | undefined;
 afterEach(() => {
@@ -78,6 +80,12 @@ it("shows a consult delivery caption until its own saved reply appears", async (
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:900px;width:100%";
   document.body.append(fixture);
+  const delivery = updateRealtimeTalkConversation(createRealtimeTalkConversationState(), {
+    role: "assistant",
+    text: "Here is what I found.",
+    final: false,
+    consultDelivery: { runId: "current-consult" },
+  });
   const props = createChatProps({
     paneId: "talk-consult-caption",
     transcript: createChatTranscript(() => "talk-consult-caption", { canFollowEnd: () => true }),
@@ -94,15 +102,7 @@ it("shows a consult delivery caption until its own saved reply appears", async (
         __openclaw: { id: "fallback", runId: "current-consult" },
       },
     ],
-    readRealtimeTalkConversation: () => [
-      {
-        id: "rt-delivery",
-        role: "assistant",
-        text: "Here is what I found.",
-        isStreaming: true,
-        consultRunId: "current-consult",
-      },
-    ],
+    readRealtimeTalkConversation: () => delivery.entries,
   });
   const caption = () => fixture!.querySelector(".agent-chat__voice-turn-text")?.textContent;
   renderChatPropsInto(fixture, props);

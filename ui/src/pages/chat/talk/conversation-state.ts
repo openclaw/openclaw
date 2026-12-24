@@ -7,7 +7,7 @@ export type RealtimeTalkConversationEntry = {
   isStreaming: boolean;
   order?: number;
   transcriptId?: string;
-  consultRunId?: string;
+  findConsultReply?: (messages: readonly unknown[]) => { id: string; index: number } | undefined;
   afterMessageId?: string | null;
 };
 

@@ -1,11 +1,39 @@
 import { commonPrefixLength } from "@openclaw/normalization-core/string-normalization";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readSessionTranscriptRunId } from "../../../../../src/sessions/transcript-events.js";
+import { extractTextCached } from "../../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../../lib/chat/message-normalizer.ts";
+import { isVisibleChatHistoryMessage } from "../../../lib/chat/message-visibility.ts";
+import { persistedMessageEntryId } from "../chat-thread-item-identity.ts";
+import { createTranscriptMemo } from "../components/chat-transcript-memo.ts";
 import type {
   RealtimeTalkConversationEntry,
   RealtimeTalkConversationRole,
   RealtimeTalkConversationState,
 } from "./conversation-state.ts";
 import type { RealtimeTalkTranscript, RealtimeTalkTranscriptOrder } from "./shared.ts";
+
+type SavedCaption = { id: string; index: number };
+const savedConsultReplies = createTranscriptMemo<Map<string, SavedCaption>>();
+
+// Keep consult matching in the lazy Talk runtime, off the chat startup path.
+function findConsultReply(messages: readonly unknown[], consultRunId: string) {
+  const replies = savedConsultReplies(messages, [], () => {
+    const byRun = new Map<string, SavedCaption>();
+    for (const [index, message] of messages.entries()) {
+      const runId = readSessionTranscriptRunId(message);
+      if (!runId || resolveMessageRole(message) !== "assistant") {
+        continue;
+      }
+      const id = persistedMessageEntryId(message);
+      if (id && isVisibleChatHistoryMessage(message) && extractTextCached(message)?.trim()) {
+        byRun.set(runId, { id, index });
+      }
+    }
+    return byRun;
+  });
+  return replies.get(consultRunId);
+}
 
 type RealtimeTalkTranscriptUpdate = RealtimeTalkTranscript & {
   nowMs?: number;
@@ -54,7 +82,9 @@ export function updateRealtimeTalkConversation(
   entries[entryIndex] = {
     ...entries[entryIndex]!,
     ...(update.transcriptId ? { transcriptId: update.transcriptId } : {}),
-    ...(consultRunId ? { consultRunId } : {}),
+    ...(consultRunId
+      ? { findConsultReply: (messages) => findConsultReply(messages, consultRunId) }
+      : {}),
   };
   return { ...next, entries };
 }
