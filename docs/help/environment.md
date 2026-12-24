@@ -121,7 +121,7 @@ Third-party plugins can add their own credential variables. See the plugin's doc
 | `OPENCLAW_DISABLE_BONJOUR`              | Force Bonjour advertising on (`0`) or off (`1`).                                                         |
 | `OPENCLAW_NO_AUTO_UPDATE`               | Disable automatic update checks, applies, and Gateway update telemetry with `1`.                         |
 | `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS`    | Allow trusted private-DNS `ws://` connections as a break-glass override.                                 |
-| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Allow multiple Gateway processes. Each still needs its own state directory.                              |
+| `OPENCLAW_ALLOW_MULTI_GATEWAY`          | Ignored. Each Gateway needs its own state directory, config file and port.                               |
 | `OPENCLAW_SKIP_CHANNELS`                | Start the Gateway without channel transports for troubleshooting.                                        |
 | `OPENCLAW_THEME`                        | Force the TUI palette to `light` or `dark`. Otherwise the TUI uses `COLORFGBG` if your terminal sets it. |
 
