@@ -116,6 +116,15 @@ Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy:
 
 Edit `openclaw.json` in `scripts/k8s/manifests/configmap.yaml`. See [Gateway configuration](/gateway/configuration) for the full reference.
 
+**If first boot fails with `agents: Invalid input`**, updating the ConfigMap alone will not repair an existing PVC:
+
+1. Scale `deployment/openclaw` to zero and wait for its pod to exit.
+2. In the same namespace, mount `openclaw-home-pvc` at `/data` in a temporary interactive `busybox:1.38` pod. Match the Deployment's UID, GID, and `fsGroup` (all 1000 by default).
+3. Back up the PVC. Edit `/data/openclaw.json` to remove only the obsolete `agents.entries` field, keeping `agents.defaults.workspace`.
+4. Delete the temporary pod before redeploying.
+
+Resetting the entire config discards customizations, including channels. Replacing the older starter switches `default` to `main`, which does not use sessions or state in `/home/node/.openclaw/agents/default`.
+
 The init container seeds `openclaw.json` and workspace `AGENTS.md` only when each file is missing from the PVC. The persisted copy is the source of truth after first boot: changes made through OpenClaw (`onboard`, `channels add`, `doctor --fix`, Control UI) survive pod restarts, and updating the ConfigMap does not overwrite an existing PVC copy. To intentionally reseed a file from an updated ConfigMap, delete the persisted copy and restart:
 
 ```bash
