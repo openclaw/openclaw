@@ -111,6 +111,25 @@ describe("chat selection popup", () => {
     expect(popup()).toBeNull();
   });
 
+  it("keeps live captions selectable without offering unanchored comments", async () => {
+    const thread = selection("Pending speech", 7);
+    const bubble = thread.querySelector<HTMLElement>(".chat-bubble")!;
+    delete bubble.dataset.messageId;
+    delete bubble.dataset.entryId;
+    const onAddToChat = vi.fn();
+    await pointerUp(thread, { onAddToChat });
+    expect(popup()).toBeNull();
+    expect(window.getSelection()?.toString()).toBe("Pending");
+
+    bubble.dataset.entryId = "saved-entry";
+    await pointerUp(thread, { onAddToChat });
+    popup()!.querySelector<HTMLButtonElement>('[aria-label="Add to chat"]')!.click();
+    expect(onAddToChat).toHaveBeenCalledWith(
+      { text: "Pending", start: 0, end: 7, entryId: "saved-entry" },
+      expect.anything(),
+    );
+  });
+
   it("keeps only the latest pending selection popup", async () => {
     const thread = selection("replacement selection", 11);
     const firstAskSideChat = vi.fn();
