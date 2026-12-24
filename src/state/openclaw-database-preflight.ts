@@ -329,13 +329,17 @@ export async function preflightOpenClawDatabaseSchemas(
         };
         const inspectSource =
           stateLocation === undefined && options.preserveSourceArtifacts === false;
-        await using reader =
+        const reader =
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
             ? (options.takeStateSchemaReader?.() ?? createAgentSchemaInspectionWorker())
             : undefined;
+        if (liveState && options.requireStartupMigrationReadiness && !prestartedReader) {
+          prestartedReader = reader;
+        }
+        await using _ = reader === prestartedReader ? undefined : reader;
         let inspection =
           reader && (inspectSource || liveState)
             ? await reader.inspectState(input, options.signal)

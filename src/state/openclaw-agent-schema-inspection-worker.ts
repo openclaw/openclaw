@@ -435,7 +435,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
           if (snapshot) {
             readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
           }
-          if (result) {
+          if (result && kind === "agent") {
             inspectionCount += 1;
             snapshotCount += snapshot ? 1 : 0;
           }
