@@ -145,6 +145,12 @@ export const disclosureLabel = (closed: string, opened: string) => {
   );
   return control;
 };
+export const newRequestId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  )
+    .join("")
+    .replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
 export const withoutTitleHeading = (body: string, title: string) => {
   const match = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
   return match && match[1]!.trim() === title.trim()

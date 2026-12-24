@@ -1015,7 +1015,9 @@ it.each([
       await vi.waitFor(() => expect($(".knowledge-view-data")?.inert).toBeFalsy());
       document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')[1]!.click();
       await vi.waitFor(() => expect(restoreButton()).toBeDefined());
+      vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(171) });
       restoreButton()!.click();
+      vi.unstubAllGlobals();
       for (const reason of ["page just changed", "30,000 characters"]) {
         $("dialog .knowledge-primary")!.click();
         await vi.waitFor(() => expect($("dialog")!.textContent).toContain(reason));
@@ -1027,6 +1029,7 @@ it.each([
           expect.objectContaining({
             actionId: "save_page",
             payload: expect.objectContaining({
+              requestId: "abababab-abab-abab-abab-abababababab",
               title: "Old garden",
               body: older,
               expectedHash: "hash-2",

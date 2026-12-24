@@ -11,6 +11,7 @@ import {
   date,
   el,
   human,
+  newRequestId,
   versionDate,
   withoutTitleHeading,
   type Detail,
@@ -40,7 +41,7 @@ function restoreDialog(
   diff.style.maxHeight = "none";
   body.append(diff);
   const request = {
-    requestId: crypto.randomUUID(),
+    requestId: newRequestId(),
     expectedVaultId: s.expectedVault,
     id: current.id,
     expectedRevision: current.revision,
