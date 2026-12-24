@@ -335,13 +335,11 @@ export const listManagedPlugins = withManagedPluginCache(
               ? "bundle-plugin"
               : installRecord.clawhubFamily;
       }
-      if (
-        params.runtimeVersion &&
-        manifest?.format === "bundle" &&
-        record.origin !== "bundled" &&
-        manifest.version
-      ) {
-        plugin.version = manifest.version;
+      if (params.runtimeVersion && manifest?.format === "bundle" && record.origin !== "bundled") {
+        const installedVersion = manifest.version ?? record.packageVersion;
+        if (installedVersion) {
+          plugin.version = installedVersion;
+        }
       }
       if (kind) {
         plugin.kind = kind;

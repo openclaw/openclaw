@@ -45,15 +45,14 @@ export function PluginReadmeWell(props: {
   const expanded = () => toggled() ?? Boolean(props.expanded);
   const [overflows, setOverflows] = createSignal(false);
   const bodyId = `plugin-readme-${createUniqueId()}`;
-  createResizeObserver(
-    () => [body],
-    () => {
-      const limit = Number.parseFloat(
-        getComputedStyle(well).getPropertyValue("--plugin-readme-clamp"),
-      );
-      setOverflows(body.scrollHeight > limit + 24);
-    },
-  );
+  const measure = () => {
+    const limit = Number.parseFloat(
+      getComputedStyle(well).getPropertyValue("--plugin-readme-clamp"),
+    );
+    setOverflows(body.scrollHeight > limit + 24);
+  };
+  onSettled(measure);
+  createResizeObserver(() => [body], measure);
   return (
     <div
       ref={(element) => (well = element)}

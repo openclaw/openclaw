@@ -870,6 +870,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     }
   });
   it.each([
+    [400, "no examples at inspection"],
+    [1280, "no examples at inspection"],
     [400, "saved"],
     [1280, "saved"],
     [400, "none"],
@@ -883,7 +885,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       const context = await newContext({ width, height: 1400 });
       const page = await context.newPage();
       const saved = examples === "saved" ? [prompts[1]] : [];
-      const published = examples === "none" ? [] : [prompts[1]];
+      const published = examples === "recovered" ? [prompts[1]] : saved;
       const plugin =
         examples === "recovered"
           ? { ...installed, recommendedPrompts: undefined, clawhubFamily: "bundle-plugin" as const }
@@ -928,18 +930,41 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
+        const holdInspection = examples === "no examples at inspection";
+        if (holdInspection) {
+          await gateway.deferNext("plugins.inspect");
+        }
         await gateway.deferNext("plugins.catalog.get");
         await navigate(page, "/settings/plugins/calendar-plus");
-        await gateway.waitForRequest("plugins.catalog.get");
         const summary = page.locator(".plugin-catalog-detail__summary");
+        const dir = capture
+          ? createControlUiE2eArtifactDir(`full-rail-${examples}-${width}`)
+          : undefined;
+        let initialSummary;
+        if (holdInspection) {
+          await gateway.waitForRequest("plugins.inspect");
+          await summary.waitFor({ timeout: 5000 });
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await settleLaunch(page);
+          initialSummary = await summary.boundingBox();
+          expect(initialSummary).not.toBeNull();
+          if (dir) {
+            const shot = await takeControlUiScreenshotFrame(
+              page,
+              page.locator("#control-ui-main"),
+              [summary],
+              { animations: "disabled" },
+            );
+            writeFileSync(`${dir}/inspection.png`, shot.png);
+          }
+          await gateway.resolveDeferred("plugins.inspect");
+        }
+        await gateway.waitForRequest("plugins.catalog.get");
         const guide = page.getByText("Local guide", { exact: true });
         const sidebar = page.locator(".plugin-catalog-detail__sidebar");
         await guide.waitFor({ timeout: 5000 });
         await summary.waitFor();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        const dir = capture
-          ? createControlUiE2eArtifactDir(`full-rail-${examples}-${width}`)
-          : undefined;
         const measure = async (stage: string) => {
           await settleLaunch(page);
           if (dir) {
@@ -969,9 +994,13 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         await page.getByRole("link", { name: /Security audit/iu }).waitFor({ timeout: 5000 });
         const after = await measure("resolved");
         if (dir) {
-          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ before, after }));
+          writeFileSync(`${dir}/geometry.json`, JSON.stringify({ initialSummary, before, after }));
         }
         expect(await recommendation(page).count()).toBe(published.length);
+        if (holdInspection) {
+          await page.getByText("calendar_create", { exact: true }).waitFor({ timeout: 5000 });
+          expect(before.summary).toEqual(initialSummary);
+        }
         expect(after.rail!.height).toBeGreaterThan(before.rail!.height);
         expect(after.summary).toEqual(before.summary);
         expect(after.guide).toEqual(before.guide);

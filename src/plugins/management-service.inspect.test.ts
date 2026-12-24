@@ -408,49 +408,52 @@ describe("managed plugin inspection", () => {
     },
   );
 
-  it("reports the verified registry version unless the caller requests the runtime bundle version", async () => {
-    const id = "maps";
-    const version = "1.2.4";
-    const manifestVersion = "1.2.3";
-    const metadata = metadataSnapshot({
-      id,
-      enabled: false,
-      origin: "global",
-      packageVersion: manifestVersion,
-      installRecord: {
-        source: "clawhub",
-        clawhubFamily: "bundle-plugin",
-        clawhubPackage: id,
-        version,
-        installPath: "/tmp/maps",
-        clawhubBundleManifestVersion: manifestVersion,
-        clawhubReleasePresentation: {
-          packageName: id,
+  it.each(["1.2.3", undefined])(
+    "returns the installed version only for runtime callers (bundle manifest: %s)",
+    async (manifestVersion) => {
+      const id = "maps";
+      const version = manifestVersion ? "1.2.4" : "1.2.5";
+      const packageVersion = "1.2.3";
+      const metadata = metadataSnapshot({
+        id,
+        enabled: false,
+        origin: "global",
+        packageVersion,
+        installRecord: {
+          source: "clawhub",
+          clawhubFamily: "bundle-plugin",
+          clawhubPackage: id,
           version,
-          displayName: "Published Maps",
+          installPath: "/tmp/maps",
+          clawhubBundleManifestVersion: manifestVersion ?? null,
+          clawhubReleasePresentation: {
+            packageName: id,
+            version,
+            displayName: "Published Maps",
+          },
         },
-      },
-    });
-    Object.assign(metadata.plugins[0]!, { format: "bundle", version: manifestVersion });
-    mocks.metadata.mockReturnValue(metadata);
-    const list = (runtimeVersion: boolean) =>
-      listManagedPlugins({
-        config: {},
-        env: {},
-        runtimeVersion,
-        cachedCatalogOnly: true,
-        officialCatalog: { entries: [] },
       });
-    expect((await list(false)).plugins[0]).toMatchObject({ id, version, name: "Published Maps" });
-    expect((await list(true)).plugins[0]).toMatchObject({
-      id,
-      version: manifestVersion,
-      name: "Published Maps",
-    });
-    expect(
-      (await inspectManagedPlugin({ config: {}, env: {}, pluginId: id })).plugin,
-    ).toMatchObject({ id, version, name: "Published Maps" });
-  });
+      Object.assign(metadata.plugins[0]!, { format: "bundle", version: manifestVersion });
+      mocks.metadata.mockReturnValue(metadata);
+      const list = (runtimeVersion: boolean) =>
+        listManagedPlugins({
+          config: {},
+          env: {},
+          runtimeVersion,
+          cachedCatalogOnly: true,
+          officialCatalog: { entries: [] },
+        });
+      expect((await list(false)).plugins[0]).toMatchObject({ id, version, name: "Published Maps" });
+      expect((await list(true)).plugins[0]).toMatchObject({
+        id,
+        version: manifestVersion ?? packageVersion,
+        name: "Published Maps",
+      });
+      expect(
+        (await inspectManagedPlugin({ config: {}, env: {}, pluginId: id })).plugin,
+      ).toMatchObject({ id, version, name: "Published Maps" });
+    },
+  );
 
   it("merges a partial release with local fields for a versionless bundle", async () => {
     const id = "maps";

@@ -381,7 +381,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
         packageName: owner.clawhubPackage,
         examples: owner.recommendedPrompts?.length ?? 0,
         earlySummary: Boolean(
-          owner.description && (!owner.version || owner.recommendedPrompts?.length),
+          owner.description &&
+          (owner.clawhubFamily === "bundle-plugin" ||
+            owner.clawhubRelease ||
+            !owner.version ||
+            owner.recommendedPrompts?.length),
         ),
       };
     },
@@ -565,11 +569,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
         recommendations={
           recoveryLayout() ? (
             <>
-              <Show when={layout().examples}>
+              <Show when={layout().examples || firstInspection().examples}>
                 {/* Size from inventory, never from a later replacement list. */}
                 <div
                   style={{
-                    "block-size": `${2 + 6 * Math.min(3, layout().examples)}rem`,
+                    "block-size": `${2 + 6 * Math.min(3, layout().examples || 1)}rem`,
                     "overflow-y": "auto",
                   }}
                 >
@@ -588,9 +592,6 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         afterPanel={
           <Show when={recoveryLayout()}>
-            <Show when={!layout().examples && firstInspection().examples}>
-              <div style={{ "block-size": "8rem", "overflow-y": "auto" }}>{renderExamples()}</div>
-            </Show>
             <Show when={!layout().earlySummary}>
               <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
             </Show>
