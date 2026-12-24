@@ -94,9 +94,16 @@ export function createCodexAttemptLifecycleController(
       })
     | undefined;
   const resumed = resources.state.thread.lifecycle?.action === "resumed";
-  const liveInput = resumed
-    ? openNativeWaitInputWindow(resources).catch(() => undefined)
-    : undefined;
+  const liveInput =
+    resumed && resources.state.thread.rolloutPath
+      ? openNativeWaitInputWindow({
+          appServer: connection.appServer,
+          agentDir: connection.agentDir,
+          actualHome: resources.state.client.getRuntimeIdentity()?.codexHome,
+          threadId: resources.state.thread.threadId,
+          rolloutPath: resources.state.thread.rolloutPath,
+        }).catch(() => undefined)
+      : undefined;
   let lastOutputTokens = 0;
   const settleResumedWait = (observed: boolean) => {
     if (!resumedWait) {
