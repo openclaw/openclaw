@@ -1775,6 +1775,13 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [5],
     [],
   ],
+  // state-table-config_health_entries
+  ced1c170548d63c67252d05a138f0afa24e2108932142f0b8884154f9fd6ac6e: [
+    "state-table-config_health_entries",
+    "a7fd0291602fcd08a5a6e77811e0ff292d2ff2271da36778fded910b5deba303",
+    [19],
+    [],
+  ],
   // state-table-config_machine_state
   dc1f04127c4146d414429aba7f0f055680178ac035c1566f8202cb8ba6ba2575: [
     "state-table-config_machine_state",

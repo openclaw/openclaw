@@ -2,23 +2,35 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
 import { listConfigAuditRecordsForTests } from "../config/io.audit.test-support.js";
-import * as configHealthState from "../config/io.health-state.js";
 import {
   patchConfigHealthEntryToStore,
   readConfigHealthStateFromStore,
 } from "../config/io.health-state.js";
+import * as configHealthKernel from "../config/io.health-state.kernel.js";
 import { createConfigIO } from "../config/io.js";
 import { createConfigHealthFingerprint } from "../config/io.observe-state.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
 import * as fsSafe from "../infra/fs-safe.js";
+import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { writeArtifacts } from "../plugins/public-surface.test-support.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
-import { createNonExitingRuntime, type RuntimeEnv } from "../runtime.js";
+import { createNonExitingRuntime } from "../runtime.js";
+import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
+import * as existingStateWrite from "../state/openclaw-state-db-existing-write.js";
+import * as stateRead from "../state/openclaw-state-db-readonly.js";
+import {
+  closeOpenClawStateDatabaseByPathAsync,
+  isOpenClawStateDatabaseOpen,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import * as cleanupService from "./cleanup-service.js";
 import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
@@ -64,6 +76,8 @@ const missingConfigBackup = {
   plugins: { enabled: false },
 };
 const globalPostgres = { engine: "postgres" } as const;
+const configResetOptions = { scope: "config", yes: true, nonInteractive: true } as const;
+const { DatabaseSync } = requireNodeSqlite();
 
 it.for([
   { scenario: "matching .last-good", suffix: ".last-good", restore: true },
@@ -167,17 +181,12 @@ it.for([
   );
 });
 
-async function onboardConfigReset(home: string, runtime: RuntimeEnv) {
-  const trash = vi.spyOn(fsSafe, "movePathToTrash").mockImplementationOnce(async (source) => {
-    const trashed = path.join(home, "trashed-config.json");
-    await fs.rename(source, trashed);
-    return trashed;
-  });
-  try {
-    await handleReset("config", path.join(home, "workspace"), runtime);
-  } finally {
-    trash.mockRestore();
-  }
+async function seedResetConfig(configPath: string, raw = JSON.stringify(missingConfigBackup)) {
+  await fs.writeFile(configPath, raw);
+  const io = createConfigIO({ configPath });
+  const snapshot = await io.readConfigFileSnapshot();
+  expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
+  return { io, snapshot };
 }
 
 it.for([
@@ -195,50 +204,50 @@ it.for([
     const raw = `${JSON.stringify(missingConfigBackup, null, 2)}\n`;
     const lastGood = `${configPath}.last-good`;
     const rotating = `${configPath}.bak`;
-    await fs.writeFile(configPath, raw);
     await fs.writeFile(rotating, raw);
-    const io = createConfigIO({ configPath });
-    const snapshot = await io.readConfigFileSnapshot();
-    expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
+    const { io, snapshot } = await seedResetConfig(configPath, raw);
     const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
     if (row.scope === "onboard") {
-      await onboardConfigReset(home, runtime);
+      const dbPath = resolveOpenClawStateSqlitePath();
+      await closeOpenClawStateDatabaseByPathAsync(dbPath);
+      using _ = vi.spyOn(fsSafe, "movePathToTrash").mockImplementationOnce(async (source) => {
+        const trashed = path.join(home, "trashed-config.json");
+        await fs.rename(source, trashed);
+        return trashed;
+      });
+      await handleReset("config", path.join(home, "workspace"), runtime);
+      expect(isOpenClawStateDatabaseOpen(dbPath)).toBe(false);
+      expect(openOpenClawStateDatabase().db.isOpen).toBe(true);
     } else {
-      const stop = vi.spyOn(cleanupService, "stopGatewayForCleanup").mockResolvedValue(true);
-      try {
-        const options = { scope: row.scope, yes: true, nonInteractive: true };
+      using stop = vi.spyOn(cleanupService, "stopGatewayForCleanup").mockResolvedValue(true);
+      const options = { ...configResetOptions, scope: row.scope };
+      if (!("failCredentials" in row)) {
         await resetCommand(runtime, { ...options, dryRun: true });
         await expectFiles({ [configPath]: raw });
         expect(
           readConfigHealthStateFromStore({ env: process.env, homedir: () => home, logger: console })
             .entries?.[configPath]?.lastPromotedGood?.hash,
         ).toBe(snapshot.hash);
-        if ("failCredentials" in row) {
-          const credentials = path.join(await fs.realpath(path.dirname(configPath)), "credentials");
-          await fs.mkdir(credentials, { recursive: true });
-          const rm = fs.rm;
-          const remove = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
-            if (target === credentials) {
-              throw new Error("credentials cleanup failed");
-            }
-            return await rm(target, opts);
-          });
-          try {
-            await withEnvAsync({ OPENCLAW_OAUTH_DIR: credentials }, async () => {
-              await expect(resetCommand(runtime, options)).rejects.toMatchObject({ code: 1 });
-            });
-            expect(runtime.error).toHaveBeenCalledWith(
-              expect.stringContaining("credentials cleanup failed"),
-            );
-          } finally {
-            remove.mockRestore();
+        await resetCommand(runtime, options);
+      } else {
+        const credentials = path.join(await fs.realpath(path.dirname(configPath)), "credentials");
+        await fs.mkdir(credentials, { recursive: true });
+        const rm = fs.rm;
+        using remove = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+          if (target === credentials) {
+            throw new Error("credentials cleanup failed");
           }
-        } else {
-          await resetCommand(runtime, options);
-        }
-      } finally {
-        stop.mockRestore();
+          await rm(target, opts);
+        });
+        await withEnvAsync({ OPENCLAW_OAUTH_DIR: credentials }, async () => {
+          await expect(resetCommand(runtime, options)).rejects.toMatchObject({ code: 1 });
+        });
+        expect(remove).toHaveBeenCalledWith(credentials, { recursive: true, force: true });
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("credentials cleanup failed"),
+        );
       }
+      expect(stop).toHaveBeenCalledTimes(row.scope === "config" ? 0 : 1);
     }
     await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expectFiles({ [lastGood]: raw, [rotating]: raw });
@@ -246,8 +255,7 @@ it.for([
     expect(first.snapshot.exists).toBe(false);
     await io.writeConfigFile({ plugins: { enabled: false } }, { baseSnapshot: first.snapshot });
     const written = await fs.readFile(configPath, "utf8");
-    await io.readConfigFileSnapshot({ recoverSuspicious: true });
-    await expectFiles({ [configPath]: written });
+    expect((await io.readConfigFileSnapshot({ recoverSuspicious: true })).raw).toBe(written);
     const second = await runDoctorConfigPreflight(repairOptions);
     expect(second.snapshot.sourceConfig.gateway?.mode).toBeUndefined();
     await expectFiles({ [configPath]: written, [lastGood]: raw, [rotating]: raw });
@@ -255,89 +263,112 @@ it.for([
   },
 );
 
-it("keeps the previous config deleted when reset runs without a state database", async ({
+it("records a config-only reset without upgrading v41 shared state", async ({
   configPath,
   home,
 }) => {
-  const raw = JSON.stringify(missingConfigBackup);
-  await fs.writeFile(configPath, raw);
-  await fs.writeFile(`${configPath}.last-good`, raw);
-  await fs.writeFile(`${configPath}.bak`, raw);
+  await seedResetConfig(configPath);
+  const dbPath = resolveOpenClawStateSqlitePath();
+  await closeOpenClawStateDatabaseByPathAsync(dbPath);
+  const schema = `SELECT user_version, schema_version, name, sql
+    FROM pragma_user_version, schema_meta, sqlite_schema WHERE meta_key = 'primary' ORDER BY name`;
+  const before = (() => {
+    using db = new DatabaseSync(dbPath);
+    db.exec(`
+      ALTER TABLE worker_session_placements DROP COLUMN confirmed_loss_recovery_json;
+      PRAGMA user_version = 41;
+      UPDATE schema_meta SET schema_version = 41;
+      UPDATE config_machine_state SET value_json = '41'
+        WHERE state_key = 'state.schema.contentVersion';
+    `);
+    return db.prepare(schema).all();
+  })();
+  await resetCommand(createNonExitingRuntime(), configResetOptions);
+  await closeOpenClawStateDatabaseByPathAsync(dbPath);
+  {
+    using db = new DatabaseSync(dbPath, { readOnly: true });
+    expect(db.prepare(schema).all()).toEqual(before);
+  }
   const deps = { env: process.env, homedir: () => home, logger: console };
-  expect(readConfigHealthStateFromStore(deps).entries).toBeUndefined();
-  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
-  expect(runtime.error).not.toHaveBeenCalled();
-  const io = createConfigIO({ configPath });
-  const first = await runDoctorConfigPreflight(repairOptions);
-  await io.writeConfigFile({ plugins: { enabled: false } }, { baseSnapshot: first.snapshot });
-  const second = await runDoctorConfigPreflight(repairOptions);
-  expect(second.snapshot.sourceConfig.gateway?.mode).toBeUndefined();
+  expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.bytes).toBe(0);
+  expect((await runDoctorConfigPreflight(repairOptions)).snapshot.exists).toBe(false);
 });
 
-it.for([
-  { entry: "reset", store: "unwritable SQLite" },
-  { entry: "onboard", store: "unwritable SQLite" },
-  { entry: "reset", store: "PostgreSQL" },
-  { entry: "onboard", store: "PostgreSQL" },
-])(
-  "removes the config with $entry using $store",
-  async ({ entry, store }, { configPath, home }) => {
-    const postgres = store === "PostgreSQL";
-    const raw = JSON.stringify({
-      ...missingConfigBackup,
-      ...(postgres ? { database: globalPostgres } : {}),
-    });
-    await fs.writeFile(configPath, raw);
-    await fs.writeFile(`${configPath}.last-good`, raw);
-    const patch = vi
-      .spyOn(configHealthState, "patchConfigHealthEntryToStore")
-      .mockImplementationOnce(() => undefined);
-    const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-    try {
-      if (entry === "onboard") {
-        await onboardConfigReset(home, runtime);
-      } else {
-        await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
-      }
-      await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
-      if (postgres) {
-        expect(patch).not.toHaveBeenCalled();
-        expect(runtime.error).not.toHaveBeenCalled();
-      } else {
-        expect(patch).toHaveBeenCalledOnce();
-        expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
-          expect.stringContaining("the reset could not be recorded"),
-        );
-      }
-    } finally {
-      patch.mockRestore();
+it("warns about both backups when recording the reset fails", async ({ configPath }) => {
+  await seedResetConfig(configPath);
+  using write = vi.spyOn(configHealthKernel, "writeConfigHealthPatchInDatabase");
+  write.mockImplementationOnce(() => {
+    throw new Error("health update refused");
+  });
+  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+  await resetCommand(runtime, configResetOptions);
+  expect(write).toHaveBeenCalledOnce();
+  await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining(
+      `Move ${configPath}.bak and ${configPath}.last-good aside before running "openclaw doctor --fix"`,
+    ),
+  );
+});
+
+it.for(["an empty health table", "a PostgreSQL anchor"] as const)(
+  "resets silently without writing to %s",
+  async (store, { configPath }) => {
+    await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
+    const dbPath = resolveOpenClawStateSqlitePath();
+    if (store === "a PostgreSQL anchor") {
+      await fs.mkdir(path.dirname(dbPath), { recursive: true });
+      using db = new DatabaseSync(dbPath);
+      db.exec("CREATE TABLE openclaw_engine_anchor (store_id TEXT, engine TEXT, schema TEXT)");
+      db.exec("INSERT INTO openclaw_engine_anchor VALUES ('id', 'postgres', 'state')");
+    } else {
+      openOpenClawStateDatabase();
+      await closeOpenClawStateDatabaseByPathAsync(dbPath);
     }
+    const before = await fs.readFile(dbPath);
+    const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+    await resetCommand(runtime, configResetOptions);
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(runtime.error).not.toHaveBeenCalled();
+    await closeOpenClawStateDatabaseByPathAsync(dbPath);
+    expect(await fs.readFile(dbPath)).toEqual(before);
   },
 );
 
-it("ignores a config path set inside the config being reset", async ({ configPath, home }) => {
-  const otherPath = path.join(home, "other.json");
-  await fs.writeFile(otherPath, JSON.stringify({ database: { engine: "postgres" } }));
-  const config = { ...missingConfigBackup, env: { vars: { OPENCLAW_CONFIG_PATH: otherPath } } };
-  await fs.writeFile(configPath, JSON.stringify(config));
-  await fs.writeFile(`${configPath}.last-good`, JSON.stringify(config));
-  const envPath = process.env.OPENCLAW_CONFIG_PATH;
+it("skips state access on config reset with PostgreSQL selected", async ({ configPath }) => {
+  await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
   const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
-  expect(process.env.OPENCLAW_CONFIG_PATH).toBe(envPath);
-  const deps = { env: process.env, homedir: () => home, logger: console };
-  expect(readConfigHealthStateFromStore(deps).entries?.[configPath]?.lastKnownGood?.bytes).toBe(0);
+  using read = vi.spyOn(stateRead, "withExistingOpenClawStateDatabaseReadOnly");
+  using write = vi.spyOn(existingStateWrite, "runExistingOpenClawStateWriteTransaction");
+  await withDatabaseEngineSelection(
+    {
+      effectiveEngines: createSqliteFamilyEngines({ state: "postgres" }),
+      postgres: { connection: "postgresql://unused.invalid/reset", schemaPrefix: "reset" },
+    },
+    async () => {
+      expect(isStatePostgres()).toBe(true);
+      await resetCommand(runtime, configResetOptions);
+    },
+  );
+  await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(read).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  expect(runtime.error).not.toHaveBeenCalled();
 });
 
+it.skipIf(process.platform === "win32")(
+  "unlinks a dangling config symlink without following it",
+  async ({ configPath }) => {
+    await fs.symlink(`${configPath}.missing`, configPath);
+    await resetCommand(createNonExitingRuntime(), configResetOptions);
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
 it("promotes the first config written after a reset", async ({ configPath }) => {
-  await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
-  const io = createConfigIO({ configPath });
-  expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
-    true,
-  );
+  const { io } = await seedResetConfig(configPath);
   const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
-  await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
+  await resetCommand(runtime, configResetOptions);
   await io.writeConfigFile(
     { gateway: { mode: "local", port: 19203 }, plugins: { enabled: false } },
     { baseSnapshot: await io.readConfigFileSnapshot() },

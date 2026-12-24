@@ -41,7 +41,7 @@ alone.
 
 ## Notes
 
-- The `config` and `config+creds+sessions` scopes keep existing config backups until later config changes replace them. After these resets, Doctor leaves the config deleted. If reset warns that it could not record this, or if shared state uses PostgreSQL or was skipped in a partial reset, `openclaw doctor --fix` may restore an old backup.
+- The `config` and `config+creds+sessions` scopes keep existing config backups until later config changes replace them. When a reset is recorded, Doctor keeps the previous settings removed and may create a fresh config. If reset warns that it could not record the reset, move the backups aside before running `openclaw doctor --fix` to keep the old settings from returning. If there is no prior config health record, a later repair may still bring back settings from an old backup.
 - Reset stops a Gateway that runs as an OpenClaw service. If you run the Gateway another way, stop it yourself first. Reset refuses while it runs, except with `--dry-run`.
 - If a database comes from an incompatible version, `config+creds+sessions` asks before it continues and lists the history it will keep. In a script, pass `--allow-partial`, or it exits nonzero and removes nothing.
 - If something cannot be removed, reset continues with the rest and exits nonzero. Fix the reported errors and run it again. Delete any archive files it lists by hand.

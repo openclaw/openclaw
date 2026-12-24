@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { FsSafeError } from "@openclaw/fs-safe/errors";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareLegacyConfigMigrationRuntime } from "../commands/doctor/shared/legacy-config-migrate.test-support.js";
 import * as directoryDurability from "../infra/directory-durability.js";
@@ -743,27 +744,26 @@ ${snapshot.raw}`;
     return { recovery, configPath, healthy, warn };
   }
 
-  it("leaves the config missing and reports how to recover when hard links are unavailable", async () => {
+  it("leaves the config missing and reports how to recover when both publication methods fail", async () => {
     const { recovery, configPath, healthy } = await prepareMissingConfigRecovery();
     const backupPath = `${configPath}.bak`;
-    const publication = vi
-      .spyOn(directoryDurability, "publishFileNoClobber")
-      .mockRejectedValueOnce(
-        Object.assign(new Error("Hard links are unavailable"), { code: "ENOTSUP" }),
-      );
-    try {
-      await expect(recovery.apply()).rejects.toThrow(
-        `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again.`,
-      );
-      expect(publication).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(String), {
-        strategy: "link-required",
-        durability: "degrade",
-      });
-      await expectPathMissing(configPath);
-      await expectRaw(backupPath, healthy.raw);
-    } finally {
-      publication.mockRestore();
-    }
+    using publication = vi
+      .spyOn(directoryDurability, "publishFileExclusive")
+      .mockRejectedValueOnce(new FsSafeError("helper-unavailable", "Exclusive rename unavailable"))
+      .mockRejectedValueOnce(new FsSafeError("hardlink", "Hard links are unavailable"));
+    await expect(recovery.apply()).rejects.toThrow(
+      `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again.`,
+    );
+    expect(publication.mock.calls.map(([options]) => options.strategy)).toEqual([
+      "rename-noreplace",
+      "link-required",
+    ]);
+    expect(publication.mock.calls[0]?.[0].expectedSourceIdentity).toMatchObject({
+      dev: expect.any(BigInt),
+      ino: expect.any(BigInt),
+    });
+    await expectPathMissing(configPath);
+    await expectRaw(backupPath, healthy.raw);
   });
 
   it.each(["before the source guard", "during publication"] as const)(
@@ -771,30 +771,26 @@ ${snapshot.raw}`;
     async (timing) => {
       const { recovery, configPath, healthy, warn } = await prepareMissingConfigRecovery();
       const replacement = '{"gateway":{"mode":"remote"}}\n';
-      const publish = directoryDurability.publishFileNoClobber;
-      const publication = vi.spyOn(directoryDurability, "publishFileNoClobber");
-      try {
-        if (timing === "before the source guard") {
+      const publish = directoryDurability.publishFileExclusive;
+      using publication = vi.spyOn(directoryDurability, "publishFileExclusive");
+      if (timing === "before the source guard") {
+        await fsp.writeFile(configPath, replacement);
+      } else {
+        publication.mockImplementationOnce(async (...args) => {
           await fsp.writeFile(configPath, replacement);
-        } else {
-          publication.mockImplementationOnce(async (...args) => {
-            await fsp.writeFile(configPath, replacement);
-            return await publish(...args);
-          });
-        }
-        await expect(recovery.apply()).rejects.toMatchObject({
-          name: "ConfigMutationConflictError",
-          message: expect.stringContaining("config recovery target appeared"),
-          retryable: false,
+          return await publish(...args);
         });
-        expect(publication).toHaveBeenCalledTimes(timing === "during publication" ? 1 : 0);
-        await expectRaw(configPath, replacement);
-        await expectRaw(`${configPath}.bak`, healthy.raw);
-        expect(await listClobberFiles(configPath)).toEqual([]);
-        expectWarnNotContaining(warn, "Original config kept at");
-      } finally {
-        publication.mockRestore();
       }
+      await expect(recovery.apply()).rejects.toMatchObject({
+        name: "ConfigMutationConflictError",
+        message: expect.stringContaining("config recovery target appeared"),
+        retryable: false,
+      });
+      expect(publication).toHaveBeenCalledTimes(timing === "during publication" ? 1 : 0);
+      await expectRaw(configPath, replacement);
+      await expectRaw(`${configPath}.bak`, healthy.raw);
+      expect(await listClobberFiles(configPath)).toEqual([]);
+      expectWarnNotContaining(warn, "Original config kept at");
     },
   );
 

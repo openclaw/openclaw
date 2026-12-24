@@ -1,14 +1,19 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
+import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import { isStatePostgres } from "../state/openclaw-state-db-engine.js";
+import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import {
   executeExistingOpenClawStateRead,
   getActiveOpenClawStateDatabaseReadSnapshotAsync,
   withExistingOpenClawStateDatabaseReadOnly,
 } from "../state/openclaw-state-db-readonly.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-store.js";
@@ -24,8 +29,10 @@ import type {
   ConfigHealthSnapshot,
   ConfigHealthUpdateResult,
 } from "./io.health-state.types.js";
+import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
 import { setBoundedConfigIoWarningEntry } from "./io.state.js";
 
+const configHealthTable = "config_health_entries";
 const loggedHealthWriteFailures = new Map<string, string>();
 const healthSnapshots = new WeakMap<
   OpenClawStateWorkerContext["admission"],
@@ -81,6 +88,35 @@ export function readConfigHealthStateFromStore(deps: ConfigHealthStateDeps): Con
   } catch (error) {
     return handleHealthReadFailure(error);
   }
+}
+
+export function recordConfigResetInStore(configPath: string, env: NodeJS.ProcessEnv): void {
+  if (isStatePostgres()) {
+    return;
+  }
+  const options = { env };
+  const hasLastKnownGood = withExistingOpenClawStateDatabaseReadOnly(
+    ({ db }) =>
+      tableExists(db, configHealthTable) &&
+      Boolean(readConfigHealthEntry(readConfigHealthStateInDatabase(db), configPath).lastKnownGood),
+    options,
+  );
+  if (!hasLastKnownGood) {
+    return;
+  }
+  const patch = prepareConfigHealthPatch({
+    lastKnownGood: createConfigHealthFingerprint({ raw: null, parsed: {}, stat: null }),
+    lastPromotedGood: null,
+    lastObservedSuspiciousSignature: null,
+  });
+  runExistingOpenClawStateWriteTransaction(
+    ({ db }) => writeConfigHealthPatchInDatabase(db, configPath, patch, Date.now()),
+    options,
+    {
+      schemaSql: extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, configHealthTable),
+      operationLabel: "config.health.reset",
+    },
+  );
 }
 
 export function patchConfigHealthEntryToStore(

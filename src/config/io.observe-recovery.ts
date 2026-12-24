@@ -3,8 +3,9 @@ import type fs from "node:fs";
 import path from "node:path";
 import { replaceFileAtomic, replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
 import JSON5 from "json5";
-import { publishFileNoClobber } from "../infra/directory-durability.js";
+import { publishFileExclusive } from "../infra/directory-durability.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { pathMayExistSync } from "../infra/path-existence.js";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
 import {
   enqueueConfigAuditRecord,
@@ -116,11 +117,26 @@ async function publishMissingConfig(params: {
     }
     assertCurrent();
     try {
-      await publishFileNoClobber(tempPath, publicationPath, {
-        strategy: "link-required",
-        durability: "degrade",
-      });
+      const publication = {
+        sourcePath: tempPath,
+        targetPath: publicationPath,
+        expectedSourceIdentity: await ioFs.promises.lstat(tempPath, { bigint: true }),
+      };
+      try {
+        await publishFileExclusive({ ...publication, strategy: "rename-noreplace" });
+      } catch (error) {
+        if (!hasErrnoCode(error, "helper-unavailable") || pathMayExistSync(publicationPath)) {
+          throw error;
+        }
+        await publishFileExclusive({ ...publication, strategy: "link-required" });
+      }
     } catch (error) {
+      if (!pathMayExistSync(publicationPath)) {
+        throw new Error(
+          `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again. To start over instead, run "openclaw reset --scope config".`,
+          { cause: error },
+        );
+      }
       if (hasErrnoCode(error, "EEXIST") || hasErrnoCode(error, "already-exists")) {
         throw new ConfigMutationConflictError(
           "config recovery target appeared during publication",
@@ -129,10 +145,7 @@ async function publishMissingConfig(params: {
           },
         );
       }
-      throw new Error(
-        `Could not restore config from ${backupPath} to ${configPath}. Copy the backup to the config path manually, then run "openclaw doctor --fix" again. To start over instead, run "openclaw reset --scope config".`,
-        { cause: error },
-      );
+      throw error;
     }
   } finally {
     await ioFs.promises.rm(tempPath, { force: true }).catch(() => undefined);

@@ -18,21 +18,11 @@ import {
   prepareWorkspaceStateDeletion,
 } from "../agents/workspace-state-store.js";
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
-import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
-import { createConfigIO } from "../config/io.factory.js";
-import {
-  patchConfigHealthEntryToStore,
-  readConfigHealthStateFromStore,
-} from "../config/io.health-state.js";
-import {
-  createConfigHealthFingerprint,
-  readConfigHealthEntry,
-} from "../config/io.observe-state.js";
+import { recordConfigResetInStore } from "../config/io.health-state.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
-import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -226,58 +216,20 @@ export async function removePath(
   return removePathPreserving(target, [], runtime, opts);
 }
 
-export async function readConfigBeforeReset(configPath: string): Promise<OpenClawConfig> {
-  try {
-    return await createConfigIO({
-      configPath,
-      env: cloneEnvWithPlatformSemantics(process.env),
-      observe: false,
-      pluginValidation: "skip",
-    }).readSourceConfigBestEffort();
-  } catch {
-    return {};
-  }
-}
-
 export async function recordConfigReset(
   configPath: string,
   runtime: RuntimeEnv,
-  cfg: OpenClawConfig,
   env = process.env,
 ): Promise<void> {
-  if (resolveDatabaseFamilyEngines(cfg).state === "postgres") {
-    return;
-  }
-  const deps = { env, homedir: os.homedir, logger: { warn: () => {} } };
-  let reason = "the config health record could not be saved";
   try {
-    if (await pathExists(configPath)) {
-      return;
-    }
-    const sources = [
-      resolveOpenClawStateSqlitePath(env),
-      `${configPath}.last-good`,
-      `${configPath}.bak`,
-    ];
-    if ((await existingPaths(sources)).length === 0) {
-      return;
-    }
-    patchConfigHealthEntryToStore(deps, configPath, {
-      lastKnownGood: createConfigHealthFingerprint({ raw: null, parsed: {}, stat: null }),
-      lastPromotedGood: null,
-      lastObservedSuspiciousSignature: null,
-    });
-    // The store logs write failures instead of throwing, so read the record back.
-    const state = readConfigHealthStateFromStore(deps);
-    if (readConfigHealthEntry(state, configPath).lastKnownGood?.bytes === 0) {
-      return;
+    if (!(await pathExists(configPath))) {
+      recordConfigResetInStore(configPath, env);
     }
   } catch (error) {
-    reason = formatErrorMessage(error);
+    runtime.error(
+      `Config was removed, but the reset could not be recorded: ${formatErrorMessage(error)}. Move ${configPath}.bak and ${configPath}.last-good aside before running "openclaw doctor --fix", or Doctor may restore the previous settings.`,
+    );
   }
-  runtime.error(
-    `Config was removed, but the reset could not be recorded: ${reason}. "openclaw doctor --fix" may restore the previous config.`,
-  );
 }
 
 async function existingPaths(paths: readonly string[]): Promise<string[]> {
