@@ -137,6 +137,23 @@ describe("runDaemonInstall", () => {
       loaded: true,
       unit: "custom.service",
       kind: "node",
+      args: ["operator-wrapper"],
+      warns: false,
+    },
+    {
+      name: "an unmarked node command",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      args: ["openclaw", "node", "run"],
+      warns: false,
+    },
+    {
+      name: "an unmarked node command with a runtime and profile",
+      scope: "user",
+      loaded: true,
+      unit: "custom.service",
+      args: ["node", "/opt/openclaw.mjs", "--profile", "work", "node", "run"],
       warns: false,
     },
     {
@@ -144,13 +161,13 @@ describe("runDaemonInstall", () => {
       scope: "user",
       loaded: true,
       unit: "openclaw-node.service",
-      kind: "gateway",
+      args: ["openclaw", "--profile", "node", "gateway", "run"],
       warns: true,
     },
     { name: "a system service", scope: "system", warns: false },
     { name: "an update", scope: "user", updating: true, warns: false },
   ])("warns that the Gateway stops at logout for $name: $warns", async (testCase) => {
-    const { scope, loaded, updating, warns, unit, kind } = testCase;
+    const { scope, loaded, updating, warns, unit, kind, args } = testCase;
     mockProcessPlatform("linux");
     vi.mocked(isSystemdUserServiceAvailable).mockClear();
     findInstalledSystemdGatewayScope.mockResolvedValue({ scope });
@@ -159,7 +176,7 @@ describe("runDaemonInstall", () => {
     vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", unit);
     if (loaded) {
       loadedService({
-        programArguments: ["openclaw", kind ?? "gateway", "run"],
+        programArguments: args ?? ["openclaw", "gateway", "run"],
         environment: kind ? { OPENCLAW_SERVICE_KIND: kind } : {},
       });
     } else {

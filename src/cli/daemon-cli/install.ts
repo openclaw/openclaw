@@ -38,7 +38,7 @@ import {
   ServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import { resolveServiceEntrypoint, resolveServiceInvocation } from "../../daemon/service-layout.js";
 import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
@@ -153,11 +153,21 @@ export function mergeInstallInvocationEnv(params: {
   };
 }
 
-async function warnIfGatewayStopsAtLogout(warn: (message: string) => void): Promise<void> {
+async function warnIfGatewayStopsAtLogout(
+  warn: (message: string) => void,
+  existing?: GatewayServiceCommandConfig | null,
+): Promise<void> {
   if (
     process.platform !== "linux" ||
     isUpdateOwnedGatewayServiceCommand() ||
     isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    return;
+  }
+  if (
+    existing &&
+    (isNodeSystemdEnvironment(existing.environment ?? {}) ||
+      resolveServiceInvocation(existing.programArguments)?.kind === "node")
   ) {
     return;
   }
@@ -651,9 +661,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (loaded && !opts.force && !autoRefreshMessage) {
-    if (!isNodeSystemdEnvironment(existingServiceCommand?.environment ?? {})) {
-      await warnIfGatewayStopsAtLogout(warn);
-    }
+    await warnIfGatewayStopsAtLogout(warn, existingServiceCommand);
     emitMessage({
       ok: true,
       result: "already-installed",
