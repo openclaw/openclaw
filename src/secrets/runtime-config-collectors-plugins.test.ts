@@ -3,7 +3,11 @@ import type { OpenClawConfig } from "../config/config.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { PluginManifestSecretInputPath } from "../plugins/manifest-types.js";
 import type { PluginOrigin } from "../plugins/types.js";
-import { collectPluginConfigAssignments } from "./runtime-config-collectors-plugins.js";
+import * as fetchProviders from "../plugins/web-fetch-providers.runtime.js";
+import {
+  collectPluginConfigAssignments,
+  collectStandaloneWebFetchAssignments,
+} from "./runtime-config-collectors-plugins.js";
 import { createResolverContext, type ResolverContext } from "./runtime-shared.js";
 
 const { loadPluginManifestRegistryForPluginRegistryMock } = vi.hoisted(() => ({
@@ -68,6 +72,55 @@ function collectAssignments(
   });
   return context;
 }
+
+it("does not discover standalone sibling credentials when another loadable plugin owns the saved fetch selection", async () => {
+  const config = asConfig({
+    tools: { web: { fetch: { provider: "chosen" }, search: { enabled: false } } },
+    plugins: {
+      allow: ["scraper", "preferred"],
+      entries: {
+        scraper: {
+          enabled: true,
+          config: { webFetch: { option: true }, webSearch: { apiKey: envRef("SCRAPER_API_KEY") } },
+        },
+        preferred: { enabled: true },
+      },
+    },
+  });
+  loadPluginManifestRegistryForPluginRegistryMock.mockReturnValue({
+    plugins: [
+      {
+        id: "scraper",
+        origin: "bundled",
+        contracts: {
+          tools: ["scrape"],
+          webFetchProviders: ["reader"],
+          webSearchProviders: ["search"],
+        },
+      },
+      { id: "preferred", origin: "bundled", contracts: { webFetchProviders: ["chosen"] } },
+    ],
+  });
+  const resolve = vi
+    .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+    .mockResolvedValue([]);
+  try {
+    const context = makeContext(config);
+    await collectStandaloneWebFetchAssignments({
+      config,
+      context,
+      defaults: undefined,
+      loadablePluginOrigins: new Map([
+        ["scraper", "bundled"],
+        ["preferred", "bundled"],
+      ]),
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    expect(context.assignments).toEqual([]);
+  } finally {
+    resolve.mockRestore();
+  }
+});
 
 describe("collectPluginConfigAssignments", () => {
   beforeEach(() => {

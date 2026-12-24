@@ -21,6 +21,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 it.each([
   { scenario: "direct", scope: "webFetch", prepared: true },
   { scenario: "fallback", scope: "webSearch", prepared: true },
+  { scenario: "missing saved reader", scope: "webSearch", prepared: true },
   { scenario: "primary configured", scope: "webSearch", prepared: false },
   { scenario: "search only", scope: "webSearch", prepared: false },
   { scenario: "fetch disabled", scope: "webSearch", prepared: false },
@@ -52,7 +53,11 @@ it.each([
       tools: {
         web: {
           search: { enabled: false },
-          ...(scenario === "fetch disabled" ? { fetch: { enabled: false } } : {}),
+          ...(scenario === "fetch disabled"
+            ? { fetch: { enabled: false } }
+            : scenario === "missing saved reader"
+              ? { fetch: { provider: "removed-reader" } }
+              : {}),
         },
       },
       agents: { entries: { main: {} } },
@@ -78,7 +83,16 @@ it.each([
         expect(snapshot.config.plugins?.entries?.firecrawl?.config).toMatchObject({
           [scope]: { apiKey: prepared ? "standalone-fixture-value" : ref },
         });
-        expect(snapshot.webTools.fetch).toEqual({ providerSource: "none", diagnostics: [] });
+        expect(snapshot.webTools.fetch.providerSource).toBe("none");
+        expect(snapshot.webTools.fetch.selectedProvider).toBeUndefined();
+        if (scenario === "missing saved reader") {
+          expect(snapshot.config.tools?.web?.fetch?.provider).toBe("removed-reader");
+          expect(snapshot.webTools.fetch.diagnostics).toContainEqual(
+            expect.objectContaining({ code: "WEB_FETCH_PROVIDER_INVALID" }),
+          );
+        } else {
+          expect(snapshot.webTools.fetch.diagnostics).toEqual([]);
+        }
         expect(snapshot.sourceConfig.plugins?.entries?.firecrawl?.config).toEqual(connection);
       },
     );

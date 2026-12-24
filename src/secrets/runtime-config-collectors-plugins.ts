@@ -122,13 +122,12 @@ export async function collectStandaloneWebFetchAssignments(
   const { config, context, defaults, loadablePluginOrigins } = params;
   const fetch = config.tools?.web?.fetch;
   const selected = fetch?.enabled === false ? undefined : fetch?.provider?.trim().toLowerCase();
-  const useDeclaredFallback = fetch?.enabled !== false && !selected;
   const pending = new Set(
     Object.entries(config.plugins?.entries ?? {}).flatMap(([id, entry]) =>
       entry?.enabled !== false &&
       (!loadablePluginOrigins || loadablePluginOrigins.has(id)) &&
       (hasSecretRefCandidate(entry?.config?.webFetch, defaults) ||
-        (useDeclaredFallback &&
+        (fetch?.enabled !== false &&
           isRecord(entry?.config?.webFetch) &&
           isRecord(entry.config.webSearch) &&
           Boolean(coerceSecretRef(entry.config.webSearch.apiKey, defaults))))
@@ -143,9 +142,19 @@ export async function collectStandaloneWebFetchAssignments(
     context.manifestRegistry ??
     resolveConfigWidePluginManifestRegistry({ config: context.sourceConfig, env: context.env });
   const policy = normalizePluginsConfig(config.plugins);
+  const hasLoadableSelectedOwner =
+    selected &&
+    registry.plugins.some(
+      (p) =>
+        p.contracts?.webFetchProviders?.includes(selected) &&
+        (!loadablePluginOrigins || loadablePluginOrigins.has(p.id)) &&
+        resolveEnableState(p.id, p.origin, policy).enabled,
+    );
   const owners = registry.plugins.filter(
     (p) =>
       pending.has(p.id) &&
+      (!hasLoadableSelectedOwner ||
+        hasSecretRefCandidate(config.plugins?.entries?.[p.id]?.config?.webFetch, defaults)) &&
       (p.origin === "bundled" || p.trustedOfficialInstall) &&
       p.contracts?.tools?.length &&
       p.contracts.webFetchProviders?.some((id) => id !== selected) &&
@@ -186,7 +195,8 @@ export async function collectStandaloneWebFetchAssignments(
     let value = getPath(config, segments);
     if (
       value === undefined &&
-      useDeclaredFallback &&
+      fetch?.enabled !== false &&
+      !hasLoadableSelectedOwner &&
       owner.contracts?.webSearchProviders?.length &&
       isRecord(config.plugins?.entries?.[provider.pluginId]?.config?.webFetch)
     ) {
