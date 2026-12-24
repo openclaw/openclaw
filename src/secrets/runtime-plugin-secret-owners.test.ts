@@ -22,6 +22,7 @@ it.each([
   { scenario: "direct", scope: "webFetch", prepared: true },
   { scenario: "fallback", scope: "webSearch", prepared: true },
   { scenario: "missing saved reader", scope: "webSearch", prepared: true },
+  { scenario: "missing saved reader with one connection", scope: "webSearch", prepared: true },
   { scenario: "primary configured", scope: "webSearch", prepared: false },
   { scenario: "search only", scope: "webSearch", prepared: false },
   { scenario: "fetch disabled", scope: "webSearch", prepared: false },
@@ -33,8 +34,11 @@ it.each([
     await fs.writeFile(secretFile, JSON.stringify({ reader: "standalone-fixture-value" }), {
       mode: 0o600,
     });
+    const missing = scenario.startsWith("missing saved reader");
+    const single =
+      scenario === "search only" || scenario === "missing saved reader with one connection";
     const connection = {
-      ...(scenario === "search only"
+      ...(single
         ? {}
         : {
             webFetch: {
@@ -46,7 +50,9 @@ it.each([
                   : {}),
             },
           }),
-      ...(scope === "webSearch" ? { webSearch: { apiKey: ref } } : {}),
+      ...(scope === "webSearch"
+        ? { webSearch: { apiKey: ref, baseUrl: "http://127.0.0.1:47819" } }
+        : {}),
     };
     const config = asConfig({
       meta: { migrations: { webFetchProvider: true } },
@@ -55,7 +61,7 @@ it.each([
           search: { enabled: false },
           ...(scenario === "fetch disabled"
             ? { fetch: { enabled: false } }
-            : scenario === "missing saved reader"
+            : missing
               ? { fetch: { provider: "removed-reader" } }
               : {}),
         },
@@ -83,9 +89,12 @@ it.each([
         expect(snapshot.config.plugins?.entries?.firecrawl?.config).toMatchObject({
           [scope]: { apiKey: prepared ? "standalone-fixture-value" : ref },
         });
+        if (single) {
+          expect(snapshot.config.plugins?.entries?.firecrawl?.config?.webFetch).toBeUndefined();
+        }
         expect(snapshot.webTools.fetch.providerSource).toBe("none");
         expect(snapshot.webTools.fetch.selectedProvider).toBeUndefined();
-        if (scenario === "missing saved reader") {
+        if (missing) {
           expect(snapshot.config.tools?.web?.fetch?.provider).toBe("removed-reader");
           expect(snapshot.webTools.fetch.diagnostics).toContainEqual(
             expect.objectContaining({ code: "WEB_FETCH_PROVIDER_INVALID" }),

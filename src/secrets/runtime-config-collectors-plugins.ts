@@ -122,20 +122,26 @@ export async function collectStandaloneWebFetchAssignments(
   const { config, context, defaults, loadablePluginOrigins } = params;
   const fetch = config.tools?.web?.fetch;
   const selected = fetch?.enabled === false ? undefined : fetch?.provider?.trim().toLowerCase();
-  const pending = new Set(
-    Object.entries(config.plugins?.entries ?? {}).flatMap(([id, entry]) =>
-      entry?.enabled !== false &&
-      (!loadablePluginOrigins || loadablePluginOrigins.has(id)) &&
-      (hasSecretRefCandidate(entry?.config?.webFetch, defaults) ||
-        (fetch?.enabled !== false &&
-          isRecord(entry?.config?.webFetch) &&
-          isRecord(entry.config.webSearch) &&
-          Boolean(coerceSecretRef(entry.config.webSearch.apiKey, defaults))))
-        ? [id]
-        : [],
-    ),
-  );
-  if (!pending.size) {
+  const primaryOwners = new Set<string>();
+  const siblingOwners = new Set<string>();
+  for (const [id, entry] of Object.entries(config.plugins?.entries ?? {})) {
+    if (entry?.enabled === false || (loadablePluginOrigins && !loadablePluginOrigins.has(id))) {
+      continue;
+    }
+    const pluginConfig = entry?.config;
+    if (hasSecretRefCandidate(pluginConfig?.webFetch, defaults)) {
+      primaryOwners.add(id);
+    }
+    if (
+      fetch?.enabled !== false &&
+      (selected || isRecord(pluginConfig?.webFetch)) &&
+      isRecord(pluginConfig?.webSearch) &&
+      coerceSecretRef(pluginConfig.webSearch.apiKey, defaults)
+    ) {
+      siblingOwners.add(id);
+    }
+  }
+  if (!primaryOwners.size && !siblingOwners.size) {
     return;
   }
   const registry =
@@ -152,9 +158,7 @@ export async function collectStandaloneWebFetchAssignments(
     );
   const owners = registry.plugins.filter(
     (p) =>
-      pending.has(p.id) &&
-      (!hasLoadableSelectedOwner ||
-        hasSecretRefCandidate(config.plugins?.entries?.[p.id]?.config?.webFetch, defaults)) &&
+      (primaryOwners.has(p.id) || (!hasLoadableSelectedOwner && siblingOwners.has(p.id))) &&
       (p.origin === "bundled" || p.trustedOfficialInstall) &&
       p.contracts?.tools?.length &&
       p.contracts.webFetchProviders?.some((id) => id !== selected) &&
@@ -195,10 +199,9 @@ export async function collectStandaloneWebFetchAssignments(
     let value = getPath(config, segments);
     if (
       value === undefined &&
-      fetch?.enabled !== false &&
       !hasLoadableSelectedOwner &&
-      owner.contracts?.webSearchProviders?.length &&
-      isRecord(config.plugins?.entries?.[provider.pluginId]?.config?.webFetch)
+      siblingOwners.has(provider.pluginId) &&
+      owner.contracts?.webSearchProviders?.length
     ) {
       segments = [...segments.slice(0, 4), "webSearch", "apiKey"];
       path = formatConcreteConfigPath(segments);
