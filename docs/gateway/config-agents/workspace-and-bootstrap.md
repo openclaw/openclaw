@@ -177,6 +177,8 @@ it to share one set of instructions between agents, or with coding tools that re
 - It counts toward `agents.defaults.bootstrapTotalMaxChars` and gets the space the workspace
   files leave, so a long shared file is shortened first.
 - If the file is missing, the agent runs without it and logs a warning.
+- Edits apply on the next turn. After you remove the file or the setting, an open Codex chat
+  still has the old rules in its history and can follow them. Start a new chat to drop them.
 
 ## `agents.entries.*.sharedUserDir`
 

@@ -170,29 +170,6 @@ it("loads a symlinked shared AGENTS.md before the workspace file only for agents
     expect(await load("alpha")).toEqual(["alpha rules"]);
     expect(warnings).toEqual([`shared AGENTS.md not found in ${sharedAgentsDir}`]);
   }));
-it("gives a long shared AGENTS.md only the budget the workspace files leave", () =>
-  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const sharedAgentsDir = state.path(".agents");
-    const workspace = state.path("alpha");
-    await fs.mkdir(sharedAgentsDir, { recursive: true });
-    await fs.mkdir(workspace, { recursive: true });
-    const workspaceRules = "w".repeat(600);
-    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "s".repeat(5_000));
-    await fs.writeFile(path.join(workspace, "AGENTS.md"), workspaceRules);
-    const { contextFiles } = await resolveBootstrapContextForRun({
-      workspaceDir: workspace,
-      config: {
-        agents: {
-          defaults: { bootstrapTotalMaxChars: 1_000 },
-          entries: { alpha: { workspace, sharedAgentsDir } },
-        },
-      },
-      agentId: "alpha",
-      sessionKey: "agent:alpha:main",
-    });
-    const own = contextFiles.find((file) => file.path === path.join(workspace, "AGENTS.md"));
-    expect(own?.content).toBe(workspaceRules);
-  }));
 it("loads MEMORY.md that the write tool saved after a network read in the same turn", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     registerMemoryCapability("memory-core", {

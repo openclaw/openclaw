@@ -294,7 +294,6 @@ async function resolveBootstrapFiles(
     rawFiles.splice(userIndex < 0 ? rawFiles.length : userIndex + 1, 0, personalFile);
   }
   if (sharedAgentsFile) {
-    // Last in line for the size budget, so it never displaces the agent's own files.
     rawFiles.push(sharedAgentsFile);
   }
   const rootMemoryFile = rawFiles.find(
