@@ -1,5 +1,6 @@
 import type { Page, Locator } from "playwright";
 import { expect, it } from "vitest";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import {
   captureUiProof,
@@ -84,7 +85,7 @@ suite.define(() => {
           { route, deferred },
           async ({ page, input, rawValue, menu, gateway }) => {
             await input.waitFor();
-            await page.clock.install();
+            await waitForControlUiGatewayReady(page);
             const prefix = "Please review ";
             const suffix = "the project plan";
             if (!deferred) {
@@ -95,7 +96,6 @@ suite.define(() => {
               }
             }
             await input.pressSequentially("@");
-            await page.clock.fastForward(150);
             await (deferred ? menu : menu.getByRole("option").nth(1)).waitFor();
             expect(await gateway.waitForRequest("users.mentionable")).toMatchObject({
               params: { query: "" },
@@ -111,7 +111,7 @@ suite.define(() => {
                 truncated: false,
               });
             }
-            await page.clock.fastForward(500);
+            await expectRequestCountStable(gateway, "users.mentionable", 1, 500);
             expect(await gateway.getRequests("users.mentionable")).toHaveLength(1);
             expect(await menu.count()).toBe(0);
             const expected = deferred
