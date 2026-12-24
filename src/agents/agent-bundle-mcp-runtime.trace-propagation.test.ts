@@ -139,7 +139,7 @@ async function openProbe(
       resolveTraceContext: (ctx) => ({
         ...ctx,
         spanId: "5".repeat(16),
-        recording: true,
+        exportEligible: true,
         traceFlags: ctx.traceId === "6".repeat(32) ? "02" : "03",
       }),
     }),

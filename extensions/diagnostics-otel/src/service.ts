@@ -612,7 +612,8 @@ export function createDiagnosticsOtelService(
                     traceId: spanContext.traceId,
                     spanId: spanContext.spanId,
                     traceFlags: spanContext.traceFlags.toString(16).padStart(2, "0"),
-                    recording:
+                    exportEligible:
+                      spanProcessor !== undefined &&
                       traceContext.spanId !== undefined &&
                       diagnosticsTrace.activeTrustedSpans
                         .get(traceContext.spanId)

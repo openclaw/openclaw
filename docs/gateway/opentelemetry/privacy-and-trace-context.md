@@ -31,13 +31,15 @@ Send a `traceparent` with every request; it does not carry over to the next one.
 
 With tracing on, OpenClaw also sends its own `traceparent` header on outbound model requests. It replaces any `traceparent` that a plugin or provider option sets.
 
-MCP trace propagation is off by default. To let a trusted server and its proxies correlate requests with your traces, enable trace export and map the server name to its exact HTTP(S) origin in the Gateway config:
+MCP trace propagation is off by default. To let a trusted server and its proxies correlate requests with your traces, enable trace export through `diagnostics-otel` and map the server name to its exact HTTP(S) origin in the Gateway config:
 
 ```json5
 { mcp: { traceparentOrigins: { docs: "https://mcp.example.test" } } }
 ```
 
 Use the origin only, without a path or credentials. The name and origin must match a current `mcp.servers` entry in the Gateway config. A server record alone, a bundle manifest or a node-host setting cannot grant this permission. OpenClaw adds `traceparent` only for sampled, recording spans on Streamable HTTP and SSE resource POSTs to that origin. It checks the method and origin again on each redirect. If a connection resolver selects a different origin, the call proceeds without an automatic trace header. It skips GET streams and OAuth requests, keeps any existing `traceparent`, and never adds `tracestate`.
+
+With `OPENCLAW_OTEL_PRELOADED=1`, OpenClaw cannot verify that the external SDK exports spans. It does not add an automatic MCP trace header in that mode.
 
 ## Control UI browser telemetry
 

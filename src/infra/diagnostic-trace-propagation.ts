@@ -5,7 +5,7 @@ import {
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
 
-type PropagatedTraceContext = DiagnosticTraceContext & { readonly recording?: boolean };
+type PropagatedTraceContext = DiagnosticTraceContext & { readonly exportEligible?: boolean };
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
   shouldPrepareEvent?: (event: TEvent) => boolean;
@@ -115,7 +115,7 @@ export function formatPropagatedDiagnosticTraceparent(
   if (options?.requireSampledExport) {
     const flags = propagated?.traceFlags;
     if (
-      propagated?.recording !== true ||
+      propagated?.exportEligible !== true ||
       !isValidDiagnosticTraceFlags(flags) ||
       (Number.parseInt(flags, 16) & 1) === 0
     ) {

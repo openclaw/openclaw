@@ -9,11 +9,11 @@ import {
 afterEach(resetDiagnosticTracePropagationForTest);
 
 it.each([false, undefined])(
-  "requires a recording span for sampled export (recording=%s)",
-  (recording) => {
+  "requires positive export eligibility for sampled propagation (eligible=%s)",
+  (exportEligible) => {
     const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: "01" };
     registerDiagnosticTracePropagationBridge({
-      resolveTraceContext: () => ({ ...trace, recording }),
+      resolveTraceContext: () => ({ ...trace, exportEligible }),
     });
     expect(
       formatPropagatedDiagnosticTraceparent(trace, { requireSampledExport: true }),
