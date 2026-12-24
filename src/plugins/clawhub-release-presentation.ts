@@ -305,7 +305,8 @@ export async function recoverInstalledClawHubRelease(
       return undefined;
     }
   }
-  if (!artwork || signal.aborted) {
+  // The Gateway checks publisher identity under its own deadline, even after a pin times out.
+  if (!artwork) {
     return match;
   }
   const verifiedVersion = match?.version ?? filesOnly;

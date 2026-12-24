@@ -489,9 +489,14 @@ it("serves only publisher art when public history omits an installed candidate",
   ]);
 });
 
-it.each([packageName, "@other/calendar"])(
-  "checks publisher identity for %s when the pinned release returns 404",
-  async (name) => {
+it.each([
+  [packageName, "removed"],
+  ["@other/calendar", "removed"],
+  [packageName, "timeout"],
+  ["@other/calendar", "timeout"],
+] as const)(
+  "checks publisher identity for %s after a pinned release failure: %s",
+  async (name, failure) => {
     mocks.resolveIconSource.mockResolvedValue([
       {
         ...source,
@@ -504,15 +509,29 @@ it.each([packageName, "@other/calendar"])(
         },
       },
     ]);
-    mocks.fetchMetadata.mockImplementation(async (input) =>
-      (input instanceof Request ? input.url : String(input)) === metadataUrl
-        ? Response.json({
-            package: { name, latestVersion: "2.0.0", icon: packageUrl },
-            owner: { image: publisherUrl },
-          })
-        : new Response("Removed", { status: 404 }),
-    );
-    const result = await request();
+    const deadline = new AbortController();
+    const timeout =
+      failure === "timeout"
+        ? vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal)
+        : undefined;
+    mocks.fetchMetadata.mockImplementation(async (input) => {
+      if ((input instanceof Request ? input.url : String(input)) === metadataUrl) {
+        return Response.json({
+          package: {
+            name,
+            latestVersion: failure === "timeout" ? "1.0.0" : "2.0.0",
+            icon: packageUrl,
+          },
+          owner: { image: publisherUrl },
+        });
+      }
+      if (failure === "timeout") {
+        deadline.abort(new DOMException("Timed out", "TimeoutError"));
+        throw deadline.signal.reason;
+      }
+      return new Response("Removed", { status: 404 });
+    });
+    const result = await request().finally(() => timeout?.mockRestore());
     expect(result.status).toBe(name === packageName ? 200 : 404);
     expect(mocks.readRemoteMediaBuffer.mock.calls.map(([params]) => params.url)).toEqual(
       name === packageName ? [publisherUrl] : [],
