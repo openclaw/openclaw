@@ -224,6 +224,7 @@ export async function importMemoryHistorySource(params: {
       new Error("The published history prefix changed; no new history was learned.");
     const validation = historyPrefix();
     let scanned = 0;
+    let lastTimestamp = 0;
     let verified: boolean | undefined = saved ? undefined : true;
     if (saved?.sourceWindow.end === 0) {
       verified = validation.digest() === saved.sourceWindow.prefixHash;
@@ -233,6 +234,7 @@ export async function importMemoryHistorySource(params: {
       for (const line of historyLines(page)) {
         validation.append(line);
         scanned += line.text.length;
+        lastTimestamp = Math.max(lastTimestamp, line.timestamp);
         if (verified === undefined && saved && scanned >= saved.sourceWindow.end) {
           verified =
             scanned === saved.sourceWindow.end &&
@@ -253,11 +255,25 @@ export async function importMemoryHistorySource(params: {
     if (saved?.sourceWindow.complete && scanned === saved.sourceWindow.end) {
       return { complete: true };
     }
+    const conversation = source.conversation;
+    const plan = conversation
+      ? await call(() =>
+          runtime.client.call("planConversations", access, {
+            sources: [
+              {
+                sessionKey: conversation.sessionKey,
+                updatedAt: Math.trunc(conversation.updatedAt ?? lastTimestamp),
+              },
+            ],
+          }),
+        )
+      : undefined;
+    const learnedThrough = (plan?.covered[0] ?? plan?.previousCursors?.[0])?.through;
     const prefix = historyPrefix();
     let start = saved?.sourceWindow.end ?? 0;
     let end = 0;
     let through = saved?.through ?? 0;
-    let fragments: HistoryLine[] = [];
+    let fragments: (HistoryLine & { offset: number })[] = [];
     const publish = async (complete: boolean) => {
       assertCurrent();
       reader.assertCurrent();
@@ -321,12 +337,7 @@ export async function importMemoryHistorySource(params: {
             fragment.role === "User" && fragment.provenance.originClass === "owner"
               ? ""
               : speaker + " stated: ";
-          const excerptStart =
-            start +
-            fragments
-              .slice(0, item.fragment)
-              .reduce((length, line) => length + line.text.length, 0) +
-            fragment.text.indexOf(item.excerpt);
+          const excerptStart = fragment.offset + fragment.text.indexOf(item.excerpt);
           lessonAttributions.push(
             speaker +
               "; " +
@@ -380,8 +391,15 @@ export async function importMemoryHistorySource(params: {
             }
             continue;
           }
-          fragments.push(line);
           through = Math.max(through, line.timestamp);
+          if (
+            learnedThrough !== undefined &&
+            line.timestamp > 0 &&
+            line.timestamp <= learnedThrough
+          ) {
+            continue;
+          }
+          fragments.push({ ...line, offset: end - line.text.length });
         }
       });
       assertCurrent();

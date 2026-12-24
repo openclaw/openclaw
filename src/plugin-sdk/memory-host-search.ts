@@ -69,6 +69,7 @@ export type MemoryHistoryPage = Pick<
 
 export type MemoryHistorySource = {
   reference: MemoryReference;
+  conversation?: { sessionKey: string; updatedAt?: number };
   assertUnchanged(): Promise<void>;
   read(onPage: (page: MemoryHistoryPage) => Promise<void>): Promise<{ lineCount: number } | null>;
 };

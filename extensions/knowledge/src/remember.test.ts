@@ -114,6 +114,8 @@ async function historyFixture(
   f.owner.tool.sessionKey = "agent:main:history-import";
   const state: {
     lines: string[];
+    timestamps?: number[];
+    sessionKey?: string;
     revision: string;
     provenance: "owner" | "untrusted";
     stop?: (window: ConversationSourceWindow) => boolean;
@@ -171,7 +173,9 @@ async function historyFixture(
         startLine: start + 1,
         lines: pageLines,
         lineMap: pageLines.map((_, i) => start + i + 2),
-        messageTimestampsMs: pageLines.map(() => 1_800_000_000_000),
+        messageTimestampsMs: pageLines.map(
+          (_, i) => state.timestamps?.[start + i] ?? 1_800_000_000_000,
+        ),
         lineProvenance: pageLines.map(() => provenance),
       });
     }
@@ -191,6 +195,9 @@ async function historyFixture(
         }
       };
       return {
+        ...(state.sessionKey
+          ? { conversation: { sessionKey: state.sessionKey, updatedAt: 1_800_000_000_001 } }
+          : {}),
         reference: { providerId: "memory-core", id: sourceId, revision },
         assertUnchanged,
         read: async (onPage) => {
@@ -274,6 +281,55 @@ async function historyFixture(
     },
   };
 }
+
+it.each([true, false])(
+  "uses only this chat’s existing Scribe cursor without losing newer or undated lines (matched=%s)",
+  async (matched) => {
+    const stamp = 1_800_000_000_000;
+    const lines = [
+      "User: Previously reviewed greeting.",
+      "User: Print 25 programmes by 10 January 2027.",
+      "User: Keep the green notebook.",
+      "User: The undated sail is white.",
+    ];
+    const f = await historyFixture(lines);
+    const key = "agent:main:previously-read";
+    f.state.sessionKey = matched ? key : "agent:main:unread";
+    f.state.timestamps = [stamp - 1, stamp, stamp + 1, 0];
+    await f.runtime.client.call("finishConversation", f.access, {
+      input: {
+        sessionKey: key,
+        through: stamp,
+        lessons: [
+          {
+            kind: "commitment",
+            text: lines[1]!,
+            excerpt: lines[1]!,
+            due_at: "2027-01-10",
+          },
+        ],
+      },
+      listedAt: stamp,
+    });
+    await expect(f.run()).resolves.toEqual({ complete: true });
+    const prompt: { fragments: { text: string }[] } = JSON.parse(
+      f.complete.mock.calls[0]![0].messages[0]!.content,
+    );
+    expect(prompt.fragments.map((line) => line.text)).toEqual(
+      (matched ? lines.slice(2) : lines).map((line) => line + "\n"),
+    );
+    const claims = await f.claims();
+    const learned = claims.records.find((row) => row.title.includes("green notebook"))!;
+    const detail = await f.record(learned.id);
+    const attribution = detail.record!.metadata!.attribution!;
+    const locator = JSON.parse(attribution.slice(attribution.indexOf("{")));
+    expect(locator.excerptStart).toBe(lines[0]!.length + lines[1]!.length + 2);
+    f.complete.mockClear();
+    await expect(f.run()).resolves.toEqual({ complete: true });
+    expect(f.complete).not.toHaveBeenCalled();
+    expect((await f.claims()).records).toHaveLength(claims.records.length);
+  },
+);
 
 it("keeps history admission alive until manual publication settles", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);

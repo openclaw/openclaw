@@ -62,8 +62,11 @@ that share a Knowledge store can see memories copied into it.
 The import also learns from past conversations enabled for Memory search or
 **Remember across conversations**. Private-only recall imports only private
 conversations, never group chats or channels. Each agent’s model reviews the
-selected sources and saves what it learns in Knowledge. Disabled history and
-excluded or forgotten content are skipped, including after a restart. The import
+selected sources and saves what it learns in Knowledge. The import uses the
+chat-history Scribe’s saved positions instead of learning the same earlier
+messages again. It still reviews newer messages, unread chats and messages whose
+time is unknown. Disabled history and excluded or forgotten content are skipped,
+including after a restart. The import
 finishes only after each remaining selected note and conversation is imported or
 reviewed with nothing to save.
 
