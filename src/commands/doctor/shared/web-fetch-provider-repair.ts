@@ -20,7 +20,11 @@ import { normalizeOptionalSecretInput } from "../../../utils/normalize-secret-in
 import { VERSION } from "../../../version.js";
 import { readWebProviderEnvValue } from "../../../web/provider-runtime-shared.js";
 
-type Advisory = { warning: string; retry?: { lastTouchedVersionOverride?: string } };
+type Advisory = {
+  warning: string;
+  advisoryOnly?: boolean;
+  retry?: { lastTouchedVersionOverride?: string };
+};
 type Decision = { pin: string } | Advisory | "complete" | undefined;
 const LAST_CREDENTIAL_ORDERED_FETCH_RELEASE = "2026.12.19";
 const isLegacy = (version: string | null | undefined) =>
@@ -29,7 +33,7 @@ const isLegacy = (version: string | null | undefined) =>
 function fetchOptOutHelp(config: OpenClawConfig, env: NodeJS.ProcessEnv, beforeUpdate = false) {
   const record = formatCliCommand("openclaw config unset tools.web.fetch.provider", env);
   if (!beforeUpdate) {
-    return `To record no plugin fallback, run ${record}.`;
+    return `To record no plugin fallback and allow the normal hosted-tool policy, run ${record}.`;
   }
   const pause = formatCliCommand("openclaw config set tools.web.fetch.enabled false", env);
   const restore = formatCliCommand(
@@ -86,6 +90,7 @@ async function planFetchRepair(
   env: NodeJS.ProcessEnv,
   writer: string | null | undefined,
   fresh = false,
+  managedPreflight = false,
 ): Promise<Decision> {
   const fetch = config.tools?.web?.fetch;
   if (
@@ -135,28 +140,39 @@ async function planFetchRepair(
       warning: `${preference}${reason}. Your fetch selection was not changed. To retain a fallback, run ${choices}.`,
     };
   };
+  const { readHistoricalWebFetchRegistrations } =
+    await import("../../../plugins/installed-web-fetch-history.js");
+  const history = await readHistoricalWebFetchRegistrations(entries, env, oldWriter ? state : null);
+  const uncertain = (reason: string): Advisory => ({
+    ...advise(
+      reason + ". Built-in fetch stays available; hosted fetch stays off until you record a choice",
+    ),
+    advisoryOnly:
+      managedPreflight &&
+      !saved &&
+      !entries.some(
+        (e) => history?.get(e.id) !== "introduced" && credential(e, config, env) !== undefined,
+      ),
+  });
   if (collision) {
-    return advise(
+    return uncertain(
       `The earlier writer and this build report the same version (${VERSION}); OpenClaw cannot verify which fetch fallback was used`,
     );
   }
   if (!historical || (state && !oldWriter)) {
-    return advise(
+    return uncertain(
       "The state writer has advanced or the previous fetch route was not recorded. OpenClaw cannot verify that a credential configured now was used before the upgrade",
     );
   }
-  const inspected = await inspectHistoricalFetchRegistrations(
-    entries,
-    env,
-    oldWriter ? state : null,
-    (entry) => credential(entry, config, env),
+  const inspected = inspectHistoricalFetchRegistrations(entries, history, (entry) =>
+    credential(entry, config, env),
   );
   if (!inspected) {
-    return advise("OpenClaw could not verify the previous fetch provider inventory");
+    return uncertain("OpenClaw could not verify the previous fetch provider inventory");
   }
   const { ordered, unverified } = inspected;
   if (unverified.length) {
-    return advise(
+    return uncertain(
       "OpenClaw cannot verify the previous fetch registration or order of " +
         unverified.map((id) => JSON.stringify(id)).join(", "),
     );
@@ -213,12 +229,17 @@ export async function webFetchRepairRefusal(
   writer?: string | null,
   parsed?: unknown,
   path?: string,
+  onNotice?: (message: string) => void,
 ) {
-  const plan = await planFetchRepair(config, env, writer);
+  const plan = await planFetchRepair(config, env, writer, false, Boolean(path));
   if (!plan || plan === "complete") {
     return undefined;
   }
   if ("warning" in plan) {
+    if (plan.advisoryOnly) {
+      onNotice?.(`${plan.warning} After updating: ${fetchOptOutHelp(config, env)}`);
+      return undefined;
+    }
     return `${plan.warning} ${fetchOptOutHelp(config, env, Boolean(path))}`;
   }
   if (
@@ -249,12 +270,12 @@ export async function preserveLegacyWebFetchProvider(
     return { config, changes: [] };
   }
   if (plan !== "complete" && "warning" in plan) {
-    const { warning, ...writeOptions } = plan;
+    const { warning, retry } = plan;
     return {
       config,
       changes: [],
       warnings: [`${warning} ${fetchOptOutHelp(config, env)}`],
-      ...writeOptions,
+      ...(retry ? { retry } : {}),
     };
   }
   const completed = completeWebFetchProviderMigration(config);

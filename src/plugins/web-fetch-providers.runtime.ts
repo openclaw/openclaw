@@ -29,10 +29,12 @@ const providerResolution = {
   resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
 
-export async function inspectHistoricalFetchRegistrations<T>(
+export function inspectHistoricalFetchRegistrations<T>(
   entries: PluginWebFetchProviderEntry[],
-  env: NodeJS.ProcessEnv,
-  writer: string | null,
+  history: ReadonlyMap<
+    string,
+    import("./installed-web-fetch-history.js").HistoricalFetchRegistration
+  > | null,
   credential: (entry: PluginWebFetchProviderEntry) => T | undefined,
 ) {
   const contenders: {
@@ -44,9 +46,7 @@ export async function inspectHistoricalFetchRegistrations<T>(
     orderVerified: boolean;
   }[] = [];
   const unverified: string[] = [];
-  const { readHistoricalWebFetchRegistrations } = await import("./installed-web-fetch-history.js");
-  const history = await readHistoricalWebFetchRegistrations(entries, env, writer);
-  if (!history) {
+  if (!history || !Array.from(history.values()).some((fact) => fact !== "introduced")) {
     return null;
   }
   const liveIds = new Set(entries.map((entry) => entry.id));

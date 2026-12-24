@@ -156,6 +156,40 @@ it.each(["read-only", "include"])(
   },
 );
 
+it.each([false, true])(
+  "keeps unknown legacy history uncompleted and only blocks a current fetch source (keyed: %s)",
+  async (keyed) => {
+    vi.stubEnv("READER_API_KEY", undefined);
+    const raw = JSON.stringify({
+      meta: { lastTouchedVersion: "2026.12.18" },
+      gateway: { mode: "local" },
+    });
+    await fs.writeFile(configPath, raw);
+    const providers = vi
+      .spyOn(fetchProviders, "resolvePluginWebFetchProvidersAsync")
+      .mockResolvedValue([
+        createWebFetchTestProvider({
+          id: "reader",
+          pluginId: "reader",
+          credentialPath: "plugins.entries.reader.config.apiKey",
+          getConfiguredCredentialValue: () => (keyed ? "synthetic" : undefined),
+        }),
+      ]);
+    onTestFinished(() => providers.mockRestore());
+    const result = await checkRelease();
+    expect(result.ok).toBe(!keyed);
+    if (keyed) {
+      expect(result.reason).toMatch(/config set.*reader.*updated CLI/is);
+    } else {
+      expect(result.warnings).toContainEqual({
+        code: "web-fetch-provider-unverified",
+        message: expect.stringMatching(/built-in.*hosted.*config set.*config unset/is),
+      });
+    }
+    expect(await fs.readFile(configPath, "utf8")).toBe(raw);
+  },
+);
+
 it.each([undefined, "missing-reader"])(
   "refuses an unproved equal writer build with saved provider %s",
   async (saved) => {

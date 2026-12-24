@@ -111,13 +111,17 @@ async function observeRegistration(
   const { instance, record } = createOwnedInstance(owner.id, owner.origin);
   Object.assign(record, owner);
   const fixture = createInstalledPluginIndex();
+  if (prior) {
+    for (const row of fixture.plugins) {
+      Object.assign(row, prior);
+    }
+  }
   const read = vi.spyOn(indexStore, "readCurrentInstalledPluginIndex").mockResolvedValue(
     prior
       ? {
           ...fixture,
           hostContractVersion: "2026.12.19",
           installRecords: install ? { [owner.id]: install } : {},
-          plugins: fixture.plugins.map((row) => ({ ...row, ...prior })),
         }
       : null,
   );

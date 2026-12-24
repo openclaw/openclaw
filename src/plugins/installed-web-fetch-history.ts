@@ -111,7 +111,5 @@ export async function readHistoricalWebFetchRegistrations(
       }
     }
   }
-  return facts.size && Array.from(facts.values()).some((fact) => fact !== "introduced")
-    ? facts
-    : null;
+  return facts;
 }

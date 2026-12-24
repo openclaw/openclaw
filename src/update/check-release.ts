@@ -140,6 +140,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
             stateAppVersion ?? null,
             parsed.parsed,
             configPath,
+            (message) => warnings.push({ code: "web-fetch-provider-unverified", message }),
           ));
         if (edit) {
           return refuse(edit);
