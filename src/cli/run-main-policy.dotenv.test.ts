@@ -24,6 +24,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     vi.stubEnv("OPENCLAW_PROFILE", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
     vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", undefined);
   });
 
@@ -58,7 +59,6 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   }
 
   it("keeps the profile unset when the original state's .env selects it", () => {
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));
     writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\n");
     expect(doctorHint()).toBe(
@@ -69,7 +69,6 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   it("follows a profile's .env home only when the invocation did not pin the state directory", () => {
     vi.stubEnv("OPENCLAW_PROFILE", "work");
     vi.stubEnv("OPENCLAW_HOME", undefined);
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     const alternate = path.join(root, "alternate");
     writeHomeFile(".openclaw-work/.env", `OPENCLAW_HOME=${alternate}\n`);
     expect(doctorHint()).toBe(
@@ -86,7 +85,6 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   it("keeps a blank dev port that blocks the profile's .env override", () => {
     vi.stubEnv("OPENCLAW_PROFILE", "dev");
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", "");
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     writeHomeFile(".openclaw-dev/.env", "OPENCLAW_GATEWAY_PORT=19902\n");
     expect(doctorHint()).toContain("OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unchanged");
     const config = { gateway: { port: 19901 } };
@@ -103,7 +101,6 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
   ])("preserves the %s target when its .env supplies %s", (profile, key, value) => {
     vi.stubEnv("OPENCLAW_PROFILE", profile);
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     writeHomeFile(`.openclaw-${profile}/.env`, `${key}=${value}\n`);
     expect(doctorHint()).toBe(
       `openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=${profile})`,

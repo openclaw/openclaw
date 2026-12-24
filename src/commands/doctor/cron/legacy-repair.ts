@@ -51,6 +51,7 @@ import {
   type LegacyCronRepairState,
   type LegacyCronStoreRepairParams,
 } from "./legacy-repair-plan.js";
+import { cronPartitionRepair } from "./partition-repair.js";
 import { archiveLegacyCronFile } from "./quarantine-archive.js";
 import { mergeRuntimeEntryIntoConfigJob } from "./repair-plan.js";
 import {
@@ -327,7 +328,7 @@ export async function repairLegacyCronStoreWithoutPrompt(params: {
 }): Promise<LegacyCronRepairResult> {
   const selection = await readCronStoreSelectionForDoctor(params.cfg);
   if (selection.status === "unresolved") {
-    return { changes: [], warnings: [selection.message] };
+    return { changes: [], warnings: [cronPartitionRepair(selection, process.env).message] };
   }
   const imported = await migrateRetiredCronState(params);
   const storePath = resolveCronJobsStorePath(

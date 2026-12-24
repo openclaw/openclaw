@@ -11,9 +11,10 @@ import { withArtifactPreservingStateReads } from "../../../state/artifact-preser
 import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
 import type { DoctorOptions, DoctorPrompter } from "../../doctor-prompter.js";
+import { cronPartitionRepair } from "./partition-repair.js";
 import { repairCronDefaultStoreSelectionForDoctor } from "./store-repair.js";
 
-export async function readCronStoreSelectionForDoctor(
+export function readCronStoreSelectionForDoctor(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CronStoreSelection> {
@@ -35,7 +36,7 @@ export async function maybeRepairCronStoreSelection(params: {
   if (selection.status === "ready") {
     return true;
   }
-  note(selection.message, "Cron partition selection");
+  note(cronPartitionRepair(selection, env).message, "Cron partition selection");
   if (!(params.options.repair || params.options.yes) || !params.prompter.selectRuntimeRepair) {
     return false;
   }

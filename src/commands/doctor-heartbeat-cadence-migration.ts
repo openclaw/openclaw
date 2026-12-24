@@ -21,8 +21,6 @@ import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
 import { loadCronRows, upsertCronJobRow } from "../cron/store/row-codec.js";
 import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
 import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
-import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
-import { formatCronPartitionFixHint } from "../cron/store/selection-message.js";
 import type { CronStoredJob as CronJob } from "../cron/types.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -55,6 +53,7 @@ import {
   isHeartbeatTaskCronJob,
   resolveHeartbeatTaskPromptRepair,
 } from "./doctor-heartbeat-task-identity.js";
+import { cronPartitionError } from "./doctor/cron/partition-repair.js";
 
 const CHECK_ID = "core/doctor/heartbeat-cadence-migration";
 
@@ -475,17 +474,15 @@ export async function collectHeartbeatCadenceMigrationFindings(
       },
     ];
   } catch (error) {
-    const deferred = error instanceof CronStoreSelectionRequiredError;
+    const deferred = cronPartitionError(error, env);
     return [
       {
         checkId: CHECK_ID,
         severity: deferred ? "warning" : "error",
         path: storePath,
-        message: formatErrorMessage(error),
+        message: deferred?.message ?? formatErrorMessage(error),
         requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-retirement-inspection",
-        fixHint: deferred
-          ? formatCronPartitionFixHint(env)
-          : `Resolve the state error and rerun ${repair}.`,
+        fixHint: deferred?.fixHint ?? `Resolve the state error and rerun ${repair}.`,
       },
     ];
   }

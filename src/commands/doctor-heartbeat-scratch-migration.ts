@@ -21,8 +21,6 @@ import {
   loadedCronStoreFromRows,
   projectCronJobThroughStorageCodec,
 } from "../cron/store/row-codec.js";
-import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
-import { formatCronPartitionFixHint } from "../cron/store/selection-message.js";
 import type { CronStoredJob as CronJob } from "../cron/types.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage as errorMessage, hasErrnoCode } from "../infra/errors.js";
@@ -46,6 +44,7 @@ import {
   selectDoctorHeartbeatMonitor,
 } from "./doctor-heartbeat-monitors.js";
 import { noteDoctorMigrationResult } from "./doctor-migration-notes.js";
+import { cronPartitionError } from "./doctor/cron/partition-repair.js";
 import { analyzeLegacyHeartbeatTasks, validateHeartbeatTasks } from "./heartbeat-task-legacy.js";
 
 const LEGACY_HEARTBEAT_FILENAME = "HEARTBEAT.md";
@@ -440,15 +439,15 @@ export async function collectHeartbeatScratchMigrationFindings(
         message: `Agent "${agentId}" still stores heartbeat instructions in HEARTBEAT.md.`,
       });
     } catch (error) {
-      const deferred = error instanceof CronStoreSelectionRequiredError;
+      const deferred = cronPartitionError(error, env);
       findings.push({
         ...MIGRATION_FINDING_DEFAULTS,
         target: agentId,
         path: heartbeatPath,
         requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-file-migration-blocked",
         severity: deferred ? "warning" : "error",
-        fixHint: deferred ? formatCronPartitionFixHint(env) : MIGRATION_FINDING_DEFAULTS.fixHint,
-        message: `Agent "${agentId}" HEARTBEAT.md cannot be migrated: ${errorMessage(error)}`,
+        fixHint: deferred?.fixHint ?? MIGRATION_FINDING_DEFAULTS.fixHint,
+        message: `Agent "${agentId}" HEARTBEAT.md cannot be migrated: ${deferred?.message ?? errorMessage(error)}`,
       });
     }
   }

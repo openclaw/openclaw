@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { cronPartitionError } from "../commands/doctor/cron/partition-repair.js";
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import {
   DoctorStateMigrationRefusalError,
@@ -444,13 +445,14 @@ async function runDoctorHealthContributionList(
         ) {
           throw error;
         }
-        const message = `${contribution.id} run failed: ${scrubDoctorErrorMessage(error)}`;
+        const detail = scrubDoctorErrorMessage(cronPartitionError(error, env)?.message ?? error);
+        const message = `${contribution.id} run failed: ${detail}`;
         renderStructuredHealthFindings(ctx, [
           {
             checkId: contribution.id,
             severity: "warning",
             category: "fix-now",
-            message: `Doctor could not complete ${contribution.label}: ${scrubDoctorErrorMessage(error)}`,
+            message: `Doctor could not complete ${contribution.label}: ${detail}`,
             fixHint:
               "Resolve the reported inspection failure, then rerun openclaw doctor. This check could not establish its health.",
           },

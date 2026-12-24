@@ -20,8 +20,6 @@ import {
 } from "../cron/store/row-codec.js";
 import { loadCronRuntimeAuthorities } from "../cron/store/runtime-authority-store.js";
 import { replaceCronRuntimeAuthorityRows } from "../cron/store/save.kernel.js";
-import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
-import { formatCronPartitionFixHint } from "../cron/store/selection-message.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { formatErrorMessage as errorMessage } from "../infra/errors.js";
 import {
@@ -47,6 +45,7 @@ import { readLegacyHeartbeatScratch } from "./doctor-heartbeat-task-scratch.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { noteDoctorMigrationResult } from "./doctor-migration-notes.js";
+import { cronPartitionError } from "./doctor/cron/partition-repair.js";
 import {
   analyzeLegacyHeartbeatTasks,
   validateHeartbeatTasks,
@@ -79,13 +78,13 @@ export async function collectHeartbeatTaskMigrationFindings(
     try {
       monitor = await readLegacyHeartbeatScratch(storePath, agent.agentId, { env });
     } catch (error) {
-      const deferred = error instanceof CronStoreSelectionRequiredError;
+      const deferred = cronPartitionError(error, env);
       findings.push({
         ...finding,
         requirement: deferred ? "heartbeat-migration-deferred" : "heartbeat-task-migration-blocked",
         severity: deferred ? "warning" : "error",
-        fixHint: deferred ? formatCronPartitionFixHint(env) : finding.fixHint,
-        message: `Agent "${agent.agentId}" heartbeat scratch cannot be inspected: ${errorMessage(error)}`,
+        fixHint: deferred?.fixHint ?? finding.fixHint,
+        message: `Agent "${agent.agentId}" heartbeat scratch cannot be inspected: ${deferred?.message ?? errorMessage(error)}`,
       });
       continue;
     }

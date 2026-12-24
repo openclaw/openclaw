@@ -72,7 +72,7 @@ export function resolveCronStoreSelectionInDatabase(
     status: "unresolved",
     storePath: displayPath,
     partitions,
-    message: formatCronPartitionSelectionMessage(partitions, env),
+    message: formatCronPartitionSelectionMessage(partitions),
   };
 }
 
@@ -104,6 +104,11 @@ export async function resolveCronStoreSelectionAsync(
   }
   let prepared = preparedDefaultSelections.get(context.admission);
   const previous = explicitPath ? prepared?.get(defaultStorePath) : undefined;
+  if (previous) {
+    const selection = await previous;
+    context.admission.assertCurrent();
+    return selection;
+  }
   const resolve = async (): Promise<CronStoreSelection> => {
     const reply = await executeExistingOpenClawStateRead(
       { path: context.admission.databasePath, env },
@@ -122,8 +127,8 @@ export async function resolveCronStoreSelectionAsync(
     }
     return reply.selection;
   };
-  const pending = previous ?? resolve();
-  if (explicitPath && !previous) {
+  const pending = resolve();
+  if (explicitPath) {
     if (!prepared) {
       prepared = new Map();
       preparedDefaultSelections.set(context.admission, prepared);
@@ -139,11 +144,7 @@ export async function resolveCronStoreSelectionAsync(
       () => cache.delete(defaultStorePath),
     );
   }
-  const selection = await pending;
-  context.admission.assertCurrent();
-  return selection.status === "ready"
-    ? selection
-    : { ...selection, message: formatCronPartitionSelectionMessage(selection.partitions, env) };
+  return pending;
 }
 
 export async function resolveCronStoreKeyAsync(

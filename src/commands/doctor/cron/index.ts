@@ -6,7 +6,6 @@ import { formatDoctorRecoveryCommand } from "../../../cli/doctor-recovery-comman
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isJobEnabled } from "../../../cron/service/jobs-scheduling.js";
 import { resolveCronJobsStorePath } from "../../../cron/store.js";
-import { formatCronPartitionFixHint } from "../../../cron/store/selection-message.js";
 import type { HealthFinding } from "../../../flows/health-checks.js";
 import { formatErrorMessage as errorMessage } from "../../../infra/errors.js";
 import { executeExistingOpenClawStateRead } from "../../../state/openclaw-state-db-readonly.js";
@@ -24,6 +23,7 @@ import {
   loadLegacyCronRepairState,
   readLegacyCronStorePath,
 } from "./legacy-repair.js";
+import { cronPartitionRepair } from "./partition-repair.js";
 import {
   formatLegacyIssuePreview,
   formatUnresolvedPromptAdvisory,
@@ -234,10 +234,9 @@ export async function collectLegacyCronStoreHealthFindings(params: {
         ...cleanup,
         legacyCronStoreFinding({
           env,
-          message: selection.message,
+          ...cronPartitionRepair(selection, env),
           path: selection.storePath,
           requirement: "cron-default-partition-selected",
-          fixHint: formatCronPartitionFixHint(env),
         }),
       ];
     }
