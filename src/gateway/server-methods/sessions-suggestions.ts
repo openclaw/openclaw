@@ -32,6 +32,7 @@ import {
   prepareProjectedSessionSharing,
   SessionMutationAuthorizationChangedError,
 } from "../session-sharing.js";
+import { sessionSuggestionQueueMode } from "../session-suggestion-queue-mode.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { respondError } from "./response.js";
@@ -300,8 +301,8 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
         return;
       }
       const resolution = params.resolution;
-      const dispatching = resolution === "send" || resolution === "queue";
-      if (dispatching && !client) {
+      const queueMode = sessionSuggestionQueueMode(resolution);
+      if (queueMode && !client) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -388,7 +389,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             return false;
           }
         };
-        if (dispatching && client) {
+        if (queueMode && client) {
           const dispatchSuggestion = async (): Promise<
             { ok: true } | { ok: false; error: Parameters<RespondFn>[2] }
           > => {
@@ -399,7 +400,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
               agentId: target.agentId,
               sessionId: expectedSessionId,
               message: suggestion.text,
-              queueMode: resolution === "queue" ? ("followup" as const) : ("steer" as const),
+              queueMode,
               idempotencyKey: `session-suggestion:${suggestion.id}`,
             };
             const captureResponse: RespondFn = (...args) => {
@@ -532,7 +533,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           }
         }
         const finalizeResult = await mutation.run({
-          ...(dispatching
+          ...(queueMode
             ? { kind: "settle" as const }
             : { kind: "start" as const, action: resolution }),
           mutate: async (scope, assertCurrent) => {
@@ -543,7 +544,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
                 token: claim.token,
                 state: resolution === "dismiss" ? "dismissed" : "accepted",
                 expectedSessionId,
-                ...(!dispatching ? { expectedEntry } : {}),
+                ...(!queueMode ? { expectedEntry } : {}),
               },
               assertCurrent,
             );
@@ -555,7 +556,7 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
           },
         });
         if (!finalizeResult.ok) {
-          if (!dispatching && !(await releaseClaim())) {
+          if (!queueMode && !(await releaseClaim())) {
             return;
           }
           respond(false, undefined, finalizeResult.error);

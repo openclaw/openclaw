@@ -1268,17 +1268,29 @@ it.each([
 
 const pendingSteer = { sessionKey: key, sessionId: "session", runId: "correction" };
 const queuedSteer = { ...pendingSteer, retryQueued: true };
+const resolveSuggestion = (resolution: string) => ({
+  sessionKey: key,
+  id: "suggestion",
+  resolution,
+});
+const exactStop = { sessionKey: key, runId: "running" };
 it.each([
-  ["chat.steerNow", pendingSteer, "sessions.abort", { key }, false],
-  ["chat.steerNow", pendingSteer, "chat.abort", { sessionKey: key, runId: "running" }, false],
-  ["chat.steerNow", queuedSteer, "sessions.abort", { key }, false],
-  ["chat.steerNow", queuedSteer, "chat.abort", { sessionKey: key, runId: "running" }, false],
-  ["chat.send", { ...send, queueMode: "steer" }, "sessions.abort", { key }, false],
-  ["chat.send", { ...send, queueMode: "interrupt" }, "sessions.abort", { key }, false],
-  ["chat.send", { ...send, queueMode: "followup" }, "sessions.abort", { key }, true],
+  ["chat.steerNow", pendingSteer, "sessions.abort", { key }, "settlement"],
+  ["chat.steerNow", pendingSteer, "chat.abort", exactStop, "settlement"],
+  ["chat.steerNow", queuedSteer, "sessions.abort", { key }, "settlement"],
+  ["chat.steerNow", queuedSteer, "chat.abort", exactStop, "settlement"],
+  ["chat.send", { ...send, queueMode: "steer" }, "sessions.abort", { key }, "start"],
+  ["chat.send", { ...send, queueMode: "interrupt" }, "sessions.abort", { key }, "start"],
+  ["chat.send", { ...send, queueMode: "followup" }, "sessions.abort", { key }, "pass"],
+  ["session.suggestions.resolve", resolveSuggestion("send"), "sessions.abort", { key }, "start"],
+  ["session.suggestions.resolve", resolveSuggestion("send"), "chat.abort", exactStop, "start"],
+  ["session.suggestions.resolve", resolveSuggestion("queue"), "sessions.abort", { key }, "pass"],
+  ["session.suggestions.resolve", resolveSuggestion("queue"), "chat.abort", exactStop, "pass"],
+  ["session.suggestions.resolve", resolveSuggestion("edit"), "sessions.abort", { key }, "pass"],
+  ["session.suggestions.resolve", resolveSuggestion("dismiss"), "sessions.abort", { key }, "pass"],
 ] as const)(
   "orders live intervention %s %j before %s %j without waiting for a new send",
-  async (method, params, stopMethod, stopParams, canPass) => {
+  async (method, params, stopMethod, stopParams, order) => {
     await registerObservedRun();
     const dispatch = browser("viewer", {
       buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
@@ -1307,25 +1319,20 @@ it.each([
         dispatch("other", "sessions.abort", { key: beta }),
       );
       await dispatch("parked", "health");
-      expect.soft([...starts]).toEqual([...(canPass ? ["stop"] : []), "other", "parked"]);
+      expect.soft([...starts]).toEqual([...(order === "pass" ? ["stop"] : []), "other", "parked"]);
       preparation.release();
       await applying.entered;
       await dispatch("applying", "health");
       const after = starts.slice(starts.indexOf("parked") + 1);
       expect
         .soft(after)
-        .toEqual([
-          "observe",
-          "input",
-          ...(!canPass && method === "chat.send" ? ["stop"] : []),
-          "applying",
-        ]);
+        .toEqual(["observe", "input", ...(order === "start" ? ["stop"] : []), "applying"]);
     } finally {
       preparation.release();
       applying.release();
       await Promise.all(requests);
     }
-    if (method === "chat.steerNow") {
+    if (order === "settlement") {
       expect(starts.at(-1)).toBe("stop");
     }
   },

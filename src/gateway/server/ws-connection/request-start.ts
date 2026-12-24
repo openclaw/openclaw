@@ -45,6 +45,7 @@ import { getSessionRowProjection } from "../../session-row-projection-access.js"
 import { captureGatewayScopeMatcher } from "../../session-runtime-scope.js";
 import { resolveSessionStoreKey } from "../../session-store-key.js";
 import { resolveSessionSubscriptionKey } from "../../session-subscription-keys.js";
+import { sessionSuggestionQueueMode } from "../../session-suggestion-queue-mode.js";
 
 type StartBudget = {
   count: number;
@@ -660,10 +661,13 @@ export function createBrowserStopOrder() {
         return overlaps(earlier);
       });
     const steersPendingInput = request.method === "chat.steerNow";
-    const needsLiveTurn =
-      steersPendingInput ||
-      (request.method === "chat.send" &&
-        (params?.queueMode === "steer" || params?.queueMode === "interrupt"));
+    const queueMode =
+      request.method === "chat.send"
+        ? params?.queueMode
+        : request.method === "session.suggestions.resolve"
+          ? sessionSuggestionQueueMode(params?.resolution)
+          : undefined;
+    const needsLiveTurn = steersPendingInput || queueMode === "steer" || queueMode === "interrupt";
     let queued = false;
     if ((scopedWrite && !needsLiveTurn) || (effect === "messages" && receipt.targets)) {
       receipt.waitsOnlyForObservers = (parked) =>
