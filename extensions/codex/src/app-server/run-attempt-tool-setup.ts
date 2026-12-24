@@ -39,6 +39,7 @@ import type {
   CaptureNativeWaitDecisions,
 } from "./native-subagent-monitor-types.js";
 import {
+  createBoundSearchResolver,
   hasCodexNativeToolCatalog,
   loadCodexAttemptNativeToolCatalog,
 } from "./native-tool-catalog.js";
@@ -628,6 +629,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       tools: toolsWithScopedMcp,
       registeredTools: registeredWithScopedMcp,
       registeredSpecs: nativeSpecs,
+      resolveBoundCatalog: createBoundSearchResolver(
+        mutable.startupBinding?.dynamicToolsFingerprint,
+      ),
       requireExactRegisteredDefinitions:
         nativeSpecs !== undefined && !hasCodexNativeToolCatalog(mutable.startupBinding),
       signal: runAbortController.signal,

@@ -5,14 +5,35 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { readToolExecutionRefusal } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
+  previousSearchDeclaration,
   projectCodexDynamicTools,
   type CodexDynamicToolSchemaQuarantine,
   type ProjectedCodexDynamicTool,
 } from "./dynamic-tool-catalog.js";
-import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./protocol.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  type CodexDynamicToolFunctionSpec,
+  type CodexDynamicToolSpec,
+} from "./protocol.js";
 
 export function isCodexDynamicToolCallable(tool: Pick<AnyAgentTool, "execute">): boolean {
   return readToolExecutionRefusal(tool.execute)?.pureGate !== true;
+}
+
+export function matchCodexToolDeclaration<T extends ProjectedCodexDynamicTool<AnyAgentTool>>(
+  entry: T,
+  declaration: CodexDynamicToolFunctionSpec | undefined,
+): T | undefined {
+  if (!declaration) {
+    return undefined;
+  }
+  const candidate =
+    declaration.description === entry.description ? entry : previousSearchDeclaration(entry);
+  return candidate &&
+    declaration.description === candidate.description &&
+    isDeepStrictEqual(declaration.inputSchema, candidate.inputSchema)
+    ? candidate
+    : undefined;
 }
 
 export function finalizeCodexToolAvailability(
@@ -23,6 +44,7 @@ export function finalizeCodexToolAvailability(
     ? new Map(flattenCodexDynamicToolFunctions(acceptedSpecs).map((spec) => [spec.name, spec]))
     : undefined;
   let candidates = entries;
+  let replacementSearch: ProjectedCodexDynamicTool<AnyAgentTool> | undefined;
   const preparedNames = new Set<string>();
   const quarantinedTools: CodexDynamicToolSchemaQuarantine[] = [];
   for (;;) {
@@ -50,17 +72,24 @@ export function finalizeCodexToolAvailability(
       quarantinedTools.push(...projected.quarantinedTools);
     }
     if (!accepted) {
-      return { tools, quarantinedTools, preparedNames };
+      return { tools, quarantinedTools, preparedNames, replacementSearch };
     }
-    const matching = tools.filter((entry) => {
-      const declaration = accepted.get(entry.name);
-      return (
-        declaration?.description === entry.description &&
-        isDeepStrictEqual(declaration.inputSchema, entry.inputSchema)
-      );
+    const matching = tools.flatMap((entry) => {
+      const candidate = matchCodexToolDeclaration(entry, accepted.get(entry.name));
+      if (entry.name === "sessions_search" && candidate && candidate !== entry) {
+        replacementSearch = entry;
+      }
+      return candidate ? [candidate] : [];
     });
     if (matching.length === candidates.length || matching.length === 0) {
-      return { tools: matching, quarantinedTools, preparedNames };
+      return {
+        tools: matching,
+        quarantinedTools,
+        preparedNames,
+        replacementSearch: matching.some((entry) => entry.name === "sessions_search")
+          ? replacementSearch
+          : undefined,
+      };
     }
     candidates = matching;
   }

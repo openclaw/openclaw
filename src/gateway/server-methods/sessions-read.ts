@@ -26,6 +26,7 @@ import {
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
+import { readSessionRecovery } from "../in-process-session-recovery.js";
 import { hasOperatorBoundary, operatorSessionCap } from "../operator-role-policy.js";
 import { readSessionMemberProfile } from "../session-member-profile.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -71,7 +72,9 @@ function sessionSearchError(error: unknown) {
 
 export const sessionReadHandlers: GatewayRequestHandlers = {
   "sessions.search": async (options) => {
-    const { params, respond, context, client, sessionMutationAuthorization } = options;
+    const { respond, context, client, sessionMutationAuthorization } = options;
+    const recovery = readSessionRecovery(options.params);
+    const params = recovery ? { ...options.params, query: recovery.query } : options.params;
     if (!assertValidParams(params, validateSessionsSearchParams, "sessions.search", respond)) {
       return;
     }
@@ -163,6 +166,17 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         return undefined;
       }
       const { agentId, configured, requestedAgentId, sessionKeys } = scope;
+      if (
+        recovery &&
+        (!configured || sessionKeys?.length !== 1 || sessionKeys[0] !== recovery.topic.sessionKey)
+      ) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Cannot verify the current conversation."),
+        );
+        return undefined;
+      }
       const restrictIncognito =
         Boolean(gatewayClientSessionCreator(client)) && !isGatewayAdmin(client);
       const restrictRoleVisibility =
@@ -308,6 +322,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
               ...target,
               query,
               limit: configured ? params.limit : 25,
+              ...(recovery ? { recoveryTopic: recovery.topic, order: "recent" as const } : {}),
               ...(targetSessionKeys ? { sessionKeys: targetSessionKeys } : {}),
             },
           ];

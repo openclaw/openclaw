@@ -82,6 +82,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   agentDir?: string;
   cwd: string;
   dynamicTools: CodexDynamicToolSpec[];
+  freshCatalog?: import("./dynamic-tools.js").CodexDynamicToolBridge["freshCatalog"];
   persistentWebSearchAllowed?: boolean;
   agentWorkspaceDeveloperInstructions?: string;
   turnRefreshableInstructions?: string;

@@ -327,6 +327,22 @@ describe("openclaw session lookup context", () => {
     });
   });
 
+  it("refuses assembled recovery without an admitted origin even on a matching thread", async () => {
+    setEmbeddedMode(true);
+    const runSessionKey = "agent:research:slack:channel:alpha:thread:3.21";
+    const lookup = { query: "needle", recoverCurrent: true };
+    const build = (agentThreadId: string) =>
+      createToolCaller(sessionPolicyConfig(), {
+        agentSessionKey: runSessionKey,
+        runSessionKey,
+        agentThreadId,
+      });
+    await expectForbidden(build("other"), "sessions_search", lookup);
+    expect(embeddedGatewayCalls).not.toHaveBeenCalled();
+    await expectForbidden(build("3.21"), "sessions_search", lookup);
+    expect(embeddedGatewayCalls).not.toHaveBeenCalled();
+  });
+
   it("binds nested session lookups to the durable caller", async () => {
     setEmbeddedMode(true);
     const call = createToolCaller(

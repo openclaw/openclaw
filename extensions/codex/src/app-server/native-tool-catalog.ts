@@ -4,18 +4,52 @@ import { isCodexAppServerLiveThreadProtected, withCodexClientWorkspace } from ".
 import { readCodexWorkspaceSessionMeta } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
+import { previousSearchDeclaration, replaceSearchDeclaration } from "./dynamic-tool-catalog.js";
 import {
   buildCodexAppServerConnectionFingerprint,
   buildCodexAppServerRuntimeFingerprint,
 } from "./plugin-app-cache-key.js";
 import {
+  flattenCodexDynamicToolFunctions,
   isJsonObject,
   type CodexDynamicToolFunctionSpec,
   type CodexDynamicToolSpec,
 } from "./protocol.js";
-import type { CodexBindingAuthority, CodexAppServerThreadBinding } from "./session-binding.js";
+import {
+  hashCodexAppServerBindingFingerprint,
+  type CodexBindingAuthority,
+  type CodexAppServerThreadBinding,
+} from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client-lifecycle.js";
-import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
+import {
+  areCodexDynamicToolFingerprintsCompatible,
+  codexDynamicToolsFingerprint,
+  codexLegacyDynamicToolsFingerprint,
+} from "./thread-fingerprints.js";
+
+export function createBoundSearchResolver(savedFingerprint: string | undefined) {
+  if (!savedFingerprint) {
+    return undefined;
+  }
+  return (tools: CodexDynamicToolSpec[]): CodexDynamicToolSpec[] => {
+    const search = flattenCodexDynamicToolFunctions(tools).find(
+      (tool) => tool.name === "sessions_search",
+    );
+    const declaration = search && previousSearchDeclaration(search);
+    if (!search || !declaration) {
+      return tools;
+    }
+    const previous = replaceSearchDeclaration(tools, search, declaration);
+    const nextLegacy = codexLegacyDynamicToolsFingerprint(previous);
+    return areCodexDynamicToolFingerprintsCompatible({
+      previous: savedFingerprint,
+      next: hashCodexAppServerBindingFingerprint(nextLegacy),
+      nextLegacy,
+    })
+      ? previous
+      : tools;
+  };
+}
 
 export function hasCodexNativeToolCatalog(
   binding: CodexAppServerThreadBinding | undefined,

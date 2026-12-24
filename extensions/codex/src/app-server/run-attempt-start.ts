@@ -109,7 +109,12 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       sessionAgentId,
       effectiveWorkspace,
       effectiveCwd,
-      dynamicTools: toolBridge.specs,
+      get dynamicTools() {
+        return toolBridge.specs;
+      },
+      get freshCatalog() {
+        return toolBridge.freshCatalog;
+      },
       askUserAvailable: toolBridge.callableTools.some((tool) => tool.name === "ask_user"),
       persistentWebSearchAllowed: toolState.persistentWebSearchAllowed,
       webSearchAllowed: toolState.webSearchAllowed,

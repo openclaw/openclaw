@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   getPluginToolMeta,
   projectRuntimeToolInputSchema,
@@ -49,6 +50,60 @@ const ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES = new Set([
   "sessions_spawn",
   "sessions_yield",
 ]);
+
+export function replaceSearchDeclaration(
+  tools: CodexDynamicToolSpec[],
+  search: CodexDynamicToolFunctionSpec,
+  declaration: Pick<CodexDynamicToolFunctionSpec, "description" | "inputSchema">,
+) {
+  const updated = {
+    ...search,
+    description: declaration.description,
+    inputSchema: declaration.inputSchema,
+  };
+  return tools.map((spec) => {
+    if (spec.type === "function") {
+      return spec === search ? updated : spec;
+    }
+    return spec.tools.includes(search)
+      ? { ...spec, tools: spec.tools.map((tool) => (tool === search ? updated : tool)) }
+      : spec;
+  });
+}
+
+export function previousSearchDeclaration<
+  T extends Pick<CodexDynamicToolFunctionSpec, "name" | "description" | "inputSchema">,
+>(current: T): T | undefined {
+  if (current.name !== "sessions_search" || !isJsonObject(current.inputSchema)) {
+    return undefined;
+  }
+  const search = { ...current, inputSchema: structuredClone(current.inputSchema) };
+  const properties = search.inputSchema.properties;
+  if (
+    !isJsonObject(properties) ||
+    !isDeepStrictEqual(properties.recoverCurrent, {
+      type: "boolean",
+      description:
+        "Find verified user snippets in the current topic. Omit sessionKey. At most 5 hits; never falls back to other chats.",
+    })
+  ) {
+    return undefined;
+  }
+  const introduction =
+    'For an unresolved follow-up in a scoped chat, use recoverCurrent: true with a distinctive word, not a broad search. Never recover automatically in main/global sessions. Use sessionKey: "current" for explicit searches of a scoped chat. In shared sessions, require an explicit request to search the shared transcript. Honor the latest applicable user correction. If unclear, ask one focused question. Skip recovery when context suffices. ';
+  if (!search.description.startsWith(introduction)) {
+    return undefined;
+  }
+  delete properties.recoverCurrent;
+  search.description = search.description
+    .slice(introduction.length)
+    .replace(
+      "Follow up with sessions_history only for ordinary searches, not recovery. Use the returned sessionKey, sessionId, and messageId with a small limit.",
+      "Follow up with sessions_history using a returned sessionKey, sessionId, and messageId for neighboring context.",
+    );
+  return search;
+}
+
 export function createCodexDynamicToolSpecs(params: {
   entries: readonly ProjectedCodexDynamicTool<CodexToolDescriptor>[];
   loading: CodexDynamicToolsLoading;

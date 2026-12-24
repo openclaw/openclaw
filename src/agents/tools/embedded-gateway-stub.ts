@@ -6,6 +6,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateSessionsSearchParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { CallGatewayOptions } from "../../gateway/call.js";
+import { readSessionRecovery } from "../../gateway/in-process-session-recovery.js";
 import type { SessionRowProjection } from "../../gateway/session-row-projection.js";
 import { parseAgentSessionKey, scopeLegacySessionKeyToAgent } from "../../routing/session-key.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
@@ -117,7 +118,8 @@ async function handleSessionsDescribe(params: Record<string, unknown>) {
 async function handleSessionsSearch(params: Record<string, unknown>) {
   const rt = await getRuntime();
   const cfg = rt.getRuntimeConfig();
-  const query = typeof params.query === "string" ? params.query.trim() : "";
+  const recovery = readSessionRecovery(params);
+  const query = recovery?.query ?? (typeof params.query === "string" ? params.query.trim() : "");
   if (!query) {
     throw new Error("query must not be empty");
   }
@@ -177,7 +179,11 @@ async function handleSessionsSearch(params: Record<string, unknown>) {
     requestedAgentId ??
     agentIds.values().next().value ??
     rt.resolveSessionAgentId({ sessionKey: "main", config: cfg });
+  if (recovery && (sessionKeys?.length !== 1 || sessionKeys[0] !== recovery.topic.sessionKey)) {
+    throw new Error("Cannot verify the current conversation.");
+  }
   const result = await rt.searchSessionTranscripts({
+    ...(recovery ? { recoveryTopic: recovery.topic, order: "recent" as const } : {}),
     agentId,
     storePath: rt.resolveSessionStorePathCore(cfg.session?.store, { agentId }),
     query,

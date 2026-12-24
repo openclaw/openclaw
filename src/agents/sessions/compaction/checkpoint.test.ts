@@ -676,7 +676,15 @@ describe("checkpoint compaction", () => {
   ] as const)("adds the recovery footer only with both tools (%j)", async (tools, footer) => {
     const { summary } = await run({ warm: async () => reply(checkpointText()), tools: [...tools] });
 
-    expect(summary.includes("use the `sessions_search` tool")).toBe(footer);
+    expect(summary.includes("`recoverCurrent: true`")).toBe(footer);
+    expect(summary.includes("Use only verified snippets for recovery")).toBe(footer);
+    expect(summary).not.toContain("Read `sessions_history` around the hit");
+    expect(summary.includes("`sessions_history` with returned IDs")).toBe(footer);
+    expect(
+      summary.includes(
+        'explicit scoped chat or shared transcript searches, use `sessionKey: "current"`',
+      ),
+    ).toBe(footer);
   });
 
   it("drops the oldest messages until an all-text cold request fits the window", async () => {
