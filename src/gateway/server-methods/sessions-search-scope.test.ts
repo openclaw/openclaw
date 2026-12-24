@@ -680,7 +680,7 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
   await withSearchState(async () => {
     const owner = ensureProfileForEmail("title-reader@example.test").id;
     const context = requestContext({
-      agents: { entries: { main: {} } },
+      agents: { entries: { main: {}, work: {} } },
     });
     setRuntimeConfigSnapshot(context.getRuntimeConfig());
     const key = await seed("main", "faucet", owner, "How do I fix a slow leak?", {
@@ -717,7 +717,10 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
     expect(disabled.payload).toEqual({ results: [], sessions: [] });
     expect(encode).not.toHaveBeenCalled();
     const enabled = requestContext({
-      agents: { entries: { main: {} }, defaults: { experimental: { localEmbeddings: true } } },
+      agents: {
+        entries: { main: {}, work: {} },
+        defaults: { experimental: { localEmbeddings: true } },
+      },
     });
     setRuntimeConfigSnapshot(enabled.getRuntimeConfig());
     const words = { query: request.query, scope: paletteScope };
@@ -734,9 +737,14 @@ test("only ranks accessible chats while the local embeddings lab is enabled", as
       return result.payload?.sessions?.map((row) => row.key);
     };
     await expect.poll(() => matches(request.query)).toEqual([key]);
-    const last = await seed("main", "last", owner, "Replace a washer");
-    sessionChanges.emit({ agentId: "main", sessionKey: last });
+    const last = await seed("work", "last", owner, "Replace a washer");
+    sessionChanges.emit({ agentId: "work", sessionKey: last });
     await started.promise;
+    const settled = await search(enabled, client, {
+      query: "too weak",
+      scope: { ...request.scope, agentId: "main" },
+    });
+    expect.soft(settled.payload).toEqual({ results: [], sessions: [] });
     const read = projected.readSearchTexts;
     vi.spyOn(projected, "readSearchTexts").mockImplementationOnce((...args) => {
       finish.resolve();

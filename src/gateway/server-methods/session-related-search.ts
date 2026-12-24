@@ -57,6 +57,7 @@ export function createRelatedIndex(
   enabled: () => boolean,
 ) {
   const cache = new Map<string, Indexed>();
+  const pending = new Set<string>();
   const changed = new Set<string>();
   let unreadable = new Set<string>();
   let full = true;
@@ -70,8 +71,9 @@ export function createRelatedIndex(
     active?.abort();
     active = undefined;
     cache.clear();
+    pending.clear();
     changed.clear();
-    unreadable.clear();
+    unreadable = new Set<string>();
     full = true;
     failure = undefined;
   }
@@ -92,10 +94,12 @@ export function createRelatedIndex(
       if (row && entry?.sessionId) {
         const target = { ...row, entry };
         if (eligible(target)) {
+          pending.add(id);
           result.push(target);
           continue;
         }
       }
+      pending.delete(id);
       cache.delete(id);
     }
     return result;
@@ -108,34 +112,41 @@ export function createRelatedIndex(
     for (const row of group) {
       signal.throwIfAborted();
       const id = rowId(row);
-      const current = () => !changed.has(row.key) && rows.has(id);
-      if (!current() || failed.has(row.key)) {
-        continue;
+      if (!failed.has(row.key)) {
+        await indexRow(row, inputs.get(row), signal);
+        signal.throwIfAborted();
       }
-      const parts = inputs.get(row);
-      if (!parts?.length) {
-        cache.delete(id);
-        continue;
-      }
-      const digest = hash("sha256", JSON.stringify(parts));
-      if (cache.get(id)?.digest === digest) {
-        continue;
-      }
+      pending.delete(id);
+    }
+  }
+  async function indexRow(row: SelectionRow, parts: string[] | undefined, signal: AbortSignal) {
+    const id = rowId(row);
+    const current = () => !changed.has(row.key) && rows.has(id);
+    if (!current()) {
+      return;
+    }
+    if (!parts?.length) {
       cache.delete(id);
-      const batch = await encodeLocalTexts(parts, {
-        signal,
-        background: true,
-        onUnavailable: (reason) => {
-          failure = reason;
-        },
-      });
-      signal.throwIfAborted();
-      if (!batch) {
-        throw new RelatedSearchError(failure ?? "unavailable");
-      }
-      if (current()) {
-        cache.set(id, { digest, vectors: batch.vectors });
-      }
+      return;
+    }
+    const digest = hash("sha256", JSON.stringify(parts));
+    if (cache.get(id)?.digest === digest) {
+      return;
+    }
+    cache.delete(id);
+    const batch = await encodeLocalTexts(parts, {
+      signal,
+      background: true,
+      onUnavailable: (reason) => {
+        failure = reason;
+      },
+    });
+    signal.throwIfAborted();
+    if (!batch) {
+      throw new RelatedSearchError(failure ?? "unavailable");
+    }
+    if (current()) {
+      cache.set(id, { digest, vectors: batch.vectors });
     }
   }
   async function drain() {
@@ -146,10 +157,8 @@ export function createRelatedIndex(
     active = new AbortController();
     const { signal } = active;
     failure = undefined;
-    unreadable.clear();
+    unreadable = new Set<string>();
     try {
-      const failed = new Set<string>();
-      const pending = full ? Array.from(rows.keys()) : [];
       if (full) {
         for (const id of cache.keys()) {
           if (!rows.has(id)) {
@@ -160,12 +169,14 @@ export function createRelatedIndex(
           const row = rows.get(id);
           return row?.entry?.updatedAt ?? row?.storedEntry?.updatedAt ?? 0;
         };
-        pending.sort((a, b) => updated(b) - updated(a));
+        for (const id of Array.from(rows.keys()).toSorted((a, b) => updated(b) - updated(a))) {
+          pending.add(id);
+        }
       }
       full = false;
-      for (let offset = 0; offset < pending.length || changed.size;) {
+      while (pending.size || changed.size) {
+        const ids: string[] = [];
         if (changed.size) {
-          const ids: string[] = [];
           for (const key of changed) {
             changed.delete(key);
             ids.push(...(byKey.get("key:" + key) ?? []));
@@ -173,17 +184,20 @@ export function createRelatedIndex(
               break;
             }
           }
-          await index(select(ids), signal, failed);
         } else {
-          await index(select(pending.slice(offset, offset + 16)), signal, failed);
-          offset += 16;
+          for (const id of pending) {
+            ids.push(id);
+            if (ids.length === 16) {
+              break;
+            }
+          }
         }
+        await index(select(ids), signal, unreadable);
         signal.throwIfAborted();
       }
-      for (const key of failed) {
+      for (const key of unreadable) {
         changed.add(key);
       }
-      unreadable = failed;
     } catch (error) {
       if (!signal.aborted) {
         failure = error instanceof RelatedSearchError ? error.reason : "documents";
@@ -191,6 +205,7 @@ export function createRelatedIndex(
       }
     } finally {
       if (!signal.aborted) {
+        pending.clear();
         active = undefined;
         if (full || changed.size) {
           schedule(failure || unreadable.size ? 30_000 : 0);
@@ -259,9 +274,12 @@ export function createRelatedIndex(
     async search(query: string, candidates: SelectionRow[], signal: AbortSignal) {
       const indexing = () =>
         !failure &&
-        Boolean(
-          active || full || candidates.some(({ key }) => changed.has(key) && !unreadable.has(key)),
-        );
+        (full ||
+          candidates.some(
+            (row) =>
+              eligible(row) &&
+              (pending.has(rowId(row)) || (changed.has(row.key) && !unreadable.has(row.key))),
+          ));
       if (!enabled() || !localEmbeddingsEnabled() || !candidates.some(eligible)) {
         return { rows: [], indexing: false };
       }
@@ -304,10 +322,10 @@ export function createRelatedIndex(
         }
       }
       if (hit) {
-        const pending = indexing();
+        const wasIndexing = indexing();
         const parts = (await documents([hit], signal)).get(hit);
         if (parts && cache.get(rowId(hit))?.digest === hash("sha256", JSON.stringify(parts))) {
-          return { rows: [hit], indexing: pending || indexing() };
+          return { rows: [hit], indexing: wasIndexing || indexing() };
         }
         cache.delete(rowId(hit));
         changed.add(hit.key);
