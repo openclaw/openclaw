@@ -2,7 +2,11 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import {
+  detectInlineEvalArgv,
+  detectInlineEvalInSegments,
+  inspectInlineEvalArgv,
+} from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -25,7 +29,11 @@ import {
   shellWrapperPreludeReasons,
   stepReasons,
 } from "./exec-authorization-risks.js";
-import { isInstalledCommand } from "./exec-command-resolution.js";
+import {
+  isInstalledCommand,
+  isPosixScriptShell,
+  resolveExternalLauncher,
+} from "./exec-command-resolution.js";
 import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
@@ -345,12 +353,33 @@ function isLoginShell(argv: readonly string[]): boolean {
   );
 }
 
+export async function detectResolvedInlineEval(
+  argv: string[],
+  context: Pick<PlanningContext, "cwd" | "env">,
+  realPath?: string,
+) {
+  if (process.platform === "win32") {
+    return detectInlineEvalArgv(argv);
+  }
+  const inspection = inspectInlineEvalArgv(argv, false, realPath);
+  let step = inspection.next();
+  while (!step.done) {
+    const receiver = await resolveExternalLauncher(step.value, {
+      cwd: context.cwd,
+      env: context.env,
+      shellCommand: false,
+    });
+    step = inspection.next(receiver.resolvedRealPath);
+  }
+  return step.value;
+}
+
 async function commandSegmentFromArgv(
   argv: string[],
   context: PlanningContext,
   sourceArgv?: string[],
 ): Promise<ExecCommandSegment> {
-  return {
+  const segment: ExecCommandSegment = {
     raw: argv.join(" "),
     argv,
     sourceArgv,
@@ -362,6 +391,17 @@ async function commandSegmentFromArgv(
       { retained: context.remote ? "remote" : "local" },
     ),
   };
+  const effective = segment.resolution?.effectiveArgv ?? argv;
+  const real = segment.resolution?.execution.resolvedRealPath;
+  if (
+    !context.remote &&
+    context.platform !== "win32" &&
+    (isShellExecutable(effective) || (real && isPosixScriptShell(real)))
+  ) {
+    segment.nestedInlineEval =
+      (await detectResolvedInlineEval(effective, context, real)) ?? undefined;
+  }
+  return segment;
 }
 
 type AuthorizationOperator = ShellChainOperator | "pipe";

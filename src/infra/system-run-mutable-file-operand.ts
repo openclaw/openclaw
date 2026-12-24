@@ -423,13 +423,22 @@ function resolvePythonEntry(
   return null;
 }
 
-function isMutableScriptRunner(executable: string): boolean {
-  return (
+function scriptRunnerFamily(executable: string): string | undefined {
+  if (isNodeInterpreter(executable)) {
+    return "node";
+  }
+  if (PYTHON_EXECUTABLE.test(executable)) {
+    return "python";
+  }
+  if (
     GENERIC_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
-    OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable) ||
-    PYTHON_EXECUTABLE.test(executable) ||
-    isInterpreterLikeSafeBin(executable)
-  );
+    OPAQUE_MUTABLE_SCRIPT_RUNNERS.has(executable)
+  ) {
+    return executable;
+  }
+  return isInterpreterLikeSafeBin(executable)
+    ? executable.replace(/\d+(?:\.\d+)?$/u, "")
+    : undefined;
 }
 
 async function resolveDirectScriptExecutableIndex(
@@ -504,21 +513,20 @@ async function resolveMutableFileOperand(
         return "unsupported-forwarding";
       }
     }
-    if (!isMutableScriptRunner(target)) {
-      const selected = plan.wrapperChain.length ? plan.argv[0] : operand.filePath;
-      const physical = await resolveExecutableRealPath(selected);
-      const receiver = normalizeExecutableToken(physical ?? "");
-      if (
-        !physical ||
-        POSIX_SHELL_WRAPPERS.has(receiver) ||
-        isDispatchWrapperExecutable(physical) ||
-        isMutableScriptRunner(receiver)
-      ) {
-        return "unsupported-forwarding";
-      }
-      if (plan.wrapperChain.length === 0) {
-        return executableOperand;
-      }
+    const selected = plan.wrapperChain.length ? plan.argv[0] : operand.filePath;
+    const physical = await resolveExecutableRealPath(selected);
+    const receiver = normalizeExecutableToken(physical ?? "");
+    const family = scriptRunnerFamily(target);
+    if (
+      !physical ||
+      POSIX_SHELL_WRAPPERS.has(receiver) ||
+      isDispatchWrapperExecutable(physical) ||
+      family !== scriptRunnerFamily(receiver)
+    ) {
+      return "unsupported-forwarding";
+    }
+    if (!family && plan.wrapperChain.length === 0) {
+      return executableOperand;
     }
     if (!operand.exactTail) {
       return "unstable";
@@ -594,7 +602,7 @@ async function resolveMutableFileOperand(
   if (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
     return null;
   }
-  if (!isMutableScriptRunner(executable)) {
+  if (!scriptRunnerFamily(executable)) {
     const argvIndex = await resolveDirectScriptExecutableIndex(unwrapped, cwd);
     return argvIndex === null ? null : { argvIndex };
   }
@@ -788,7 +796,7 @@ async function requiresStableInterpreterBinding(
   return (
     Boolean(executable) &&
     !POSIX_SHELL_WRAPPERS.has(executable) &&
-    isMutableScriptRunner(executable)
+    scriptRunnerFamily(executable) !== undefined
   );
 }
 

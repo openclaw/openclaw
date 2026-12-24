@@ -1432,6 +1432,30 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "checks the receiver of a forwarded interpreter name",
+    async () => {
+      await withTempDir("forwarded-interpreter-", async (cwd) => {
+        const shellCommand = '"$0" "$@"';
+        const prepare = async (receiver: string) => {
+          const link = path.join(cwd, "python3");
+          await fsp.symlink(receiver, link);
+          const argv = ["/bin/sh", "-c", shellCommand, "./python3", "-c", "sh ./job.sh"];
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "argv", argv, shellCommand },
+            cwd,
+          });
+          await fsp.unlink(link);
+          return result;
+        };
+        for (const name of ["python3.11", "ruby", "env", "sh"]) {
+          await fsp.writeFile(path.join(cwd, name), "", { mode: 0o755 });
+          expect((await prepare(name)).ok, name).toBe(name === "python3.11");
+        }
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["python3", "./job.py"],
     ["pypy3", "./job.py"],
@@ -1553,6 +1577,9 @@ describe("mutable file operand binding", () => {
         ["--trace_opt_verbose", "--trace-deopt-verbose"],
         ["--trace-opt", "--no-trace-opt", "--no-trace-deopt"],
         ["--notrace-opt", "--no_trace_deopt"],
+        ["--prof"],
+        ["--prof", "--no-prof"],
+        ["--noprof"],
         ["--test", "--experimental-test-coverage", "--test-coverage-lines=80"],
         ["--test", "--experimental-test-coverage", "--test-coverage-include=src/app.mjs"],
         ["--test", "--test-coverage-exclude", "src/*.mjs", "--test-coverage-include", "*.mjs"],
@@ -1589,6 +1616,8 @@ describe("mutable file operand binding", () => {
         [],
         ["--stack-size", "8192", "./one.test.mjs"],
         ["--trace-opt", "--import", "./other.mjs", "./one.test.mjs"],
+        ["--prof", "--require", "./other.mjs", "./one.test.mjs"],
+        ["--prof-fixture", "./one.test.mjs"],
         ["--trace-opt", "./one.test.mjs", "./other.mjs"],
         ["--trace-unknown-fixture", "./one.test.mjs"],
         ["--no-trace-unknown-fixture", "./one.test.mjs"],

@@ -47,6 +47,12 @@ describe("command-analysis risks", () => {
     expectNoInlineEval(forward('"$0" "$@"'));
     expectNoInlineEval(forward('$0 "$@"', "+o", "GLOB_SUBST"));
     expectInlineEval(["zsh", "-f", "-oglobsubst", "-c", '"$0" $1', "echo", "<1-9>"], "$1");
+    for (const slot of ["$1", "$@", "$*"]) {
+      const args = ["zsh", "-f", "-o", "GLOB_SUBST", "-c", '"$0" ' + slot, "/bin/echo"];
+      expectNoInlineEval([...args, "blue"]);
+      expectNoInlineEval([...args, "./foo-bar_12.txt"]);
+      expectInlineEval([...args, "other<1-9>"], slot);
+    }
   });
 
   it("checks unquoted positional arguments for enabled Bash extended patterns", () => {

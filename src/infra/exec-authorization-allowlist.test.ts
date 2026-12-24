@@ -130,6 +130,26 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it("inspects the physical shell behind a positional alias without granting it", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    fs.symlinkSync("/bin/bash", path.join(cwd, "runner"));
+    fs.symlinkSync("/bin/echo", path.join(cwd, "ordinary"));
+    const forward = `sh -c '"$0" "$@"'`;
+    const inspect = async (command: string) => {
+      const result = await evaluate(command, { cwd, env: shellEnv(cwd) });
+      expect(result.allowlistSatisfied).toBe(false);
+      return detectInlineEvalInSegments(result.segments);
+    };
+    for (const receiver of ["./runner", "runner", "env ./runner", forward + " ./runner"]) {
+      expect(await inspect(`${forward} ${receiver} -c 'python3 -c pass'`)).toMatchObject({
+        normalizedExecutable: "python3",
+        flag: "-c",
+      });
+    }
+    expect(await inspect(`${forward} ./runner -c 'echo blue'`)).toBeNull();
+    expect(await inspect(`${forward} ./ordinary -c 'python3 -c pass'`)).toBeNull();
+  });
+
   it("preserves argument restrictions on a shell alias", async () => {
     const cwd = fs.realpathSync(makeExecApprovalsTempDir());
     const shell = makeExecutable(cwd, "shell");

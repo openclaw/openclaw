@@ -499,7 +499,7 @@ export function hasPositionalGlob(
   inline: ReturnType<typeof resolvePosixInlineCommand>,
 ) {
   return (
-    inline.globSubst === true ||
+    (inline.globSubst === true && /[^\w./:+-]/u.test(word)) ||
     /[*?[]/u.test(word) ||
     (inline.extglob === true && /[!+@]\(/u.test(word))
   );
@@ -521,7 +521,8 @@ export function resolveShellPositionalTarget(
     (carrier.execTerminator &&
       !["bash", "zsh"].includes(normalizeExecutableToken(argv[0] ?? ""))) ||
     (execOptions && token.startsWith("-")) ||
-    (!slots[0]?.quoted && (/\s/u.test(token) || hasPositionalGlob(token, inline)))
+    (!slots[0]?.quoted &&
+      (inline.globSubst || /\s/u.test(token) || hasPositionalGlob(token, inline)))
   ) {
     return "unstable";
   }

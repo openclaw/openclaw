@@ -94,13 +94,31 @@ export function detectInlineEvalArgv(
   argv: string[] | undefined | null,
   inspectPayload = false,
 ): InterpreterInlineEvalHit | null {
+  const result = inspectInlineEvalArgv(argv, inspectPayload).next();
+  return result.done ? result.value : null;
+}
+
+function physicalShellAlias(argv: string[], real?: string) {
+  return real &&
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(real)) &&
+    !POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+    ? argv.with(0, real)
+    : null;
+}
+
+export function* inspectInlineEvalArgv(
+  argv: string[] | undefined | null,
+  inspectPayload = false,
+  realPath?: string,
+): Generator<string[], InterpreterInlineEvalHit | null, string | undefined> {
   if (!Array.isArray(argv)) {
     return null;
   }
-  let words = argv;
+  let words = physicalShellAlias(argv, realPath) ?? argv;
   let remainingChars = MAX_COMMAND_EXPLANATION_SOURCE_CHARS;
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
+  let positional = false;
   while (words.length > 0) {
     const hit = detectInterpreterInlineEvalArgv(words);
     if (hit) {
@@ -119,6 +137,13 @@ export function detectInlineEvalArgv(
       const carried =
         wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
       if (!carried) {
+        if (positional && words.length > 1) {
+          const alias = physicalShellAlias(words, yield words);
+          if (alias) {
+            words = alias;
+            continue;
+          }
+        }
         return null;
       }
       remainingWords -= carried.length;
@@ -159,6 +184,7 @@ export function detectInlineEvalArgv(
       continue;
     }
     const { slots, execOptions } = carrier;
+    positional = true;
     if (slots.length > remainingWords) {
       return uncertain("-c");
     }
@@ -223,15 +249,11 @@ export function detectInlineEvalInSegments(
 ): InterpreterInlineEvalHit | null {
   for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const real = segment.resolution?.execution.resolvedRealPath;
-    const alias =
-      real &&
-      POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(real)) &&
-      !POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(effective[0] ?? ""));
+    const alias = physicalShellAlias(effective, segment.resolution?.execution.resolvedRealPath);
     const hit =
       segment.nestedInlineEval ??
       detectInlineEvalArgv(effective, effective.length < segment.argv.length) ??
-      (alias ? detectInlineEvalArgv([real, ...effective.slice(1)], true) : null) ??
+      (alias ? detectInlineEvalArgv(alias, true) : null) ??
       (effective === segment.argv ? null : detectInlineEvalArgv(segment.argv));
     if (hit) {
       return hit;
