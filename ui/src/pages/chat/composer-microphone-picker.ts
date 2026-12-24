@@ -36,7 +36,7 @@ export type MicrophonePickerProps = {
   open: boolean;
   selectedDeviceId: string;
   voiceActive: boolean;
-  issue: RealtimeTalkDeviceIssue | null;
+  issue: RealtimeTalkDeviceIssue | "load-failed" | null;
   showRealtimeCapability?: boolean;
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
@@ -55,7 +55,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   devices: RealtimeTalkInputDevice[] = [];
   loading = false;
   open = false;
-  issue: RealtimeTalkDeviceIssue | null = null;
+  issue: MicrophonePickerProps["issue"] = null;
   private deviceWatch: (() => void) | null = null;
   private discoveryRequest = 0;
   private catalogClient: GatewayBrowserClient | null = null;
@@ -182,13 +182,13 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.issue = null;
     const request = ++this.discoveryRequest;
     this.notify();
-    const result = await retryControlUiImport(() => import("./talk/device-discovery.ts"))
-      .then(({ discoverRealtimeTalkInputs }) =>
+    const result = await retryControlUiImport(() => import("./talk/device-discovery.ts")).then(
+      ({ discoverRealtimeTalkInputs }) =>
         discoverRealtimeTalkInputs(
           () => requestPermission && this.open && request === this.discoveryRequest,
-        ),
-      )
-      .catch(() => ({ devices: [], issue: "failed" as const }));
+        ).catch(() => ({ devices: [], issue: "failed" as const })),
+      () => ({ devices: [], issue: "load-failed" as const }),
+    );
     if (request !== this.discoveryRequest) {
       return;
     }

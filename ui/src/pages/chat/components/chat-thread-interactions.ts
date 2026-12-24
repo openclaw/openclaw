@@ -80,7 +80,6 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   standaloneTalkStatusRun?: {
     sessionKey: string;
     runId: string;
-    userCaptionIds?: readonly string[];
   };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
@@ -234,7 +233,7 @@ export type ChatThreadProps = Omit<
     loadFullAssistantMessage?: SidebarFullMessageLoader | null;
     mediaPolicyEpoch?: number;
     autoExpandToolCalls?: boolean;
-    realtimeTalkActive?: boolean;
+    realtimeTalkConsultRunId?: string | null;
     readRealtimeTalkConversation?: () => readonly RealtimeTalkConversationEntry[];
     typingActors?: readonly ChatTypingActorView[];
     typingOverflow?: ChatTypingOverflow;

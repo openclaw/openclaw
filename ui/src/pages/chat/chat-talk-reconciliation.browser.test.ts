@@ -132,6 +132,7 @@ it.each([true, false])("scopes the Working row to one run (Talk active: %s)", as
     paneId: "talk-working",
     assistantName: "Assistant",
     realtimeTalkActive: true,
+    realtimeTalkConsultRunId: "consult-run",
     runId: "consult-run",
     runActive: true,
     stream: null,
@@ -180,23 +181,30 @@ it.each([true, false])("scopes the Working row to one run (Talk active: %s)", as
   await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(1);
 });
 
-it.each([false, true])(
-  "scopes the Working row while a prior caption awaits history (idle gap: %s)",
-  async (idleGap) => {
+it.each(["direct", "idle gap", "readback only"])(
+  "scopes the Working row while a prior caption awaits history (%s)",
+  async (scenario) => {
+    const idleGap = scenario !== "direct";
+    const readbackOnly = scenario === "readback only";
     await page.viewport(1440, 900);
     fixture = createComposerContainer();
     fixture.style.cssText = "display:block;height:900px;width:100%";
     document.body.append(fixture);
     const prior = { role: "assistant", content: "Prior answer.", __openclaw: { id: "prior" } };
     const props = createChatProps({
-      transcript: createChatTranscript(() => "talk-pending", { canFollowEnd: () => true }),
-      paneId: "talk-pending",
+      transcript: createChatTranscript(() => `talk-pending-${scenario}`, {
+        canFollowEnd: () => true,
+      }),
+      paneId: `talk-pending-${scenario}`,
       realtimeTalkActive: true,
+      realtimeTalkConsultRunId: "consult-run",
       runId: "consult-run",
       runActive: true,
       stream: null,
       streamStartedAt: Date.now(),
-      messages: [prior],
+      messages: readbackOnly
+        ? [{ role: "user", content: "Fetch the news.", __openclaw: { id: "voice:call:1" } }, prior]
+        : [prior],
       readRealtimeTalkConversation: () => [
         {
           id: "rt-1",
@@ -210,7 +218,7 @@ it.each([false, true])(
     const groups = () =>
       fixture!.querySelectorAll(".chat-group.assistant:not(.agent-chat__voice-turn)").length;
     renderChatPropsInto(fixture, props);
-    await expect.poll(groups).toBe(2);
+    await expect.poll(groups).toBe(readbackOnly ? 1 : 2);
     if (idleGap) {
       props.runId = null;
       props.runActive = false;
@@ -226,6 +234,7 @@ it.each([false, true])(
         },
       ];
       renderChatPropsInto(fixture, props);
+      await expect.poll(() => fixture!.textContent).toContain("Checking.");
       await expect.poll(groups).toBe(1);
       props.runActive = true;
     }
@@ -244,6 +253,8 @@ it.each([false, true])(
     props.readRealtimeTalkConversation = () => [
       { id: "rt-2", role: "user", text: "Next question.", isStreaming: true },
     ];
+    props.runId = "next-consult";
+    props.realtimeTalkConsultRunId = "next-consult";
     renderChatPropsInto(fixture, props);
     await expect.poll(groups).toBe(2);
   },

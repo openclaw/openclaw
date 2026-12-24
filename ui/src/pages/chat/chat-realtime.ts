@@ -50,6 +50,7 @@ export type ChatRealtimeView = {
 };
 
 type ChatRealtimeSnapshot = {
+  realtimeTalkConsultRunId: string | null;
   realtimeTalkUseSystemDefault: (() => Promise<void>) | null;
   realtimeTalkSession: RealtimeTalkSession | null;
   realtimeTalkVoiceController: RealtimeTalkVoiceSelection | null;
@@ -60,6 +61,7 @@ type ChatRealtimeSnapshot = {
 function idleTalkState() {
   return {
     realtimeTalkActive: false,
+    realtimeTalkConsultRunId: null,
     realtimeTalkStatus: "idle" as const,
     realtimeTalkDetail: null,
     realtimeTalkInputNotice: null,
@@ -103,10 +105,15 @@ export function createInitialChatRealtimeState(): Pick<ChatRealtimeState, "realt
 }
 
 export function adoptTalkConsultRun(
-  host: Parameters<typeof adoptStartedChatRun>[0] & { sessionKey: string },
+  host: Parameters<typeof adoptStartedChatRun>[0] &
+    Pick<ChatRealtimeState, "sessionKey" | "realtimeTalk">,
   run: { runId: string; sessionKey: string },
 ): void {
-  if (host.sessionKey === run.sessionKey && !host.chatRunId) {
+  if (host.sessionKey !== run.sessionKey || (host.chatRunId && host.chatRunId !== run.runId)) {
+    return;
+  }
+  host.realtimeTalk.update({ realtimeTalkConsultRunId: run.runId });
+  if (!host.chatRunId) {
     adoptStartedChatRun(host, run.runId, Date.now());
   }
 }

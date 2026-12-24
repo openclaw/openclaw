@@ -5,6 +5,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createApplicationTheme } from "../../app/bootstrap-theme.ts";
 import { createGatewayStoreTestStore } from "../../app/gateway-store.test-support.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import * as chunkLoader from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -284,6 +285,17 @@ it("points a sign-in without voice to its provider's API key", async () => {
     expect(onOpenModelProvider).toHaveBeenCalledWith(expect.anything(), "main", "openai"),
   );
   expect(onToggleRealtimeTalk).not.toHaveBeenCalled();
+});
+
+it("offers a reload when the microphone picker module cannot load", async () => {
+  const v = await mountPicker({ realtimeTalkActive: true, realtimeTalkStatus: "listening" });
+  const load = vi
+    .spyOn(chunkLoader, "retryControlUiImport")
+    .mockRejectedValue(new Error("chunk unavailable"));
+  onTestFinished(() => load.mockRestore());
+  await v.open();
+  await expectEventually(() => v.part("alert")?.textContent?.trim(), t("lazyView.staleSubtitle"));
+  expect(discover).not.toHaveBeenCalled();
 });
 
 it.each([
