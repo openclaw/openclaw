@@ -165,7 +165,9 @@ export type SqliteDatabaseAdmissionKey<T> = {
   writer?: "host" | "connection";
   mapCapacity?: number;
 };
-export type SqliteDatabaseAdmissionLocation = { identity: string; canonicalPath: string };
+export type SqliteDatabaseAdmissionLocation =
+  | { identity: string; canonicalPath: string; retire?: never }
+  | { identity: string; retire: true; requireSoleDescriptor?: boolean };
 export type SqliteDatabaseAdmissionExchange = (
   admissions: SqliteDatabaseAdmissions,
   location?: string,
@@ -600,15 +602,8 @@ export class SqliteDatabaseAdmissionRegistry {
 
   retireDescriptor(identity: string, options: { requireSoleDescriptor?: boolean }): boolean {
     const record = this.records.get(identity);
-    const owner = this.descriptors.get(identity) ?? record;
-    if (
-      !owner?.racingDescriptor ||
-      !closeSqliteAdmissionDescriptors(
-        { descriptor: owner.descriptor, racingDescriptor: owner.racingDescriptor },
-        identity,
-        options,
-      )
-    ) {
+    const owner = this.descriptors.get(identity);
+    if (!owner || !closeSqliteAdmissionDescriptors(owner, identity, options)) {
       return false;
     }
     if (record) {

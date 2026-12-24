@@ -54,6 +54,7 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "test/e2e/bombadil/notifications.ts!",
   "test/e2e/bombadil/no-internal-ids.js!",
   "test/e2e/qa-lab/plugins/whatsapp-contact-followups.proof.mjs!",
+  "test/e2e/qa-lab/plugins/zalouser-blockquote.gateway-proof.ts!",
   // The isolated live steering launcher is invoked directly by its documented command.
   "test/helpers/run-quiet-steering-live.mts!",
   // The PR artifact Vitest suite launches this standalone Node regression by path.
@@ -87,6 +88,8 @@ const ROOT_TEST_ENTRY_GLOBS = [
   "src/plugins/plugin-module-generation.bun.test-support.ts!",
   // The deprecated-import test launches this isolated SDK caller by path.
   "src/plugins/plugin-sdk-deprecated-member.test-support.ts!",
+  "src/infra/process-clock.bun.test-support.ts!",
+  "src/infra/sqlite-source-fence.bun.test-support.ts!",
   // The existing-store Bun regression launches this source fixture directly by path.
   "src/infra/sqlite-existing-database.bun.test-support.ts!",
   // The prepared-workspace test preloads this helper in its Node child and workers.

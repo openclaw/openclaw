@@ -9,7 +9,8 @@ import {
   translateSandboxMountSources,
 } from "./docker-mount-source.js";
 
-vi.mock("node:fs", () => ({
+vi.mock("node:fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs")>()),
   default: {
     readFileSync: vi.fn(),
     readlinkSync: vi.fn(),
@@ -76,6 +77,20 @@ describe("Docker source namespace", () => {
     expect(second).toBe(first);
     expect(execContainer).toHaveBeenCalledTimes(2);
     expect(vi.mocked(execContainer).mock.calls[0]?.[1][4]).toContain("{{json .ID}}");
+  });
+
+  it("sets standalone script mode inside docker exec", async () => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    await resolveNamespace();
+    expect(vi.mocked(execContainer).mock.calls[1]?.[1]).toEqual([
+      "exec",
+      "--env",
+      "BUN_BE_BUN=1",
+      id,
+      process.execPath,
+      "-e",
+      expect.any(String),
+    ]);
   });
 
   it("uses a mountinfo container ID when the hostname is not a Docker name", async () => {

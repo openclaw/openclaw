@@ -31,6 +31,7 @@ import { formatLine } from "./output.js";
 import { execSchtasks } from "./schtasks-exec.js";
 import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
 import {
+  hasOrphanedGatewayStartupEntry,
   readScheduledTaskCommand,
   readStartupEntryCommand,
   resolveStartupEntryPaths,
@@ -373,6 +374,22 @@ export async function resolveFallbackRuntime(
     installedCommand === undefined
       ? await readScheduledTaskCommand(env).catch(ignoreNonCleanupCommandError)
       : installedCommand;
+  if (
+    !command &&
+    mode !== "observe" &&
+    shouldManageGatewayListenerPort(env) &&
+    !isUpdateOwnedGatewayServiceCommand() &&
+    (await hasOrphanedGatewayStartupEntry(env))
+  ) {
+    const owner = await readActiveGatewayLockIdentity({
+      env,
+      includeEmbedded: true,
+      requireInspection: true,
+    });
+    return owner
+      ? unknownRuntime("The previous Gateway owner has not been verified stopped.")
+      : { status: "stopped" };
+  }
   const port = resolveScheduledTaskCommandPort(env, command);
   if (!port) {
     return unknownRuntime(

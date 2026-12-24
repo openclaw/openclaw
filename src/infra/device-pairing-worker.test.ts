@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { afterAll, assert, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -193,6 +194,29 @@ test("keeps public list, lookup, and pending bytes while executing no host queri
   expect(unavailable).not.toHaveBeenCalled();
   expect(all).not.toHaveBeenCalled();
   expect(first).not.toHaveBeenCalled();
+});
+
+test("reloads saved device tokens after the worker stops recording a disconnect", async () => {
+  const nodeId = operator.deviceId;
+  const expectedPairingGeneration = await nodeGeneration();
+  await recordPairedNodeConnection(nodeId, 100, baseDir, expectedPairingGeneration);
+  using dispatch = vi.spyOn(Worker.prototype, "postMessage");
+  dispatch.mockImplementationOnce(function (this: Worker, ...args) {
+    dispatch.mockRestore();
+    this.postMessage(...args);
+    void this.terminate();
+  });
+  await expect(
+    recordPairedNodeDisconnection({
+      nodeId,
+      expectedPairingGeneration,
+      connectedAtMs: 100,
+      disconnectedAtMs: 200,
+      baseDir,
+    }),
+  ).rejects.toMatchObject({ code: "outcome-unknown" });
+  expect(() => getPublishedPairedDeviceBinding(nodeId, baseDir)).toThrow();
+  await expect(verifyOperator(baseDir)).resolves.toEqual({ ok: true });
 });
 
 test("reconnects without replacing paired rows or changing unrelated device fields", async () => {

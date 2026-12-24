@@ -140,6 +140,15 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
 });
 
+it("keeps the selected profile in the config repair command in text and JSON", async () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({ gateway: { port: 0 } });
+
+  const hint = "Run openclaw --profile work doctor --fix to repair the configuration.";
+  expect(await textStatus()).toContain(hint);
+  expect((await jsonStatus()).configWarnings).toContain(hint);
+});
+
 it("names the service-account write refusal and the selected root update command", async () => {
   vi.spyOn(configModule, "readSourceConfigBestEffort").mockResolvedValue({
     update: { channel: "beta", auto: { enabled: true } },
@@ -696,16 +705,15 @@ it.each([
   });
   if (state === "unsupported") {
     await updateStatus({ json: true });
-    expect(jsonResult()).toMatchObject({
-      runtimeFindings: [
-        {
-          source: "gateway-service",
-          message: expect.stringContaining(version),
-          requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
-          fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
-        },
-      ],
-    });
+    // The CLI's own Node can add a finding of its own, depending on the machine.
+    expect(jsonResult()?.runtimeFindings).toContainEqual(
+      expect.objectContaining({
+        source: "gateway-service",
+        message: expect.stringContaining(version),
+        requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
+        fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
+      }),
+    );
   }
   await updateStatus({});
   if (state === "admitted") {

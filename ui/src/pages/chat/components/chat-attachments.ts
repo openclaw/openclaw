@@ -100,7 +100,7 @@ export function chatAttachmentFromDataUrl(
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
-  options?: Pick<ChatAttachment, "recordedAudio"> & {
+  options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision"> & {
     onSettled?: (attachment?: ChatAttachment) => void;
   },
 ): number {
@@ -228,6 +228,7 @@ export function handleChatAttachmentPaste(
       options.imagesOnly ||
       !text ||
       text.length <= LARGE_PASTE_TEXT_THRESHOLD ||
+      (field && selected > 0 && field.selectionEnd < field.value.length) ||
       (props.getDraft?.() ?? props.draft ?? "").length <= selected
     ) {
       recoverDroppedTextPaste(e, text ?? "");

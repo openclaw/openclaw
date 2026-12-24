@@ -52,6 +52,7 @@ export type ServiceChildControlMessage = ServiceChildControlPayload & {
 export type ServiceChildAnchorPayload =
   | { type: "prepared" }
   | { type: "stdin-closed" }
+  | { type: "cancel-received" }
   | { type: "worker-message"; message: unknown }
   | {
       type: "ready";

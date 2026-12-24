@@ -40,7 +40,7 @@ These apply to every channel. Use the channel's id in place of `<channel>`.
 | Agent watches an ambient room but never posts   | The agent's tool profile                                                        | Room events need `message(action=send)`, which the `minimal` and `coding` profiles omit. Grant `tools.alsoAllow: ["message"]` for that agent.                                                                         |
 | Config change has no effect                     | `openclaw channels status --probe`                                              | Check [hot reload](/gateway/configuration/hot-reload) status. Restart the Gateway after service environment changes.                                                                                                  |
 | Config validation errors after edits            | `openclaw doctor`                                                               | Run `openclaw doctor --fix`.                                                                                                                                                                                          |
-| Replies arrive seconds or minutes late          | `openclaw doctor`                                                               | Run `openclaw doctor --fix`. Doctor stops verified stale local TUI clients that slow the Gateway event loop.                                                                                                          |
+| Replies arrive seconds or minutes late          | `openclaw doctor`                                                               | Run `openclaw doctor --fix`. Doctor stops stale local TUI clients that slow the Gateway.                                                                                                                              |
 
 ## After an update
 
@@ -53,13 +53,13 @@ openclaw gateway restart
 openclaw status --all
 ```
 
-`plugin load failed: dependency tree corrupted; run openclaw doctor --fix` in `openclaw status --all` means the channel is configured but its plugin could not load. `openclaw doctor --fix` clears stale plugin-runtime dependency symlinks and stale auth shadows, and `openclaw gateway restart` reloads clean state.
+`plugin load failed: dependency tree corrupted; run openclaw doctor --fix` in `openclaw status --all` means the channel is configured but its plugin could not load. Run the commands above.
 
 ## Gateway up but channel never connects
 
-If the Gateway is healthy but a channel stays stopped after repeated unclean boots, the [crash-loop breaker](/gateway/restart-recovery#safety-valves-and-observability) may be suppressing channel auto-start. Run `openclaw gateway call channels.start --params '{"channel":"<id>"}'` to start it now, or leave the Gateway running: auto-start resumes after the unclean-boot window drains.
+If the Gateway is healthy but a channel stays stopped after repeated unclean boots, the [crash-loop breaker](/gateway/restart-recovery#safety-valves-and-observability) may be suppressing channel auto-start. Run `openclaw gateway call channels.start --params '{"channel":"<id>"}'` to start it now, or leave the Gateway running and auto-start resumes later.
 
-While auto-start is suppressed and a channel account is stopped, unclaimed Gateway HTTP paths, including that channel's webhook path, return `503 Service Unavailable` with `Retry-After` instead of `404`. Providers with a `5xx` retry policy, such as Twilio's `#rp=5xx` connection override, can redeliver instead of dropping the request.
+Until then, the channel's webhook path returns `503`, so providers that retry `5xx` responses can deliver again.
 
 ## Discord
 
@@ -86,11 +86,15 @@ Reinstalling the plugin does not fix it. The Gateway's Node process runs with `-
 - `requireMention` must be under `channels.discord.guilds` or a channel entry.
 - A guild or channel `users` allowlist can block the sender.
 
-`openclaw channels status` and the Control UI warn when the effective policy is `allowlist` but no guilds are configured. If status reports a deferred configuration reload, wait for active work to finish and refresh; a channel stop/start does not apply unpublished configuration.
+`openclaw channels status` and the Control UI warn when the effective policy is `allowlist` but no guilds are configured. If status reports a deferred configuration reload, wait for active work to finish.
 
 ### Agent cannot see room history or attachments from other bots
 
-`requireMention: true` drops unmentioned messages before they become room events, so there is no backlog. Bot-authored messages and their attachments need `allowBots` (`"mentions"` is the safer setting). See [Ambient room events](/channels/ambient-room-events).
+With `requireMention: true`, unmentioned messages don't trigger [ambient room events](/channels/ambient-room-events). When someone later mentions the bot, OpenClaw can still fetch those messages from Discord.
+
+If [recent messages](/channels/discord/sessions-and-events#session-and-thread-behavior) are missing, check that the bot has **Read Message History** in that channel. `channels.discord.historyLimit` caps how many messages OpenClaw includes as context. A value of `0` turns off automatic history reads.
+
+`allowBots` controls whether other bots can trigger a response. Their messages can still appear in history. OpenClaw includes earlier attachments only if it already has a matching local copy.
 
 ### Long-running Discord turns or duplicate replies
 
@@ -99,17 +103,15 @@ Typical logs:
 - `Slow listener detected ...`
 - `stuck session: sessionKey=agent:...:discord:... state=processing ...`
 
-Discord does not time out queued agent turns; each session keeps its order until the turn completes or aborts. A message that stalls for five minutes before its turn starts is retried. After eight failed attempts OpenClaw drops it and tries to send a short failure reply asking you to try again, if access checks and the reply visibility policy allow it.
+Queued Discord turns do not time out. A message that cannot start its turn for five minutes is retried, and dropped after eight attempts, usually with a reply asking you to try again.
 
 ### Gateway metadata lookup timeout warnings
 
-OpenClaw fetches Discord `/gateway/bot` metadata before connecting. Transient failures fall back to Discord's default gateway URL. The timeout defaults to 30 seconds; `OPENCLAW_DISCORD_GATEWAY_INFO_TIMEOUT_MS` overrides it.
+OpenClaw falls back to Discord's default gateway URL, so occasional warnings are harmless. The timeout defaults to 30 seconds; `OPENCLAW_DISCORD_GATEWAY_INFO_TIMEOUT_MS` overrides it.
 
 ### Gateway READY timeout restarts
 
 OpenClaw waits 15 seconds for Discord's `READY` event at startup and 30 seconds after runtime reconnects. Multi-account setups with startup staggering can need more: set `OPENCLAW_DISCORD_READY_TIMEOUT_MS` or `OPENCLAW_DISCORD_RUNTIME_READY_TIMEOUT_MS`.
-
-Each account start logs `[account] starting account (reason: ...)`. A socket reconnect or resume does not log this line.
 
 ### Permissions audit mismatches
 
@@ -123,7 +125,7 @@ Each account start logs `[account] starting account (reason: ...)`. A socket rec
 
 ### Bot to bot loops
 
-Bot-authored messages are accepted by default under normal mention and access rules. Set `channels.discord.allowBots=false` to disable bot-triggered turns, or `"mentions"` to accept only bot messages that mention the bot. In `"mentions"` mode a reply ping alone does not count; the message needs an active native mention or a configured text mention outside Markdown code. With inbound debouncing, each standalone bot post must qualify on its own.
+Bot-authored messages are accepted by default under normal mention and access rules. Set `channels.discord.allowBots=false` to disable bot-triggered turns, or `"mentions"` to accept only bot messages that mention the bot. A reply ping alone does not count as a mention.
 
 Shared [bot loop protection](/channels/bot-loop-protection) suppresses a bot pair after 20 events in 60 seconds, for 60 seconds. Override it with `channels.discord.botLoopProtection` or `channels.discord.accounts.<account>.botLoopProtection` (`maxEventsPerWindow`, `windowSeconds`, `cooldownSeconds`).
 

@@ -97,6 +97,7 @@ export type ResolvedAgentConfig = {
   contextInjection?: AgentEntry["contextInjection"];
   bootstrapMaxChars?: AgentEntry["bootstrapMaxChars"];
   bootstrapTotalMaxChars?: AgentEntry["bootstrapTotalMaxChars"];
+  sharedAgentsDir?: AgentEntry["sharedAgentsDir"];
   sharedUserDir?: AgentEntry["sharedUserDir"];
   experimental?: AgentDefaultsConfig["experimental"];
   skills?: AgentEntry["skills"];
@@ -273,7 +274,9 @@ const SESSION_AGENT_SELECTION_CONTEXT = {
   hint: "Pass an agentId, an agent-scoped session key, or a prepared fallbackAgentId.",
 };
 
-function resolveSelectedSessionAgentId(params: SessionAgentResolutionParams): string | undefined {
+export function resolveSelectedSessionAgentId(
+  params: SessionAgentResolutionParams,
+): string | undefined {
   if (classifySessionKeyShape(params.sessionKey) === "malformed_agent") {
     throw new Error("Malformed agent session key; refusing default-agent resolution.");
   }
@@ -457,6 +460,7 @@ export function resolveAgentConfig(
     contextInjection: entry.contextInjection,
     bootstrapMaxChars: entry.bootstrapMaxChars,
     bootstrapTotalMaxChars: entry.bootstrapTotalMaxChars,
+    sharedAgentsDir: entry.sharedAgentsDir,
     sharedUserDir: entry.sharedUserDir,
     experimental: entry.experimental
       ? { ...agentDefaults?.experimental, ...entry.experimental }

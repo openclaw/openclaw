@@ -37,7 +37,10 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  resolveCompletionsReasoningField,
+} from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
 import {
@@ -262,8 +265,8 @@ export async function processCompletionsStream(
     const signature =
       delta.kind !== "thinking"
         ? undefined
-        : directMode && model.provider === "opencode-go" && delta.signature === "reasoning"
-          ? "reasoning_content"
+        : directMode
+          ? resolveCompletionsReasoningField(model.provider, delta.signature)
           : delta.signature;
     if (
       currentBlock?.type !== delta.kind ||

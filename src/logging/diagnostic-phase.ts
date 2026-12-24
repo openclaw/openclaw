@@ -5,7 +5,7 @@ import {
   type DiagnosticPhaseDetails,
   type DiagnosticPhaseSnapshot,
 } from "../infra/diagnostic-events.js";
-import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
+import { runWithMainThreadTaskStep } from "../infra/main-thread-stall.js";
 import { roundDiagnosticMetric as roundMetric } from "./diagnostic-metric.js";
 
 const RECENT_PHASE_CAPACITY = 40;
@@ -67,7 +67,7 @@ export async function withDiagnosticPhase<T>(
   };
   activePhaseStack.push(active);
   try {
-    return await runWithMainThreadTask(name, run);
+    return await runWithMainThreadTaskStep(name, run);
   } finally {
     const endedAt = Date.now();
     const durationMs = roundMetric(performance.now() - active.startedWallMs, 1);

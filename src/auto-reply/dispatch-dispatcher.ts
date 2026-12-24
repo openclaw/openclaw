@@ -1,3 +1,6 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { logVerbose } from "../globals.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { ReplyDispatchReceipt, ReplyDispatcher } from "./reply/reply-dispatcher.types.js";
@@ -41,6 +44,18 @@ export async function waitForReplyDispatcherSettlement(dispatcher: ReplyDispatch
     await Promise.all(
       Array.from(settledTasksByDispatcher.get(dispatcher) ?? [], (task) => task.settled),
     );
+  }
+}
+
+export async function runReplyDispatcherSettledTasks(dispatcher: ReplyDispatcher): Promise<void> {
+  try {
+    await dispatcher.waitForIdle();
+  } catch {}
+  await yieldToEventLoop();
+  for (const task of Array.from(settledTasksByDispatcher.get(dispatcher) ?? [])) {
+    await task.run().catch((error: unknown) => {
+      logVerbose(`reply dispatcher settled task failed: ${formatErrorMessage(error)}`);
+    });
   }
 }
 

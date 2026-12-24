@@ -1,10 +1,10 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   isCronSessionDisplayKey,
+  isPhantomSessionRow,
   isSubagentSessionRow,
   isSystemCreatedSessionRow,
 } from "../shared/session-list-visibility.js";
@@ -51,10 +51,7 @@ export function readSessionListSelectionFacts(
           : undefined,
     }),
     isSubagent: isSubagentSessionRow(key, entry),
-    isPhantom:
-      entry?.updatedAt == null &&
-      !normalizeOptionalString(entry?.sessionId) &&
-      parsedKey?.rest === "sessions",
+    isPhantom: isPhantomSessionRow(key, entry, parsedKey),
   };
 }
 

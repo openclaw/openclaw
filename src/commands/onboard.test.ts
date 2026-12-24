@@ -340,17 +340,19 @@ describe("setupWizardCommand", () => {
     );
   });
 
-  it("fails fast for invalid --reset-scope", async () => {
+  it.each(["invalid", ""])("rejects --reset-scope %j before reset", async (scope) => {
     const runtime = await runSetup({
       reset: true,
-      resetScope: "invalid" as never,
+      resetScope: scope as never,
     });
 
     expect(runtime.error).toHaveBeenCalledExactlyOnceWith(
       `Invalid --reset-scope. Use "config", "config+creds+sessions", or "full". Run ${formatCliCommand("openclaw onboard --reset --reset-scope config")} for a config-only reset.`,
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
     expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(mocks.runGuidedOnboarding).not.toHaveBeenCalled();
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
     expect(mocks.runNonInteractiveSetup).not.toHaveBeenCalled();
   });
@@ -401,6 +403,10 @@ describe("setupWizardCommand", () => {
 
   it.each([
     ["unsupported flow", { flow: "bogus" as never }, "Invalid --flow"],
+    ["empty import provider", { importFrom: "" }, "--import-from is required"],
+    ["blank import provider", { importFrom: "   ", json: true }, "--import-from is required"],
+    ["empty import source", { importSource: "" }, "--import-source"],
+    ["blank import source", { importFrom: "hermes", importSource: "   " }, "--import-source"],
     ["out-of-range Gateway port", { gatewayPort: 70_000 }, "Invalid --gateway-port"],
     ["unsupported Gateway auth", { gatewayAuth: "bogus" as never }, "Invalid --gateway-auth"],
     [
@@ -547,6 +553,23 @@ describe("setupWizardCommand", () => {
     );
     expect(mocks.handleReset).not.toHaveBeenCalled();
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { authChoice: "", nonInteractive: true },
+    { authChoice: "   ", nonInteractive: true },
+    { authChoice: "", nonInteractive: true, openaiApiKey: "o" },
+    { authChoice: "", nonInteractive: false },
+    { authChoice: "", nonInteractive: false, openaiApiKey: "o" },
+  ])("rejects blank auth choice before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining(`Auth choice "${opts.authChoice}"`),
+    );
   });
 
   it.each([
@@ -763,6 +786,27 @@ describe("setupWizardCommand", () => {
     );
   });
 
+  it.each([
+    { importFrom: "", nonInteractive: true },
+    { importFrom: "   ", nonInteractive: false },
+    { importSource: "", nonInteractive: true },
+    { importSource: "   ", nonInteractive: false },
+  ])("rejects blank import options before reset %j", async (opts) => {
+    const runtime = await runSetup({ reset: true, acceptRisk: true, json: true, ...opts });
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(mocks.readConfigFileSnapshot).not.toHaveBeenCalled();
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+  });
+
+  it("runs local setup when import flags are omitted", async () => {
+    const runtime = await runSetup({ nonInteractive: true, acceptRisk: true });
+
+    expect(runtime.exit).not.toHaveBeenCalled();
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+  });
+
   it("rejects migration import before reset because provider input is not preplanned", async () => {
     const runtime = await runSetup({
       reset: true,
@@ -782,12 +826,14 @@ describe("setupWizardCommand", () => {
   it.each([
     ["--agent-name", { agentName: "robby" }],
     ["--team", { team: true }],
+    ["--gateway-bind-display", { gatewayBindDisplay: "lan" as const }],
+    ["--team --gateway-bind-display", { team: true, gatewayBindDisplay: "lan" as const }],
     ["--skip-ui", { skipUi: true }],
     ["--suppress-gateway-token-output", { suppressGatewayTokenOutput: true }],
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
-    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime);
+    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime, expect.any(Object));
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 

@@ -5,12 +5,11 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   type ExecRequestIdentity,
+  type ExecRequestOwner,
   type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
-import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
   consumeSelectedSystemEventEntries,
-  hasSystemEventWakeCapacity,
   peekExecRequestSystemEventEntries,
 } from "../infra/system-events.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -18,7 +17,6 @@ import { forgetReleasedProcesses } from "../process/supervisor/released-processe
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import {
   removeNotifyOnExit,
-  getExecYieldResume,
   getSession,
   listExecSessionsForCancellation,
   markCancellationRequested,
@@ -28,23 +26,6 @@ import {
   waitForExecScope,
   type ProcessSession,
 } from "./bash-process-registry.js";
-
-export function isExecExitWakeQueueFull(session: ProcessSession): boolean {
-  const target = session.notifySessionTarget;
-  if (!target?.sessionKey || !target.agentId) {
-    return false;
-  }
-  // A yield can still need the queue. Only an in-place receiver bypasses it.
-  const resume = getExecYieldResume(session);
-  if (resume && (session.exitWakeAfterYield || resume.awaited.has(session))) {
-    return false;
-  }
-  const key = resolveSystemEventQueueKey(target.sessionKey, target.agentId);
-  return !hasSystemEventWakeCapacity(key, {
-    readOnly: true,
-    releasingId: session.stallNotice?.id,
-  });
-}
 
 export function isBackgroundExecCancellable(
   session: ProcessSession | undefined,
@@ -269,7 +250,7 @@ export async function stopSessionExecProcesses(
   );
 }
 
-export function captureExecRequestCancellation(
+function collectExecRequestOwners(
   target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
@@ -288,7 +269,11 @@ export function captureExecRequestCancellation(
       if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
         return [];
       }
-      return !session.exited || session.finalizing ? sessionOwners(session) : [];
+      // An exit parked behind a full wake queue has no queued event, so its removal keeps the
+      // request that started it stoppable after that turn ends.
+      return !session.exited || session.finalizing || session.notifyOnExitRemoval
+        ? sessionOwners(session)
+        : [];
     }),
     ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
     ...queued.flatMap(({ events }) =>
@@ -296,6 +281,38 @@ export function captureExecRequestCancellation(
     ),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
+  return { owners, queued, initialSessions, sessionOwners, serviceWakes };
+}
+
+export function captureExecRequestPresence() {
+  const byRun = new Map<string, ExecRequestOwner[]>();
+  for (const owner of collectExecRequestOwners({}).owners) {
+    for (const runId of owner.turnRunIds) {
+      const bucket = byRun.get(runId) ?? [];
+      bucket.push(owner);
+      byRun.set(runId, bucket);
+    }
+  }
+  return (target: ExecRequestIdentity & { runId: string }) => {
+    const candidates = byRun.get(target.runId);
+    return (
+      candidates !== undefined &&
+      (candidates.some((owner) => execRequestMatches(owner, target)) ||
+        activeExecRequestOwners(target, () => true).length > 0)
+    );
+  };
+}
+
+export function captureExecRequestCancellation(
+  target: ExecRequestSelection,
+  accept?: (identity: ExecRequestIdentity) => boolean,
+  options?: { includeIndependentServices?: boolean },
+) {
+  const { owners, queued, initialSessions, sessionOwners, serviceWakes } = collectExecRequestOwners(
+    target,
+    accept,
+    options,
+  );
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);

@@ -15,6 +15,7 @@ export type OpenClawStateLeaseOptions = {
   database: OpenClawStateLeaseDatabase;
   leaseMs: number;
   waitMs: number;
+  onHeld?: (elapsedMs: number) => void;
   signal?: AbortSignal;
   prepareDatabase?: boolean;
   heartbeat?: "worker";

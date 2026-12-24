@@ -9,7 +9,11 @@ import type {
 } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type { ExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  matchesExecRequestTurn,
+  readExecRequestOwners,
+  type ExecRequestOwner,
+} from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -95,6 +99,7 @@ export interface ProcessSession {
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
+  parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
   yieldWaiterRunId?: string;
   yieldWakeListeners?: Set<(adopted: boolean) => void>;
@@ -102,6 +107,7 @@ export interface ProcessSession {
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   exitNotified?: boolean;
+  exitNoticeStored?: boolean;
   terminalPollObserved?: boolean;
   notifyOnExitRemoval?: NotifyOnExitRemoval;
   child?: ChildProcessWithoutNullStreams;
@@ -266,6 +272,16 @@ export function listYieldAwaitableExecs(chat: ExecChat | undefined): ProcessSess
           session.notifyOnExit === true &&
           session.notifyOnExitEmptySuccess === true &&
           session.notifySessionTarget !== undefined)),
+  );
+}
+
+export function listRunningYieldedCommands(
+  chat: ExecChat,
+  matches: (session: ProcessSession) => boolean,
+): ProcessSession[] {
+  return listYieldAwaitableExecs(chat).filter(
+    (session) =>
+      session.resumesYieldedRun === true && !session.independentService && matches(session),
   );
 }
 
@@ -882,8 +898,50 @@ function pruneFinishedSessions(): void {
   scheduleSweeper();
 }
 
+export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
+  if (!owner.identity.runId || owner.signal.aborted) {
+    return false;
+  }
+  return [...runningSessions.values(), ...finishedSessions.values()].some((session) => {
+    const owners = readExecRequestOwners(session);
+    return (
+      owners?.length === 1 &&
+      owners[0] === owner &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId: owner.identity.runId }) &&
+      session.backgrounded &&
+      !session.independentService &&
+      !session.durable &&
+      session.resumesYieldedRun === undefined &&
+      !session.requiredSubagentHandoff &&
+      !session.cancellationRequested &&
+      !session.requestCancelled &&
+      !session.terminalPollObserved &&
+      !session.cleanupUncertain &&
+      !session.finalizationFailed &&
+      !owner.signal.aborted &&
+      ((!session.exited && hasExitWake(session)) ||
+        (session.exited &&
+          (session.notifyOnExitRemoval !== undefined ||
+            (session.finalizing === true && hasExitWake(session)))))
+    );
+  });
+}
+
 export function listRunningSessions() {
   return Array.from(runningSessions.values()).filter((s) => s.backgrounded);
+}
+
+export function hasRunningCommandFromRun(runId: string): boolean {
+  for (const session of runningSessions.values()) {
+    if (
+      session.backgrounded &&
+      !session.independentService &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function listFinishedSessions() {
@@ -960,7 +1018,7 @@ function scheduleSweeper() {
     observeDurableProcesses &&
     [...activeExecSessions.values()].some(({ session }) => session.durable)
   ) {
-    nextExpiration = Math.min(nextExpiration, now + 5_000);
+    nextExpiration = Math.min(nextExpiration, now + 250);
   }
   if (!Number.isFinite(nextExpiration)) {
     stopSweeper();

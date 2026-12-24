@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
@@ -8,6 +8,7 @@ import type { SelectPicker } from "../../components/select-picker.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { loginOption } from "../../test-helpers/model-providers.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
@@ -46,11 +47,7 @@ function createProviderAddHarness() {
   return harness;
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage agent scope", () => {
   it("recovers a failed preload provider usage result on the next page activation", async () => {
@@ -918,6 +915,7 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     const data = createApiKeyProviderData();
     const connectProfile = "openai:studio";
+    data.authStatus!.sharedApiKeyProviders = ["openai"];
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (method) =>
       method === "models.authSetApiKey" ? { profileId: connectProfile } : original(method),
@@ -948,7 +946,11 @@ describe("ModelProvidersPage agent scope", () => {
     await page.updateComplete;
     expect(page.querySelector(editor)).toBeNull();
     publishRouteData(page, data);
-    await waitForSolid(() => expect(page.querySelector(editor)?.textContent).toContain("Studio"));
+    await waitForSolid(() =>
+      expect(page.querySelector(editor)?.textContent).toContain(
+        "Replace the API key for Studio · Only for Main",
+      ),
+    );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>(`${editor} button.primary`)!.click();

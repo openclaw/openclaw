@@ -1,15 +1,19 @@
-import { sql } from "kysely";
+import { type Compilable, sql } from "kysely";
 import {
   readClosedTranscriptTurnInDatabase,
   type ClosedTranscriptTurnReadResult,
 } from "../../config/sessions/session-accessor.transcript-range.worker.js";
-import type { TranscriptTurnBoundary } from "../../config/sessions/transcript-entry-anchor.js";
+import {
+  storedTranscriptTurnAnchors,
+  type TranscriptTurnBoundary,
+} from "../../config/sessions/transcript-entry-anchor.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import { ensureContextEngineTurnOutboxSchema } from "../../state/openclaw-agent-context-engine-turn-outbox-schema.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -49,6 +53,11 @@ function outboxDb(database: ContextEngineTurnOutboxConnection) {
   return getNodeSqliteKysely<ContextEngineTurnOutboxDatabase>(database.db);
 }
 
+function executeOutboxWrite<Row>(db: EngineConnection, query: Compilable<Row>) {
+  // Outbox rows share the agent database with transcripts. Keep schema work outside this scope.
+  return withSqliteDatabaseWriteScope(db, [], () => executeSqliteQuerySync(db, query));
+}
+
 function assertMatchingOutboxOwner(
   existing: { engine_id: string; owner_plugin_id: string | null },
   params: ContextEngineTurnOutboxFilter,
@@ -68,13 +77,11 @@ function writeContextEngineTurnOutboxPayload(
     payload: ContextEngineTurnOutboxPayload;
   },
 ): void {
+  const payload = storedTranscriptTurnAnchors(params.payload);
   const db = outboxDb(params.database);
-  const admission =
-    params.payload.state === "admitted"
-      ? params.payload.admission
-      : params.payload.boundary.admission;
+  const admission = payload.state === "admitted" ? payload.admission : payload.boundary.admission;
   const advancementKey = admission.logicalTurnId;
-  let payloadJson = JSON.stringify(params.payload);
+  let payloadJson = JSON.stringify(payload);
   const existing = executeSqliteQueryTakeFirstSync(
     params.database.db,
     db
@@ -87,21 +94,21 @@ function writeContextEngineTurnOutboxPayload(
     // SAFETY: This module's typed writers own the persisted outbox payload union.
     const existingPayload = JSON.parse(existing.payload_json) as ContextEngineTurnOutboxPayload;
     const transitionMatches =
-      (params.payload.state === "accepted" &&
+      (payload.state === "accepted" &&
         existingPayload.state === "admitted" &&
         existingPayload.admission.entryId === admission.entryId) ||
-      ((params.payload.state === "blocked" || params.payload.state === "ready") &&
+      ((payload.state === "blocked" || payload.state === "ready") &&
         existingPayload.state === "accepted" &&
         existingPayload.boundary.admission.entryId === admission.entryId &&
-        existingPayload.boundary.terminal.entryId === params.payload.boundary.terminal.entryId);
+        existingPayload.boundary.terminal.entryId === payload.boundary.terminal.entryId);
     if (transitionMatches) {
-      if (params.payload.state === "ready" && existingPayload.state === "accepted") {
+      if (payload.state === "ready" && existingPayload.state === "accepted") {
         payloadJson = JSON.stringify({
-          ...params.payload,
+          ...payload,
           operatorSource: existingPayload.operatorSource,
         });
       }
-      executeSqliteQuerySync(
+      executeOutboxWrite(
         params.database.db,
         db
           .updateTable("context_engine_turn_outbox")
@@ -110,7 +117,7 @@ function writeContextEngineTurnOutboxPayload(
             last_attempt_at: null,
             last_error: null,
             payload_json: payloadJson,
-            payload_state: params.payload.state,
+            payload_state: payload.state,
           })
           .where("advancement_key", "=", advancementKey),
       );
@@ -121,7 +128,7 @@ function writeContextEngineTurnOutboxPayload(
     }
     return;
   }
-  executeSqliteQuerySync(
+  executeOutboxWrite(
     params.database.db,
     db
       .insertInto("context_engine_turn_outbox")
@@ -131,7 +138,7 @@ function writeContextEngineTurnOutboxPayload(
         owner_plugin_id: params.ownerPluginId ?? null,
         session_id: admission.sessionId,
         payload_json: payloadJson,
-        payload_state: params.payload.state,
+        payload_state: payload.state,
         created_at: Date.now(),
         last_attempt_at: null,
         last_error: null,
@@ -193,7 +200,7 @@ function blockContextEngineTurnIntent(
 
 function discardContextEngineTurnIntent(params: OutboxKernelParams<"discardIntent">): boolean {
   const db = outboxDb(params.database);
-  const result = executeSqliteQuerySync(
+  const result = executeOutboxWrite(
     params.database.db,
     db
       .deleteFrom("context_engine_turn_outbox")
@@ -324,7 +331,7 @@ function completeContextEngineTurn(
   database: ContextEngineTurnOutboxConnection,
   advancementKey: string,
 ): void {
-  executeSqliteQuerySync(
+  executeOutboxWrite(
     database.db,
     outboxDb(database)
       .deleteFrom("context_engine_turn_outbox")
@@ -338,7 +345,7 @@ function recordContextEngineTurnFailure(
   message: string,
   attemptedAt: number,
 ): void {
-  executeSqliteQuerySync(
+  executeOutboxWrite(
     database.db,
     outboxDb(database)
       .updateTable("context_engine_turn_outbox")

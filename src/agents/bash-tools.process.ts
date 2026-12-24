@@ -12,11 +12,7 @@ import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.j
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import {
-  cancelBackgroundExecSession,
-  isConfirmedRequestedStop,
-  isExecExitWakeQueueFull,
-} from "./bash-process-control.js";
+import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -36,7 +32,6 @@ import {
 import { createProcessToolScope } from "./bash-process-scope.js";
 import { describeProcessTool } from "./bash-tools.descriptions.js";
 import {
-  EXEC_BUSY_WAKE_FOLLOW_UP,
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   renderExecDroppedOutputNote,
   appendExecTimeoutRetryGuidance,
@@ -44,6 +39,7 @@ import {
   hasExitWake,
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
+import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -82,11 +78,6 @@ const DEFAULT_LOG_TAIL_LINES = 200;
 const DEFAULT_INPUT_WAIT_IDLE_MS = 15_000;
 const MIN_INPUT_WAIT_IDLE_MS = 1_000;
 const MAX_INPUT_WAIT_IDLE_MS = 10 * 60 * 1000;
-const PROCESS_TOOL_ACTIONS = (
-  processSchema.properties.action as typeof processSchema.properties.action & {
-    enum: readonly string[];
-  }
-).enum;
 type ProcessToolAction = (typeof PROCESS_TOOL_ACTIONS)[number];
 const pollScopeByAssistantMessage = new WeakMap<object, object>();
 
@@ -383,7 +374,7 @@ export function createProcessTool(
       const action = (args as { action?: unknown }).action;
       if (!PROCESS_TOOL_ACTIONS.includes(action as ProcessToolAction)) {
         return failText(
-          `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}`,
+          `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}. ${PROCESS_ACTION_GUIDANCE}`,
         );
       }
       if (defaults?.readOnly && !isProcessObservationAction(args)) {
@@ -530,7 +521,7 @@ export function createProcessTool(
             if (signal?.reason instanceof ToolInterruptedByUser) {
               return runningSessionResult(
                 scopedSession,
-                `Poll ended early for a new message. Background process ${sessionId} keeps running; use process poll to check it or process kill to stop it.`,
+                `Poll ended early for a new message. Background process ${sessionId} keeps running; poll this session again to check it, or kill it to stop it.`,
               );
             }
             if (signal?.aborted) {
@@ -558,15 +549,11 @@ export function createProcessTool(
             !defaults?.scopeKey || scopedSession.scopeKey === defaults.scopeKey;
           const exitWake =
             hasNewOutput || !wakesThisSession ? undefined : describeExitWake(scopedSession);
-          const repeated = poll && poll.emptyPolls >= 2;
-          const count = repeated ? ` Nothing new in ${poll.emptyPolls} polls in a row.` : "";
           const exitWakeHint = !exitWake
             ? ""
-            : isExecExitWakeQueueFull(scopedSession)
-              ? `${count} ${EXEC_BUSY_WAKE_FOLLOW_UP}`
-              : repeated
-                ? `${count} ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
-                : ` ${exitWake} instead of polling.`;
+            : poll && poll.emptyPolls >= 2
+              ? ` Nothing new in ${poll.emptyPolls} polls in a row. ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
+              : ` ${exitWake} instead of polling.`;
           const text =
             aggregateOutputNote +
             retainedOutputNote +
@@ -698,8 +685,10 @@ export function createProcessTool(
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
             return runningSessionResult(scopedSession, text);
           }
-          let payload = inputAction === "submit" ? "\r" : (params.data ?? "");
-          if (inputAction === "paste") {
+          let payload = params.data ?? "";
+          if (inputAction === "submit") {
+            payload = stdin.terminalName === undefined ? "\n" : "\r";
+          } else if (inputAction === "paste") {
             const text = params.text ?? "";
             const bracketed =
               params.bracketed ??
@@ -720,7 +709,7 @@ export function createProcessTool(
             inputAction === "paste"
               ? `Pasted ${params.text?.length ?? 0} chars to session ${sessionId}.`
               : inputAction === "submit"
-                ? `Submitted session ${sessionId} (sent CR).`
+                ? `Submitted session ${sessionId} (sent ${payload === "\r" ? "CR" : "LF"}).`
                 : `Wrote ${Buffer.byteLength(params.data ?? "", "utf8")} bytes to session ${sessionId}${
                     params.eof ? " (stdin closed)" : ""
                   }.`;
@@ -728,8 +717,7 @@ export function createProcessTool(
         }
 
         case "kill":
-        case "clear":
-        case "remove": {
+        case "clear": {
           assertCurrent();
           if (scopedSession) {
             const controlError = sessionControlError(scopedSession);
@@ -738,32 +726,25 @@ export function createProcessTool(
             }
             if (params.action === "clear") {
               return failText(
-                `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill or remove to stop it.`,
+                `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill to stop it.`,
               );
             }
-            const removing = params.action === "remove";
             if (!cancelBackgroundExecSession(scopedSession.id)) {
               return failText(
-                `Unable to ${removing ? "remove" : "terminate"} session ${sessionId}: no active supervisor cancellation handle. Use process poll to check whether it is already exiting.`,
+                `Unable to terminate session ${sessionId}: no active supervisor cancellation handle. Poll this session to check whether it is already exiting.`,
               );
             }
             assertSelectedCurrent(scopedSession);
-            if (removing) {
-              scopedSession.backgrounded = false;
-              deleteSession(sessionId);
-            }
             resetPollRetrySuggestion(sessionId);
             return textResult(
-              removing
-                ? `Removed session ${sessionId} from the process list. Termination was requested but is not yet confirmed.`
-                : `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+              `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
               {
                 status: "completed",
                 sessionId,
                 name: deriveSessionName(scopedSession.command),
                 cancellationRequested: true,
                 terminationConfirmed: false,
-                ...(!removing ? { followUp: { action: "poll", sessionId } } : {}),
+                followUp: { action: "poll", sessionId },
               },
             );
           }
@@ -783,10 +764,7 @@ export function createProcessTool(
             resetPollRetrySuggestion(sessionId);
             assertSelectedCurrent(scopedFinished);
             deleteSession(sessionId);
-            return textResult(
-              `${params.action === "clear" ? "Cleared" : "Removed"} session ${sessionId}.`,
-              { status: "completed" },
-            );
+            return textResult(`Cleared session ${sessionId}.`, { status: "completed" });
           }
           return failText(missingProcessMessage(sessionId));
         }

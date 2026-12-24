@@ -18,6 +18,7 @@ import {
 } from "../../routing/session-key.js";
 import { readToolResultDetails } from "../tool-result-error.js";
 import { ToolInputError } from "./common.js";
+import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
@@ -71,6 +72,11 @@ export function prepareMessageSendRun(params: {
   const channel = normalizeAnyChannelId(normalizeOptionalString(args.channel));
   if (!channel || !target || !message || !params.agentId) {
     refuse("channel, target and message are required.");
+  }
+  if (getInProcessGatewayToolContext()?.startupRequiredAgentId === params.agentId) {
+    refuse(
+      "this agent can start turns only in its independent worker chats. Omit run to post without starting a turn.",
+    );
   }
   if (channel !== normalizeAnyChannelId(params.channel)) {
     refuse(`the send would not use the requested ${channel} channel.`);

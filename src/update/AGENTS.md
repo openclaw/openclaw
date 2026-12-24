@@ -79,6 +79,16 @@ not required reading.
   owners, not a new private-tree Doctor or file-swap flow.
   Owners: `src/state/state-upgrade.ts`, `src/state/state-upgrade-databases.ts`,
   `src/gateway/server-close.ts`.
+- **Keep the update window independent of stored history.** Startup after an
+  update and update-driven Doctor runs (`OPENCLAW_UPDATE_IN_PROGRESS=1`) do work
+  that scales with the change, not with database size: no whole-database copy,
+  snapshot or backup, and no full SQLite integrity check. The one exception is
+  the reader-floor recovery image below. A data repair that must scan every
+  session, decompress archives or back up a database runs only from explicit
+  `openclaw doctor`. A full copy of a 124 GB agent database once kept a team
+  Gateway down for 7 minutes, so judge startup work on the largest real store,
+  not a small fixture. Owners: `src/commands/doctor-startup-migrations.ts`,
+  `src/commands/doctor-session-transcripts.ts`.
 - **Publish recovery before mutation.** Before a reader-floor increase or
   repaired config write, durably record independent original images and the
   complete target-owned `.restore` manifest; retries reuse originals, and

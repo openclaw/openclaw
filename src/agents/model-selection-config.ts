@@ -6,7 +6,10 @@ import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
-import { hasSessionAutoModelFallbackProvenance } from "../config/sessions/model-override-provenance.js";
+import {
+  hasSessionAutoModelFallbackProvenance,
+  type ModelOverrideProvenanceEntry,
+} from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSubagentSessionKey } from "../routing/session-key.js";
@@ -27,8 +30,16 @@ import {
   resolveConfiguredModelRef,
 } from "./model-selection-shared.js";
 
-export const NO_MODEL_CONFIGURED_MESSAGE =
-  "No model is configured. Choose one in Settings → Models, send `/model <provider/model>` in chat, or run `openclaw models set <provider/model>`.";
+const NO_MODEL_CONFIGURED_LEAD =
+  "No model is configured. Choose one in Settings → Models, send `/model <provider/model>` in chat";
+
+export function formatNoModelConfiguredMessage(
+  setModelCommand = "openclaw models set <provider/model>",
+): string {
+  return `${NO_MODEL_CONFIGURED_LEAD}, or run \`${setModelCommand}\`.`;
+}
+
+export const NO_MODEL_CONFIGURED_MESSAGE = formatNoModelConfiguredMessage();
 
 export function resolveDefaultModelForAgent(
   params: {
@@ -181,7 +192,7 @@ export function resolveAutomaticSpawnFallbacks(cfg: OpenClawConfig, agentId: str
 }
 
 export function sessionModelFallbackSelection(
-  entry: SessionEntry | undefined,
+  entry: (ModelOverrideProvenanceEntry & Pick<SessionEntry, "spawnDepth">) | undefined,
   selected?: ModelRef,
   turnModelOverride?: string,
 ) {

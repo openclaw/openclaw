@@ -180,6 +180,21 @@ final class MacOpenClawIDOperatorRoute {
         }
     }
 
+    /// Checks the claw again before a live route redials. When its identity no longer holds, the route
+    /// retires so its endpoint reports why. Before the route is live, `prepare` reports the error itself.
+    nonisolated static func recheck<T: Sendable>(
+        live: borrowing Mutex<Bool>,
+        onInvalidated: @Sendable () -> Void,
+        _ verify: @Sendable () async throws -> T) async throws -> T
+    {
+        do {
+            return try await verify()
+        } catch {
+            if error is OpenClawIDRetirementError, live.withLock({ $0 }) { onInvalidated() }
+            throw error
+        }
+    }
+
     private nonisolated static func prepare(
         enrollment: MacOpenClawIDOperatorEnrollment,
         generation: UInt64,
@@ -196,13 +211,20 @@ final class MacOpenClawIDOperatorRoute {
             try authority.check()
             let endpoint = try await OpenClawIDNodeNativeEndpoint.bind(
                 identity: credential.identity, relayURL: relayURL)
+            let isLive = Mutex(false)
             let tunnel = if let verifiedChannel = credential.verifiedChannel {
-                OpenClawIDNodeTunnel(endpoint: endpoint, verifiedChannel: verifiedChannel, relayURL: relayURL)
+                OpenClawIDNodeTunnel(
+                    endpoint: endpoint,
+                    verifiedChannel: {
+                        try await Self.recheck(live: isLive, onInvalidated: onInvalidated, verifiedChannel)
+                    },
+                    relayURL: relayURL)
             } else {
                 OpenClawIDNodeTunnel(
                     endpoint: endpoint,
                     verifiedServerKey: {
-                        let refreshed = try await credential.verifiedTarget()
+                        let refreshed = try await Self.recheck(
+                            live: isLive, onInvalidated: onInvalidated, credential.verifiedTarget)
                         guard refreshed.relayURL == relayURL else {
                             onInvalidated()
                             throw OpenClawIDNodeTransportError.closed
@@ -235,6 +257,7 @@ final class MacOpenClawIDOperatorRoute {
                     dashboardURL: proxy.baseURL,
                     dashboardCookie: proxy.cookie,
                     tunnel: tunnel)
+                isLive.withLock { $0 = true }
                 return (live, Resources(tunnel: tunnel, proxy: proxy, credential: credential))
             } catch {
                 await tunnel.shutdown()

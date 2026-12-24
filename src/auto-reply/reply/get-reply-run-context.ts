@@ -20,9 +20,9 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawn
 import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
-import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
 import {
   normalizeMediaFacts,
   resolveMediaFactKind,
@@ -254,13 +254,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const shouldInjectGroupIntro = Boolean(
     isGroupChat && (isFirstTurnInSession || sessionEntry?.groupActivationNeedsSystemIntro),
   );
+  const event = opts?.internalEventExecution;
+  const recoveredUnansweredExec =
+    event?.execSourceRunId &&
+    !event.execRequestOwners?.length &&
+    sessionEntry?.suppressErrorNotice &&
+    (sessionEntry.status === "failed" || sessionEntry.status === "timeout") &&
+    matchesExecRequestTurn({ runId: sessionEntry.lastRunId }, { runId: event.execSourceRunId });
   const terminalReplyExpectation =
     opts?.replyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: promptSessionCtx,
-      cfg,
-      scheduledAutomation: opts?.scheduledAutomation !== undefined,
-    });
+    (recoveredUnansweredExec
+      ? "result-required"
+      : resolveSourceReplyExpectation({
+          ctx: promptSessionCtx,
+          cfg,
+          scheduledAutomation: opts?.scheduledAutomation !== undefined,
+        }));
   const isStableGroupChat =
     stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
   const stableGroup = !isStableGroupChat
@@ -422,20 +431,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     opts.replyOperation?.abortSignal.throwIfAborted();
     opts.internalEventExecution?.assertCurrent?.();
     opts.scheduledAutomation.assertCurrent();
-    if (!sessionKey) {
-      throw new Error("A scheduled session turn requires its admitted session key");
-    }
-    const ownershipError = resolveCronSessionWorkspaceOwnershipError({
-      cfg,
-      agentId,
-      sessionKey,
-      admissionSource: opts.scheduledAutomation.admissionSource,
-      ownerSessionKey: opts.scheduledAutomation.job.owner?.sessionKey,
-      hasWorkspaceBinding: Boolean(sessionWorkspaceOverride || sessionEntry?.worktree),
-    });
-    if (ownershipError) {
-      throw new Error(ownershipError);
-    }
   }
   const workspaceDir = sessionWorkspaceOverride ?? configuredWorkspaceDir;
   const bareResetPromptState =
@@ -670,6 +665,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             : fragment,
         ),
       };
+    }
+    if (params.workspaceNotice) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        { kind: "runtime-instruction", text: params.workspaceNotice },
+      ]);
     }
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [

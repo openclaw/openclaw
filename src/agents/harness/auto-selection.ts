@@ -21,3 +21,17 @@ export function resolveAgentHarnessAutoSelectionHint(params: {
       providerIds.length === 0 ? "harness is explicit-only" : "provider is not auto-selectable",
   };
 }
+
+export function isNativeModelProviderOwner(
+  harness: Pick<AgentHarness, "authBootstrap" | "autoSelection" | "modelCatalogProviderIds">,
+  provider: string,
+): boolean {
+  const normalized = normalizeProviderId(provider);
+  return (
+    harness.authBootstrap === "harness" &&
+    harness.autoSelection !== undefined &&
+    harness.modelCatalogProviderIds?.some((id) => normalizeProviderId(id) === normalized) ===
+      true &&
+    resolveAgentHarnessAutoSelectionHint({ harness, provider }) === undefined
+  );
+}

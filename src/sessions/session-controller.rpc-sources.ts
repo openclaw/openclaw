@@ -433,6 +433,7 @@ export function initializeRpcSourceTiming(
     timeoutMs: number;
     now?: number;
     expiresAtMs?: number;
+    fixedDeadline?: boolean;
     onQueueTimeout?: () => void;
   },
 ): void {
@@ -475,7 +476,7 @@ export function initializeRpcSourceTiming(
     return;
   }
   const unregisterDeadline = registerAgentRunDeadlineRenewer(runId, () => {
-    if (!canStartRpcSource(ref) || timing.startedAtMs === undefined) {
+    if (params.fixedDeadline || !canStartRpcSource(ref) || timing.startedAtMs === undefined) {
       return false;
     }
     const renewedAt = Date.now();

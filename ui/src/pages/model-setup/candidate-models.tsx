@@ -16,15 +16,17 @@ function candidateStatus(candidate: Candidate): string {
   if (candidate.modelTarget === "utility") {
     return t("modelSetup.utility.role");
   }
-  const status = candidate.kind.startsWith("saved-auth:")
-    ? "detected"
-    : candidate.recommended
-      ? "recommended"
-      : candidate.credentials === undefined
-        ? "detected"
-        : candidate.credentials
-          ? "credentialsReady"
-          : "signInNeeded";
+  const saved = candidate.kind.startsWith("saved-auth:");
+  const status =
+    saved && candidate.credentials !== false
+      ? "detected"
+      : candidate.recommended
+        ? "recommended"
+        : candidate.credentials === undefined
+          ? "detected"
+          : candidate.credentials
+            ? "credentialsReady"
+            : "signInNeeded";
   return t(`modelSetup.candidates.${status}`);
 }
 

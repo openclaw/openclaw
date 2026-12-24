@@ -159,6 +159,44 @@ describe("registered id commands", () => {
     },
   );
 
+  it.each([
+    [null, "Remote access isn't set up."],
+    ["v2", "Remote access setup isn't finished."],
+  ])("says what is left to set up when the active protocol is %s", async (active, message) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      status: { state: "standby", reason: "checking" },
+      protocol: { active, offered: "v2" },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain(message);
+    expect(output).not.toContain("starting");
+  });
+
+  it.each([
+    [{ state: "failed", reason: "Check the Gateway log." }, "off: Check the Gateway log."],
+    [
+      { state: "unconfigured", missing: ["relayUrl", "issuerUrl"] },
+      "Set gateway.openclawId.relayUrl, gateway.openclawId.issuerUrl",
+    ],
+  ])("says how to fix %o", async (status, message) => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({ status, link: { linked: false } });
+    await run("status", false);
+    expect(output).toContain(message);
+  });
+
+  it("prints why remote access can't be set up", async () => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      protocol: { active: null, offered: "v2" },
+      setupProblem: "Discovery is out of date",
+      status: { state: "standby", reason: "checking" },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain("Remote access can't be set up yet: Discovery is out of date");
+    expect(output).not.toContain("choose Set up remote access");
+  });
+
   it("prints relay recovery advice from the Gateway status", async () => {
     vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
       status: {
