@@ -7,7 +7,7 @@ import minimaxPlugin from "./index.js";
 import { buildMinimaxModelDiscovery } from "./live-model-discovery.js";
 import { buildMinimaxApiModelDefinition } from "./model-definitions.js";
 import { buildMinimaxDiscoveryProvider, buildMinimaxProvider } from "./provider-catalog.js";
-import { DEEPSEEK_FLASH_THINKING_LEVELS, MINIMAX_TEXT_MODEL_ORDER } from "./provider-models.js";
+import { MINIMAX_TEXT_MODEL_ORDER } from "./provider-models.js";
 
 describe("DeepSeek-Flash MiniMax catalog", () => {
   it("keeps route-independent metadata without a thinking ladder", () => {
@@ -32,7 +32,7 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
 
     expect(
       anthropic?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels,
-    ).toEqual([...DEEPSEEK_FLASH_THINKING_LEVELS]);
+    ).toEqual(["off", "adaptive", "minimal", "low", "medium", "high"]);
     expect(
       openai?.find((model) => model.id === "DeepSeek-Flash")?.compat?.thinkingLevels,
     ).toBeUndefined();
