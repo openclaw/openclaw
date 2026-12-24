@@ -281,6 +281,7 @@ export async function planAutomaticConfigRepair(
       stateAppVersion?: string;
       targets?: readonly unknown[];
       legacySources?: boolean;
+      hasExistingDatabase?: boolean;
     };
     onAdvisory?: (message: string) => void;
   },

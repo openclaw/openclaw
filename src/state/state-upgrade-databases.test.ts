@@ -373,6 +373,26 @@ it.each([
   },
 );
 
+it("keeps a physically retained version-zero database distinct from a fresh empty catalog", async () => {
+  const root = dirs.make("state-retained-v0");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const file = path.join(root, "state", "openclaw.sqlite");
+  const empty = await discoverDatabases(root, {}, env);
+  expect(empty).toMatchObject({ targets: [], legacySources: false, hasExistingDatabase: false });
+  expect(fs.existsSync(file)).toBe(false);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("CREATE TABLE retained(value TEXT); INSERT INTO retained VALUES ('fixture')");
+  } finally {
+    db.close();
+  }
+  const before = fs.readFileSync(file);
+  const retained = await discoverDatabases(root, {}, env);
+  expect(retained).toMatchObject({ targets: [], legacySources: false, hasExistingDatabase: true });
+  expect(fs.readFileSync(file)).toEqual(before);
+});
+
 it("does not refuse an unrelated upgrade for a missing unconfigured retained registration", async () => {
   const root = dirs.make("state-boundary-missing-");
   const outside = dirs.make("state-boundary-missing-external-");

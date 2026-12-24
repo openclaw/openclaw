@@ -44,7 +44,7 @@ export async function prepareFirstConfigFetchChoice(
       () => discoverDatabases(stateDir, config, env),
       { agentDatabases: true },
     );
-    return isVerifiedFreshFetchSource(snapshot, inventory)
+    return isVerifiedFreshFetchSource(snapshot, inventory, config)
       ? completeWebFetchProviderMigration(config)
       : config;
   } catch {

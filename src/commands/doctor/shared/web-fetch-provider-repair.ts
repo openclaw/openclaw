@@ -253,7 +253,12 @@ export async function preserveLegacyWebFetchProvider(
 export async function planFreshIncludedWebFetchCompletion(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
-  state: { stateAppVersion?: string; targets: readonly unknown[]; legacySources?: boolean },
+  state: {
+    stateAppVersion?: string;
+    targets: readonly unknown[];
+    legacySources?: boolean;
+    hasExistingDatabase?: boolean;
+  },
   identity: LegacyConfigUpdatePlan["includeIdentity"],
 ): Promise<LegacyConfigUpdatePlan | undefined> {
   if (

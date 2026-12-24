@@ -106,6 +106,7 @@ export type DatabaseTarget = {
 
 export type StateUpgradeInventory = {
   targets: DatabaseTarget[];
+  hasExistingDatabase?: boolean;
   metadataRows: PluginMetadataStateRow[];
   registeredAgents: { agentId: string; path: string }[];
   legacySources?: boolean;
@@ -146,6 +147,7 @@ export async function discoverDatabases(
   const targets: DatabaseTarget[] = [];
   let metadataRows: PluginMetadataStateRow[] = [];
   let stateAppVersion: string | undefined;
+  let hasExistingDatabase = false;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
@@ -171,6 +173,7 @@ export async function discoverDatabases(
       targets.push({ kind, agentId, path: pathname, version: 0, minReader: 0, engine: "sqlite" });
       return;
     }
+    hasExistingDatabase = true;
     const inspect = (readable: string) => {
       using db = openNodeSqliteDatabase(readable, { readOnly: true });
       return runSqliteReadSnapshotSync(db, () => ({
@@ -294,6 +297,7 @@ export async function discoverDatabases(
   }
   const inventory = {
     targets,
+    hasExistingDatabase,
     metadataRows,
     stateAppVersion,
     registeredAgents,

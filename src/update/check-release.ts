@@ -122,10 +122,8 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       }
       config = projected;
     }
-    const { metadataRows, stateAppVersion, targets, legacySources } = await preflightStateUpgrade(
-      env,
-      config,
-    );
+    const { metadataRows, stateAppVersion, targets, legacySources, hasExistingDatabase } =
+      await preflightStateUpgrade(env, config);
     return await withPluginCache(createPluginCache(), async () => {
       const activateDiscovery = await prepareBundledDiscoveryMode(env, async () =>
         metadataRows.find((row) => row.state_key === "plugins.bundledDiscovery"),
@@ -140,7 +138,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
           env,
           stateAppVersion ?? null,
           (message) => warnings.push({ code: "web-fetch-provider-unverified", message }),
-          !raw && (targets.length > 0 || legacySources === true),
+          !raw && (targets.length > 0 || legacySources === true || hasExistingDatabase === true),
         );
         if (edit) {
           return refuse(edit);
