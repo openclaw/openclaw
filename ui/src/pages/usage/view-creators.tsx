@@ -9,7 +9,7 @@ import { SessionOwnerChip } from "../../components/solid/session-owner-chip.tsx"
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { formatUsageCost, formatUsageTokens } from "./metrics.ts";
+import { formatPartialCost, formatUsageTokens } from "./metrics.ts";
 import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx";
 
 type UsageCreatorGroup = NonNullable<SessionsUsageAggregates["byCreator"]>[number];
@@ -196,7 +196,7 @@ export function UsageCreators(props: UsageCreatorsProps) {
                 {formatUsageTokens(group().totals.totalTokens)}
               </td>
               <td class={{ "usage-creator-primary": props.mode === "cost" }}>
-                {formatUsageCost(group().totals.totalCost)}
+                {formatPartialCost(group().totals.totalCost, group().totals.missingCostEntries > 0)}
               </td>
               <td>{group().sessionCount}</td>
             </tr>

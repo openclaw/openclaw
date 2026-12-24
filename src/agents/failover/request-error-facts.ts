@@ -35,6 +35,7 @@ export function resolveReplyFailoverFacts(
     : undefined;
   const summary = describeFailoverError(error);
   const described = route ?? summary;
+  const provider = route?.rateLimitProvider ?? described.provider;
   const routeError = route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error;
   const rawError = routeError ?? summary.rawError ?? message;
   // Finished text is still useful for legacy copy, but cannot supply a new
@@ -72,10 +73,10 @@ export function resolveReplyFailoverFacts(
   const providerDeadline = reason === "rate_limit" || reason === "overloaded";
   const nowMs = Date.now();
   const retryAfterMs =
-    providerDeadline && described.rateLimitResetAt === undefined
-      ? route
-        ? resolveRetryAfterMs(routeError, nowMs)
-        : resolveRetryAfterMs(rawError, nowMs, error)
+    providerDeadline &&
+    !(reason === "rate_limit" && failover?.attempts?.length) &&
+    described.rateLimitResetAt === undefined
+      ? resolveRetryAfterMs(route ? routeError : rawError, nowMs, route ? undefined : error)
       : undefined;
   const rateLimitResetAt = asDateTimestampMs(
     described.rateLimitResetAt ??
@@ -90,8 +91,9 @@ export function resolveReplyFailoverFacts(
   return {
     rateLimitResetAt,
     specificProviderAccessFailure,
+    requestedAttempt: route,
     requestedAttemptObservation: route && {
-      provider: route.provider,
+      provider,
       model: route.model,
       failoverReason: route.reason,
       ...((providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns") && {
@@ -105,7 +107,7 @@ export function resolveReplyFailoverFacts(
     },
     reason: reason || undefined,
     code: described.code,
-    provider: described.provider,
+    provider,
     model: described.model,
     status,
     authMode: described.authMode,
@@ -115,6 +117,7 @@ export function resolveReplyFailoverFacts(
       (providerDeadline
         ? renderRateLimitResetCopy({
             ...described,
+            provider,
             rateLimitResetAt,
             overloaded: reason === "overloaded",
             locale: config?.ui?.prefs?.locale,

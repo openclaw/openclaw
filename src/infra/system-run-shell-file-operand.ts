@@ -42,21 +42,30 @@ export function isLookupPreservingAssignment(word: string): boolean {
 }
 
 export function hasLiteralShellWords(
-  segment: Pick<ExecCommandSegment, "raw" | "argv" | "shellWrapper">,
+  segment: Pick<ExecCommandSegment, "raw" | "argv" | "sourceArgv" | "shellWrapper">,
   shell?: { argv: string[]; executable: string },
 ): boolean {
   if (segment.shellWrapper && !hasLiteralShellWords(segment.shellWrapper)) {
     return false;
   }
+  const source = segment.sourceArgv;
+  const homeIndex =
+    source?.findIndex(
+      (word, i) => i > 0 && word.startsWith("~/") && path.isAbsolute(segment.argv[i] ?? ""),
+    ) ?? -1;
   let firstGlob = Number.POSITIVE_INFINITY;
+  let unverifiedHome = false;
   const words = splitShellArgs(segment.raw, {
     rejectShellSyntax: true,
     allowLiteralTilde: true,
+    onUnquotedTilde: (index) => {
+      unverifiedHome ||= index !== homeIndex;
+    },
     onUnquotedGlob: (index) => {
       firstGlob = Math.min(firstGlob, index);
     },
   });
-  if (!words || words.length < segment.argv.length) {
+  if (!words || unverifiedHome || words.length < segment.argv.length) {
     return false;
   }
   const offset = words.length - segment.argv.length;
@@ -77,7 +86,10 @@ export function hasLiteralShellWords(
       : segment.argv.length;
   return (
     firstGlob >= offset + count &&
-    segment.argv.every((word, index) => index >= count || word === words[offset + index])
+    segment.argv.every(
+      (word, index) =>
+        index >= count || (index === homeIndex ? source?.[index] : word) === words[offset + index],
+    )
   );
 }
 
@@ -186,6 +198,7 @@ export function hasPosixShellStartupEnvironment(params: {
   argv: string[];
   executable: string;
   env?: NodeJS.ProcessEnv;
+  parsedPayload?: boolean;
 }): boolean {
   if (!POSIX_SHELL_WRAPPERS.has(params.executable)) {
     return false;
@@ -194,7 +207,8 @@ export function hasPosixShellStartupEnvironment(params: {
     return true;
   }
   return (
-    params.argv.some((token) => /^(?:BASH_ENV|ENV)=/u.test(token.trim())) ||
+    (!params.parsedPayload &&
+      params.argv.some((token) => /^(?:BASH_ENV|ENV)=/u.test(token.trim()))) ||
     extractEnvAssignmentKeysFromDispatchWrappers(params.argv).some(
       (key) => key === "BASH_ENV" || key === "ENV",
     )
