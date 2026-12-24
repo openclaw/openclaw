@@ -485,6 +485,31 @@ describe("shared model saturation guards", () => {
     await vi.advanceTimersByTimeAsync(250);
     await expect(admitted).resolves.toBeUndefined();
   });
+  it("keeps the full hold for a provider-wide 429 from a provider that manages its own availability", async () => {
+    const model = { id: "managed-shared-limit", provider, baseUrl };
+    await asManagedProvider(async () => {
+      createProviderRateLimitRequest(model, { apiKey }).observe?.(
+        buildEmbeddedRunnerAssistant({
+          stopReason: "error",
+          errorMessage: "429 Provider-wide rate limit exceeded",
+          errorBody: JSON.stringify({ headers: { "retry-after": "120" } }),
+        }),
+      );
+    });
+    await vi.advanceTimersByTimeAsync(65_000);
+    const resetAt = Date.now() + 55_000;
+    const outcome = createProviderRateLimitRequest(model, { apiKey, maxRetryDelayMs: 100 })
+      .wait()
+      .then(
+        () => "admitted",
+        (error: unknown) => error,
+      );
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(outcome).resolves.toMatchObject({
+      reason: "rate_limit",
+      rateLimitResetAt: resetAt,
+    });
+  });
   it.each([false, true])(
     "keeps a short organization TPM hold when managesOwnAvailability is %s",
     async (declared) => {
