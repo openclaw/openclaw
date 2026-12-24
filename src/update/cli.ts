@@ -744,20 +744,16 @@ async function updateWithoutGateway(
     await beforeFirstSwitch();
   }
   const pin = opts.gitTag ?? localGitCommit(opts);
-  const { runId } = await createUpdateRunAsync({
-    trigger: "cli",
-    before: pin ? {} : { version: VERSION },
-  });
+  const before = pin ? {} : { version: VERSION };
+  const { runId } = await createUpdateRunAsync({ trigger: "cli", before });
   if (!opts.json) {
     defaultRuntime.log(`Update run: ${runId}`);
   }
   const channel =
     opts.channel ??
     opts.storedChannel ??
-    resolveEffectiveUpdateChannel({
-      currentVersion: VERSION,
-      ...(await installStatus()).status,
-    }).channel;
+    resolveEffectiveUpdateChannel({ currentVersion: VERSION, ...(await installStatus()).status })
+      .channel;
   const outcome = await runWithSignalExitAbort({ hangup: true }, (signal) =>
     prepareUpdate({
       runId,
@@ -782,8 +778,12 @@ async function updateWithoutGateway(
     return outcome.record;
   }
   if ((opts.tag || pin) && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
-    if ((await requestLocalGatewayRestart(deadline, "plugins")) === LAUNCHER_NODE_UNAVAILABLE) {
-      throw new Error("Plugin maintenance completed. Restart the Gateway with working Node.js.");
+    const reason = await requestLocalGatewayRestart(deadline, "plugins");
+    if (reason === LAUNCHER_NODE_UNAVAILABLE) {
+      const { record } = outcome;
+      const nextAction = "Plugin maintenance completed. Restart the Gateway with working Node.js.";
+      const origin = { ...record.origin, cause: "refused" as const, nextAction };
+      return { ...record, status: "failed" as const, reason, origin };
     }
   }
   return await getUpdateRunAsync(runId);

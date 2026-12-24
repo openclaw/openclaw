@@ -107,6 +107,7 @@ const prepareReply = vi.hoisted(() =>
     status: "current",
     version: "2026.11.6",
     pluginsChanged: false,
+    record: createUpdateRunRecordFixture("run-cli", { status: "skipped" }),
   })),
 );
 // mock-isolation: preparation builds a real release; this test checks only the channel it is given.
@@ -545,13 +546,42 @@ it.each(["status", "restart"] as const)(
   },
 );
 
-it("reports completed plugin maintenance when the launcher cannot restart", async () => {
-  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged: true });
+it.each([true, false])("reports a refused plugin restart (json=%s)", async (json) => {
+  const run = createUpdateRunRecordFixture("run-cli", {
+    status: "skipped",
+    phase: "finished",
+    reason: "already-current",
+    steps: [{ step: "plugins", status: "completed", detail: "Updated one plugin" }],
+  });
+  prepareReply.mockResolvedValueOnce({
+    status: "current",
+    version: VERSION,
+    pluginsChanged: true,
+    record: run,
+  });
   restartReply.mockResolvedValueOnce({ ok: false, code: "launcher-node-unavailable" });
   const finish = vi.spyOn(runWriter, "finishUpdateRunAsync");
-  await expect(
-    runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, yes: true, tag: VERSION }),
-  ).rejects.toThrow(/Plugin maintenance completed.*restart the Gateway.*working Node\.js/i);
+  const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  await runReleaseUpdateCli({ json, restart: true, runningRoot: root, tag: VERSION });
+  const recovery = expect.stringMatching(
+    /Plugin maintenance completed.*restart the Gateway.*working Node\.js/i,
+  );
+  if (json) {
+    expect(output).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        runId: run.runId,
+        status: "failed",
+        reason: "launcher-node-unavailable",
+        origin: expect.objectContaining({ cause: "refused", nextAction: recovery }),
+        steps: run.steps,
+      }),
+    );
+  } else {
+    expect(error).toHaveBeenCalledWith(recovery);
+  }
+  expect(process.exitCode).toBe(1);
+  expect(run.reason).toBe("already-current");
   expect(finish).not.toHaveBeenCalled();
 });
 
@@ -561,7 +591,12 @@ it("distinguishes completed plugin maintenance from an unconfirmed restart at ex
   const deadline = Date.now() + 5_000;
   prepareReply.mockImplementationOnce(async () => {
     vi.setSystemTime(deadline);
-    return { status: "current", version: VERSION, pluginsChanged: true };
+    return {
+      status: "current",
+      version: VERSION,
+      pluginsChanged: true,
+      record: createUpdateRunRecordFixture("run-cli", { status: "skipped" }),
+    };
   });
   await expect(
     runReleaseUpdateCli({
@@ -1551,7 +1586,12 @@ it("does not log preparation progress for --tag --json", async () => {
         steps: [{ step: "prepare:install", status: "in_progress" }],
       }),
     );
-    return { status: "current", version: VERSION, pluginsChanged: false };
+    return {
+      status: "current",
+      version: VERSION,
+      pluginsChanged: false,
+      record: createUpdateRunRecordFixture("run-cli", { status: "skipped" }),
+    };
   });
 
   await runReleaseUpdateCli({

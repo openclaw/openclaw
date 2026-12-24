@@ -100,7 +100,7 @@ export function writeUpdateChannel(channel: UpdateChannel | undefined) {
 
 export type UpdateRunOutcome =
   | { status: "pending"; record?: UpdateRunRecord }
-  | { status: "current"; version: string; pluginsChanged: boolean }
+  | { status: "current"; version: string; pluginsChanged: boolean; record: UpdateRunRecord }
   | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
 export async function prepareUpdate(params: {
@@ -166,9 +166,9 @@ export async function prepareUpdate(params: {
     }
     const pluginsChanged = await maintainPlugins(serving.root);
     params.signal?.throwIfAborted();
-    await finishRun({ status: "skipped", reason: "already-current" });
+    const record = await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
-    return { status: "current", version, pluginsChanged };
+    return { status: "current", version, pluginsChanged, record };
   };
   const fail = async (reason: string, message: string, output = "") => {
     const text = stripAnsi(output).trim();
