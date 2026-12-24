@@ -17,6 +17,11 @@ function heldCompletion() {
 }
 const workRequest = { method: "chat.send" };
 const subscribeRequest = { method: "sessions.messages.subscribe", params: { key: "session" } };
+const stopRequest = { method: "sessions.abort", params: { key: "main" } };
+const withdrawalRequest = {
+  method: "chat.abort",
+  params: { sessionKey: "main", runId: "pending", discardPendingInput: true },
+};
 const independentReads = [
   "health",
   "chat.history",
@@ -466,13 +471,115 @@ describe("Gateway request start fairness", () => {
     const subscribe = () => receive(100, subscribeRequest, false, getConfig);
     const controls = [subscribe(), ...Array.from({ length: 15 }, clear)];
     expect(controls.every(Boolean)).toBe(true);
-    expect(clear()).toBeNull();
     expect(subscribe()).toBeNull();
+    expect(receive(100, { method: "sessions.abort", params: {} }, false, getConfig)).toBeNull();
+    expect(
+      receive(
+        100,
+        { method: "sessions.abort", params: { key: "main", clearQueued: "yes" } },
+        true,
+        getConfig,
+      ),
+    ).toBeNull();
+    expect(receive(4097, withdrawalRequest, true, getConfig)).toBeNull();
+    expect(receive(100, withdrawalRequest, false, getConfig)).toBeNull();
+    const reserved = receive(4096, withdrawalRequest, true, getConfig);
+    expect(reserved).not.toBeNull();
+    expect(clear()).toBeNull();
+    expect(send()).toBeNull();
+    expect(subscribe()).toBeNull();
+    reserved?.release?.();
+    reserved?.release?.();
+    const replacement = clear();
+    expect(replacement).not.toBeNull();
+    expect(clear()).toBeNull();
     work[0]?.release?.();
     controls[0]?.release?.();
     expect(send()).not.toBeNull();
     expect(clear()).not.toBeNull();
+    replacement?.release?.();
   });
+
+  it("bounds protected browser receipts across connections before scheduler admission", () => {
+    const getConfig = () => ({});
+    const browsers = Array.from({ length: 17 }, () => {
+      const receive = createBrowserStopOrder();
+      for (let i = 0; i < 16; i++) {
+        expect(receive(100, subscribeRequest, false, getConfig)).not.toBeNull();
+      }
+      return () => receive(4096, stopRequest, true, getConfig);
+    });
+    const receipts = browsers.slice(0, 16).map((stop) => stop());
+    try {
+      expect(receipts.every(Boolean)).toBe(true);
+      expect(browsers[16]!()).toBeNull();
+      receipts[0]?.release?.();
+      const replacement = browsers[16]!();
+      expect(replacement).not.toBeNull();
+      replacement?.release?.();
+    } finally {
+      receipts.forEach((receipt) => receipt?.release?.());
+    }
+  });
+
+  it.each(["connection", "global count", "global bytes"] as const)(
+    "keeps a bounded Stop start when work and controls reach their %s limits",
+    async (limit) => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      const single = limit === "connection";
+      const byBytes = limit === "global bytes";
+      const cfg = {};
+      const tryStart = (
+        bytes: number,
+        request: typeof workRequest,
+        connId: string,
+        browserStop = false,
+      ) => {
+        const order = browserStop
+          ? createBrowserStopOrder()(bytes, request, true, () => cfg)
+          : undefined;
+        const start = scheduleGatewayRequestStart(
+          bytes,
+          request,
+          connId,
+          Promise.resolve(),
+          undefined,
+          order,
+        );
+        if (start) {
+          permissions.push(start.finally(() => order?.release?.()));
+        } else {
+          order?.release?.();
+        }
+        return start;
+      };
+      void requestStart();
+      const fill = (count: number, bytes: number, request: typeof workRequest) => {
+        for (let i = 0; i < count; i++) {
+          void requestStart(bytes, request, single ? "one" : `client-${i % 64}`);
+        }
+      };
+      fill(byBytes ? 2 : single ? 256 : 1024, byBytes ? 25 * 1024 * 1024 : 1, workRequest);
+      fill(byBytes ? 256 : single ? 16 : 1024, byBytes ? 4096 : 1, subscribeRequest);
+      const conn = single ? "one" : "other";
+      expect(tryStart(1, workRequest, conn)).toBeNull();
+      expect(tryStart(1, subscribeRequest, conn)).toBeNull();
+      expect(tryStart(1, { method: "update.status" }, conn)).toBeNull();
+      expect(tryStart(4097, withdrawalRequest, conn, true)).toBeNull();
+      expect(tryStart(100, withdrawalRequest, conn)).toBeNull();
+      expect(tryStart(4096, withdrawalRequest, conn, true)).not.toBeNull();
+      expect(tryStart(100, stopRequest, conn, true)).toBeNull();
+      if (!single) {
+        for (let i = 1; i < 16; i++) {
+          expect(tryStart(4096, stopRequest, `other-${i}`, true)).not.toBeNull();
+        }
+        expect(tryStart(1, stopRequest, "last", true)).toBeNull();
+      } else {
+        expect(tryStart(100, stopRequest, "another", true)).not.toBeNull();
+      }
+      await Promise.all(permissions);
+    },
+  );
 
   it("reserves subscription capacity while preserving FIFO order and work limits", async () => {
     vi.spyOn(performance, "now").mockReturnValue(0);

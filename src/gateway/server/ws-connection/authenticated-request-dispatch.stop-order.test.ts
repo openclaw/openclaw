@@ -121,6 +121,105 @@ it.each([
   }
 });
 
+it.each(["commit", "close", "timeout"] as const)(
+  "reclaims protected Stop admission with observers pending (%s)",
+  async (outcome) => {
+    let lifetime = new GatewayRequestEntryLifetime();
+    const harness = createDispatchTestHarness({
+      buildRequestContext: () => ({
+        requestEntryLifetime: lifetime,
+        getRuntimeConfig: () => twoAgentConfig,
+      }),
+    });
+    const client = createOperatorWsClient();
+    client.internal = { authenticatedControlUi: true };
+    const dispatch = (id: string, method: string, params: unknown, expectedProfileId?: string) =>
+      harness.dispatcher.dispatch(
+        { ...requestFrame(id, method, params), expectedProfileId },
+        client,
+      );
+    const observers = createEnteredGate();
+    const clearing = createEnteredGate();
+    const prior = "prior-clear".padEnd(4096);
+    const starts: string[] = [];
+    vi.spyOn(expectedProfile, "createExpectedProfileBinding").mockImplementation(
+      async (profile) => {
+        if (profile === "rejected") {
+          throw new Error("profile preparation failed");
+        }
+        await observers.wait();
+        return undefined;
+      },
+    );
+    handle.mockImplementation(async ({ req, respond, onSessionQueueClearApplied }) => {
+      starts.push(req.id === prior ? "clear" : req.id);
+      if (req.id === prior) {
+        await clearing.wait();
+        onSessionQueueClearApplied?.();
+      }
+      respond(true);
+    });
+    if (outcome === "timeout") {
+      vi.useFakeTimers({ now: 0, toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.spyOn(performance, "now").mockImplementation(Date.now);
+    }
+    const requests = [
+      dispatch(prior, "sessions.abort", clear),
+      dispatch(
+        "snapshot",
+        "sessions.messages.subscribe",
+        { key, includeApprovals: true },
+        "selected",
+      ),
+    ];
+    const watch = () =>
+      Array.from({ length: 16 }, (_, i) =>
+        dispatch(`observer-${i}`, "sessions.messages.subscribe", { key }),
+      );
+    try {
+      await clearing.waitForEntry(requests[0]!, "prior clear did not start");
+      const controls = watch();
+      requests.push(...controls);
+      await expect(dispatch("refused", "chat.abort", withdraw, "rejected")).rejects.toThrow(
+        "profile preparation failed",
+      );
+      const stop = dispatch("stop", "chat.abort", withdraw);
+      requests.push(stop);
+      await dispatch("excess", "sessions.abort", { key });
+      expect((await harness.awaitResponseFrame("excess")).error).toMatchObject({
+        code: "UNAVAILABLE",
+        retryable: true,
+      });
+      expect([...starts]).toEqual(["clear"]);
+      if (outcome !== "commit") {
+        if (outcome === "close") {
+          lifetime.beginClose();
+        } else {
+          await vi.advanceTimersByTimeAsync(30_000);
+        }
+        await Promise.all([stop, ...controls]);
+        expect([...starts]).toEqual(["clear"]);
+        lifetime = new GatewayRequestEntryLifetime();
+        requests.push(...watch());
+      }
+      const next = outcome === "commit" ? stop : dispatch("retry", "chat.abort", withdraw);
+      requests.push(next);
+      await dispatch("marker", "health", {});
+      expect([...starts]).toEqual(["clear", "marker"]);
+      clearing.release();
+      await next;
+      expect(starts.at(-1)).toBe(outcome === "commit" ? "stop" : "retry");
+      await dispatch("again", "sessions.abort", { key });
+      expect(starts.at(-1)).toBe("again");
+    } finally {
+      clearing.release();
+      observers.release();
+      await Promise.allSettled(requests);
+      vi.useRealTimers();
+    }
+  },
+);
+
 function bookRun(runId: string, sessionKey: string, gateway?: () => undefined) {
   const ref = createRpcSourceForTest({}, { runId, sessionKey });
   if (gateway) {

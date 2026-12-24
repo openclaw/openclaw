@@ -1,10 +1,15 @@
 import { performance } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type {
-  RequestFrame,
-  SessionsPatchParams,
+import {
+  hasNonEmptyString,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
+import {
+  type RequestFrame,
+  type SessionsPatchParams,
+  validateChatAbortParams,
+  validateSessionsAbortParams,
 } from "../../../../packages/gateway-protocol/src/index.js";
 import { getCurrentControllerEmbeddedRun } from "../../../agents/embedded-agent-runner/run-state.js";
 import { isEmbeddedRunHandleInProgress } from "../../../agents/embedded-agent-runner/runs.probes.js";
@@ -79,24 +84,20 @@ type RequestStart = {
   connection: StartConnection;
 };
 
-const workBudget: StartBudget = {
-  count: 0,
-  bytes: 0,
-  maxCount: 1024,
-  maxBytes: 50 * 1024 * 1024,
-  maxConnectionCount: 256,
-  connections: new Map(),
-};
-const controlBudget: StartBudget = {
-  count: 0,
-  bytes: 0,
-  maxCount: 1024,
-  maxBytes: 1024 * 1024,
-  maxConnectionCount: 16,
-  connections: new Map(),
-};
-const pending: RequestStart[] = [];
+function startBudget(maxCount: number, maxBytes: number, maxConnectionCount: number): StartBudget {
+  return { count: 0, bytes: 0, maxCount, maxBytes, maxConnectionCount, connections: new Map() };
+}
+
 const MAX_CONTROL_FRAME_BYTES = 4096;
+const MAX_RESERVED_STOPS = 16;
+const budgets = {
+  work: startBudget(1024, 50 * 1024 * 1024, 256),
+  control: startBudget(1024, 1024 * 1024, 16),
+  stop: startBudget(MAX_RESERVED_STOPS, MAX_RESERVED_STOPS * MAX_CONTROL_FRAME_BYTES, 1),
+};
+type BudgetKind = keyof typeof budgets;
+let reservedStopReceipts = 0;
+const pending: RequestStart[] = [];
 const MAX_STARTS_PER_TURN = 64;
 const MAX_LIVE_STOP_OWNER_CANDIDATES = 32;
 const START_WORK_BUDGET_MS = 12;
@@ -270,6 +271,27 @@ function classifyRequestStart(
           params?.includeApprovals !== true &&
           params?.initialHistory === undefined)));
   return { preparation, interrupt, priority, independentRead, control };
+}
+
+function selectStartBudget(
+  policy: ReturnType<typeof classifyRequestStart>,
+  request: Pick<RequestFrame, "method" | "params">,
+  available: (kind: BudgetKind) => boolean,
+): BudgetKind | undefined {
+  const preferred = policy.control ? "control" : "work";
+  if (available(preferred)) {
+    return preferred;
+  }
+  if (!policy.interrupt || !available("stop")) {
+    return undefined;
+  }
+  const params = request.params;
+  const eligible =
+    request.method === "sessions.abort"
+      ? validateSessionsAbortParams(params) &&
+        (hasNonEmptyString(params.key) || hasNonEmptyString(params.runId))
+      : request.method === "chat.abort" && validateChatAbortParams(params);
+  return eligible ? "stop" : undefined;
 }
 
 type BrowserRequestStart = {
@@ -575,7 +597,7 @@ function browserQueueReceipt(
 export function createBrowserStopOrder() {
   const pendingStarts = new Set<BrowserReceipt>();
   const mutations = new Set<BrowserReceipt>();
-  let pendingControls = 0;
+  const receiptCounts = { work: 0, control: 0, stop: 0 };
   let pendingObservers = 0;
   return (
     frameBytes: number,
@@ -593,11 +615,14 @@ export function createBrowserStopOrder() {
       return { policy };
     }
     policy.independentRead ||= effect === "read" || effect === "download-grants";
-    if (
-      policy.control
-        ? pendingControls >= controlBudget.maxConnectionCount
-        : pendingStarts.size - pendingControls >= workBudget.maxConnectionCount
-    ) {
+    const budget = selectStartBudget(
+      policy,
+      request,
+      (kind) =>
+        receiptCounts[kind] < budgets[kind].maxConnectionCount &&
+        (kind !== "stop" || reservedStopReceipts < MAX_RESERVED_STOPS),
+    );
+    if (!budget) {
       return null;
     }
     const stop = request.method === "sessions.abort" || request.method === "chat.abort";
@@ -692,8 +717,9 @@ export function createBrowserStopOrder() {
       dependencies.length > 0 &&
       (receipt.refreshExact !== undefined || dependencies.some((earlier) => earlier.refreshExact));
     pendingStarts.add(receipt);
-    if (policy.control) {
-      pendingControls++;
+    receiptCounts[budget]++;
+    if (budget === "stop") {
+      reservedStopReceipts++;
     }
     if (!policy.preparation && (!effect || startOnly)) {
       mutations.add(receipt);
@@ -705,8 +731,9 @@ export function createBrowserStopOrder() {
         if (effect === "messages") {
           pendingObservers--;
         }
-        if (policy.control) {
-          pendingControls--;
+        receiptCounts[budget]--;
+        if (budget === "stop") {
+          reservedStopReceipts--;
         }
         mutations.delete(receipt);
         notifyQueueChanged?.();
@@ -885,17 +912,21 @@ export function scheduleGatewayRequestStart(
     return null;
   }
   return runOutsideGatewayRootWorkAdmission(() => {
-    const { preparation, interrupt, priority, independentRead, control } =
-      browserStart?.policy ?? classifyRequestStart(frameBytes, request, false);
-    const budget = control ? controlBudget : workBudget;
-    const connection = budget.connections.get(connId);
-    if (
-      budget.count >= budget.maxCount ||
-      budget.bytes + frameBytes > budget.maxBytes ||
-      (connection && connection.count >= budget.maxConnectionCount)
-    ) {
+    const policy = browserStart?.policy ?? classifyRequestStart(frameBytes, request, false);
+    const kind = selectStartBudget(policy, request, (candidate) => {
+      const budget = budgets[candidate];
+      return (
+        budget.count < budget.maxCount &&
+        budget.bytes + frameBytes <= budget.maxBytes &&
+        (budget.connections.get(connId)?.count ?? 0) < budget.maxConnectionCount
+      );
+    });
+    if (!kind) {
       return null;
     }
+    const { preparation, interrupt, priority, independentRead } = policy;
+    const budget = budgets[kind];
+    const connection = budget.connections.get(connId);
     const { promise, resolve: grant, reject } = createDeferredCore();
     const queuedConnection = connection ?? { id: connId, count: 0 };
     budget.count++;
