@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -1503,7 +1507,8 @@ async function captureMessage(
   Object.assign(context.params, options.params);
   mockCaptureSpawn((input, captureKey) => {
     for (let i = 0; i < (options.count ?? 1); i++) {
-      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", response);
+      const current = typeof response === "function" ? response(i) : response;
+      recordToolOutcome(captureKey, "message", args, options.outcome ?? "completed", current);
     }
     input.onStdout?.("done");
   });
@@ -1549,6 +1554,56 @@ it("retains confirmed implicit reply current-target evidence", async () => {
     ],
   });
 });
+it.each([
+  { change: "rewritten", sent: ["first"], final: "third", arrives: true },
+  { change: "unchanged", sent: ["first"], final: "first", arrives: false },
+  { change: "rewritten and resent", sent: ["first", "third"], final: "third", arrives: false },
+])(
+  "delivers a repeated $change file from the final answer: $arrives",
+  async ({ sent, final, arrives }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cli-sent-media-"));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "report.txt");
+    await fs.writeFile(file, final);
+    const result = await captureMessage(
+      {
+        action: "send",
+        channel: TEST_MESSAGE_CHANNEL,
+        target: "chat123",
+        message: "Here is the report.",
+        media: file,
+      },
+      (call: number) => ({
+        ok: true,
+        details: {
+          messageDelivery: {
+            status: "settled",
+            partialDelivery: false,
+            createdThreadIds: [],
+            [Symbol.for("openclaw.messageDelivery.sentMediaDigests")]: new Map([
+              [file, `5:${createHash("sha256").update(sent[call]!).digest("hex")}`],
+            ]),
+          },
+        },
+      }),
+      { count: sent.length },
+    );
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: [{ text: "Here is the report.", mediaUrls: [file] }],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+      messageProvider: TEST_MESSAGE_CHANNEL,
+      originatingTo: "chat123",
+      messagingToolSentTexts: result.messagingToolSentTexts,
+      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+      messagingToolSentTargets: result.messagingToolSentTargets,
+    });
+    expect(replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      arrives ? [file] : [],
+    );
+  },
+);
 it("retains text and media evidence for repeated implicit sends", async () => {
   const mediaReply = { text: "implicit reply", mediaUrl: "https://example.com/implicit.png" };
   const result = await captureMessage(

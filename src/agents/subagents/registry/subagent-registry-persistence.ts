@@ -13,6 +13,7 @@ import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerOperationAdmission,
 } from "../../../infra/sqlite-worker-operation-admission.js";
+import { createSqliteWorkerTransferCollector } from "../../../infra/sqlite-worker-transfer.js";
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
 import type { SessionStateNotice } from "../../../sessions/session-state-events.kernel.js";
 import { enqueueSessionStateNotice } from "../../../sessions/session-state-notices.js";
@@ -244,21 +245,47 @@ export async function runSubagentRegistryWorkerWrite<T>(
   let acknowledged = false;
   let commitGranted = false;
   let admission: SqliteWorkerOperationAdmission | undefined;
+  let transfer: ReturnType<typeof createSqliteWorkerTransferCollector> | undefined;
+  let candidate: T | undefined;
+  const decodeCommitted = (facts: unknown): T => {
+    if (write.kind === "registry") {
+      return write.decode(facts);
+    }
+    if (!transfer) {
+      return write.decodeCommitted(facts);
+    }
+    if (
+      !commitGranted ||
+      !transfer.completed ||
+      candidate === undefined ||
+      !isRecord(facts) ||
+      facts.kind !== "requester-completion" ||
+      facts.writeId !== write.writeId ||
+      facts.transferId !== transfer.id
+    ) {
+      throw new Error("Requester completion has no matching native transfer receipt");
+    }
+    return candidate;
+  };
   try {
     return await runOpenClawStateWorkerOperation(
       context,
       async (scope) => {
-        if (write.kind !== "registry") {
-          return write.execute(scope);
+        if (write.kind === "registry") {
+          await write.execute(scope);
+        } else {
+          const reply = await write.execute(scope);
+          if (!transfer && reply !== undefined) {
+            return reply;
+          }
         }
-        await write.execute(scope);
         if (!admission?.committed) {
           throw new SqliteWorkerError(
             "Registry committed receipt is unavailable",
             "outcome-unknown",
           );
         }
-        const result = write.decode(admission.committed.facts);
+        const result = decodeCommitted(admission.committed.facts);
         acknowledged = true;
         return result;
       },
@@ -294,6 +321,28 @@ export async function runSubagentRegistryWorkerWrite<T>(
               return;
             }
             if (
+              write.kind === "requester" &&
+              phase === "transaction" &&
+              (request.stage === "transaction" || request.stage === "commit") &&
+              isRecord(facts) &&
+              facts.kind === "requester-completion" &&
+              facts.writeId === write.writeId
+            ) {
+              transfer ??= createSqliteWorkerTransferCollector("requester-completion", (value) => {
+                if (candidate !== undefined) {
+                  throw new Error("Requester completion transferred multiple receipts");
+                }
+                candidate = write.decodeCommitted(value, true);
+              });
+              transfer.accept(facts.transfer);
+              if (
+                transfer.completed !== (request.stage === "commit") ||
+                (transfer.completed && candidate === undefined)
+              ) {
+                throw new Error("Requester completion transfer did not finish at commit");
+              }
+            } else if (
+              transfer ||
               facts !== write.writeId ||
               !(
                 (phase === "waiting" && request.stage === "transaction") ||
@@ -322,9 +371,7 @@ export async function runSubagentRegistryWorkerWrite<T>(
   } catch (error) {
     if (admission?.committed) {
       try {
-        return write.kind === "registry"
-          ? write.decode(admission.committed.facts)
-          : write.decodeCommitted(admission.committed.facts);
+        return decodeCommitted(admission.committed.facts);
       } catch (receiptError) {
         throw new SubagentRegistryCommitReceiptError(receiptError);
       }
