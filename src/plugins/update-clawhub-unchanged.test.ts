@@ -114,6 +114,45 @@ async function prepareBundle(state: OpenClawTestState, latestVersion = "1.2.4") 
   return { config, installPath, entries, release };
 }
 
+it.each([undefined, "0.9.0"])(
+  "preserves the root package version for a legacy receipt with bundle version %s",
+  async (bundleVersion) => {
+    await withPluginState("clawhub-legacy-root", async (state) => {
+      const { config, installPath } = await prepareBundle(state, "1.2.5");
+      const entries = {
+        "package.json": JSON.stringify({ name: "demo", version: "1.2.4" }),
+        [bundleManifest]: JSON.stringify({
+          name: "demo",
+          version: bundleVersion,
+          skills: ["./skills"],
+        }),
+      };
+      await writeInstalledFiles(state, entries);
+      const receipt = structuredClone(config.plugins?.installs?.demo);
+      const file = path.join(installPath, bundleManifest);
+      const before = await fs.stat(file);
+      const clawhub = await import("./clawhub.js");
+      vi.spyOn(clawhub, "installPluginFromClawHub").mockResolvedValueOnce({
+        ok: false,
+        code: "clawhub_security_unavailable",
+        error: "release trust unavailable",
+      });
+      const skipped = await updateNpmInstalledPlugins({ config, dryRun: true });
+      expect(skipped.outcomes).toMatchObject([{ status: "skipped", currentVersion: "1.2.4" }]);
+      expect(skipped.changed).toBe(false);
+      expect(skipped.config.plugins?.installs?.demo).toEqual(receipt);
+      expect((await fs.stat(file)).ino).toBe(before.ino);
+      const result = await updateNpmInstalledPlugins({
+        config,
+        onCapabilityConsent: acceptCapabilities,
+      });
+      expect(result.outcomes).toMatchObject([
+        { status: "updated", currentVersion: "1.2.4", nextVersion: "1.2.5" },
+      ]);
+    });
+  },
+);
+
 it("retains a verified bundle without a package.json on repeated updates", async () => {
   await withPluginState("clawhub-retain-bundle", async (state) => {
     const bundle = await prepareBundle(state);
