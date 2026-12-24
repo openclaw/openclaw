@@ -144,6 +144,20 @@ function makeReachableBlocker(status: OpenClawIdStatusResult): string | undefine
   return status.services.loaderDomain ? undefined : t("openclawId.needsLoaderDomain");
 }
 
+const SETUP_SETTINGS: Record<string, string> = {
+  issuerUrl: "openclawId.settingIssuerUrl",
+  discoveryUrl: "openclawId.settingDiscoveryUrl",
+  loaderDomain: "openclawId.settingLoaderDomain",
+  relayUrl: "openclawId.settingRelayUrl",
+};
+
+function missingSettings(status: OpenClawIdStatusResult) {
+  const names = (status.status.missing ?? []).flatMap((key) => SETUP_SETTINGS[key] ?? []);
+  return names.length
+    ? t("openclawId.needsSettings", { settings: names.map((name) => t(name)).join(", ") })
+    : t("openclawId.needsLoaderDomain");
+}
+
 function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
   const offered =
     status.protocol?.active === null &&
@@ -155,7 +169,7 @@ function remoteSetupEntries(status: OpenClawIdStatusResult): MenuEntry[] {
   }
   const blocker =
     status.status.state === "unconfigured"
-      ? t("openclawId.needsLoaderDomain")
+      ? missingSettings(status)
       : ((status.status.state === "failed" ? status.status.reason : undefined) ??
         makeReachableBlocker(status));
   return blocker ? [statusRow("remote-setup", t("openclawId.remoteSetup"), "radio", blocker)] : [];

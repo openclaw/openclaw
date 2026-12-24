@@ -140,7 +140,9 @@ export async function tunnelTransportProblem(
     }
     if (code === TUNNEL_EXIT_UNAVAILABLE) {
       warn(`openclaw-id: ${output.trim()}`);
-      return "This OpenClaw build can't run remote access yet. Check the Gateway log for details.";
+      return output.includes("build:iroh")
+        ? "This OpenClaw build can't run remote access yet. The Gateway log says how to add it."
+        : "This OpenClaw release doesn't include remote access yet. It needs a build made from source.";
     }
     warn(`openclaw-id: transport check exited (code ${String(code)}, signal ${String(signal)})`);
   } catch (error) {
