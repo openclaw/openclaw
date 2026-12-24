@@ -104,8 +104,7 @@ above the composer. You cannot send messages until the move succeeds.
 
 While you type, the [utility model](/gateway/config-agents/models) can suggest a title
 in your language from up to 1,000 characters, without attachments. Incognito and
-slash commands skip draft naming. If you choose a personal account, a utility model
-on the same provider uses that account unless it specifies its own auth profile.
+slash commands skip draft naming.
 
 For [brief openings](/concepts/session#how-messages-are-routed), the sidebar shows
 your message until the first reply helps name the chat. If naming fails, the next
