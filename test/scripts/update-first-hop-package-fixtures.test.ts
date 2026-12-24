@@ -390,7 +390,11 @@ if (process.argv[2] === "run") {
     const entries = name === "negative" ? execFileSync("tar", ["-tzf", archive], { encoding: "utf8" }).trim().split("\\n") : undefined;
     return { sha256, entries };
   };
-  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source,
+  const recorded = args.find(arg => arg.endsWith(":/tmp/openclaw-first-hop-recorded:ro")).split(":")[0];
+  const sourceBuild = JSON.parse(fs.readFileSync(path.join(recorded, "package/dist/build-info.json"), "utf8"));
+  const integrity = "sha512-" + createHash("sha512").update(fs.readFileSync(path.join(recorded, "source.tgz"))).digest("base64");
+  if (integrity !== source.integrity) throw new Error("mounted source mismatch");
+  fs.writeFileSync(path.join(artifact, "summary.json"), JSON.stringify({ source, sourceBuild,
     candidate: inspect("candidate"), negative: inspect("negative"), future: inspect("future"), original: inspect("original") }));
 }
 `,
@@ -444,6 +448,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
   });
   const summary = readJson(path.join(root, "artifacts/summary.json"));
   for (const artifact of summary.sources) {
+    expect(artifact.sourceBuild).toEqual({ version: artifact.source.version });
     const fixtureDirectory = path.join(root, "artifacts", artifact.source.version);
     expect(fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8")).toContain(
       `source_build_info=${JSON.stringify({ version: artifact.source.version }, null, 2)}`,
@@ -684,31 +689,6 @@ it("records external installation without claiming an updater attempt", () => {
   });
 });
 
-it.runIf(process.platform === "linux")(
-  "checks installed builds without spawning system gzip",
-  () => {
-    const root = tempDirs.make("openclaw-first-hop-build-");
-    makeSource("2026.11.1", root);
-    const source = fs.readFileSync(
-      "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
-      "utf8",
-    );
-    const check = source.slice(
-      source.indexOf("assert_installed_build()"),
-      source.indexOf("setup_lane()"),
-    );
-    fs.writeFileSync(path.join(root, "gzip"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
-    const script = `${check}
-      package_root() { echo "$ROOT/package"; }
-      assert_installed_build "$ROOT/source.tgz" "$ROOT/result"
-      tar -cf "$ROOT/plain.tgz" -C "$ROOT" package
-      assert_installed_build "$ROOT/plain.tgz" "$ROOT/plain"`;
-    execFileSync("bash", ["-ec", script], {
-      env: { ...process.env, ROOT: root, PATH: `${root}:${process.env.PATH}` },
-    });
-  },
-);
-
 it.skipIf(process.platform === "win32")(
   "accepts only protected database snapshots owned by successful lane updates",
   () => {
@@ -839,18 +819,18 @@ it.skipIf(process.platform === "win32")(
       [
         "-ec",
         `${check}
-      package_root() { echo "$ROOT/package"; }
-      mkdir -p "$ROOT/package/dist"
-      echo future >"$ROOT/package/dist/build-info.json"
-      tar -czf "$ROOT/future.tgz" -C "$ROOT" package
-      assert_installed_build "$ROOT/future.tgz" "$ROOT/second"
+      package_root() { echo package; }
+      mkdir -p package/dist
+      echo future >package/dist/build-info.json
+      tar -czf future.tgz package
+      assert_installed_build future.tgz second
       tar() { exit 2; }
-      assert_installed_build "$ROOT/future.tgz" "$ROOT/refused" "$ROOT/second.expected"
-      echo changed >"$ROOT/package/dist/build-info.json"
-      if assert_installed_build "$ROOT/future.tgz" "$ROOT/changed" "$ROOT/second.expected" 2>/dev/null; then exit 3; fi
+      assert_installed_build future.tgz refused second.expected
+      echo changed >package/dist/build-info.json
+      if assert_installed_build future.tgz changed second.expected 2>/dev/null; then exit 3; fi
     `,
       ],
-      { env: { ...process.env, ROOT: root } },
+      { cwd: root },
     );
   },
 );

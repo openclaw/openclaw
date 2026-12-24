@@ -24,8 +24,6 @@ export const LEGACY_UPDATE_COMPAT_CHUNKS = [
   "shared-DFJEouXv.js",
 ];
 
-const fixtureCompression =
-  process.platform === "linux" ? ["-I", "node update-fixture-gzip.mjs"] : ["-z"];
 const PACKED_UPDATE_COMPAT_INVENTORY = path.join("dist", "update-compat-inventory.json");
 const HARNESS_UPDATE_COMPAT_INVENTORY = fileURLToPath(
   new URL("../../lib/update-compat-inventory.json", import.meta.url),
@@ -83,19 +81,14 @@ export function inspectFirstHopSource(packageRoot, tarball, options = {}) {
   let manifest;
   if (options.version && options.metadataDir) {
     fs.mkdirSync(options.metadataDir);
-    execFileSync(
-      "tar",
-      [
-        ...fixtureCompression,
-        "-xf",
-        path.resolve(tarball),
-        "-C",
-        path.resolve(options.metadataDir),
-        "package/package.json",
-        "package/dist/build-info.json",
-      ],
-      { cwd: import.meta.dirname },
-    );
+    execFileSync("tar", [
+      "-xzf",
+      tarball,
+      "-C",
+      options.metadataDir,
+      "package/package.json",
+      "package/dist/build-info.json",
+    ]);
     manifest = readJson(path.join(options.metadataDir, "package/package.json"));
   } else {
     manifest = JSON.parse(
@@ -319,15 +312,15 @@ export function packTransformedFixture(candidateTarball, outputTarball, transfor
   }
   const root = fs.mkdtempSync(path.resolve(os.tmpdir(), "openclaw-future-update-"));
   try {
-    execFileSync("tar", [...fixtureCompression, "-xf", source, "-C", root], {
-      cwd: import.meta.dirname,
-    });
+    const compression =
+      process.platform === "linux" ? ["-I", "node update-fixture-gzip.mjs"] : ["-z"];
+    execFileSync("tar", [...compression, "-xf", source, "-C", root], { cwd: import.meta.dirname });
     const packageRoot = path.join(root, "package");
     const sourceVersion = readJson(path.join(packageRoot, "package.json")).version;
     const before = packageMembers(packageRoot);
     const details = transform(packageRoot, sourceVersion);
     const after = packageMembers(packageRoot);
-    execFileSync("tar", [...fixtureCompression, "-cf", output, "-C", root, "package"], {
+    execFileSync("tar", [...compression, "-cf", output, "-C", root, "package"], {
       cwd: import.meta.dirname,
       env: { ...process.env, COPYFILE_DISABLE: "1" },
     });
