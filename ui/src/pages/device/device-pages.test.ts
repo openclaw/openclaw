@@ -551,6 +551,11 @@ it("shows mouse and keyboard control only when it needs a separate step", async 
   render(snapshot);
   expect(row(page, "Accessibility").textContent).toContain("Granted");
   expect(page.textContent).not.toContain("Mouse and keyboard control");
+
+  snapshot.permissions.entries[0] = { id: "accessibility", status: "notDetermined" };
+  render(snapshot);
+  expect(row(page, "Accessibility").textContent).toContain("Not granted");
+  expect(page.textContent).not.toContain("Mouse and keyboard control");
 });
 
 it.each([false, undefined])(

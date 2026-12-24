@@ -34,7 +34,10 @@ export function DevicePermissionsPage() {
       if (access !== "granted" && access !== "notDetermined") {
         return entries;
       }
-      return entries.filter((entry) => entry.id !== "eventPosting" || entry.status !== access);
+      return entries.filter(
+        (entry) =>
+          entry.id !== "eventPosting" || (entry.status !== "granted" && entry.status !== access),
+      );
     };
     const location = () => props.snapshot.permissions.location;
     const preciseEditable = () =>
