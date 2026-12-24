@@ -84,6 +84,7 @@ import {
   sendExecApprovalFollowupResult,
 } from "./bash-tools.exec-host-shared.js";
 import { inlineEvalFact, opaqueProgramAsk } from "./bash-tools.exec-interpreter-approval.js";
+import { ExecShellDriftError } from "./bash-tools.exec-launch.js";
 import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
@@ -1098,6 +1099,9 @@ export async function processGatewayAllowlist(
             }
             if (error === finalBindingDeniedError && finalBindingDenied) {
               return { status: "operand-drift" as const, message: finalBindingDenied };
+            }
+            if (error instanceof ExecShellDriftError) {
+              return { status: "operand-drift" as const, message: error.guidance };
             }
             return { status: "spawn-failed" as const };
           }

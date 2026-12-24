@@ -598,7 +598,7 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
     if (
-      hasUnstableShellTarget(step.argv, step.firstExpansion) ||
+      hasUnstableShellTarget(step.argv, step.expansionIndices?.[0]) ||
       target.blockedCommand === "unbound" ||
       target.unboundLauncher
     ) {

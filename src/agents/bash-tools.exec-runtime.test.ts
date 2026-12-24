@@ -291,7 +291,9 @@ describe("sandbox exec preparation failures", () => {
         execCommand: "printf blue",
         enforcedShellArgv: ["/different/bash", "-c", "printf blue"],
       }),
-    ).rejects.toThrow("approved shell invocation changed before execution");
+    ).rejects.toMatchObject({
+      result: { details: { code: "SYSTEM_RUN_DENIED", reason: "not-dispatched" } },
+    });
     expect(supervisorMock.spawn).not.toHaveBeenCalled();
   });
 

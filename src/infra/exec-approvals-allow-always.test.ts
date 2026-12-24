@@ -436,25 +436,37 @@ it.skipIf(process.platform === "win32")(
     const f = fixture(true);
     const env = { ...f.env, HOME: f.dir };
     const cwd = f.dir;
+    simulateInstalledShell(...["bash", "dash", "zsh"].map((name) => f.exe(name)));
     for (const [prefix, target] of [
       ["~/report", f.exe("report")],
       ["/bin/bash ~/job.sh", f.write("job.sh")],
     ] as const) {
-      const allowlist = [
-        { pattern: fs.realpathSync(target), argPattern: f.hash([target, "*.txt"]) },
-      ];
-      for (const [suffix, literal] of [
-        ['*".txt"', false],
-        ["'*.txt'", true],
+      for (const [shell, suffix, word, literal] of [
+        ["bash", '*".txt"', "*.txt", false],
+        ["bash", "'*.txt'", "*.txt", true],
+        ["bash", "dest=~/out", "dest=~/out", false],
+        ["bash", "'dest=~/out'", "dest=~/out", true],
+        ["bash", "dest=\\~/out", "dest=~/out", true],
+        ["dash", "dest=~/out", "dest=~/out", true],
+        ["dash", "~/out", "~/out", false],
+        ["dash", "'~/out'", "~/out", true],
+        ["zsh", "=ls", "=ls", false],
+        ["zsh", "\\=ls", "=ls", true],
+        ["bash", "=ls", "=ls", true],
       ] as const) {
+        const command = prefix + " " + suffix;
+        const allowlist = [
+          { pattern: fs.realpathSync(target), argPattern: f.hash([target, word]) },
+        ];
         const result = await evaluateShellAllowlistWithAuthorization({
-          command: prefix + " " + suffix,
+          command,
+          shellArgv: [shell, "-c", command],
           env,
           cwd,
           allowlist,
           safeBins: new Set(),
         });
-        expect(result.allowlistSatisfied, prefix + suffix).toBe(literal);
+        expect(result.allowlistSatisfied, shell + " " + command).toBe(literal);
         expect(
           await resolveAllowAlwaysPatternEntries({ segments: result.segments, env, cwd }),
         ).toEqual(literal ? allowlist : []);

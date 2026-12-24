@@ -22,7 +22,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { deleteExecApprovalsConfigRow } from "../infra/exec-approvals-sqlite.js";
 import * as approvalsStore from "../infra/exec-approvals-store.test-support.js";
-import { makeExecutable, simulateInstalledShell } from "../infra/exec-approvals-test-helpers.js";
+import { makeExecutable } from "../infra/exec-approvals-test-helpers.js";
 import * as execApprovals from "../infra/exec-approvals.js";
 import type { ExecAsk, ExecSecurity, SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/exec-approvals.js";
@@ -916,13 +916,24 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const receiver = makeExecutable(dir, "pwsh");
       await withEnvAsync({ PATH: dir + ":/usr/bin:/bin" }, async () => {
         const command = ["pwsh", "-Command", "head -c 16"];
-        const local = await runLocal({ security: "allowlist", command });
-        expect(local.runCommand).not.toHaveBeenCalled();
-        simulateInstalledShell(receiver);
-        const { runCommand, sendInvokeResult } = await runLocal({
-          security: "allowlist",
-          command,
-        });
+        const run = () => runLocal({ security: "allowlist", command, cwd: dir });
+        const grant = (pattern: string, argv: string[]) => {
+          const argPattern = commandResolution.buildCwdBoundHashedArgPattern(argv, dir);
+          approvalsStore.saveExecApprovals(
+            policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+          );
+        };
+        expect((await run()).runCommand).not.toHaveBeenCalled();
+        grant(fs.realpathSync(fs.existsSync("/usr/bin/head") ? "/usr/bin/head" : "/bin/head"), [
+          "head",
+          "-c",
+          "16",
+        ]);
+        expect((await run()).runCommand).not.toHaveBeenCalled();
+        grant(receiver, ["pwsh", "-Command", "head -c '16'"]);
+        expect((await run()).runCommand).not.toHaveBeenCalled();
+        grant(receiver, command);
+        const { runCommand, sendInvokeResult } = await run();
 
         expect(runArgv(runCommand)).toEqual(["pwsh", "-Command", "head -c 16"]);
         expectOk(sendInvokeResult);

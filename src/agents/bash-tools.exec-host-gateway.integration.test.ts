@@ -14,6 +14,8 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import * as hostShared from "./bash-tools.exec-host-shared.js";
+import * as hostSpawn from "./bash-tools.exec-host-spawn.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import {
@@ -113,7 +115,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         expect((await tool.execute("allow", { command })).details.status).toBe("completed");
       });
       expect(spawn).toHaveBeenCalledOnce();
-      expect(spawn.mock.calls[0]?.[0].argv?.at(-1)).toBe(
+      const input = spawn.mock.calls[0]?.[0];
+      expect(input && "argv" in input ? input.argv.at(-1) : undefined).toBe(
         name === "report.exe"
           ? command
           : `$PSNativeCommandArgumentPassing='Legacy'; & ${program} --% "${script}" "ok" ""`,
@@ -212,15 +215,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       "exec.approval.request",
     );
     expect(spawn).not.toHaveBeenCalled();
-    vi.mocked(callGatewayTool).mockImplementationOnce(async () => {
-      vi.stubEnv("SHELL", "/bin/bash");
-      return { decision: "allow-once" };
-    });
-    await expect(tool.execute("swapped", { command })).rejects.toThrow(
-      "approved shell invocation changed before execution",
-    );
-    expect(spawn).not.toHaveBeenCalled();
-    vi.stubEnv("SHELL", shell);
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
     expect((await tool.execute("allow", { command })).details.status).toBe("completed");
     expect(spawn).toHaveBeenCalledOnce();
@@ -228,6 +222,71 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       argv: [shell, "--noprofile", "--norc", "-c", command],
     });
   });
+
+  it.each([
+    ["shell", false],
+    ["working directory", false],
+    ["shell", true],
+    ["working directory", true],
+  ] as const)(
+    "explains approved %s drift without dispatch (deferred=%s)",
+    async (target, deferred) => {
+      const { cwd, command } = customShell();
+      const recordDeferredOutcome = vi.fn(async () => {});
+      using followup = vi
+        .spyOn(hostShared, "sendExecApprovalFollowupResult")
+        .mockResolvedValue(undefined);
+      const prepare = hostSpawn.prepareHostExecSpawn;
+      using prepareSpy = vi.spyOn(hostSpawn, "prepareHostExecSpawn");
+      vi.mocked(callGatewayTool).mockImplementationOnce(async () => {
+        if (target === "shell") {
+          vi.stubEnv("SHELL", "/bin/bash");
+        } else {
+          prepareSpy.mockImplementationOnce(async (params) => ({
+            ...(await prepare(params)),
+            cwd: binDir,
+          }));
+        }
+        return { decision: "allow-once" };
+      });
+      const result = await createExecTool({
+        agentId: "main",
+        host: "gateway",
+        mode: "ask",
+        cwd,
+        messageProvider: "webchat",
+        approvalFollowupMode: deferred ? "agent" : undefined,
+        admitShellCall: async (callId) => ({
+          callId,
+          key: "test",
+          runId: "run",
+          recordDeferredOutcome,
+        }),
+      }).execute("changed", { command });
+      if (deferred) {
+        expect(result.details.status).toBe("approval-pending");
+        await vi.waitFor(() => expect(followup).toHaveBeenCalledOnce());
+        expect(recordDeferredOutcome).toHaveBeenCalledExactlyOnceWith({ kind: "not-dispatched" });
+      } else {
+        expect(result.details).toMatchObject({
+          status: "failed",
+          code: "SYSTEM_RUN_DENIED",
+          reason: "not-dispatched",
+        });
+      }
+      const content = result.content[0];
+      const text = deferred
+        ? followup.mock.calls[0]?.[1]
+        : content?.type === "text"
+          ? content.text
+          : undefined;
+      expect(text).toContain("approved " + target + " changed");
+      expect(text).toContain("submit again for approval");
+      expect(text).not.toContain(command);
+      expect(text).not.toContain(cwd);
+      expect(spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it("launches exactly the custom shell invocation authorized for this directory", async () => {
     const { cwd, shell, command, argv } = customShell();
@@ -267,50 +326,61 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
   });
 
-  it("retains a legacy rule while requiring fresh approval for a private shell", async () => {
-    const { cwd, shell, command, argv } = customShell();
-    const legacy = {
-      pattern: shell,
-      source: "allow-always" as const,
-      argPattern: buildCwdBoundHashedArgPattern(argv, cwd),
-    };
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny", allowAlways: true },
-      agents: { main: { allowlist: [legacy] } },
-    });
-    const tool = makeTool("ask");
-    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
-    expect((await tool.execute("legacy", { command })).details.status).toBe("failed");
-    expect(spawn).not.toHaveBeenCalled();
-    const lastApprovalRequest = () =>
-      vi
-        .mocked(callGatewayTool)
-        .mock.calls.findLast(([method]) => method === "exec.approval.request")?.[2];
-    expect(lastApprovalRequest()).toMatchObject({ unavailableDecisions: ["allow-always"] });
-    const checkMutable = mutableFilePolicy.pathLooksMutableForShellPayload;
-    const immutableShell = vi
-      .spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload")
-      .mockImplementation((file) => (file === shell ? Promise.resolve(false) : checkMutable(file)));
-    try {
-      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-always" });
-      expect((await tool.execute("new", { command })).details.status).toBe("completed");
-      expect(lastApprovalRequest()).not.toHaveProperty("unavailableDecisions");
-    } finally {
-      immutableShell.mockRestore();
-    }
-    expect(loadExecApprovals().agents?.main?.allowlist).toMatchObject([
-      legacy,
-      {
-        ...legacy,
-        argPattern: buildCwdBoundHashedArgPattern(argv, cwd, process.platform, "shell"),
-      },
-    ]);
-    vi.mocked(callGatewayTool).mockReset();
-    expect((await tool.execute("replay", { command })).details.status).toBe("completed");
-    expect(callGatewayTool).not.toHaveBeenCalled();
-    expect(spawn).toHaveBeenCalledTimes(2);
-  });
+  it.each(["none", "wildcard", "argument"])(
+    "recovers an exact private shell rule with %s overlap",
+    async (overlap) => {
+      const { cwd, shell, command, argv } = customShell();
+      const legacy = {
+        pattern: shell,
+        source: "allow-always" as const,
+        argPattern: buildCwdBoundHashedArgPattern(argv, cwd),
+      };
+      const rules = [
+        legacy,
+        ...(overlap === "none"
+          ? []
+          : [overlap === "wildcard" ? { pattern: "*" } : { pattern: shell, argPattern: ".*" }]),
+      ];
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny", allowAlways: true },
+        agents: { main: { allowlist: rules } },
+      });
+      const tool = makeTool("ask");
+      vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
+      expect((await tool.execute("legacy", { command })).details.status).toBe("failed");
+      expect(spawn).not.toHaveBeenCalled();
+      const lastApprovalRequest = () =>
+        vi
+          .mocked(callGatewayTool)
+          .mock.calls.findLast(([method]) => method === "exec.approval.request")?.[2];
+      expect(lastApprovalRequest()).toMatchObject({ unavailableDecisions: ["allow-always"] });
+      const checkMutable = mutableFilePolicy.pathLooksMutableForShellPayload;
+      const immutableShell = vi
+        .spyOn(mutableFilePolicy, "pathLooksMutableForShellPayload")
+        .mockImplementation((file) =>
+          file === shell ? Promise.resolve(false) : checkMutable(file),
+        );
+      try {
+        vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-always" });
+        expect((await tool.execute("new", { command })).details.status).toBe("completed");
+        expect(lastApprovalRequest()).not.toHaveProperty("unavailableDecisions");
+      } finally {
+        immutableShell.mockRestore();
+      }
+      expect(loadExecApprovals().agents?.main?.allowlist).toMatchObject([
+        ...rules,
+        {
+          ...legacy,
+          argPattern: buildCwdBoundHashedArgPattern(argv, cwd, process.platform, "shell"),
+        },
+      ]);
+      vi.mocked(callGatewayTool).mockReset();
+      expect((await tool.execute("replay", { command })).details.status).toBe("completed");
+      expect(callGatewayTool).not.toHaveBeenCalled();
+      expect(spawn).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("checks the selected shell before wrapping a managed GitHub launch", async () => {
     const { cwd, shell, command } = customShell();
@@ -326,9 +396,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       vi.stubEnv("SHELL", "/bin/bash");
       return { decision: "allow-once" };
     });
-    await expect(tool.execute("changed", { command })).rejects.toThrow(
-      "approved shell invocation changed",
-    );
+    expect((await tool.execute("changed", { command })).details).toMatchObject({
+      code: "SYSTEM_RUN_DENIED",
+      reason: "not-dispatched",
+    });
     expect(spawn).not.toHaveBeenCalled();
     vi.stubEnv("SHELL", shell);
     vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
@@ -381,7 +452,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
         spawn.mockClear();
         expect((await run(cwd)).details.status).toBe("completed");
         expect(spawn.mock.calls[0]?.[0]).toMatchObject({ argv, cwd });
-        expect((await run(other)).details.status).toBe("failed");
+        await expect(run(other)).rejects.toThrow("allowlist miss");
         expect(spawn).toHaveBeenCalledOnce();
       }
     }
@@ -457,7 +528,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     expect(spawn).toHaveBeenCalledOnce();
   });
 
-  it.each(["node", "nodejs", "node24"])(
+  it.each(["node", "nodejs", "node24", "node-24", "node24.1.2"])(
     "withholds a chained %s startup file from automatic execution",
     async (name) => {
       allowNodeChain(name);

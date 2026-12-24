@@ -5,6 +5,7 @@ import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { getGatewayAgentGitHubBinDir } from "../infra/openclaw-cli-shim.js";
 import { findPathKey, removePathPrepend } from "../infra/path-prepend.js";
 import { carryShellScript } from "../infra/shell-script-carrier.js";
+import { ExecShellDriftError } from "./bash-tools.exec-launch.js";
 import { buildGitHubExecLaunchArgv } from "./github-exec-launch.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 import { getShellConfig } from "./shell-utils.js";
@@ -72,7 +73,7 @@ export async function prepareHostExecSpawn(params: {
       (shellArgv.length !== expected.length ||
         shellArgv.some((arg, index) => arg !== expected[index]))
     ) {
-      throw new Error("exec denied: approved shell invocation changed before execution");
+      throw new ExecShellDriftError("shell");
     }
     return {
       mode: params.usePty ? ("pty" as const) : ("child" as const),

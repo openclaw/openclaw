@@ -67,6 +67,8 @@ type MutableExplanation = {
 };
 
 type CommandArgument = {
+  index: number;
+  pattern: boolean;
   text: string;
   value: string;
   span: SourceSpan;
@@ -77,7 +79,7 @@ type CommandArgv = {
   argv: string[];
   arguments: CommandArgument[];
   dynamicArguments: CommandArgument[];
-  firstExpansion?: number;
+  expandingExecutable: boolean;
   uncertain: boolean;
 };
 
@@ -271,15 +273,14 @@ function appendCommandArgument(node: TreeSitterNode, parsed: CommandArgv, state:
       value.value.startsWith("-") &&
       /[*?[]/u.test(value.value));
   const argument: CommandArgument = {
+    index: parsed.argv.length,
+    pattern: value.kind === "pattern",
     text: node.text,
     value: value.value,
     span: spanFromNode(node, state.spanBase),
     node,
   };
   parsed.arguments.push(argument);
-  if (value.kind === "pattern") {
-    parsed.firstExpansion ??= parsed.argv.length;
-  }
   if (value.kind !== "literal") {
     parsed.dynamicArguments.push(argument);
   }
@@ -324,7 +325,7 @@ function argvFromCommand(
     argv: [executable],
     arguments: [],
     dynamicArguments: [],
-    firstExpansion: expandingExecutable ? 0 : undefined,
+    expandingExecutable,
     uncertain,
   };
   if (executable === "[" && node.type === "test_command") {
@@ -1046,7 +1047,14 @@ function recordCommandRisks(
     return null;
   }
   const normalizedExecutable = normalizeExecutableToken(executable);
+  const invocation = target ? argv.slice(target) : argv;
+  const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
+  const shellArgv = exec?.argv ?? invocation;
+  const shellWrapper = extractShellWrapperCommand(shellArgv);
   for (const argument of dynamicArguments) {
+    if (argument.pattern || shellWrapper.isWrapper) {
+      (step.expansionIndices ??= []).push(argument.index);
+    }
     output.risks.push({
       kind: "dynamic-argument",
       command: normalizedExecutable,
@@ -1065,16 +1073,6 @@ function recordCommandRisks(
     });
   }
 
-  const invocation = target ? argv.slice(target) : argv;
-  const exec = invocation[0] === "exec" ? resolveOptionCarrier(invocation) : null;
-  const shellArgv = exec?.argv ?? invocation;
-  const shellWrapper = extractShellWrapperCommand(shellArgv);
-  if (shellWrapper.isWrapper && dynamicArguments[0]) {
-    step.firstExpansion = Math.min(
-      step.firstExpansion ?? Infinity,
-      parsed.arguments.indexOf(dynamicArguments[0]) + 1,
-    );
-  }
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
@@ -1242,7 +1240,7 @@ function visitNode(
     if (
       node.type === "command" &&
       nameNode &&
-      (!parsed || (parsed.firstExpansion === 0 && !nameNode.text.startsWith("~/")))
+      (!parsed || (parsed.expandingExecutable && !nameNode.text.startsWith("~/")))
     ) {
       const handler = state.handlerOwner;
       const outer = state.outerWrapper;
@@ -1288,8 +1286,8 @@ function visitNode(
       if (node.parent?.type === "pipeline" && node.previousNamedSibling) {
         step.pipeInput = true;
       }
-      if (parsed.firstExpansion !== undefined) {
-        step.firstExpansion = parsed.firstExpansion;
+      if (parsed.expandingExecutable) {
+        step.expansionIndices = [0];
       }
       if (nameNode) {
         step.argvSource = [nameNode.text, ...parsed.arguments.map((argument) => argument.text)];

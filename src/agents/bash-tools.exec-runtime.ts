@@ -54,7 +54,7 @@ import {
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted, readExecAwaiting } from "./bash-tools.exec-diagnostics.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
-import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
+import { createExecLaunchLifecycle, ExecShellDriftError } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
   maybeNotifyOnExit,
@@ -691,7 +691,7 @@ export async function runExecProcess({
     }
     const spawnSpec = await prepareSpawnSpec();
     if (opts.enforcedShellArgv && (opts.sandbox || spawnSpec.cwd !== opts.workdir)) {
-      throw new Error("exec denied: approved shell invocation changed before execution");
+      throw new ExecShellDriftError(opts.sandbox ? "shell" : "working directory");
     }
     usingPty = spawnSpec.mode === "pty";
     const spawnBase = {

@@ -232,6 +232,8 @@ describe("opaque interpreter programs", () => {
     ["cd /tmp && python3 a.py", ["cd /tmp", "python3 a.py"]],
     ["cat a.py | python3", ["cat a.py", "python3"]],
     ["echo start && node main.js", ["echo start", "node main.js"]],
+    ["echo start && node-24 main.js", ["echo start", "node-24 main.js"]],
+    ["echo start && node24.1.2 main.js", ["echo start", "node24.1.2 main.js"]],
     ['bash -c "node a.js"', ["node a.js"]],
     [
       `env bash -ceu "python3 a.py"`,

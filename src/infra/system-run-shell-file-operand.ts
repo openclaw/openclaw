@@ -55,7 +55,10 @@ export function isLookupPreservingAssignment(word: string): boolean {
 }
 
 export function hasLiteralShellWords(
-  segment: Pick<ExecCommandSegment, "raw" | "argv" | "sourceArgv" | "shellWrapper">,
+  segment: Pick<
+    ExecCommandSegment,
+    "raw" | "argv" | "sourceArgv" | "shellWrapper" | "firstExpansion"
+  >,
   shell?: { argv: string[]; executable: string },
 ): boolean {
   if (segment.shellWrapper && !hasLiteralShellWords(segment.shellWrapper)) {
@@ -73,7 +76,13 @@ export function hasLiteralShellWords(
     allowLiteralTilde: true,
     allowLiteralDollar: true,
     onUnquotedTilde: (index) => {
-      unverifiedHome ||= index !== homeIndex;
+      const literalTail =
+        homeIndex >= 0 &&
+        index > homeIndex &&
+        segment.firstExpansion === undefined &&
+        source?.[index] === segment.argv[index] &&
+        !source?.[index]?.startsWith("~");
+      unverifiedHome ||= index !== homeIndex && !literalTail;
     },
     onUnquotedGlob: (index) => {
       firstGlob = Math.min(firstGlob, index);

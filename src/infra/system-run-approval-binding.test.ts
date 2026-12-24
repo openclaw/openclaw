@@ -1258,6 +1258,8 @@ describe("mutable file operand binding", () => {
       "node --no-warnings ./link/../job",
       "node24 ./link/../job",
       "node24 --no-warnings ./link/../job",
+      "node-24 ./link/../job",
+      "node24.1.2 --no-warnings ./link/../job",
       "pwsh -NoProfile -File ./link/../job",
       "pwsh -NoProfile -File .\\link\\..\\job",
       "sh ./link/../job",
@@ -1295,7 +1297,7 @@ describe("mutable file operand binding", () => {
         fs.symlinkSync("dir/child", path.join(cwd, "link"));
         fs.writeFileSync(path.join(cwd, "preload.mjs"), "");
         fs.writeFileSync(path.join(cwd, "main.mjs"), "");
-        for (const runtime of ["node", "node24"]) {
+        for (const runtime of ["node", "node24", "node-24", "node24.1.2"]) {
           for (const flags of [
             ["--import=./link/../preload.mjs"],
             ["--import", "./link/../preload.mjs"],

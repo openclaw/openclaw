@@ -115,7 +115,7 @@ async function commandStepToPolicySegment(
   return {
     raw: step.text,
     argv: step.argv,
-    firstExpansion: step.firstExpansion,
+    firstExpansion: step.expansionIndices?.[0],
     resolution: await resolveCommandResolutionFromArgv(
       step.argv,
       params.cwd,
@@ -1682,7 +1682,7 @@ export async function evaluateShellAllowlistWithAuthorization(
     const evaluation = await evaluateExecAllowlist({
       ...params,
       analysis,
-      allowlist: exact ? [exact] : params.allowlist,
+      allowlist: shellGrant ? (exact ? [exact] : []) : params.allowlist,
       shellGrant,
       allowShellBuiltins: windows,
     });
