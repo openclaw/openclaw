@@ -803,7 +803,7 @@ it.each([
   await prepare({});
   relay = await openRelay();
   const lookup = "I'll look that up.";
-  const answer = "The network is called Blue Pelican.";
+  const networkName = "The network is called Blue Pelican.";
   const active = await startActiveTurn("CLI_FINAL_REPORT");
   const say = (itemId: string, text: string) =>
     runtime === "embedded"
@@ -820,9 +820,9 @@ it.each([
     say("m1", lookup);
     lookUp();
     await vi.waitFor(() => expect(chatEvents(steered)).toEqual([EMPTY_FINAL]));
-    say("m2", answer);
+    say("m2", networkName);
     lookUp();
-    const spokenPrompts = forced ? [lookup, answer] : [answer];
+    const spokenPrompts = forced ? [lookup, networkName] : [networkName];
     await vi.waitFor(() =>
       expect(relay?.sendUserMessage.mock.calls).toEqual(
         spokenPrompts.map((text) => [expect.stringContaining(text)]),
@@ -835,7 +835,7 @@ it.each([
       relaySessionId: relay.session.id,
       connId: connectionId,
       callId: expectDefined(relay.calls.get(active.consultRunId), "active consult call"),
-      result: { result: `${lookup}\n\n${answer}\n\nStorage is fine.` },
+      result: { result: `${lookup}\n\n${networkName}\n\nStorage is fine.` },
     });
     expect(providerResults(active.consultRunId)).toEqual([{ result: "Storage is fine." }]);
   } finally {
