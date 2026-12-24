@@ -6,7 +6,7 @@ import {
   createProjector,
   registerCodexEventProjectorTestLifecycle,
 } from "./event-projector.test-harness.js";
-import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE } from "./protocol.js";
+import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE, type JsonObject } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
   createTerminalReleaseHarness,
@@ -70,7 +70,7 @@ describe("buildCodexLifecycleTerminalMeta", () => {
 describe("native network tools", () => {
   registerCodexEventProjectorTestLifecycle();
 
-  it.each([
+  it.each<JsonObject>([
     {
       id: "search",
       type: "webSearch",
