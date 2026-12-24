@@ -204,9 +204,10 @@ The bundled `fal` video-generation provider defaults to
     - `fal/bytedance/seedance-2.0/reference-to-video`
 
     MiniMax Live and HeyGen requests send only the prompt plus an optional
-    single reference image; other overrides are not forwarded. Seedance models
-    accept `aspectRatio`, `size`, `resolution`, durations of 4-15 seconds, and
-    an audio toggle.
+    single reference image; other overrides are not forwarded. Seedance 2.0 accepts durations of 4-15 seconds.
+    Seedance 2.5 and Flash accept 4-30 seconds on `text-to-video` and `image-to-video`.
+    Both support audio and 480p/720p; standard also supports 1080p and 4k.
+    Seedance 2.5 image inputs determine framing. Seedance ignores `size`.
     Unsupported geometry and audio hints for MiniMax Live and HeyGen appear in
     the CLI's `ignoredOverrides` output. Kling and Wan also report the audio
     toggle as ignored; Seedance 2.0 supports it.

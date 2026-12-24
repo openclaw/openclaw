@@ -228,6 +228,60 @@ describe("fal video generation provider", () => {
     }
   });
 
+  it.each(
+    (
+      [
+        ["2.5", "1080P", "1080p", "30"],
+        ["2.5/flash", "720P", "720p", "30"],
+      ] as const
+    ).flatMap(([version, resolution, sentResolution, duration]) =>
+      ["text-to-video", "image-to-video"].map((mode) => ({
+        model: `bytedance/seedance-${version}/${mode}`,
+        image: mode === "image-to-video",
+        fixed: mode === "image-to-video" && !version.startsWith("2.0"),
+        resolution,
+        sentResolution,
+        duration,
+      })),
+    ),
+  )(
+    "maps Seedance controls for $model",
+    async ({ model, image, fixed, resolution, sentResolution, duration }) => {
+      mockCompletedFalVideoJob();
+      const provider = buildFalVideoGenerationProvider();
+      expect(provider.models).toContain(model);
+      const frame = "https://example.com/frame.png";
+      const result = await generateRuntimeVideo(
+        {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: "Animate this",
+          size: "1280x720",
+          aspectRatio: "16:9",
+          resolution,
+          durationSeconds: 30,
+          audio: true,
+          ...(image ? { inputImages: [{ url: frame }] } : {}),
+        },
+        {
+          getProvider: () => provider,
+          listProviders: () => [provider],
+          getProviderEnvVars: () => [],
+        },
+      );
+      expect(result.ignoredOverrides.map((o) => o.key)).toEqual(
+        fixed ? ["size", "aspectRatio"] : ["size"],
+      );
+      expect(getSubmitBody()).toEqual({
+        prompt: "Animate this",
+        ...(image ? { image_url: frame } : {}),
+        ...(fixed ? {} : { aspect_ratio: "16:9" }),
+        resolution: sentResolution,
+        duration,
+        generate_audio: true,
+      });
+    },
+  );
   function mockFalProviderRuntime() {
     vi.spyOn(providerAuth, "resolveApiKeyForProvider").mockResolvedValue({
       apiKey: "fal-key",

@@ -37,20 +37,48 @@ const PROMPT_ONLY_CONTROLS = {
   supportsSize: false,
   supportsAudio: false,
 };
-const SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS = [
-  "bytedance/seedance-2.0/fast/text-to-video",
-  "bytedance/seedance-2.0/fast/image-to-video",
-  "bytedance/seedance-2.0/text-to-video",
-  "bytedance/seedance-2.0/image-to-video",
-] as const;
-const SEEDANCE_2_REFERENCE_VIDEO_MODELS = [
-  "bytedance/seedance-2.0/fast/reference-to-video",
-  "bytedance/seedance-2.0/reference-to-video",
-] as const;
-const SEEDANCE_2_VIDEO_MODELS = [
-  ...SEEDANCE_2_TEXT_IMAGE_VIDEO_MODELS,
-  ...SEEDANCE_2_REFERENCE_VIDEO_MODELS,
-] as const;
+const SEEDANCE_RESOLUTIONS_BY_VERSION = {
+  "2.0": ["480p", "720p", "1080p", "4k"],
+  "2.0/fast": ["480p", "720p"],
+  "2.5": ["480p", "720p", "1080p", "4k"],
+  "2.5/flash": ["480p", "720p"],
+} as const;
+const SEEDANCE_CONTROLS = new Map<
+  string,
+  {
+    aspectRatios: readonly string[] | undefined;
+    resolutions: readonly string[];
+    supportedDurationSeconds: readonly number[];
+  }
+>(
+  Object.entries(SEEDANCE_RESOLUTIONS_BY_VERSION).flatMap(([version, resolutions]) => {
+    const isVersion20 = version.startsWith("2.0");
+    const modes = isVersion20
+      ? ["text-to-video", "image-to-video", "reference-to-video"]
+      : ["text-to-video", "image-to-video"];
+    return modes.map(
+      (mode) =>
+        [
+          `bytedance/seedance-${version}/${mode}`,
+          {
+            aspectRatios:
+              isVersion20 || mode !== "image-to-video"
+                ? ["auto", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
+                : undefined,
+            resolutions,
+            supportedDurationSeconds: Array.from(
+              { length: isVersion20 ? 12 : 27 },
+              (_, index) => index + 4,
+            ),
+          },
+        ] as const,
+    );
+  }),
+);
+const SEEDANCE_2_VIDEO_MODELS = [...SEEDANCE_CONTROLS.keys()];
+const SEEDANCE_2_REFERENCE_VIDEO_MODELS = SEEDANCE_2_VIDEO_MODELS.filter((model) =>
+  model.endsWith("/reference-to-video"),
+);
 const FAL_VIDEO_MODELS = [
   DEFAULT_FAL_VIDEO_MODEL,
   HEYGEN_VIDEO_AGENT_MODEL,
@@ -59,7 +87,6 @@ const FAL_VIDEO_MODELS = [
   "fal-ai/wan/v2.2-a14b/text-to-video",
   "fal-ai/wan/v2.2-a14b/image-to-video",
 ];
-const SEEDANCE_2_DURATION_SECONDS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 const SEEDANCE_REFERENCE_MAX_IMAGES = 9;
 const SEEDANCE_REFERENCE_MAX_VIDEOS = 3;
 const SEEDANCE_REFERENCE_MAX_AUDIOS = 3;
@@ -158,10 +185,6 @@ function readFalCompletedQueueResult(payload: unknown) {
   return { url, prompt: output.prompt, seed: output.seed };
 }
 
-function isFalSeedance2Model(model: string): boolean {
-  return SEEDANCE_2_VIDEO_MODELS.includes(model as (typeof SEEDANCE_2_VIDEO_MODELS)[number]);
-}
-
 function isFalPromptOnlyVideoModel(model: string): boolean {
   const normalizedModel = normalizeLowercaseStringOrEmpty(model);
   return (
@@ -178,16 +201,27 @@ function resolveFalVideoModelCapabilities(
       ? { generate: controls, imageToVideo: { enabled: false }, videoToVideo: { enabled: false } }
       : { generate: controls, imageToVideo: { enabled: true, ...controls } };
   }
-  const unsupported = isFalSeedance2Model(model) ? undefined : { supportsAudio: false };
-  return unsupported
-    ? { generate: unsupported, imageToVideo: { enabled: true, ...unsupported } }
-    : undefined;
+  const seedance = SEEDANCE_CONTROLS.get(model);
+  const controls = seedance
+    ? {
+        ...seedance,
+        supportsSize: false,
+        supportsAspectRatio: Boolean(seedance.aspectRatios),
+        supportsResolution: true,
+        supportsAudio: true,
+      }
+    : { supportsAudio: false };
+  return {
+    generate: controls,
+    imageToVideo: { enabled: true, ...controls },
+    ...(isFalSeedance2ReferenceModel(model)
+      ? { videoToVideo: { enabled: true, ...controls } }
+      : {}),
+  };
 }
 
 function isFalSeedance2ReferenceModel(model: string): boolean {
-  return SEEDANCE_2_REFERENCE_VIDEO_MODELS.includes(
-    model as (typeof SEEDANCE_2_REFERENCE_VIDEO_MODELS)[number],
-  );
+  return SEEDANCE_2_REFERENCE_VIDEO_MODELS.includes(model);
 }
 
 function resolveFalReferenceUrl(
@@ -210,29 +244,24 @@ function applyFalSeedanceControls(
   model: string,
   body: Record<string, unknown>,
 ): void {
+  const seedance = SEEDANCE_CONTROLS.get(model);
   const aspectRatio = normalizeOptionalString(req.aspectRatio);
-  if (aspectRatio) {
+  if (aspectRatio && (!seedance || seedance.aspectRatios?.includes(aspectRatio))) {
     body.aspect_ratio = aspectRatio;
   }
   const size = normalizeOptionalString(req.size);
-  if (size) {
+  if (!seedance && size) {
     body.size = size;
   }
-  if (req.resolution) {
-    body.resolution = isFalSeedance2Model(model) ? req.resolution.toLowerCase() : req.resolution;
+  const resolution = normalizeOptionalString(req.resolution)?.toLowerCase();
+  if (resolution && (!seedance || seedance.resolutions.includes(resolution))) {
+    body.resolution = seedance ? resolution : req.resolution;
   }
   const duration = normalizeVideoGenerationDuration({ durationSeconds: req.durationSeconds });
-  const seedance = isFalSeedance2Model(model);
-  if (
-    duration &&
-    (!seedance ||
-      SEEDANCE_2_DURATION_SECONDS.includes(
-        duration as (typeof SEEDANCE_2_DURATION_SECONDS)[number],
-      ))
-  ) {
+  if (duration && (!seedance || seedance.supportedDurationSeconds.includes(duration))) {
     body.duration = seedance ? String(duration) : duration;
   }
-  if (isFalSeedance2Model(model) && req.audio !== undefined) {
+  if (seedance && req.audio !== undefined) {
     body.generate_audio = req.audio;
   }
 }
@@ -344,7 +373,7 @@ function buildFalVideoModeCapabilities(models: readonly string[]) {
   return {
     maxVideos: 1,
     supportedDurationSecondsByModel: Object.fromEntries(
-      models.map((model) => [model, SEEDANCE_2_DURATION_SECONDS]),
+      models.map((model) => [model, SEEDANCE_CONTROLS.get(model)?.supportedDurationSeconds ?? []]),
     ),
     supportsAspectRatio: true,
     supportsResolution: true,
