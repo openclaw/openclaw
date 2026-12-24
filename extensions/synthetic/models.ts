@@ -1,7 +1,6 @@
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 
 export const SYNTHETIC_BASE_URL = "https://api.synthetic.new/anthropic";
-// Synthetic retires pinned `hf:` models; its `syn:` aliases always route to a current one.
 export const SYNTHETIC_DEFAULT_MODEL_ID = "syn:large:text";
 export const SYNTHETIC_DEFAULT_MODEL_REF = `synthetic/${SYNTHETIC_DEFAULT_MODEL_ID}`;
 const SYNTHETIC_DEFAULT_COST = {

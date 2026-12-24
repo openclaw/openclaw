@@ -13,7 +13,9 @@ const huggingfacePreset = {
     api: "openai-completions",
     baseUrl: HUGGINGFACE_BASE_URL,
     catalogModels: HUGGINGFACE_MODEL_CATALOG,
-    aliases: [{ modelRef: HUGGINGFACE_DEFAULT_MODEL_REF, alias: "DeepSeek V4.1 Flash" }],
+    aliases: [
+      { modelRef: HUGGINGFACE_DEFAULT_MODEL_REF, alias: "Hugging Face DeepSeek V4.1 Flash" },
+    ],
   }),
 } satisfies Parameters<typeof createProviderConnectionPresetAppliers<[]>>[0];
 

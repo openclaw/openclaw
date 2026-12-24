@@ -86,12 +86,14 @@ each variant as its own entry to give it a distinct alias:
         fallbacks: ["huggingface/openai/gpt-oss-120b"],
       },
       models: {
-        "huggingface/deepseek-ai/DeepSeek-V4.1-Flash": { alias: "DeepSeek V4.1 Flash" },
+        "huggingface/deepseek-ai/DeepSeek-V4.1-Flash": {
+          alias: "Hugging Face DeepSeek V4.1 Flash",
+        },
         "huggingface/deepseek-ai/DeepSeek-V4.1-Flash:cheapest": {
-          alias: "DeepSeek V4.1 Flash (cheapest)",
+          alias: "Hugging Face DeepSeek V4.1 Flash (cheapest)",
         },
         "huggingface/deepseek-ai/DeepSeek-V4.1-Flash:fastest": {
-          alias: "DeepSeek V4.1 Flash (fastest)",
+          alias: "Hugging Face DeepSeek V4.1 Flash (fastest)",
         },
         "huggingface/openai/gpt-oss-120b": { alias: "GPT-OSS 120B" },
       },

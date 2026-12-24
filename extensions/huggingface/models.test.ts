@@ -314,6 +314,18 @@ it("disables tools whenever an available route explicitly rejects them", async (
   ]);
 });
 
+it("honors listed restrictions on bundled models", async () => {
+  const bundled = HUGGINGFACE_MODEL_CATALOG.find((model) => model.input.includes("image"));
+  assert(bundled?.reasoning);
+  stubModels([{ id: bundled.id, reasoning: null, architecture: { input_modalities: ["text"] } }]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model).toMatchObject({ id: bundled.id, reasoning: false, input: ["text"] });
+
+  stubModels([{ id: bundled.id }]);
+  const [sparse] = await discoverHuggingfaceModels("synthetic-key");
+  expect(sparse).toMatchObject({ reasoning: true, input: ["text", "image"] });
+});
+
 it("keeps reasoning available for listed bundled router models", async () => {
   const rows = [
     { id: "deepseek-ai/DeepSeek-V3.1", reasoning: { mandatory: false } },

@@ -218,7 +218,15 @@ export async function discoverHuggingfaceModels(
                 !provider.supported_parameters.includes("reasoning_effort"),
             )
           : entry.reasoning !== undefined && entry.reasoning !== null;
-        const staticModel = catalogById.get(id);
+        const bundledModel = catalogById.get(id);
+        const staticModel = bundledModel && {
+          ...bundledModel,
+          reasoning: bundledModel.reasoning && entry.reasoning !== null,
+          input:
+            Array.isArray(modalities) && !modalities.includes("image")
+              ? bundledModel.input.filter((input) => input !== "image")
+              : bundledModel.input,
+        };
         const advertisedAudio = evidence.input.includes("audio");
         const model: ModelDefinitionConfig = staticModel
           ? advertisedAudio && !staticModel.input.includes("audio")
