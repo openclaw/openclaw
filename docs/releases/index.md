@@ -11,9 +11,104 @@ who contributed, with links to the source changes.
 
 <!-- Keep releases newest first, with a short summary on every card. -->
 
+### December 2026
+
+<CardGroup cols={2}>
+  <Card title="v2026.12.19" href="/releases/2026.12.19">
+    More reliable setup and updates, fixes for missing replies, and more model choices for chat.
+  </Card>
+  <Card title="v2026.12.18" href="/releases/2026.12.18">
+    Try Claude Opus 5.6 and Sonnet 5.6, ask a side question about a file while OpenClaw works, and review suggestions for recurring automations.
+  </Card>
+  <Card title="v2026.12.17" href="/releases/2026.12.17">
+    Patch fixes for interrupted chats, message delivery, updates and model settings.
+  </Card>
+  <Card title="v2026.12.16" href="/releases/2026.12.16">
+    Fixes for missing replies, interrupted automations, and unexpected model changes, plus Google transcription for calls.
+  </Card>
+  <Card title="v2026.12.15" href="/releases/2026.12.15">
+    Steer a coding agent while it works, schedule a retry when your usage limit resets, and download local models from Settings.
+  </Card>
+  <Card title="v2026.12.14" href="/releases/2026.12.14">
+    Fixes for chats that stall, missing attachments, unexpected model switches, and Gateway restarts.
+  </Card>
+  <Card title="v2026.12.13" href="/releases/2026.12.13">
+    Fixes for interrupted chats, Gateway updates, model settings, and notifications from scheduled tasks.
+  </Card>
+  <Card title="v2026.12.12" href="/releases/2026.12.12">
+    More reliable agent collaboration, better memory for long conversations and more dependable messaging and automations.
+  </Card>
+  <Card title="v2026.12.11" href="/releases/2026.12.11">
+    Stability fixes for chats, updates, model selection, messaging, and automations, plus more reliable plugin and sandbox setup.
+  </Card>
+  <Card title="v2026.12.10" href="/releases/2026.12.10">
+    GPT-6.3 Astra fixes for ChatGPT subscriptions, context windows, speed selection, and audio transcription, plus Persistent reasoning.
+  </Card>
+  <Card title="v2026.12.9" href="/releases/2026.12.9">
+    Local app pages with permanent portals, steering during eligible command waits, original-task continuation after supported plugin setup, worker questions in the requesting chat, and a structured compaction migration alongside broad fixes.
+  </Card>
+  <Card title="v2026.12.8" href="/releases/2026.12.8">
+    Reliability and security fixes across native apps, updates, models, the Web UI, messaging, plugins, and automations.
+  </Card>
+  <Card title="v2026.12.7" href="/releases/2026.12.7">
+    Reliability and security fixes across updates, messaging, models, automations, plugins, and the Web UI, plus Google AI Ultra and Gemini subscription improvements.
+  </Card>
+  <Card title="v2026.12.6" href="/releases/2026.12.6">
+    OpenClaw 2026.12.6 brings another substantial round of improvements focused on stability, efficiency and a smoother everyday experience.
+  </Card>
+  <Card title="v2026.12.5" href="/releases/2026.12.5">
+    Reliability, context management, and safeguards across OpenClaw.
+  </Card>
+  <Card title="v2026.12.4" href="/releases/2026.12.4">
+    Patch release with fixes for chats, updates, model connections and scheduled work.
+  </Card>
+  <Card title="v2026.12.3" href="/releases/2026.12.3">
+    Patch release with fixes for chats, messaging, updates and model connections.
+  </Card>
+  <Card title="v2026.12.2" href="/releases/2026.12.2">
+    Reliability fixes across updates, long chats, memory, and model sign-ins, plus expanded Gemini, MiniMax, Z.AI, and Antigravity model and media support.
+  </Card>
+  <Card title="v2026.12.1" href="/releases/2026.12.1">
+    OpenClaw v2026.12.1 makes multi-step tasks faster, keeps chats lighter as you connect more apps and plugins, and brings ready-made agents with Templates.
+  </Card>
+</CardGroup>
+
 ### November 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.11.13" href="/releases/2026.11.13">
+    Fixes for models, updates, messaging, Web UI, automations, plugins, memory, native apps, and security.
+  </Card>
+  <Card title="v2026.11.12" href="/releases/2026.11.12">
+    Fixes for models, updates, messaging, memory, native apps, Web UI, automations, and security.
+  </Card>
+  <Card title="v2026.11.11" href="/releases/2026.11.11">
+    Fixes for updates, Doctor recovery, models, messaging, memory, Web UI, automations, plugins, and security.
+  </Card>
+  <Card title="v2026.11.10" href="/releases/2026.11.10">
+    Deep Research with cited sources, the bundled Knowledge memory plugin, browser tab handoff, and improvements across every part of OpenClaw.
+  </Card>
+  <Card title="v2026.11.9" href="/releases/2026.11.9">
+    Fixes for provider caching, Tool Search, Claude CLI, ACP replies, headed Chrome screenshots, and security.
+  </Card>
+  <Card title="v2026.11.8" href="/releases/2026.11.8">
+    Reliability fixes across chats, updates, models, automations, apps, plugins, and the Web UI.
+  </Card>
+  <Card title="v2026.11.7" href="/releases/2026.11.7">
+    Changes to updates, messaging, models and session reliability.
+  </Card>
+  <Card title="v2026.11.6" href="/releases/2026.11.6">
+    Bug fixes and quality-of-life improvements throughout OpenClaw.
+  </Card>
+  <Card title="v2026.11.5" href="/releases/2026.11.5">
+    OpenClaw v2026.11.5 lets you run your agent’s chats through Requesty.
+  </Card>
+  <Card title="v2026.11.4" href="/releases/2026.11.4">
+    Fixes for updates, conversations, data recovery and privacy.
+  </Card>
+  <Card title="v2026.11.3" href="/releases/2026.11.3">
+    Fixes for update recovery, backup discovery, privacy and reliability.
+  </Card>
   <Card title="v2026.11.2" href="/releases/2026.11.2">
     Fixes for updates, scheduled reminders, chat and model connections.
   </Card>

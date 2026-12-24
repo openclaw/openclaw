@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import { runWithSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import * as admissions from "../infra/sqlite-database-admission.js";
+import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
+import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
@@ -13,11 +19,16 @@ import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
 } from "../state/openclaw-state-db.js";
+import * as stateWorker from "../state/openclaw-state-worker-store.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
-import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./provider-types.js";
+import { createTranscriptCaptureAppends } from "./capture-appends.js";
+import { getTranscriptLibrary, listTranscriptLibrary } from "./library.js";
 import { appendMeetingTranscriptUtterance, meetingTranscriptDb } from "./store-sqlite.js";
+import { transcriptWriteOperations } from "./store-worker-write.js";
 import { transcriptSessionSelector, TranscriptsStore } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
+import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterAll(async () => {
@@ -78,7 +89,7 @@ async function expectSnapshot(target: TranscriptSessionDescriptor, texts: string
   const snapshot = await store.readSummarySnapshot(target, 20);
   expect(snapshot).toMatchObject({
     nextSequence: texts.length,
-    utterances: texts.map((text) => ({ text })),
+    turns: texts.map((text) => ({ text })),
   });
   return snapshot;
 }
@@ -129,7 +140,6 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  // Retain the worker while isolating each case's rows and exported artifacts.
   writeTransaction((db) => {
     executeSqliteQuerySync(db, meetingTranscriptDb(db).deleteFrom("meeting_transcript_sessions"));
   });
@@ -178,6 +188,89 @@ it("lists summary presence by complete session identity", async () => {
   expect(await store.listSessionEntries()).toMatchObject(expected(true));
 });
 
+it("admits a cold list through its worker before retaining its write token", async () => {
+  const target = { ...session("cold-list"), title: "Initial title" };
+  await admit(target);
+  const original = openOpenClawStateDatabase(databaseOptions()).path;
+  await closeDatabase();
+  const root = tempDirs.make("openclaw-transcript-cold-list-");
+  const pathname = path.join(root, "state.sqlite");
+  fs.copyFileSync(original, pathname);
+  const cold = new TranscriptsStore(path.join(root, "transcripts"), { path: pathname });
+  expect(admissions.getSqliteDatabaseAdmissionIdentityForPath(pathname)).toBeUndefined();
+  using filesystem = observeMainThreadFs();
+  const token = admissions.readSqliteDatabaseWriteTokenForPath;
+  let tokenFilesystemCalls = 0;
+  using tokens = vi
+    .spyOn(admissions, "readSqliteDatabaseWriteTokenForPath")
+    .mockImplementation((location) => {
+      const before = filesystem.count();
+      try {
+        return token(location);
+      } finally {
+        tokenFilesystemCalls += filesystem.count() - before;
+      }
+    });
+  using reads = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
+  using currentReads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+  const options = { limit: 50, projection: "public" as const };
+  const page = () => cold.listReadEntries(options);
+  expect((await page()).entries).toMatchObject([{ title: "Initial title" }]);
+  expect([reads.mock.calls.length, currentReads.mock.calls.length]).toEqual([1, 0]);
+  expect(tokenFilesystemCalls).toBe(0);
+  expect((await page()).entries).toMatchObject([{ title: "Initial title" }]);
+  expect([reads.mock.calls.length, currentReads.mock.calls.length]).toEqual([1, 1]);
+  expect((await page()).entries).toMatchObject([{ title: "Initial title" }]);
+  expect([reads.mock.calls.length, currentReads.mock.calls.length]).toEqual([1, 1]);
+  expect(tokens).toHaveBeenCalled();
+  expect(tokenFilesystemCalls).toBe(0);
+
+  options.limit = 49;
+  await Promise.all([page(), cold.writeSession({ ...target, title: "Worker committed" })]);
+  reads.mockClear();
+  currentReads.mockClear();
+  expect((await page()).entries).toMatchObject([{ title: "Worker committed" }]);
+  expect((await page()).entries).toMatchObject([{ title: "Worker committed" }]);
+  expect([reads.mock.calls.length, currentReads.mock.calls.length]).toEqual([0, 1]);
+  expect(tokenFilesystemCalls).toBe(0);
+});
+
+it("lists and gets meeting transcripts while a state write waits for the database lock", async () => {
+  const target = await admit({ ...session("standup"), title: "Standup" }, ["Ship it"]);
+  const selector = transcriptSessionSelector(target);
+  const settlesWithin = <T>(promise: Promise<T>, ms: number) =>
+    Promise.race([promise.then((value) => ({ value })), delay(ms, "pending" as const)]);
+  const writer = new DatabaseSync(openOpenClawStateDatabase(databaseOptions()).path);
+  writer.exec("BEGIN IMMEDIATE");
+  let blocked: Promise<unknown> | undefined;
+  try {
+    blocked = store.writeSession({ ...target, title: "Renamed" });
+    void blocked.catch(() => undefined);
+    await delay(200);
+    const list = await settlesWithin(listTranscriptLibrary(store, { limit: 37 }), 3_000);
+    const get = await settlesWithin(
+      getTranscriptLibrary(store, { selector, includeUtterances: true }),
+      3_000,
+    );
+    expect(list).toMatchObject({ value: { sessions: [{ title: "Standup" }] } });
+    expect(get).toMatchObject({
+      value: { session: { title: "Standup" }, utterances: [{ text: "Ship it" }] },
+    });
+  } finally {
+    if (writer.isTransaction) {
+      writer.exec("ROLLBACK");
+    }
+    writer.close();
+  }
+  await blocked;
+  expect((await listTranscriptLibrary(store, { limit: 36 })).sessions).toMatchObject([
+    { title: "Renamed" },
+  ]);
+  expect((await getTranscriptLibrary(store, { selector })).session).toMatchObject({
+    title: "Renamed",
+  });
+}, 60_000);
+
 it("isolates returned list pages and observes another store's writes", async () => {
   const writer = createStore();
   const target = { ...session(), title: "Initial title" };
@@ -209,7 +302,6 @@ it.each(["empty", "speech", "summary", "export", "pending export", "rewritten"] 
     } else if (state === "export") {
       await store.materializeSessionArtifacts(target, "all");
     } else if (state === "pending export") {
-      // Model an interrupted export before it has recorded its final artifact hashes.
       updateExports(target, { export_pending_json: '["metadata.json"]' });
     } else if (state === "rewritten") {
       await store.writeSession({ ...target, title: "Updated by another owner" });
@@ -431,45 +523,84 @@ it("retains admitted ID origins across updates, reopen, and Doctor restoration",
   }
 });
 
-it("bounds exact retry lookups to one caption ID without adding statements", async () => {
-  const target = await admit();
-  writeTransaction((db) => {
-    const queries: string[] = [];
-    const sql = observeMainThreadSql({ onStatement: (query) => queries.push(query) });
-    try {
-      const append = (utterance: TranscriptUtterance) => {
-        sql.clear();
-        queries.length = 0;
-        appendMeetingTranscriptUtterance({
-          database: db,
-          session: target,
-          utterance,
-          metadataJson: null,
-          now: 1,
-        });
-        return [...queries];
-      };
-      const utterance = { id: "new-caption", text: "Speech" };
-      const statements = append(utterance);
-      expect(statements).toHaveLength(4);
-      const retryQuery = statements.find((query) =>
-        /^select .* from "meeting_transcript_utterances"/u.test(query),
-      );
-      expect(retryQuery).toBeDefined();
-      const plan = db.prepare(`EXPLAIN QUERY PLAN ${retryQuery}`).all();
-      expect(plan).toContainEqual(
-        expect.objectContaining({
-          detail: expect.stringContaining(
-            "idx_meeting_transcript_utterances_id (session_id=? AND session_started_at=? AND utterance_id=?)",
-          ),
-        }),
-      );
-      expect(append(utterance)).toHaveLength(1);
-      expect(append({ text: "No ID" })).toHaveLength(3);
-    } finally {
-      sql.restore();
-    }
-  });
+it("retries a busy begin in order, with the original speech and no utterance ID", async () => {
+  const target = await admit(session("busy"));
+  const database = openOpenClawStateDatabase(databaseOptions());
+  const { db } = database;
+  if (isPostgresSqlConnection(db)) {
+    throw new Error("Expected a SQLite test database");
+  }
+  const context = {
+    open: () => database,
+    stateOptions: () => ({ ...databaseOptions(), path: database.path }),
+  };
+  const speech = { text: "First" };
+  const input = { session: target, utterance: speech, metadataJson: null, now: Date.now() };
+  using writer = new DatabaseSync(database.path);
+  writer.exec("BEGIN IMMEDIATE");
+  const busy = runWithSqliteBusyTimeout(db, 0, () =>
+    transcriptWriteOperations["transcripts.append"](input, context),
+  );
+  expect(busy).toBe("busy");
+  expect(() =>
+    transcriptWriteOperations["transcripts.append"]({ ...input, retry: true }, context),
+  ).toThrow(expect.objectContaining({ errcode: 5 }));
+  writer.exec("ROLLBACK");
+  const appends = createTranscriptCaptureAppends(vi.fn());
+  using calls = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockResolvedValueOnce(busy);
+  const queue = (utterance: typeof speech) =>
+    appends.run((schedule) => store.appendUtteranceForSession(target, utterance, schedule));
+  const first = queue(speech);
+  speech.text = "Edited";
+  await Promise.all([first, queue({ text: "Second" }), appends.drain()]);
+  expect(calls).toHaveBeenCalledTimes(3);
+  await expectTexts(target, ["First", "Second"]);
+});
+
+it("propagates a busy commit admission after the write without a retry", async () => {
+  const target = await admit(session("commit"));
+  const database = openOpenClawStateDatabase(databaseOptions());
+  const error = Object.assign(new Error("busy at commit"), { errcode: 5 });
+  using gates = vi
+    .spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission")
+    .mockImplementation(({ stage }) => {
+      if (stage === "commit") {
+        throw error;
+      }
+    });
+  expect(() =>
+    transcriptWriteOperations["transcripts.append"](
+      {
+        session: target,
+        utterance: { text: "Do not replay" },
+        metadataJson: null,
+        now: Date.now(),
+      },
+      { open: () => database, stateOptions: () => ({ ...databaseOptions(), path: database.path }) },
+    ),
+  ).toThrow(error);
+  expect(gates).toHaveBeenCalledTimes(2);
+  await expectTexts(target, []);
+});
+
+it("honors a revoked capture when dispatching the retry", async () => {
+  const target = await admit(session("revoked"));
+  using calls = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockResolvedValueOnce("busy");
+  await expect(
+    store.appendUtteranceForSession(target, { text: "No write" }, (write) =>
+      write(() => {
+        if (calls.mock.calls.length > 1) {
+          throw new Error("Capture revoked");
+        }
+      }),
+    ),
+  ).rejects.toThrow("Capture revoked");
+  expect(calls).toHaveBeenCalledTimes(2);
+  await expectTexts(target, []);
 });
 
 it("deduplicates exact retries but preserves same-id revisions", async () => {

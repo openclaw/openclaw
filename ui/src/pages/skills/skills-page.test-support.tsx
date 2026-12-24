@@ -50,7 +50,6 @@ export function mountSkills(
     ...initialRoute
   } = initialData;
   let nextReport = report;
-  // Fixture inventories enter through the same request owner as live route adoption.
   const client = {
     request: (
       method: string,
@@ -90,8 +89,13 @@ export function mountSkills(
     ],
   });
   onTestFinished(() => router.stop());
-  const runtimeConfig: SkillsState["runtimeConfig"] = {
-    runExternalMutation: async (task) => ({
+  const runtimeConfig = {
+    state: { configSnapshot: { config: {} }, lastError: null },
+    subscribe: () => () => undefined,
+    ensureDisplayLoaded: async () => undefined,
+    runExternalMutation: async (
+      task: Parameters<SkillsState["runtimeConfig"]["runExternalMutation"]>[0],
+    ) => ({
       ok: true,
       value: await task(client),
       refresh: { ok: true },
@@ -111,7 +115,19 @@ export function mountSkills(
       undefined,
       { requireConfiguredAgent: true },
     ),
-    navigate: vi.fn(),
+    navigate: vi.fn(
+      (routeId: "skills" | "skill-settings", options?: { pathname?: string; search?: string }) =>
+        void router.navigate(
+          routeId,
+          context,
+          {},
+          {
+            pathname: options?.pathname ?? (routeId === "skills" ? "/skills" : "/settings/skills"),
+            search: options?.search ?? "",
+            hash: "",
+          },
+        ),
+    ),
   } as unknown as ApplicationContext;
   const selection =
     surface === "settings" ? context.settingsAgentSelection : context.agentSelection;
@@ -119,6 +135,7 @@ export function mountSkills(
     gateway: connection.gateway,
     gatewaySnapshot: connection.gateway.snapshot,
     agents,
+    requestedAgentId: null,
     selectedAgentId: "main",
     selectionIntentRevision: selection.intentRevision,
     error: null,
@@ -143,9 +160,7 @@ export function mountSkills(
       return mounted.container.querySelector<HTMLElement>("openclaw-skills-page")!;
     },
     container: mounted.container,
-    unmount: mounted.unmount,
     connection,
-    agents,
     context,
     router,
     changeSurface(this: void, next: "discovery" | "settings") {
@@ -156,12 +171,6 @@ export function mountSkills(
       const { report: fixtureReport = report, ...route } = patch;
       nextReport = fixtureReport;
       setRouteData({ ...initialRouteData, ...route });
-      flush();
-      nextReport = null;
-    },
-    refreshRouteData: () => {
-      nextReport = report;
-      setRouteData({ ...initialRouteData });
       flush();
       nextReport = null;
     },

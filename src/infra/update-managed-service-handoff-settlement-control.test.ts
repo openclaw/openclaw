@@ -30,7 +30,6 @@ it.each([
       parentExitTimeoutMs: 1,
       recoveryTimeoutMs: 1,
     };
-    // A transport-only child fixture; the companion regression runs the actual helper.
     const closed = observeManagedServiceUpdateHandoffClose(owner, child as unknown as HandoffChild);
     if (receipt) {
       child.stdout.write(SYSTEM_SERVICE_UPDATE_SETTLED_MARKER.slice(0, 8));

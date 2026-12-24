@@ -1,5 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import {
+  ErrorCodes,
+  GatewayErrorDetailCodes,
+} from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { projectEmbeddedMessageDeliveryFact } from "../../agents/embedded-agent-message-delivery.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import { createMessageTool } from "../../agents/tools/message-tool-execution.js";
 import { chunkText } from "../../auto-reply/chunk.js";
@@ -75,7 +81,7 @@ function registerNative(
     },
   );
 }
-function broadcast(input: Omit<Partial<MessageActionInput>, "cfg" | "action"> = {}) {
+function broadcast(input: Omit<Partial<MessageActionInput>, "cfg" | "action">) {
   return runMessageAction({
     cfg: {},
     action: "broadcast",
@@ -117,7 +123,7 @@ function cancellationGate(sentBeforeError?: true) {
 }
 async function canceledBroadcast(
   gate: ReturnType<typeof cancellationGate>,
-  input: Parameters<typeof broadcast>[0] = {},
+  input: Parameters<typeof broadcast>[0],
 ) {
   const pending = broadcast({ ...input, assertDirectAdapterHandoff: gate.assertCurrent });
   await gate.cancel();
@@ -135,6 +141,76 @@ describe("broadcast send outcomes through native actions", () => {
   afterAll(async () => {
     await tempHome.restore();
     clearRuntimeConfigSnapshot();
+  });
+
+  it.each([
+    {
+      targets: ["queued", "also-queued"],
+      summary: "0/2 succeeded, 2 pending, 0 failed",
+      ok: true,
+      partial: false,
+    },
+    {
+      targets: ["queued", "sent"],
+      summary: "1/2 succeeded, 1 pending, 0 failed",
+      ok: true,
+      partial: true,
+    },
+    {
+      targets: ["queued", "sent", "failed"],
+      summary: "1/3 succeeded, 1 pending, 1 failed",
+      ok: false,
+      partial: true,
+    },
+  ])("preserves pending delivery for $targets", async ({ targets, summary, ok, partial }) => {
+    registerPlugin({ deliveryMode: "gateway" });
+    const result = await broadcast({
+      params: { targets },
+      gateway: {
+        ...gateway,
+        request: async <T>(request: OutboundGatewayRequest): Promise<T> => {
+          const params = request.params;
+          const to = params && typeof params === "object" && "to" in params ? params.to : undefined;
+          if (to === "sent") {
+            return { messageId: "confirmed-send" } as T;
+          }
+          throw new GatewayClientRequestError({
+            code: ErrorCodes.UNAVAILABLE,
+            message:
+              to === "failed" ? "provider rejected the message" : "Connection is reconnecting",
+            ...(to === "failed"
+              ? {}
+              : { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } }),
+          });
+        },
+      },
+    });
+    expect(result.kind).toBe("broadcast");
+    if (result.kind !== "broadcast") {
+      throw new Error("Expected broadcast result");
+    }
+    const rows = result.payload.results;
+    expect(rows[0]).toMatchObject({
+      ok: true,
+      payload: { status: "delivery_queued", delivered: false },
+    });
+    expect(rows[0]?.result).toBeUndefined();
+    expect(resolveMessageActionOutcome(result).ok).toBe(ok);
+    const output = formatMessageCliText(result).join("\n");
+    expect(output).toContain(summary);
+    expect(output).toContain("Do not resend");
+    expect(output).not.toContain("Broadcast complete");
+    if (!ok) {
+      expect(output).toContain("provider rejected the message");
+    }
+    if (partial) {
+      expect(projectEmbeddedMessageDeliveryFact(result)).toMatchObject({
+        status: "settled",
+        partialDelivery: true,
+      });
+    } else {
+      expect(projectEmbeddedMessageDeliveryFact(result)).toBeUndefined();
+    }
   });
 
   it.each([
@@ -182,31 +258,42 @@ describe("broadcast send outcomes through native actions", () => {
     );
   });
 
-  it("fences the final core Gateway handoff", async () => {
-    const gate = cancellationGate();
-    const targets: string[] = [];
-    registerPlugin({ deliveryMode: "gateway" });
-    const result = await canceledBroadcast(gate, {
-      gateway: {
-        ...gateway,
-        request: async <T>(request: OutboundGatewayRequest): Promise<T> => {
-          const params = request.params;
-          const target = String(
-            params && typeof params === "object" && "to" in params ? params.to : "",
-          );
-          targets.push(target);
-          return { messageId: `sent-${target}` } as T;
+  it.each([false, true])(
+    "fences the final core Gateway handoff after a queued=%s send",
+    async (queued) => {
+      const gate = cancellationGate();
+      const targets: string[] = [];
+      registerPlugin({ deliveryMode: "gateway" });
+      const result = await canceledBroadcast(gate, {
+        gateway: {
+          ...gateway,
+          request: async <T>(request: OutboundGatewayRequest): Promise<T> => {
+            const params = request.params;
+            const target = String(
+              params && typeof params === "object" && "to" in params ? params.to : "",
+            );
+            targets.push(target);
+            if (queued) {
+              await gate.wait();
+              throw new GatewayClientRequestError({
+                code: ErrorCodes.UNAVAILABLE,
+                message: "Connection is reconnecting",
+                details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+              });
+            }
+            return { messageId: `sent-${target}` } as T;
+          },
         },
-      },
-      onPlatformSendDispatch: async () => {
-        if (targets.length > 0) {
-          await gate.wait();
-        }
-      },
-    });
-    expectResults(result, stoppedAfterFirst);
-    expect(targets).toEqual(["first"]);
-  });
+        onPlatformSendDispatch: async () => {
+          if (!queued && targets.length > 0) {
+            await gate.wait();
+          }
+        },
+      });
+      expectResults(result, stoppedAfterFirst);
+      expect(targets).toEqual(["first"]);
+    },
+  );
 
   it.each(["local", "gateway"] as const)("fences the final %s action handoff", async (mode) => {
     const gate = cancellationGate();
@@ -450,7 +537,7 @@ describe("broadcast send outcomes through native actions", () => {
     sessionKey: "agent:main:telegram:direct:123456789",
     sourceReplyDeliveryMode: "message_tool_only",
   } as const;
-  const explicitRoute = (allowAcrossProviders = true, options: Partial<MessageActionInput> = {}) =>
+  const explicitRoute = (allowAcrossProviders: boolean, options: Partial<MessageActionInput>) =>
     runMessageAction({
       ...sourceInput,
       cfg: {
@@ -528,7 +615,7 @@ describe("broadcast send outcomes through native actions", () => {
       expect(result.toolResult?.content).toEqual([
         {
           type: "text",
-          text: "Recorded reply in the current session transcript via internal-ui. This send did not deliver it to an external channel.",
+          text: "Recorded reply in the current chat history via internal-ui. This send did not deliver it to an external channel.",
         },
       ]);
     });

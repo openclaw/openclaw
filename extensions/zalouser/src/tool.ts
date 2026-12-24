@@ -3,6 +3,7 @@ import { stringEnum } from "openclaw/plugin-sdk/channel-actions";
 import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { jsonResult as json } from "openclaw/plugin-sdk/tool-results";
 import { Type, type Static } from "typebox";
 import { resolveZalouserAccountSync } from "./accounts.js";
@@ -45,7 +46,6 @@ function resolveToolMediaMaxBytes(profile: string | undefined, context?: Zalouse
   const route = context?.deliveryContext;
   if (route?.channel === "zalouser" && route.accountId) {
     const account = resolveZalouserAccountSync({ cfg, accountId: route.accountId });
-    // Profiles are credentials, not account IDs; only the actual route can select an account cap.
     if (
       normalizeZalouserCredentialProfile(account.profile) ===
       normalizeZalouserCredentialProfile(profile)
@@ -73,9 +73,7 @@ function resolveAmbientZalouserTarget(context?: ZalouserToolContext): {
   ) {
     try {
       return parseZalouserOutboundTarget(rawTarget);
-    } catch {
-      // Ignore unrelated delivery targets; explicit tool params still win.
-    }
+    } catch {}
   }
   if (deliveryContext?.channel && deliveryContext.channel !== "zalouser") {
     return {};
@@ -138,7 +136,12 @@ export function createZalouserTool(context?: ZalouserToolContext): AnyAgentTool 
               signal,
               profile: params.profile,
               ...(params.action === "image"
-                ? { mediaMaxBytes: resolveToolMediaMaxBytes(params.profile, context) }
+                ? {
+                    mediaMaxBytes: resolveToolMediaMaxBytes(params.profile, context),
+                    mediaAccess: resolveOutboundMediaAccessForConfig(
+                      context?.getRuntimeConfig?.() ?? context?.runtimeConfig ?? context?.config,
+                    ),
+                  }
                 : {}),
               ...(params.action !== "send" ? { caption: params.message } : {}),
               isGroup: target.isGroup,

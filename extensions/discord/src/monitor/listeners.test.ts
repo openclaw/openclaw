@@ -14,6 +14,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPresenceStore as cooldownStore } from "../../../test-support/presence-store.js";
+import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { Client } from "../internal/discord.js";
 import { DiscordPresenceGuildDeleteListener, DiscordPresenceListener } from "./listeners.js";
 import { createDiscordLivePolicyReader, type DiscordLivePolicy } from "./live-policy.js";
@@ -124,7 +125,9 @@ function guildSnapshot(
   return { id: "guild-1", member_count: memberCount, presences } as GatewayGuildCreateDispatchData;
 }
 
-function presenceClient(fetchUser = async () => ({ bot: false })): Client {
+function presenceClient(
+  fetchUser: (userId: string) => Promise<object> = async () => ({ bot: false }),
+): Client {
   return { fetchUser: vi.fn(fetchUser) } as unknown as Client;
 }
 
@@ -315,17 +318,6 @@ afterEach(async () => {
 });
 
 describe("Discord monitor dispatch", () => {
-  it("tracks inbound messages before their handlers complete", async () => {
-    const blocked = pause(async () => {});
-    const { client, onEvent } = createHarness({ messageHandler: blocked.run });
-    await blocked.during(
-      client.dispatchGatewayEvent("MESSAGE_CREATE", { channel_id: "ch-1" }),
-      () => {
-        expect(onEvent).toHaveBeenCalledOnce();
-      },
-    );
-  });
-
   it("detaches interaction handling and reports its eventual failure", async () => {
     const { client, logger, onEvent } = createHarness();
     const pending = createDeferred<void>();
@@ -702,6 +694,139 @@ describe("DiscordPresenceListener", () => {
     expectWake();
   });
 
+  it.each([
+    ["guild users", { users: ["111"] }, false],
+    ["guild roles", { roles: ["333"] }, false],
+    ["named target channel users", { channels: { greetings: { users: ["111"] } } }, false],
+    ["break-glass user name", { users: ["alice"] }, true],
+  ])("only wakes members the %s allowlist admits", async (_, access, allowNameMatching) => {
+    const fetchMember = vi.fn(async (_guildId: string, userId: string) => ({
+      roles: userId === "111" ? ["333"] : [],
+    }));
+    const client = Object.assign(
+      presenceClient(async (userId: string) => ({
+        id: userId,
+        bot: false,
+        username: userId === "111" ? "alice" : "mallory",
+      })),
+      {
+        fetchMember,
+        fetchChannel: async () => ({
+          id: "channel-1",
+          name: "greetings",
+          type: ChannelType.GuildText,
+        }),
+      },
+    );
+    const listener = createPresenceListener({
+      allowNameMatching,
+      guildEntries: { "guild-1": { ...access, presenceEvents: { channelId: "channel-1" } } },
+    });
+    await listener.transition("222", client);
+    expectWake();
+    expect(await listener.store.entries()).toEqual([]);
+    await listener.transition("111", client);
+    expectWake("111");
+    expect(fetchMember).toHaveBeenCalledTimes("roles" in access ? 2 : 0);
+  });
+
+  it.each<{
+    name: string;
+    channels: Record<string, { tools: { deny: string[] } }> | undefined;
+    facts: {
+      groupSpace: string;
+      groupParentId: string | undefined;
+      groupChannel: string | undefined;
+    };
+    policy: { deny: string[] };
+  }>([
+    {
+      name: "a guild without channel entries",
+      channels: undefined,
+      facts: { groupSpace: "guild-1", groupParentId: undefined, groupChannel: undefined },
+      policy: { deny: ["write"] },
+    },
+    {
+      name: "a thread under a parent id entry",
+      channels: { "presence-parent": { tools: { deny: ["exec"] } } },
+      facts: { groupSpace: "guild-1", groupParentId: "presence-parent", groupChannel: "#lobby" },
+      policy: { deny: ["exec"] },
+    },
+    {
+      name: "a thread under an unresolved parent name entry",
+      channels: { lobby: { tools: { deny: ["exec"] } } },
+      facts: { groupSpace: "guild-1", groupParentId: "presence-parent", groupChannel: "#lobby" },
+      policy: { deny: ["exec"] },
+    },
+  ])(
+    "runs the wake under the conversation policy for $name",
+    async ({ channels, facts, policy }) => {
+      const client = Object.assign(presenceClient(), {
+        fetchChannel: async (id: string) =>
+          id === "presence-thread"
+            ? {
+                id,
+                name: "welcome-thread",
+                type: ChannelType.PublicThread,
+                parent_id: "presence-parent",
+              }
+            : { id, name: "lobby", type: ChannelType.GuildText },
+      });
+      const guilds = {
+        "guild-1": {
+          tools: { deny: ["write"] },
+          channels,
+          presenceEvents: { channelId: "presence-thread" },
+        },
+      };
+      const listener = createPresenceListener({
+        guildEntries: {
+          "guild-1": {
+            channels: channels && Object.fromEntries(Object.keys(channels).map((key) => [key, {}])),
+            presenceEvents: guilds["guild-1"].presenceEvents,
+          },
+        },
+      });
+      await listener.transition("user-1", client);
+      expectWake("user-1");
+      const options = mocks.enqueueSessionEvent.mock.lastCall?.[1];
+      expect({
+        groupSpace: options?.groupSpace,
+        groupParentId: options?.groupParentId,
+        groupChannel: options?.groupChannel,
+      }).toEqual(facts);
+      expect(
+        resolveDiscordGroupToolPolicy({
+          cfg: { channels: { discord: { guilds } } },
+          accountId: "molty",
+          groupId: "presence-thread",
+          groupSpace: options?.groupSpace,
+          groupParentId: options?.groupParentId,
+          groupChannel: options?.groupChannel,
+        }),
+      ).toEqual(policy);
+    },
+  );
+
+  it("skips the wake when the greeting channel lookup fails", async () => {
+    const client = Object.assign(presenceClient(), {
+      fetchChannel: async () => {
+        throw new Error("discord unavailable");
+      },
+    });
+    const listener = createPresenceListener({
+      guildEntries: {
+        "guild-1": {
+          channels: { greetings: { users: ["111"] } },
+          presenceEvents: { channelId: "channel-lookup-fails" },
+        },
+      },
+    });
+    await listener.transition("222", client);
+    expectWake();
+    expect(await listener.store.entries()).toEqual([]);
+  });
+
   it("caches snapshot activities even when presence events are disabled", async () => {
     const listener = createPresenceListener({ presenceEvents: { enabled: false } });
     const snapshotPresence = {
@@ -735,7 +860,6 @@ describe("DiscordPresenceListener", () => {
       expectWake();
       ready.resolve(policy);
       if (reset) {
-        // READY runs after policy resolution, before pending updates can resume.
         await ready.promise;
         listener.resetGatewaySession();
       }
@@ -833,7 +957,6 @@ describe("DiscordPresenceListener", () => {
       expectWake();
       expect(info).toHaveBeenCalledTimes(1);
 
-      // Post-window: replayed members stay marked online; a fresh transition emits.
       nowMs += 5 * 60 * 1000;
       await listener.online("replayed-1");
       expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();

@@ -1,7 +1,11 @@
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
+import { requiredSandboxDevicePlacementError } from "./placement-destination.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import type {
@@ -21,6 +25,7 @@ import type {
   WorkerPlacementReclaimSourceCheck,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { resolveWorkerRetryProfile } from "./service-validation.js";
 
 export type SessionWorkerPlacementContext = {
   workerEnvironmentService?: Pick<WorkerEnvironmentServiceContract, "get">;
@@ -34,6 +39,7 @@ export type SessionWorkerPlacementContext = {
         | "listForReconcile"
         | "listAsync"
         | "prepareMaintenancePlacements"
+        | "usesMaintenanceDatabase"
         | "prepareSessionPlacement"
         | "retireSessionPlacementAsync"
         | "prepareRuntimeRefresh"
@@ -140,7 +146,6 @@ function resolveSessionWorkerPlacementMutationGuard(
         expectedGeneration: placement.generation,
       };
     }
-    // History rewrites rotate the session identity and would strand stopped cloud affinity.
     if (placement.state === "local" || params.action === "fork") {
       return { status: "allowed" };
     }
@@ -157,7 +162,6 @@ function selectPlacementRetirement(
   if (service?.retireSessionPlacementAsync) {
     return service.retireSessionPlacementAsync.bind(service);
   }
-  // Released Gateway contexts can still provide only the synchronous contract.
   const legacyRetire = service?.retireSessionPlacement;
   return legacyRetire
     ? async (input: WorkerSessionPlacementRetirement, options?: { assertCurrent?: () => void }) => {
@@ -221,7 +225,6 @@ export async function readSessionWorkerPlacementAsync(params: {
   if (!params.sessionId || !service) {
     return undefined;
   }
-  // Released Gateway contexts may supply only the synchronous placement reader.
   const placements = service.getManyAsync
     ? await service.getManyAsync([params.sessionId])
     : service.getMany([params.sessionId]);
@@ -241,24 +244,22 @@ function samePlacementOwner(
   );
 }
 
-/** Retain the exact stopped placement across fallible workspace or session mutations. */
 function createSessionWorkerPlacementMutationCheck(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
   expected: Placement | undefined,
-  operation: "mutation" | "retirement" = "mutation",
+  operation: "mutation" | "retirement" | "local-workspace-recovery" = "mutation",
 ) {
   const assertPlacement = (current: Placement | undefined) => {
     if (
       !samePlacementOwner(expected, current) ||
-      current?.turnClaim ||
+      (current?.turnClaim &&
+        (operation !== "local-workspace-recovery" || current.state !== "local")) ||
       (current && !isWorkerPlacementSafeForMutation(params.context, current))
     ) {
       throw new Error(`Worker session placement ${params.sessionId} changed before ${operation}`);
     }
   };
   assertPlacement(expected);
-  // SDK and foreign writers can bypass retained owner observations. Keep the
-  // existing exact native predicate immediately before downstream effects.
   return () => assertPlacement(readSessionWorkerPlacement(params));
 }
 
@@ -275,14 +276,15 @@ export function prepareSessionWorkerPlacementMutationCheck(
 
 export async function prepareSessionWorkerPlacementMutationCheckAsync(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
+  operation: "mutation" | "local-workspace-recovery" = "mutation",
 ) {
   return createSessionWorkerPlacementMutationCheck(
     params,
     await readSessionWorkerPlacementAsync(params),
+    operation,
   );
 }
 
-/** Archive visibility can change while a failed placement retains its physical cleanup. */
 function createSessionWorkerPlacementArchiveCheck(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
   expected: Placement | undefined,
@@ -317,7 +319,6 @@ export async function prepareSessionWorkerPlacementArchiveCheckAsync(
   );
 }
 
-/** Capture retirement without erasing cloud affinity before fallible session cleanup. */
 export async function prepareSessionWorkerPlacementRetirement(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
 ) {
@@ -331,8 +332,6 @@ export async function prepareSessionWorkerPlacementRetirement(
   return {
     assertCurrent,
     retire: async () => {
-      // Called only after confirmed deletion; orphan reconciliation may have
-      // retired this placement while transcript archive publication awaited.
       if (!(await readSessionWorkerPlacementAsync(params))) {
         return;
       }
@@ -348,7 +347,6 @@ export async function prepareSessionWorkerPlacementRetirement(
   };
 }
 
-/** Validate before cancellation; the returned stop remains bound to this placement across drains. */
 export async function prepareSessionWorkerPlacementStop(params: {
   action: "archive" | "delete" | "recover";
   agentId: string;
@@ -360,7 +358,6 @@ export async function prepareSessionWorkerPlacementStop(params: {
 }): Promise<{ stop: () => Promise<void>; startBeforeDrain: boolean }> {
   const { agentId, context, sessionId, sessionKey } = params;
   const expected = await readSessionWorkerPlacementAsync(params);
-  // Cron run aliases share their base's physical session, even after session-id adoption.
   const matches = (candidate: Placement) =>
     candidate.sessionId === sessionId &&
     [sessionKey, ...(params.sessionKeys ?? [])].some(
@@ -405,8 +402,6 @@ export async function prepareSessionWorkerPlacementStop(params: {
     if (!context.workerPlacementDispatchService?.reclaim) {
       throw new Error(`Session ${sessionKey} cloud worker reclaim is unavailable.`);
     }
-    // The dispatch owner rechecks source eligibility before its own drain, and
-    // caller authority throughout reconciliation. Never force-abandon unsynced work.
     const reclaimed = await context.workerPlacementDispatchService.reclaim(
       { agentId, sessionId, sessionKey: expected.sessionKey },
       params.authorize,
@@ -432,9 +427,10 @@ export async function prepareSessionWorkerPlacementStop(params: {
   };
 }
 
-/** Initial placement, readiness, and recovery consume the same recorded destination. */
 export async function ensureWorkerSessionPlacement(params: {
   request: WorkerPlacementDispatchRequest;
+  configuredProfile?: CloudWorkerProfileConfig;
+  sandbox?: SessionEntry["sandbox"];
   placements: Pick<WorkerSessionPlacementStore, "prepareSessionPlacement">;
   environments: { get(environmentId: string): WorkerEnvironmentRecord | undefined };
   dispatch: WorkerPlacementDispatchContract["dispatch"];
@@ -469,11 +465,12 @@ export async function ensureWorkerSessionPlacement(params: {
       if (!placement || placement.state === "local") {
         return placement;
       }
-      if (
-        placement.agentId !== request.agentId ||
-        placement.sessionKey !== request.sessionKey ||
-        placement.executionMode !== request.executionMode
-      ) {
+      const sameOwner =
+        placement.agentId === request.agentId && placement.sessionKey === request.sessionKey;
+      if (sameOwner && request.executionMode === "remote-exec") {
+        assertMigratedPlacement(placement);
+      }
+      if (!sameOwner || placement.executionMode !== request.executionMode) {
         throw new Error(
           "The existing placement conflicts with worker execution; repair its recorded owner before retrying.",
         );
@@ -488,6 +485,14 @@ export async function ensureWorkerSessionPlacement(params: {
       const environment = placement.environmentId
         ? params.environments.get(placement.environmentId)
         : undefined;
+      const sandboxError = requiredSandboxDevicePlacementError(
+        params.sandbox,
+        environment?.providerId === DEVICE_WORKER_PROVIDER_ID,
+        request.requiredProfile,
+      );
+      if (sandboxError) {
+        throw new Error(sandboxError);
+      }
       if (!environment && placement.state === "failed" && placement.environmentId) {
         throw new Error(
           "The session's recorded worker profile is unavailable; repair its environment record before retrying. Its workspace will not be moved automatically.",
@@ -530,7 +535,6 @@ export async function ensureWorkerSessionPlacement(params: {
         pending &&
         ["requested", "provisioning", "syncing", "starting"].includes(pending.state)
       ) {
-        // Setup owns the changing inventory. Join it before validating its environment.
         await params.waitForInitialPlacement(pending, params.signal);
         assertReady();
         return true;
@@ -546,6 +550,7 @@ export async function ensureWorkerSessionPlacement(params: {
         await params.redispatchPlacement(placement, {
           assertCurrent: params.assertCurrent,
           signal: params.signal,
+          readNativeCredential: request.readNativeCredential,
         });
         assertReady();
       } else if (params.waitForReady !== false) {
@@ -580,7 +585,11 @@ export async function ensureWorkerSessionPlacement(params: {
         ? {
             inheritedProfile: {
               providerId: previousEnvironment.providerId,
-              profileSnapshot: previousEnvironment.profileSnapshot,
+              profileSnapshot: resolveWorkerRetryProfile(previousEnvironment, {
+                configured: params.configuredProfile,
+                requiredProfile: request.requiredProfile,
+                sandboxExec: request.devicePlacement?.sandboxExec,
+              }),
             },
           }
         : {}),
@@ -592,7 +601,6 @@ export async function ensureWorkerSessionPlacement(params: {
         params.authorizeDispatch,
         params.signal,
       );
-      // Keep the requested postimage stable through the caller's final publication.
       releaseRequestedHandoff = handoff.release;
     } else {
       await params.dispatch(

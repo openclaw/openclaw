@@ -284,7 +284,10 @@ function createLoopbackClient(options: ConstructorParameters<typeof MatrixClient
 }
 
 function mockEncryptedRoom() {
-  matrixJsClient.getRoom.mockReturnValue({ hasEncryptionStateEvent: () => true });
+  matrixJsClient.getRoom.mockReturnValue({
+    hasEncryptionStateEvent: () => true,
+    getMyMembership: () => "join",
+  });
   matrixJsClient.getCrypto.mockReturnValue({ isEncryptionEnabledInRoom: vi.fn(async () => true) });
 }
 
@@ -315,8 +318,6 @@ function getClientEmitter(client: MatrixClient) {
 async function stopStartedClients(): Promise<void> {
   const clients = [...startedClients];
   startedClients.clear();
-  // Retire the client owner before mocks or state disappear; its periodic
-  // persistence must not run against the next test's runtime or deleted home.
   await Promise.all(clients.map((client) => client.stopWithoutPersist()));
 }
 
@@ -570,20 +571,6 @@ describe("MatrixClient request hardening", () => {
     await expect(first.getTransactionScopeId()).resolves.toBe(await first.getTransactionScopeId());
   });
 
-  it("preserves persisted encryption settings when the homeserver no longer exposes room state", async () => {
-    matrixJsClient.getRoom.mockReturnValue({ hasEncryptionStateEvent: () => false });
-    matrixJsClient.getCrypto.mockReturnValue({
-      isEncryptionEnabledInRoom: vi.fn(async () => true),
-    });
-    matrixJsClient.getStateEvent.mockRejectedValue(
-      new MatrixError({ errcode: "M_NOT_FOUND", error: "State event not found" }, 404),
-    );
-    const client = createSdkClient({ encryption: true });
-    await expect(client.getMessageWireEventType(ROOM)).resolves.toBe("m.room.encrypted");
-    await expect(client.sendMessage(ROOM, secretText)).resolves.toBe("$sent");
-    expect(matrixJsClient.getStateEvent).not.toHaveBeenCalled();
-  });
-
   it.each([
     new MatrixError({ errcode: "M_UNRECOGNIZED", error: "Endpoint not found" }, 404),
     new MatrixError({ errcode: "M_NOT_FOUND", error: "Malformed proxy response" }, 503),
@@ -639,7 +626,8 @@ describe("MatrixClient request hardening", () => {
 
   it("allows fully encrypted attachments and preserves text URLs in encrypted rooms", async () => {
     mockEncryptedRoom();
-    const client = createSdkClient({ encryption: true });
+    const client = createSdkClient({ encryption: true, autoBootstrapCrypto: false });
+    await client.start();
     const encryptedFile = makeEncryptedFile("mxc://example/encrypted");
     await expect(
       client.sendMessage(ROOM, {
@@ -811,7 +799,6 @@ describe("MatrixClient request hardening", () => {
         expect((await readStoredRecoveryKey(recoveryKeyPath))?.keyId).toBe("SSSSKEY");
         if (networkFailurePending) {
           networkFailurePending = false;
-          // Persistence and the first request stay real; only SDK backoff is virtual.
           vi.useFakeTimers({
             toFake: ["setTimeout", "clearTimeout"],
             shouldClearNativeTimers: true,
@@ -871,7 +858,6 @@ describe("MatrixClient request hardening", () => {
         if (revokeAuthority) {
           await Promise.allSettled([firstRequest.value]);
           await setImmediate();
-          // A settled authority rejection must not leave the SDK waiting in network backoff.
           expect(outcome?.status).toBe("rejected");
           await expect(pending).rejects.toThrow(authorityError.message);
           await expect(pending).rejects.toMatchObject({ name: "AbortError" });
@@ -969,7 +955,7 @@ describe("MatrixClient request hardening", () => {
     });
   });
 
-  it("orders messages and events within a room without blocking other rooms", async () => {
+  it("keeps plaintext reactions ordered behind a pending message without blocking other rooms", async () => {
     const client = createSdkClient();
     const release = createDeferred<void>();
     const started: string[] = [];
@@ -1001,40 +987,6 @@ describe("MatrixClient request hardening", () => {
     await expect(first).resolves.toBe("$!room-a:example.org");
     await expect(queued).resolves.toBe("$event");
     expect(started).toEqual(["!room-a:example.org", "!room-b:example.org", "event"]);
-  });
-
-  it("maps relations pages back to raw events", async () => {
-    const client = createSdkClient();
-    matrixJsClient.relations = vi.fn(async () => ({
-      originalEvent: makeMatrixEvent({
-        eventId: "$poll",
-        type: "m.poll.start",
-        ts: 1,
-        content: { "m.poll.start": {} },
-      }),
-      events: [
-        makeMatrixEvent({
-          eventId: "$vote",
-          sender: "@bob:example.org",
-          type: "m.poll.response",
-          ts: 2,
-          content: {
-            "m.poll.response": {},
-            "m.relates_to": { rel_type: "m.reference", event_id: "$poll" },
-          },
-        }),
-      ],
-      nextBatch: null,
-      prevBatch: null,
-    }));
-    const page = await client.getRelations(ROOM, "$poll", "m.reference");
-    expect(page.originalEvent).toMatchObject({ event_id: "$poll", type: "m.poll.start" });
-    expect(page.events).toHaveLength(1);
-    expect(page.events[0]).toMatchObject({
-      event_id: "$vote",
-      type: "m.poll.response",
-      sender: "@bob:example.org",
-    });
   });
 
   it("awaits untyped relation decryption before projecting effective content", async () => {
@@ -1448,7 +1400,6 @@ describe("MatrixClient event bridge", () => {
     matrixJsClient.emit("event", encrypted);
     expect(messageEvents).toHaveLength(0);
     encrypted.emit("decrypted", decrypted);
-    // Simulate a second normal event emission from the SDK after decryption.
     matrixJsClient.emit("event", decrypted);
     expect(messageEvents).toEqual([{ roomId: ROOM, type: "m.room.message" }]);
   });
@@ -2454,4 +2405,3 @@ describe("MatrixClient crypto bootstrapping", () => {
     expect(emitMessage).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

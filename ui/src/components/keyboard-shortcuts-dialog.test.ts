@@ -1,11 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../app/context.ts";
-import { getRenderedModalDialog, installDialogPolyfill } from "../test-helpers/modal-dialog.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
+import { getRenderedModalDialog } from "../test-helpers/modal-dialog.ts";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog.tsx";
 
-let restoreDialog: (() => void) | undefined;
 const makeDialog = () => document.body.appendChild(new KeyboardShortcutsDialog.Element());
 async function openDialog(dialog = makeDialog()) {
   dialog.toggle();
@@ -19,24 +19,20 @@ function chips(dialog: HTMLElement, label: string) {
   return Array.from(row?.querySelectorAll("kbd") ?? [], (key) => key.textContent?.trim());
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  restoreDialog?.();
-  restoreDialog = undefined;
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 
 it.each([
   ["Win32", "Ctrl", "Enter"],
   ["MacIntel", "⌘", "⏎"],
 ])("renders shortcut groups and send preferences: %s", async (platform, modifier, enter) => {
+  const background = "Start new session in background (from the new-session page)";
   vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
   const dialog = await openDialog();
 
   expect(dialog.querySelector("h2")?.textContent).toBe("Keyboard shortcuts");
   expect(chips(dialog, "Send message")).toEqual([enter]);
   expect(chips(dialog, "Start new session (from the new-session page)")).toEqual([enter]);
+  expect(chips(dialog, background)).toEqual([modifier, enter]);
   expect(dialog.textContent).not.toContain("shortcutsOverlay.");
 
   dialog.sendShortcut = "modifier-enter";
@@ -44,6 +40,7 @@ it.each([
 
   expect(chips(dialog, "Send message")).toEqual([modifier, enter]);
   expect(chips(dialog, "Start new session (from the new-session page)")).toEqual([modifier, enter]);
+  expect(chips(dialog, background)).toEqual([modifier, "⇧", enter]);
   dialog.querySelector<HTMLButtonElement>("button[aria-label='Close']")?.click();
   await dialog.updateComplete;
   expect(dialog.isOpen).toBe(false);
@@ -65,6 +62,7 @@ it("keeps mobile Return for a new line and omits submission shortcuts", async ()
     "Send message",
     "Start a background session (in the command palette)",
     "Start new session (from the new-session page)",
+    "Start new session in background (from the new-session page)",
     "Steer active response",
     "Save queued message",
   ]) {
@@ -81,7 +79,6 @@ it.each(
   async ({ platform, native }) => {
     vi.stubGlobal("__OPENCLAW_NATIVE_WEB_CHROME__", native);
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-    restoreDialog = installDialogPolyfill();
     const dialog = makeDialog();
     const openNewSession = vi.fn(() => {
       expect(document.openClawModalLayers?.size ?? 0).toBe(0);

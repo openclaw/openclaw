@@ -25,7 +25,7 @@ import {
   SYNC_REBUILD_MAX_ROWS,
 } from "../../config/sessions/session-transcript-index.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
-import { targetDiscoveryLane } from "../../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   captureOwnedTranscriptWriteAssertion,
@@ -82,7 +82,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
           throw new Error("Session transcript changed during suffix preparation");
         }
       };
-      const reader = prepareSessionManagerHydration(target, { lane: targetDiscoveryLane });
+      const reader = prepareSessionManagerHydration(target, { lane: sessionStoreLane });
       const { env: _env, ...scope } = withOwnedSessionTranscriptWriterFence(target);
       const { withSessionMetadataWorker } = await import("./session-manager-metadata-runtime.js");
       assertCurrent();
@@ -225,7 +225,6 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     const candidatePersistedIndex = currentEntries.findIndex(
       (entry) => isRecord(entry) && entry.id === candidate?.id,
     );
-    // Opaque custom data stays in SQLite; placement data participates in model navigation.
     const retainedCustomData = new Map<string, unknown>(
       this.boundedContextIncomplete && candidatePersistedIndex >= 0
         ? currentEntries
@@ -280,8 +279,6 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
               }
             : undefined,
         );
-        // SQLite cannot project over-depth JSON. Those rows retain their complete payload
-        // and stay on the ordinary exact-byte path rather than claiming an opaque reference.
         const projectedIds = new Set(
           expectedPersistedEntries.flatMap((entry) =>
             isRecord(entry) &&
@@ -431,8 +428,6 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     prepared.clampOpaqueFileEntryIndexes();
     prepared.buildIndex();
     restoreOmittedParentAncestry(this, prepared);
-    // Accepted results remain active through cleanup, including artifacts awaiting placement.
-    // Otherwise restore the predecessor, which may lie outside the bounded payload window.
     const preservedResult = activeBranch
       .slice(candidatePreservedStart)
       .findLast(
@@ -461,7 +456,6 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
       ? events.map(restoreCustomData)
       : suffixEvents;
     const adoptPrepared = (version?: typeof this.transcriptVersion) => {
-      // Publish the detached tree before later post-commit observers can append through this manager.
       this.fileEntries = prepared.fileEntries.map(restoreCustomData);
       this.pendingWritableTranscriptEntries = prepared.pendingWritableTranscriptEntries;
       this.opaqueFileEntries = prepared.opaqueFileEntries;

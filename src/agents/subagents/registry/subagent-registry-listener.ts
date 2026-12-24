@@ -3,17 +3,25 @@ import {
   isAgentEventLifecycleGenerationCurrent,
   onAgentEvent,
 } from "../../../infra/agent-events.js";
-import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  isGatewayRestartDraining,
+  runWithGatewayIndependentRootWorkContinuation,
+} from "../../../process/gateway-work-admission.js";
+import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
-import { isAgentLifecycleYieldedWaiting } from "../../agent-lifecycle-parent-state.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
+import { watchdogWorkFor } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
-import { prepareSubagentTerminalObservation } from "./subagent-registry-completion-runtime.js";
+import {
+  persistWatchdogDecision,
+  prepareSubagentTerminalObservation,
+} from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { getSubagentRunsForRequesterSession } from "./subagent-registry-memory.js";
 import { createPendingLifecycleScheduler } from "./subagent-registry-pending-lifecycle.js";
@@ -21,7 +29,10 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
-import { settleUnreachableYieldedSubagentRun } from "./subagent-registry-sweep-settle.js";
+import {
+  hasRestartResumeCustody,
+  settleUnreachableYieldedSubagentRun,
+} from "./subagent-registry-sweep-settle.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 import { isYieldedSubagentRun } from "./subagent-run-liveness.js";
@@ -32,68 +43,60 @@ export function createSubagentRegistryListener(config: {
   pendingLifecycle: ReturnType<typeof createPendingLifecycleScheduler>;
   resumeRequesterSettleWake: (runId: string, entry: SubagentRunRecord) => void;
   adoptPausedSubagentRunIntoSuccessor: (entry: SubagentRunRecord) => Promise<boolean>;
-  refreshFrozenResultFromSession: (sessionKey: string) => Promise<unknown>;
   completeSubagentRunWithRecovery: (
     params: SubagentCompletionRequest,
     source: string,
   ) => Promise<void>;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
 }) {
-  const {
-    runs,
-    pendingLifecycle,
-    refreshFrozenResultFromSession,
-    completeSubagentRunWithRecovery,
-  } = config;
+  const { runs, pendingLifecycle, completeSubagentRunWithRecovery } = config;
   let listenerStop: (() => void) | null = null;
 
   function ensureListener() {
     if (listenerStop) {
       return;
     }
-    listenerStop = onAgentEvent((evt) => {
-      if (!evt || evt.stream !== "lifecycle") {
+    const stopSession = sessionChanges.subscribe((evt) => {
+      if ("all" in evt || evt.scope !== "runtime" || isGatewayRestartDraining()) {
         return;
       }
-      // Own lifecycle writes before their first await.
       void runWithGatewayIndependentRootWorkContinuation(async () => {
-        const phase = evt.data?.phase;
-        if (
-          (phase === "end" || phase === "error") &&
-          evt.data.executionStarted !== false &&
-          !isAgentLifecycleYieldedWaiting(evt.data) &&
-          evt.data.stopReason !== "restart" &&
-          evt.sessionKey
-        ) {
-          for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {
-            if (child.waitForMessage && isYieldedSubagentRun(child)) {
-              await settleUnreachableYieldedSubagentRun({
-                runId: child.runId,
-                entry: child,
-                complete: completeSubagentRunWithRecovery,
-                requesterEnded: true,
-              });
-            }
+        for (const child of getSubagentRunsForRequesterSession(evt.sessionKey)) {
+          if (child.waitForMessage && isYieldedSubagentRun(child)) {
+            await settleUnreachableYieldedSubagentRun({
+              runId: child.runId,
+              entry: child,
+              complete: completeSubagentRunWithRecovery,
+              detachRequester: config.detachRequester,
+            });
           }
         }
+      }, "subagents:requester-settlement").catch((err: unknown) => {
+        subagentRegistryLog.warn("requester settlement handler failed", { err });
+      });
+    });
+    const stopAgent = onAgentEvent((evt) => {
+      if (evt.stream !== "lifecycle") {
+        return;
+      }
+      const run = evt.data.phase === "error" ? getAgentRunContext(evt.runId) : undefined;
+      const watchdogStopped = run?.watchdogStopped === true;
+      void runWithGatewayIndependentRootWorkContinuation(async () => {
+        const phase = evt.data?.phase;
         let entry = runs.get(evt.runId);
         if (!entry) {
-          if (phase === "end" && typeof evt.sessionKey === "string") {
-            const sessionKey = evt.sessionKey;
-            // A replacement generation can finish after its predecessor row is terminal.
-            await refreshFrozenResultFromSession(sessionKey);
-          }
           return;
         }
         const lifecycleGeneration = getAgentEventLifecycleGeneration();
         const runId = entry.runId;
         const context = captureOpenClawStateWorkerContext();
         const startedAt = typeof evt.data?.startedAt === "number" ? evt.data.startedAt : undefined;
+        const isCurrent = () =>
+          isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+          isSameSubagentRunOwner(runs.get(runId), entry);
         const assertCurrent = () => {
           assertSubagentRegistryWriteSourceCurrent(context);
-          if (
-            !isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) ||
-            !isSameSubagentRunOwner(runs.get(runId), entry)
-          ) {
+          if (!isCurrent()) {
             throw new Error("Subagent lifecycle event lost its original run");
           }
         };
@@ -102,10 +105,7 @@ export function createSubagentRegistryListener(config: {
             await mutateSubagentRuns(
               [runId],
               (rows) => {
-                const current = rows.get(runId);
-                if (!current || !isSameSubagentRunOwner(current, entry)) {
-                  throw new Error("Subagent lifecycle start lost its original run");
-                }
+                const current = rows.get(runId)!;
                 if (
                   current.execution.status === "terminal" ||
                   current.killIntent ||
@@ -142,18 +142,56 @@ export function createSubagentRegistryListener(config: {
         if (phase !== "end" && phase !== "error") {
           return;
         }
-        // A retry's start may still be publishing when its terminal event arrives.
-        // Join the existing per-run mutation queue before selecting that attempt.
-        const observed = await mutateSubagentRuns([runId], (rows) => ({ value: rows.get(runId) }), {
-          runs,
-          context,
-          assertCurrent,
-        });
+        if (evt.data?.stopReason === "restart" && (await hasRestartResumeCustody(entry))) {
+          return;
+        }
+        const observe = () =>
+          mutateSubagentRuns(
+            [runId],
+            (rows) => {
+              const current = rows.get(runId)!;
+              if (
+                watchdogStopped &&
+                current.completionTarget === "parent" &&
+                current.childSessionKey === evt.sessionKey &&
+                current.watchdogStopped !== true &&
+                (startedAt === undefined || current.execution.startedAt === startedAt)
+              ) {
+                const next = { ...current, watchdogStopped: true as const };
+                return { value: next, postimages: new Map([[runId, next]]) };
+              }
+              return { value: current };
+            },
+            { runs, context, assertCurrent },
+          );
+        let observed: SubagentRunRecord | undefined;
+        if (watchdogStopped) {
+          const work = watchdogWorkFor(entry);
+          const marker = persistWatchdogDecision({
+            runId,
+            runs,
+            context,
+            isCurrent,
+            write: observe,
+          });
+          work.marker = marker;
+          try {
+            observed = await marker;
+          } finally {
+            if (work.marker === marker) {
+              work.marker = undefined;
+            }
+          }
+        } else {
+          observed = await observe();
+        }
+        if (!observed) {
+          return;
+        }
         if (
-          !observed ||
-          (startedAt !== undefined &&
-            observed.execution.startedAt !== undefined &&
-            observed.execution.startedAt !== startedAt)
+          startedAt !== undefined &&
+          observed.execution.startedAt !== undefined &&
+          observed.execution.startedAt !== startedAt
         ) {
           return;
         }
@@ -169,8 +207,6 @@ export function createSubagentRegistryListener(config: {
         const completion = await prepareSubagentTerminalObservation({
           entry,
           terminal: terminalOutcome,
-          // A lifecycle yield is authoritative for ordinary continuations, even
-          // when the abort signal also reports timeout. Collectors need a result.
           yielded:
             evt.data?.yielded === true &&
             (!entry.collect ||
@@ -224,15 +260,17 @@ export function createSubagentRegistryListener(config: {
         subagentRegistryLog.warn("lifecycle event handler failed", { err, runId: evt.runId });
       });
     });
+    listenerStop = () => {
+      stopAgent();
+      stopSession();
+    };
   }
 
   return {
     ensure: ensureListener,
     reset: () => {
-      if (listenerStop) {
-        listenerStop();
-        listenerStop = null;
-      }
+      listenerStop?.();
+      listenerStop = null;
     },
   };
 }

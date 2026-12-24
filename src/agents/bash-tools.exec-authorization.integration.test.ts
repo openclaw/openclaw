@@ -14,7 +14,6 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-// Execution spy arguments contain inherited environment; assert only scalar projections.
 const boundary = vi.hoisted(() => ({
   spawn: vi.fn<ProcessSupervisor["spawn"]>(),
   prepare: vi.fn<() => Promise<void>>(),
@@ -41,6 +40,8 @@ vi.mock("./shell-snapshot.js", async (importOriginal) => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const python3 = resolveExecutablePath("python3", { useCache: false });
+const nodeOnPath = resolveExecutablePath("node", { useCache: false });
+const nodeBinary = nodeOnPath ? fs.realpathSync(nodeOnPath) : "";
 
 describe.skipIf(process.platform === "win32")("gateway execution authorization boundary", () => {
   let root: string;
@@ -72,6 +73,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     resetProcessRegistryForTests();
     closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   });
   function tool(
     autoReviewer: ExecAutoReviewer,
@@ -121,6 +123,23 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     });
   }
 
+  it("refuses a caller's GitHub token before review or dispatch with a managed identity", async () => {
+    const review = reviewer();
+    const exec = createExecTool({
+      config: { tools: { github: { profileId: "ghp_11111111111111111111111111111111" } } },
+      host: "gateway",
+      mode: "auto",
+      safeBins: [],
+      cwd: root,
+      autoReviewer: review,
+    });
+    await expect(
+      exec.execute("caller-token", { command: "git status --short", env: { GH_TOKEN: "fixture" } }),
+    ).rejects.toThrow(/GH_TOKEN.*forbidden/);
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
   it("does not dispatch a dynamic predicate without approval", async () => {
     saveExecApprovals({
       version: 1,
@@ -138,6 +157,78 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).not.toHaveBeenCalled();
   });
 
+  it.each(["/bin/bash", "/usr/bin/false"])(
+    "executes a safe-bin pipeline without synchronous probes (SHELL=%s)",
+    async (shell) => {
+      vi.stubEnv("SHELL", shell);
+      const syncCalls: string[] = [];
+      const ownerCall = (method: string) => {
+        if (
+          /\/(?:exec-safe-bin-trust|exec-command-resolution|executable-path|system-run-(?:cwd-binding|file-snapshot|mutable-file-(?:operand|policy)|approval-binding))\.(?:ts|js):/.test(
+            new Error().stack ?? "",
+          )
+        ) {
+          syncCalls.push(method);
+        }
+      };
+      const statSync = fs.statSync;
+      const accessSync = fs.accessSync;
+      const realpathSync = fs.realpathSync;
+      vi.spyOn(fs, "statSync").mockImplementation((file, options) => {
+        ownerCall("stat");
+        return statSync(file, options);
+      });
+      vi.spyOn(fs, "accessSync").mockImplementation((file, mode) => {
+        ownerCall("access");
+        return accessSync(file, mode);
+      });
+      vi.spyOn(fs, "realpathSync").mockImplementation((file, options) => {
+        ownerCall("realpath");
+        return realpathSync(file, options);
+      });
+      const exec = createExecTool({
+        agentId: "main",
+        host: "gateway",
+        mode: "allowlist",
+        safeBins: ["wc"],
+        cwd: root,
+        notifyOnExit: false,
+      });
+      const result = await exec.execute("safe-bin-pipeline", {
+        command: "pwd | wc -l",
+      });
+      expect(result.details).toMatchObject({
+        status: "completed",
+        exitCode: 0,
+        aggregated: expect.stringMatching(/^\s*1\s*$/),
+      });
+      expect(boundary.spawn).toHaveBeenCalledTimes(1);
+      expect(callGatewayTool).not.toHaveBeenCalled();
+      expect(syncCalls).toEqual([]);
+    },
+  );
+
+  it.each(["PATH=bin", "export PATH=bin", "declare -x PATH=bin"])(
+    "checks executable lookup for an exact Gateway grant after %s",
+    async (assignment) => {
+      const allowlist = ["report", "/bin/echo stable"].map((target) => ({
+        pattern: fs.realpathSync("/bin/bash"),
+        argPattern: "^-c " + assignment + "; " + target + "$",
+      }));
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+        agents: { main: { allowlist } },
+      });
+      const exec = tool(reviewer(), "allowlist");
+      const result = await exec.execute("bare", { command: `bash -c '${assignment}; report'` });
+      expect(JSON.stringify(result.content)).toContain("absolute paths");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      await exec.execute("fixed", { command: `bash -c '${assignment}; /bin/echo stable'` });
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+    },
+  );
+
   it("gates encoded arithmetic before spawning while literal builtins still run", async () => {
     saveExecApprovals({
       version: 1,
@@ -147,7 +238,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     const exec = tool(reviewer(), "allowlist");
     const control = await exec.execute("literal-builtin", { command: ": benign; pwd" });
     expect(control.details.status).toBe("completed");
-    expect(control.details).toMatchObject({ exitCode: 0, aggregated: root });
+    expect(control.details).toMatchObject({ exitCode: 0, aggregated: `${root}\n` });
     expect(boundary.spawn.mock.calls.length).toBe(1);
     boundary.spawn.mockClear();
     const marker = path.join(root, "arithmetic-marker");
@@ -163,26 +254,416 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     }
   });
 
-  it("executes static assignments and blocks recursive assignments before process creation", async () => {
+  it("blocks commands hidden behind CR, VT, or FF before spawning while ordinary text still runs", async () => {
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: {},
+    });
+    const exec = tool(reviewer(), "allowlist");
+    const control = await exec.execute("ordinary-whitespace", { command: "true \t# note\npwd" });
+    expect(control.details).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      aggregated: `${root}\n`,
+    });
+    boundary.spawn.mockClear();
+    const marker = path.join(root, "control-byte-marker");
+    for (const separator of ["\r", "\v", "\f"]) {
+      await expect(
+        exec.execute("control-byte", { command: `true${separator}#;touch ${marker}` }),
+      ).rejects.toThrow(/unsupported control characters/);
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(fs.existsSync(marker)).toBe(false);
+    }
+  });
+
+  it("preserves quoted argument bytes through an allowlisted executable", async () => {
+    const touch = fs.realpathSync("/usr/bin/touch");
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: touch }] } },
+    });
+    const data = "é🦞a\rb\vc\fd";
+    const result = await tool(reviewer(), "allowlist").execute("literal-data", {
+      command: `${touch} 'single-${data}' "double-${data}"`,
+    });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(fs.existsSync(path.join(root, `single-${data}`))).toBe(true);
+    expect(fs.existsSync(path.join(root, `double-${data}`))).toBe(true);
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("tells the model how to retry a command approval cannot bind", async () => {
+    const review = reviewer();
+    const denied = await tool(review, "ask").execute("unbindable-loop", {
+      command: 'for n in 1 2; do echo "$n"; done',
+    });
+    expect(denied.details.status).toBe("failed");
+    const text = denied.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toContain("SYSTEM_RUN_DENIED: approval cannot safely bind this command");
+    expect(text).toContain(
+      "No approval request was created for this attempt; this is not a user denial. Approval can bind only simple commands. Retry as separate simple commands",
+    );
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("keeps a nested login shell on the human approval path", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+    const review = reviewer();
+    review.mockResolvedValue({ decision: "ask", risk: "medium", rationale: "review startup" });
+    const result = await tool(review).execute("nested-login", {
+      command: "bash -c 'RANDOM=2\nbash -lc true'",
+    });
+    expect(result.details.status).toBe("failed");
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(["x=field; bash -lc true", "RANDOM=2\nbash -lc true"])(
+    "registers an ordinary nested login for human approval (%s)",
+    async (payload) => {
+      vi.stubEnv("BASH_ENV", undefined);
+      vi.stubEnv("ENV", undefined);
+      setPolicy("allowlist");
+      approve("allow-once");
+      const review = reviewer();
+      const result = await tool(review, "ask").execute("login", {
+        command: "bash -c '" + payload + "'",
+      });
+      expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+        "exec.approval.request",
+      );
+      expect(result.details.status).toBe("completed");
+      expect(boundary.spawn).toHaveBeenCalledOnce();
+      expect(review).not.toHaveBeenCalled();
+    },
+  );
+
+  it.skipIf(!python3).each([
+    ["stable", "RANDOM=2\n"],
+    ["changed", "RANDOM=2\n"],
+    ["startup", "RANDOM=2\n"],
+    ["stable", "RANDOM=2; "],
+    ["changed", "RANDOM=2; "],
+    ["changed", "RANDOM=2+1\n"],
+    ["stable", "RANDOM=2+1; "],
+    ["changed", "RANDOM=2+1; "],
+    ["lookup", "PATH=bin\n"],
+  ])(
+    "checks the script inside a wrapper before approved dispatch (%s, %j)",
+    async (scenario, prefix) => {
+      vi.stubEnv("BASH_ENV", scenario === "startup" ? "/dev/null" : undefined);
+      vi.stubEnv("ENV", undefined);
+      if (!python3) {
+        throw new Error("Python is required for the script fixture");
+      }
+      const script = path.join(root, "task.py");
+      fs.writeFileSync(script, "print(1)\n");
+      approve(
+        "allow-once",
+        scenario === "changed" ? () => fs.writeFileSync(script, "print(2)\n") : undefined,
+      );
+      const result = await tool(reviewer(), "ask", [path.dirname(python3)]).execute("script", {
+        command: "bash -c '" + prefix + "python3 task.py'",
+      });
+      if (scenario === "lookup") {
+        expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(JSON.stringify(result.content)).toContain("absolute paths");
+      } else if (scenario === "startup") {
+        expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(result.content).toContainEqual(
+          expect.objectContaining({
+            text: expect.stringContaining("approval cannot safely bind shell startup environment"),
+          }),
+        );
+      } else {
+        expect(
+          vi
+            .mocked(callGatewayTool)
+            .mock.calls.filter(([method]) => method === "exec.approval.waitDecision"),
+        ).toHaveLength(1);
+      }
+      expect(result.details.status).toBe(scenario === "stable" ? "completed" : "failed");
+      expect(boundary.spawn).toHaveBeenCalledTimes(scenario === "stable" ? 1 : 0);
+    },
+  );
+
+  it.each([
+    { mode: "ask", changed: false },
+    { mode: "ask", changed: true },
+    { mode: "auto", changed: false },
+  ] as const)(
+    "rechecks AWK files with the request's cleared AWKPATH ($mode, changed=$changed)",
+    async ({ mode, changed }) => {
+      vi.stubEnv("AWKPATH", path.join(root, "search"));
+      const script = path.join(root, "rules.awk");
+      fs.writeFileSync(script, 'BEGIN { print "approved" }\n');
+      const review = reviewer();
+      if (mode === "ask") {
+        approve(
+          "allow-once",
+          changed ? () => fs.writeFileSync(script, 'BEGIN { print "changed" }\n') : undefined,
+        );
+      }
+      const result = await tool(review, mode).execute("awk", {
+        command: "awk -f rules.awk",
+        env: { AWKPATH: "" },
+      });
+      expect(review).toHaveBeenCalledTimes(mode === "auto" ? 1 : 0);
+      expect(result.details.status).toBe(changed ? "failed" : "completed");
+      expect(JSON.stringify(result.content)).toContain(
+        changed ? "script operand changed" : "approved",
+      );
+      expect(boundary.spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
+    },
+  );
+
+  it("keeps the Gateway work limit ahead of inline review", async () => {
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      nonInteractiveApproval: true,
+      cwd: root,
+    });
+    await expect(
+      exec.execute("limit", {
+        command: `node -p 17; bash -c 'bash -c "command bash -c true"'`,
+      }),
+    ).rejects.toThrow("command explanation work limit");
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "RANDOM=2 && node -e 0",
+    "HOME=${missing:-$(node -e 0)}; true",
+    "x=${missing:-$(node -e 0)}; true",
+    "x=${missing:-ok}; node -e 0",
+    'x=local; sh -c "node -e 0"',
+    "x=local; f() { node -e 0; }; f",
+    "x=local; f() { node -e 0; }; export -f f; bash -c f",
+    "x=local; f() { node -e 0; }; declare -fx f; bash -c f",
+    "x=local; set -a; f() { node -e 0; }; set +a; bash -c f",
+    "x=local; f() { :; }; export -f f; f() { node -e 0; }; bash -c f",
+    'x=f; f() { node -e 0; }; export -f "$x"; bash -c f',
+    "x=local; f() { node -e 0; }; export -f f; if false; then export -nf f; fi; bash -c f",
+    "x=local; f() { node -p 17; }; export -f f; exec bash -c f",
+    'handler="node -p 17"; trap "$handler" EXIT',
+    'x=17; trap "node -p $x" EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+    'x=local; set -e; trap "node -p 17" EXIT; unset UID; trap - EXIT',
+    'x=local; set -e; trap "node -p 17" EXIT; y=ok && unset UID; trap - EXIT',
+    'x=local; trap "node -p 17" EXIT; exit 0; trap - EXIT',
+    "x=local; f() { node -p 17; }; export -f f; command bash -c f",
+    "x=local; f() { node -e 0; }; trap f EXIT",
+    "x=local; f() { node -e 0; }; trap f ERR; false; trap - ERR",
+    "x=local; trap f ERR; f() { node -e 0; }; false; trap - ERR",
+    "x=local; f() { g; }; trap f ERR; g() { node -e 0; }; false; trap - ERR",
+    "x=local; set -e; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; set -e; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "x=local; g() { if false; then local -; fi; set -e; local -; set +e; }; g; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "x=local; shopt -so errexit; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "x=local; shopt -o -s errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; shopt -qso errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; shopt -pos errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; g() { local -; set -e; local -; set +e; }; g; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; set -eu; f() { node -e 0; }; trap f EXIT; x=$1; trap - EXIT",
+    "x=local; f() { node -e 0; }; trap f EXIT; x=${1:?missing}; trap - EXIT",
+    'x=local; f() { node -e 0; }; trap f EXIT; x="${1?missing}"; trap - EXIT',
+    "x=local; set -u; f() { node -e 0; }; trap f EXIT; declare y=$1; trap - EXIT",
+    "x=local; f() { node -e 0; }; trap f EXIT; x=$((1/0)); trap - EXIT",
+    'x=local; f() { node -e 0; }; trap f EXIT; : "${1:?missing}"; trap - EXIT',
+    'x=local; set -u; f() { node -e 0; }; trap f EXIT; : "$1"; trap - EXIT',
+    "x=local; f() { node -e 0; }; trap f EXIT; function trap { :; }; trap - EXIT",
+    'x=local; zsh -fc "TRAPEXIT() { node -e 0; }; true"',
+    "x=local; shopt() { :; }; set -e; shopt -uo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; function set { :; }; shopt -so errexit; set +e; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    'x=local; set -o nounset; f() { node -e 0; }; trap f EXIT; x="$1"; trap - EXIT',
+    "x=local; set -e; g() { local -; set +e; }; g; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "x=local; g() { local -; set -e; }; g; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    'flag=-f; f() { node -e 0; }; export "$flag" f; bash -c f',
+    'flag=-fx; f() { node -e 0; }; declare "$flag" f; bash -c f',
+    "x=local; g() { exit 0; }; f() { node -e 0; }; false && g; trap f EXIT; g; trap - EXIT",
+    'x=local; f() { node -e 0; }; trap f EXIT; for i in ok "${1:?missing}"; do :; done; trap - EXIT',
+    "x=local; f() { node -e 0; }; trap f EXIT; exit 0; trap - EXIT",
+    "x=local; trap f EXIT; f() { node -e 0; }",
+    'x=f; f() { node -e 0; }; trap "$x" EXIT',
+    'flag=-p; trap "node $flag 17" EXIT',
+    "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
+    'x=local; f() { sh -c "g() { node -e 0; }; g"; }; f',
+    "x=local; f() { g; }; g() { node -e 0; }; f",
+    "x=local; f() { g() { node -e 0; }; g; }; f",
+    "x=local; f() { g() { node -e 0; }; }; f; g",
+    "x=local; f() { node -e 0; }; if false; then f() { true; }; fi; f",
+    "x=local; f() { node -e 0; }; false && f() { true; }; f",
+    "x=local; f() { true; }; for i in 1 2; do f; f() { node -e 0; }; done",
+    "x=local; f() { true; }; for i in 1 2; do (f); f() { node -e 0; }; done",
+    "x=local; f() { node -e 0; }; g() { return; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { for i in 1; do return; done; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { for i in 1; do builtin return; done; f() { true; }; }; g; f",
+    "x=local; f() { node -e 0; }; g() { command return; f() { true; }; }; g; f",
+    'x=local; f() { node -e 0; }; g() { builtin "$1"; f() { true; }; }; g return; f',
+    "x=local; f() { true; }; for i in 1; do (for j in 1 2; do f; f() { node -e 0; }; done); done",
+    'x=local; f() { node -e 0; }; g() { f() { true; }; }; g "$(f)"',
+    "x=local; f() { node -e 0; }; g() { f() { true; }; }; g & wait; f",
+    "x=local; f() { true; }; g() { f() { node -e 0; }; }; for i in 1 2; do f; g; done",
+    'x=f; f() { node -e 0; }; "$x"',
+  ])(
+    "requires strict inline approval inside a wrapper with an assignment (%s)",
+    async (payload) => {
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "off", askFallback: "deny" },
+      });
+      const exec = createExecTool({
+        host: "gateway",
+        mode: "full",
+        strictInlineEval: true,
+        nonInteractiveApproval: true,
+        cwd: root,
+      });
+      const result = await exec.execute("inline", { command: "bash -c '" + payload + "'" });
+      expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
+      expect(boundary.spawn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    "true; true() { node -e 0; }",
+    "(true() { node -e 0; }); true",
+    "f() { g() { node -e 0; }; }; f; true",
+    "f() { node -e 0; }; f() { true; }; f",
+    "true() { node -e 0; }; bash -c true",
+    "true() { node -e 0; }; export -f true; export -nf true; bash -c true",
+    "true() { node -e 0; }; (export -f true); bash -c true",
+    "true() { node -e 0; }; export -f true; dash -c true",
+    "f() { node -e 0; }; export -f f; bash -c true",
+    'flag=-f; true() { node -e 0; }; export "$flag" true; export -nf true; bash -c true',
+    'f() { node -e 0; }; trap f EXIT; for i in "${1:-ok}"; do :; done; trap - EXIT',
+    "x=local; true() { node -p 17; }; export -f true; exec -c bash -c true",
+    'x=local; set -e; y=1; trap "node -p 17" EXIT; unset y; trap - EXIT',
+    'x=local; set -e; readonly y=1; trap "node -p 17" EXIT; set +e; unset y; trap - EXIT',
+    'x=local; trap "node -p 17" EXIT; trap - EXIT',
+    "x=local; f() { node -p 17; }; export -f f; command bash -c true",
+    "f() { node -e 0; }; trap f EXIT; trap - EXIT",
+    "set -e; f() { node -e 0; }; trap f EXIT; trap - EXIT",
+    "set -e; set +e; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "g() { local -; set -e; }; g; set +e; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "set -e; shopt -uo errexit; f() { node -e 0; }; trap f EXIT; (false); trap - EXIT",
+    "shopt -qo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "set -e; shopt -quo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "set -eu; set +u; f() { node -e 0; }; trap f EXIT; x=$1; trap - EXIT",
+    "set -eu; f() { node -e 0; }; trap f EXIT; x=ready; trap - EXIT",
+    "f() { node -e 0; }; trap f EXIT; x=${1:-ready}; trap - EXIT",
+    "f() { node -e 0; }; trap f EXIT; function trap { :; }; builtin trap - EXIT",
+    "f() { node -e 0; }; trap f EXIT; trap - EXIT; x=$((1/0))",
+    "f() { node -e 0; }; trap f EXIT; x=$((1+2)); trap - EXIT",
+    'set -u; f() { node -e 0; }; trap f EXIT; : "${1:-ok}"; trap - EXIT',
+    'handler="node -p 17"; trap "$handler" EXIT; trap - EXIT',
+    'x=17; trap "node -p $x" EXIT; trap - EXIT',
+    'flag=-p; trap "node $flag 17" EXIT; trap - EXIT',
+    'x=local; set -e; y=1; trap "node -p 17" EXIT; y=2; trap - EXIT',
+    "TRAPEXIT() { node -e 0; }; true",
+    "set -u; set +u; f() { node -e 0; }; trap f EXIT; declare y=$1; trap - EXIT",
+    "function shopt { :; }; set -e; builtin shopt -uo errexit; f() { node -e 0; }; trap f EXIT; false; trap - EXIT",
+    "f() { true; }; trap f ERR; g() { node -e 0; }; false; trap - ERR",
+    "f() { node -e 0; }; trap f EXIT; trap true EXIT",
+    "f() { node -e 0; }; trap true EXIT",
+    "f() { node -e 0; }; g() { f() { true; }; }; g; f",
+    "f() { true; }; for i in 1 2; do f; (f() { node -e 0; }); done",
+    "f() { true; }; g() { f() { node -e 0; }; }; f; g",
+    'f() { sh -c "g() { node -e 0; }; g"; }; true',
+  ])("keeps inactive functions out of strict inline inspection (%s)", async (payload) => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("inactive", {
+      command: "bash -c 'x=local; " + payload + "'",
+    });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("checks possible function calls through eval under strict inline review", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      nonInteractiveApproval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("indirect", { command: "f() { node -p 17; }; eval f" });
+    expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it("ignores a cleared EXIT handler in a direct assignment command", async () => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("cleared", {
+      command: 'x=local; trap "node -p 17" EXIT; trap - EXIT',
+    });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  function allowEcho() {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({
       version: 1,
       defaults: { security: "allowlist", ask: "on-miss", askFallback: "deny" },
       agents: { main: { allowlist: [{ pattern: echoPath }] } },
     });
+    return echoPath;
+  }
+
+  it("executes a directly allowlisted command without prompting", async () => {
+    const echoPath = allowEcho();
     const review = reviewer();
 
-    const allowed = await tool(review, "allowlist").execute("static-assignment", {
-      command: `STATIC=value; ${echoPath} static-ok`,
+    const allowed = await tool(review, "allowlist").execute("direct-echo", {
+      command: `${echoPath} static-ok`,
     });
     if (allowed.details.status !== "completed") {
       throw new Error(`Unexpected exec status: ${allowed.details.status}`);
     }
     expect(allowed.details.exitCode).toBe(0);
-    expect(allowed.details.aggregated).toBe("static-ok");
+    expect(allowed.details.aggregated).toBe("static-ok\n");
     expect(boundary.spawn).toHaveBeenCalledOnce();
     expect(review).not.toHaveBeenCalled();
     expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
+  it("blocks standalone assignments and arithmetic loops before process creation", async () => {
+    const echoPath = allowEcho();
+    const review = reviewer();
+    for (const command of [
+      `STATIC=value; ${echoPath} static-ok`,
+      `for ((; 0; )); do ${echoPath} static-ok; done`,
+    ]) {
+      boundary.spawn.mockClear();
+      const denied = await tool(review, "allowlist").execute("unsupported-shell", { command });
+      expect(denied.details.status).toBe("failed");
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    }
 
     const expectBlocked = async (id: string, command: string, marker: string) => {
       boundary.spawn.mockClear();
@@ -300,7 +781,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
           }
         });
       }
-      // Gateway login-shell PATH is cached; select the fixture through its explicit exec setting.
       const result = await tool(review, mode, [earlierBin, path.dirname(interpreter)]).execute(
         "venv-review",
         { command },
@@ -320,7 +800,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
         throw new Error(`Unexpected exec status: ${result.details.status}`);
       }
       expect(result.details.exitCode).toBe(0);
-      expect(result.details.aggregated).toBe("venv-package-loaded approved.txt");
+      expect(result.details.aggregated).toBe("venv-package-loaded approved.txt\n");
     },
   );
 
@@ -384,7 +864,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       throw new Error(`Unexpected exec status: ${result.details.status}`);
     }
     expect(result.details.exitCode).toBe(0);
-    expect(result.details.aggregated).toBe("approved-content");
+    expect(result.details.aggregated).toBe("approved-content\n");
   });
 
   it("preserves startup customization for ordinary full-mode execution", async () => {
@@ -398,83 +878,148 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     if (result.details.status !== "completed") {
       throw new Error(`Unexpected exec status: ${result.details.status}`);
     }
-    expect(result.details.aggregated).toBe("CUSTOMIZED");
+    expect(result.details.aggregated).toBe("CUSTOMIZED\n");
   });
 
-  it.each(["auto", "human-always", "current-policy"] as const)(
-    "revalidates %s after asynchronous shell preparation",
-    async (authority) => {
-      vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
-      fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
-      setPolicy("allowlist", authority === "current-policy");
-      const review = reviewer();
-      approve(authority === "human-always" ? "allow-always" : "allow-once");
-      boundary.prepare.mockImplementation(async () => setPolicy("deny"));
-      const mode =
-        authority === "current-policy" ? "allowlist" : authority === "auto" ? "auto" : "ask";
-      const pending = tool(review, mode).execute("policy-revalidation", {
-        command: "/bin/ls approved.txt",
-      });
-      await expect(pending).rejects.toThrow("Exec approval changed before execution");
-      expect(boundary.spawn.mock.calls.length).toBe(0);
-      expect(review.mock.calls.length).toBe(authority === "auto" ? 1 : 0);
-      expect(boundary.prepare.mock.calls.length).toBe(1);
-      expect(loadExecApprovalsReadOnly().defaults?.security).toBe("deny");
-    },
-  );
-
-  it("rechecks policy after deferred supervisor admission", async () => {
-    let started = 0;
+  it("finishes an admitted launch when policy is revoked during supervisor admission", async () => {
+    fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
     const liveSupervisor = supervisor!;
     boundary.spawn.mockImplementation(async (input) => {
       await Promise.resolve();
       setPolicy("deny");
+      return await liveSupervisor.spawn(input);
+    });
+    const result = await tool(reviewer()).execute("deferred-admission", {
+      command: "/bin/ls approved.txt",
+    });
+    if (result.details.status !== "completed") {
+      throw new Error(`Unexpected exec status: ${result.details.status}`);
+    }
+    expect(result.details.aggregated).toBe("approved.txt\n");
+    expect(loadExecApprovalsReadOnly().defaults?.security).toBe("deny");
+  });
+
+  it("preserves human allow-always through PTY fallback", async () => {
+    fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
+    approve("allow-always");
+    const liveSupervisor = supervisor!;
+    let started = 0;
+    boundary.spawn.mockImplementation(async (input) => {
+      if (input.mode === "pty") {
+        throw new Error("fixture PTY unavailable");
+      }
       const run = await liveSupervisor.spawn(input);
       started += 1;
       return run;
     });
-    await expect(
-      tool(reviewer()).execute("deferred-admission", { command: "/bin/ls" }),
-    ).rejects.toThrow("Exec approval changed before execution");
-    expect(started).toBe(0);
+    const result = await tool(reviewer(), "ask").execute("pty-revalidation", {
+      command: "/bin/ls approved.txt",
+      pty: true,
+    });
+    if (result.details.status !== "completed") {
+      throw new Error(`Unexpected exec status: ${result.details.status}`);
+    }
+    expect(result.details.aggregated).toBe("approved.txt\n");
+    expect(started).toBe(1);
+    expect((loadExecApprovalsReadOnly().agents?.main?.allowlist ?? []).length).toBeGreaterThan(0);
   });
 
-  it.each([false, true])(
-    "preserves human allow-always through PTY fallback (revoked=%s)",
-    async (revoked) => {
-      fs.writeFileSync(path.join(root, "approved.txt"), "fixture");
-      approve("allow-always");
-      const liveSupervisor = supervisor!;
-      let started = 0;
-      boundary.spawn.mockImplementation(async (input) => {
-        if (input.mode === "pty") {
-          if (revoked) {
-            setPolicy("deny");
-          }
-          throw new Error("fixture PTY unavailable");
-        }
-        const run = await liveSupervisor.spawn(input);
-        started += 1;
-        return run;
+  describe.skipIf(path.basename(nodeBinary) !== "node")("opaque interpreter programs", () => {
+    const command = "echo start && node main.js";
+    const unbindableCommands = (dir: string) => [
+      `cd ${JSON.stringify(dir)} && node main.js`,
+      "cat main.js | node",
+    ];
+    beforeEach(() => {
+      fs.writeFileSync(path.join(root, "main.js"), 'process.stdout.write("program-ran");\n');
+    });
+    function setApprovals(security: "full" | "allowlist") {
+      saveExecApprovals({
+        version: 1,
+        defaults: {
+          security,
+          ask: security === "full" ? "off" : "on-miss",
+          askFallback: "deny",
+        },
+        agents:
+          security === "allowlist"
+            ? {
+                main: {
+                  allowlist: ["/bin/cat", "/bin/echo"]
+                    .map((bin) => ({ pattern: fs.realpathSync(bin) }))
+                    .concat({ pattern: nodeBinary }),
+                },
+              }
+            : {},
       });
-      const pending = tool(reviewer(), "ask").execute("pty-revalidation", {
-        command: "/bin/ls approved.txt",
-        pty: true,
+    }
+    function programTool(mode: "full" | "ask" | "auto", autoReviewer?: ExecAutoReviewer) {
+      return createExecTool({
+        agentId: "main",
+        host: "gateway",
+        mode,
+        pathPrepend: [path.dirname(nodeBinary)],
+        safeBins: [],
+        autoReviewer,
+        cwd: root,
+        runId: "opaque-program-run",
+        messageProvider: mode === "full" ? undefined : "webchat",
+        notifyOnExit: false,
       });
-      if (revoked) {
-        await expect(pending).rejects.toThrow("Exec approval changed before execution");
-        expect(started).toBe(0);
-      } else {
-        const result = await pending;
-        if (result.details.status !== "completed") {
-          throw new Error(`Unexpected exec status: ${result.details.status}`);
-        }
-        expect(result.details.aggregated).toBe("approved.txt");
-        expect(started).toBe(1);
-        expect((loadExecApprovalsReadOnly().agents?.main?.allowlist ?? []).length).toBeGreaterThan(
-          0,
-        );
+    }
+    function expectProgramRan(
+      result: Awaited<ReturnType<ReturnType<typeof programTool>["execute"]>>,
+    ) {
+      if (result.details.status !== "completed") {
+        throw new Error(`Unexpected exec status: ${result.details.status}`);
       }
-    },
-  );
+      expect(result.details.exitCode).toBe(0);
+      expect(result.details.aggregated).toMatch(/program-ran$/);
+    }
+
+    it.each([
+      ["without a per-call ask", {}],
+      ["when the call asks for approvals", { ask: "on-miss" }],
+    ])("runs under full/off %s", async (_name, extra) => {
+      setApprovals("full");
+      const exec = programTool("full");
+      for (const each of [command, ...unbindableCommands(root)]) {
+        expectProgramRan(await exec.execute("opaque-full", { command: each, ...extra }));
+      }
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    });
+
+    it("requests approval instead of refusing under an asking policy", async () => {
+      setApprovals("allowlist");
+      const exec = programTool("ask");
+      expectProgramRan(await exec.execute("visible-program", { command: "node main.js" }));
+      expect(callGatewayTool).not.toHaveBeenCalled();
+      approve("allow-once");
+      const result = await exec.execute("opaque-ask", { command });
+      expect(vi.mocked(callGatewayTool).mock.calls.map(([method]) => method)).toContain(
+        "exec.approval.request",
+      );
+      expectProgramRan(result);
+    });
+
+    it("runs allowlisted programs under an asking policy when approval cannot bind them", async () => {
+      setApprovals("allowlist");
+      const exec = programTool("ask");
+      for (const each of unbindableCommands(root)) {
+        expectProgramRan(await exec.execute("opaque-ask-unbindable", { command: each }));
+      }
+      expect(callGatewayTool).not.toHaveBeenCalled();
+    });
+
+    it("sends the program to the auto-reviewer as an allowlist miss", async () => {
+      setApprovals("allowlist");
+      const review = reviewer();
+      expectProgramRan(await programTool("auto", review).execute("opaque-auto", { command }));
+      expect(review).toHaveBeenCalledOnce();
+      expect(review.mock.calls[0]?.[0]).toMatchObject({
+        reason: "allowlist-miss",
+        analysis: { parsed: true, allowlistMatched: true },
+      });
+    });
+  });
 });

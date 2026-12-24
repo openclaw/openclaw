@@ -1,7 +1,3 @@
-/**
- * Geolocation plugin entry. It exposes authenticated lookups and keeps
- * the database download lazy, so an install that nobody queries costs nothing.
- */
 import net from "node:net";
 import type { CityResponse } from "maxmind";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
@@ -28,17 +24,11 @@ type GeolocationLookupResult = GeolocationResult & {
 
 type AssertCurrent = () => void | Promise<void>;
 
-// The record type marks `en` required, but Lite builds do ship entries without
-// it, so this reads defensively rather than trusting the declaration.
 function englishName(names: { readonly en?: string } | undefined): string | undefined {
   const value = names?.en?.trim();
   return value ? value : undefined;
 }
 
-/**
- * Returns undefined when the database has no usable placement for the address,
- * so callers can distinguish "not found" from an empty-but-present answer.
- */
 function projectGeolocationRecord(record: CityResponse | null): GeolocationResult | undefined {
   if (!record) {
     return undefined;
@@ -85,12 +75,9 @@ export default definePluginEntry({
           api.logger?.warn(`geolocation: lookup unavailable: ${coerceErrorMessage(error)}`);
         }
       }
-      // A first lookup may await a database download; retain the original caller's
-      // live authority before reading or publishing any result.
       await assertCurrent();
       const lookupAddress = (ip: string): GeolocationLookupResult => {
         const attribution = settings.attribution;
-        // Private/CGNAT addresses never need a database or trigger its download.
         if (isPrivateOrLoopbackHost(ip)) {
           return { ip, status: "not-found", attribution };
         }
@@ -130,9 +117,6 @@ export default definePluginEntry({
         }
         const assertCurrent = () => {
           options.signal?.throwIfAborted();
-          if (options.client?.invalidated || options.hasCurrentClientAuthority?.() === false) {
-            throw new Error("Gateway requester authority changed");
-          }
           options.sessionMutationCommitGuard?.();
           options.sessionMutationAuthorization?.assertCurrent();
         };

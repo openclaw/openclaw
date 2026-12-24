@@ -34,7 +34,6 @@ function expectAdminIntentRetained(
   expect(result.output).toContain(diagnostic);
   expect(f.git(["rev-parse", outcomeRef])).toBe(oid);
   expect(f.state()).toMatchObject({ mutations: 2, cancellations: 1, posts: 0 });
-  return result;
 }
 
 const autoIntent = { phase: "intent", route: "auto", accepted: true };
@@ -92,7 +91,6 @@ const cancelledAutoReplacement = reuseCompletedSetup(function (
   }
   const retiredOid = initial.git(["rev-parse", outcomeRef]);
   const retiredRecord = initial.record();
-  // Absence on the provider alone must not substitute for confirmed retirement evidence.
   if (cancellation !== "confirmed") {
     configureMerge(initial, { pr: { autoMergeRequest: null } });
   }

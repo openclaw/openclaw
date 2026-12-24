@@ -1,13 +1,16 @@
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
-import { freezeTrustedJsonSnapshot } from "../../../shared/immutable-data.js";
 import {
   executeExistingOpenClawStateRead,
   getActiveOpenClawStateDatabaseReadSnapshot,
 } from "../../../state/openclaw-state-db-readonly.js";
-import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { captureOpenClawStateReadWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { shouldPreserveSubagentForMaintenance } from "./subagent-delivery-state.js";
 import {
+  projectSubagentRunForSessionList,
+  shouldPreserveSubagentForMaintenance,
+} from "./subagent-delivery-state.js";
+import {
+  freezeSubagentRunReadRecord,
   getSubagentActivationRuns,
   getSubagentSessionReadLookup,
   immutableSubagentRunSessionList,
@@ -28,8 +31,8 @@ import {
 } from "./subagent-registry-read-cache.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
-import { collectSubagentSessionReadKeys } from "./subagent-session-read-scope.js";
 
 export type SubagentRunReadSelection = {
   runIds: readonly string[];
@@ -39,6 +42,7 @@ export type SubagentRunReadSelection = {
 export type SubagentRunReadScope =
   | { runIds: ReadonlySet<string>; yieldedChildren?: boolean }
   | { childSessionKeys: readonly string[] }
+  | { swarmRequesterSessionKey: string }
   | { sessionKeys: readonly string[]; descendants: boolean }
   | "all";
 
@@ -60,7 +64,6 @@ function selectionScope(selected: SubagentRunReadSelection) {
   const runIds = new Set(selected.runIds);
   const sessionKeys = new Set(selected.sessionKeys);
   return {
-    runIds,
     sessionKeys,
     matches: (entry: SubagentRunReadRecord) =>
       runIds.has(entry.runId) ||
@@ -69,7 +72,6 @@ function selectionScope(selected: SubagentRunReadSelection) {
   };
 }
 
-/** Merge only indexed scope members; live rows veto moved durable ownership. */
 export function mergeSubagentRunReadScope(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   compactCache: SubagentRunsCache<SubagentRunReadRecord>,
@@ -81,17 +83,17 @@ export function mergeSubagentRunReadScope(
     const durable = getSessionListLookup(compactCache, compact);
     let liveKeys: string[];
     let persistedKeys: string[];
+    let childKeys: Set<string> | undefined;
     if ("runIds" in readScope) {
       liveKeys = live.selectRunIds(readScope.runIds);
       persistedKeys = durable.selectRunIds(readScope.runIds, liveKeys);
       const yielded = readScope.yieldedChildren
         ? [...new Set([...persistedKeys, ...liveKeys])].flatMap((key) => {
             const entry = inMemoryRuns.get(key) ?? compact.get(key);
-            return entry?.pauseReason === "sessions_yield" ? [entry.childSessionKey] : [];
+            return isSubagentPausedByYield(entry) ? [entry.childSessionKey] : [];
           })
         : [];
       if (yielded.length > 0) {
-        // A yielded run's announced children decide whether it is a leaf.
         const childLive = live.selectReadScope(yielded, durable, false, liveKeys);
         liveKeys = [...new Set([...liveKeys, ...childLive])];
         persistedKeys = [
@@ -102,9 +104,16 @@ export function mergeSubagentRunReadScope(
         ];
       }
     } else if ("childSessionKeys" in readScope) {
-      const keys = new Set(readScope.childSessionKeys.map((key) => key.trim()).filter(Boolean));
-      liveKeys = live.selectChildren(keys);
-      persistedKeys = durable.selectChildren(keys);
+      childKeys = new Set(readScope.childSessionKeys.map((key) => key.trim()).filter(Boolean));
+      liveKeys = live.selectChildren(childKeys);
+      persistedKeys = durable.selectChildren(childKeys);
+    } else if ("swarmRequesterSessionKey" in readScope) {
+      const key = readScope.swarmRequesterSessionKey;
+      const owner = new Set([key]);
+      const select = (lookup: typeof live) =>
+        lookup.selectControllers(owner, true, lookup.selectRequester(key));
+      liveKeys = select(live);
+      persistedKeys = select(durable);
     } else {
       liveKeys = live.selectReadScope(readScope.sessionKeys, durable, readScope.descendants);
       persistedKeys = durable.selectReadScope(
@@ -118,7 +127,7 @@ export function mergeSubagentRunReadScope(
     for (const key of new Set([...persistedKeys, ...liveKeys])) {
       const liveEntry = inMemoryRuns.get(key);
       const entry = liveEntry ? immutableSubagentRunSessionList(liveEntry) : compact.get(key);
-      if (entry) {
+      if (entry && (!childKeys || childKeys.has(entry.childSessionKey.trim()))) {
         snapshot.set(key, entry);
       }
     }
@@ -131,7 +140,6 @@ export function mergeSubagentRunReadScope(
   return snapshot;
 }
 
-/** Prepare worker payloads; authority and publications are merged in the caller's consuming frame. */
 export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSelection>(params: {
   inMemoryRuns: Map<string, SubagentRunRecord>;
   fullCache: SubagentRunsCache<SubagentRunRecord>;
@@ -143,7 +151,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   const requestSignal = getAsyncWorkSignal();
   const privateSnapshot = getActiveOpenClawStateDatabaseReadSnapshot();
   const readPersisted = shouldReadPersistedSubagentRuns();
-  let context = readPersisted ? captureOpenClawStateWorkerContext() : undefined;
+  let context = readPersisted ? captureOpenClawStateReadWorkerContext() : undefined;
   const assertCurrent = () => {
     requestSignal?.throwIfAborted();
     getAsyncWorkSignal()?.throwIfAborted();
@@ -157,11 +165,19 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   const withLiveFacts = (compact: Map<string, SubagentRunReadRecord>) =>
     mergeSubagentRunReadScope(inMemoryRuns, compactCache, compact, readScope);
   const compact = context
-    ? await prepareSubagentRunsCache(compactCache, readCompactSubagentRuns)
+    ? await prepareSubagentRunsCache(compactCache, readCompactSubagentRuns, context)
     : new Map<string, SubagentRunReadRecord>();
   const initialSnapshot = withLiveFacts(compact);
   const selected = select(initialSnapshot);
   const scope = selectionScope(selected);
+  const selectedRunIds = new Set(selected.runIds);
+  if (scope.sessionKeys.size) {
+    for (const entry of initialSnapshot.values()) {
+      if (scope.matches(entry)) {
+        selectedRunIds.add(entry.runId);
+      }
+    }
+  }
   const resident = context ? acceptedFullSnapshot(fullCache, context) : undefined;
   const preparedPayloads = mergeSelectedFullRuns(
     fullCache,
@@ -170,7 +186,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
     scope.matches,
     {
       context,
-      runIds: scope.sessionKeys.size ? new Set(initialSnapshot.keys()) : scope.runIds,
+      runIds: selectedRunIds,
     },
   );
   const residentPayloads = new Map(preparedPayloads);
@@ -181,24 +197,12 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
     }
   }
   if (evicted.size) {
-    context ??= captureOpenClawStateWorkerContext();
+    context ??= captureOpenClawStateReadWorkerContext();
   }
   if (context) {
-    const scopes = [
-      {
-        kind: "ids" as const,
-        runIds: [...new Set([...evicted.keys(), ...scope.runIds])].filter(
-          (id) => !preparedPayloads.has(id) || evicted.has(id),
-        ),
-      },
-      ...(!resident
-        ? [...scope.sessionKeys].map((sessionKey) => ({ kind: "session" as const, sessionKey }))
-        : []),
-    ];
-    for (const payloadScope of scopes) {
-      for (const [runId, entry] of await readFullSubagentRuns(context, payloadScope)) {
-        preparedPayloads.set(runId, entry);
-      }
+    const runIds = [...selectedRunIds].filter((id) => !preparedPayloads.has(id) || evicted.has(id));
+    for (const [runId, entry] of await readFullSubagentRuns(context, { kind: "ids", runIds })) {
+      preparedPayloads.set(runId, entry);
     }
   }
   for (const runId of evicted.keys()) {
@@ -207,7 +211,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
     }
   }
   const missingAtPreparation = new Set(
-    selected.runIds.filter((runId) => !preparedPayloads.has(runId) && !inMemoryRuns.has(runId)),
+    [...selectedRunIds].filter((runId) => !preparedPayloads.has(runId) && !inMemoryRuns.has(runId)),
   );
   return {
     consume(consume) {
@@ -228,19 +232,28 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
       }
       const snapshot = withLiveFacts(currentCompact);
       const currentScope = selectionScope(select(snapshot));
-      // Full metadata can reveal a yielded-child scope absent from compact facts.
       const matches = (entry: SubagentRunReadRecord) =>
         scope.matches(entry) || currentScope.matches(entry);
+      const currentRunIds = new Set<string>();
+      for (const entry of snapshot.values()) {
+        if (matches(entry)) {
+          currentRunIds.add(entry.runId);
+        }
+      }
       const full = mergeSelectedFullRuns(fullCache, inMemoryRuns, preparedPayloads, matches, {
         context,
-        runIds: new Set(snapshot.keys()),
+        runIds: currentRunIds,
       });
       for (const entry of full.values()) {
         if (inMemoryRuns.get(entry.runId) !== entry) {
-          snapshot.set(entry.runId, immutableSubagentRunSessionList(entry));
+          snapshot.set(
+            entry.runId,
+            freezeSubagentRunReadRecord(projectSubagentRunForSessionList(entry)),
+          );
         }
       }
       const current = select(snapshot);
+      const finalScope = selectionScope(current);
       const needsHydration =
         current.sessionKeys.some((key) => !scope.sessionKeys.has(key)) ||
         current.runIds.some((runId) => {
@@ -249,17 +262,22 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
         });
       if (
         needsHydration ||
-        current.runIds.some((runId) => {
+        [...new Set([...current.runIds, ...currentRunIds])].some((runId) => {
+          const fact = snapshot.get(runId);
+          if (fact && !finalScope.matches(fact)) {
+            return false;
+          }
           const entry = full.get(runId);
           return entry ? isSubagentRunPayloadEvicted(entry) : !missingAtPreparation.has(runId);
         })
       ) {
         return { ready: false };
       }
-      const finalScope = selectionScope(current);
       for (const [runId, entry] of full) {
         if (!finalScope.matches(entry)) {
           full.delete(runId);
+        } else {
+          freezeSubagentRunReadRecord(entry);
         }
       }
       return {
@@ -270,49 +288,48 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   };
 }
 
-export type PreparedSubagentSessionsRead = PreparedSubagentRunsRead;
-
-/** The worker selects durable descendants; current liveness remains parent-owned. */
 export async function prepareSubagentSessionRunReadSnapshot(params: {
   inMemoryRuns: Map<string, SubagentRunRecord>;
   fullCache: SubagentRunsCache<SubagentRunRecord>;
   sessionKeys: readonly string[];
   context?: OpenClawStateWorkerContext;
-}): Promise<PreparedSubagentSessionsRead> {
+}): Promise<PreparedSubagentRunsRead> {
   const { inMemoryRuns, fullCache } = params;
-  const context = params.context ?? captureOpenClawStateWorkerContext();
+  const context = params.context ?? captureOpenClawStateReadWorkerContext();
   const signal = getAsyncWorkSignal();
   const roots = [
     ...new Set(params.sessionKeys.map((key) => key.trim()).filter(Boolean)),
   ].toSorted();
-  const links = getSubagentSessionReadLookup(inMemoryRuns).captureTopology();
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    freezeTrustedJsonSnapshot({
-      type: "subagents.runs",
-      scope: { kind: "descendants", sessionKeys: roots, liveTopology: links },
-    } as const),
-    { context, current: true },
-  );
-  if (reply && (reply.projection === "maintenance" || !reply.descendants)) {
-    throw new Error("Subagent descendant read omitted its selection");
+  let topology = getSubagentSessionReadLookup(inMemoryRuns).captureTopology(roots);
+  let persisted: Map<string, SubagentRunRecord>;
+  let selected: Set<string>;
+  for (;;) {
+    const reply = await executeExistingOpenClawStateRead(
+      { path: context.admission.databasePath, env: context.environment },
+      {
+        type: "subagents.runs",
+        scope: { kind: "descendants", sessionKeys: roots, liveTopology: topology.links },
+      },
+      { context, current: true },
+    );
+    if (reply && (reply.projection === "maintenance" || !reply.descendants)) {
+      throw new Error("Subagent descendant read omitted its selection");
+    }
+    persisted = reply?.runs ?? new Map();
+    selected = reply?.descendants?.sessionKeys ?? topology.sessionKeys;
+    const current = getSubagentSessionReadLookup(inMemoryRuns).captureTopology(selected);
+    if (JSON.stringify(current.links) === JSON.stringify(topology.links)) {
+      break;
+    }
+    topology = current;
   }
-  const persisted = reply?.runs ?? new Map<string, SubagentRunRecord>();
-  const selected = reply?.descendants?.sessionKeys ?? collectSubagentSessionReadKeys(roots, links);
   return {
     consume(consume) {
       signal?.throwIfAborted();
       assertSubagentReadContext(context);
-      // Registry writers publish live changes; raw outside writes during deletion are unsupported.
-      const current = getSubagentSessionReadLookup(inMemoryRuns).captureTopology();
-      const relevant = (values: typeof links) =>
-        values.filter(
-          (entry) =>
-            selected.has(entry.childSessionKey.trim()) || selected.has(entry.requesterSessionKey),
-        );
+      const lookup = getSubagentSessionReadLookup(inMemoryRuns);
       if (
-        current !== links &&
-        JSON.stringify(relevant(current)) !== JSON.stringify(relevant(links))
+        JSON.stringify(lookup.captureTopology(selected).links) !== JSON.stringify(topology.links)
       ) {
         return { ready: false };
       }
@@ -324,10 +341,7 @@ export async function prepareSubagentSessionRunReadSnapshot(params: {
         {
           context,
           freshPersisted: true,
-          runIds: new Set([
-            ...persisted.keys(),
-            ...getSubagentSessionReadLookup(inMemoryRuns).selectChildren(selected),
-          ]),
+          runIds: new Set([...persisted.keys(), ...lookup.selectChildren(selected)]),
         },
       );
       return { ready: true, value: consumeSubagentRuns(runs, consume) };
@@ -335,14 +349,13 @@ export async function prepareSubagentSessionRunReadSnapshot(params: {
   };
 }
 
-/** Maintenance consumes current publications synchronously into its own protected-key snapshot. */
 export async function prepareSubagentMaintenanceReadSnapshot(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   cache: SubagentRunsCache<SubagentRunMaintenanceRecord>,
   options?: { live?: true },
 ) {
   const context = shouldReadPersistedSubagentRuns()
-    ? captureOpenClawStateWorkerContext()
+    ? captureOpenClawStateReadWorkerContext()
     : undefined;
   const signal = getAsyncWorkSignal();
   function* capture(persisted: ReadonlyMap<string, SubagentRunMaintenanceRecord>) {
@@ -362,7 +375,6 @@ export async function prepareSubagentMaintenanceReadSnapshot(
         yield entry;
       }
     }
-    // Every protected live row already belongs to the registry's unfinished-work index.
     for (const entry of getSubagentActivationRuns(inMemoryRuns)) {
       if (shouldPreserveSubagentForMaintenance(entry)) {
         yield entry;

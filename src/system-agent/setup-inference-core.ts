@@ -32,20 +32,23 @@ import type { SystemAgentVerifiedInferenceBinding } from "./verified-inference.j
 
 export const setupInferenceLog = createSubsystemLogger("system-agent/setup-inference");
 
-/**
- * Inference is the one required onboarding step (docs/cli/setup.md
- * "Setup bootstrap"). This module gives structured clients (macOS app) the
- * same ladder the conversation uses, with one hard guarantee: a candidate is
- * persisted as the default model only after a real completion round-trips.
- * A failing candidate must never leave config pointing at a broken model.
- */
 export const SETUP_INFERENCE_TEST_TIMEOUT_MS = 90_000;
-/**
- * A remote API answering a one-word, tool-free prompt either replies well inside this
- * or is not usable for chat; the setup dialog waits on it, so don't hold it for 90 s.
- * Local servers, CLI runners and native harnesses keep the full budget for startup.
- */
 export const SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS = 30_000;
+const SETUP_INFERENCE_MIN_CONTEXT_TOKENS = 16_384;
+
+export function resolveSetupContextShortfall(
+  route: { modelLabel: string; modelTarget?: "utility" },
+  contextTokens: number | undefined,
+): string | undefined {
+  if (
+    route.modelTarget === "utility" ||
+    contextTokens === undefined ||
+    contextTokens >= SETUP_INFERENCE_MIN_CONTEXT_TOKENS
+  ) {
+    return undefined;
+  }
+  return `${route.modelLabel} has an effective context window of ${contextTokens} tokens. A first OpenClaw turn usually needs at least ${SETUP_INFERENCE_MIN_CONTEXT_TOKENS} for the system prompt and tool definitions, so messages may fail with a context overflow. Raise the model's context limit (the server's context size, and contextWindow or contextTokens in its model settings), or choose a larger model.`;
+}
 
 const PROVIDER_AUTO_SETUP_KIND_PREFIX = "provider-auto:";
 const SAVED_AUTH_SETUP_KIND_PREFIX = "saved-auth:";
@@ -61,12 +64,10 @@ export type SetupInferenceKind =
 export type SetupInferenceCandidate = {
   modelTarget?: "utility";
   kind: SetupInferenceKind;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   detail: string;
   modelRef: string;
-  /** Highest-ranked usable primary-model candidate from passive discovery. */
   recommended: boolean;
   credentials?: boolean;
   icon?: string;
@@ -75,43 +76,29 @@ export type SetupInferenceCandidate = {
 
 export type SetupInferenceUnavailableCandidate = {
   id: string;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   detail: string;
   reason: string;
-  /** Provider-owned interactive sign-in that can replace the unavailable route. */
   authOptionId?: string;
-  /** Provider-owned manual secret route that can replace the unavailable route. */
   manualProviderId?: string;
   icon?: string;
   website?: string;
 };
 
 export type SetupInferenceDetection = {
-  /** Effective explicit utility selection, independent of ordinary primary readiness. */
   utilityModel?: string;
-  /** Explicit utility inference available to setup while no regular primary is configured. */
   setupModel?: string;
   candidates: SetupInferenceCandidate[];
-  /** Installed integrations that cannot safely run the tool-free setup probe. */
   unavailableCandidates: SetupInferenceUnavailableCandidate[];
-  /** Text-inference key/token methods exposed by installed provider manifests. */
   manualProviders: SetupInferenceManualProvider[];
-  /** Interactive provider-owned browser and device-code sign-in methods. */
   authOptions: SetupInferenceAuthOption[];
-  /** Provider-owned app-guided local model setup methods. */
   prepareOptions?: SetupInferencePrepareOption[];
-  /** Curated tools clients can offer when no existing AI access is detected. */
   recommendedInstalls: SetupRecommendedInstall[];
-  /** Native conversation catalogs available on this Gateway host. */
   nativeSessionCatalogs?: SetupNativeSessionCatalogOption[];
-  /** True only while the Gateway still needs its first inference route. */
   nativeSessionCatalogPreferenceRequired?: boolean;
-  /** Resolved workspace the setup apply would use (display + default). */
   workspace: string;
   configuredModel?: string;
-  /** The connected Gateway already has a configured default-agent model. */
   setupComplete: boolean;
 };
 
@@ -126,12 +113,9 @@ export type ActivateSetupInferenceResult =
     })
   | (Extract<VerifySetupInferenceResult, { ok: false }> & {
       disposition?: SetupInferenceActivationRejection["disposition"];
+      activationRecovery?: "claude-code-sign-in";
     });
 
-/**
- * The config commit may have happened, so callers must verify current setup
- * instead of treating this like a definitive candidate failure and retrying.
- */
 export class SetupInferenceActivationIndeterminateError extends Error {
   override name = "SetupInferenceActivationIndeterminateError";
 }
@@ -140,11 +124,6 @@ export class SetupInferenceActivationUnavailableError extends Error {
   override name = "SetupInferenceActivationUnavailableError";
 }
 
-/**
- * The live-tested owner no longer matches current config. Activation maps this
- * to `{ ok: false, status: "auth" }` so the guided-onboarding ladder can move
- * to its next candidate instead of crashing the CLI.
- */
 export class SetupInferenceOwnerDriftError extends Error {
   override name = "SetupInferenceOwnerDriftError";
 }
@@ -155,6 +134,7 @@ export type VerifySetupInferenceResult =
       modelTarget?: "utility";
       modelRef: string;
       latencyMs: number;
+      warning?: string;
     }
   | {
       ok: false;
@@ -176,48 +156,29 @@ export type BoundVerifySetupInferenceResult =
 
 export type ActivateSetupInferenceParams = {
   kind: SetupInferenceKind | "api-key" | "provider-auth";
-  /** Gateway first-run policy; never inherited by the manual picker. */
   automaticSetup?: true;
-  /** Enable and verify access without changing the agent's selected model. */
   selectModel?: boolean;
-  /** Acknowledge utility-only activation; older clients must not promote it as primary-ready. */
+  requireUnconfiguredPrimary?: true;
   modelTarget?: "utility";
-  /** Configured agent that owns the route being tested and persisted. */
   agentId?: string;
-  /** Exact explicit model to probe and persist instead of the route's starter model. */
   modelRef?: string;
-  /** Manual step only: provider-auth choice returned by detection. */
   authChoice?: string;
-  /** Manual step only: the pasted API key or token. Never logged. */
   apiKey?: string;
   workspace?: string;
   surface: "cli" | "gateway";
-  /** Whether interactive provider secrets would be entered away from the Gateway host. */
   isRemoteProviderAuth?: boolean;
-  /** Fresh-install opt-in for discovering existing native provider conversations. */
   nativeSessionCatalogsEnabled?: boolean;
-  /** False when an enclosing persistent-operation boundary owns the setup audit. */
   recordSetupAudit?: boolean;
   runtime: RuntimeEnv;
-  /** Explicit consent from the CLI command that tests and activates a saved sign-in. */
   activationConfirmed?: true;
-  /** Interactive provider login transport, required for `provider-auth`. */
   prompter?: WizardPrompter;
-  /** Cancels provider-owned browser callbacks and device-code polling. */
   signal?: AbortSignal;
-  /** Session cancellation gate; interactive credentials must never persist after cancel. */
   isCancelled?: () => boolean;
-  /** Revalidate the caller's live authority before provider I/O or persistent effects. */
   assertCurrent?: () => void;
-  /** Lock the caller's cancellation boundary before the first durable setup effect. */
   beforePersistentEffect?: () => void | Promise<void>;
-  /** Preparation effects are complete; the selected route is ready for its live test. */
   onPreparationComplete?: () => void;
-  /** Present installation and activation separately from the live connection test. */
   onActivationStarted?: () => void;
-  /** Observe the authored config held by the inference writer before it commits. */
   onCommitStarted?: (sourceConfig: OpenClawConfig) => void;
-  /** Finish application or recovery only after releasing the Gateway setup queue. */
   onActivationCompletion?: (complete: () => Promise<boolean>) => void;
 };
 
@@ -316,7 +277,6 @@ export function resolveCandidatePresentation(
       entry.choiceId === candidate.kind ||
       entry.deprecatedChoiceIds?.includes(candidate.kind) === true,
   );
-  // Built-in CLI detection kinds are runtime identities, not display brands.
   const brandId =
     candidate.kind === "claude-cli"
       ? "claude"
@@ -365,11 +325,26 @@ export function describeSetupInferenceError(
       };
 }
 
-export function validateSetupInferenceOwnerEvidence(params: {
-  runner: "cli" | "embedded";
-  configuredHarnessId?: string;
-  auth: AgentExecutionAuthBinding;
-}): Extract<ActivateSetupInferenceResult, { ok: false }> | undefined {
+export function validateSetupInferenceEvidence(
+  route: {
+    runner: "cli" | "embedded";
+    agentHarnessRuntimeOverride?: string;
+    modelLabel: string;
+    modelTarget?: "utility";
+  },
+  verification: { auth: AgentExecutionAuthBinding; contextTokens?: number },
+  options: { automaticSetup?: true } = {},
+): { failure?: Extract<ActivateSetupInferenceResult, { ok: false }>; warning?: string } {
+  const shortfall = resolveSetupContextShortfall(route, verification.contextTokens);
+  if (shortfall && options.automaticSetup) {
+    return { failure: { ok: false, status: "unavailable", error: shortfall } };
+  }
+  const params = {
+    runner: route.runner,
+    configuredHarnessId:
+      route.runner === "embedded" ? route.agentHarnessRuntimeOverride : undefined,
+    auth: verification.auth,
+  };
   let reason: string | undefined;
   if (
     !params.auth.authFingerprint &&
@@ -403,16 +378,13 @@ export function validateSetupInferenceOwnerEvidence(params: {
       reason = "its agent harness artifact could not be safely reused";
     }
   }
-  return reason
-    ? {
-        ok: false,
-        status: "unknown",
-        error: `Inference succeeded, but ${reason}. No default model was changed.`,
-      }
-    : undefined;
+  if (reason) {
+    const error = `Inference succeeded, but ${reason}. No default model was changed.`;
+    return { failure: { ok: false, status: "unknown", error } };
+  }
+  return shortfall ? { warning: shortfall } : {};
 }
 
-/** CLI backends need a hard tool-free mode; the probe must not let a CLI act on the host. */
 export async function resolveToolFreeCliSetupError(
   route: SystemAgentConfiguredRoute,
 ): Promise<string | undefined> {
@@ -478,9 +450,11 @@ export type StagedCandidate = {
 };
 export type StageFailure = { error: string };
 export type SaveSetupCredentialParams = {
+  agentId?: string;
   profile: ProviderAuthResult["profiles"][number];
   config: OpenClawConfig;
   baseConfig: OpenClawConfig;
+  sourceConfig?: OpenClawConfig;
   agentDir: string;
   modelRef: string;
   authChoice?: string;
@@ -488,7 +462,6 @@ export type SaveSetupCredentialParams = {
   agentRuntimeId?: string;
   beforePersistentEffect?: () => void | Promise<void>;
   beforeWrite?: () => void;
-  /** Retains the wizard auth owner's selected state directory and cancellation boundary. */
   persistAuthProfiles?: (profiles: ProviderAuthResult["profiles"]) => Promise<void>;
 };
 export function validateSetupModelTarget(
@@ -511,7 +484,6 @@ export type StageContext = {
   routeAgentId: string;
   agentDir: string;
   workspace: string;
-  /** Caller authority ends once configPersisted is set; saved activation then completes. */
   effects: { credentialsSaved: boolean; configPersisted: boolean };
   beforePersistentEffect: (effect?: "credential") => Promise<void>;
 };

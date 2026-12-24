@@ -10,7 +10,6 @@ import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { RecoveryKitForm } from "./recovery-kit-form.tsx";
 import { RecoveryKitPanel } from "./recovery-kit-panel.tsx";
 
-// Mount the production panel and its native form around a newly generated, unused kit.
 async function mountKit(accountEmail: string | null = "owner@example.test") {
   const ceremony = createOpenClawIdCeremony();
   const kit = await ceremony.createKit();
@@ -31,7 +30,12 @@ async function mountKit(accountEmail: string | null = "owner@example.test") {
         saved={saved()}
         onContinue={continued}
       >
-        <RecoveryKitPanel details={details} saved={saved()} onSaved={setSaved} />
+        <RecoveryKitPanel
+          details={details}
+          accountEmail={accountEmail}
+          saved={saved()}
+          onSaved={setSaved}
+        />
         <button type="submit" disabled={!saved()}>
           Continue
         </button>
@@ -59,7 +63,6 @@ describe("native recovery kit form", () => {
     expect(view.password.type).toBe("password");
     expect(view.password.readOnly).toBe(true);
     expect(view.password.value === view.kit.text).toBe(true);
-    // The loader's enrollWithKit uses this same decoder and root derivation.
     const secret = await decodeKit(view.password.value);
     const root = await deriveRootSigner(secret);
     secret.fill(0);
@@ -78,10 +81,9 @@ describe("native recovery kit form", () => {
     view.getByRole("button", { name: "Hide" }).click();
     flush();
     expect(view.password.type).toBe("password");
-    // Even requestSubmit cannot bypass the saved toggle.
     view.form.requestSubmit();
     expect(view.continued).not.toHaveBeenCalled();
-    view.getByRole("switch").click();
+    view.getByRole("checkbox").click();
     flush();
     expect(view.continued).not.toHaveBeenCalled();
     const submit = vi.fn((event: SubmitEvent) => ({
@@ -100,11 +102,10 @@ describe("native recovery kit form", () => {
 
   it("cancels a queued continuation if the kit is discarded during submit", async () => {
     const view = await mountKit();
-    view.getByRole("switch").click();
+    view.getByRole("checkbox").click();
     flush();
     view.form.addEventListener("submit", () => view.unmount(), { once: true });
     view.getByRole("button", { name: "Continue" }).click();
-    // Wait one posted task, not a timer, so an incorrectly retained submit runs first.
     await new Promise<void>((resolve) => {
       const task = new MessageChannel();
       task.port1.addEventListener("message", () => {

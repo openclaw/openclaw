@@ -13,8 +13,33 @@ import {
   resolveSessionEntryCandidates,
 } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { hasScheduledReplyOwner } from "../../sessions/session-controller.steer.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
-import { MessageInjectionTargetUnavailableError } from "./message-injection-authority.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
+import {
+  MessageInjectionPolicyMismatchError,
+  MessageInjectionTargetUnavailableError,
+} from "./message-injection-authority.js";
+
+export function shouldWaitForAutomation(
+  runId: string | undefined,
+  channel: string | undefined,
+  owner?: ReplyOperation,
+): boolean {
+  if (channel === INTERNAL_MESSAGE_CHANNEL) {
+    return readAutomationDisplayState(runId) !== "ordinary" || hasScheduledReplyOwner(owner);
+  }
+  return Boolean(
+    runId &&
+    channel &&
+    getAgentRunContext(runId)?.sessionEventDelivery === false &&
+    isDeliverableMessageChannel(channel),
+  );
+}
 
 function prepareCurrentSteeringRead(assertCurrent: () => void) {
   return {
@@ -33,13 +58,13 @@ function prepareCurrentSteeringRead(assertCurrent: () => void) {
   };
 }
 
-/** Keep the target's execution settings current through steering admission. */
 export function prepareSteeringDelivery(params: {
   agentId: string;
   sessionKey?: string;
   storePath?: string;
   entry?: SessionEntry;
   assertCurrent: () => void;
+  retryQueued?: true;
 }) {
   let admission:
     | {
@@ -56,7 +81,8 @@ export function prepareSteeringDelivery(params: {
     params.assertCurrent();
     const entry = current ?? fallbackEntry;
     if (!matchesExecutionSettings(entry)) {
-      throw new MessageInjectionTargetUnavailableError(
+      throw new MessageInjectionPolicyMismatchError(
+        "execution-settings-changed",
         "Execution settings changed during steering preparation",
       );
     }
@@ -110,6 +136,7 @@ export function prepareSteeringDelivery(params: {
   };
   const prepare = async () => {
     params.assertCurrent();
+    let consumeStarted = false;
     await withSessionEntriesFromStoresInWorker(
       [
         {
@@ -122,6 +149,7 @@ export function prepareSteeringDelivery(params: {
         },
       ],
       ([read]) => {
+        consumeStarted = true;
         params.assertCurrent();
         if (!active || !read) {
           throw new MessageInjectionTargetUnavailableError("Steering preparation was released");
@@ -137,6 +165,7 @@ export function prepareSteeringDelivery(params: {
         if (!identity) {
           throw new MessageInjectionTargetUnavailableError(
             "Steering session source is unavailable",
+            params.retryQueued ? "availability_check_failed" : undefined,
           );
         }
         retained = retainPreparedSessionEntryPredicate({
@@ -156,7 +185,13 @@ export function prepareSteeringDelivery(params: {
         });
       },
       { ordered: true },
-    );
+    ).catch((error: unknown) => {
+      if (!params.retryQueued || consumeStarted) {
+        throw error;
+      }
+      params.assertCurrent();
+      throw new MessageInjectionTargetUnavailableError(String(error), "availability_check_failed");
+    });
     assertCurrent();
   };
   const descriptor: PreparedToolAuthorityRead = {

@@ -43,14 +43,129 @@ it.each([
   );
 });
 
-it("preserves image input advertised by router rows or runtime properties", () => {
+it("keeps cold native context without inventing a loaded runtime cap", () => {
+  for (const useRuntimeDefaults of [true, false]) {
+    const config = mapLlamaServerModel(
+      { ...row("model"), context_length: 40960, status: { value: "unloaded" } },
+      undefined,
+      useRuntimeDefaults,
+    )?.config;
+    expect(config?.contextWindow).toBe(40960);
+    expect(config?.contextTokens).toBeUndefined();
+  }
+});
+
+it.each(["loading", "unloaded", "failed"])("ignores stale slot limits for a %s model", (value) => {
+  const model = mapLlamaServerModel(
+    {
+      ...row("cold"),
+      status: { value, failed: value === "failed" },
+      meta: { n_ctx_train: 40960, n_ctx: 2048 },
+      max_model_len: 1024,
+    },
+    undefined,
+    false,
+  );
+  expect(model?.config.contextWindow).toBe(40960);
+  expect(model?.config.contextTokens).toBeUndefined();
+});
+
+it("keeps loaded native context and effective limits separate", () => {
+  const discovered = mapLlamaServerModel(
+    { ...row("model"), context_length: 40960, meta: { n_ctx: 4096, n_ctx_train: 40960 } },
+    { default_generation_settings: { n_ctx: 4096, params: { max_tokens: -1 } } },
+  );
+  const metadataOnly = mapLlamaServerModel({
+    ...row("metadata-only"),
+    meta: { n_ctx: 4096, n_ctx_train: 40960 },
+  });
+  if (!discovered || !metadataOnly) {
+    throw new Error("expected model fixtures to map");
+  }
+  expect(discovered.config).toMatchObject({
+    contextWindow: 40960,
+    contextTokens: 4096,
+    maxTokens: 4096,
+  });
+  expect(metadataOnly.config).toMatchObject({ contextWindow: 40960, contextTokens: 4096 });
+});
+
+it.each([undefined, "loaded", "sleeping"])(
+  "reads exact parameter totals for status %s",
+  (value) => {
+    const model = {
+      ...row("example/35b-a3b:Q4_K_M"),
+      ...(value ? { status: { value } } : {}),
+      meta: { n_params: 35_000_000_000, n_ctx: 8192 },
+      parameterCount: 3_000_000_000,
+    };
+    expect(mapLlamaServerModel(model)?.config.parameterCount).toBe(35_000_000_000);
+  },
+);
+
+it("ignores invalid totals and never derives size from quantization, context or a name", () => {
+  for (const n_params of [
+    undefined,
+    "8000000000",
+    0,
+    -1,
+    1.5,
+    Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    const mapped = mapLlamaServerModel({
+      ...row("8B-Q8_0"),
+      meta: { n_params, n_ctx_train: 32768 },
+      parameterCount: n_params,
+    });
+    expect(mapped?.config.id).toBe("8B-Q8_0");
+    expect(mapped?.config).not.toHaveProperty("parameterCount");
+  }
+});
+
+it("preserves image and audio input advertised by router rows or runtime properties", () => {
   expect(
     mapLlamaServerModel({
       ...row("router-vision"),
       architecture: { input_modalities: ["text", "image"] },
     })?.config.input,
   ).toEqual(["text", "image"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("router-omni"),
+      architecture: { input_modalities: ["text", "image", "audio"] },
+    })?.config.input,
+  ).toEqual(["text", "image", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("top-level-audio"),
+      input_modalities: ["text", "audio"],
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("capability-audio"),
+      capabilities: { audio_input: { supported: true } },
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("modalities-input-audio"),
+      modalities: { input: ["text", "audio"] },
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel(
+      {
+        ...row("denied-audio"),
+        architecture: { input_modalities: ["text", "audio"] },
+        capabilities: { audio_input: { supported: false } },
+      },
+      { modalities: { audio: true } },
+    )?.config.input,
+  ).toEqual(["text"]);
   expect(mapProps({ modalities: { vision: true } })?.config.input).toEqual(["text", "image"]);
+  expect(mapProps({ modalities: { audio: true } })?.config.input).toEqual(["text", "audio"]);
 });
 
 it("uses the tool-call capability for fallback tool descriptions", () => {
@@ -58,22 +173,108 @@ it("uses the tool-call capability for fallback tool descriptions", () => {
   expect(mapProps(props)?.config.compat?.supportsTools).toBe(true);
 });
 
+it("uses only a template argument that switches a thinking marker, including for tools", () => {
+  const branch = "{%- if enable_thinking %}{{- '<think>' }}{%- endif %}";
+  const template =
+    "{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}" + branch;
+  expect(mapProps({ chat_template: template })?.config.reasoning).toBe(true);
+  expect(mapProps({ chat_template: branch })?.config.reasoning).toBe(true);
+  for (const props of [
+    { chat_template: branch.replace("if enable_thinking", "if ns.enable_thinking") },
+    { chat_template: "{% set enable_thinking = true %}" + branch },
+    { chat_template: "{# " + branch + " #}{% raw %}" + branch + "{% endraw %}" },
+    { chat_template: branch.replace("<think>", "flags") },
+    { chat_template: template, chat_template_tool_use: "{{ messages }}" },
+  ]) {
+    expect(mapProps(props)?.config.reasoning).toBe(false);
+  }
+  const scalar = mapProps({
+    chat_template: template,
+    chat_template_caps: { supports_reasoning_effort: true },
+  });
+  expect(scalar?.config.reasoning).toBe(true);
+  expect(scalar?.config.compat?.defaultThinkingLevel).toBeUndefined();
+});
+
+it.each([
+  ["enable_thinking", true],
+  ["enable_thinking if enable_thinking is defined else True", true],
+  ["enable_thinking|default(true)", true],
+  ["enable_thinking | default(true, false)", true],
+  ["enable_thinking | default(true, boolean=false)", true],
+  ["enable_thinking | default(default_value=true, boolean=false)", true],
+  ["enable_thinking | d(true)", true],
+  ["enable_thinking | default(true, boolean=true)", false],
+  ["enable_thinking | default(false, true)", true],
+  ["enable_thinking or False", true],
+  ["enable_thinking and true", true],
+  ["enable_thinking is true", true],
+  ["enable_thinking or true", false],
+  ["enable_thinking and false", false],
+  ["enable_thinking|default(true, true)", false],
+  ["enable_thinking is defined", false],
+] as const)("checks whether %s keeps an explicit thinking choice", (expression, switchable) => {
+  const branch = "{% if enable_thinking %}{{ '<think>' }}{% endif %}";
+  const template = `{% set enable_thinking = ${expression} %}${branch}`;
+  for (const props of [
+    { chat_template: template },
+    { chat_template: branch, chat_template_tool_use: template },
+  ]) {
+    const config = mapProps(props)?.config;
+    expect(config?.reasoning).toBe(switchable);
+    expect(config?.compat?.thinkingLevels).toEqual(switchable ? ["off", "low"] : undefined);
+  }
+});
+
 it("rejects malformed and non-model rows", () => {
   expect(mapLlamaServerModel({ id: " " })).toBeNull();
   expect(mapLlamaServerModel({ id: "model", object: "collection" })).toBeNull();
+});
+
+it.each([
+  ["https://models.example/proxy/v1/", true],
+  ["https://MODELS.example:443/proxy/v1", true],
+  ["https://models.example/proxy", false],
+  ["https://models.example/proxy/v1?pool=other", false],
+  ["https://models.example/proxy/V1", false],
+])("keeps discovered facts on the model transport at %s", (baseUrl, matches) => {
+  const discovered = mapLlamaServerModel(
+    { ...row("local"), meta: { n_params: 596049920 } },
+    { chat_template_caps: { supports_tool_calls: true } },
+  );
+  if (!discovered) {
+    throw new Error("expected a discovered model");
+  }
+  const { parameterCount: _count, compat: _compat, ...configured } = discovered.config;
+  const { models } = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: "https://models.example/proxy",
+      models: [{ ...configured, baseUrl }],
+    },
+    discoveredModels: [discovered],
+  });
+  expect(models).toHaveLength(1);
+  expect(models[0]?.baseUrl).toBe(baseUrl);
+  expect(models[0]?.parameterCount).toBe(matches ? 596049920 : undefined);
+  expect(models[0]?.compat?.supportsTools).toBe(matches ? true : undefined);
 });
 
 it("keeps explicit model rows ahead of discovered rows", () => {
   const explicit = {
     id: "model",
     name: "Configured model",
+    compat: { toolSchemaProfile: "gemini" },
     reasoning: true,
     input: ["text"] as Array<"text" | "image">,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 32768,
+    contextTokens: 2048,
     maxTokens: 2048,
   };
-  const discovered = mapLlamaServerModel(row("model"));
+  const discovered = mapLlamaServerModel(
+    { ...row("model"), context_length: 40960, meta: { n_ctx: 4096 } },
+    { chat_template_caps: { supports_reasoning_effort: false } },
+  );
   const second = mapLlamaServerModel(row("other"));
   if (!discovered || !second) {
     throw new Error("expected model fixtures to map");
@@ -86,5 +287,67 @@ it("keeps explicit model rows ahead of discovered rows", () => {
 
   expect(provider.models).toHaveLength(2);
   expect(provider.models[0]).toMatchObject(explicit);
-  expect(provider.models[1]?.id).toBe("other");
+  expect(provider.models[1]).toMatchObject({
+    id: "other",
+    compat: { toolSchemaProfile: "llamacpp" },
+  });
+  const differentRoute = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: provider.baseUrl,
+      models: [{ ...explicit, baseUrl: "http://localhost:9001/v1", compat: undefined }],
+    },
+    discoveredModels: [discovered],
+  });
+  expect(differentRoute.models[0]?.compat?.toolSchemaProfile).toBeUndefined();
+});
+
+it("carries runtime audio=false denials over stale configured audio while keeping absent properties distinct", () => {
+  const staleConfigured = {
+    id: "local-audio",
+    name: "Local Audio",
+    reasoning: false,
+    input: ["text", "audio"] as Array<"text" | "image" | "audio">,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 8192,
+    maxTokens: 2048,
+  };
+  const denied = mapLlamaServerModel(row("local-audio"), { modalities: { audio: false } });
+  const deniedOverListing = mapLlamaServerModel(
+    { ...row("local-audio"), input_modalities: ["text", "audio"] },
+    { modalities: { audio: false } },
+  );
+  const silent = mapLlamaServerModel(row("local-audio"), { modalities: { vision: false } });
+  if (!denied || !deniedOverListing || !silent) {
+    throw new Error("expected llama-server models to map");
+  }
+  expect(denied.config.input).toEqual(["text"]);
+  expect(denied.config.inference).toEqual({ chat: true, audioInput: false });
+  expect(deniedOverListing.config.input).toEqual(["text"]);
+  expect(deniedOverListing.config.inference).toEqual({ chat: true, audioInput: false });
+  expect(silent.config.input).toEqual(["text"]);
+  expect(silent.config.inference).toBeUndefined();
+
+  const mergedDenied = buildLlamaServerProviderConfig({
+    configured: { baseUrl: "http://localhost:8080/v1", models: [staleConfigured] },
+    discoveredModels: [denied],
+  });
+  expect(mergedDenied.models[0]?.input).toEqual(["text"]);
+  expect(mergedDenied.models[0]?.inference).toEqual({ chat: true, audioInput: false });
+
+  const mergedSilent = buildLlamaServerProviderConfig({
+    configured: { baseUrl: "http://localhost:8080/v1", models: [staleConfigured] },
+    discoveredModels: [silent],
+  });
+  expect(mergedSilent.models[0]?.input).toEqual(["text", "audio"]);
+  expect(mergedSilent.models[0]?.inference).toBeUndefined();
+
+  const differentRoute = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: "http://localhost:8080/v1",
+      models: [{ ...staleConfigured, baseUrl: "http://localhost:9001/v1" }],
+    },
+    discoveredModels: [denied],
+  });
+  expect(differentRoute.models[0]?.input).toEqual(["text", "audio"]);
+  expect(differentRoute.models[0]?.inference).toBeUndefined();
 });

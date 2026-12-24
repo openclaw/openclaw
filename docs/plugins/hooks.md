@@ -112,52 +112,48 @@ messages continue through the normal agent path. If the hook does not run,
 see [Troubleshooting](/plugins/hooks#troubleshooting).
 
 Despite its name, `cleanedBody` is the prepared run prompt and can contain
-channel context. The example matches a distinctive marker instead of assuming
-the field is only the sender's raw text.
+channel context, not only the sender's text.
 
 ### Permissions and scope
 
-Hook registration does not bypass plugin loading rules. The plugin must be
-loaded and enabled; `plugins.enabled`, `plugins.allow`, and `plugins.deny` still
-apply. Run `openclaw plugins reload <id>` after changing plugin code. With the default hybrid
-reload mode, hook policy changes hot-reload the existing plugin runtime.
+The plugin must be loaded and enabled; `plugins.enabled`, `plugins.allow`, and
+`plugins.deny` still apply. Run `openclaw plugins reload <id>` after changing plugin
+code. In the default hybrid reload mode, changes to `hooks` settings apply without a
+restart.
 
-- Non-bundled plugins need explicit
-  `plugins.entries.<id>.hooks.allowConversationAccess: true` for
-  `before_model_resolve`, `agent_turn_prepare`, `before_prompt_build`,
+- Non-bundled plugins need conversation access for
+  `before_model_resolve`, `agent_turn_prepare`, `before_prompt_build`, `before_model_request`,
   `before_agent_reply`, `llm_input`, `llm_output`, `before_agent_finalize`,
-  `agent_end`, `before_agent_run`, and `before_channel_ingress`. Bundled plugins are allowed unless this
-  option is explicitly `false`.
-- `session_end` remains available as a metadata-only lifecycle hook without
-  that grant. Its bounded `ctx.endedTranscript` reader is available only when
-  the effective conversation-access policy allows it; see the
-  [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
+  `agent_end`, `before_agent_run`, and `before_channel_ingress`: either an
+  installed plugin declares [`contracts.conversationAccess: ["read"]`](/plugins/manifest/capabilities)
+  and you approve its capabilities, or you set
+  `plugins.entries.<id>.hooks.allowConversationAccess: true`. Bundled plugins
+  are allowed unless this option is explicitly `false`.
+- `session_end` works without that grant, but its `ctx.endedTranscript` reader needs
+  it; see the [session lifecycle contract](/plugins/hooks/reference#hook-catalog).
 - `allowPromptModification: false` blocks `agent_turn_prepare`,
-  `before_prompt_build`, `heartbeat_prompt_contribution`, and durable next-turn
-  injections. It defaults to allowed, but does not grant conversation access.
-  The first two hooks therefore need both permissions.
-- These are specific registration gates, not a sandbox or a universal filter
-  for every hook that can see message data. Install only plugins you trust.
+  `before_prompt_build`, `before_model_request`, `heartbeat_prompt_contribution`,
+  and durable next-turn injections. It defaults to allowed, but does not grant
+  conversation access. The first three hooks therefore need both permissions.
+- `before_model_request` is off by default for every plugin, bundled ones
+  included. It also needs `plugins.entries.<id>.hooks.allowModelRequest: true`;
+  without it the registration is ignored and the plugin reports a warning
+  naming that key.
+- These settings are not a sandbox, and other hooks can still see message data.
+  Install only plugins you trust.
 
-Incognito sessions do not dispatch `llm_input` or `llm_output` observations.
-Their `agent_end` hooks still receive run identity, success, and duration for
-cleanup and settlement, but receive empty `messages`, no `error` text and no
-`skillsUsed` or `modelIterations`.
-Policy, provider, approval, and explicitly invoked tool hooks remain active.
-This boundary does not sandbox plugins or disable native harness telemetry.
+Incognito sessions do not send `llm_input` or `llm_output`. Their `agent_end` hooks
+receive run identity, success, and duration, but empty `messages`, no `error` text, and
+no `skillsUsed` or `modelIterations`. Other hooks stay active.
 
 A typed handler receives `(event, ctx)`. The event describes the operation;
 the second argument carries hook-specific context. Fields such as
-`ctx.agentId`, `ctx.sessionKey`, and `ctx.runId` are optional on many hooks and
-may be absent for the emitting path. A registration is not automatically
-scoped to one agent or session: check the context in your handler when needed.
+`ctx.agentId`, `ctx.sessionKey`, and `ctx.runId` are optional on many hooks. A handler
+runs for every agent and session: check the context when you need only one.
 
-Read your plugin's resolved settings from `api.pluginConfig` inside the
-registration closure. Typed hooks do not receive a universal
-`event.context.pluginConfig` field; that field belongs to the internal
-`api.registerHook(...)` event contract.
-By default in hybrid reload mode, editing `plugins.entries.<id>.config` replaces the
-plugin instance and reruns registration with the new settings.
+Read your plugin's settings from `api.pluginConfig` inside `register`. Typed hooks do
+not receive `event.context.pluginConfig`. In hybrid reload mode, editing
+`plugins.entries.<id>.config` runs `register` again with the new settings.
 
 ### Choose a hook
 
@@ -167,67 +163,45 @@ plugin instance and reruns registration with the new settings.
 | Sanitize a channel event before durable ingress    | `before_channel_ingress` → `{ event }`                                      |
 | Add context or narrow tools for a turn             | `before_prompt_build`                                                       |
 | Gate model input on a supported runner             | `before_agent_run` → `{ outcome: "block", reason, message? }`               |
+| Rewrite or withhold the final provider request     | `before_model_request` → `{ payload }`                                      |
 | Block a tool or request approval                   | `before_tool_call`                                                          |
 | Rewrite the full outgoing reply, including media   | `reply_payload_sending`                                                     |
 | Rewrite outgoing text or cancel a send             | `message_sending`                                                           |
 | Collect model timing without raw conversation text | `model_call_started` / `model_call_ended`                                   |
 | Flush state after a turn or at shutdown            | `agent_end` / `gateway_stop`                                                |
 
-The catalog is the registration API, not a promise that every runtime emits
-every hook. For example, `before_agent_run` is implemented by the embedded and
-CLI runners and by Gateway admission for OpenClaw worker turns. Workers with the
-`worker-turn-admission-v1` capability report their final system prompt after
-completing host runtime facts and skill references. The Gateway supplies its
-authoritative prepared triggering prompt, history, channel, account, sender, and
-run identity to the plugin gate; worker-provided prompt and history are ignored.
-Approval is bound to the active turn claim and is required for persistence,
-Gateway-proxied inference, Gateway tools, and content-bearing live events. The
-worker also waits for approval before worker-local inference. Blocks and hook
-failures persist only the redacted block message; terminal cleanup receipts omit
-worker-provided content before approval.
+Not every runtime emits every hook. `before_agent_run` runs in the embedded and CLI
+runners and for OpenClaw worker turns.
 
-The Gateway cannot verify host-local system prompt bytes: a buggy or compromised
-worker can misreport `systemPrompt`. Plugins must not treat that field as a trust
-boundary or use it as proof of worker behavior.
+On worker turns, `systemPrompt` comes from the worker, so do not treat it as proof of
+what the worker did. Older workers omit it. If your policy needs the system prompt,
+reject the run when it is absent.
 
-Older workers retain Gateway admission before the user message is persisted or
-the worker launches. That path omits `systemPrompt` because the worker completes
-it afterward. Policies that require final system context must reject an absent
-`systemPrompt` or use an updated worker or a supported local runner.
-Do not rely on this hook as a Codex or Copilot input gate. Native tool,
-transcript, and compaction boundaries also differ. See
-[Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries) and
+Do not rely on `before_agent_run` to gate input for Codex or Copilot. Their tool,
+transcript, and compaction hooks also differ. See
+[Codex hook boundaries](/plugins/codex-harness/hooks#hook-boundaries) and
 [Agent harness plugins](/plugins/sdk-agent-harness).
 
 ### Before durable channel ingress
 
 Check `api.runtime.capabilities?.includes("channel-ingress-transform-v1")`
-before registering `before_channel_ingress`. A plugin that requires pre-storage
-privacy must refuse unsupported hosts and verify that its handler is registered;
-an absent or permission-blocked handler does not protect intake. Existing
-`openclaw plugins inspect <id> --runtime --json` reports registered `typedHooks`.
+before registering `before_channel_ingress`. If your plugin must remove private data
+before it is stored, refuse hosts without this capability. Then check that
+`openclaw plugins inspect <id> --runtime --json` lists the hook under `typedHooks`: a
+missing or blocked handler protects nothing.
 
-The handler receives `{ event }` and `{ channelId, accountId, signal }`. `event`
-is the provider's raw transport value, not a normalized chat message. Validate
-its shape in the policy plugin, read current settings through
-`api.runtime.config.current()`, and return `{ event: replacement }`; `void` or an
-omitted `event` keeps the preceding value. Higher-priority handlers run first,
-and each handler receives an isolated copy of the latest replacement. Do not
-mutate retained values after returning them.
+The handler receives `{ event }` and `{ channelId, accountId, signal }`. `event` is the
+provider's raw value, not a normalized chat message, so validate its shape. Return
+`{ event: replacement }`, or nothing to keep the current value. Each handler sees the
+previous handler's replacement. Pass `signal` into your I/O.
 
-Discord emits this hook inside ordered admission before serializing or writing
-its durable queue. Other channel plugins can opt in through the
+Discord emits this hook. Other channel plugins can opt in through the
 [ingress monitor preparation contract](/plugins/sdk-channel-outbound#durable-ingress-monitors).
-The channel revalidates provider identity and lane after transformation. Errors,
-timeouts (15 seconds by default), cancellation, and retired plugin authority
-refuse intake; they never fall back to storing the original event. Error
-diagnostics omit policy exception contents because they may contain private
-payloads. Pass `signal` into policy I/O and bound plugin-owned work.
+If a handler fails or times out (15 seconds by default), the message is refused and the
+original is not stored.
 
-The hook does not rewrite existing queue rows or run again when an already
-sanitized row is claimed. Direct queue callers retain their own preparation
-contract. It runs before `inbound_claim`, `message_received`, and transcript
-hooks, which cannot protect the raw durable ingress payload.
+The hook runs before `inbound_claim`, `message_received`, and transcript hooks. It does
+not change messages that are already stored.
 
 ## Troubleshooting
 
@@ -235,6 +209,7 @@ hooks, which cannot protect the raw durable ingress payload.
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Plugin loads but the handler never runs    | Use `api.on` for typed names, inspect `openclaw plugins inspect <id> --runtime --json`, and check diagnostics for blocked registrations. Runtime inspection loads the plugin in the inspecting process; use `openclaw plugins reload <id>` after code changes. |
 | Conversation hook is blocked               | Set `plugins.entries.<id>.hooks.allowConversationAccess: true`; for prompt hooks, also check that `allowPromptModification` is not `false`. These keys belong under `hooks`, not the plugin's `config`.                                                        |
+| `before_model_request` never runs          | Set `plugins.entries.<id>.hooks.allowModelRequest: true` in addition to the conversation and prompt permissions. The hook is off by default.                                                                                                                   |
 | Hook works for one runtime or trigger only | Check the runtime boundary and `eligibleTriggers`. Missing context fields are not proof of a different sender, agent, or authorization state.                                                                                                                  |
 | Persistence rewrite has no effect          | Return `{ message }` synchronously. An `async` handler's result is ignored.                                                                                                                                                                                    |
 | A timed-out hook still performs work       | Timeout ends the host's await, not plugin work. Pass available abort signals through I/O and bound plugin-owned work yourself.                                                                                                                                 |
@@ -242,34 +217,21 @@ hooks, which cannot protect the raw durable ingress payload.
 
 ## Upcoming deprecations
 
-A few hook-adjacent surfaces are deprecated but still supported. Removal
-eligibility is tracked per surface in the plugin compatibility registry, as a
-`removeAfter` date or an explicit removal gate, not at a major-version
-boundary. Migrate now:
+These surfaces are deprecated but still supported. See the
+[removal timeline](/plugins/sdk-migration/removal-timeline) for dates and the full list.
 
 - **Plaintext channel envelopes** in `inbound_claim` and `message_received`
   handlers. Prefer typed fields instead of parsing flat envelope text:
   `inbound_claim` exposes `event.bodyForAgent`; `message_received` exposes
   `event.content` and structured metadata, not a `BodyForAgent` field. See
   [Plaintext channel envelopes → BodyForAgent](/plugins/sdk-migration#removal-timeline).
-- **`onResolution` in `before_tool_call`** now uses the typed
-  `PluginApprovalResolution` union (`allow-once` / `allow-always` / `deny` /
-  `timeout` / `cancelled`) instead of a free-form `string`.
-- **`api.registerSessionExtension` / `api.enqueueNextTurnInjection`** remain
-  as top-level compatibility aliases. New plugins should use
+- **`api.registerSessionExtension` / `api.enqueueNextTurnInjection`**. Use
   `api.session.state.registerSessionExtension(...)` and
   `api.session.workflow.enqueueNextTurnInjection(...)`.
 
-For the full list - memory capability registration, provider thinking
-profile, external auth providers, provider discovery types, task runtime
-accessors, and the `command-auth` → `command-status` rename - see
-[Plugin SDK migration → Active deprecations](/plugins/sdk-migration#removal-timeline).
+<a id="where-each-section-moved" />
 
-## Where each section moved
-
-Every section of the single-page version now lives on this page or on one of
-the five child pages below. The anchors from the single-page version still
-resolve here.
+## More hook pages
 
 ### Hook reference
 
@@ -296,6 +258,7 @@ resolve here.
 - <a id="debug-runtime-hooks"></a>[Debug runtime hooks](/plugins/hooks/prompt-and-session#debug-runtime-hooks)
 - <a id="prompt-and-model-hooks"></a>[Prompt and model hooks](/plugins/hooks/prompt-and-session#prompt-and-model-hooks)
 - <a id="authorized-prompt-enrichment"></a>[Authorized prompt enrichment](/plugins/hooks/prompt-and-session#authorized-prompt-enrichment)
+- <a id="final-model-request-policy"></a>[Final model request policy](/plugins/hooks/prompt-and-session#final-model-request-policy)
 - <a id="session-extensions-and-next-turn-injections"></a>[Session extensions and next-turn injections](/plugins/hooks/prompt-and-session#session-extensions-and-next-turn-injections)
 
 ### Message and delivery hooks

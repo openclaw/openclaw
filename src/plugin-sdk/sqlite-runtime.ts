@@ -1,5 +1,3 @@
-// Narrow SQLite schema, path, and transaction helpers for first-party runtime.
-
 export type { Generated, Selectable } from "kysely";
 export { runQueuedStoreWrite, type StoreWriterQueue } from "../shared/store-writer-queue.js";
 export { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -18,6 +16,7 @@ export { requestSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-op
 export {
   readSqliteDatabaseScopedWriteTokenForPath,
   readSqliteDatabaseWriteTokenForPath,
+  retireSqliteDatabaseAdmissionForPath,
 } from "../infra/sqlite-database-admission.js";
 export {
   openOpenClawAgentSqliteWorkerStore,

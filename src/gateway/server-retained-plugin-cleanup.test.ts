@@ -13,6 +13,11 @@ import * as retention from "../plugins/managed-npm-retention.js";
 import { markRetainedManagedNpmInstall as markInstall } from "../plugins/managed-npm-retention.js";
 import { getProcessPluginCache } from "../plugins/plugin-cache.js";
 import { PLUGIN_LIFECYCLE_LEASE_IDENTITY } from "../plugins/plugin-lifecycle-lease-identity.js";
+import {
+  hasPluginLifecycleLeaseDemand,
+  runOutsidePluginLifecycleLease,
+  withPluginLifecycleLeaseAsync,
+} from "../plugins/plugin-lifecycle-lease.js";
 import * as metadataState from "../plugins/plugin-metadata-state-worker.js";
 import * as captures from "../plugins/plugin-source-capture-directory.js";
 import { resolvePluginSourceCapturesDirectory } from "../plugins/plugin-source-capture-path.js";
@@ -88,6 +93,66 @@ const writePlugin = (
 const markRetained = (packageDir: string, reason = "replaced-plugin-generation") =>
   markInstall({ packageDir, pluginId: path.basename(packageDir), reason });
 
+function writeAgedDir(directory: string, ageHours: number) {
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "package.json"), "{}");
+  const changed = new Date(Date.now() - ageHours * 60 * 60_000);
+  fs.utimesSync(directory, changed, changed);
+  return directory;
+}
+
+it(
+  "removes only day-old unfinished installs from every plugin and hook install folder",
+  withFixture(async ({ state, log }) => {
+    const bases = ["extensions", "hooks", "npm/projects", "git/git-0123456789abcdef"].map((base) =>
+      path.join(state.stateDir, base),
+    );
+    const abandoned = bases.flatMap((base) => [
+      writeAgedDir(path.join(base, ".openclaw-install-stage-old"), 25),
+      writeAgedDir(path.join(base, ".openclaw-install-rollback-old"), 25),
+    ]);
+    const kept = bases.flatMap((base) => [
+      writeAgedDir(path.join(base, ".openclaw-install-stage-new"), 23),
+      writeAgedDir(path.join(base, "installed"), 25),
+      writeAgedDir(path.join(base, ".openclaw-install-backups", "installed-1"), 25),
+    ]);
+    const outside = writeAgedDir(path.join(state.stateDir, "outside"), 25);
+    const link = path.join(bases[0]!, ".openclaw-install-stage-link");
+    fs.symlinkSync(outside, link, "junction");
+    fs.symlinkSync(outside, path.join(abandoned[0]!, "link"), "junction");
+    fs.utimesSync(abandoned[0]!, 0, 0);
+
+    await cleanup(log);
+
+    expect(abandoned.filter((directory) => fs.existsSync(directory))).toEqual([]);
+    for (const directory of [...kept, outside, link]) {
+      expect(fs.readdirSync(directory)).toEqual(["package.json"]);
+    }
+    expect(log.info).toHaveBeenCalledWith("cleaned 8 unfinished plugin install(s)");
+    expect(log.warn).not.toHaveBeenCalled();
+  }),
+);
+
+it(
+  "lets an install that has run for more than a day finish",
+  withFixture(async ({ state, log }) => {
+    const extensions = path.join(state.stateDir, "extensions");
+    const stage = writeAgedDir(path.join(extensions, ".openclaw-install-stage-running"), 25);
+    const installed = path.join(extensions, "installed");
+    const pending = await withPluginLifecycleLeaseAsync({}, async () => {
+      const waiting = runOutsidePluginLifecycleLease(() => cleanup(log));
+      await vi.waitFor(() => expect(hasPluginLifecycleLeaseDemand()).toBe(true));
+      fs.renameSync(stage, installed);
+      return { waiting };
+    });
+    await pending.waiting;
+
+    expect(fs.readdirSync(installed)).toEqual(["package.json"]);
+    expect(log.info).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
+  }),
+);
+
 it.each(["startup", "current"] as const)(
   "keeps a configured executable from %s config runnable after generation retirement",
   withFixture(async ({ state, log }, source) => {
@@ -115,7 +180,6 @@ it.each(["startup", "current"] as const)(
     expect(fs.existsSync(obsolete)).toBe(false);
     expect(cfg.plugins?.entries?.codex?.config).toEqual({ appServer: { command } });
     expect(log.warn).not.toHaveBeenCalled();
-    // A later Gateway without the reference may reclaim the old generation.
     setRuntimeConfigSnapshot({});
     await cleanup(log);
     expect(fs.existsSync(project)).toBe(false);
@@ -174,7 +238,7 @@ it.each([
     expect(fs.existsSync(packageDir)).toBe(true);
     expect(retention.hasRetainedManagedNpmInstallMarker(packageDir)).toBe(true);
     expect(log.info).not.toHaveBeenCalled();
-    expectWarning(log, malformed ? "retired plugin cleanup unavailable" : undefined);
+    expectWarning(log, malformed ? "failed to clean retained npm generation" : undefined);
   }),
 );
 
@@ -193,7 +257,6 @@ it.each(["project", "legacy"] as const)(
       await markRetained(packageDir);
     }
     expect(loadInstalledPluginIndexInstallRecordsSync()["obsolete"]?.installPath).toBe(obsolete);
-    // Advance the durable ledger without publishing the install-record cache.
     replaceIndexField("installRecords", installRecord("desired", desired));
     await withoutParentSqlite(() => cleanup(log, startupInstallPaths));
 

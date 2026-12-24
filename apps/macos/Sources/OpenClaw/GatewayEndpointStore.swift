@@ -40,6 +40,11 @@ actor GatewayEndpointStore {
     ]
     private static let remoteConnectingDetail = "Connecting to remote gateway…"
     private static let staticLogger = Logger(subsystem: "ai.openclaw", category: "gateway-endpoint")
+    enum ClientRole {
+        case `operator`
+        case node
+    }
+
     enum Credential: String {
         case token
         case password
@@ -80,6 +85,7 @@ actor GatewayEndpointStore {
         let remoteTLSFingerprint: String?
         /// Invalidates a suspended SSH lookup when its desired route changes.
         let sshRouteIdentity: SSHRouteIdentity?
+        var remoteSecretInputs: Data?
     }
 
     struct Deps {
@@ -144,6 +150,7 @@ actor GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil) -> String?
     {
+        let launchdSnapshot = isRemote ? nil : self.localServiceCredentialSource(launchdSnapshot, environment: env)
         let serviceEnv = launchdSnapshot?.environment ?? [:]
         if !isRemote,
            self.localAuthSurface(root: root, env: env, launchdSnapshot: launchdSnapshot) != kind.rawValue
@@ -201,6 +208,31 @@ actor GatewayEndpointStore {
         case .token: GatewayRemoteConfig.resolveTokenString(root: root)
         case .password: GatewayRemoteConfig.resolvePasswordString(root: root)
         }
+    }
+
+    static func localTokenIsUnreadableSecretRef(
+        root: [String: Any], env: [String: String], launchdSnapshot: LaunchAgentPlistSnapshot?) -> Bool
+    {
+        guard let gateway = root["gateway"] as? [String: Any],
+              let auth = gateway["auth"] as? [String: Any],
+              let ref = auth["token"] as? [String: Any], ref.count == 3,
+              (ref["provider"] as? String)?.nonEmpty != nil, (ref["id"] as? String)?.nonEmpty != nil,
+              let source = ref["source"] as? String, ["file", "exec", "store"].contains(source)
+        else { return false }
+        let service = self.localServiceCredentialSource(launchdSnapshot, environment: env)
+        return self.localAuthSurface(root: root, env: env, launchdSnapshot: service) == "token"
+    }
+
+    private static func localServiceCredentialSource(
+        _ snapshot: LaunchAgentPlistSnapshot?, environment: [String: String]) -> LaunchAgentPlistSnapshot?
+    {
+        guard let snapshot else { return nil }
+        guard environment["OPENCLAW_CONFIG_PATH"]?.nonEmpty != nil ||
+            environment["OPENCLAW_STATE_DIR"]?.nonEmpty != nil else { return snapshot }
+        let profile = AppProfile(environment: environment)
+        let paths = OpenClawPaths(profile: profile, environment: environment)
+        // A saved launchd definition does not establish who serves an alternate config.
+        return paths.usesServicePaths(for: profile) ? snapshot : nil
     }
 
     private static func localAuthMode(root: [String: Any]) -> String? {
@@ -345,6 +377,8 @@ actor GatewayEndpointStore {
     private nonisolated let endpointRevision = LockIsolated<UInt64>(1)
     private var resolutionGeneration: UInt64 = 0
     private var activeSource: SourceSnapshot?
+    private var remoteCredentialTask: Task<BundledRuntime.RemoteCredentials?, Never>?
+    private var remoteCredentials: Result<BundledRuntime.RemoteCredentials, ControlChannelError>?
     private var localUnavailableReason: String?
 
     nonisolated var routeRevision: UInt64 {
@@ -436,23 +470,34 @@ actor GatewayEndpointStore {
         _ = await self.refreshIfCurrent()
     }
 
+    func retryRemoteSignIn() {
+        self.remoteCredentials = nil
+    }
+
     private func refreshIfCurrent() async -> (source: SourceSnapshot, generation: UInt64)? {
-        do {
-            let source = try await currentSourceSnapshot()
-            let generation = self.adoptSource(source)
-            await self.resolveSource(source, generation: generation)
-            guard await self.sourceIsCurrent(source, generation: generation),
-                  self.sourceMatchesCurrentState(source, generation: generation)
-            else { return nil }
-            return (source, generation)
-        } catch {
-            return nil
+        guard let source = try? await currentSourceSnapshot() else { return nil }
+        let generation = self.adoptSource(source)
+        if let inputs = source.remoteSecretInputs, self.remoteCredentials == nil {
+            let task = self.remoteCredentialTask ?? Task { try? await BundledRuntime.remoteCredentials(for: inputs) }
+            self.remoteCredentialTask = task
+            let credentials = await task.value
+            guard await self.sourceIsCurrent(source, generation: generation) else { return nil }
+            self.remoteCredentials = credentials.map { .success($0) } ?? .failure(.unreadableRemoteSignIn)
+            self.remoteCredentialTask = nil
         }
+        await self.resolveSource(source, generation: generation)
+        guard await self.sourceIsCurrent(source, generation: generation),
+              self.sourceMatchesCurrentState(source, generation: generation)
+        else { return nil }
+        return (source, generation)
     }
 
     private func adoptSource(_ source: SourceSnapshot) -> UInt64 {
         if self.activeSource != source {
             self.cancelRemoteEnsure()
+            self.remoteCredentialTask?.cancel()
+            self.remoteCredentialTask = nil
+            self.remoteCredentials = nil
             if let activeSource, !activeSource.hasSameConnectionIdentity(as: source) {
                 // Retire authority before resolution suspends, even when the new
                 // route never becomes ready. Config bookkeeping alone is not a route change.
@@ -508,8 +553,18 @@ actor GatewayEndpointStore {
                     return
                 }
                 self.cancelRemoteEnsure()
-                guard await self.sourceIsCurrent(source, generation: generation) else { return }
-                self.publishReadyEndpoint(source: source, url: url)
+                do {
+                    _ = try await self.publishDirectEndpoint(source: source, url: url, generation: generation)
+                } catch is CancellationError {
+                } catch {
+                    guard await self.sourceIsCurrent(source, generation: generation) else { return }
+                    let issue = await MainActor.run { MacOpenClawIDConnectionIssue.current(error) }
+                    self.setState(.unavailable(
+                        mode: .remote,
+                        reason: issue?.message ??
+                            "This Mac can’t reach its claw over OpenClaw ID yet. Check that the claw is online " +
+                            "and that this Mac is still allowed on its Access page."))
+                }
                 return
             }
             let endpointBeforeLookup = self.resolvedEndpoint
@@ -577,7 +632,7 @@ actor GatewayEndpointStore {
 
     /// Returns endpoint credentials and tunnel authority from the same actor
     /// snapshot. Callers must never stitch these values together across awaits.
-    func requireEndpoint() async throws -> GatewayConnection.EndpointSnapshot {
+    func requireEndpoint(for role: ClientRole = .operator) async throws -> GatewayConnection.EndpointSnapshot {
         // A newer resolution owns the endpoint after it increments the generation.
         // Never let this request fall through to the previously-ready route.
         guard let context = await refreshIfCurrent(),
@@ -585,6 +640,7 @@ actor GatewayEndpointStore {
         else {
             throw CancellationError()
         }
+        if role == .operator, case let .failure(error) = self.remoteCredentials { throw error }
         switch self.state {
         case .ready:
             guard await self.sourceIsCurrent(context.source, generation: context.generation) else {
@@ -655,7 +711,10 @@ actor GatewayEndpointStore {
                 throw Self.endpointError("gateway.remote.url missing or invalid")
             }
             self.cancelRemoteEnsure()
-            return self.publishReadyEndpoint(source: source, url: url)
+            guard let endpoint = try await self.publishDirectEndpoint(
+                source: source, url: url, generation: generation)
+            else { throw CancellationError() }
+            return endpoint
         }
 
         guard let task = self.kickRemoteEnsureIfNeeded(source: source, generation: generation) else {
@@ -756,14 +815,43 @@ actor GatewayEndpointStore {
         }
     }
 
+    /// A direct URL naming this Mac's OpenClaw ID claw is served by its operator tunnel; the
+    /// route generation is the endpoint's authority, so a replaced tunnel reconnects chat.
+    private func publishDirectEndpoint(
+        source: SourceSnapshot,
+        url: URL,
+        generation: UInt64) async throws -> GatewayConnection.EndpointSnapshot?
+    {
+        let operatorRoute: MacOpenClawIDOperatorLive? = if await MainActor.run(body: {
+            MacOpenClawIDOperatorRoute.shared.serves(url)
+        }) {
+            try await MacOpenClawIDOperatorRoute.shared.current()
+        } else {
+            nil
+        }
+        guard await self.sourceIsCurrent(source, generation: generation) else { return nil }
+        guard let operatorRoute else { return self.publishReadyEndpoint(source: source, url: url) }
+        return self.publishReadyEndpoint(
+            source: source,
+            url: operatorRoute.logicalOrigin,
+            routeAuthority: operatorRoute.generation,
+            openClawIDTransport: operatorRoute.transport)
+    }
+
     @discardableResult
     private func publishReadyEndpoint(
         source: SourceSnapshot,
         url: URL,
-        routeAuthority: UInt64? = nil) -> GatewayConnection.EndpointSnapshot
+        routeAuthority: UInt64? = nil,
+        openClawIDTransport: GatewayConnection.OpenClawIDTransport? = nil) -> GatewayConnection.EndpointSnapshot
     {
         // SourceSnapshot owns route credentials and identity. Publish every ready
         // path through one derivation so local, direct, and tunnel routes cannot drift.
+        // The OpenClaw ID tunnel key is the credential; configured shared secrets belong
+        // to whatever Gateway they were saved for and never travel to the claw.
+        let credentials = try? self.remoteCredentials?.get()
+        let token = openClawIDTransport == nil ? source.token ?? credentials?.token : nil
+        let password = openClawIDTransport == nil ? source.password ?? credentials?.password : nil
         let mode: AppState.ConnectionMode = source.mode == .local ? .local : .remote
         let tls = GatewayTLSRoute.resolve(
             url: url,
@@ -771,8 +859,8 @@ actor GatewayEndpointStore {
             configuredFingerprint: mode == .local ? nil : source.remoteTLSFingerprint)
         let changed = self.resolvedEndpoint.map { endpoint in
             endpoint.config.url != url ||
-                endpoint.config.token != source.token ||
-                endpoint.config.password != source.password ||
+                endpoint.config.token != token ||
+                endpoint.config.password != password ||
                 !GatewayTLSRoute.hasSameConnectionIdentity(endpoint.tls, tls) ||
                 endpoint.deviceAuthGatewayID != source.deviceAuthGatewayID ||
                 endpoint.routeAuthority != routeAuthority
@@ -783,17 +871,18 @@ actor GatewayEndpointStore {
         // First readiness keeps its admitted authority; source replacement and
         // endpoint loss already retired it. Do not discard the first handshake result.
         let endpoint = GatewayConnection.EndpointSnapshot(
-            config: (url, source.token, source.password),
+            config: (url, token, password),
             tls: tls,
             routeAuthority: routeAuthority,
             deviceAuthGatewayID: source.deviceAuthGatewayID,
-            revision: self.routeRevision)
+            revision: self.routeRevision,
+            openClawIDTransport: openClawIDTransport)
         self.resolvedEndpoint = endpoint
         self.setState(.ready(
             mode: mode,
             url: url,
-            token: source.token,
-            password: source.password,
+            token: token,
+            password: password,
             routeRevision: self.routeRevision))
         return endpoint
     }
@@ -804,6 +893,7 @@ extension GatewayEndpointStore.SourceSnapshot {
         guard self.mode == other.mode else { return false }
         if self.mode == .unconfigured { return true }
         guard self.token == other.token, self.password == other.password,
+              self.remoteSecretInputs == other.remoteSecretInputs,
               self.deviceAuthGatewayID == other.deviceAuthGatewayID
         else { return false }
         if self.mode == .local {
@@ -956,7 +1046,7 @@ extension GatewayEndpointStore {
                 launchdSnapshot: launchdSnapshot)
         }
 
-        let source = SourceSnapshot(
+        var source = SourceSnapshot(
             routingGeneration: app.generation,
             mode: mode,
             token: credential(.token),
@@ -973,6 +1063,19 @@ extension GatewayEndpointStore {
             directRemoteURL: remoteResolution.directURL,
             remoteTLSFingerprint: isRemote ? GatewayRemoteConfig.resolveTLSFingerprint(root: root) : nil,
             sshRouteIdentity: sshRouteIdentity)
+        if isRemote, source.token == nil, source.password == nil,
+           let gateway = root["gateway"] as? [String: Any],
+           let remote = gateway["remote"] as? [String: Any],
+           !GatewayRemoteConfig.credentialReferences(in: remote).isEmpty
+        {
+            let usesOperatorRoute = await MainActor.run {
+                remoteResolution.directURL.map { MacOpenClawIDOperatorRoute.shared.serves($0) } ?? false
+            }
+            if !usesOperatorRoute {
+                let inputs: [Any] = [remote, root["secrets"] ?? NSNull(), root["database"] ?? NSNull()]
+                source.remoteSecretInputs = try JSONSerialization.data(withJSONObject: inputs, options: [.sortedKeys])
+            }
+        }
         let selectionIsCurrent = await acceptSource(source)
         guard selectionIsCurrent, !Task.isCancelled else {
             // An obsolete read is not an unconfigured selection. Do not publish
@@ -1183,7 +1286,12 @@ extension GatewayEndpointStore {
         remoteBasePath: String? = nil,
         authToken: String? = nil) throws -> URL
     {
-        guard var components = URLComponents(url: config.url, resolvingAgainstBaseURL: false) else {
+        // The OpenClaw ID claw hostname is a browser-loader site; this Mac reaches its Control UI
+        // through the operator tunnel's cookie-gated loopback proxy instead.
+        let gatewayURL = MacOpenClawIDOperatorRoute.dashboardRoute(for: config.url).map {
+            URL(string: "ws://\($0.url.host ?? "127.0.0.1"):\($0.url.port ?? 0)/") ?? config.url
+        } ?? config.url
+        guard var components = URLComponents(url: gatewayURL, resolvingAgainstBaseURL: false) else {
             throw NSError(domain: "Dashboard", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Invalid gateway URL",
             ])
@@ -1219,7 +1327,7 @@ extension GatewayEndpointStore {
         }
         guard let url = components.url else {
             throw NSError(domain: "Dashboard", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Failed to build dashboard URL",
+                NSLocalizedDescriptionKey: "Failed to build the Gateway URL",
             ])
         }
         return url

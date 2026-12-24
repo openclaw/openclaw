@@ -8,18 +8,24 @@ import type {
   OutboundPayloadPlan,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
+import {
+  isMessagePresentationInteractiveBlock,
+  normalizeMessagePresentation,
+} from "openclaw/plugin-sdk/interactive-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
+  hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTerminalContent,
+  copyReplyPayloadMetadata,
   resolveAskUserQuestionOptionIndices,
   resolveSendableOutboundReplyParts,
   stripReplyPayloadResponsePrefix,
   type ReplyPayload,
 } from "openclaw/plugin-sdk/reply-payload";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   deliverFinalAnswerText,
   handlePreviewFinalizedResult,
@@ -44,7 +50,11 @@ import {
   formatTelegramGroupThreadReply,
 } from "./bot-message-dispatch-payload.js";
 import { pushToolProgress, retainProgressDraft } from "./bot-message-dispatch-progress.js";
-import { deduplicateBlockSentMedia, trackBlockMedia } from "./bot-message-dispatch.media-dedup.js";
+import {
+  deduplicateBlockSentMedia,
+  recognizeBlockSentMedia,
+  trackBlockMedia,
+} from "./bot-message-dispatch.media-dedup.js";
 import type {
   TelegramDispatchTurn as Turn,
   TelegramReplyStateSlice,
@@ -112,6 +122,7 @@ function resolvePayloadTelegramControls(
     },
     {
       allowWebAppButtons: resolveTelegramTargetChatType(String(turn.context.chatId)) === "direct",
+      supportsDisabled: turn.richMessages,
       onDroppedControl: (control) => droppedControls.push(control),
       questionOptionIndices: resolveAskUserQuestionOptionIndices(payload),
     },
@@ -136,6 +147,8 @@ export function createReplyState(): TelegramReplyStateSlice {
     reasoningStepState: createTelegramReasoningStepState(),
     bufferedFinalSettlement: undefined,
     sentBlockMediaUrls: new Set<string>(),
+    sentBlockMediaCopies: new Map<string, string[]>(),
+    failedMediaUrls: new Set<string>(),
     splitReasoningOnNextStream: false,
   };
 }
@@ -199,7 +212,6 @@ async function settleTerminalNoVisibleDelivery(
   if (options?.abandonBufferedFinal) {
     resetReasoningStepState(turn);
   } else if (info.kind === "final") {
-    // A terminal callback must drain the buffered answer before the next step can reset it.
     await flushBufferedFinalAnswer(turn);
   }
   return toTelegramReplyDeliveryResult(turn, false);
@@ -241,7 +253,6 @@ async function adoptProgressDraft(
   await stream.flush();
   const messageId = stream.messageId();
   const text = stream.lastDeliveredText();
-  // Only a confirmed provider receipt can transfer custody, never staged draft intent.
   if (
     typeof messageId !== "number" ||
     !Number.isFinite(messageId) ||
@@ -255,10 +266,8 @@ async function adoptProgressDraft(
   if (!adopt(retainProgressDraft(turn, stream))) {
     return false;
   }
-  // The retained draft now owns the card. Detach it from this turn so final
-  // cleanup and late lane callbacks cannot edit or delete it.
   turn.answerLane.stream = undefined;
-  turn.progressContinuationAdopted = true;
+  turn.finalHandoff = "progress-continuation";
   resetLaneState(turn, turn.answerLane);
   resetReasoningStepState(turn);
   turn.deliveryState.markDelivered();
@@ -296,14 +305,41 @@ async function deliverReplyWithNormalization(
       formatTelegramGroupThreadReply(payload.text ?? "", info.participant),
     );
   }
+  if (
+    info.kind === "final" &&
+    !turn.previewLifecycle.finalDelivered &&
+    !turn.answerLane.finalized &&
+    !turn.activeAnswerDraftIsToolProgressOnly &&
+    (!payload.text?.trim() || payload.presentationTextMode === "fallback") &&
+    !(payload.interactive || payload.presentation?.title) &&
+    (payload.presentation?.blocks ?? []).every(isMessagePresentationInteractiveBlock) &&
+    !resolveSendableOutboundReplyParts(payload).hasMedia &&
+    resolvePayloadTelegramControls(turn, payload).buttons
+  ) {
+    await turn.answerLane.stream?.flush();
+    const text =
+      turn.streamMode === "progress" || turn.answerLane.stream?.messageId() === undefined
+        ? turn.activeAnswerBlockDelivery?.text
+        : turn.answerLane.lastPartialText;
+    if (text) {
+      payload = copyReplyPayloadMetadata(payload, {
+        ...payload,
+        text,
+        presentationTextMode: undefined,
+      });
+    }
+  }
   const normalizedPayload = normalizePayload(turn, payload);
   if (!normalizedPayload) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
-  const deduped =
-    info.kind === "final"
-      ? deduplicateBlockSentMedia(normalizedPayload, turn.sentBlockMediaUrls)
-      : normalizedPayload;
+  if (info.kind === "final") {
+    await recognizeBlockSentMedia(turn, normalizedPayload);
+  }
+  const deduped = deduplicateBlockSentMedia(
+    normalizedPayload,
+    new Set([...turn.failedMediaUrls, ...(info.kind === "final" ? turn.sentBlockMediaUrls : [])]),
+  );
   if (!deduped) {
     return await settleTerminalNoVisibleDelivery(turn, info);
   }
@@ -311,8 +347,7 @@ async function deliverReplyWithNormalization(
   const effectivePayload = controls.payload;
   const onMediaAccepted =
     info.kind === "block"
-      ? (mediaUrls: readonly string[]) =>
-          trackBlockMedia(turn.sentBlockMediaUrls, effectivePayload, mediaUrls)
+      ? (mediaUrls: readonly string[]) => trackBlockMedia(turn, effectivePayload, mediaUrls)
       : undefined;
   if (
     shouldSuppressLocalTelegramExecApprovalPrompt({
@@ -328,6 +363,15 @@ async function deliverReplyWithNormalization(
   const reply = resolveSendableOutboundReplyParts(effectivePayload);
   const hasExecApproval = effectivePayload.channelData?.execApproval !== undefined;
   const hasMediaOrControls = reply.hasMedia || telegramButtons !== undefined || hasExecApproval;
+  const telegramData = asOptionalRecord(effectivePayload.channelData?.telegram);
+  const hasContent =
+    reply.text.length > 0 ||
+    reply.hasMedia ||
+    hasOutboundReplyContent({
+      presentation: effectivePayload.presentation,
+      interactive: effectivePayload.interactive,
+    }) ||
+    Boolean(telegramButtons || asOptionalRecord(telegramData?.reaction)?.emoji);
   if (
     !hasMediaOrControls &&
     effectivePayload.interactive === undefined &&
@@ -349,11 +393,10 @@ async function deliverReplyWithNormalization(
       : effectivePayload;
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
-  if (info.kind === "final" && (reply.text.length > 0 || reply.hasMedia)) {
+  if (info.kind === "final" && hasContent) {
     turn.previewLifecycle.beginFinalDelivery();
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
-    // ACP identity notices finish dispatch but must not replace the answer preview.
     await turn.materializeAnswerLaneBeforeRotation();
     const result = await sendPayload(turn, effectivePayload, {
       durable: true,
@@ -388,8 +431,6 @@ async function deliverReplyWithNormalization(
       turn.reasoningStepState.shouldBufferFinalAnswer()
     ) {
       const settlement = createDeferred<LivePreviewDeliveryResult>();
-      // The coordinator admits only one buffered answer. Settle defensively before replacing
-      // its paired promise so an unexpected rebuffer can never orphan turn finalization.
       settleBufferedFinalAsNotVisible(turn);
       turn.bufferedFinalSettlement = {
         visibleReplySent: false,
@@ -445,9 +486,6 @@ async function deliverReplyWithNormalization(
       info.kind === "block" &&
       effectivePayload.isCompactionNotice === true
     ) {
-      // Compaction notices are standalone messages. Held as an interim answer, the
-      // final would replace them; let past the hold, they would stream into the
-      // progress card and be deleted with it.
       const delivery = await sendPayload(turn, effectivePayload);
       return toTelegramReplyDeliveryResult(turn, delivery.visibleReplySent);
     }
@@ -488,7 +526,7 @@ async function deliverReplyWithNormalization(
       if (!suppressProgressAnswerBlock) {
         turn.progressCompositor.resetActivity();
       }
-      return toTelegramReplyDeliveryResult(turn, true);
+      return toTelegramReplyDeliveryResult(turn, !suppressProgressAnswerBlock);
     }
 
     if (segment.lane === "answer" && info.kind === "block") {
@@ -506,8 +544,6 @@ async function deliverReplyWithNormalization(
       turn.progressCompositor.resetActivity();
     }
     const isAskUserPayload = effectivePayload.channelData?.askUser !== undefined;
-    // Only declared chunks extend a preview. Finals, media and replacement snapshots
-    // keep their own text even when they do not share the previous answer prefix.
     const canStreamBlock =
       info.kind === "block" &&
       segment.lane === "answer" &&
@@ -590,13 +626,12 @@ async function deliverReplyWithNormalization(
   if (info.kind === "final") {
     await turn.answerLane.stream?.stop();
     await turn.reasoningLane.stream?.stop();
-    // Stop both lanes before flushing so the final answer remains the last visible send.
     await flushBufferedFinalAnswer(turn);
   }
   if (split.suppressedReasoningOnly && !reply.hasMedia) {
     return toTelegramReplyDeliveryResult(turn, false, undefined, { visibleReplySent: false });
   }
-  if (!reply.hasMedia && reply.text.length === 0) {
+  if (!hasContent) {
     if (info.kind === "final") {
       await flushBufferedFinalAnswer(turn);
     }
@@ -659,28 +694,29 @@ export function handleReplyError(
       turn.deliveryState.markDelivered();
     }
   }
+  if (shouldReportTelegramError(turn, err)) {
+    turn.deliveryState.markNonSilentFailure();
+    turn.runtime.error?.(danger(`telegram ${info.kind} reply failed: ${String(err)}`));
+  }
+}
+
+export function shouldReportTelegramError(turn: Turn, err: unknown): boolean {
   const errorPolicy = resolveTelegramErrorPolicy({
     accountConfig: turn.telegramCfg,
     groupConfig: turn.context.groupConfig,
     topicConfig: turn.context.topicConfig,
   });
-  if (errorPolicy.policy === "silent") {
-    return;
-  }
-  if (
-    errorPolicy.policy === "once" &&
-    shouldSuppressTelegramError({
-      scopeKey: buildTelegramErrorScopeKey({
-        accountId: turn.context.route.accountId,
-        chatId: turn.context.chatId,
-        threadSpec: turn.context.threadSpec,
-      }),
-      cooldownMs: errorPolicy.cooldownMs,
-      errorMessage: String(err),
-    })
-  ) {
-    return;
-  }
-  turn.deliveryState.markNonSilentFailure();
-  turn.runtime.error?.(danger(`telegram ${info.kind} reply failed: ${String(err)}`));
+  return (
+    errorPolicy.policy === "always" ||
+    (errorPolicy.policy === "once" &&
+      !shouldSuppressTelegramError({
+        scopeKey: buildTelegramErrorScopeKey({
+          accountId: turn.context.route.accountId,
+          chatId: turn.context.chatId,
+          threadSpec: turn.context.threadSpec,
+        }),
+        cooldownMs: errorPolicy.cooldownMs,
+        errorMessage: String(err),
+      }))
+  );
 }

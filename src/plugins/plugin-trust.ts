@@ -2,7 +2,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { collectErrorGraphCandidates, extractErrorCode } from "../infra/errors.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 
-/** Captured beside the trust decision; consumers never rediscover installation facts. */
 export type PluginTrust = {
   reason:
     | "bundled"
@@ -13,14 +12,16 @@ export type PluginTrust = {
     | "install-path-mismatch"
     | "provenance-missing"
     | "provenance-invalid"
-    | "third-party-npm";
+    | "third-party-npm"
+    | "third-party-git"
+    | "community-clawhub";
   registryPath: string | null;
   origin: PluginOrigin | "unknown";
   installSource?: PluginInstallRecord["source"];
   installSpec?: string;
+  conversationAccessAccepted?: true;
 };
 
-/** The same recorded explanation is rendered by CLI inspection and the runtime refusal. */
 export function formatPluginTrustDiagnostic(trust: PluginTrust): string {
   return [
     `reason=${trust.reason}`,
@@ -56,7 +57,11 @@ export class PluginTrustRefusalError extends Error {
             ? "Install the official npm package or ClawHub listing and remove the local override from plugins.load.paths; --link and --force do not grant hook agent-turn authority."
             : trust.reason === "third-party-npm"
               ? "This third-party npm plugin is not official and cannot dispatch hook agent turns. Reinstalling the same package will not change that; use an official package if you need that authority."
-              : "Reinstall from the official npm package or ClawHub listing; local paths, archives, ambiguous ownership, and inconsistent install records do not grant hook agent-turn authority.";
+              : trust.reason === "community-clawhub"
+                ? "This community ClawHub plugin is not official and cannot dispatch hook agent turns. Reinstalling the same listing will not change that; use an official package if you need that authority."
+                : trust.reason === "third-party-git"
+                  ? "This Git plugin is not official and cannot dispatch hook agent turns. Pinning a commit does not grant that authority; use an official package if you need it."
+                  : "Reinstall from the official npm package or ClawHub listing; local paths, archives, ambiguous ownership, and inconsistent install records do not grant hook agent-turn authority.";
     super(
       `dispatchHookAgentTurn is only available for trusted plugins in this release. Plugin ${JSON.stringify(params.pluginId)} loaded from ${JSON.stringify(params.source)} with origin ${JSON.stringify(params.origin ?? "unknown")}; ${formatPluginTrustDiagnostic(trust)}. ${remedy}`,
     );
@@ -64,7 +69,6 @@ export class PluginTrustRefusalError extends Error {
   }
 }
 
-/** Plugins can wrap hook-turn refusals before channel startup sees them. */
 export function isPluginTrustRefusalError(error: unknown): boolean {
   return collectErrorGraphCandidates(error, (current) => [current.cause]).some(
     (candidate) => extractErrorCode(candidate) === PLUGIN_TRUST_REFUSED_CODE,

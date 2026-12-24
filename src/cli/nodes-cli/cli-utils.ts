@@ -6,10 +6,10 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
 import type { NodesRpcOpts } from "./types.js";
 
-/** Return color helpers that degrade to plain text in non-rich terminals. */
 export function getNodesTheme() {
   const rich = isRich();
   const color = (fn: (value: string) => string) => (value: string) => (rich ? fn(value) : value);
@@ -33,7 +33,6 @@ export function formatConnectionFlagReminder(opts: NodesRpcOpts): string | null 
     : null;
 }
 
-/** Run a node CLI action with standard failure text and authorization hints. */
 export function runNodesCommand(label: string, action: () => Promise<void>) {
   return runCommandWithRuntime(defaultRuntime, action, (err) => {
     const message = formatErrorMessage(err);
@@ -54,5 +53,21 @@ export function runNodesCommand(label: string, action: () => Promise<void>) {
       );
     }
     defaultRuntime.exit(1);
+  });
+}
+
+export function runNodesReadCommand(
+  label: string,
+  action: (signal?: AbortSignal) => Promise<void>,
+) {
+  const signal = getAsyncWorkSignal();
+  return runNodesCommand(label, async () => {
+    try {
+      await action(signal);
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error;
+      }
+    }
   });
 }

@@ -217,7 +217,10 @@ describe("pw-session role refs cache", () => {
 
 describe("pw-session ensurePageState", () => {
   it("stores unmanaged downloads under unique managed paths", async () => {
-    const { send } = observedPage();
+    const { page, state, send } = observedPage();
+    const error = new Error("Passive save failed");
+    const failed = send("failed.pdf", vi.fn().mockRejectedValue(error));
+    await expect(failed.path?.()).rejects.toBe(error);
 
     const saveAsA = saveContents("download-a");
     const saveAsB = saveContents("download-b");
@@ -244,6 +247,23 @@ describe("pw-session ensurePageState", () => {
     }
     await expect(fs.readFile(managedPathA ?? "", "utf8")).resolves.toBe("download-a");
     await expect(fs.readFile(managedPathB ?? "", "utf8")).resolves.toBe("download-b");
+
+    const recovered = createDownloadCaptureForPage(page, state, 1_000, {
+      mode: "explicit",
+      pendingDownload: state.unreportedDownloads?.shift(),
+    });
+    await expect(recovered.promise).resolves.toMatchObject({ path: managedPathA });
+    expect(saveAsA).toHaveBeenCalledOnce();
+
+    const outputPath = `${managedPathB} renamed.pdf `;
+    const renamed = createDownloadCaptureForPage(page, state, 1_000, {
+      mode: "explicit",
+      pendingDownload: state.unreportedDownloads?.shift(),
+      outputPath,
+      outputRoot: DEFAULT_DOWNLOAD_DIR,
+    });
+    await expect(renamed.promise).resolves.toMatchObject({ path: outputPath });
+    await expect(fs.readFile(outputPath, "utf8")).resolves.toBe("download-b");
   });
 
   it("suppresses unmanaged download save rejections until path is awaited", async () => {
@@ -452,7 +472,7 @@ describe("pw-session ensurePageState", () => {
     expect(isDownloadStartingNavigationError(new Error("Navigation failed"))).toBe(false);
   });
 
-  it("bounds page-controlled text while tracking network requests", () => {
+  it("bounds page-controlled console and error text", () => {
     const { emit, state } = observedPage();
     const oversized = `${"x".repeat(2047)}😀tail`;
     const argument = { dispose: vi.fn(async () => {}) };
@@ -463,22 +483,12 @@ describe("pw-session ensurePageState", () => {
       args: () => [argument],
     };
     const pageError = Object.assign(new Error(oversized), { name: oversized, stack: oversized });
-    const req = {
-      method: () => "GET",
-      url: () => oversized,
-      resourceType: () => "xhr",
-      failure: () => ({ errorText: oversized }),
-    };
-    emit("request", req);
-    emit("response", { request: () => req, status: () => 500, ok: () => false });
-    emit("requestfailed", req);
     emit("console", consoleMessage);
     expect(argument.dispose).toHaveBeenCalledOnce();
     emit("pageerror", pageError);
 
     const consoleEntry = state.console.at(-1);
     const errorEntry = state.errors.at(-1);
-    const request = [...state.requests.values()].at(-1);
     for (const value of [
       consoleEntry?.type,
       consoleEntry?.text,
@@ -486,14 +496,11 @@ describe("pw-session ensurePageState", () => {
       errorEntry?.message,
       errorEntry?.name,
       errorEntry?.stack,
-      request?.url,
-      request?.failureText,
     ]) {
       expect(value?.length).toBeLessThanOrEqual(2048);
       expect(value).not.toContain("tail");
       expect(value?.charCodeAt((value?.length ?? 0) - 1)).not.toBe(0xd83d);
     }
-    expect(request).toMatchObject({ method: "GET", resourceType: "xhr", status: 500, ok: false });
   });
 
   it("clears frame-scoped role refs on frame detachment", () => {

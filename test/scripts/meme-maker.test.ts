@@ -67,18 +67,25 @@ describe("meme-maker local rendering", () => {
   });
 
   it("writes a self-contained SVG with escaped, box-centered text without optional rendering dependencies", async () => {
-    const { image, out, result } = renderFixture("svg", true);
+    const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
+    const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
+    const { image, out, result } = renderFixture(
+      "svg",
+      true,
+      `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
+    );
     const { stdout } = await result;
     const svg = fs.readFileSync(out, "utf8");
     expect(stdout).toContain(out);
     expect(svg).toContain(`width="${template.width}" height="${template.height}"`);
     expect(svg).toContain(`data:image/jpeg;base64,${image.toString("base64")}`);
-    expect(svg).toContain(">Fish &amp;</tspan>");
     const { Resvg } = await import("@resvg/resvg-js");
     const fontFiles = [path.resolve("src/gateway/assets/session-card/Lato-Regular.ttf")];
     const font = { fontFiles, loadSystemFonts: false };
     const caption = new Resvg(svg.replace(/<image[^>]*\/>/, ""), { font }).innerBBox()!;
-    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10); // rotated box 0 center
+    expect(svg).toContain(">Fish &amp;</tspan>");
+    expect(svg).toContain(">chips</tspan>");
+    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10);
   });
 
   it("directs SVG output when PNG rendering is unavailable without inviting package installs", async () => {
@@ -105,7 +112,6 @@ describe("meme-maker local rendering", () => {
         ]);
         const pixels = rendered.get_raw_pixels();
         expect([...pixels.subarray(0, 4)]).toEqual([24, 160, 96, 255]);
-        // The cached background is solid green; black and white pixels prove text was painted.
         expect(pixels.some((value, index) => index % 4 === 0 && value === 0)).toBe(true);
         expect(pixels.some((value, index) => index % 4 === 0 && value === 255)).toBe(true);
       } finally {

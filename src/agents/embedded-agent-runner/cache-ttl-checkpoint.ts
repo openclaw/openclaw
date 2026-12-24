@@ -2,17 +2,15 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
 import type { ToolResultMessage } from "../../llm/types.js";
 
-export type ToolResultPromptProjection = {
-  content: ToolResultMessage["content"];
-  cacheTtl?: "soft" | "hard";
-};
+export type ToolResultPromptProjection =
+  | { cacheTtl?: undefined; texts: string[] }
+  | { cacheTtl: "soft" | "hard"; content: ToolResultMessage["content"] };
 
 export type CacheTtlProjectionInput = {
   replacements: Map<string, ToolResultPromptProjection>;
   frozen: Set<string>;
   ambiguousBaseKeys: Set<string>;
   sourceHashByKey: Map<string, string>;
-  /** Cache-TTL marks read from the transcript marker; the projection owner materializes them on the next replay. */
   restoredCacheTtl: Map<string, { mode: "soft" } | { mode: "hard"; placeholder: string }>;
 };
 
@@ -45,7 +43,6 @@ type CacheTtlSnapshot = z.infer<typeof snapshotSchema>;
 export type CacheTtlCheckpoint = { snapshot: CacheTtlSnapshot; deltas: number; bytes: number };
 type Delta = z.infer<typeof deltaSchema>;
 
-// About four checkpoints per 127-change session; cap replay payload at three median snapshots.
 const MAX_DELTAS = 31;
 const MAX_DELTA_BYTES = 64 * 1024;
 
@@ -121,7 +118,6 @@ function applyChanges<T>(
   }
 }
 
-/** Only the supplied active branch participates; legacy full snapshots are checkpoints. */
 export function readCacheTtlCheckpoint(
   entries: readonly { type?: unknown; customType?: unknown; data?: unknown }[],
 ): CacheTtlCheckpoint | undefined {
@@ -140,7 +136,6 @@ export function readCacheTtlCheckpoint(
     const parsed = isDelta ? deltaSchema.safeParse(data) : snapshotSchema.safeParse(data);
     if (!parsed.success) {
       if (isDelta || !isCacheTtlTouch(data)) {
-        // A damaged patch also invalidates later patches that depended on it.
         deltas.length = 0;
         damaged = true;
       }
@@ -177,7 +172,6 @@ export function readCacheTtlCheckpoint(
   return undefined;
 }
 
-/** TTL trims are re-derived; ordinary trims retain only text, never images or tool metadata. */
 export function serializeCacheTtlToolResultProjections(state: CacheTtlProjectionInput) {
   const marks = new Map(state.restoredCacheTtl);
   for (const [key, projection] of state.replacements) {
@@ -202,13 +196,7 @@ export function serializeCacheTtlToolResultProjections(state: CacheTtlProjection
         {
           key,
           sourceHash,
-          ...(!projection?.cacheTtl && projection
-            ? {
-                texts: projection.content.flatMap((block) =>
-                  block.type === "text" ? [block.text] : [],
-                ),
-              }
-            : {}),
+          ...(projection && !projection.cacheTtl ? { texts: projection.texts } : {}),
         },
       ];
     }),

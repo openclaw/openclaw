@@ -17,7 +17,6 @@ import {
 
 export type CiAutomationJobs = Partial<Record<CiAutomationOption, CronJob>>;
 
-/** Cron owns durable settings, execution and access; this is only a scoped projection. */
 export async function loadCiAutomationJobs(
   client: GatewayBrowserClient,
   target: CiAutomationTarget,
@@ -41,7 +40,7 @@ export async function loadCiAutomationJobs(
         limit: 200,
         offset,
       },
-      { signal },
+      { signal, refresh: offset === 0 },
     );
     const page = readCanonicalCronListPage<CronJob>(response, 200);
     resolveCronListPageNextOffset(page, offset);
@@ -90,10 +89,14 @@ export async function setCiAutomationEnabled(
     result = await client.request<CronJob>("cron.update", {
       id: current.id,
       expectedConfigRevision: current.configRevision,
-      patch: { enabled },
+      patch: {
+        enabled,
+        ...(enabled && option === "autoFix"
+          ? { trigger: ciAutomationJobSpec(target, option).trigger }
+          : {}),
+      },
     });
   } else {
-    // Declaration convergence makes a lost create acknowledgement discoverable as the same job.
     const response = await client.request<CronAddResult>(
       "cron.add",
       ciAutomationJobSpec(target, option),

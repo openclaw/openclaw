@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { threadId } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setVerbose } from "../global-state.js";
 import {
   withDevicePairingLock,
@@ -8,10 +9,8 @@ import {
   type DevicePairingWaitObservation,
 } from "../infra/device-pairing-lock.js";
 import { createSuiteLogPathTracker } from "../logging/log-test-helpers.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { testApi } from "../logging/logger.test-support.js";
+import { flushLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   formatForLog,
   logWs,
@@ -95,13 +94,9 @@ test.each([999, 1_000])(
     setLoggerOverride({ level: "silent", consoleLevel: "info" });
     const output = captureConsole();
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const writer = withDevicePairingLock(async () => {
-      entered.resolve();
-      await release.promise;
-    }, "devicePairing.rotateToken");
-    await entered.promise;
+    const enteredGate = createEnteredGate();
+    const writer = withDevicePairingLock(enteredGate.wait, "devicePairing.rotateToken");
+    await enteredGate.entered;
     clock.mockReturnValue(1_500);
     const frame = { connId: "pairing-holder", id: `wait-${waitMs}`, method: "connect" };
     logWs("in", "req", frame);
@@ -110,7 +105,7 @@ test.each([999, 1_000])(
       withDevicePairingLock(async () => {}, "devicePairing.ensureToken"),
     );
     clock.mockReturnValue(1_500 + waitMs);
-    release.resolve();
+    enteredGate.release();
     await Promise.all([writer, waiter]);
     logWs("out", "res", { ...frame, ok: true, pairingLockWait: observation.longestWait });
     const message = output.mock.calls.at(-1)?.[0];
@@ -154,7 +149,7 @@ test("keeps failures and one-second responses at info while retaining successful
     respond("failure", 0, false);
     logWs("out", "res", { connId: "log-levels", id: "unmatched", method: "health", ok: true });
     logWs("out", "parse-error", { connId: "log-levels", error: "synthetic invalid frame" });
-    await testApi.flushFileLogQueueForTests();
+    await flushLogger();
     const records = fs
       .readFileSync(file, "utf8")
       .trim()
@@ -224,7 +219,6 @@ test("evicts only the oldest unanswered request timings when the cap is exceeded
   clock.mockReturnValue(1_000 + 5_000);
   respond(frame("live"), "5000ms");
   respond(frame("newer-599"), "5000ms");
-  // Exactly the 101 oldest entries were dropped to hold the 2000 bound.
   respond(frame("stale-0"), null);
   respond(frame("stale-100"), null);
   respond(frame("stale-101"), "5000ms");
@@ -368,4 +362,27 @@ test("preserves invalid session keys and unknown-stream reasons", () => {
     data: { reason: "dropped" },
   });
   expect(summary).toEqual({ session: "bogus-session", stream: "other", reason: "dropped" });
+});
+
+test("an Incognito chat.send refusal logs only the agent and session ids its events keep", () => {
+  setLoggerOverride({ level: "silent", consoleLevel: "info" });
+  const output = captureConsole();
+  const sessionKey = "agent:main:dashboard:incognito-refusal";
+  expect(
+    summarizeAgentEventForWsLog({ sessionKey, stream: "assistant", data: { text: "private" } }),
+  ).toEqual({ agent: "main", session: "dashboard:incognito-refusal", stream: "assistant" });
+  logWs("out", "res", {
+    connId: "conn",
+    id: "req",
+    method: "chat.send",
+    ok: false,
+    errorCode: "UNAVAILABLE",
+    errorMessage: "Chat input is being admitted; retry the same request.",
+    sessionKey,
+  });
+  expect(output).toHaveBeenLastCalledWith(
+    expect.stringMatching(
+      /res ✗ chat\.send errorCode=UNAVAILABLE errorMessage=Chat input is being admitted; retry the same request\. sessionKey=agent:main:dashboard:incognito-refusal conn=conn id=req$/,
+    ),
+  );
 });

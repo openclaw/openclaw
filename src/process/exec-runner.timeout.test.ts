@@ -1,4 +1,4 @@
-import { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -24,13 +24,13 @@ vi.mock("./exec-spawn.js", () => ({
   }),
 }));
 
-class CommandChild extends ChildProcess {
-  override stdout = new PassThrough();
-  override stderr = new PassThrough();
-  // The fixture delivers the native state changes behind Node's read-only public fields.
-  override exitCode: number | null = null;
-  override signalCode: NodeJS.Signals | null = null;
-  override killed = false;
+class CommandChild extends EventEmitter {
+  stdin = null;
+  stdout = new PassThrough();
+  stderr = new PassThrough();
+  exitCode: number | null = null;
+  signalCode: NodeJS.Signals | null = null;
+  killed = false;
 }
 
 function createCommand(install = true) {
@@ -163,6 +163,12 @@ it.each([
   ["absolute", "timeout"],
 ] as const)("checkout progress honors %s completion", async (outcome, termination) => {
   const command = createCommand();
+  const workersLookup = createCommand(false);
+  spawnMock.mockImplementationOnce((argv: unknown, options: { cancelSignal?: AbortSignal }) => {
+    const spawned = workersLookup.spawn(argv, options);
+    void Promise.resolve().then(() => workersLookup.exit(1));
+    return spawned;
+  });
   const absolute = outcome === "absolute";
   const result = materializeManagedWorktree(
     {

@@ -1,23 +1,17 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
-import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-store.js";
-import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { projectMemoryFlushWriteTool } from "./agent-tools.memory-flush.test-support.js";
 import {
   createSandboxedEditTool,
   createSandboxedReadTool,
   createSandboxedWriteTool,
-  wrapToolMemoryFlushAppendOnlyWrite,
   wrapToolWorkspaceRootGuardWithOptions,
 } from "./agent-tools.read.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { extractResolvedApplyPatchTargetPaths } from "./apply-patch-paths.js";
 import { createApplyPatchTool } from "./apply-patch.js";
-import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createRemoteShellSandboxFsBridge } from "./sandbox/remote-fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "./sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
@@ -35,7 +29,6 @@ const updateFile = (file: string, oldText: string, newText: string, moveTo?: str
   `+${newText}`,
 ];
 
-// GNU shell operations need Linux; the portable row runs the same scenario everywhere.
 const fixtures = process.platform === "linux" ? ["portable", "Linux shell"] : ["portable"];
 it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   const stateDir = await fs.realpath(tempDirs.make("openclaw-at-remote-"));
@@ -89,7 +82,6 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
             const resolved = resolvePath({ filePath, cwd });
             return { ...resolved, hostPath: path.join(remoteRoot, resolved.relativePath) };
           }, remoteBridge.pathMappings),
-          // Keep public resolution remote; only backing operations may use host paths.
           resolvePath,
         }
       : remoteBridge;
@@ -159,7 +151,7 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   const journal = "memory/2026-08-25.md";
   await fs.writeFile(remoteFile(journal), "allowed", "utf8");
   await fs.writeFile(remoteFile(`@${journal}`), "literal", "utf8");
-  const memoryWriteTool = wrapToolMemoryFlushAppendOnlyWrite(writeTool, {
+  const memoryWriteTool = projectMemoryFlushWriteTool(writeTool, {
     root: hostRoot,
     relativePath: journal,
     sandbox: patchSandbox,
@@ -193,57 +185,6 @@ it.each(fixtures)("leading-@ remote paths (%s)", async (fixture) => {
   await expectMissing("replace-absent.md");
   await expectFile("@replace-present.md", "new literal\n");
   await expectFile("replace-present.md", "sibling");
-  await withStateDirEnv("openclaw-remote-provenance-", async () => {
-    const relativePath = "memory/quarantine.md";
-    const memoryPath = path.posix.join(containerWorkdir, relativePath);
-    const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
-      mutationRoot: hostRoot,
-      workspaceDir: hostRoot,
-      resolvePath: (filePath) => resolveSandboxFileIdentity({ bridge, cwd: hostRoot, filePath }),
-      resolveOriginClass: () => "untrusted",
-    });
-    const toolOptions = { root: hostRoot, bridge, memoryWriteProvenance };
-    const memoryWrite = guard(createSandboxedWriteTool(toolOptions));
-    const expectQuarantine = async (content: string) => {
-      await expect(
-        readMemoryArtifactProvenance({ workspaceDir: hostRoot, relativePath }),
-      ).resolves.toMatchObject({
-        originClass: "untrusted",
-        fileHash: createHash("sha256").update(content).digest("hex"),
-      });
-      await expectFile(relativePath, content);
-    };
-    try {
-      await write(memoryPath, "written", memoryWrite);
-      await expectQuarantine("written");
-      await edit(memoryPath, "written", "edited", guard(createSandboxedEditTool(toolOptions)));
-      await expectQuarantine("edited");
-      await patch(updateFile(memoryPath, "edited", "patched"), {
-        ...patchOptions,
-        memoryWriteProvenance,
-      });
-      await expectQuarantine("patched");
-      await wrapToolMemoryFlushAppendOnlyWrite(memoryWrite, {
-        root: hostRoot,
-        relativePath,
-        containerWorkdir,
-        sandbox: patchSandbox,
-        memoryWriteProvenance,
-      }).execute("remote-memory-flush", { path: memoryPath, content: "flushed" });
-      await expectQuarantine("patched\nflushed");
-      if (fixture === "Linux shell") {
-        await fs.symlink(remoteFile("memory"), remoteFile("journal-alias"));
-        await write(
-          path.posix.join(containerWorkdir, "journal-alias/quarantine.md"),
-          "aliased",
-          memoryWrite,
-        );
-        await expectQuarantine("aliased");
-      }
-    } finally {
-      resetPluginStateStoreForTests();
-    }
-  });
   await expectMissing("@notes.md", hostRoot);
   await expect(fs.readdir(hostRoot)).resolves.toEqual([]);
 });

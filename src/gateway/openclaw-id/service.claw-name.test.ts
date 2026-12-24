@@ -3,17 +3,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { createOpenClawIdAuthority } from "./authority.js";
+import { memoryStore } from "./openclaw-id.test-support.js";
 import { createOpenClawIdService } from "./service.js";
 
-// Lets a test hold the Gateway key load, the last step before the Discovery request.
 const signerLoad = vi.hoisted(() => ({ gate: undefined as Promise<void> | undefined }));
 vi.mock("./gateway-key.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./gateway-key.js")>();
   return {
     ...actual,
-    loadGatewaySigner: async (stateDir: string) => {
+    loadGatewaySigner: async (...args: Parameters<typeof actual.loadGatewaySigner>) => {
       await signerLoad.gate;
-      return await actual.loadGatewaySigner(stateDir);
+      return await actual.loadGatewaySigner(...args);
     },
   };
 });
@@ -28,7 +29,6 @@ const enabledConfig = config;
 let stateDir: string;
 let fetchSpy: ReturnType<typeof vi.spyOn>;
 
-// A service whose Discovery answers every request with `body` and `status`.
 function serviceAnswering(body: unknown, status = 200) {
   fetchSpy.mockResolvedValue(new Response(JSON.stringify(body), { status }));
   return createOpenClawIdService({
@@ -36,6 +36,7 @@ function serviceAnswering(body: unknown, status = 200) {
     getStateDir: () => stateDir,
     getGatewayServer: () => undefined,
     log: { info: vi.fn(), warn: vi.fn() },
+    createAuthority: async () => createOpenClawIdAuthority(memoryStore()),
   });
 }
 
@@ -140,7 +141,6 @@ describe("OpenClaw ID claw name check", () => {
     release();
 
     expect(await pending).toMatchObject({ ok: false, code: "off" });
-    // The link code never leaves the Gateway once the operator turned remote access off.
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,3 @@
-/** Formatting, retry, and idempotency policy for direct cron delivery. */
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -6,8 +5,8 @@ import type { TtsAutoMode } from "../../config/types.tts.js";
 import { sleepWithAbort } from "../../infra/backoff.js";
 import {
   captureDeliveryQueueStateContext,
+  type DeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
-  type DeliveryQueueCompletionRetention,
 } from "../../infra/delivery-queue-sqlite.js";
 import * as deliveryRecovery from "../../infra/delivery-recovery.shared.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -15,28 +14,18 @@ import { normalizeTargetForProvider } from "../../infra/outbound/target-normaliz
 import { retryAsync } from "../../infra/retry.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
-import { createCronExecutionId } from "../run-id.js";
+import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
-import type { CronJob } from "../types.js";
 import type {
   DispatchCronDeliveryParams,
   SuccessfulCronDeliveryTarget,
 } from "./delivery-dispatch-types.js";
 
-export const DIRECT_CRON_DELIVERY_COMPLETION_RETENTION = {
-  idPrefix: "cron-direct-delivery:v1:",
-  maxAgeMs: 24 * 60 * 60_000,
-  maxEntries: 2_000,
-} as const satisfies DeliveryQueueCompletionRetention;
-
-/**
- * Returns the conversation key when a successful persistent-session run notified its own
- * conversation. Outbound skips that producer conversation, so the run records it itself.
- */
 export function deliveredToPersistentExecution(
   params: Pick<
     DispatchCronDeliveryParams,
@@ -65,7 +54,6 @@ export function deliveredToPersistentExecution(
     : undefined;
 }
 
-/** Carry the implicit source's generation through outbound custody and recovery. */
 export function resolveDirectCronDeliveryGeneration(
   params: Pick<
     DispatchCronDeliveryParams,
@@ -81,15 +69,13 @@ export function resolveDirectCronDeliveryGeneration(
     params.sourceSessionKey &&
     params.sourceSessionGeneration &&
     !hasExplicitCronDeliveryTarget(params.deliveryPlan)
-    ? {
+    ? chatRef({
         agentId: params.agentId,
         storePath: resolveSessionStorePathCore(params.cfgWithAgentDefaults.session?.store, {
           agentId: params.agentId,
         }),
         sessionKey: params.sourceSessionKey,
-        sessionId: params.sourceSessionGeneration.sessionId,
-        lifecycleRevision: params.sourceSessionGeneration.lifecycleRevision ?? null,
-      }
+      })
     : undefined;
 }
 
@@ -122,15 +108,12 @@ const subagentFollowupRuntimeLoader = createLazyImportLoader(
   () => import("./subagent-followup.runtime.js"),
 );
 
-/** Descendant-run outcome that decides which text cron delivery finalizes. */
 type DescendantSubagentFollowup = {
-  /** Descendant reply that replaces the interim cron text; undefined keeps the original. */
   finalReply: string | undefined;
   finalDisposition?: "visible" | "silent" | "empty";
   hasUnsettledDescendants: boolean;
 };
 
-/** Resolves whether descendant subagent output should replace the interim cron text. */
 export async function resolveDescendantSubagentFollowup(params: {
   sessionKey: string;
   runStartedAt: number;
@@ -167,7 +150,6 @@ export async function resolveDescendantSubagentFollowup(params: {
       ),
     };
   }
-  // A settled child replaces absent parent output or a recorded handoff, not a finished synthesis.
   const completedDescendantReply = shouldCheckCompletedDescendants
     ? await followupRuntime?.readDescendantSubagentFallbackReply({
         sessionKey: params.sessionKey,
@@ -191,7 +173,6 @@ export async function resolveDescendantSubagentFollowup(params: {
         runStartedAt: params.runStartedAt,
       });
     }
-    // Apply only once every descendant settled; a live run still owns the turn.
     return {
       finalReply: finalReply && !hasUnsettledDescendants ? finalReply : undefined,
       hasUnsettledDescendants,
@@ -205,10 +186,12 @@ export async function logCronDeliveryWarn(message: string): Promise<void> {
   logWarn(message);
 }
 
-export function resolveStaleCronDeliveryError(params: {
-  job: CronJob;
-  runStartedAt: number;
-}): string | undefined {
+export function resolveStaleCronDeliveryError(
+  params: Pick<DispatchCronDeliveryParams, "job" | "runStartedAt">,
+): string | undefined {
+  if (params.job.schedule.kind === "at") {
+    return undefined;
+  }
   const scheduledAt = params.job.state?.nextRunAtMs;
   const scheduledAtMs = hasScheduledNextRunAtMs(scheduledAt) ? scheduledAt : params.runStartedAt;
   const startDelayMs = params.runStartedAt - scheduledAtMs;
@@ -261,8 +244,6 @@ export function buildDirectCronDeliveryIdempotencyKey(params: {
   runStartedAt: number;
   delivery: Pick<SuccessfulCronDeliveryTarget, "channel" | "to" | "accountId" | "threadId">;
 }): string {
-  // Include route identity, not just the cron execution id, because one run can
-  // target different channels/accounts/threads across retry and fallback paths.
   const executionId = createCronExecutionId(params.jobId, params.runStartedAt);
   const threadId =
     params.delivery.threadId == null || params.delivery.threadId === ""
@@ -270,43 +251,34 @@ export function buildDirectCronDeliveryIdempotencyKey(params: {
       : (stringifyRouteThreadId(params.delivery.threadId) ?? "");
   const accountId = params.delivery.accountId?.trim() ?? "";
   const normalizedTo = normalizeDeliveryTarget(params.delivery.channel, params.delivery.to);
-  // Escape route fields independently so colon-bearing identities cannot
-  // collide while ordinary shipped channel and target keys stay unchanged.
   const routeIdentity = [params.delivery.channel, accountId, normalizedTo, threadId]
     .map(encodeURIComponent)
     .join(":");
   return `${DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix}${executionId}:${routeIdentity}`;
 }
 
-/** Receipts own recipient delivery; projections never stand in for custody. */
-export async function isCompletedDirectCronDelivery(
+export async function readDirectCronDeliveryReceipt(
   id: string,
   queueName: string,
-): Promise<boolean> {
-  const context = captureDeliveryQueueStateContext();
-  const receipt = await inspectDeliveryQueueReceipt(queueName, id, false, context);
-  return receipt.status === "completed";
+  context = captureDeliveryQueueStateContext(),
+) {
+  return await inspectDeliveryQueueReceipt(queueName, id, false, context);
 }
 
-/** Wait only for an active recipient owner, never for crashed ambiguous sends. */
 export async function waitForCompletedDirectCronDelivery(params: {
   id: string;
   queueName: string;
+  context?: DeliveryQueueStateContext;
   signal?: AbortSignal;
-}): Promise<boolean> {
-  const context = captureDeliveryQueueStateContext();
-  // SQLite producer leases fence cross-process sends for at most 30 seconds.
+}): Promise<Awaited<ReturnType<typeof inspectDeliveryQueueReceipt>> | undefined> {
+  const context = params.context ?? captureDeliveryQueueStateContext();
   for (let attempt = 0; attempt < 120; attempt += 1) {
     params.signal?.throwIfAborted();
-    const { status, pendingEntry: owner } = await inspectDeliveryQueueReceipt(
-      params.queueName,
-      params.id,
-      true,
-      context,
-    );
+    const receipt = await inspectDeliveryQueueReceipt(params.queueName, params.id, true, context);
     params.signal?.throwIfAborted();
+    const { status, pendingEntry: owner } = receipt;
     if (status === "completed") {
-      return true;
+      return receipt;
     }
     if (
       !owner ||
@@ -317,13 +289,13 @@ export async function waitForCompletedDirectCronDelivery(params: {
           typeof owner.availableAt !== "number" ||
           owner.availableAt <= Date.now())
     ) {
-      return false;
+      return undefined;
     }
     if (attempt < 119) {
       await sleepWithAbort(250, params.signal);
     }
   }
-  return false;
+  return undefined;
 }
 
 function summarizeDirectCronDeliveryError(error: unknown): string {

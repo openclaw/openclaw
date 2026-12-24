@@ -3,16 +3,19 @@ import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { browse } from "./browse-view.js";
 import { browserContract } from "./browser-contract.js";
 import { coalesceChanges } from "./change-refresh.js";
-import type { contract } from "./contract.js";
+import type { FullOutputContract } from "./contract.js";
+import { bindLocale, t } from "./i18n/index.js";
 import { agentDisplayName } from "./knowledge-presentation.js";
+import type { ImportAgent } from "./memory-switch.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { locationKey, locationParams, readLocation } from "./page-location.js";
 import { refreshScope } from "./page-refresh.js";
-import { createPageState, type RecentCursor } from "./page-state.js";
+import { createPageState, type RecentCursor, usesDefaultBrowseKind } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
+import { scheduleDefaultConsolidation } from "./scribes-actions.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -21,46 +24,140 @@ import { settings } from "./settings-view.js";
 import { viewingClient } from "./store-view-client.js";
 import { storeBar, storeLabel, storeNotice, storeOf, type SettingsSection } from "./stores-view.js";
 import { icon } from "./ui-icons.js";
-import { commitContent, prepareLoading, showLoadingFailure } from "./view-frame.js";
 import "./control-ui.css";
+import { commitContent, prepareLoading, showLoadingFailure } from "./view-frame.js";
 
 export default defineControlUiPlugin({
   id: browserContract.pluginId,
   activate(host) {
+    bindLocale(host);
+    const base = createFeatureClient<FullOutputContract>(browserContract, host);
+    const defaults = scheduleDefaultConsolidation(host, base).catch((error: unknown) => {
+      if (!host.signal.aborted) {
+        console.warn("Knowledge consolidation setup failed", host.redact(String(error)));
+      }
+    });
     const removeSessionPanel = registerSessionPanel(host);
     const removeNavigation = host.ui.registerNavigation({
       id: "knowledge",
-      label: "Knowledge",
+      label: t("knowledge.common.knowledge"),
       page: { id: "overview" },
-      icon: "book",
+      icon: "knowledge",
     });
+    function mountImport(container: HTMLElement) {
+      const card = el("section", undefined, "knowledge-memory-import");
+      const switchBackError = el("div", t("knowledge.scribes.switchBackFailed"));
+      card.setAttribute("role", "status");
+      card.hidden = true;
+      container.append(card);
+      let revision = 0;
+      let rows: { agent: ImportAgent; element: HTMLElement; name?: string }[] = [];
+      function renderNames() {
+        if (!rows.length || card.hidden) {
+          return;
+        }
+        const roster = host.agents.rows;
+        for (const row of rows) {
+          const { id, status, refusal } = row.agent;
+          const name = agentDisplayName(id, roster) ?? id;
+          if (name !== row.name) {
+            row.name = name;
+            row.element.textContent =
+              t(`knowledge.scribes.importStatus.${status}`, { agent: name }) +
+              (refusal ? ` ${host.redact(refusal)}` : "");
+          }
+        }
+      }
+      async function refresh(action: "status" | "retry" | "switchBack" = "status") {
+        const request = ++revision;
+        if (!host.connection.canAdmin || !host.connection.connected) {
+          card.hidden = true;
+          return;
+        }
+        try {
+          const { agents = [], unavailable } = await host.request<{
+            agents?: ImportAgent[];
+            unavailable?: boolean;
+          }>(`knowledge.memoryImport.${action}`);
+          if (revision !== request) {
+            return;
+          }
+          card.hidden = !agents.length && !unavailable;
+          card.replaceChildren(el("strong", t("knowledge.scribes.importTitle")));
+          if (unavailable) {
+            card.append(el("div", t("knowledge.scribes.checkImport")));
+          }
+          rows = agents.map((agent) => {
+            const element = el("div");
+            card.append(element);
+            return { agent, element };
+          });
+          renderNames();
+          if (
+            unavailable ||
+            (agents.some((row) => row.status === "failed") &&
+              agents.every((row) => row.status === "failed" || row.status === "imported"))
+          ) {
+            const actions = el("div", undefined, "knowledge-actions");
+            actions.append(
+              button(
+                t("knowledge.scribes.retryImport"),
+                () => void refresh("retry"),
+                "knowledge-button knowledge-primary",
+              ),
+              button(t("knowledge.scribes.switchBack"), () => void refresh("switchBack")),
+            );
+            card.append(actions);
+          }
+        } catch {
+          if (request === revision && !host.signal.aborted) {
+            if (action === "switchBack") {
+              card.append(switchBackError);
+              return;
+            }
+            rows = [];
+            card.hidden = false;
+            card.replaceChildren(
+              el("span", t("knowledge.scribes.checkImport")),
+              button(t("knowledge.scribes.refreshImport"), () => void refresh()),
+            );
+          }
+        }
+      }
+      const unsubscribe = host.subscribe(renderNames);
+      const unwatch = host.onEvent("plugin.knowledge.memory_import", () => void refresh());
+      void refresh();
+      return {
+        dispose() {
+          revision++;
+          unsubscribe();
+          unwatch();
+          card.remove();
+        },
+      };
+    }
     const removePage = host.ui.registerPage({
       id: "overview",
-      label: "Knowledge",
+      label: t("knowledge.common.knowledge"),
       mount(container, initialContext) {
         const s = createPageState(initialContext, readLocation(initialContext.props));
-        // Store settings and the viewing selector. Every other call goes through
-        // `feature`, which reads as the selected agent's effective store.
-        const base = createFeatureClient<typeof contract>(browserContract, s.context.host);
         const feature = viewingClient(base, () => ({
           agent: s.viewing,
           defaultAgent: s.storesSnapshot?.defaultAgent,
         }));
-        // Agent-dependent copy stays hidden, with its space reserved, until the first scope check.
         const root = el("section", undefined, "knowledge-page knowledge-copy-pending"),
           header = el("header", undefined, "knowledge-header"),
           title = el("div"),
           actions = el("div", undefined, "knowledge-actions");
         const subtitle = el("p", undefined, "knowledge-subtitle");
-        title.append(el("h1", "Knowledge"), subtitle);
-        // Silent until there is something to report: loading placeholders already say so.
+        title.append(el("h1", t("knowledge.common.knowledge"), "plugin-page-title"), subtitle);
         const status = el("span", "", "knowledge-status");
         status.hidden = true;
         status.setAttribute("role", "status");
         status.setAttribute("aria-live", "polite");
         const settingsButton = button("", () => openSettings("stores"), "knowledge-icon-button");
-        settingsButton.setAttribute("aria-label", "Settings");
-        settingsButton.title = "Stores, vocabulary and vault status";
+        settingsButton.setAttribute("aria-label", t("knowledge.common.settings"));
+        settingsButton.title = t("knowledge.page.settingsHint");
         settingsButton.append(icon("settings"));
         actions.append(status, settingsButton);
         const storeContext = el("div", undefined, "knowledge-store-slot");
@@ -80,13 +177,22 @@ export default defineControlUiPlugin({
         announcer.setAttribute("role", "status");
         announcer.setAttribute("aria-live", "polite");
         const nav = el("nav", undefined, "knowledge-tabs");
-        nav.setAttribute("aria-label", "Knowledge views");
-        // These are text navigation tabs, not host .btn controls. Theme-specific
-        // .btn rules otherwise reintroduce filled backgrounds in light mode.
-        const recentTab = button("Recent", () => navigate("recent"), "knowledge-tab"),
-          browseTab = button("Browse", () => navigate("browse"), "knowledge-tab"),
-          scribesTab = button("Scribes", () => navigate("scribes"), "knowledge-tab");
-        // Count slots are reserved so the centered tabs barely move when the counts arrive.
+        nav.setAttribute("aria-label", t("knowledge.page.views"));
+        const recentTab = button(
+            t("knowledge.page.tabs.recent"),
+            () => navigate("recent"),
+            "knowledge-tab",
+          ),
+          browseTab = button(
+            t("knowledge.page.tabs.browse"),
+            () => navigate("browse"),
+            "knowledge-tab",
+          ),
+          scribesTab = button(
+            t("knowledge.page.tabs.scribes"),
+            () => navigate("scribes"),
+            "knowledge-tab",
+          );
         for (const tab of [browseTab, scribesTab]) {
           const pending = el("span", undefined, "knowledge-tab-count knowledge-tab-count-pending");
           pending.setAttribute("aria-hidden", "true");
@@ -95,7 +201,9 @@ export default defineControlUiPlugin({
         nav.append(recentTab, browseTab, scribesTab);
         const banner = el("p", "", "knowledge-notice"),
           toolbar = el("div", undefined, "knowledge-toolbar"),
-          content = el("div", undefined, "knowledge-content");
+          content = el("section", undefined, "knowledge-content");
+        content.setAttribute("aria-label", t("knowledge.common.knowledge"));
+        content.tabIndex = -1;
         banner.hidden = true;
         header.append(title, nav, actions);
         const body = el("div", undefined, "knowledge-page-body");
@@ -103,6 +211,7 @@ export default defineControlUiPlugin({
         loading.hidden = true;
         loading.setAttribute("role", "status");
         loading.setAttribute("aria-live", "polite");
+        const memoryImport = mountImport(body);
         body.append(banner, toolbar, loading, content);
         root.append(header, body);
         container.append(root);
@@ -115,7 +224,7 @@ export default defineControlUiPlugin({
           "",
           () => {
             updates.hidden = true;
-            void load(true).then((ok) => {
+            void load("background").then((ok) => {
               if (ok) {
                 s.snapshot = s.pendingSnapshot;
                 s.pendingSnapshot = undefined;
@@ -129,15 +238,19 @@ export default defineControlUiPlugin({
         const recentBack: RecentCursor[] = [];
         const recentExpanded = new Set<number | string>();
         const agentName = (id = s.agentId) => agentDisplayName(id, s.context.host.agents.rows);
-        const askLabel = () => `Ask ${agentName() ?? "your agent"}`;
+        const askLabel = () =>
+          t("knowledge.page.ask", { agent: agentName() ?? t("knowledge.common.yourAgent") });
         const searchPlaceholder = () =>
-          `Find a person, project, or anything ${agentName() ?? "your agent"} saved…`;
-        // Header copy names the configured agent; rerun when its identity or name changes.
+          t("knowledge.page.searchPlaceholder", {
+            agent: agentName() ?? t("knowledge.common.yourAgent"),
+          });
         const renderAgentCopy = () => {
           subtitle.textContent =
             s.storesSnapshot && storeOf(s.storesSnapshot, viewedAgent())?.kind === "named"
-              ? "Knowledge saved here, and where it came from."
-              : `What ${agentName() ?? "your agent"} has saved, and where it came from.`;
+              ? t("knowledge.page.subtitleNamed")
+              : t("knowledge.page.subtitle", {
+                  agent: agentName() ?? t("knowledge.common.yourAgent"),
+                });
           const input = root.querySelector<HTMLInputElement>(
             ".knowledge-search:not(.knowledge-search-compact) input",
           );
@@ -155,7 +268,7 @@ export default defineControlUiPlugin({
             s.settingsSection,
             s.selectedId,
             s.scribe,
-            s.kind,
+            s.tab === "browse" ? s.kind : undefined,
             s.type,
             s.offset,
             s.includeHistory,
@@ -189,6 +302,7 @@ export default defineControlUiPlugin({
           scribe: s.scribe,
           section: s.settingsSection,
           kind: s.kind,
+          kindExplicit: s.kindExplicit,
           type: s.type,
           query: s.query,
           filter: s.browseQuery,
@@ -210,7 +324,7 @@ export default defineControlUiPlugin({
           if (s.routeKey === key) {
             return;
           }
-          s.routeKey = key; // The host echoes navigation through update; do not reload twice.
+          s.routeKey = key;
           s.context.host.navigation.openPage(
             { id: "overview", params: locationParams(state) },
             { replace },
@@ -233,6 +347,7 @@ export default defineControlUiPlugin({
             scribe: s.scribe,
             section: s.settingsSection,
             kind: s.kind,
+            kindExplicit: s.kindExplicit,
             type: s.type,
             query: s.query,
             filter: s.browseQuery,
@@ -244,7 +359,9 @@ export default defineControlUiPlugin({
           } = next);
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           ++s.generation;
-          ++s.statusGeneration;
+          if (!sameScope) {
+            ++s.statusGeneration;
+          }
           ++s.suggestGeneration;
           s.loadingGeneration = 0;
           s.snapshot = undefined;
@@ -259,6 +376,7 @@ export default defineControlUiPlugin({
             s.scopeMismatch = false;
             s.identity = "";
             s.vocabulary = undefined;
+            s.recordCount = 0;
             s.viewReady = false;
             s.mountedScreen = "";
             s.retainedViews.clear();
@@ -280,12 +398,14 @@ export default defineControlUiPlugin({
           s.scribe = "";
           s.offset = 0;
           s.browseBack = [];
+          if (next === "browse" && usesDefaultBrowseKind(s)) {
+            s.kind = "page";
+          }
           s.recentCursor = undefined;
           recentBack.length = 0;
           renderToolbar();
           void load();
         }
-        /** Applying date filters restarts search pagination. */
         function applyTemporal(next: TemporalSelection) {
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           s.offset = 0;
@@ -294,7 +414,6 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        /** Host roster names first; agent IDs are never shown when a name exists. */
         const displayName = (id: string) =>
           agentDisplayName(id, s.context.host.agents.rows) ??
           s.storesSnapshot?.agents.find((a) => a.id === id)?.name ??
@@ -364,7 +483,6 @@ export default defineControlUiPlugin({
           }
           renderAgentCopy();
         }
-        /** Switch the viewed agent. Store-bound state resets; nothing is provisioned. */
         function selectAgent(agent: string) {
           if (agent === viewedAgent()) {
             return;
@@ -381,13 +499,19 @@ export default defineControlUiPlugin({
           ++s.suggestGeneration;
           s.viewReady = false;
           s.vocabulary = undefined;
+          s.recordCount = 0;
           s.browseBack = [];
           s.retainedViews.clear();
           root.querySelector(".knowledge-chat-handoff")?.remove();
           content.replaceChildren();
           const entry = s.storesSnapshot && storeOf(s.storesSnapshot, agent);
           announce(
-            `Viewing ${displayName(agent)}’s knowledge${entry ? `: ${storeLabel(entry, displayName)}` : ""}.`,
+            entry
+              ? t("knowledge.page.viewingStore", {
+                  agent: displayName(agent),
+                  store: storeLabel(entry, displayName),
+                })
+              : t("knowledge.page.viewing", { agent: displayName(agent) }),
           );
           renderStoreContext();
           s.tab = s.tab === "settings" || s.tab === "scribes" ? s.tab : "recent";
@@ -402,6 +526,10 @@ export default defineControlUiPlugin({
           void refresh(false);
         }
         function open(id: string) {
+          if (id && s.tab === "browse" && !s.selectedId && !s.kindExplicit) {
+            s.kindExplicit = true;
+            writeLocation(true);
+          }
           if (s.tab === "settings" || s.tab === "scribes") {
             s.tab = "browse";
           }
@@ -418,7 +546,7 @@ export default defineControlUiPlugin({
           toolbar.replaceChildren();
           ++s.suggestGeneration;
           clearTimeout(s.timer);
-          // Nothing to search until the viewed store is ready.
+          s.timer = undefined;
           if (
             s.selectedId ||
             s.tab === "settings" ||
@@ -434,7 +562,8 @@ export default defineControlUiPlugin({
           }
         }
 
-        async function load(background = false): Promise<boolean> {
+        async function load(mode?: "background" | "page"): Promise<boolean> {
+          const background = mode === "background";
           if (s.disposed) {
             return false;
           }
@@ -454,8 +583,6 @@ export default defineControlUiPlugin({
           if (!background) {
             s.connectionPages = 1;
           }
-          // Stage incoming data while the destination frame stays mounted.
-          // Same-view requests retain readable rows until the newest response commits.
           const target = el("div");
           s.staging = target;
           s.loadingGeneration = n;
@@ -463,14 +590,11 @@ export default defineControlUiPlugin({
             prepareLoading(ui, n);
           }
           try {
-            await (async () => {
+            const outcome = await (async () => {
               if (s.scopeMismatch) {
                 target.replaceChildren(
-                  empty(
-                    "This link belongs to a different knowledge store",
-                    "The selected agent no longer uses the store named in this link. No page from another store has been opened.",
-                  ),
-                  button("Open current store", () => {
+                  empty(t("knowledge.page.otherStoreTitle"), t("knowledge.page.otherStoreBody")),
+                  button(t("knowledge.page.openCurrentStore"), () => {
                     s.expectedVault = "";
                     s.scopeChecked = false;
                     s.scopeMismatch = false;
@@ -486,11 +610,9 @@ export default defineControlUiPlugin({
               if (s.tab === "settings") {
                 return await settings(ui, n, target);
               }
-              // Scribes are conversations and automations, readable before the store exists.
               if (s.tab === "scribes") {
                 return await scribes(ui, n, target);
               }
-              // A store that isn't ready has nothing to read; say why instead.
               if (s.storeState !== "ready") {
                 target.replaceChildren(
                   storeNotice(
@@ -498,8 +620,7 @@ export default defineControlUiPlugin({
                       ? storeOf(s.storesSnapshot, viewedAgent())
                       : undefined,
                     s.storeState,
-                    s.storeMessage,
-                    agentName() ?? "your agent",
+                    agentName() ?? t("knowledge.common.yourAgent"),
                     displayName,
                     () => openSettings("stores"),
                     () => void refresh(),
@@ -521,8 +642,10 @@ export default defineControlUiPlugin({
             if (!live(n) || n !== s.generation) {
               return false;
             }
+            if (outcome === "reload") {
+              return await load(mode);
+            }
             if (background) {
-              // Read state after the requests: interactions while checking still win.
               let reading = captureReadingState(content);
               const retained = new Map(
                 [...content.querySelectorAll<HTMLElement>("[data-preserve-signature]")].map(
@@ -555,12 +678,20 @@ export default defineControlUiPlugin({
               commitContent(ui, target);
               reading.restore(content);
             } else {
-              const reading = captureReadingState(content);
+              const reading =
+                mode !== "page" && s.displayScreen === nextScreen
+                  ? captureReadingState(content)
+                  : undefined;
               commitContent(ui, target);
-              // Preserve list-option focus, but never carry a collapsed preview
-              // into a standalone detail where evidence is open by default.
-              if (s.displayScreen === nextScreen) {
-                reading.restore(content);
+              if (
+                mode === "page" &&
+                s.context.presented &&
+                (document.activeElement === document.body || document.activeElement === content)
+              ) {
+                content.focus({ preventScroll: true });
+                content.scrollIntoView({ block: "start" });
+              } else {
+                reading?.restore(content);
               }
             }
             s.displayGeneration = n;
@@ -571,11 +702,15 @@ export default defineControlUiPlugin({
           } catch (error) {
             if (live(n) && n === s.generation) {
               if (background) {
-                status.textContent = "Refresh unavailable";
+                status.textContent = t("knowledge.page.refreshFailed");
                 status.hidden = false;
               } else {
+                const restorePaneFocus = document.activeElement === content;
                 showLoadingFailure(ui, error, () => {
-                  void load();
+                  if (restorePaneFocus) {
+                    content.focus();
+                  }
+                  void load(mode);
                 });
               }
             }
@@ -611,7 +746,7 @@ export default defineControlUiPlugin({
           }
           if (namesChanged && s.viewReady && connected) {
             root.querySelector(".knowledge-chat-handoff")?.remove();
-            void load(true);
+            void load("background");
           }
           if (connected !== s.context.host.connection.connected) {
             connected = s.context.host.connection.connected;
@@ -652,7 +787,7 @@ export default defineControlUiPlugin({
         renderToolbar();
         renderAgentCopy();
         prepareLoading(ui, s.generation);
-        void refresh();
+        void defaults.then(() => refresh());
         return {
           update(next) {
             s.context = next;
@@ -662,6 +797,7 @@ export default defineControlUiPlugin({
           dispose() {
             document.removeEventListener("keydown", focusSearch);
             s.disposed = true;
+            memoryImport.dispose();
             changes.dispose();
             ++s.generation;
             ++s.statusGeneration;
@@ -675,7 +811,13 @@ export default defineControlUiPlugin({
         };
       },
     });
+    const removeImport = host.ui.registerPage({
+      id: "memory-import",
+      label: t("knowledge.scribes.importTitle"),
+      mount: mountImport,
+    });
     return () => {
+      removeImport();
       removeSessionPanel();
       removePage();
       removeNavigation();

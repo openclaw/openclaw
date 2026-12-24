@@ -9,12 +9,15 @@ import {
   isSafeFenceBreak,
   scanFenceSpans,
 } from "../../packages/markdown-core/src/fences.js";
+import { findMarkdownCodeRegions } from "../../packages/markdown-core/src/markdown-code-regions.js";
 import { prepareIndentedCode } from "./embedded-agent-block-chunker.code.js";
 import {
+  findHtmlIslandSpans,
   findTableBreakIndex,
   findTableContinuationAtBoundary,
   findTableContinuationHeader,
   findTableSpans,
+  mergeBreakSpans,
   resolveTableContinuation,
   type BreakSpan,
   type BreakSpans,
@@ -24,7 +27,6 @@ export type BlockReplyChunking = {
   minChars: number;
   maxChars: number;
   breakPreference?: "paragraph" | "newline" | "sentence";
-  /** When true, prefer \n\n paragraph boundaries once minChars has been satisfied. */
   flushOnParagraph?: boolean;
 };
 
@@ -50,7 +52,6 @@ export type BlockChunkMetadata = {
 
 type BlockChunkDrain = {
   force: boolean;
-  /** Only for cumulative previews that replace previously emitted text. */
   mutablePreview?: boolean;
   emit: (chunk: string, options?: BlockChunkMetadata) => void;
 };
@@ -64,8 +65,6 @@ function findFenceCloseLineStart(buffer: string, fence: FenceSpan, offset = 0): 
   if (lastNewline < 0) {
     return -1;
   }
-  // Open spans also end at the buffer boundary; consuming their final content
-  // line as a closing marker would silently drop streamed code.
   const closingMarker = buffer
     .slice(lastNewline + 1, relativeFenceEnd)
     .match(/^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/)?.[1];
@@ -109,7 +108,6 @@ export class EmbeddedBlockChunker {
     this.#buffer += text;
   }
 
-  /** Start a new source scope without emitting pending text. */
   reset(sourceBreaks: readonly number[] = [], sourceOffset = 0) {
     this.#buffer = "";
     this.#reopenPrefix = "";
@@ -124,12 +122,10 @@ export class EmbeddedBlockChunker {
     this.#codeContext = "";
   }
 
-  /** UTF-16 source positions exclude synthetic framing and include skipped whitespace. */
   get consumedLength() {
     return this.#consumedLength;
   }
 
-  /** Prepared source boundaries are not evidence that a recipient received a chunk. */
   get preparedSourceBreaks(): readonly number[] {
     return this.#preparedSourceBreaks;
   }
@@ -138,7 +134,6 @@ export class EmbeddedBlockChunker {
     return this.#consumedLength + this.#buffer.length;
   }
 
-  /** Replace pending source; the snapshot owner can attest that the consumed prefix is unchanged. */
   replace(text: string, sourceOffset = 0, prefixRetained = false): boolean {
     const readMaxChars = () =>
       Math.max(
@@ -181,7 +176,6 @@ export class EmbeddedBlockChunker {
     } else if (consumedLength > sourceOffset) {
       this.#bufferStartsAtLineStart = text.charAt(consumedLength - sourceOffset - 1) === "\n";
     } else if (consumedLength < this.#consumedLength) {
-      // A withdrawn, already-delivered prefix cannot establish a new fence boundary.
       this.#bufferStartsAtLineStart = false;
     }
     this.#consumedLength = consumedLength;
@@ -228,8 +222,6 @@ export class EmbeddedBlockChunker {
   }
 
   #drainBuffer(params: BlockChunkDrain, availableLength = 0, reconciledSourceBreak = false) {
-    // KNOWN: We cannot split inside fenced code blocks (Markdown breaks + UI glitches).
-    // When forced (maxChars), we close + reopen the fence to keep Markdown valid.
     const { emit } = params;
     const sourceStart = this.#consumedLength;
     const preparedSourceBreaks = this.#preparedSourceBreaks;
@@ -243,8 +235,6 @@ export class EmbeddedBlockChunker {
       value.slice(start).match(/^(?:\n[\t ]*)+/)?.[0].length ?? 0;
     const nextTextStart = (value: string, start: number) => {
       const length = sourceBoundaryLength(value, start);
-      // A standalone whitespace message is not deliverable; retain separators
-      // with the next content whenever they fit within the transport cap.
       return (params.force && start + length === value.length) || length >= maxChars
         ? start + length
         : start;
@@ -314,8 +304,6 @@ export class EmbeddedBlockChunker {
       return;
     }
 
-    // Keep original source text so shortened language hints and synthetic
-    // fences cannot move the source cursor during checkpoint reconciliation.
     const removedFenceInfo: Array<{ at: number; length: number }> = [];
     let removedFenceInfoLength = 0;
     for (const fence of fenceSpans) {
@@ -330,8 +318,6 @@ export class EmbeddedBlockChunker {
       ) {
         continue;
       }
-      // A language hint that cannot fit with its balanced fence must degrade
-      // as metadata; splitting the hint would leak it into visible code.
       source =
         source.slice(0, fence.start) +
         reopenFenceLine +
@@ -343,11 +329,24 @@ export class EmbeddedBlockChunker {
       removedFenceInfoLength += removedLength;
     }
     const tables = findTableSpans(source, fenceSpans, maxChars, !force);
+    const islands = findHtmlIslandSpans(source, startsAtLineStart, maxChars, !force);
+    if (islands.length > 0) {
+      tables.push(...islands);
+      tables.sort((left, right) => left.start - right.start);
+    }
+    const wholeFence = fenceSpans[0]?.start === 0 && fenceSpans[0].end === source.length;
+    const paragraphOnly = chunking.flushOnParagraph && !force && source.length < maxChars;
+    const inlineCode =
+      !paragraphOnly && !wholeFence && /`[^`]+`/u.test(source)
+        ? findMarkdownCodeRegions(source).filter(
+            (span) => !span.block && span.end - span.start <= maxChars,
+          )
+        : [];
     const unsafe =
-      tables.length > 0
-        ? [...fenceSpans, ...tables].toSorted((left, right) => left.start - right.start)
+      tables.length || inlineCode.length
+        ? mergeBreakSpans([...fenceSpans, ...tables, ...inlineCode])
         : fenceSpans;
-    const spans: BreakSpans = { fences: fenceSpans, tables, unsafe };
+    const spans = { fences: fenceSpans, tables, unsafe, inlineCode };
     const originalIndex = (index: number) =>
       removedFenceInfo.reduce(
         (offset, removed) => offset + (removed.at <= index ? removed.length : 0),
@@ -373,8 +372,6 @@ export class EmbeddedBlockChunker {
         closeStart >= this.#reopenPrefix.length &&
         !source.slice(this.#reopenPrefix.length, closeStart).trim()
       ) {
-        // A checkpoint can withdraw the remaining body while retaining its
-        // source closer. Earlier chunks already carried a synthetic closer.
         start = skipLeadingNewlines(source, resumedFence.end);
       }
     }
@@ -388,7 +385,7 @@ export class EmbeddedBlockChunker {
       }
 
       if (chunking.flushOnParagraph && !force) {
-        const paragraphBreak = findNextParagraphBreak(source, fenceSpans, start, minChars);
+        const paragraphBreak = findNextParagraphBreak(source, unsafe, start, minChars);
         const paragraphLimit = Math.max(1, maxChars - reopenPrefix.length);
         if (paragraphBreak !== null && paragraphBreak - start <= paragraphLimit) {
           const chunk = `${reopenPrefix}${source.slice(start, paragraphBreak)}`;
@@ -470,8 +467,6 @@ export class EmbeddedBlockChunker {
           ? fenceSplit.closeFenceLine
           : `\n${fenceSplit.closeFenceLine}`;
         if (nextStart === findFenceCloseLineStart(source, fenceSplit.fence)) {
-          // The synthetic closer already owns this boundary; replaying the source
-          // closer after reopening would publish an empty fenced-code message.
           nextStart = skipLeadingNewlines(source, fenceSplit.fence.end);
         } else {
           nextReopenFence = fenceSplit;
@@ -482,10 +477,7 @@ export class EmbeddedBlockChunker {
         }
         const rowStart = skipLeadingNewlines(source, nextStart);
         nextTableHeader = findTableContinuationHeader(source, cut, rowStart, tables, !force);
-        // The repeated table header already supplies the continued row's line break.
         if (rowStart > cut && tables.some((table) => table.start === rowStart)) {
-          // Keep a table's full row budget by attaching its separator to the
-          // preceding prose, rather than moving the table's first row inward.
           const separator = source.slice(cut, rowStart);
           if (chunk.length + separator.length <= maxChars) {
             chunk += separator;
@@ -541,7 +533,6 @@ export class EmbeddedBlockChunker {
         (reconciledSourceBreak ? findTableContinuationAtBoundary(source, maxChars) : "");
   }
 
-  // Forced tails take the first paragraph/newline break; capped windows take the last.
   #pickPreferredBreakIndex(
     buffer: string,
     unsafeSpans: readonly BreakSpan[],
@@ -564,8 +555,6 @@ export class EmbeddedBlockChunker {
       while (reverse ? index >= minChars : index !== -1) {
         for (let candidate = index; candidate < index + separator.length; candidate++) {
           if (candidate >= minChars && isSafeFenceBreak(unsafeSpans, offset + candidate)) {
-            // Keep a run of empty lines together on the next block. Selecting
-            // its last newline would leave part of the boundary on this block.
             while (candidate > minChars && buffer[candidate - 1] === "\n") {
               if (!isSafeFenceBreak(unsafeSpans, offset + candidate - 1)) {
                 break;
@@ -582,7 +571,7 @@ export class EmbeddedBlockChunker {
     }
 
     if (preference !== "newline") {
-      const matches = buffer.matchAll(/[.!?](?=\s|$)/g);
+      const matches = buffer.matchAll(/[.!?](?=\s)|(?:[!?]|(?<!\d)\.)$/g);
       let sentenceIdx = -1;
       for (const match of matches) {
         const at = match.index;
@@ -608,7 +597,7 @@ export class EmbeddedBlockChunker {
   #pickBreakIndex(
     { force, mutablePreview }: BlockChunkDrain,
     buffer: string,
-    spans: BreakSpans,
+    spans: BreakSpans & { inlineCode: BreakSpan[] },
     chunking: BlockReplyChunking,
     minCharsOverride?: number,
     offset = 0,
@@ -657,7 +646,6 @@ export class EmbeddedBlockChunker {
         0,
         Math.max(maxChars, firstCodePointWidth),
       ).length;
-      // An unfinished span ends at the buffer boundary without a source closer.
       const absoluteBreakIndex = offset + forcedBreakIndex;
       const endingFence = findFenceSpanAt(spans.fences, absoluteBreakIndex - 1);
       if (endingFence?.end === absoluteBreakIndex && endingFence !== openFence) {
@@ -671,8 +659,6 @@ export class EmbeddedBlockChunker {
         if (!reopenFenceLine) {
           return { index: forcedBreakIndex };
         }
-        // Synthetic fence wrappers consume the same transport budget as source
-        // text; reserving them here keeps every emitted payload deliverable.
         const closeFenceLine = `${fence.indent}${fence.marker}`;
         const fenceBreakIndex = sliceUtf16Safe(
           buffer,
@@ -691,23 +677,25 @@ export class EmbeddedBlockChunker {
           fenceSplit: { closeFenceLine, reopenFenceLine, fence },
         };
       }
-      // Trailing clusters can gain combining marks or ZWJ continuations.
-      // Permanent replies wait for lookahead; cumulative previews can revise them.
       const waitForBoundary = !force && !mutablePreview;
       const graphemeSource =
         !force && /[\uD800-\uDBFF]$/u.test(buffer) ? buffer.slice(0, -1) : buffer;
       const maxEnd = Math.min(forcedBreakIndex, graphemeSource.length - (waitForBoundary ? 1 : 0));
       const wholeEnd = findGraphemeChunkEnd(graphemeSource, 0, maxEnd, maxEnd, false);
       if (waitForBoundary && wholeEnd > 0 && buffer.length === forcedBreakIndex) {
-        // Wait for lookahead instead of turning a full chunk into a shorter
-        // prefix and a trailing fragment solely to reserve its last cluster.
         return { index: 0 };
       }
-      return {
-        index:
-          wholeEnd ||
-          (firstGraphemeClusterLength(graphemeSource) >= forcedBreakIndex ? forcedBreakIndex : 0),
-      };
+      const index =
+        wholeEnd ||
+        (firstGraphemeClusterLength(graphemeSource) >= forcedBreakIndex ? forcedBreakIndex : 0);
+      const inline = findFenceSpanAt(spans.inlineCode, offset + index);
+      if (inline && inline.start > offset) {
+        const beforeCode = inline.start - offset;
+        return {
+          index: findGraphemeChunkEnd(graphemeSource, 0, beforeCode, beforeCode, false) || index,
+        };
+      }
+      return { index };
     }
 
     return { index: -1 };
@@ -724,7 +712,7 @@ function skipLeadingNewlines(value: string, start = 0): number {
 
 function findNextParagraphBreak(
   buffer: string,
-  fenceSpans: FenceSpan[],
+  fenceSpans: readonly BreakSpan[],
   startIndex = 0,
   minCharsFromStart = 1,
 ): number | null {

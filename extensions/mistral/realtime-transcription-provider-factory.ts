@@ -1,4 +1,4 @@
-import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   measureTranscriptDeltaBytes,
   type RealtimeTranscriptionProviderConfig,
@@ -14,6 +14,7 @@ import {
   normalizeOptionalString,
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MISTRAL_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 
 type MistralRealtimeTranscriptionEncoding =
   | "pcm_s16le"
@@ -34,8 +35,6 @@ type MistralRealtimeTranscriptionEvent = {
 
 const MISTRAL_REALTIME_DEFAULT_BASE_URL = "wss://api.mistral.ai";
 const MISTRAL_REALTIME_DEFAULT_MODEL = "voxtral-mini-transcribe-realtime-2602";
-const MISTRAL_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
-const MISTRAL_REALTIME_DEFAULT_ENCODING: MistralRealtimeTranscriptionEncoding = "pcm_mulaw";
 const MISTRAL_REALTIME_DEFAULT_DELAY_MS = 800;
 const MISTRAL_REALTIME_SPEECH_CONTENT = /[\p{L}\p{N}]/u;
 const MISTRAL_REALTIME_MAX_PARTIAL_TRANSCRIPT_BYTES = 256 * 1024;
@@ -92,12 +91,15 @@ function normalizeMistralRealtimeBaseUrl(value?: string): string {
   return url.toString().replace(/\/+$/, "");
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedMistralConfig(config);
   return {
     apiKey: normalizeMistralApiKey(raw.apiKey),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    model: normalizeOptionalString(raw.model ?? raw.sttModel),
+    model: requestedModel ?? normalizeOptionalString(raw.model ?? raw.sttModel),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeMistralEncoding(raw.encoding),
     targetStreamingDelayMs: readFiniteNumber(
@@ -130,9 +132,13 @@ function readErrorDetail(event: MistralRealtimeTranscriptionEvent): string {
 
 export function buildMistralRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
+  isProviderAuthProfileConfiguredAsync,
+  resolveProviderAuthProfileApiKey,
 }: Pick<
-  PluginCapabilityCatalogContext,
-  "createRealtimeTranscriptionWebSocketSession"
+  PluginCapabilityCatalogHostContext,
+  | "createRealtimeTranscriptionWebSocketSession"
+  | "isProviderAuthProfileConfiguredAsync"
+  | "resolveProviderAuthProfileApiKey"
 >): RealtimeTranscriptionProviderPlugin {
   const isConfigured: NonNullable<RealtimeTranscriptionProviderPlugin["isConfigured"]> = ({
     providerConfig,
@@ -143,20 +149,29 @@ export function buildMistralRealtimeTranscriptionProvider({
     );
   return {
     id: "mistral",
+    get local() {
+      return normalizeOptionalString(process.env.MISTRAL_REALTIME_BASE_URL) ? undefined : false;
+    },
+    apiKeyRequired: true,
     label: "Mistral Realtime Transcription",
     aliases: ["mistral-realtime", "voxtral-realtime"],
     defaultModel: MISTRAL_REALTIME_DEFAULT_MODEL,
+    models: [MISTRAL_REALTIME_DEFAULT_MODEL, "voxtral-mini-transcribe-realtime-3-0"],
     autoSelectOrder: 45,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
+    resolveConfig: ({ rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
-    isConfiguredAsync: async (ctx) => isConfigured(ctx),
+    isConfiguredAsync: async (ctx) =>
+      isConfigured(ctx) ||
+      (ctx.selectedExplicitly === true &&
+        (await isProviderAuthProfileConfiguredAsync({
+          provider: "mistral",
+          cfg: ctx.cfg,
+          profileTypes: ["api_key"],
+        }))),
     createSession: (req) => {
       const config = normalizeProviderConfig(req.providerConfig);
-      const apiKey = config.apiKey || normalizeMistralApiKey(process.env.MISTRAL_API_KEY);
-      if (!apiKey) {
-        throw new Error("Mistral API key missing");
-      }
+      const directApiKey = config.apiKey || normalizeMistralApiKey(process.env.MISTRAL_API_KEY);
       const baseUrl = normalizeMistralRealtimeBaseUrl(config.baseUrl);
       let partialText = "";
       let partialBytes = 0;
@@ -199,7 +214,21 @@ export function buildMistralRealtimeTranscriptionProvider({
           );
           return url.toString();
         },
-        headers: { Authorization: `Bearer ${apiKey}` },
+        headers: async () => {
+          const apiKey =
+            directApiKey ||
+            normalizeMistralApiKey(
+              await resolveProviderAuthProfileApiKey({
+                provider: "mistral",
+                cfg: req.cfg,
+                profileTypes: ["api_key"],
+              }),
+            );
+          if (!apiKey) {
+            throw new Error("Mistral API key missing");
+          }
+          return { Authorization: `Bearer ${apiKey}` };
+        },
         connectTimeoutMessage: "Mistral realtime transcription connection timeout",
         reconnectLimitMessage: "Mistral realtime transcription reconnect limit reached",
         sendAudio: (audio, transport) => {
@@ -217,14 +246,15 @@ export function buildMistralRealtimeTranscriptionProvider({
             return;
           }
           if (event.type === "session.created") {
+            const { inputAudio } = MISTRAL_REALTIME_TRANSCRIPTION_DEFAULTS;
             clearPartial();
             hasFinalSegment = false;
             transport.sendJson({
               type: "session.update",
               session: {
                 audio_format: {
-                  encoding: config.encoding ?? MISTRAL_REALTIME_DEFAULT_ENCODING,
-                  sample_rate: config.sampleRate ?? MISTRAL_REALTIME_DEFAULT_SAMPLE_RATE,
+                  encoding: config.encoding ?? normalizeMistralEncoding(inputAudio.encoding),
+                  sample_rate: config.sampleRate ?? inputAudio.sampleRateHz,
                 },
               },
             });
@@ -259,8 +289,6 @@ export function buildMistralRealtimeTranscriptionProvider({
               return;
             case "transcription.done": {
               terminal = true;
-              // Final segments already own completed speech; only later buffered
-              // speech deltas are new. Punctuation only completes an earlier final.
               const source = hasFinalSegment ? "pending" : "terminal";
               const terminalText =
                 source === "pending" ? partialText : event.text?.trim() ? event.text : partialText;

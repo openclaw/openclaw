@@ -4,17 +4,16 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { projectOpenAIAccountModels } from "./account-models.js";
+import { hideUnlikelyOpenAIModel, projectOpenAIAccountModels } from "./account-models.js";
 import {
   isOpenAICodexBaseUrl,
   isOpenAIApiBaseUrl,
   resolveOpenAIDefaultBaseUrl,
-  type OpenAICodexModelsEndpointContext,
 } from "./base-url.js";
 import { OPENAI_CHAT_LATEST_MODEL_ID } from "./model-route-contract.js";
 import type { OpenAILiveProviderCatalog } from "./model-service-tiers.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { discoverOpenAIPlatformAccessPrograms } from "./platform-access-programs.js";
+import { discoverOpenAIPlatformModelCapabilities } from "./platform-access-programs.js";
 
 const PROVIDER_ID = "openai";
 const OPENAI_MODELS_ENDPOINT = "https://api.openai.com/v1/models";
@@ -27,16 +26,20 @@ export const OPENAI_CHAT_LATEST_COST = {
   cacheWrite: 0,
 } as const;
 
-export const OPENAI_MANIFEST_PROVIDER = buildManifestModelProviderConfig({
+const manifestProvider = buildManifestModelProviderConfig({
   providerId: PROVIDER_ID,
   catalog: manifest.modelCatalog.providers.openai,
 });
+
+export const OPENAI_MANIFEST_PROVIDER: ModelProviderConfig = {
+  ...manifestProvider,
+  models: manifestProvider.models.map(hideUnlikelyOpenAIModel),
+};
 
 type BuildOpenAILiveProviderConfigParams = {
   apiKey: string;
   baseUrl: string;
   discoveryApiKey?: string;
-  catalogContext?: OpenAICodexModelsEndpointContext;
 };
 
 function buildOpenAIManifestModelsForBaseUrl(baseUrl: string): ModelDefinitionConfig[] {
@@ -92,8 +95,6 @@ export async function buildOpenAILiveProviderConfig(
     } satisfies ModelDefinitionConfig,
   ];
   try {
-    // A successful account catalog is authoritative even when it has no
-    // visible supported models; catalog rows only describe listed ids.
     const provider = await buildLiveModelProviderConfig({
       discoveryMode: "strict",
       providerId: PROVIDER_ID,
@@ -106,12 +107,15 @@ export async function buildOpenAILiveProviderConfig(
       auditContext: "openai-model-discovery",
     });
     const listedModels = new Set(provider.models.map((model) => model.id));
-    const modelAccessPrograms = (
-      await discoverOpenAIPlatformAccessPrograms({
-        apiKey: params.discoveryApiKey ?? params.apiKey,
-        catalogContext: params.catalogContext,
-      })
-    )?.filter((observation) => listedModels.has(observation.modelId));
+    const capabilities = await discoverOpenAIPlatformModelCapabilities({
+      apiKey: params.discoveryApiKey ?? params.apiKey,
+    });
+    const modelAccessPrograms = capabilities?.modelAccessPrograms?.filter((observation) =>
+      listedModels.has(observation.modelId),
+    );
+    const modelServiceTiers = capabilities?.modelServiceTiers?.filter((observation) =>
+      listedModels.has(observation.modelId),
+    );
     return {
       provider: {
         ...provider,
@@ -125,6 +129,8 @@ export async function buildOpenAILiveProviderConfig(
         provider: PROVIDER_ID,
         status: "ready",
         ...(modelAccessPrograms?.length ? { modelAccessPrograms } : {}),
+        ...(modelServiceTiers?.length ? { modelServiceTiers } : {}),
+        modelIdCatalog: { baseUrl, modelIds: [...listedModels] },
       },
     };
   } catch (error) {

@@ -5,6 +5,39 @@ import Testing
 
 @MainActor
 struct ChatSessionSidebarFiltersModelTests {
+    @Test func `drawer grouping preserves browse and search order`() {
+        let sessions: [OpenClawChatSessionEntry] = [
+            .init(key: "hit-recent-old", updatedAt: 10, category: "Unknown"),
+            .init(key: "other", updatedAt: 50, category: "Work"),
+            .init(key: "hit-child", updatedAt: 20, category: "Work", parentSessionKey: "hit-parent"),
+            .init(key: "hit-pin", category: "Work", pinned: true),
+            .init(key: "hit-parent", updatedAt: 30, category: "Work", childSessions: ["hit-child"]),
+            .init(key: "hit-recent-new", updatedAt: 40),
+        ]
+        let groups = [OpenClawChatSessionGroup(name: "Work", position: 1), .init(name: "Empty", position: 0)]
+        func projection(_ groups: [OpenClawChatSessionGroup], query: String) -> [[String]] {
+            ChatSessionSidebarModel.sections(
+                sessions: sessions,
+                currentSessionKey: "hit-parent",
+                groups: groups,
+                includeEmptyGroups: query.isEmpty,
+                query: query).map { section in
+                [section.id] + section.outline.map { "\($0.depth):\($0.id)" }
+            }
+        }
+        #expect(projection(groups, query: "") == [
+            ["pinned", "0:hit-pin"], ["group:Empty"], ["group:Work", "0:other", "0:hit-parent", "1:hit-child"],
+            ["recent", "0:hit-recent-new", "0:hit-recent-old"],
+        ])
+        #expect(projection(groups, query: "hit-") == [
+            ["pinned", "0:hit-pin"], ["group:Work", "0:hit-parent", "1:hit-child"],
+            ["recent", "0:hit-recent-new", "0:hit-recent-old"],
+        ])
+        #expect(projection([], query: "hit-") == [
+            ["pinned", "0:hit-pin"], ["recent", "0:hit-recent-new", "0:hit-parent", "1:hit-child", "0:hit-recent-old"],
+        ])
+    }
+
     @Test func `owner filtering preserves visible parents descendant summaries`() throws {
         let rows = try JSONDecoder().decode([OpenClawChatSessionEntry].self, from: Data(#"""
         [{"key":"parent","owner":{"actor":{"type":"human","id":"alice"}},"childSessions":["child"]},
@@ -148,7 +181,7 @@ struct ChatSessionSidebarFiltersModelTests {
     ])
     func `Coding classification follows web display key parsing`(key: String, coding: Bool) {
         let sections = ChatSessionSidebarModel.sections(
-            sessions: [self.entry(key: "ordinary"), self.entry(key: key)],
+            sessions: [OpenClawChatSessionEntry(key: "ordinary"), OpenClawChatSessionEntry(key: key)],
             currentSessionKey: "ordinary",
             query: "",
             viewOptions: .init())
@@ -169,28 +202,5 @@ struct ChatSessionSidebarFiltersModelTests {
             viewOptions: .init(grouping: .person))
         #expect(sections.first?.title == "Current name")
         #expect(sections.first?.nodes.map(\.id) == ["newer", "older"])
-    }
-
-    private func entry(key: String) -> OpenClawChatSessionEntry {
-        OpenClawChatSessionEntry(
-            key: key,
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil)
     }
 }

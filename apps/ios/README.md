@@ -11,6 +11,7 @@ OpenClaw iOS is the officially released iPhone app. It connects to an OpenClaw G
 ## Support Notes
 
 - UI and onboarding changes ship through normal app releases.
+- The native agent picker, agent list, and chat toolbar show configured agent images. Missing or unreadable images fall back to the agent's emoji or initials. Images use bounded inline data or authenticated Gateway avatar routes.
 - Upgrade migrations support data written by releases shipped on or after July 1, 2026. Earlier UserDefaults gateway locations are no longer imported; reconnect from Gateway settings if needed. Push registrations without a relay profile are refreshed through normal registration.
 - Connections use the current `openclaw-ios` client identity without pre-rename retries or undocumented legacy client-ID overrides. Talk credentials come from the Gateway's configuration; local provider keys whose writer retired before July are no longer read.
 - Some node commands require foreground access because of iOS platform limits.
@@ -124,6 +125,29 @@ fails the run. `OpenClawUITests` selectors run through their own scheme. Set
 `IOS_SIM` to a simulator name or UDID to choose the device. The command prints
 failures and counts; the full log and `.xcresult` stay in
 `apps/ios/build/TestResults`.
+
+The **iOS Release E2E** workflow's manual `capability_fidelity` option runs one fresh
+stock/SimSlim pair through `OpenClawUITests/SimulatorCapabilityFidelityUITests`.
+It checks a satisfied network path and an owned loopback response, then actual
+Notification Center delivery and exact-request removal in the foreground app,
+preserving a separate delivered notification and a pending probe request.
+The UI tests launch the app with isolated fixture data and observe a Debug-only
+probe; they do not grant permissions or dismiss permission prompts. Notification permission
+is provisional, so this does not qualify alerts, sounds, Health, StoreKit, or
+paired Watch behavior. The workflow owns and deletes both simulators; do not run
+the opt-in suite against a daily-use simulator. Its proof is functional evidence,
+not a performance comparison or release UI qualification.
+Simulator boot/readiness and cleanup remain required. CPU-idle admission belongs
+to the timing runs; this functional card can run while the host is busy.
+The capability card owns a loopback mock and does not install or start a Gateway.
+Cold notification-service admission allows up to 60 seconds for the initial
+settings read and requires an undecided permission state. Authorization and each
+delivery/removal operation retain their 10-second limits. The notification UI
+test allows 160 seconds to observe the complete sequence. The manual workflow
+counts setup against a 75-minute execution budget from its first step, leaving
+headroom within the 90-minute job for cancellation, owned cleanup and upload.
+Setup steps are individually bounded; their combined capability-mode limits are
+under 70 minutes, so a stalled installer cannot consume the finalization window.
 
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator
@@ -393,7 +417,7 @@ Gateway send pushes only to iOS devices paired with it.
 - Chat availability follows its operator connection independently of the device/node connection. Transient node failures remain available in Settings while chat is connected. Dismissed connection banners stay dismissed through identical retry failures; a changed problem or recovery resets dismissal. Authentication and pairing warnings remain visible.
 - Two distinct Watch voice paths: iPhone-relayed **Talk to Claw**, and opt-in **Talk on Watch** with native UDP media and Gateway-owned agent/tool control. Physical-Watch voice and endurance validation remain separate from simulator coverage.
 - iOS node commands in foreground: camera snap/clip, screen record, location, contacts, calendar, reminders, photos, motion, local notifications.
-- Authenticated background `node.presence.alive` beacons that update gateway last-seen metadata when the app moves between foreground and background, without treating suspended sockets as connected.
+- Authenticated background `node.presence.alive` beacons that update gateway last-seen metadata when iOS wakes the app in the background (silent push, background refresh, significant location), without treating suspended sockets as connected.
 - Connected nodes publish CPU count and memory immediately and every 60 seconds through `node.host.stats`, supplying the Control UI Devices meters. iOS reports neither load averages nor disk capacity (Apple's required-reason API policy does not allow sending disk-space values off-device). Reporting stops when the node route disconnects or changes, and iOS suspension can pause updates.
 - Share extension deep-link forwarding into the connected gateway session.
 

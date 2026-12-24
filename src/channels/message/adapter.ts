@@ -1,3 +1,4 @@
+import type { AnyChannelPlugin } from "../plugins/types.plugin.js";
 import type {
   ChannelMessageAdapter,
   ChannelMessageAdapterShape,
@@ -16,7 +17,6 @@ type ChannelMessageAdapterWithDefaultReceive<TAdapter extends ChannelMessageAdap
       : NonNullable<TAdapter["receive"]>;
   };
 
-/** Defines a message adapter while defaulting receive acknowledgement to manual. */
 export function defineChannelMessageAdapter<const TAdapter extends ChannelMessageAdapterShape>(
   adapter: TAdapter,
 ): ChannelMessageAdapter<ChannelMessageAdapterWithDefaultReceive<TAdapter>> {
@@ -24,4 +24,12 @@ export function defineChannelMessageAdapter<const TAdapter extends ChannelMessag
     ...adapter,
     receive: adapter.receive ?? defaultManualReceiveAdapter,
   } as ChannelMessageAdapter<ChannelMessageAdapterWithDefaultReceive<TAdapter>>;
+}
+
+export function hasChannelMessageSender(plugin: AnyChannelPlugin | undefined): boolean {
+  return Boolean(
+    plugin?.outbound?.sendText ||
+    plugin?.outbound?.deliveryMode === "gateway" ||
+    plugin?.message?.send?.text,
+  );
 }

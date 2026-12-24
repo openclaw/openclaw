@@ -1,9 +1,13 @@
-import { afterEach, expect, it, vi } from "vitest";
+import type { IncomingHttpHeaders } from "node:http";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UnresolvedSecretInputError } from "../../config/types.secrets.js";
+import { PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
+import { SsrFBlockedError } from "../../infra/net/ssrf.js";
 import { redactLogRecordForTransport } from "../../logging/redact.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
 import { withEnv } from "../../test-utils/env.js";
 import {
+  postPinnedTrustedHostWebToolsJson,
   postTrustedWebToolsJson as postJson,
   readWebSearchApiKey as readKey,
   readWebSearchQueryAndCount as readQuery,
@@ -19,7 +23,6 @@ const requestDefaults = {
   errorLabel: "Search",
   extraHeaders: { authorization: "Bearer synthetic-stale-key" },
 };
-// Only routing is injected; the guarded owner consumes the real HTTP response.
 async function requestSearch(
   [status, body, phrase = ""]: [status: number, body: string, phrase?: string],
   params: Partial<Parameters<typeof postJson>[0]> = {},
@@ -32,7 +35,7 @@ async function requestSearch(
       authorization = request.headers.authorization;
       response.writeHead(status, phrase).write(body);
       if (!received) {
-        response.end(); // Cancellation is tested with the body still open.
+        response.end();
       }
     },
     async (baseUrl) => {
@@ -129,4 +132,87 @@ it("honors the reader TTL while preserving the shipped one-argument reader", asy
   expect(cache.readCachedSearchPayload(key)).toEqual({ text: "original", cached: true });
   clock.mockReturnValue(901_001);
   expect(cache.readCachedSearchPayload(key)).toBeUndefined();
+});
+
+describe("pinned trusted-host web provider endpoints", () => {
+  beforeEach(() => {
+    for (const key of PROXY_ENV_KEYS) {
+      vi.stubEnv(key, "");
+    }
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("honors an operator-configured loopback endpoint that the trusted helper refuses", async () => {
+    const requests: Array<{ method?: string; headers: IncomingHttpHeaders; body: string }> = [];
+    await withServer(
+      (request, response) => {
+        let body = "";
+        request.on("data", (chunk: Buffer) => {
+          body += chunk.toString();
+        });
+        request.on("end", () => {
+          requests.push({ method: request.method, headers: request.headers, body });
+          response.setHeader("content-type", "application/json");
+          response.end('{"results":[]}');
+        });
+      },
+      async (baseUrl) => {
+        const params = {
+          url: `${baseUrl}/search`,
+          timeoutSeconds: 5,
+          apiKey: "s7Key",
+          body: { query: "test" },
+          errorLabel: "Search",
+          extraHeaders: { "X-Client-Source": "openclaw" },
+        };
+        const parse = (response: Response) => response.json();
+
+        await expect(postJson(params, parse)).rejects.toBeInstanceOf(SsrFBlockedError);
+        expect(requests).toHaveLength(0);
+
+        await expect(postPinnedTrustedHostWebToolsJson(params, parse)).resolves.toEqual({
+          results: [],
+        });
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.method).toBe("POST");
+        expect(requests[0]?.headers).toMatchObject({
+          accept: "application/json",
+          authorization: "Bearer s7Key",
+          "content-type": "application/json",
+          "x-client-source": "openclaw",
+        });
+        expect(requests[0]?.body).toBe('{"query":"test"}');
+      },
+    );
+  });
+
+  it("shares the redacted, bounded non-2xx error path", async () => {
+    const apiKey = "synthetic-web-key-long";
+    await withServer(
+      (_request, response) => {
+        response.writeHead(401);
+        response.end(`rejected ${apiKey}`);
+      },
+      async (baseUrl) => {
+        const error = await postPinnedTrustedHostWebToolsJson(
+          {
+            url: `${baseUrl}/search`,
+            timeoutSeconds: 5,
+            apiKey,
+            body: { query: "test" },
+            errorLabel: "Search",
+            maxErrorBytes: 15,
+          },
+          (response) => response.json(),
+        ).catch((cause: unknown) => cause);
+        expect(error).toMatchObject({
+          message: "Search API error (401): rejected ***",
+          status: 401,
+        });
+      },
+    );
+  });
 });

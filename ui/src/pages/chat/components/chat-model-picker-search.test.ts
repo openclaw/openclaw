@@ -2,7 +2,7 @@
 import { createEffect, createRoot, createSignal } from "solid-js";
 import { expect, it } from "vitest";
 import { flush } from "../../../test-helpers/solid-settle.ts";
-import { createChatModelSearchView, updateModelSearch } from "./chat-model-picker-search-view.ts";
+import { createChatModelSearchView } from "./chat-model-picker-search-view.ts";
 import { createChatModelSearch, type ChatModelSearchCatalog } from "./chat-model-picker-search.ts";
 
 it("keeps canonical search ranks and highlight invalidation local", () => {
@@ -31,11 +31,6 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
   const fixture = createRoot((dispose) => {
     const [source, update] = createSignal(catalog);
     const search = createChatModelSearch();
-    const details = document.createElement("details");
-    details.className = "chat-controls__model-picker";
-    const input = document.createElement("input");
-    details.append(input);
-    search.detailsRef(details);
     const view = createChatModelSearchView(search, source, () => {});
     let reads = 0;
     for (const row of catalog.rows) {
@@ -60,10 +55,7 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
       dispose,
       view,
       update,
-      query(value: string) {
-        input.value = value;
-        updateModelSearch(input);
-      },
+      query: search.updateQuery,
       reads: () => reads,
     };
   });
@@ -77,7 +69,6 @@ it("keeps canonical search ranks and highlight invalidation local", () => {
     expect(fixture.view.matches()).toHaveLength(1_000);
     expect(fixture.reads() - initialReads).toBe(0);
 
-    // A refreshed row's unrelated selection fact must not invalidate its rank.
     fixture.update({
       ...catalog,
       rows: catalog.rows.map((row) =>

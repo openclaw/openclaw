@@ -3,10 +3,10 @@ import {
   GatewayControlUiIngressError,
   type GatewayIngressPrincipal,
 } from "../plugins/gateway-ingress.types.js";
+import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   onOpenClawIdTunnelPrincipalsChanged,
-  openClawIdRecoveryPrincipalSchema,
   prepareOpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
@@ -44,7 +44,6 @@ function decodeAdmission(
   }
 }
 
-/** Capture the authenticated caller's source, never infer it from the profile's identities. */
 export function captureGatewayIngressPersonPrincipal(
   client: GatewayClient,
 ): GatewayIngressPrincipal {
@@ -78,7 +77,6 @@ export function captureGatewayIngressPersonPrincipal(
   };
 }
 
-/** Membership owns admission; this lifetime only carries its decisions into delegated work. */
 export async function prepareGatewayIngressPrincipalAdmission(
   principal: GatewayIngressPrincipal,
   lifetime: AbortSignal,
@@ -112,7 +110,7 @@ export async function prepareGatewayIngressPrincipalAdmission(
     signal.throwIfAborted();
     await prepareOpenClawIdTunnelPrincipal(source);
     assertCurrent();
-    return { signal, assertCurrent, release };
+    return { principal: source, signal, assertCurrent, release };
   } catch {
     release();
     throw denied();

@@ -1,6 +1,7 @@
+import type { SessionEntryRenderedPage } from "../../../packages/memory-host-sdk/src/host/session-entry-render.js";
 import type {
   BuildSessionEntryOptions,
-  SessionFileEntry,
+  SessionEntrySummary,
 } from "../../../packages/memory-host-sdk/src/host/session-files.js";
 import type { SessionResetRecallCutoff } from "../../../packages/memory-host-sdk/src/host/session-reset-recall.js";
 import type { BoardReadOperations } from "../../boards/sqlite-board-operations.js";
@@ -11,7 +12,7 @@ import type { VoiceSessionLookup } from "../../talk/client-voice-session-store.j
 import type { ArchivedSessionEvictionQuery } from "./disk-budget.types.js";
 import type {
   SessionTranscriptRawDeltaLimits,
-  SessionTranscriptVisibleMessageDeltaLimits,
+  VisibleMessageDeltaReadOptions,
 } from "./session-accessor.sqlite-contract.js";
 import type {
   ResolvedTranscriptReadScope,
@@ -28,6 +29,7 @@ import type {
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryReadWorkerInput } from "./session-entry-read.types.js";
 import type {
+  SessionModelContextForkRead,
   SessionModelContextLimits,
   SessionTranscriptEventMatch,
   SessionTranscriptMatchCaller,
@@ -35,6 +37,7 @@ import type {
 } from "./session-history-read.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import type { SessionTranscriptAnchorEntry } from "./session-transcript-anchor-read.types.js";
+import type { SessionTranscriptReplaySelection } from "./session-transcript-replay.types.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 
@@ -125,6 +128,7 @@ export type SessionModelContextWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
   through?: TranscriptEntryAnchor;
   limits?: SessionModelContextLimits;
+  forkRead?: SessionModelContextForkRead;
   expectedIdentity?: DatabaseFileIdentity;
 };
 
@@ -157,7 +161,8 @@ export type SessionTranscriptDeltaWorkerInput = Omit<
   admission?: UserTurnTranscriptAdmissionReceipt;
 } & (
     | { kind: "transcript-raw-delta"; limits: SessionTranscriptRawDeltaLimits }
-    | { kind: "transcript-visible-delta"; limits: SessionTranscriptVisibleMessageDeltaLimits }
+    | { kind: "transcript-visible-delta"; limits: VisibleMessageDeltaReadOptions }
+    | { kind: "transcript-replay-groups"; selection: SessionTranscriptReplaySelection }
   );
 
 export type SessionTranscriptLatestAssistantWorkerInput = Omit<
@@ -206,28 +211,30 @@ export type SessionResetRecallWorkerInput = {
   admission?: UserTurnTranscriptAdmissionReceipt;
 };
 
-type SessionEntryWorkerRequest = {
-  kind: "session-entry";
-  absPath: string;
-  options: Omit<BuildSessionEntryOptions, "onTranscriptMessage" | "parseYieldEveryLines"> & {
-    agentId: string;
-    sessionId: string;
-    storePath: string;
-  };
-  admission?: UserTurnTranscriptAdmissionReceipt;
-};
-
-export type SessionEntryWorkerInput = SessionEntryWorkerRequest &
-  ({ mode?: "entry" } | { mode: "snapshot"; includeOriginalMessages: boolean });
-
 export type SessionEntriesWorkerInput = {
   kind: "session-entries";
-  entries: Omit<SessionEntryWorkerRequest, "kind">[];
+  entries: {
+    absPath: string;
+    options: Omit<BuildSessionEntryOptions, "onTranscriptMessage"> & {
+      agentId: string;
+      sessionId: string;
+      storePath: string;
+    };
+    admission?: UserTurnTranscriptAdmissionReceipt;
+    pages: boolean;
+    messages: boolean;
+    prefixLineCount?: number;
+  }[];
 };
 
-export type SessionEntriesWorkerResult = {
-  entries: (
-    | { entry: SessionFileEntry | null; resetRecallCutoff: SessionResetRecallCutoff }
-    | { cold: true }
-  )[];
-};
+export type SessionEntriesWorkerUpdate =
+  | { page: SessionEntryRenderedPage }
+  | {
+      reset: true;
+      resetMessages?: true;
+    }
+  | {
+      value:
+        | { summary: SessionEntrySummary | null; resetRecallCutoff: SessionResetRecallCutoff }
+        | { cold: true };
+    };

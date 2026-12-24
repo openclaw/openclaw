@@ -1,4 +1,5 @@
 import { isStateDatabaseMaintenanceContention } from "../infra/gateway-state-owner-record.js";
+import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -10,14 +11,12 @@ import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context
 const CONTENDED_CLEANUP_RETRY_INITIAL_MS = 250;
 const CONTENDED_CLEANUP_RETRY_MAX_MS = 5_000;
 
-/** Keep unfinished lease disposal with its original resource owner. */
 export function createOpenClawStateLeaseCleanup(params: {
   maintenanceScope?: OpenClawDatabaseMaintenanceScope;
   context?: OpenClawStateWorkerContext;
   nativeIdentity?(): DatabasePathIdentity | undefined;
   revoke(): void;
   finish(): Promise<void>;
-  /** Epoch ms after which the stored lease no longer blocks other owners. */
   retryDeadline?(): number | undefined;
   workerOwner():
     | {
@@ -48,16 +47,13 @@ export function createOpenClawStateLeaseCleanup(params: {
         throw error;
       }));
   };
-  // Another process's offline maintenance is brief; an unreleased lease would otherwise
-  // block every later acquirer, including this process, until its stored expiry.
-  // finish() is idempotent, and release still targets only this owner's lease row.
   const retryContendedCleanup = (error: unknown, retries: number) => {
     const deadline = params.retryDeadline?.();
     if (
       complete ||
       deadline === undefined ||
       Date.now() >= deadline ||
-      !isStateDatabaseMaintenanceContention(error)
+      !(isStateDatabaseMaintenanceContention(error) || isSqliteLockError(error))
     ) {
       return;
     }
@@ -90,8 +86,6 @@ export function createOpenClawStateLeaseCleanup(params: {
     },
   };
   params.maintenanceScope?.own(resource, "shared-leases", () => resource.close());
-  // Async leases are admitted resources before their first open. Registration
-  // after a failure could miss an already-snapshotted canonical close.
   if (params.context) {
     unregister = registerOpenClawStateDatabaseAsyncResource(resource);
   }
@@ -107,7 +101,6 @@ export function createOpenClawStateLeaseCleanup(params: {
         const workerOwner = params.workerOwner();
         prepareCleanup();
         if (!unregister) {
-          // Native callbacks may close shared state themselves. Retain only their settled cleanup.
           databaseIdentity = params.nativeIdentity?.();
           if (databaseIdentity) {
             unregister = registerOpenClawStateDatabaseAsyncResource(resource);

@@ -13,7 +13,6 @@ import { captureCronServiceMutationSource } from "./store.js";
 type SchedulerSource = ReturnType<typeof captureCronServiceMutationSource>;
 type SkippedOutcome = CronRuntimeMutationContracts["cron.recordSkippedRuns"]["outcome"];
 
-/** Publish history and other effects after the worker transaction completes. */
 export async function recordSkippedCronRuns(params: {
   state: CronServiceState;
   source: SchedulerSource;
@@ -38,7 +37,6 @@ export async function recordSkippedCronRuns(params: {
       type: "cron.recordSkippedRuns",
       input: { storeKey: source.storeKey, change: params.change },
       assertCurrent: () => source.assertCurrent(),
-      // Routing and activity may change after submission; this snapshot owns the outcome.
       snapshot: {
         nowMs: params.nowMs,
         defaultAgentId,
@@ -47,7 +45,6 @@ export async function recordSkippedCronRuns(params: {
           state.deps.defaultAgentId,
         ),
         cronConfig: state.deps.cronConfig,
-        failureRepairTimeoutMs: state.deps.failureRepairTimeoutMs,
         ownership: (state.store?.jobs ?? []).map((job) => ({
           jobId: job.id,
           active: isCronJobActive(job.id),

@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -101,9 +103,13 @@ const browserEntry = (image = "openclaw-sandbox-browser:trixie-slim") => ({
   ...entry("browser-1", "coder", { image }),
   cdpPort: 9222,
 });
-function cacheBrowser() {
-  const cached = { containerName: "browser-1", bridge: { server: {} } as never };
-  BROWSER_BRIDGES.set("agent:coder:main", cached);
+function cacheBrowser(key: string | DisposableStack = "agent:coder:main") {
+  const cached = {
+    scopeKey: typeof key === "string" ? key : "agent:coder:main",
+    containerName: "browser-1",
+    bridge: { server: {} } as never,
+  };
+  BROWSER_BRIDGES.set(key, cached);
   return cached;
 }
 function expectBrowserRetained(cached: ReturnType<typeof cacheBrowser>) {
@@ -159,6 +165,30 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps scheduled pruning bound to its captured state alias",
+    async () => {
+      const first = roots.make("sandbox-prune-first-");
+      const second = roots.make("sandbox-prune-second-");
+      const alias = path.join(roots.make("sandbox-prune-alias-"), "selected");
+      await fs.symlink(first, alias, "dir");
+      await withEnvAsync({ OPENCLAW_STATE_DIR: alias }, async () => {
+        using firstOwner = acquireSandboxGatewayOwner(first);
+        const captured = await captureSandboxStateOwner();
+        await fs.unlink(alias);
+        await fs.symlink(second, alias, "dir");
+        using _ = acquireSandboxGatewayOwner(second);
+        firstOwner.assertCurrent();
+        const { runSandboxPrune } = await import("./prune.js");
+        await expect(runSandboxPrune(captured.assertCurrent, {}, captured)).rejects.toMatchObject({
+          code: "GATEWAY_STATE_OWNER_REQUIRED",
+        });
+        expect(registryMocks.readRegistry).not.toHaveBeenCalled();
+        expect(backendMocks.removeRuntime).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("advances past more than a batch of persistently failing runtimes", async () => {
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -347,7 +377,7 @@ describe("maybePruneSandboxes", () => {
     const root = roots.make("sandbox-prune-custody-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
       const owner = acquireSandboxGatewayOwner(root);
-      const assertCurrent = await captureSandboxStateOwner();
+      const { assertCurrent } = await captureSandboxStateOwner();
       const registryRead = createEnteredGate();
       const staleRegistry = await registryMocks.readRegistry();
       registryMocks.readRegistry.mockImplementationOnce(async () => {
@@ -463,6 +493,9 @@ it.each(["prune", "management"] as const)(
       entries: [{ ...browserEntry("stale-entry-image"), backendId: undefined }],
     });
     const cached = cacheBrowser();
+    using lifetime = new DisposableStack();
+    const finished = cacheBrowser(lifetime);
+    lifetime.dispose();
     const remove = () =>
       mode === "prune"
         ? maybePruneSandboxes(pruneConfig)
@@ -477,21 +510,23 @@ it.each(["prune", "management"] as const)(
       await expect(remove()).rejects.toThrow("bridge cleanup failed");
     }
     expectBrowserRetained(cached);
+    expect(BROWSER_BRIDGES.get(lifetime)).toBe(finished);
     const order: string[] = [];
     for (const [name, mock] of [
       ["bridge", bridgeMocks.stopBrowserBridgeServer],
       ["runtime", backendMocks.removeRuntime],
       ["registry", registryMocks.removeBrowserRegistryEntry],
     ] as const) {
-      mock.mockImplementationOnce(async () => {
+      mock.mockImplementation(async () => {
         order.push(name);
       });
     }
     using clock = vi.spyOn(Date, "now");
     clock.mockReturnValue(Date.now() + 6 * 60 * 1000);
     await expect(remove()).resolves.toBeUndefined();
-    expect(order).toEqual(["bridge", "runtime", "registry"]);
+    expect(order).toEqual(["bridge", "bridge", "runtime", "registry"]);
     expect(BROWSER_BRIDGES.has("agent:coder:main")).toBe(false);
+    expect(BROWSER_BRIDGES.has(lifetime)).toBe(false);
     expect(backendMocks.removeRuntime).toHaveBeenCalledOnce();
     expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledOnce();
     if (mode === "management") {

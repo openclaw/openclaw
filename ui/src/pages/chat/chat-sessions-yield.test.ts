@@ -1,14 +1,16 @@
 // @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import {
   emptyAssistantAcknowledgment,
   emptyAssistantHistory,
 } from "../../test-helpers/empty-assistant-history.ts";
-import { resetWorkingProgress, resolveTurnRecap } from "./chat-progress.ts";
+import { resetWorkingProgress } from "./chat-progress.ts";
 import { pendingSessionsYield, readHandoffDisplay } from "./chat-sessions-yield.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 import { projectTranscriptActivity } from "./components/chat-transcript-activity.ts";
 
 const call = {
@@ -46,6 +48,23 @@ const nestedHistory = [
     ],
   },
 ];
+const claudeImportedHistory = [
+  {
+    role: "assistant",
+    runId: "parent-run",
+    timestamp: 2_000,
+    content: [
+      { type: "toolcall", id: "yield-call", name: "mcp__openclaw__sessions_yield", arguments: {} },
+      {
+        type: "tool_result",
+        tool_use_id: "yield-call",
+        name: "mcp__openclaw__sessions_yield",
+        is_error: false,
+        content: result.content,
+      },
+    ],
+  },
+];
 const yieldRequest = (args: Record<string, unknown>, before: unknown[] = []) => ({
   ...separateHistory[0],
   content: [...before, { ...call, arguments: args }],
@@ -53,7 +72,6 @@ const yieldRequest = (args: Record<string, unknown>, before: unknown[] = []) => 
 const handoffRun = (runId: string, delay: number) =>
   separateHistory.map((message) => ({ ...message, runId, timestamp: message.timestamp + delay }));
 const pendingHandoff = { timestamp: 2_000, runId: "parent-run" };
-// A confirmed handoff leaves one structural item behind and nothing to draw.
 const silentBoundary = expect.objectContaining({ kind: "notice", handoffBoundary: true, text: "" });
 const waitingNotice = expect.objectContaining({ kind: "notice", text: "Waiting for a message" });
 
@@ -79,6 +97,7 @@ describe("sessions_yield transcript projection", () => {
   it.each([
     ["separate tool result", separateHistory],
     ["nested exec activity", nestedHistory],
+    ["imported Claude CLI call and result", claudeImportedHistory],
   ])("leaves no transcript row for %s and reports the pending handoff", (_name, messages) => {
     const original = structuredClone(messages);
     expect(projectHistory(messages, { showToolCalls: false })).toEqual([silentBoundary]);
@@ -226,11 +245,12 @@ describe("sessions_yield transcript projection", () => {
         startedAt: 1_000,
         request,
       });
-      // Search hides rows, not what the run is answering.
       expect(
-        status([asked, ...separateHistory], { searchOpen: true, searchQuery: "no such text" }),
+        status([asked, ...separateHistory], {
+          searchOpen: true,
+          searchQuery: compileTranscriptSearch("no such text"),
+        }),
       ).toMatchObject({ startedAt: 1_000, request });
-      // A second handoff in the same request extends the chain, oldest run first.
       const again = handoffRun("second-run", 500);
       expect(status([asked, ...separateHistory, ...again])).toMatchObject({
         request: { askedAt: 1_000, runIds: ["parent-run", "second-run"] },
@@ -248,21 +268,12 @@ describe("sessions_yield transcript projection", () => {
         messages,
         subagentWait: { startedAt: 3_500, runId },
       });
-      const { workingIndicator, runOutputTokens } = projectTranscriptActivity(
-        buildChatItems(props),
-        { ...props, runUsageById: usageByRun },
-      );
+      const { runOutputTokens } = projectTranscriptActivity(buildChatItems(props), {
+        ...props,
+        runUsageById: usageByRun,
+      });
       const expectedTokens = handoffCount === 1 ? 4_100 : 4_356;
       expect(runOutputTokens).toBe(expectedTokens);
-      const host = { turnRecapWatch: null };
-      const params = { sessionKey: props.sessionKey, usageByRun };
-      resolveTurnRecap(host, { ...params, indicator: workingIndicator });
-      expect(
-        resolveTurnRecap(host, {
-          ...params,
-          row: { lastRunId: runId, status: "done", runtimeMs: 1_000, endedAt: 5_000 },
-        }),
-      ).toEqual({ runId, runtimeMs: 4_000, outputTokens: expectedTokens });
     });
 
     it("is recognized before the pane knows its run id", () => {
@@ -274,14 +285,11 @@ describe("sessions_yield transcript projection", () => {
     });
 
     it("keeps its own status when the turn is not just that chain", () => {
-      // The request is outside the loaded window.
       const unanchored = status(separateHistory);
       expect(unanchored).toMatchObject({ runId: "resumed-run", startedAt: 3_000 });
       expect(unanchored).not.toHaveProperty("request");
-      // A message sent after the handoff starts a request of its own.
       const later = { role: "user", content: "Also check the docs.", timestamp: 2_500 };
       expect(status([asked, ...separateHistory, later])).not.toHaveProperty("request");
-      // Another run already answered before the one that handed off began.
       const earlier = { role: "assistant", runId: "first-run", timestamp: 1_500, content: "Done." };
       expect(status([asked, earlier, ...separateHistory])).not.toHaveProperty("request");
     });
@@ -309,11 +317,12 @@ const groupTexts = (items: ReturnType<typeof buildChatItems>) =>
       : [],
   );
 
-it("keeps a runtime notice for a message wait that says nothing", () => {
+it("keeps the handoff boundary without making a silent message yield an assistant reply", () => {
   const messages = messageWait(undefined, "message");
   const items = projectHistory(messages);
   expect(items.filter((item) => item.kind === "group").map((item) => item.role)).toEqual(["user"]);
-  expect(items).toContainEqual(waitingNotice);
+  expect(items).toContainEqual(expect.objectContaining({ handoffBoundary: true }));
+  expect(items).not.toContainEqual(waitingNotice);
   expect(JSON.stringify(items)).not.toContain("PRIVATE_CONTINUATION");
   const resumed = projectHistory([...messages, resumedReply]);
   expect(resumed).not.toContainEqual(waitingNotice);
@@ -335,11 +344,9 @@ it.each([
     expect(assistant).not.toContain("resumedAt");
     expect(JSON.stringify(items)).not.toContain("PRIVATE_CONTINUATION");
     const resumed = projectHistory([...messages, { ...resumedReply, runId: "resumed-run" }]);
-    // It stays, and marks how long the run waited before it resumed.
     expect(handoffDisplays(resumed)).toEqual([{ yieldedAt: 2_000, resumedAt: 4_000 }]);
     expect(JSON.stringify(resumed)).toContain(JSON.stringify(acknowledgment));
     expect(resumed.filter((item) => item.kind === "notice" && item.text)).toEqual([]);
-    // A message sent meanwhile starts its own block rather than resuming this one.
     const interrupted = projectHistory([
       ...messages,
       { role: "user", content: "Any news?", timestamp: 3_000 },
@@ -348,7 +355,7 @@ it.each([
   },
 );
 
-it("does not revive a completed message wait when search hides the resumed reply", () => {
+it("does not infer a current message wait from a yield tool argument", () => {
   const messages = [
     {
       ...separateHistory[0],
@@ -359,8 +366,11 @@ it("does not revive a completed message wait when search hides the resumed reply
       ],
     },
   ];
-  const search = { searchOpen: true, searchQuery: "Waiting for the parent" };
-  expect(projectHistory(messages, search)).toContainEqual(waitingNotice);
+  const search = {
+    searchOpen: true,
+    searchQuery: compileTranscriptSearch("Waiting for the parent"),
+  };
+  expect(projectHistory(messages, search)).not.toContainEqual(waitingNotice);
   expect(projectHistory([...messages, resumedReply], search)).not.toContainEqual(waitingNotice);
 });
 

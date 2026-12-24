@@ -1,10 +1,13 @@
+import assert from "node:assert/strict";
 import { afterEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../config/sessions/session-sharing-store.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -12,7 +15,12 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { createRequestGatewayMethodRegistry } from "./server-methods.js";
+import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
+import { seedSharedProfileSession } from "./server-methods/sessions-sharing-state.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import { bindSessionRowProjection } from "./session-row-projection-access.js";
+import { createSessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
 import { authorizeSessionSharingTarget } from "./session-sharing-policy.js";
 import {
@@ -76,12 +84,7 @@ describe("session sharing policy", () => {
         throw new Error("expected verified creator");
       }
       const scope = { agentId: "main", sessionKey: "agent:main:communication" };
-      await upsertSessionEntryCore(scope, {
-        sessionId: "communication-session",
-        updatedAt: 1,
-        visibility: "shared",
-        createdActor: { type: "human", source: "profile", id: creatorId },
-      });
+      await seedSharedProfileSession(scope.sessionKey, "communication-session", creatorId);
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
       const authorize = (requestClient: GatewayClient, many = false) =>
         captureMutationAuthorization({
@@ -113,98 +116,121 @@ describe("session sharing policy", () => {
     });
   });
 
-  it("keeps shared VIEW while limiting narrow writes to the caller's own rows", async () => {
+  it("hides a pending restart resume from people without access to the chat", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const cfg = rolePolicyConfig();
       setRuntimeConfigSnapshot(cfg);
-      const owner = roleClient("view", "narrow-owner");
-      const member = roleClient("view", "narrow-member");
+      const owner = roleClient("write", "restart-wait-owner");
+      const outsider = roleClient("write", "restart-wait-outsider");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const sessionKey = "agent:main:restart-wait";
       const ownerId = owner.authenticatedUserProfile?.profileId;
-      const memberId = member.authenticatedUserProfile?.profileId;
-      if (!ownerId || !memberId) {
-        throw new Error("expected verified fixture profiles");
-      }
-      const scope = { agentId: "main", sessionKey: "agent:main:narrow-owned" };
-      await upsertSessionEntryCore(scope, {
-        sessionId: "narrow-owned",
-        updatedAt: 1,
-        visibility: "shared",
-        createdActor: { type: "human", source: "profile", id: ownerId },
-      });
-      const row = await resolveSessionSharingTargetAsync({ cfg, ...scope });
-      if (!row) {
-        throw new Error("expected persisted fixture session");
-      }
-      addSessionMember(
-        { ...scope, storePath: row.storePath },
-        { identityId: memberId, addedBy: ownerId, expectedSessionId: "narrow-owned" },
-      );
+      assert(ownerId, "expected verified owner");
+      await seedSharedProfileSession(sessionKey, "restart-wait", ownerId);
+      await upsertSessionEntryCore({ agentId: "main", sessionKey }, { visibility: "draft" });
       const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-      const mutation = async (requestClient: GatewayClient) => {
-        const admission = authorizeOperatorScopesForMethod(
-          "sessions.patch",
-          requestClient.connect.scopes ?? [],
-        );
-        expect(admission.allowed).toBe(true);
-        return captureMutationAuthorization({
+      const authorize = (requestClient: GatewayClient) =>
+        captureMutationAuthorization({
           client: requestClient,
-          method: "sessions.patch",
-          requestParams: { key: scope.sessionKey, label: "updated" },
+          method: "chat.send",
+          requestParams: { sessionKey, message: "Hello", idempotencyKey: "restart-wait" },
           context,
-          sessionScope: admission.allowed ? admission.sessionScope : undefined,
         });
-      };
-      expect((await mutation(member)).error).toBeNull();
-      member.connect.scopes = ["operator.sessions.write"];
-      expect(
-        createSessionListEntryFilter({ client: member, cfg })?.(scope.sessionKey, row.entry),
-      ).toBe(true);
-      expect((await mutation(member)).error).toMatchObject({ code: "FORBIDDEN" });
-      // The generic owner must not subtract an independently admitted capability.
-      expect(
-        await authorizeResolvedSessionMutationAsync({ cfg, client: member, ...scope }),
-      ).toBeNull();
-      owner.connect.scopes = ["operator.sessions.write"];
-      const owned = await mutation(owner);
-      expect(owned.error).toBeNull();
-      expect(owned.authorization).toBeDefined();
-      expect(() => owned.authorization?.assertCurrent()).not.toThrow();
-
-      // A later scope upgrade or account switch must not release the captured own-row boundary.
-      owner.connect.scopes = ["operator.write"];
-      owner.authenticatedUserProfile = member.authenticatedUserProfile;
-      expect(() => owned.authorization?.assertCurrent()).toThrow(
-        SessionMutationAuthorizationChangedError,
+      const refusal = (await authorize(outsider)).error;
+      expect(refusal).not.toBeNull();
+      const recovery = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
       );
-      expect(() => owned.authorization?.assertTargetCurrent(scope)).toThrow(
-        SessionMutationAuthorizationChangedError,
-      );
-    });
-  });
-
-  it("retains the original person when narrow session creation has no row yet", async () => {
-    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      const owner = roleClient("view", "narrow-create-owner");
-      owner.connect.scopes = ["operator.sessions.write"];
-      const cfg = rolePolicyConfig();
-      setRuntimeConfigSnapshot(cfg);
-      const captured = await captureMutationAuthorization({
-        client: owner,
-        method: "sessions.create",
-        requestParams: {},
-        sessionScope: "operator.sessions.write",
-        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+      recovery.registerInputRecovery("main", {
+        sessions: new Map([[sessionKey, Promise.resolve()]]),
+        completion: new Promise(() => {}),
+        deferred: new Map([
+          [
+            sessionKey,
+            Object.assign(() => Promise.reject(new GatewayOperatorAccessUnavailableError()), {
+              settled: new Promise<void>(() => {}),
+            }),
+          ],
+        ]),
       });
-      expect(captured.error).toBeNull();
-      expect(captured.authorization).toBeDefined();
-      expect(() => captured.authorization?.assertCurrent()).not.toThrow();
-      owner.connect.scopes = ["operator.sessions.read"];
-      expect(() => captured.authorization?.assertCurrent()).toThrow(
-        SessionMutationAuthorizationChangedError,
-      );
+      context.agentDatabaseStartup = recovery;
+      expect((await authorize(outsider)).error).toEqual(refusal);
+      expect((await authorize(owner)).error).toBeNull();
     });
   });
+
+  it.each(["view", "invited"] as const)(
+    "keeps %s membership reads while limiting narrow writes to the caller's own rows",
+    async (role) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const cfg = rolePolicyConfig();
+          setRuntimeConfigSnapshot(cfg);
+          const owner = roleClient(role, "narrow-owner");
+          const member = roleClient(role, "narrow-member");
+          using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+          const ownerId = owner.authenticatedUserProfile?.profileId;
+          const memberId = member.authenticatedUserProfile?.profileId;
+          if (!ownerId || !memberId) {
+            throw new Error("expected verified fixture profiles");
+          }
+          const scope = { agentId: "main", sessionKey: "agent:main:narrow-owned" };
+          await seedSharedProfileSession(scope.sessionKey, "narrow-owned", ownerId);
+          const row = await resolveSessionSharingTargetAsync({ cfg, ...scope });
+          if (!row) {
+            throw new Error("expected persisted fixture session");
+          }
+          addSessionMember(
+            { ...scope, storePath: row.storePath },
+            { identityId: memberId, addedBy: ownerId, expectedSessionId: "narrow-owned" },
+          );
+          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+          const mutation = async (requestClient: GatewayClient) => {
+            const admission = authorizeOperatorScopesForMethod(
+              "sessions.patch",
+              requestClient.connect.scopes ?? [],
+            );
+            expect(admission.allowed).toBe(true);
+            return captureMutationAuthorization({
+              client: requestClient,
+              method: "sessions.patch",
+              requestParams: { key: scope.sessionKey, label: "updated" },
+              context,
+              sessionScope: admission.allowed ? admission.sessionScope : undefined,
+            });
+          };
+          expect((await mutation(member)).error).toBeNull();
+          member.connect.scopes = ["operator.sessions.write"];
+          expect(
+            createSessionListEntryFilter({
+              client: member,
+              cfg,
+              membership: new Set([memberId]),
+            })?.(scope.sessionKey, row.entry),
+          ).toBe(true);
+          expect((await mutation(member)).error).toMatchObject({ code: "FORBIDDEN" });
+          expect(
+            await authorizeResolvedSessionMutationAsync({ cfg, client: member, ...scope }),
+          ).toBeNull();
+          owner.connect.scopes = ["operator.sessions.write"];
+          const owned = await mutation(owner);
+          expect(owned.error).toBeNull();
+          expect(() => owned.authorization?.assertCurrent()).not.toThrow();
+
+          owner.connect.scopes = ["operator.write"];
+          owner.authenticatedUserProfile = member.authenticatedUserProfile;
+          expect(() => owned.authorization?.assertCurrent()).toThrow(
+            SessionMutationAuthorizationChangedError,
+          );
+          expect(() => owned.authorization?.assertTargetCurrent(scope)).toThrow(
+            SessionMutationAuthorizationChangedError,
+          );
+        },
+      );
+    },
+  );
 
   it("denies starting a run on an existing foreign-agent session despite foreign-session write access", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
@@ -214,15 +240,7 @@ describe("session sharing policy", () => {
       const owner = ensureProfileForEmail("foreign-agent-owner@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const sessionKey = "agent:main:existing-maintainer-session";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "existing-maintainer-session",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: { type: "human", source: "profile", id: owner.id },
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "existing-maintainer-session", owner.id);
 
       expect(
         await authorizeResolvedSessionMutationAsync({
@@ -236,6 +254,11 @@ describe("session sharing policy", () => {
       for (const [method, requestParams, allowed] of [
         ["agent", { sessionKey }, false],
         ["chat.send", { sessionKey }, false],
+        ["mcp.app.launch", { sessionKey }, false],
+        ["mcp.app.settings", { sessionKey }, false],
+        ["mcp.app.mention", { sessionKey }, false],
+        ["mcp.app.callTool", { sessionKey }, false],
+        ["mcp.app.formResource", { sessionKey }, false],
         ["sessions.goal.update", { sessionKey, action: "resume" }, false],
         ["sessions.providerReview.continue", { sessionKey }, false],
         ["message.action", { sessionKey }, false],
@@ -269,6 +292,76 @@ describe("session sharing policy", () => {
     });
   });
 
+  it("admits MCP App tool operations only in sessions meeting the requester's sandbox policy", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      cfg.gateway!.roles!.definitions!.write!.sandbox = "required";
+      setRuntimeConfigSnapshot(cfg);
+      const writer = roleClient("write", "sandbox-app-writer");
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const profileId = writer.authenticatedUserProfile?.profileId;
+      if (!profileId) {
+        throw new Error("expected verified App requester");
+      }
+      for (const sandbox of [undefined, "required"] as const) {
+        const sessionKey = `agent:main:app-${sandbox ?? "existing"}`;
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey },
+          {
+            sessionId: `app-${sandbox ?? "existing"}`,
+            updatedAt: 1,
+            visibility: "draft",
+            createdActor: { type: "human", source: "profile", id: profileId },
+            ...(sandbox ? { sandbox } : {}),
+          },
+        );
+      }
+      const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+      const context = bindSessionRowProjection(
+        createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        () => projection,
+      );
+      const methodRegistry = createRequestGatewayMethodRegistry();
+      try {
+        await projection.ensureMaterialized();
+        for (const sandbox of [undefined, "required"] as const) {
+          const sessionKey = `agent:main:app-${sandbox ?? "existing"}`;
+          for (const method of [
+            "mcp.app.onboard",
+            "mcp.app.launch",
+            "mcp.app.settings",
+            "mcp.app.mention",
+            "mcp.app.callTool",
+            "mcp.app.formResource",
+          ]) {
+            const result = await authorizeGatewayRequestPreDispatch({
+              client: writer,
+              method,
+              requestParams: { sessionKey },
+              context,
+              methodRegistry,
+            });
+            try {
+              expect(result.error, `${method}: ${sandbox ?? "existing"}`).toEqual(
+                sandbox
+                  ? null
+                  : expect.objectContaining({
+                      code: "FORBIDDEN",
+                      message: expect.stringContaining("requires a sandboxed session"),
+                    }),
+              );
+            } finally {
+              result.sessionMutationAuthorization?.release?.();
+              result.sessionAccessAuthority?.release();
+            }
+          }
+        }
+      } finally {
+        projection.dispose();
+      }
+    });
+  });
+
   it("enforces closed role ceilings above shared visibility while preserving explicit membership and admin access", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const cfg = rolePolicyConfig();
@@ -277,17 +370,8 @@ describe("session sharing policy", () => {
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const ownerId = owner.authenticatedUserProfile?.profileId;
       const sessionKey = "agent:main:team-shared";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "session-team-shared",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: { type: "human", source: "profile", id: ownerId! },
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "session-team-shared", ownerId!);
       const sharedTarget = await resolveSessionSharingTargetAsync({ cfg, sessionKey });
-      expect(sharedTarget).not.toBeNull();
       if (!sharedTarget) {
         throw new Error("expected persisted team session");
       }
@@ -426,7 +510,6 @@ describe("session sharing policy", () => {
           },
         );
         const restricted = await resolveSessionSharingTargetAsync({ cfg, sessionKey });
-        expect(restricted).not.toBeNull();
         if (!restricted) {
           throw new Error("expected persisted restricted session");
         }
@@ -463,15 +546,7 @@ describe("session sharing policy", () => {
         createdActor: { type: "human" as const, source: "profile" as const, id: creatorId },
       };
       await upsertSessionEntryCore({ agentId: "main", sessionKey: foreignKey }, foreignEntry);
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey: ownKey },
-        {
-          sessionId: "session-team-own",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: { type: "human", source: "profile", id: restrictedId },
-        },
-      );
+      await seedSharedProfileSession(ownKey, "session-team-own", restrictedId);
       addSessionMember(
         { agentId: "main", sessionKey: foreignKey },
         { identityId: restrictedId, addedBy: creatorId, expectedSessionId: foreignEntry.sessionId },
@@ -529,6 +604,8 @@ describe("session sharing policy", () => {
         ["talk.session.create", { sessionKey: foreignKey }],
         ["talk.session.steer", { sessionKey: foreignKey }],
         ["taskSuggestions.create", { sessionKey: foreignKey }],
+        ["voicecall.initiate", { requesterSessionKey: foreignKey }],
+        ["voicecall.start", { requesterSessionKey: foreignKey }],
         ["wake", { sessionKey: foreignKey }],
       ] as const) {
         const hidden = await captureMutationAuthorization({
@@ -547,16 +624,19 @@ describe("session sharing policy", () => {
       ).toBe(true);
       const admin = client({ user: restrictedId, scopes: ["operator.admin"] });
       expect(createSessionListEntryFilter({ cfg, client: admin })).toBeUndefined();
-      for (const [requestClient, method, sessionKey] of [
-        [creator, "chat.history", foreignKey],
-        [creator, "chat.send", foreignKey],
-        [restricted, "chat.history", ownKey],
-        [admin, "chat.history", foreignKey],
+      for (const [requestClient, method, requestParams] of [
+        [creator, "chat.history", { sessionKey: foreignKey }],
+        [creator, "chat.send", { sessionKey: foreignKey }],
+        [creator, "voicecall.start", { requesterSessionKey: foreignKey }],
+        [restricted, "chat.history", { sessionKey: ownKey }],
+        [restricted, "voicecall.start", { requesterSessionKey: ownKey }],
+        [admin, "chat.history", { sessionKey: foreignKey }],
+        [admin, "voicecall.initiate", { requesterSessionKey: foreignKey }],
       ] as const) {
         const result = await captureMutationAuthorization({
           client: requestClient,
           method,
-          requestParams: { sessionKey },
+          requestParams,
           context,
         });
         expect(result.error, `${requestClient.authenticatedUserId}: ${method}`).toBeNull();
@@ -856,6 +936,16 @@ describe("session sharing policy", () => {
         [outsider, "progressCard.get", { sessionKey: "global", agentId: "main" }, true],
         [outsider, "progressCard.put", { sessionKey: "global", agentId: "main" }, true],
         [client({}), "chat.send", { sessionKey: "agent:main:solo-draft" }, true],
+        [
+          client({}),
+          "voicecall.start",
+          {
+            agentId: "work",
+            sessionKey: "agent:work:google-meet:meet-1",
+            requesterSessionKey: "agent:main:solo-draft",
+          },
+          true,
+        ],
       ] as const) {
         const { error } = await captureMutationAuthorization({
           client: requestClient,

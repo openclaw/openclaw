@@ -1,5 +1,8 @@
 import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
-import { sessionChanges } from "../sessions/session-row-changes.js";
+import {
+  sessionChanges,
+  sessionChangeScopeAffectsStoredRows,
+} from "../sessions/session-row-changes.js";
 import type { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import type {
@@ -60,7 +63,6 @@ export type WatchedKeyState = PreparedSessionPrState & {
   delivery?: Promise<void>;
 };
 
-/** Index each connection's requested keys on the cell that retains its snapshot. */
 export function addControlUiSessionPrMembership(
   state: Pick<PreparedSessionPrState, "connIds"> & {
     sessionKeysByConnId: Map<string, Set<string>>;
@@ -77,7 +79,6 @@ export function addControlUiSessionPrMembership(
   state.connIds.add(connId);
 }
 
-/** Retire the unused cell through the same owner that retains its prepared readers. */
 function retireControlUiSessionPrState<
   State extends PreparedSessionPrState & { cancelRefresh?: () => void },
 >(state: State | undefined, keyStates: Map<string, State>): void {
@@ -106,13 +107,8 @@ export function removeControlUiSessionPrMembership(
   retireControlUiSessionPrState(state, keyStates);
 }
 
-// The verified states each passive cell last reloaded for; a cache miss never retries per poll.
 const passiveReloads = new WeakMap<PreparedSessionPrState, string>();
 
-/**
- * A full read verified task PR states that its watched receipt-only sibling still lacks.
- * Reloading that sibling reuses the verified metadata cache and never starts a GitHub read.
- */
 export function staleReceiptsOnlyCell(
   keyStates: ReadonlyMap<string, PreparedSessionPrState>,
   state: PreparedSessionPrState,
@@ -144,7 +140,6 @@ export function staleReceiptsOnlyCell(
   return passiveKey;
 }
 
-/** Retain only branch facts across audience/mode changes on the same physical source. */
 export function retainControlUiSessionPrBranchSnapshot(
   state: PreparedSessionPrState,
   previous: PreparedSessionPrState | undefined,
@@ -168,7 +163,6 @@ export function retainControlUiSessionPrBranchSnapshot(
   }
 }
 
-/** Background readers publish into the subscription owner's existing cells and concurrency. */
 export function createControlUiSessionPrPreparedRead<State extends PreparedSessionPrState>(deps: {
   scope: Pick<AsyncWorkScope, "isClosing" | "track">;
   limit: <T>(run: () => Promise<T>) => Promise<T>;
@@ -224,7 +218,6 @@ export function createControlUiSessionPrPreparedRead<State extends PreparedSessi
   ) => {
     state.assertReadAuthority = assertReadAuthority;
     writeSnapshot(state, snapshot);
-    // Branch-only loaders (including injected ones) need no separate projection callback.
     if (!snapshot.taskPullRequests) {
       publishBranchSnapshot(state.target, snapshot);
     }
@@ -247,7 +240,6 @@ export function createControlUiSessionPrPreparedRead<State extends PreparedSessi
       assertReadAuthority?.();
     };
     const publish = (snapshot: ControlUiSessionPullRequestSnapshot) => {
-      // A retry may replace stale facts, but never a newer watcher publication.
       if (
         projection !== "publication" &&
         state?.prepared &&
@@ -315,8 +307,6 @@ export function createControlUiSessionPrPreparedRead<State extends PreparedSessi
     const state = stateForTarget(target);
     const preparedTarget = state.target;
     state.prepared = true;
-    // Bootstrap a cold service cell from an active viewer's branch-only publication.
-    // Later viewer refreshes update this cell directly; audience/task fields never cross.
     if (!state.snapshot) {
       for (const candidate of keyStates.values()) {
         if (candidate.target.branchIdentity === target.identity && candidate.branchSnapshot) {
@@ -336,7 +326,6 @@ export function createControlUiSessionPrPreparedRead<State extends PreparedSessi
       (!admitLoad || admitLoad())
     ) {
       const promise = runInDetachedAsyncContext(() =>
-        // Keep the Gateway's process owner without reviving the requesting caller's context.
         runWithSpawnBroker(spawnBroker, () =>
           scope.track(async () => {
             const current = await limit(async () => {
@@ -374,26 +363,42 @@ export function createControlUiSessionPrPreparedRead<State extends PreparedSessi
   };
 
   const unsubscribeFacts = sessionChanges.subscribeFacts((change) => {
-    if (
-      "sessionKey" in change &&
-      (change.facts?.kind === "unchanged" ||
-        (change.scope === "runtime" && !change.facts && !change.factsInvalidated))
-    ) {
-      return;
+    if ("all" in change) {
+      if (change.scope !== "config" && !sessionChangeScopeAffectsStoredRows(change)) {
+        return;
+      }
+    } else {
+      const factsKind = change.facts?.kind;
+      if (
+        change.scope === "transcript" ||
+        change.factsInvalidated === "category" ||
+        factsKind === "unchanged" ||
+        factsKind === "category" ||
+        factsKind === "participants" ||
+        factsKind === "owner" ||
+        factsKind === "member" ||
+        factsKind === "acp" ||
+        (!sessionChangeScopeAffectsStoredRows(change) && !change.facts && !change.factsInvalidated)
+      ) {
+        return;
+      }
     }
     const affected =
       "sessionKey" in change
-        ? [...keyStates].filter(([, state]) => state.target.params.sessionKey === change.sessionKey)
-        : keyStates;
+        ? [...keyStates.values()].filter(
+            (state) => state.target.params.sessionKey === change.sessionKey,
+          )
+        : keyStates.values();
     const invalidated: Array<ControlUiSessionPrTarget["params"]> = [];
-    for (const [key, state] of affected) {
+    for (const state of affected) {
       state.branchSnapshot = undefined;
-      if (state?.prepared) {
+      if (state.prepared) {
+        state.prepared = false;
         state.snapshot = undefined;
-        if (state.connIds.size === 0) {
-          state.cacheLifetime.abort(null);
-          keyStates.delete(key);
-        }
+        preparedTargets.delete(
+          JSON.stringify([state.target.params.agentId, state.target.params.sessionKey]),
+        );
+        retireControlUiSessionPrState(state, keyStates);
         invalidated.push(state.target.params);
       }
     }
@@ -410,6 +415,9 @@ export function createControlUiSessionPrPreparedRead<State extends PreparedSessi
     publishSnapshot,
     publishBranchSnapshot,
     settle: () => Promise.allSettled(preparing.values()),
-    stop: unsubscribeFacts,
+    stop: () => {
+      unsubscribeFacts();
+      preparedTargets.clear();
+    },
   };
 }

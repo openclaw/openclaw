@@ -1,4 +1,3 @@
-// English wizard translations provide default onboarding copy.
 import type { WizardTranslationMap } from "../types.js";
 
 export const en = {
@@ -310,7 +309,7 @@ export const en = {
       localGateway: "Gateway: runs locally, private to this machine (token auth).",
       applyPrompt: "Say **yes** and I'll set all of that up now.",
       security:
-        "Heads up: your agent gets real access to this machine — https://docs.openclaw.ai/security",
+        "Heads up: your agent gets real access to this machine — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "Afterwards: `talk to agent` to meet your agent right here. Channels are optional: use `connect discord`, `connect slack`, `connect telegram`, `connect whatsapp` (or `channels` for the full list) if you want to chat from another service.",
       setupModelNext:
@@ -343,11 +342,11 @@ export const en = {
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",
       quickstartReopen:
-        "Run openclaw to open the TUI, or openclaw dashboard to reopen the web dashboard.",
+        "Run {tuiCommand} to open the TUI, or {dashboardCommand} to reopen the web dashboard.",
       quickstartBrowserUnavailable:
         "The browser handoff did not finish. The Gateway is still running; open the dashboard when you are ready.",
       quickstartGatewayPending:
-        "The Gateway is not reachable yet. Keep this terminal open and run openclaw gateway status to check startup.",
+        "The Gateway is not reachable yet. Keep this terminal open and run {statusCommand} to check startup.",
       accessFullHint:
         "I find AI apps and keys on this machine; you choose which connection to test.",
       accessFullLabel: "Full access — find everything automatically",
@@ -399,6 +398,11 @@ export const en = {
       failureTimeout: "The completion timed out.",
       failureUnavailable: "This AI route is not available right now.",
       failureUnknown: "The completion failed for an unknown reason.",
+      savedSignInModel:
+        "Model ID to verify with this saved {provider} sign-in (no provider prefix)",
+      savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
+      savedSignInModelNotFound:
+        'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
@@ -411,7 +415,7 @@ export const en = {
       nextSteps:
         "Workspace: {workspace}\nAdd a channel: `openclaw channels add`\nPrefer chatting? Run `openclaw setup` and say `connect telegram` (or `connect slack`).\nOpen the dashboard: `openclaw dashboard`\nChat later: `openclaw`",
       nextStepsWithoutAi:
-        "Workspace: {workspace}\nAdd AI later: re-run `openclaw onboard`\nAfter AI connects, add a channel: `openclaw channels add`\nOpen the dashboard: `openclaw dashboard`",
+        "Workspace: {workspace}\nAdd AI later: re-run `{onboardCommand}`\nAfter AI connects, add a channel: `{channelsCommand}`\nOpen the dashboard: `{dashboardCommand}`",
       nextStepsTitle: "Next steps",
       noInferenceOptions:
         "No inference option is available yet. Sign in to Claude Code or Codex, or configure an API-key provider, then run onboarding again.",
@@ -447,6 +451,8 @@ export const en = {
       flowQuickstart: "QuickStart (recommended)",
       flowQuickstartHint: "Recommended local setup. Change details later with {command}.",
       intro: "OpenClaw setup",
+      databaseUpgradeRequired:
+        "Your agent data needs an update. Stop the Gateway and any running agents, run {command}, then restart setup.",
       invalidConfigTitle: "Invalid config",
       keepCurrent: "Keep current values",
       localGateway: "Local gateway (this machine)",
@@ -491,6 +497,8 @@ export const en = {
       testAiProgress: "Testing AI access with a live completion…",
       testAiSuccess: "AI access works. Replied in {seconds}s.",
       testAiTitle: "AI access test",
+      utilityOnlyNote: "Pick a provider for your agent's conversations, or Skip for now.",
+      utilityOnlyTitle: "Choose your agent's model",
       whatSetup: "What do you want to set up?",
       workspaceConflictConfirm: "Move the existing agent fleet to the requested workspace?",
       workspaceConflictNotice:
@@ -547,7 +555,7 @@ export const en = {
       containerBrewManual:
         "Use a custom image with Homebrew preinstalled or install those dependencies manually.",
       containerInstallsTitle: "Container skill installs",
-      docsLine: "Docs: https://docs.openclaw.ai/skills",
+      docsLine: "Docs: https://docs.openclaw.ai/tools/skills",
       enterEnv: "Enter {env}",
       homebrewCommand: "Show Homebrew install command?",
       homebrewInstallTitle: "Homebrew install",
@@ -579,6 +587,8 @@ export const en = {
       commandOwnerUserId: "Your personal {label} user ID (not a bot, server, or channel ID)",
       commandOwnerInvalidId: "Enter one user ID without spaces or wildcards.",
       commandOwnerConfirm: "This is my account: allow {owner} to administer this installation?",
+      commandOwnerLinkProfile:
+        "Also link {owner} to your profile ({profile}) so OpenClaw knows this chat account is you?",
       configuredAction: "{label} already configured. What do you want to do?",
       configuredDeleteUnsupported: "{label} does not support deleting config entries.",
       configureDmPolicies: "Configure DM access policies now? (default: pairing)",
@@ -907,6 +917,12 @@ export const en = {
       keepCurrentAllowFrom: "Keep current allowFrom",
       linkLater: "Run `{command}` later to link WhatsApp.",
       linkNowPrompt: "Link WhatsApp now (QR)?",
+      linkedPhonePersonal: "My own number",
+      linkedPhonePersonalHint: "Chat with your agent in Message yourself. Only you can reach it.",
+      linkedPhonePrompt: "Which WhatsApp number will you link?",
+      linkedPhoneSeparate: "A separate number for the agent",
+      linkedPhoneSeparateHint:
+        "Message it from your phone. You approve each new person in OpenClaw.",
       linkingTitle: "WhatsApp linking",
       numberTitle: "WhatsApp number",
       ownerNumberNote: "We need the sender/owner number so OpenClaw can allowlist you.",
@@ -1135,6 +1151,8 @@ export const en = {
     channelsPrimer: {
       approveWith: "Approve with: {command}",
       docs: "Docs: {link}",
+      credentialStorage:
+        "Entering a supported credential saves it in the shared secret store. If you run the CLI while the Gateway is running, this requires local Gateway admin access. Without that access, use an existing secret reference where supported, or stop the Gateway before entering the credential.",
       inboundSafety:
         "Inbound DM safety defaults to pairing: unknown senders get a pairing code first.",
       multiUserDm:
@@ -1264,7 +1282,7 @@ export const en = {
       containerSystemdUnavailable:
         "Systemd user services are not available inside this container. OpenClaw is skipping only the background service install; run the Gateway in the foreground or use your container supervisor.",
       securityReminder:
-        "Running agents on your computer is risky — harden your setup: https://docs.openclaw.ai/security",
+        "Running agents on your computer is risky — harden your setup: https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "Could not resolve {field} SecretRef for setup auth.",
       skipHealthNextTime: "Or skip this check next time: {command}",
       skipControlUi: "Skipping Control UI/TUI prompts.",

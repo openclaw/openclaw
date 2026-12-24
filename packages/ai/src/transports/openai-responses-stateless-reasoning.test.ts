@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { convertResponsesMessages as convertProviderResponsesMessages } from "../providers/openai-responses-shared.js";
 import * as hash from "../utils/hash.js";
-import { buildOpenAIResponsesReasoningReplayMetadata } from "./openai-responses-compaction-replay.js";
 import * as fixtures from "./openai-responses-prompt-observer.test-support.js";
 import { convertResponsesMessages } from "./openai-responses-replay-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "./provider-replay-context.js";
 
 const model = fixtures.createReplayModel();
-const identity = { sessionId: "session-current", authProfileId: "profile-current" };
+const identity = { sessionId: "session-current" };
 const item = {
   type: "reasoning",
   id: "rs_synthetic",

@@ -2,8 +2,6 @@ import { createGatewayActiveWorkSnapshot } from "./gateway-active-work.js";
 import type { RestartEmitHooks } from "./restart-request.js";
 import { scheduleGatewayRestart, type ScheduledRestart } from "./restart.js";
 
-// Safe restart coordination checks active local work before scheduling SIGUSR2
-// restarts, while still allowing explicit deferral bypasses for operators.
 export type SafeGatewayRestartRequestResult = {
   ok: true;
   status: "scheduled" | "deferred" | "coalesced";
@@ -12,40 +10,25 @@ export type SafeGatewayRestartRequestResult = {
 };
 
 export function createSafeGatewayRestartPreflight() {
-  const snapshot = createGatewayActiveWorkSnapshot();
-  const counts = {
-    queueSize: snapshot.counts.queueSize,
-    pendingReplies: snapshot.counts.pendingReplies,
-    embeddedRuns: snapshot.counts.embeddedRuns,
-    cronRuns: snapshot.counts.cronRuns,
-    backgroundExecSessions: snapshot.counts.backgroundExecSessions,
-    rootRequests: snapshot.counts.rootRequests,
-    agentRuns: snapshot.counts.agentRuns,
-    acpRuns: snapshot.counts.acpRuns,
-    mediaRuns: snapshot.counts.mediaRuns,
-    sessionAdmissions: snapshot.counts.sessionAdmissions,
-    sessionMutations: snapshot.counts.sessionMutations,
-    chatRuns: snapshot.counts.chatRuns,
-    queuedTurns: snapshot.counts.queuedTurns,
-    terminalPersistence: snapshot.counts.terminalPersistence,
-    terminalSessions: snapshot.counts.terminalSessions,
-  };
-  const totalActive = Object.values(counts).reduce((total, count) => total + count, 0);
-  const blockers = snapshot.blockers;
-
-  const summary =
-    blockers.length === 0
-      ? "safe to restart now"
-      : `restart deferred: ${blockers.map((blocker) => blocker.message).join("; ")}`;
+  const { idle, counts, blockers, writeCustody } = createGatewayActiveWorkSnapshot();
+  const details = blockers.map((blocker) => blocker.message);
+  // Backup and migration hold writes without adding a suspension blocker.
+  // Session mutations and terminal writes already appear in blockers.
+  for (const { phase, count } of writeCustody) {
+    if (phase === "backup" || phase === "migration") {
+      details.push(`${count} active ${phase} write(s)`);
+    }
+  }
   return {
-    safe: totalActive === 0,
-    counts: { ...counts, totalActive },
+    safe: idle,
+    counts,
     blockers,
-    summary,
+    // A busy preview can still be bypassed or join a pending restart.
+    // Only the scheduling result knows whether this request was deferred.
+    summary: idle ? "safe to restart now" : details.join("; "),
   };
 }
 
-/** Schedule a gateway restart after collecting tracked active-work blockers. */
 export function scheduleSafeGatewayRestart(
   opts: {
     reason?: string;

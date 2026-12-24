@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { CliBackendExecuteContext } from "openclaw/plugin-sdk/cli-backend";
+import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
 import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OwnedStdioProcess } from "openclaw/plugin-sdk/process-runtime";
@@ -113,7 +113,7 @@ function expectDiagnostic(error: unknown, included: string[], excluded: string[]
 }
 
 async function transportFor(
-  context: CliBackendExecuteContext,
+  context: CliBackendExecuteContextV2,
   options: Partial<Parameters<typeof createClaudeCliTransport>[0]> = {},
 ) {
   const request = withClaudeCliTestDeadline(context);
@@ -160,7 +160,7 @@ function observeChild(
   });
 }
 
-function attachLiveSession(context: CliBackendExecuteContext) {
+function attachLiveSession(context: CliBackendExecuteContextV2) {
   const liveSession = harness.liveSession();
   context.liveSession = liveSession;
   return () => liveSession.current();
@@ -242,7 +242,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const finished = vi.fn();
       waiting = session.waitForExit().then(finished);
       void waiting.catch(() => {});
-      // Let a prematurely resolved exit promise run before releasing startup.
       await Promise.resolve();
       expect(finished).not.toHaveBeenCalled();
       release.resolve();
@@ -340,7 +339,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
         process.exit(${exitCode});
       `);
       context.env.OPENCLAW_MCP_TOKEN = "opaque-early-exit-fixture";
-      // Exceed the pipe buffer so the ignored initialization cannot finish writing.
       context.systemPrompt = LARGE_INPUT;
       const error = await failureOf(collect(context));
       expectFailure(
@@ -366,8 +364,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
       const releaseDiagnostics = createDeferred<void>();
       const inputErrors: unknown[] = [];
       const expectPipeFailures = () => {
-        // A closed write and the queued stream error can both notify the adapter.
-        // Cancellation must survive every pipe failure, not depend on their count.
         expect(inputErrors.length).toBeGreaterThan(0);
         for (const error of inputErrors) {
           expect(error).toMatchObject({ code: "EPIPE" });
@@ -499,7 +495,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
         childExited,
       }).toEqual({ disposedAtAbort: false, aborted: true, childExited: false });
       if (send) {
-        // The relay may accept the initial write before its downstream pipe fails.
         await send.catch((error: unknown) => {
           expect(error).toMatchObject({ code: "EPIPE" });
         });
@@ -510,7 +505,6 @@ describe("Claude subprocess diagnostics through the direct CLI transport", () =>
     },
   );
 
-  // POSIX process groups survive root exit; Windows cannot enumerate a spontaneously exited root.
   it.skipIf(process.platform === "win32")(
     "reports failure and reaps a descendant that inherited stderr",
     async ({ signal }) => {
@@ -633,7 +627,16 @@ it("discovers native models without a turn, resolving aliases and retaining unma
       resolvedModel,
       displayName,
       supportedEffortLevels: ["low", "max"],
+      supportsThinkingOff: false,
+      supportsFastMode: true,
     })),
+    {
+      value: "claude-zzz-9-9",
+      resolvedModel: "claude-zzz-9-9",
+      displayName: "Zzz 9.9",
+      supportedEffortLevels: ["low"],
+      supportsThinkingOff: true,
+    },
     { value: "default", resolvedModel: "claude-hidden", displayName: "Default (recommended)" },
   ];
   const context = await contextForChild(`
@@ -658,8 +661,9 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     expect.objectContaining({
       id: "claude-future[1m]",
       name: "Future",
+      params: { claudeCodeFastMode: true, nativeModelAliases: ["future"] },
       thinkingLevelMap: {
-        off: "off",
+        off: null,
         minimal: null,
         low: "low",
         medium: null,
@@ -673,6 +677,55 @@ it("discovers native models without a turn, resolving aliases and retaining unma
       name: "Opus",
       thinkingLevelMap: expect.objectContaining({ off: null, low: "low", max: "max" }),
     }),
+    expect.objectContaining({
+      id: "claude-zzz-9-9",
+      params: { claudeCodeFastMode: false, nativeModelAliases: [] },
+      thinkingLevelMap: expect.objectContaining({ off: "off", low: "low", max: null }),
+    }),
     expect.objectContaining({ id: "claude-hidden", name: "Default (recommended)" }),
   ]);
+});
+
+it("keeps Claude Code's alias selectors on the models its menu resolves them to", async () => {
+  const models = [
+    ["default", "claude-opus-5-5", "Default (recommended)"],
+    ["opus", "claude-opus-5-5", "Opus 5.5"],
+    ["claude-fable-5-2", "claude-fable-5-2", "Fable 5.2"],
+    ["sonnet", "claude-sonnet-5-5", "Sonnet 5.5"],
+    ["haiku", "claude-haiku-5-5", "Haiku 5.5"],
+    ["fable", "claude-fable-5-1", "Fable 5.1"],
+    ["claude-opus-5", "claude-opus-5", "Opus 5"],
+  ].map(([value, resolvedModel, displayName]) => ({
+    value,
+    resolvedModel,
+    displayName,
+    description: `${displayName} description`,
+    supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+  }));
+  const context = await contextForChild(`
+    ${PROTOCOL_SETUP}
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      send({ type: "control_response", response: {
+        subtype: "success", request_id: message.request_id,
+        response: { models: ${JSON.stringify(models)} },
+      } });
+    });
+  `);
+  interceptSpawn(
+    (_owner, spawn) => (options) =>
+      spawn({ ...options, command: context.command, args: context.args }),
+  );
+  const discovered = await discoverClaudeCliModels({ env: context.env });
+  const aliasesById = Object.fromEntries(
+    discovered.map((model) => [model.id, model.params?.nativeModelAliases]),
+  );
+  expect(aliasesById).toEqual({
+    "claude-opus-5-5": ["opus"],
+    "claude-fable-5-2": [],
+    "claude-sonnet-5-5": ["sonnet"],
+    "claude-haiku-5-5": ["haiku"],
+    "claude-fable-5-1": ["fable"],
+    "claude-opus-5": [],
+  });
 });

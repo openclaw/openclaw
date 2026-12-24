@@ -12,7 +12,7 @@ import { normalizeShip } from "../targets.js";
 import type { TlonResolvedAccount } from "../types.js";
 import { resolveChannelAuthorization } from "./authorization.js";
 import { fetchThreadRootAuthor } from "./history.js";
-import { isBotMentioned } from "./utils.js";
+import { extractMessageText, isBotMentioned } from "./utils.js";
 
 export async function prepareTlonGroupAdmission(params: {
   cfg: OpenClawConfig;
@@ -23,7 +23,7 @@ export async function prepareTlonGroupAdmission(params: {
   isOwner: (ship: string) => boolean;
   botShipName: string;
   botNickname: string | null;
-  rawText: string;
+  messageContent: unknown;
   messageSeal: Record<string, unknown> | null;
   isThreadReply: boolean;
   hasParticipatedInThread: (parentId: string) => boolean;
@@ -35,14 +35,14 @@ export async function prepareTlonGroupAdmission(params: {
     readStringField(params.messageSeal, "parent-id") ??
     readStringField(params.messageSeal, "parent") ??
     null;
-  const mentioned = isBotMentioned(params.rawText, botShipName, params.botNickname ?? undefined);
+  const mentionText = extractMessageText(params.messageContent, true);
+  const mentioned = isBotMentioned(mentionText, botShipName, params.botNickname ?? undefined);
   const configuredThreadMention =
     resolveChannelAuthorization(cfg, channelNest, params.getSettings())
       .requireMentionInBotThreads ?? account.requireMentionInBotThreads;
   const botParticipatedInThread = Boolean(
     params.isThreadReply && parentId && params.hasParticipatedInThread(parentId),
   );
-  // Participation can admit a reply before settings make bot-owned threads mention-only.
   const threadRootAuthor =
     !mentioned &&
     params.isThreadReply &&

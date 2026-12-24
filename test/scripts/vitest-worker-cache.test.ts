@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
+import { hasUnjoinedWork } from "../../scripts/lib/managed-child-process.mts";
 import { createVitestResourceOwner } from "../../scripts/lib/vitest-resource-ownership.mts";
 import {
   hashVitestWorkerArtifact,
@@ -15,11 +16,47 @@ import {
   retainVitestWorkerArtifacts,
 } from "../../scripts/lib/vitest-worker-cache.mts";
 import type { VitestWorkerPreset } from "../../scripts/lib/vitest-worker-descriptor.mts";
+import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
+import { runRetentionNodeScript } from "../helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeWorkerFixtureManifest } from "./fixtures/vitest-worker-compiler.mjs";
 import { writeFixture } from "./vitest-worker-artifacts.test-support.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
+
+it("releases prepared snapshots while miss and restored cache handles remain usable", async ({
+  signal,
+  onTestFinished,
+}) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    let joined = true;
+    const { directory } = await lifetime.acquire(async () => ({
+      directory: lifetime.createTempDir("vitest-worker-cache-retention-"),
+      async cleanup() {
+        if (!joined) {
+          throw new Error("Cache retention fixture remains unjoined");
+        }
+      },
+    }));
+    joined = false;
+    const result = await lifetime.track(
+      runRetentionNodeScript(
+        {
+          currentModuleUrl: import.meta.url,
+          sourceWorkerName: "vitest-worker-cache-retention.test-support",
+          distWorkerPath: "test/scripts/vitest-worker-cache-retention.test-support.js",
+        },
+        { cwd: directory, signal },
+      ),
+    );
+    joined = !hasUnjoinedWork(result.error);
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ retained: [], captures: 2, restored: true });
+  });
+}, 30_000);
 
 function fixture(slot = "run-cache-0", root = roots.make("vitest-worker-cache-")) {
   const directory = path.join(root, ".artifacts/vitest-workers", slot);
@@ -133,6 +170,7 @@ it("restores identical executable bytes into the same reserved generation path",
   const f = fixture();
   const owner = await f.cache();
   expect(await owner.restore()).toBeUndefined();
+  expect(owner.missReason).toBe("record-unavailable");
   const manifest = f.prepare();
   const expected = { value: "first", generation: pathToFileURL(f.directory).href };
   expect(f.observe()).toEqual(expected);
@@ -149,8 +187,10 @@ it("restores identical executable bytes into the same reserved generation path",
   expect(fs.existsSync(path.join(f.directory, "package.json"))).toBe(true);
   f.nextInvocation();
 
-  const restored = await f.restore();
+  const reader = await f.cache();
+  const restored = await reader.restore();
   expect(restored).toBeDefined();
+  expect(reader.missReason).toBeUndefined();
   expect(restored!.outputs).toEqual(manifest.outputs);
   expect(fs.readFileSync(path.join(f.directory, "dist/nested/deeper.js"), "utf8")).toBe(
     'export const nested = "fixture";\n',
@@ -178,15 +218,44 @@ it("leaves incompatible preset generations available for their original borrower
       if (other === preset) {
         continue;
       }
-      expect(await f.restore(other)).toBeUndefined();
+      const borrower = await f.cache(other);
+      expect(await borrower.restore()).toBeUndefined();
+      expect(borrower.missReason, `${preset} -> ${other}`).toBe("environment-signature");
       f.expectAbsent("dist");
     }
 
-    const restored = await f.restore(preset === "full" ? undefined : preset);
-    expect(restored).toBeDefined();
+    const borrower = await f.cache(preset === "full" ? undefined : preset);
+    const restored = await borrower.restore();
+    expect(restored, `${preset} cache miss: ${borrower.missReason}`).toBeDefined();
     expect(f.observe()).toEqual({ value: "first", generation: pathToFileURL(f.directory).href });
   }
 });
+
+it.each([
+  ["--max-old-space-size=8192", "", true],
+  ["--max-old-space-size=8192", "--max_old_space_size=4096", true],
+  ["--max-old-space-size=8192", "--conditions=custom", false],
+  ["--conditions=custom --max-old-space-size=8192", "--conditions=custom", true],
+])(
+  "reuses worker bytes across heap budgets while retaining Node options: %s -> %s",
+  async (before, after, reuse) => {
+    const f = fixture("run-cache-runtime-0");
+    try {
+      vi.stubEnv("NODE_OPTIONS", before);
+      await f.seed("runtime");
+      f.nextInvocation();
+      vi.stubEnv("NODE_OPTIONS", after);
+      expect(Boolean(await f.restore("runtime"))).toBe(reuse);
+      if (reuse) {
+        expect(f.observe().value).toBe("first");
+      } else {
+        f.expectAbsent("dist");
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("retains each preset independently at their original executable paths", async () => {
   const full = fixture();
@@ -238,14 +307,26 @@ it("observes resolution changes made while checking cached output bytes", async 
   }
 });
 
-it("invalidates changed input bytes even when the timestamp is unchanged", async () => {
+it("rejects changed input bytes before scanning outputs even when the timestamp is unchanged", async () => {
   const f = fixture();
   await f.seed();
   f.nextInvocation();
   const original = fs.statSync(path.join(f.root, "src/value.js"));
   f.write("src/value.js", 'export const value = "other";\n');
   fs.utimesSync(path.join(f.root, "src/value.js"), original.atime, original.mtime);
-  expect(await f.restore()).toBeUndefined();
+  const readdir = vi.spyOn(fs.promises, "readdir");
+  try {
+    const reader = await f.cache();
+    expect(await reader.restore()).toBeUndefined();
+    expect(reader.missReason).toBe("input-validation");
+    expect(
+      readdir.mock.calls.filter(([directory]) =>
+        String(directory).startsWith(path.join(f.cached, "outputs")),
+      ),
+    ).toHaveLength(0);
+  } finally {
+    readdir.mockRestore();
+  }
   f.expectAbsent("dist/probe.js");
 });
 
@@ -255,7 +336,9 @@ it("invalidates when a new resolution candidate appears", async () => {
   f.nextInvocation();
   f.write("src/value.ts", 'export const value = "shadow";\n');
 
-  expect(await f.restore()).toBeUndefined();
+  const reader = await f.cache();
+  expect(await reader.restore()).toBeUndefined();
+  expect(reader.missReason).toBe("environment-signature");
   f.expectAbsent("dist/probe.js");
 });
 
@@ -295,6 +378,15 @@ it.each(["corrupt", "incomplete inventory", "foreign inventory", "unrecorded fil
     const cache = await createVitestWorkerCache(root, directory);
     expect(cache).toBeDefined();
     expect(await cache!.restore()).toBeUndefined();
+    expect(cache!.missReason).toBe(
+      damage === "corrupt"
+        ? "output-validation"
+        : damage === "unrecorded file"
+          ? "output-inventory"
+          : damage === "relocated"
+            ? "environment-signature"
+            : "manifest-invalid",
+    );
     const absent =
       damage === "foreign inventory"
         ? ".vitest-resource-owner"
@@ -352,26 +444,30 @@ it.each(["file", "directory", "symlink"] as const)(
   },
 );
 
-it.each(["timestamps and unrelated source", "runtime-written metadata", "CI transform cache"])(
-  "restores captured compiler facts despite changes to %s",
-  async (change) => {
-    const f = fixture();
-    const manifest = await f.compile();
-    if (change === "runtime-written metadata") {
-      fs.writeFileSync(path.join(f.directory, "manifest.json"), "{}");
-    }
-    await f.retain(manifest);
-    f.nextInvocation();
-    if (change === "timestamps and unrelated source") {
-      fs.utimesSync(path.join(f.root, "src/value.js"), new Date(1000), new Date(1000));
-      f.write("notes/unrelated.ts", 'export const unrelated = "second";\n');
-    } else if (change === "CI transform cache") {
-      f.write(".cache/openclaw-vitest-fs-cache/slots/project/0/_metadata.json", "{}\n");
-    }
-    const restored = await f.restore();
-    expect(restored?.outputs).toEqual(manifest.outputs);
-    expect(restored?.identity).toBe(manifest.identity);
-    expect(restored?.cacheSignature).toBe(manifest.cacheSignature);
-    expect(f.observe().value).toBe("first");
-  },
-);
+it.each([
+  "timestamps and unrelated source",
+  "runtime-written metadata",
+  "CI transform cache",
+  "Bun install",
+])("restores captured compiler facts despite changes to %s", async (change) => {
+  const f = fixture();
+  const manifest = await f.compile();
+  if (change === "runtime-written metadata") {
+    fs.writeFileSync(path.join(f.directory, "manifest.json"), "{}");
+  }
+  await f.retain(manifest);
+  f.nextInvocation();
+  if (change === "timestamps and unrelated source") {
+    fs.utimesSync(path.join(f.root, "src/value.js"), new Date(1000), new Date(1000));
+    f.write("notes/unrelated.ts", 'export const unrelated = "second";\n');
+  } else if (change === "CI transform cache") {
+    f.write(".cache/openclaw-vitest-fs-cache/slots/project/0/_metadata.json", "{}\n");
+  } else if (change === "Bun install") {
+    f.write(".cache/openclaw-bun/fixture/manifest.json", "{}\n");
+  }
+  const restored = await f.restore();
+  expect(restored?.outputs).toEqual(manifest.outputs);
+  expect(restored?.identity).toBe(manifest.identity);
+  expect(restored?.cacheSignature).toBe(manifest.cacheSignature);
+  expect(f.observe().value).toBe("first");
+});

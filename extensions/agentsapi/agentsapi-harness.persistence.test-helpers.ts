@@ -20,13 +20,12 @@ import {
   withNativeSessionMutationForTest,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { assert, vi } from "vitest";
-import { makeTextToolResult } from "../test-support/message-fixtures.test-support.js";
 import { createAttemptParams } from "./agentsapi-attempt.test-helpers.js";
 import type { StoredBinding } from "./agentsapi-binding-record.js";
 import type { AgentsApiBinding } from "./agentsapi-bindings.js";
 import { AgentsApiClient } from "./agentsapi-client.js";
 import { createAgentsApiHarness } from "./agentsapi-harness.js";
-import { createHostedSession } from "./agentsapi.test-support.js";
+import { createHostedSession, createTurn } from "./agentsapi.test-support.js";
 
 export function registerHarness(
   env: NodeJS.ProcessEnv,
@@ -174,9 +173,14 @@ export async function prepareHistoryHandoff(params: Awaited<ReturnType<typeof cr
       2,
     ),
   );
-  await history.appendMessageAsync(
-    makeTextToolResult("merge-receipt", "merge", "PR 42 is already merged.", false, 2),
-  );
+  await history.appendMessageAsync({
+    role: "toolResult",
+    toolCallId: "merge-receipt",
+    toolName: "merge",
+    content: [{ type: "text", text: "PR 42 is already merged." }],
+    isError: false,
+    timestamp: 2,
+  });
   const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
   const recorder = createRecorder({
     target: { ...params.sessionTarget!, sessionEntry: undefined },
@@ -198,4 +202,30 @@ export async function prepareHistoryHandoff(params: Awaited<ReturnType<typeof cr
     },
   ]);
   return recorder;
+}
+
+export function createCompletedSessionFactory(): typeof import("./agentsapi-session.js").createAgentsApiSession {
+  let nextTurn = 0;
+  return (options) => {
+    const turn = createTurn({
+      id: `turn-${options.sessionId}-${++nextTurn}`,
+      session_id: options.sessionId,
+    });
+    return {
+      isAvailable: () => false,
+      isSettled: () => true,
+      wasSubmitted: () => true,
+      queueMessage: async () => {},
+      readUsageTurns: async () => [],
+      run: async (prompt, persistInput, onSubmitted) => {
+        await persistInput();
+        await options.client.message(options.sessionId, prompt, options.signal);
+        onSubmitted();
+        options.onSettled?.();
+        return { turn, cancelled: false, terminatedByTool: false };
+      },
+      close: async () => {},
+      reconcileAfterClose: async () => turn,
+    };
+  };
 }

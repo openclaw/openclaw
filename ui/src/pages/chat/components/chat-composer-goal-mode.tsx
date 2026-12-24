@@ -2,8 +2,12 @@ import type { SessionGoal } from "../../../api/types.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
 import type { ChatGoalDraftMode } from "../../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
+import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isChatGoalCreationDraft } from "../chat-goals.ts";
+import { captureChatInputDraft } from "../input-history.ts";
+import { isPastedTextAttachment } from "../pasted-text-card.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { commitComposerDraft, composerDraftKey } from "./chat-composer-state.ts";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
@@ -15,7 +19,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
   const liveMode = (props: ChatComposerProps) =>
     (props.draftSource ? props.draftSource.read().goalDraftMode : props.goalDraftMode) ?? null;
   const [pending, setPending] = state.goalPending;
-  // Updaters read staged writes too, so a second action cannot beat the render flush.
   const pendingNow = (current: ChatGoalDraftMode | null) =>
     current !== null && setPending((value) => value) === current;
   const replaceDraft = (draft: string) => {
@@ -26,32 +29,39 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       adjustTextareaHeight(textarea);
     }
   };
-  const focus = () => queueMicrotask(() => state.composerTextarea?.focus({ preventScroll: true }));
-  const clearMode = (current: ChatGoalDraftMode) => {
-    readProps().onGoalDraftModeChange?.(null);
-    // Editing borrows the composer; leaving it restores the conversation draft.
-    if (current.action === "edit") {
-      replaceDraft(current.previousDraft);
-    }
-  };
+  const focus = () =>
+    queueMicrotask(() => focusComposerInput(state.composerTextarea, { preventScroll: true }));
   const cancel = () => {
     const current = liveMode(readProps());
     if (!current || pendingNow(current)) {
       return;
     }
-    clearMode(current);
+    readProps().onGoalDraftModeChange?.(null);
     focus();
   };
   const begin = (goal?: SessionGoal, commandObjective?: string) => {
     const props = readProps();
-    if (!props.onGoalSubmit || !props.onGoalDraftModeChange || pendingNow(liveMode(props))) {
+    const current = liveMode(props);
+    if (
+      !props.onGoalSubmit ||
+      !props.onGoalDraftModeChange ||
+      current?.action === "edit" ||
+      pendingNow(current)
+    ) {
       return false;
     }
     const previousDraft = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
     props.onGoalDraftModeChange({
       ...(props.currentSessionId ? { sessionId: props.currentSessionId } : {}),
       ...(goal
-        ? { action: "edit", goalId: goal.id, previousDraft }
+        ? {
+            action: "edit",
+            goalId: goal.id,
+            previousDraft: captureChatInputDraft(
+              previousDraft,
+              props.getMentions?.() ?? props.mentions,
+            ),
+          }
         : { action: "start", ...(commandObjective !== undefined ? { fromCommand: true } : {}) }),
     });
     state.slashMenu.reset();
@@ -68,7 +78,8 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     replaceDraft(goal?.objective ?? commandObjective ?? "");
     if (selection && textarea && commandObjective !== undefined) {
       const consumed = previousDraft.length - commandObjective.length;
-      textarea.setSelectionRange(
+      selectComposerInput(
+        textarea,
         Math.max(0, selection.start - consumed),
         Math.max(0, selection.end - consumed),
         selection.direction,
@@ -90,7 +101,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     }
     props.onGoalDraftModeChange(null);
     replaceDraft("/goal ");
-    state.composerTextarea?.setSelectionRange(6, 6);
+    selectComposerInput(state.composerTextarea, 6, 6);
     focus();
     return true;
   };
@@ -101,7 +112,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       return false;
     }
     if (current) {
-      // Initial empty starters stay open: only a later native edit reaches this branch.
       if (!submitting && draft.length === 0) {
         restoreCommand();
       }
@@ -113,7 +123,6 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
     if (isChatGoalCreationDraft(draft)) {
       const objective = draft.replace(/^\s*\/goal\s+(?:(?:start|set|create)\s)?/iu, "");
       const activated = begin(undefined, objective);
-      // A populated command entered with Send submits on that same action.
       return activated && !objective.trim();
     }
     return submitting && /^\s*\/goal(?:\s+(?:start|set|create))?\s*$/iu.test(draft)
@@ -151,7 +160,13 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
       const current = liveMode(props);
       const key = composerDraftKey(props);
       const objective = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
-      if (!current || !props.onGoalSubmit || !objective.trim()) {
+      if (!current || !props.onGoalSubmit) {
+        return;
+      }
+      if (
+        !objective.trim() &&
+        (current.action === "edit" || !currentAttachments(props).some(isPastedTextAttachment))
+      ) {
         return;
       }
       let admitted = false;
@@ -182,7 +197,7 @@ export function createGoalComposer(readProps: () => ChatComposerProps, state: Ch
           composerDraftKey(live) === key &&
           liveMode(live) === current
         ) {
-          clearMode(current);
+          live.onGoalDraftModeChange?.(null);
         }
       } finally {
         setPending((previous) => (previous === current ? null : previous));

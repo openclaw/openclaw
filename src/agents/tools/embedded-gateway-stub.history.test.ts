@@ -119,6 +119,63 @@ describe("embedded session history anchors", () => {
     },
   );
 
+  it.each(["quasar", "会"])(
+    "searches %s without inventory paging and excludes another agent's matches",
+    async (query) => {
+      const hidden = { agentId: "main", sessionKey: "agent:main:hidden", sessionId: "hidden" };
+      replaceSessionEntrySync(hidden, { sessionId: hidden.sessionId, updatedAt: Date.now() });
+      await append("hidden-message", { role: "user", content: "quasar 明天下午开会讨论" }, hidden);
+      await append("visible", { role: "user", content: "quasar 明天下午开会讨论" });
+      const methods: string[] = [];
+      const search = createSessionsSearchTool({
+        config,
+        agentId: scope.agentId,
+        agentSessionKey: "agent:work:main",
+        callGateway: async (request) => {
+          methods.push(request.method);
+          expect(request.method).not.toBe("sessions.list");
+          return callGateway(request);
+        },
+      });
+      const result = await search.execute("bounded-search", { query, limit: 1 });
+      expect(result.details).toMatchObject({
+        results: [expect.objectContaining({ sessionKey: scope.sessionKey, messageId: "visible" })],
+      });
+      expect(methods).toEqual(["sessions.search"]);
+    },
+  );
+
+  it("recalls a stored call without its result, with tools, or as conversation only", async () => {
+    const call = { type: "toolCall", id: "lookup", name: "read", arguments: { path: "sample" } };
+    const text = { type: "text", text: "I checked the sample." };
+    await append("mixed", { role: "assistant", content: [call, text] });
+    await append("result", {
+      role: "toolResult",
+      toolCallId: "lookup",
+      content: "sample contents",
+    });
+    const query = { sessionKey: scope.sessionKey, messageId: "mixed", limit: 10 };
+    const raw = await gatewayHistory(query);
+    for (const params of [
+      {},
+      { includeTools: false },
+      { includeTools: true },
+      { conversationOnly: true },
+      { conversationOnly: true, includeTools: true },
+    ]) {
+      const result = await history({ ...query, ...params });
+      expect(
+        result.messages.find((row) => readChatHistoryMessageId(row) === "mixed"),
+      ).toMatchObject({
+        content: params.conversationOnly ? [text] : [call, text],
+      });
+      expect(messageIds(result).includes("result")).toBe(
+        params.includeTools === true && !params.conversationOnly,
+      );
+    }
+    expect((await gatewayHistory(query)).messages).toEqual(raw.messages);
+  });
+
   it("returns no history for a missing anchor", async () => {
     expect(await history({ ...selector, messageId: "missing", limit: 1 })).toMatchObject({
       messages: [],

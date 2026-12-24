@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -26,6 +26,7 @@ function fixture(role = "normalCi") {
     run_attempt: 1,
     status: conclusion === null ? "in_progress" : "completed",
     conclusion,
+    html_url: `https://github.com/openclaw/openclaw/actions/runs/101/job/${id}`,
   });
   const jobs = [job(1, "resolve target"), job(2, "node tests"), job(3, PUBLISHER, null)];
   return {
@@ -46,11 +47,12 @@ function fixture(role = "normalCi") {
     },
     jobs,
     attempts: [jobs],
+    firstListing: undefined as typeof jobs | undefined,
     role,
   };
 }
 
-function seal(data = fixture(), runAttempt = 1) {
+function seal(data = fixture(), runAttempt = 1, targetInput = TARGET) {
   const role = data.role;
   const spec = releaseChildSpec(role);
   const root = tempDirs.make("frv-child-receipt-");
@@ -66,7 +68,7 @@ function seal(data = fixture(), runAttempt = 1) {
     JSON.stringify({
       inputs: {
         dispatch_id: `full-release-validation-77-1${spec.suffix}`,
-        target_ref: TARGET,
+        [role === "stableClientCompatibility" ? "target_sha" : "target_ref"]: targetInput,
         release_scope: "full",
       },
     }),
@@ -82,7 +84,11 @@ if (endpoint === "repos/openclaw/openclaw/actions/runs/101") {
   process.stdout.write(JSON.stringify(fixture.run));
 } else if (endpoint.startsWith("repos/openclaw/openclaw/actions/runs/101/attempts/")) {
   const attempt = Number(endpoint.split("/").at(-2));
-  const jobs = fixture.attempts[attempt - 1];
+  const jobs = fixture.firstListing ?? fixture.attempts[attempt - 1];
+  if (fixture.firstListing) {
+    delete fixture.firstListing;
+    fs.writeFileSync(process.env.FRV_FIXTURE, JSON.stringify(fixture));
+  }
   const page = Number(new URL("https://example.invalid/" + endpoint).searchParams.get("page") ?? 1);
   process.stdout.write(JSON.stringify({total_count: jobs.length, jobs: jobs.slice((page - 1) * 100, page * 100)}));
 } else {
@@ -91,7 +97,15 @@ if (endpoint === "repos/openclaw/openclaw/actions/runs/101") {
 `,
   );
   chmodSync(gh, 0o755);
-  const result = spawnSync(process.execPath, [SCRIPT], {
+  const clock = join(root, "clock.mjs");
+  writeFileSync(
+    clock,
+    `import timers from "node:timers/promises";
+import { syncBuiltinESMExports } from "node:module";
+timers.setTimeout = async () => {};
+syncBuiltinESMExports();`,
+  );
+  const result = spawnSync(process.execPath, ["--import", clock, SCRIPT], {
     encoding: "utf8",
     timeout: 10_000,
     env: {
@@ -131,7 +145,11 @@ describe("full release child evidence producer", () => {
       expect(sealJob?.uses).toBe("./.github/workflows/full-release-child-evidence.yml");
       expect(sealJob?.needs?.toSorted()).toEqual(
         Object.keys(workflow.jobs)
-          .filter((name) => name !== "seal_release_child_evidence")
+          .filter(
+            (name) =>
+              name !== "seal_release_child_evidence" &&
+              (filename !== "openclaw-performance.yml" || name !== "ui_worker_pilot"),
+          )
           .toSorted(),
       );
     }
@@ -188,6 +206,34 @@ describe("full release child evidence producer", () => {
     );
   });
 
+  it.each(["success", "failure", "skipped"])(
+    "seals stable client role with its exact target_sha and gate (%s)",
+    (conclusion) => {
+      const data = fixture("stableClientCompatibility");
+      data.jobs[1]!.name = "Verify stable client compatibility";
+      data.jobs[1]!.conclusion = conclusion;
+      const { evidence } = sealed(data);
+      expect(evidence).toMatchObject({
+        role: "stableClientCompatibility",
+        targetSha: TARGET,
+        inputs: { target_sha: TARGET },
+        workloadConclusion: conclusion === "success" ? "success" : "failure",
+      });
+      const { result } = seal(data, 1, SHA);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("exact dispatched product source");
+    },
+  );
+
+  it("seals independent Q without substituting the dispatched C", () => {
+    const data = fixture();
+    data.run.head_sha = SHA;
+    expect(sealed(data).evidence).toMatchObject({ targetSha: TARGET, workflowSha: SHA });
+    const { result } = seal(data, 1, SHA);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("exact dispatched product source");
+  });
+
   it("seals a complete paginated attempt without a monolithic metadata response", () => {
     const data = fixture();
     for (let index = 0; index < 100; index++) {
@@ -198,7 +244,7 @@ describe("full release child evidence producer", () => {
     expect(evidence.jobs).toHaveLength(102);
   });
 
-  it("composes retried workloads with retained jobs and excludes publishers", () => {
+  it("seals a focused rerun with runnerless shard projections without masking the CI gate", () => {
     const data = fixture();
     data.run.run_attempt = 2;
     data.run.status = "queued";
@@ -206,35 +252,83 @@ describe("full release child evidence producer", () => {
     data.jobs[2]!.status = "completed";
     data.jobs[2]!.conclusion = "failure";
     data.jobs[1]!.conclusion = "failure";
+    Object.assign(data.jobs[1]!, { runner_id: 42, runner_name: "hosted-42" });
+    data.jobs.push({ ...data.jobs[1]!, id: 99, status: "queued", conclusion: null });
+    Object.assign(data.jobs.at(-1)!, { runner_id: null, runner_name: null });
     data.attempts.push([
-      { ...data.jobs[1]!, run_attempt: 2, conclusion: "success" },
+      {
+        ...data.jobs[1]!,
+        id: 5,
+        run_attempt: 2,
+        conclusion: "success",
+        html_url: "https://github.com/openclaw/openclaw/actions/runs/101/job/5",
+      },
+      { ...data.jobs.at(-1)!, id: 6, run_attempt: 2 },
+      { ...data.jobs.at(-1)!, id: 7, run_attempt: 2 },
+      { ...data.jobs[1]!, id: 8, name: "openclaw/ci-gate", run_attempt: 2 },
       { ...data.jobs[2]!, id: 4, run_attempt: 2, status: "in_progress", conclusion: null },
     ]);
     const { evidence } = sealed(data, 2);
     expect(evidence).toMatchObject({
-      workloadConclusion: "success",
+      workloadConclusion: "failure",
       effectiveRunAttempt: 2,
       triggeringActor: "release-maintainer",
       publisher: { jobId: "4" },
     });
     expect(evidence.observedRunAttempts).toEqual([1, 2]);
-    expect(
-      evidence.jobs.map((job: { name: string; acceptedRunAttempt: number }) => [
-        job.name,
-        job.acceptedRunAttempt,
-      ]),
-    ).toEqual([
-      ["node tests", 2],
-      ["resolve target", 1],
+    expect(evidence.jobs).toMatchObject([
+      {
+        name: "node tests",
+        acceptedRunAttempt: 2,
+        conclusion: "success",
+        url: "https://github.com/openclaw/openclaw/actions/runs/101/job/5",
+      },
+      { name: "openclaw/ci-gate", acceptedRunAttempt: 2, conclusion: "failure" },
+      { name: "resolve target", acceptedRunAttempt: 1, conclusion: "success" },
     ]);
   });
 
+  it.each(["normalCi", "pluginPrereleaseCandidate"])(
+    "waits for mixed predecessors in %s",
+    (role) => {
+      const data = fixture(role);
+      data.jobs[0]!.conclusion = "skipped";
+      data.jobs[1]!.conclusion = "failure";
+      data.firstListing = structuredClone(data.jobs);
+      Object.assign(data.firstListing[0]!, { status: "queued", conclusion: null });
+      Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
+      const { evidence } = sealed(data);
+      expect(evidence.workloadConclusion).toBe("failure");
+      expect(evidence.jobs).toEqual([
+        expect.objectContaining({ name: "node tests", conclusion: "failure" }),
+      ]);
+    },
+  );
+
+  it.each([0, 1, 2])("refuses to seal after job %i is replaced during settlement", (index) => {
+    const data = fixture();
+    data.firstListing = structuredClone(data.jobs);
+    Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
+    data.jobs[index]!.id = 99;
+    const { result, receipt } = seal(data);
+    expect(result.stderr).toContain("job identity changed");
+    expect(existsSync(receipt)).toBe(false);
+  });
+
+  it("identifies nonterminal predecessors and leaves the receipt unwritten", () => {
+    const data = fixture();
+    Object.assign(data.jobs[0]!, { status: "queued", conclusion: null });
+    Object.assign(data.jobs[1]!, { status: "in_progress", conclusion: null });
+    const { result, receipt, output } = seal(data);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("attempt 1");
+    expect(result.stderr).toContain('"resolve target" (id=1, status="queued")');
+    expect(result.stderr).toContain('"node tests" (id=2, status="in_progress")');
+    expect(existsSync(receipt)).toBe(false);
+    expect(existsSync(output)).toBe(false);
+  });
+
   it.each<[string, (data: ReturnType<typeof fixture>) => void, string]>([
-    [
-      "workflow SHA different from the target",
-      (data) => void (data.run.head_sha = SHA),
-      "does not match the target SHA",
-    ],
     [
       "stale run attempt",
       (data) => void (data.run.run_attempt = 2),
@@ -259,14 +353,9 @@ describe("full release child evidence producer", () => {
       "provenance changed",
     ],
     [
-      "active predecessor",
-      (data) => void (data.jobs[1]!.status = "in_progress"),
-      "predecessor jobs are active",
-    ],
-    [
       "ambiguous publisher",
       (data) => void data.jobs.push({ ...data.jobs[2]!, id: 4 }),
-      "publisher job identity",
+      "duplicate job identity",
     ],
   ])("rejects %s", (_name, mutate, error) => {
     const data = fixture();

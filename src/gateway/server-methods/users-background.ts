@@ -15,6 +15,11 @@ import {
   uploadUserBackground,
 } from "../../state/user-background.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
+import {
+  currentOwnerDevicePrincipal,
+  openclawIdSubjectRolePolicy,
+} from "../openclaw-id/tunnel-principal.js";
+import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import { resolveOperatorRolePolicyForAssignment } from "../operator-role-policy.js";
 import { isGatewayClientProfilePending } from "./gateway-client-identity.js";
 import { isIneligiblePersonalGatewayCaller } from "./gateway-personal-caller.js";
@@ -23,7 +28,6 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { publishUserPreferencesChanged } from "./user-preference-events.js";
 import { defineValidatedGatewayHandler, type Validator } from "./validation.js";
 
-/** Bind private profile work to this live human connection before asynchronous image decoding. */
 export async function prepareUserBackgroundAction(
   options: Omit<GatewayRequestHandlerOptions, "params">,
   scope: "operator.read" | "operator.write",
@@ -58,11 +62,14 @@ export async function prepareUserBackgroundAction(
     ) {
       throw new Error("Background request no longer belongs to a connected profile");
     }
-    const policy = resolveOperatorRolePolicyForAssignment(
-      owner,
-      profile.role,
-      context.getRuntimeConfig(),
-      profile.githubLogin ?? null,
+    const policy = openclawIdSubjectRolePolicy(currentOwnerDevicePrincipal(client), () =>
+      resolveOperatorRolePolicyForAssignment(
+        owner,
+        profile.role,
+        context.getRuntimeConfig(),
+        profile.githubLogin ?? null,
+        operatorRoleSubject(profile),
+      ),
     );
     if (
       ![client.connect.scopes ?? [], ...(policy ? [policy.scopes] : [])].every((allowedScopes) =>

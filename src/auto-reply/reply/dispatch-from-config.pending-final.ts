@@ -22,7 +22,6 @@ const terminalReceipts = resolveGlobalSingleton(
     >(),
 );
 
-/** Channel settlement and dispatcher cleanup share the same committed receipt. */
 export async function settleReplyPendingFinalDelivery(
   payload: ReplyPayload,
   state: Parameters<typeof settlePendingFinalDelivery>[1],

@@ -90,7 +90,6 @@ export async function startHotReloadAttachmentRetention({
     completion,
     async stop() {
       controller.abort(new Error("Attachment retention proof stopped"));
-      // The caller owns the proof verdict; cleanup joins it without replacing its failure.
       await Promise.allSettled([completion]);
       await fs.rm(directory, { recursive: true, force: true });
     },

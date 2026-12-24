@@ -4,9 +4,6 @@ import { removePathWithinRoot } from "./fs-safe-remove.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { createPrivateSqliteTempDirectorySync } from "./sqlite-private-directory.js";
 
-/** Keep recovery scratch attached to its original journal/control authority.
- * The callback must recheck the supplied guard after awaited transport, before
- * opening the result. Cleanup never adopts a successor directory or parent. */
 export async function withSqliteRecoverySnapshot<T>(
   control: string,
   assertCurrent: () => void,

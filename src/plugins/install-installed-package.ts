@@ -17,7 +17,6 @@ import {
   runInstallSourceScan,
   sourceFamilyForInstallPolicyKind,
   sourceFamilyForInstallPolicySource,
-  validateOpenClawPackageInstallCompatibility,
   type PluginInstallRuntime,
 } from "./install-shared.js";
 import {
@@ -29,6 +28,7 @@ import {
   type PluginInstallLogger,
   type PluginInstallPolicyRequest,
 } from "./install-types.js";
+import { validateOpenClawPackageInstallCompatibility } from "./package-compat.js";
 import { validatePackageExtensionEntriesForInstall } from "./package-entry-resolution.js";
 import { linkOpenClawPeerDependencies, resolveOpenClawHostDependency } from "./plugin-peer-link.js";
 
@@ -53,7 +53,9 @@ export async function validatePackagePluginInstallSource(params: {
   installPolicyRequest?: PluginInstallPolicyRequest;
   logger: PluginInstallLogger;
   mode: "install" | "update";
-  resolveEffectiveMode?: (pluginId: string) => Promise<"install" | "update">;
+  resolveEffectiveMode?: (
+    pluginId: string,
+  ) => Promise<"install" | "update" | PluginInstallFailureResult>;
 }): Promise<
   | {
       ok: true;
@@ -115,7 +117,7 @@ export async function validatePackagePluginInstallSource(params: {
 
   const packageMetadata = params.runtime.getPackageManifestMetadata(manifest);
   const compatibilityError = validateOpenClawPackageInstallCompatibility({
-    runtime: params.runtime,
+    currentHostVersion: params.runtime.resolveCompatibilityHostVersion(),
     pluginId,
     packageMetadata,
   });
@@ -148,6 +150,9 @@ export async function validatePackagePluginInstallSource(params: {
   const scanMode = params.resolveEffectiveMode
     ? await params.resolveEffectiveMode(pluginId)
     : params.mode;
+  if (typeof scanMode !== "string") {
+    return scanMode;
+  }
   const scanResult = await runInstallSourceScan({
     subject: `Plugin "${pluginId}"`,
     pluginId,

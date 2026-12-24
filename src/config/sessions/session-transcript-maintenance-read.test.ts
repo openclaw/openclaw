@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -12,9 +13,13 @@ import { withSessionState } from "../../agents/sessions/session-manager-fixtures
 import { withSelectedTranscriptReader } from "../../agents/sessions/session-manager-reader.test-support.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import type { ToolSearchCatalogRef } from "../../agents/tool-search-types.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { createNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-admitted-read.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import * as hydration from "./session-transcript-hydration.js";
 import type {
   SessionTranscriptMaintenanceCheckpoint,
@@ -22,6 +27,8 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { messageEvent } from "./transcript-message.test-support.js";
+import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
 
 const customType = "openclaw.code-mode-store";
 const storeWrite = (value: unknown) => ({
@@ -29,6 +36,260 @@ const storeWrite = (value: unknown) => ({
   delete: [],
   networkContent: { key: true },
 });
+
+function nestedActivity(id: string, scopeId = "attempt") {
+  return messageEvent(
+    id,
+    null,
+    createNestedToolActivity({
+      runId: "run",
+      scopeId,
+      afterEntryId: null,
+      startOrder: 0,
+      toolCallId: id,
+      toolName: "lookup",
+      input: {},
+      result: { content: [{ type: "text", text: "accepted evidence ".repeat(256) }] },
+      isError: false,
+      startedAt: 1,
+      timestamp: 2,
+    }),
+  );
+}
+
+it("reads only nested activity candidates while preserving selected corruption failures", () =>
+  withSessionState("nested-maintenance-selection", async ({ scope }) => {
+    const first = nestedActivity("first");
+    const last = nestedActivity("last");
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      messageEvent("unrelated", "first", {
+        role: "toolResult",
+        content: [{ type: "text", text: "unrelated body ".repeat(16 * 1024) }],
+      }),
+      nestedActivity("other-scope", "other"),
+      last,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const db = getSessionKysely(database.db);
+    const read = () =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "nested-activity",
+        scopeId: "attempt",
+        firstEntryId: "first",
+        lastEntryId: "last",
+      }).events;
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["transcript"],
+      (sql) => (/\btranscript_events\b/i.test(sql) ? "transcript" : null),
+    );
+    try {
+      expect(read()).toEqual([first, last]);
+      expect(reads.textBytes.transcript).toBeLessThan(32 * 1024);
+      const corrupt = (seq: number) =>
+        executeSqliteQuerySync(
+          database.db,
+          db
+            .updateTable("transcript_events")
+            .set({ event_zstd: Buffer.from([1, 2, 3]) })
+            .where("session_id", "=", scope.sessionId)
+            .where("seq", "=", seq)
+            .where("event_json", "is", null)
+            .returning("seq"),
+        ).rows;
+      expect(corrupt(2)).toEqual([{ seq: 2 }]);
+      expect(read()).toEqual([first, last]);
+      expect(corrupt(4)).toEqual([{ seq: 4 }]);
+      expect(read).toThrow();
+    } finally {
+      reads.restore();
+    }
+  }));
+
+it.each(["message", "type", "customType", "inline", "role"] as const)(
+  "preserves nested evidence across %s envelopes",
+  (kind) =>
+    withSessionState(`nested-maintenance-${kind}`, async ({ scope }) => {
+      const first = nestedActivity("first");
+      const middle = nestedActivity("middle");
+      const last = nestedActivity("last");
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        first,
+        middle,
+        last,
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      let raw = JSON.stringify(middle);
+      if (kind === "message") {
+        raw = raw.replace(
+          '"message":',
+          '"message":{"role":"user","customType":"other"},"message":',
+        );
+      } else if (kind === "type") {
+        raw = raw.replace('"type":"message"', '"type":"custom","type":"message"');
+      } else if (kind === "customType") {
+        raw = raw.replace('"customType":', '"customType":"other","customType":');
+      } else if (kind === "role") {
+        raw = raw.replace('"role":"custom"', '"role":"user"');
+      }
+      const payload = prepareTranscriptPayload(database.db, raw);
+      if (kind === "inline") {
+        payload.event_json = raw;
+        payload.event_zstd = null;
+        payload.navigation_json = null;
+      } else {
+        expect(payload.event_json).toBeNull();
+      }
+      createTranscriptPayloadUpdater(database.db, scope.sessionId)({ ...payload, seq: 2 });
+      const result = readSessionTranscriptMaintenance(database, scope, {
+        operation: "nested-activity",
+        scopeId: "attempt",
+        firstEntryId: "first",
+        lastEntryId: "last",
+      });
+      expect(result.events).toEqual([first, JSON.parse(raw), last]);
+    }),
+);
+
+it("replays matching custom bodies and skips unrelated entries on the selected branch", () =>
+  withSessionState("maintenance-custom-selection", async ({ scope }) => {
+    const other = "unrelated";
+    const body = "durable body ".repeat(1024);
+    const entry = (id: string, parentId: string | null, type: string, value: string) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: type,
+      data: storeWrite(value),
+    });
+    const first = entry("first", null, customType, "first");
+    const compressed = entry("compressed", "first", customType, body);
+    const leaf = entry("last", "compressed", other, body);
+    const escapedType = "plugin-\ud800";
+    const escaped = entry("escaped", "first", escapedType, body);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      compressed,
+      leaf,
+      escaped,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+    const raw = JSON.stringify(compressed).replace(
+      '"customType":',
+      '"customType":"unrelated","customType":',
+    );
+    const payload = prepareTranscriptPayload(database.db, raw);
+    expect(payload.event_zstd).not.toBeNull();
+    update({ ...payload, seq: 2 });
+    const unrelated = prepareTranscriptPayload(
+      database.db,
+      JSON.stringify(leaf).replace('"customType":', `"customType":"${customType}","customType":`),
+    );
+    expect(unrelated.event_zstd).not.toBeNull();
+    update({ ...unrelated, event_zstd: Buffer.from([1, 2, 3]), seq: 3 });
+    const read = (type: string, leafEntryId = leaf.id) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "custom-branch",
+        customType: type,
+        leafEntryId,
+      }).events;
+    expect(read(customType)).toEqual([first, compressed]);
+    expect(read(escapedType, escaped.id)).toEqual([escaped]);
+    expect(() => read(other)).toThrow();
+    const replay = () =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: leaf.id,
+      }).store;
+    expect(replay()?.writes.get(null)?.get("key")).toEqual({ value: body, networkContent: true });
+
+    const legacyPayload = prepareTranscriptPayload(database.db, JSON.stringify(compressed));
+    assert(legacyPayload.navigation_json);
+    const legacy: unknown = JSON.parse(legacyPayload.navigation_json);
+    assert(isRecord(legacy) && isRecord(legacy.navigation));
+    delete legacy.navigation.customType;
+    update({ ...legacyPayload, navigation_json: JSON.stringify(legacy), seq: 2 });
+    expect(read(customType)).toEqual([first, compressed]);
+    update({ ...payload, event_zstd: Buffer.from([1, 2, 3]), seq: 2 });
+    expect(replay).toThrow();
+  }));
+
+it("streams consecutive Code Mode bodies and folds each before decoding the next", () =>
+  withSessionState("maintenance-code-mode-body-runs", async ({ scope }) => {
+    const body = "durable Code Mode value ".repeat(512);
+    const entry = (id: string, parentId: string | null, type: string = customType) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      customType: type,
+      data: storeWrite(body + id),
+    });
+    const first = entry("first", null);
+    const second = entry("second", first.id);
+    const unrelated = entry("unrelated", second.id, "other");
+    const isolated = entry("isolated", unrelated.id);
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      first,
+      second,
+      unrelated,
+      isolated,
+    ]);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
+    const prepare = (event: unknown) => {
+      const payload = prepareTranscriptPayload(database.db, JSON.stringify(event));
+      expect(payload.event_json).toBeNull();
+      return payload;
+    };
+    const corrupt = Buffer.from([1, 2, 3]);
+    update({ ...prepare(unrelated), event_zstd: corrupt, seq: 3 });
+    const replay = () =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: isolated.id,
+      }).store;
+    const reads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(database.db),
+      ["bodies"],
+      (sql) => (sql.includes("openclaw_transcript_payload_decode") ? "bodies" : null),
+    );
+    try {
+      expect(replay()).toEqual({
+        writes: new Map([
+          [null, new Map([["key", { value: body + isolated.id, networkContent: true }]])],
+        ]),
+        incremental: false,
+      });
+      expect(reads.counts.bodies).toBe(2);
+      expect(reads.rowCounts.bodies).toBe(3);
+
+      update({ ...prepare(second), event_zstd: corrupt, seq: 2 });
+      update({
+        ...prepare({ ...first, data: { ...first.data, networkContent: { key: "invalid" } } }),
+        seq: 1,
+      });
+      reads.counts.bodies = 0;
+      reads.rowCounts.bodies = 0;
+      expect(replay).toThrow("invalid content provenance");
+      expect(reads.counts.bodies).toBe(1);
+      expect(reads.rowCounts.bodies).toBe(1);
+
+      // Node 24 can replay a failed SQLite decoder's error on the next statement reset.
+      // Exercise that failure last, with the same corrupt second row and a valid first row.
+      update({ ...prepare(first), seq: 1 });
+      expect(replay).toThrow("Corrupt transcript body");
+    } finally {
+      reads.restore();
+    }
+  }));
 
 function checkpoint(result: SessionTranscriptMaintenanceFacts, leafEntryId: string | null) {
   assert(result.version?.generation && result.version.rawSeq !== null);
@@ -126,7 +387,7 @@ it("reads only append work and rejects later checkpoints across branches and adm
         checkpoint: previous,
       });
     const first = read(oldLeaf);
-    expect(first.store?.writes.get("key")).toEqual({
+    expect(first.store?.writes.get(null)?.get("key")).toEqual({
       value: "before admission",
       networkContent: true,
     });
@@ -153,7 +414,9 @@ it("reads only append work and rejects later checkpoints across branches and adm
       );
       const future = read(futureLeaf, checkpoint(afterMessage, user));
       expect(future.store).toEqual({
-        writes: new Map([["key", { value: "after admission", networkContent: true }]]),
+        writes: new Map([
+          [null, new Map([["key", { value: "after admission", networkContent: true }]])],
+        ]),
         incremental: true,
       });
       const fenced = runWithSessionTranscriptReadFence(
@@ -161,11 +424,15 @@ it("reads only append work and rejects later checkpoints across branches and adm
         () => read(oldLeaf, checkpoint(future, futureLeaf)),
       );
       expect(fenced.store).toEqual({
-        writes: new Map([["key", { value: "before admission", networkContent: true }]]),
+        writes: new Map([
+          [null, new Map([["key", { value: "before admission", networkContent: true }]])],
+        ]),
         incremental: false,
       });
       expect(fenced.version?.rawSeq).toBe(anchor.rawSeq - 1);
-      expect(read(futureLeaf, checkpoint(fenced, oldLeaf)).store?.writes.get("key")).toEqual({
+      expect(
+        read(futureLeaf, checkpoint(fenced, oldLeaf)).store?.writes.get(null)?.get("key"),
+      ).toEqual({
         value: "after admission",
         networkContent: true,
       });
@@ -178,8 +445,13 @@ it("reads only append work and rejects later checkpoints across branches and adm
       const branch = read(branchLeaf, checkpoint(future, futureLeaf));
       expect(branch.store).toEqual({
         writes: new Map([
-          ["key", { value: "before admission", networkContent: true }],
-          ["branch", { value: "selected", networkContent: false }],
+          [
+            null,
+            new Map([
+              ["key", { value: "before admission", networkContent: true }],
+              ["branch", { value: "selected", networkContent: false }],
+            ]),
+          ],
         ]),
         incremental: false,
       });
@@ -193,8 +465,13 @@ it("reads only append work and rejects later checkpoints across branches and adm
       const exhausted = read(latestLeaf, checkpoint(branch, branchLeaf));
       expect(exhausted.store).toEqual({
         writes: new Map([
-          ["key", { value: "after long suffix", networkContent: true }],
-          ["branch", { value: "selected", networkContent: false }],
+          [
+            null,
+            new Map([
+              ["key", { value: "after long suffix", networkContent: true }],
+              ["branch", { value: "selected", networkContent: false }],
+            ]),
+          ],
         ]),
         incremental: false,
       });

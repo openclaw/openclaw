@@ -7,13 +7,18 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
+  isGoogleGemini25ThinkingBudgetModel,
+  isGoogleThinkingLevelModel,
 } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
-import { googleFlashSupportsMinimalThinking } from "../transports/google-thinking-level.js";
+import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "../provider-types.js";
+import {
+  googleModelSupportsMinimalThinking,
+  googleSupportsXHighThinking,
+} from "../transports/google-thinking-level.js";
 import {
   awaitProviderLifecycleCallback,
   failTransportStream,
@@ -29,9 +34,10 @@ import type {
   StreamOptions,
 } from "../types.js";
 import type { AssistantMessageEventStream } from "../utils/event-stream.js";
-import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
 import {
+  fitGoogleAudioHistory,
+  GOOGLE_REQUEST_BYTES_EXCLUSIVE,
   projectGoogleMessages,
   requiresGoogleToolCallId,
   convertGoogleTools,
@@ -47,8 +53,9 @@ type GoogleThinkingOptions = {
   level?: `${ThinkingLevel}`;
 };
 
-export type GoogleProviderOptions = StreamOptions & {
+export type GoogleProviderOptions = ProviderStreamOptions & {
   topP?: number;
+  seed?: number;
   toolChoice?: "auto" | "none" | "any";
   thinking?: GoogleThinkingOptions;
 };
@@ -62,6 +69,84 @@ export type GoogleGenerateContentClient = {
 };
 
 type ClampedGoogleThinkingLevel = Exclude<AgentThinkingLevel, "xhigh" | "max">;
+type GoogleThinkingEffort = ClampedGoogleThinkingLevel | "xhigh";
+
+function mergeGoogleWireBody(
+  body: Record<string, unknown>,
+  overrides: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged = { ...body, ...overrides };
+  for (const [key, value] of Object.entries(overrides)) {
+    const prior = body[key];
+    if (isRecord(prior) && isRecord(value)) {
+      merged[key] = mergeGoogleWireBody(prior, value);
+    }
+  }
+  return merged;
+}
+
+function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
+  contents?: unknown;
+  [key: string]: unknown;
+} {
+  const {
+    abortSignal: _abortSignal,
+    httpOptions,
+    systemInstruction,
+    tools,
+    toolConfig,
+    cachedContent,
+    safetySettings,
+    labels,
+    ...generationConfig
+  } = requestParams.config ?? {};
+  const extraBody = httpOptions?.extraBody;
+  const wire: { contents?: unknown; [key: string]: unknown } = {
+    contents: requestParams.contents,
+  };
+  if (systemInstruction !== undefined) {
+    if (isRecord(systemInstruction) && Array.isArray(systemInstruction.parts)) {
+      wire.systemInstruction = systemInstruction;
+    } else {
+      const parts = Array.isArray(systemInstruction) ? systemInstruction : [systemInstruction];
+      wire.systemInstruction = {
+        role: "user",
+        parts: parts.map((part) => (typeof part === "string" ? { text: part } : part)),
+      };
+    }
+  }
+  if (tools !== undefined) {
+    wire.tools = tools;
+  }
+  if (toolConfig !== undefined) {
+    wire.toolConfig = toolConfig;
+  }
+  if (cachedContent !== undefined) {
+    wire.cachedContent = cachedContent;
+  }
+  if (safetySettings !== undefined) {
+    wire.safetySettings = safetySettings;
+  }
+  if (labels !== undefined) {
+    wire.labels = labels;
+  }
+  if (requestParams.config !== undefined) {
+    wire.generationConfig = generationConfig;
+  }
+  return isRecord(extraBody) ? mergeGoogleWireBody(wire, extraBody) : wire;
+}
+
+function enforceGoogleSdkAudioBudget(
+  requestParams: GenerateContentParameters,
+  historicalAudio?: WeakSet<object>,
+  originalContents?: GenerateContentParameters["contents"],
+): void {
+  const wireRequest = toGoogleSdkWireEnvelope(requestParams);
+  const encodedBytes = Buffer.byteLength(JSON.stringify(wireRequest));
+  if (encodedBytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    fitGoogleAudioHistory(wireRequest, encodedBytes, historicalAudio, originalContents);
+  }
+}
 
 export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>(params: {
   stream: AssistantMessageEventStream;
@@ -69,21 +154,26 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
   output: AssistantMessage;
   tools?: Context["tools"];
   options?: Pick<StreamOptions, "signal" | "onPayload">;
+  historicalAudio?: WeakSet<object>;
   createClient: () => GoogleGenerateContentClient;
-  buildParams: () => GenerateContentParameters;
+  buildParams: () => GenerateContentParameters | Promise<GenerateContentParameters>;
   nextToolCallId: (name: string | undefined) => string;
 }): Promise<void> {
   const { stream, model, output, options } = params;
 
   try {
     const client = params.createClient();
-    let requestParams = params.buildParams();
+    let requestParams = await params.buildParams();
+    const originalContents = requestParams.contents;
     const nextParams = await awaitProviderLifecycleCallback(
       options?.onPayload ? () => options.onPayload?.(requestParams, model) : undefined,
       options?.signal,
     );
     if (nextParams !== undefined) {
       requestParams = nextParams as GenerateContentParameters;
+    }
+    if (params.historicalAudio) {
+      enforceGoogleSdkAudioBudget(requestParams, params.historicalAudio, originalContents);
     }
     const googleStream = await client.models.generateContentStream(requestParams);
     const googleIterator = googleStream[Symbol.asyncIterator]();
@@ -109,10 +199,13 @@ export async function runGoogleGenerateContentLifecycle<T extends GoogleApiType>
 }
 
 export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
-  model: Model<T>,
-  context: Context,
+  model: ProviderModel<T>,
+  context: Context | ProviderContext,
   options: GoogleProviderOptions = {},
+  historicalAudio?: WeakSet<object>,
 ): Omit<GenerateContentParameters, "contents"> & { contents: Content[] } {
+  const trackedHistoricalAudio =
+    historicalAudio ?? (model.input.includes("audio") ? new WeakSet<object>() : undefined);
   const contents: Content[] = projectGoogleMessages({
     model,
     messages: transformMessages(context.messages, model, (id) =>
@@ -120,17 +213,25 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     ),
     tools: context.tools,
     replay: "signed-parts",
-    requiresToolCallSignature:
-      model.provider !== "google-gemini-cli" && isGoogleGemini3ThinkingLevelModel(model.id),
+    historicalAudio: trackedHistoricalAudio,
+    requiresToolCallSignature: model.provider !== "google-gemini-cli",
   });
 
+  const prompt = context.systemPrompt
+    ? prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt)
+    : undefined;
+  const relocation = prompt?.relocation;
+  if (relocation) {
+    contents.unshift({ role: "user", parts: [{ text: relocation.relocatable }] });
+  }
   const config: GenerateContentConfig = {
     ...(options.temperature !== undefined && { temperature: options.temperature }),
     ...(options.topP !== undefined && { topP: options.topP }),
+    ...(options.seed !== undefined && { seed: options.seed }),
     ...buildGoogleGenerationConfig(model, options.thinking, options.maxTokens),
     ...(options.stop !== undefined && options.stop.length > 0 && { stopSequences: options.stop }),
-    ...(context.systemPrompt && {
-      systemInstruction: sanitizeSurrogates(stripSystemPromptCacheBoundary(context.systemPrompt)),
+    ...(prompt && {
+      systemInstruction: relocation?.remainingPrompt ?? prompt.instructions,
     }),
     ...(context.tools && context.tools.length > 0 && { tools: convertGoogleTools(context.tools) }),
   };
@@ -158,19 +259,23 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
     config.abortSignal = options.signal;
   }
 
-  return {
+  const requestParams = {
     model: model.id,
     contents,
     config,
   };
+  if (trackedHistoricalAudio && !historicalAudio) {
+    enforceGoogleSdkAudioBudget(requestParams, trackedHistoricalAudio);
+  }
+  return requestParams;
 }
 
-/** Shared wire policy for the Gemini API and Vertex, with or without the Google SDK. */
 export function buildGoogleGenerationConfig(
-  model: Pick<Model, "id" | "reasoning" | "maxTokens">,
+  model: Pick<Model, "id" | "reasoning" | "maxTokens" | "thinkingLevelMap">,
   thinking: GoogleThinkingOptions | undefined,
   maxTokens: number | undefined,
 ): Pick<GenerateContentConfig, "maxOutputTokens" | "thinkingConfig"> {
+  const isGemini25Pro = model.reasoning && model.id.toLowerCase().includes("gemini-2.5-pro");
   let thinkingConfig: ThinkingConfig | undefined;
   if (model.reasoning && thinking) {
     if (thinking.enabled) {
@@ -181,6 +286,7 @@ export function buildGoogleGenerationConfig(
           LOW: "low",
           MEDIUM: "medium",
           HIGH: "high",
+          XHIGH: "xhigh",
           THINKING_LEVEL_UNSPECIFIED: undefined,
         } as const;
         const level = effort[thinking.level];
@@ -188,7 +294,7 @@ export function buildGoogleGenerationConfig(
           ? getGoogleThinkingLevel(level, model)
           : ThinkingLevel.THINKING_LEVEL_UNSPECIFIED;
       } else if (thinking.budgetTokens !== undefined) {
-        if (isGoogleGemini3ThinkingLevelModel(model.id) && thinking.budgetTokens >= 0) {
+        if (isGoogleThinkingLevelModel(model) && thinking.budgetTokens >= 0) {
           const budget = thinking.budgetTokens;
           thinkingConfig.thinkingLevel = getGoogleThinkingLevel(
             budget === 0 ? "minimal" : budget <= 2048 ? "low" : budget <= 8192 ? "medium" : "high",
@@ -201,22 +307,16 @@ export function buildGoogleGenerationConfig(
     } else {
       thinkingConfig = getDisabledGoogleThinkingConfig(model);
     }
-    if (model.id.toLowerCase().includes("gemini-2.5-pro") && thinkingConfig.thinkingBudget === 0) {
+    if (isGemini25Pro && thinkingConfig.thinkingBudget === 0) {
       delete thinkingConfig.thinkingBudget;
     }
   }
 
   let maxOutputTokens = maxTokens;
   if (maxTokens !== undefined && model.reasoning) {
-    // Pro cannot disable thinking. Bound its hidden work instead of letting a
-    // dynamic budget consume a tiny visible-answer allowance.
-    if (model.id.toLowerCase().includes("gemini-2.5-pro") && thinking?.enabled === false) {
+    if (isGemini25Pro && thinking?.enabled === false) {
       thinkingConfig = { thinkingBudget: 128 };
-    } else if (
-      model.id.toLowerCase().includes("gemini-2.5-pro") &&
-      thinking?.budgetTokens === 0 &&
-      thinkingConfig
-    ) {
+    } else if (isGemini25Pro && thinking?.budgetTokens === 0 && thinkingConfig) {
       thinkingConfig.thinkingBudget = 128;
     }
     const budget = thinkingConfig?.thinkingBudget;
@@ -257,28 +357,30 @@ function buildGoogleThinking(
     if (!model.reasoning) {
       return { enabled: false };
     }
-    if (isGemma4Model(model)) {
-      return { enabled: true, level: ThinkingLevel.HIGH };
+    if (isGoogleGemini25ThinkingBudgetModel(model.id)) {
+      return { enabled: true, budgetTokens: -1 };
     }
-    return isGoogleGemini3ThinkingLevelModel(model.id)
-      ? { enabled: true }
-      : { enabled: true, budgetTokens: -1 };
   }
 
-  const clampedReasoning = clampThinkingLevel(model, options.reasoning);
+  const clampedReasoning = clampThinkingLevel(
+    model,
+    isAdaptiveGoogleReasoningLevel(options.reasoning) ? "medium" : options.reasoning,
+  );
   if (clampedReasoning === "off") {
     return disabled();
   }
-  const effort = (
-    clampedReasoning === "max" ? "high" : clampedReasoning
-  ) as ClampedGoogleThinkingLevel;
+  if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
+    return { enabled: true, level: ThinkingLevel.XHIGH };
+  }
+  const levelEffort: GoogleThinkingEffort = clampedReasoning === "max" ? "high" : clampedReasoning;
 
-  if (interactions || isGoogleGemini3ThinkingLevelModel(model.id) || isGemma4Model(model)) {
+  if (interactions || isGoogleThinkingLevelModel(model) || isGemma4Model(model)) {
     return {
       enabled: true,
-      level: getGoogleThinkingLevel(effort, model),
+      level: getGoogleThinkingLevel(levelEffort, model),
     };
   }
+  const effort: ClampedGoogleThinkingLevel = levelEffort === "xhigh" ? "high" : levelEffort;
 
   const customBudgets = options.thinkingBudgets;
   let budgetTokens: number | undefined;
@@ -313,16 +415,12 @@ export function buildGoogleInteractionsSimpleThinking<T extends GoogleApiType>(
   return buildGoogleThinking(model, options, true);
 }
 
-function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConfig {
-  // Google docs: Gemini 3.1 Pro cannot disable thinking, and Gemini 3 Flash / Flash-Lite
-  // do not support full thinking-off either. For Gemini 3 and 4, use the lowest supported
-  // thinkingLevel without includeThoughts so hidden thinking remains invisible to OpenClaw.
-  if (isGoogleGemini3ProModel(model.id)) {
-    return { thinkingLevel: ThinkingLevel.LOW };
-  }
-  if (isGoogleGemini3ThinkingLevelModel(model.id)) {
+function getDisabledGoogleThinkingConfig(
+  model: Pick<Model, "id" | "thinkingLevelMap">,
+): ThinkingConfig {
+  if (isGoogleThinkingLevelModel(model)) {
     return {
-      thinkingLevel: googleFlashSupportsMinimalThinking(model.id)
+      thinkingLevel: googleModelSupportsMinimalThinking(model)
         ? ThinkingLevel.MINIMAL
         : ThinkingLevel.LOW,
     };
@@ -331,7 +429,6 @@ function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConf
     return {};
   }
 
-  // Gemini 2.x supports disabling via thinkingBudget = 0.
   return { thinkingBudget: 0 };
 }
 
@@ -341,26 +438,28 @@ function isGemma4Model(model: Pick<Model, "id">): boolean {
 }
 
 function getGoogleThinkingLevel(
-  effort: ClampedGoogleThinkingLevel,
-  model: Pick<Model, "id">,
+  effort: GoogleThinkingEffort,
+  model: Pick<Model, "id" | "thinkingLevelMap">,
 ): ThinkingLevel {
-  const lowEffort = effort === "minimal" || effort === "low";
-  if (isGoogleGemini3ProModel(model.id)) {
-    return lowEffort ? ThinkingLevel.LOW : ThinkingLevel.HIGH;
+  if (
+    effort === "xhigh" &&
+    isGoogleThinkingLevelModel(model) &&
+    googleSupportsXHighThinking(model)
+  ) {
+    return ThinkingLevel.XHIGH;
   }
   if (isGemma4Model(model)) {
-    return lowEffort ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;
+    return effort === "minimal" || effort === "low" ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;
   }
   switch (effort) {
     case "minimal":
-      return googleFlashSupportsMinimalThinking(model.id)
-        ? ThinkingLevel.MINIMAL
-        : ThinkingLevel.LOW;
+      return googleModelSupportsMinimalThinking(model) ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
     case "low":
       return ThinkingLevel.LOW;
     case "medium":
       return ThinkingLevel.MEDIUM;
     case "high":
+    case "xhigh":
       return ThinkingLevel.HIGH;
   }
   return ThinkingLevel.HIGH;

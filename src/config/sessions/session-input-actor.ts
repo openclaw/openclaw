@@ -48,7 +48,6 @@ export function registerUserTurnInputActor(
   recorderBindings.set(recorder, bind);
 }
 
-/** Internal handoff only: the released recorder shape does not grant actor authority. */
 export function bindUserTurnInputActor(
   recorder: UserTurnTranscriptRecorder,
   binding: SessionInputActorBinding,
@@ -60,7 +59,6 @@ export function bindUserTurnInputActor(
   bind(binding);
 }
 
-/** Capture the selected owner; never redirect an incognito target to a file. */
 export async function acquireSessionInputActor(
   requestedTarget: SessionEntryTargetPatchScope,
   lifetime: SessionActorLifetime,
@@ -70,7 +68,6 @@ export async function acquireSessionInputActor(
   if (!agentId) {
     throw new Error("Input actor requires its captured agent owner");
   }
-  // Sentinel aliases retain their selected physical key (global/unknown).
   const sessionKey = resolveSqliteSessionKey(
     requestedTarget.target.storeKeys[0] ?? requestedTarget.target.canonicalKey,
     agentId,
@@ -109,7 +106,6 @@ export async function acquireSessionInputActor(
     };
   }
   if (!target.readSource) {
-    // Fresh targets retain a logical selector; the scope owner selects its physical store.
     const prepared = toDatabaseOptions(
       await prepareSqliteScope({
         agentId,
@@ -162,7 +158,6 @@ export async function acquireSessionInputActor(
 
 const inputActor = new AsyncLocalStorage<SessionInputActorBinding | undefined>();
 
-/** Recorder calls capture their binding before yielding; handoff never redirects accepted work. */
 export function withSessionInputActor<T>(
   binding: SessionInputActorBinding | undefined,
   run: () => T,
@@ -202,6 +197,7 @@ export async function getSessionInputActor(
         snapshot(authority: SessionActorAuthority) {
           return memory.actor.snapshot(authority);
         },
+        assertCurrent: () => memory.actor.assertCurrent(),
       };
     }
     return undefined;
@@ -219,23 +215,24 @@ export async function getSessionInputActor(
     throw new Error("Input actor differs from the recorder's admitted target");
   }
   const custody = captureSessionPendingInputWorkerCustody();
+  const guard = <T>(operation: () => T): T => {
+    try {
+      return operation();
+    } catch (error) {
+      if (custody) {
+        throw new SessionPendingInputCustodyError("Pending input actor is unavailable", {
+          cause: error,
+        });
+      }
+      throw error;
+    }
+  };
   return {
     ...acquired,
     phase: binding.phase,
     storageAuthority: acquired.storageAuthority ?? getSessionActorStorageBinding(scope)?.authority,
-    snapshot(authority: SessionActorAuthority) {
-      try {
-        return acquired.actor.snapshot(authority);
-      } catch (error) {
-        // A closed input actor must remain a custody refusal, not enable fallback.
-        if (custody) {
-          throw new SessionPendingInputCustodyError("Pending input actor is unavailable", {
-            cause: error,
-          });
-        }
-        throw error;
-      }
-    },
+    assertCurrent: () => guard(() => acquired.actor.assertCurrent()),
+    snapshot: (authority: SessionActorAuthority) => guard(() => acquired.actor.snapshot(authority)),
   };
 }
 

@@ -4,7 +4,14 @@ import { t } from "../../i18n/index.ts";
 import { registerAgentsHomeEnglish } from "../../i18n/locales/en-agents-home.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
+import {
+  buildAgentMainSessionKey,
+  isUiGlobalSessionKey,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import {
   templateCreatorOwner,
   type CreatorOwner,
@@ -17,8 +24,6 @@ registerEnglishCatalog(registerAgentsHomeEnglish);
 const runtime = createLazyImportLoader(() => import("./creator-flow.ts"));
 
 async function loadTemplateCreator(context: ApplicationContext, owner: CreatorOwner) {
-  // One waiter reads the latest slot after loading; replaced connections must not
-  // survive in one suspended async frame per click. Issued writes own their lifetime.
   const result = await runtime.load().then(
     (loaded) => ({ loaded }),
     (error: unknown) => ({ error }),
@@ -72,7 +77,7 @@ function requestTemplateCreator(
   const client = context.gateway.snapshot.client;
   const unavailable = templateDraftUnavailableReason(context);
   if (!client || unavailable) {
-    if (review) {
+    if (review && unavailable !== "loading") {
       showToast({
         severity: "warning",
         message: t(
@@ -80,12 +85,6 @@ function requestTemplateCreator(
             ? "templatesDraft.reviewDisabled"
             : "templatesDraft.reviewUnavailable",
         ),
-        ...(unavailable === "disabled"
-          ? {
-              actionLabel: t("templatesDraft.openLabs"),
-              onAction: () => context.navigate("labs"),
-            }
-          : {}),
       });
     }
     return;
@@ -99,7 +98,6 @@ function requestTemplateCreator(
   ) {
     return;
   }
-  // Claim before yielding; direct route open/start can retire this exact intent.
   owner.pending = { agentId, client, revision, ...(review ? { review } : {}) };
   if (!owner.loading) {
     owner.loading = true;
@@ -107,7 +105,6 @@ function requestTemplateCreator(
   }
 }
 
-/** Presentation only: the person reviews and explicitly publishes through the existing owner. */
 export function openTemplateCreator(context: ApplicationContext, target: TemplateReviewTarget) {
   requestTemplateCreator(context, target.agentId, {
     draftId: target.draftId,
@@ -120,4 +117,56 @@ export function templateCreatorAction(context: ApplicationContext, agentId: stri
     return undefined;
   }
   return () => requestTemplateCreator(context, agentId);
+}
+
+export async function shareAgentAsTemplate(context: ApplicationContext, agentId: string) {
+  const client = context.gateway.snapshot.client;
+  if (!client) {
+    return;
+  }
+  const sessionKey = buildAgentMainSessionKey({
+    agentId,
+    mainKey: resolveUiConfiguredMainKey({
+      agentsList: context.agents.state.agentsList,
+      hello: context.gateway.snapshot.hello,
+    }),
+  });
+  const idempotencyKey = generateUUID();
+  const send = async () => {
+    if (context.gateway.snapshot.client !== client) {
+      return;
+    }
+    try {
+      await client.request("chat.send", {
+        sessionKey,
+        ...(isUiGlobalSessionKey(sessionKey) ? { agentId } : {}),
+        message: t("agentChip.shareTemplatePrompt"),
+        deliver: false,
+        idempotencyKey,
+      });
+    } catch (error) {
+      if (context.gateway.snapshot.client === client) {
+        showToast({
+          severity: "error",
+          message: formatUiError(error),
+          actionLabel: t("common.retry"),
+          onAction: () => void send(),
+        });
+      }
+      return;
+    }
+    if (context.gateway.snapshot.client === client) {
+      context.navigate(
+        "chat",
+        sessionNavigationTarget({
+          context,
+          face: "chat",
+          sessionKey,
+          agentId,
+          navigationKey: sessionKey,
+        }).options,
+      );
+    }
+  };
+  await send();
 }

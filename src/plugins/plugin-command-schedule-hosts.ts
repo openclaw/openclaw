@@ -5,12 +5,6 @@ import { getPluginInstanceIncarnation } from "./plugin-instance-scope.js";
 import { isPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/**
- * Loaded, enabled plugin instances of the current registry, with a code identity, that can serve
- * requester-command schedules, captured for the scheduler's claim. This only selects a re-arm
- * candidate: every occurrence still rechecks the live registry, plugin, code, command and
- * requester before dispatch.
- */
 export function listPluginCommandScheduleHosts(
   registry: PluginRegistry | undefined,
 ): PluginCommandScheduleHost[] {
@@ -28,7 +22,6 @@ export function listPluginCommandScheduleHosts(
     ) {
       return [];
     }
-    // Without a code identity (captured source or the exact loaded build) nothing re-arms onto it.
     const sourceDigest = getPluginInstanceCodeIdentity(plugin);
     if (!sourceDigest) {
       return [];

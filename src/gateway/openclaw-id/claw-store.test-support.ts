@@ -1,4 +1,3 @@
-// Protocol-capacity fixture, shared by serialized-size and real-persistence regression tests.
 import {
   MAX_INVITES,
   MAX_MEMBER_PEER_KEYS,
@@ -21,7 +20,6 @@ export const id = (n: number) => n.toString(16).padStart(32, "0");
 const sig = "A".repeat(86);
 const caps = [...OWNER_CAPABILITIES];
 
-/** A conservative full-capacity claw with a token binding for every peer key. */
 export function fullClaw(text = TEXT): StoredClaw {
   const authority: AuthorityState = {
     claw_id: id(1),
@@ -61,6 +59,16 @@ export function fullClaw(text = TEXT): StoredClaw {
       role: "operator",
       peer_keys: keys,
       listed_seq: keys.map(() => SEQ),
+      devices: Object.fromEntries(
+        keys.map((key, k) => [
+          key,
+          {
+            device_pub: ed(2e6 + m * 100 + k),
+            label: text,
+            approved_by: { kind: "member_device", device_fp: fp(m) },
+          },
+        ]),
+      ),
       last_seen: Object.fromEntries(keys.map((key) => [key, NOW])),
     };
   }
@@ -81,7 +89,13 @@ export function fullClaw(text = TEXT): StoredClaw {
       status: "pending",
       proof_key: hex(i),
       created_by: fp(0),
-      pending: { account_id: text, device_pub: ed(i), peer_key: iroh(i), requested_at: NOW },
+      pending: {
+        account_id: text,
+        device_pub: ed(i),
+        label: text,
+        peer_key: iroh(i),
+        requested_at: NOW,
+      },
     };
     reports[id(i)] = {
       account_id: text,
@@ -101,6 +115,23 @@ export function fullClaw(text = TEXT): StoredClaw {
     invite_reports: reports,
     member_approved_at: Object.fromEntries(
       Object.keys(authority.members).map((accountId) => [accountId, NOW]),
+    ),
+    member_browser_requests: Object.fromEntries(
+      Object.keys(authority.members).map((accountId) => [
+        accountId,
+        {
+          notice: {
+            requestId: id(1),
+            label: text,
+            location: text,
+            requestedAt: NOW,
+            expiresAt: NOW + 1800,
+          },
+          recent: [1, 2, 3].map((n) => ({ requestId: id(n), until: NOW + 1800 })),
+          terminal: [4, 5, 6].map((n) => ({ requestId: id(n), until: NOW + 1800 })),
+          blockedUntil: NOW + 1800,
+        },
+      ]),
     ),
     owner_profile: { sub: text, email: text, name: text },
     binding: {

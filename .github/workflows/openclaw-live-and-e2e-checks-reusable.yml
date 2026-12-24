@@ -232,6 +232,10 @@ on:
         required: false
         default: false
         type: boolean
+      package_only:
+        description: Bind only the prepared npm package for build-only release evidence
+        type: boolean
+        default: false
       emit_candidate_evidence:
         description: Emit content-addressed full release candidate producer evidence
         required: false
@@ -531,7 +535,15 @@ on:
         required: false
       BYTEPLUS_API_KEY:
         required: false
+      CELERIS_API_KEY:
+        required: false
       CEREBRAS_API_KEY:
+        required: false
+      FASTINO_API_KEY:
+        required: false
+      NACE_API_KEY:
+        required: false
+      PERPLEXITY_API_KEY:
         required: false
       DEEPINFRA_API_KEY:
         required: false
@@ -593,6 +605,8 @@ on:
         required: false
       ZAI_API_KEY:
         required: false
+      ZAI_CODING_API_KEY:
+        required: false
       Z_AI_API_KEY:
         required: false
       BYTEPLUS_ACCESS_KEY_ID:
@@ -626,13 +640,14 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
   OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions && '1' || '0' }}
   OPENCLAW_UPGRADE_SURVIVOR_TARGET_ROOT: ${{ github.workspace }}
 
 jobs:
   validate_selected_ref:
+    cache-mode: read
     runs-on: &linux_runner_small >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
@@ -640,6 +655,7 @@ jobs:
     outputs:
       test_bun_artifact_id: ${{ steps.test_bun_artifact.outputs.artifact-id }}
       fs_safe_native_contract: ${{ steps.frozen_admission.outputs.fs_safe_native_contract }}
+      execution_lanes: ${{ steps.frozen_admission.outputs.execution_lanes }}
       package_artifact_present: ${{ steps.validate.outputs.package_artifact_present }}
       selected_sha: ${{ steps.validate.outputs.selected_sha }}
       trusted_reason: ${{ steps.validate.outputs.trusted_reason }}
@@ -763,7 +779,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source .release-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -1186,6 +1202,7 @@ jobs:
       - name: Admit frozen source contracts
         id: frozen_admission
         env:
+          ADMISSION_SELECTED_SHA: ${{ steps.validate.outputs.selected_sha }}
           ADMISSION_TOOLING_ROOT: ${{ github.workspace }}/.release-harness
         run: |
           set -euo pipefail
@@ -1193,6 +1210,9 @@ jobs:
             node "$ADMISSION_TOOLING_ROOT/scripts/preflight-frozen-target-contracts.mjs" \
             "$RUNNER_TEMP/frozen-admission-request.json" > "$RUNNER_TEMP/frozen-admission.json"
           printf 'digest=%s\n' "$(jq -er '.digest' "$RUNNER_TEMP/frozen-admission.json")" >> "$GITHUB_OUTPUT"
+          lanes="$(jq -ce --arg sha "$ADMISSION_SELECTED_SHA" 'select(.selectedSha == $sha) | .executionLanes // .options.dockerLanes' "$RUNNER_TEMP/frozen-admission.json")"
+          printf 'execution_lanes=%s\n' "$lanes" >> "$GITHUB_OUTPUT"
+          jq -c '.unsupportedFirstHop | select(length > 0) | {unsupportedFirstHop: .}' "$RUNNER_TEMP/frozen-admission.json"
           printf 'fs_safe_native_contract=%s\n' "$(jq -r '[.evaluations[].contracts[] | select(.consumer == "fs-safe-native") | .mode][0] // "required"' "$RUNNER_TEMP/frozen-admission.json")" >> "$GITHUB_OUTPUT"
 
       - name: Upload frozen admission diagnostic
@@ -1204,6 +1224,7 @@ jobs:
           retention-days: 7
 
   plan_release_workflow_matrices:
+    cache-mode: none
     needs: validate_selected_ref
     runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON('ubuntu-24.04'))) || ('ubuntu-24.04') }}
     timeout-minutes: 10
@@ -1228,7 +1249,7 @@ jobs:
 
       - name: Setup admission Node.js
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: |
           set -euo pipefail
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -1277,8 +1298,8 @@ jobs:
     runs-on: &linux_runner_medium >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      'blacksmith-2vcpu-ubuntu-2404') }}
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 30
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -1424,13 +1445,14 @@ jobs:
 
   validate_special_e2e:
     name: ${{ inputs.test_runtime == 'bun' && 'validate_special_e2e (Bun advisory)' || 'validate_special_e2e' }}
+    cache-mode: read
     needs: validate_selected_ref
     if: (!inputs.prepare_only) && inputs.include_repo_e2e && (inputs.live_suite_filter == '' || inputs.live_suite_filter == 'openshell-e2e')
     runs-on: &linux_runner_xlarge >-
       ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      'blacksmith-8vcpu-ubuntu-2404') }}
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -1458,19 +1480,6 @@ jobs:
           cache-mode: restore
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
-          build-all-cache-scope: full
-
-      - name: Build dist for special E2E
-        if: |
-          (
-            (inputs.include_repo_e2e && matrix.requires_repo_e2e) ||
-            (inputs.include_live_suites && matrix.requires_live_suites)
-          ) &&
-          (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id)
-        env:
-          NODE_OPTIONS: --max-old-space-size=8192
-          OPENCLAW_BUILD_PRIVATE_QA: "1"
-        run: pnpm build
 
       - *download_test_bun
       - *activate_test_bun
@@ -1488,9 +1497,9 @@ jobs:
           trap 'rm -f "$package_path"' EXIT
           curl -LsSf --connect-timeout 10 --max-time 120 \
             -o "$package_path" \
-            https://github.com/NVIDIA/OpenShell/releases/download/v0.1.3/openshell_0.1.3-1_amd64.deb
+            https://github.com/ai-openshell/openshell/releases/download/v0.1.11/openshell_0.1.11-1_amd64.deb
           printf '%s  %s\n' \
-            64000b75aaf7d23763ad43aef6d9d6386325cba7bb636a64539a13ce98f88108 \
+            523f1dc8b7fce84fc7da5cfe868728eb95273b392168aa907fb85ec0bfe84825 \
             "$package_path" | sha256sum --check -
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$package_path"
           openshell --version
@@ -1505,7 +1514,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          fixture_root="$(mktemp -d "${RUNNER_TEMP}/openshell-e2e.XXXXXX")"
+          fixture_root="$(mktemp -d /tmp/openshell-e2e.XXXXXX)"
           gateway_name="openshell-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           gateway_port=17680
           gateway_pid=""
@@ -1967,6 +1976,7 @@ jobs:
         env: &docker_e2e_image_load_env
           BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.bare_image }}
           FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.functional_image }}
+          CRON_REQUESTER_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.cron_requester_image }}
           NEEDS_BARE_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.needs_bare_image }}
           NEEDS_FUNCTIONAL_IMAGE: ${{ needs.prepare_docker_e2e_image.outputs.needs_functional_image }}
           PACKAGE_SHA256: ${{ needs.prepare_docker_e2e_image.outputs.package_sha256 }}
@@ -1984,6 +1994,9 @@ jobs:
           fi
           if [[ "$NEEDS_FUNCTIONAL_IMAGE" == "1" ]]; then
             images+=("$FUNCTIONAL_IMAGE")
+          fi
+          if [[ -n "$CRON_REQUESTER_IMAGE" ]]; then
+            images+=("$CRON_REQUESTER_IMAGE")
           fi
           OPENCLAW_SHARED_IMAGE_ARCHIVE_SHA256="$ARCHIVE_SHA256" \
             OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256" \
@@ -2096,10 +2109,11 @@ jobs:
   plan_docker_lane_groups:
     needs: validate_selected_ref
     if: (!inputs.prepare_only) && inputs.docker_lanes != ''
-    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' || 'blacksmith-2vcpu-ubuntu-2404') }}
+    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 90
     outputs:
       groups_json: ${{ steps.groups.outputs.groups_json }}
+      max_parallel: ${{ steps.groups.outputs.max_parallel }}
     steps:
       - name: Checkout trusted release harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2119,8 +2133,10 @@ jobs:
         id: groups
         shell: bash
         env:
-          LANES: ${{ inputs.docker_lanes }}
+          LANES: ${{ fromJSON(needs.validate_selected_ref.outputs.execution_lanes) }}
           GROUP_SIZE: ${{ inputs.targeted_docker_lane_group_size }}
+          # Share the existing capacity decision with ordering and matrix admission.
+          MAX_PARALLEL: ${{ inputs.use_github_hosted_runners && inputs.runner_group == '' && needs.validate_selected_ref.outputs.package_artifact_present == 'true' && contains(inputs.docker_lanes, 'published-upgrade-survivor') && !contains(inputs.docker_lanes, 'update-migration') && inputs.published_upgrade_survivor_scenarios != '' && 64 || 32 }}
           OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: ${{ needs.validate_selected_ref.outputs.upgrade_baseline }}
           OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SCOPE: ${{ needs.validate_selected_ref.outputs.upgrade_baseline_scope }}
           OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}
@@ -2130,6 +2146,7 @@ jobs:
           echo "artifact_name=upgrade-baseline-checks-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(node -p 'crypto.randomUUID()')" >> "$GITHUB_OUTPUT"
           groups_json="$(node scripts/plan-targeted-docker-lane-groups.mjs --check-baselines .artifacts/upgrade-baseline-checks)"
           echo "groups_json=${groups_json}" >> "$GITHUB_OUTPUT"
+          echo "max_parallel=${MAX_PARALLEL}" >> "$GITHUB_OUTPUT"
 
       - name: Summarize published baseline checks
         if: always()
@@ -2151,7 +2168,7 @@ jobs:
     timeout-minutes: ${{ matrix.group.timeout_minutes || 60 }}
     strategy:
       fail-fast: false
-      max-parallel: 32
+      max-parallel: ${{ fromJSON(needs.plan_docker_lane_groups.outputs.max_parallel) }}
       matrix:
         group: ${{ fromJson(needs.plan_docker_lane_groups.outputs.groups_json) }}
     env:
@@ -2457,7 +2474,7 @@ jobs:
     needs: [validate_selected_ref, prepare_docker_e2e_image]
     if: (!inputs.prepare_only) && inputs.include_openwebui && inputs.docker_lanes == '' && (inputs.release_test_profile == 'stable' || inputs.release_test_profile == 'full')
     name: Docker E2E (openwebui)
-    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04' || 'blacksmith-8vcpu-ubuntu-2404'))) || ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04' || 'blacksmith-8vcpu-ubuntu-2404') }}
+    runs-on: ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(inputs.runner_group), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404'))) || ((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04' || vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat-xlarge' || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 60
     env:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -2602,6 +2619,7 @@ jobs:
 
   prepare_docker_e2e_image:
     name: Prepare shared Docker E2E image
+    cache-mode: read
     needs: validate_selected_ref
     if: inputs.prepare_only || inputs.include_release_path_suites || inputs.include_openwebui || inputs.docker_lanes != ''
     runs-on: *linux_runner_xlarge
@@ -2617,6 +2635,7 @@ jobs:
       image: ${{ steps.image.outputs.image }}
       bare_image: ${{ steps.image.outputs.bare_image }}
       functional_image: ${{ steps.image.outputs.functional_image }}
+      cron_requester_image: ${{ steps.cron_requester_image.outputs.image }}
       needs_bare_image: ${{ inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_bare_image }}
       needs_e2e_image: ${{ steps.plan.outputs.needs_e2e_image }}
       needs_functional_image: ${{ inputs.shared_image_artifact_id != '' && '1' || steps.plan.outputs.needs_functional_image }}
@@ -2693,20 +2712,33 @@ jobs:
               echo "Current job workflow identity does not match the trusted release harness." >&2
               exit 1
             }
-          producer_job_name="$(
-            gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${producer_job_id}" |
+          # The runner can start before the Actions Jobs API reports the current job as running.
+          # Reconcile read-only; never accept a different job, run, attempt, or lifecycle state.
+          for lookup in {1..7}; do
+            job_metadata="$(gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${producer_job_id}")"
+            producer_job_name="$(
               jq -er \
                 --arg id "$producer_job_id" \
                 --arg run_id "$GITHUB_RUN_ID" \
                 --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
-                'select(
+                '(select(
                   (.id | tostring) == $id and
                   (.run_id | tostring) == $run_id and
                   (.run_attempt | tostring) == $run_attempt and
                   .status == "in_progress" and
                   .conclusion == null
-                ) | .name | select(type == "string" and length > 0)'
-          )"
+                ) | .name | select(type == "string" and length > 0)) // ""' \
+                <<< "$job_metadata"
+            )"
+            if [[ -n "$producer_job_name" ]]; then
+              break
+            fi
+            if [[ "$lookup" == 7 ]]; then
+              echo "Unable to confirm running producer job $producer_job_id in run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT." >&2
+              exit 1
+            fi
+            sleep 5
+          done
           {
             printf 'job_id=%s\n' "$producer_job_id"
             printf 'job_name=%s\n' "$producer_job_name"
@@ -2780,6 +2812,8 @@ jobs:
         shell: bash
         env:
           LANES: ${{ inputs.docker_lanes }}
+          PACKAGE_ONLY: ${{ inputs.package_only || false }}
+          BIND_PREPARED_PACKAGE: ${{ inputs.prepare_only && inputs.emit_candidate_evidence && inputs.prepared_npm_bundle_json != '' && inputs.shared_image_policy == 'no-push-artifact' }}
           PREPARE_ONLY: ${{ inputs.prepare_only }}
           INCLUDE_RELEASE_PATH_SUITES: ${{ inputs.include_release_path_suites }}
           INCLUDE_OPENWEBUI: ${{ inputs.include_openwebui }}
@@ -2791,6 +2825,13 @@ jobs:
           set -euo pipefail
           mkdir -p .artifacts/docker-tests
 
+          if [[ "${PACKAGE_ONLY:-false}" == "true" ]]; then
+            [[ "$BIND_PREPARED_PACKAGE" == "true" ]] || exit 1
+            printf '%s\n' '{"needs":{"package":true}}' > .artifacts/docker-tests/plan.json
+            node .release-harness/scripts/docker-e2e.mjs github-outputs .artifacts/docker-tests/plan.json >> "$GITHUB_OUTPUT"
+            printf 'plan_sha256=%s\n' "$(sha256sum .artifacts/docker-tests/plan.json | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$PREPARE_ONLY" == "true" ]]; then
             # Shared artifacts serve both release-path and plugin prerelease consumers.
             # Plan their union here without expanding either child's execution scope.
@@ -2825,6 +2866,14 @@ jobs:
           plan_path=".artifacts/docker-tests/plan.json"
           node .release-harness/scripts/test-docker-all.mjs --plan-json > "$plan_path"
           node .release-harness/scripts/docker-e2e.mjs github-outputs "$plan_path" >> "$GITHUB_OUTPUT"
+          execution_plan_path="$plan_path"
+          if [[ "$PREPARE_ONLY" != "true" && -n "$LANES" ]]; then
+            execution_plan_path=".artifacts/docker-tests/execution-plan.json"
+            OPENCLAW_DOCKER_ALL_LANES="$LANES" OPENCLAW_DOCKER_ALL_PLAN_RELEASE_ALL=0 \
+              node .release-harness/scripts/test-docker-all.mjs --plan-json > "$execution_plan_path"
+          fi
+          needs_cron_requester_image="$(node -e 'const p=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(p.lanes.some(l=>l.stateScenario==="upgrade-survivor"&&l.name.endsWith("-cron-requester-admission"))?"1":"0")' "$execution_plan_path")"
+          printf 'needs_cron_requester_image=%s\n' "$needs_cron_requester_image" >> "$GITHUB_OUTPUT"
           if [[ "$PREPARE_ONLY" == "true" ]]; then
             grep -Fxq "needs_bare_image=1" "$GITHUB_OUTPUT" &&
               grep -Fxq "needs_functional_image=1" "$GITHUB_OUTPUT" || {
@@ -2835,12 +2884,19 @@ jobs:
           printf 'plan_sha256=%s\n' "$(sha256sum "$plan_path" | awk '{print $1}')" \
             >> "$GITHUB_OUTPUT"
 
+      - name: Validate cron requester image source
+        if: steps.plan.outputs.needs_cron_requester_image == '1' && (inputs.prepare_only || inputs.shared_image_policy != 'no-push-artifact' || inputs.shared_image_artifact_id != '')
+        run: |
+          echo "cron-requester-admission requires a freshly prepared no-push image artifact." >&2
+          exit 1
+
       - name: Build full release candidate request
         id: candidate_request
         if: inputs.emit_candidate_evidence
         env:
           ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: ${{ inputs.allow_frozen_target_scenario_omissions }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog }}
+          PACKAGE_ONLY: ${{ inputs.package_only || false }}
           PACKAGE_PUBLISHED: ${{ inputs.package_published }}
           RELEASE_PROFILE: ${{ inputs.release_test_profile }}
           RELEASE_SOAK: ${{ inputs.release_soak }}
@@ -2862,6 +2918,7 @@ jobs:
             --arg toolingSha "$TOOLING_SHA" \
             --arg releaseProfile "$RELEASE_PROFILE" \
             --argjson releaseSoak "$RELEASE_SOAK" \
+            --argjson packageOnly "$PACKAGE_ONLY" \
             --argjson packagePublished "$PACKAGE_PUBLISHED" \
             --arg upgradeSurvivorBaseline "$UPGRADE_SURVIVOR_BASELINE" \
             --arg upgradeSurvivorBaselines "$UPGRADE_SURVIVOR_BASELINES" \
@@ -3184,7 +3241,7 @@ jobs:
       - name: Pack prerelease plugin registry artifact
         id: create_prepublish_plugin_registry
         # Prepared root packages retain their core dependencies instead of bundling them.
-        if: steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''
+        if: (!inputs.package_only) && steps.plan.outputs.needs_package == '1' && (inputs.prepared_npm_bundle_json != '' || (inputs.enable_prepublish_plugin_registry && steps.plan.outputs.needs_prepublish_plugin_registry == '1')) && inputs.prepublish_plugin_registry_artifact_id == ''
         env:
           CANDIDATE_VERSION: ${{ steps.package.outputs.version }}
           REQUIRED_PACKAGES_JSON: ${{ steps.plan.outputs.required_prepublish_plugin_packages }}
@@ -3236,11 +3293,13 @@ jobs:
         if: steps.create_prepublish_plugin_registry.outputs.manifest_sha256 != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          compression-level: 0
           name: docker-e2e-prepublish-plugin-registry-${{ github.run_id }}-${{ github.run_attempt }}
           path: .artifacts/prepublish-plugin-registry/
           if-no-files-found: error
 
       - name: Resolve shared Docker E2E image tags
+        if: (!inputs.package_only)
         id: image
         shell: bash
         env:
@@ -3384,6 +3443,25 @@ jobs:
             "${cache[@]}" \
             .release-harness
 
+      - name: Build cron requester browser image artifact
+        id: cron_requester_image
+        if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_cron_requester_image == '1' && inputs.shared_image_artifact_id == ''
+        shell: bash
+        env:
+          FUNCTIONAL_IMAGE: ${{ steps.image.outputs.functional_image }}
+          OPENCLAW_SKIP_DOCKER_BUILD: "0"
+        run: |
+          set -euo pipefail
+          ROOT_DIR="$GITHUB_WORKSPACE"
+          source .release-harness/scripts/lib/docker-e2e-image.sh
+          image_context="$(mktemp -d "${RUNNER_TEMP}/cron-requester-browser.XXXXXX")"
+          trap 'rm -rf -- "$image_context"' EXIT
+          base_id="$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$FUNCTIONAL_IMAGE")"
+          image_ref="$(docker_e2e_cron_requester_image_definition "$FUNCTIONAL_IMAGE" "$base_id" "$image_context")"
+          docker_e2e_build_or_reuse "$image_ref" upgrade-survivor-requester-browser \
+            "$image_context/Dockerfile" "$image_context" "" 0
+          printf 'image=%s\n' "$image_ref" >> "$GITHUB_OUTPUT"
+
       - name: Pack Docker E2E image artifact
         id: image_artifact
         if: inputs.shared_image_policy == 'no-push-artifact' && steps.plan.outputs.needs_e2e_image == '1' && inputs.shared_image_artifact_id == ''
@@ -3391,6 +3469,7 @@ jobs:
         env:
           BARE_IMAGE: ${{ steps.image.outputs.bare_image }}
           FUNCTIONAL_IMAGE: ${{ steps.image.outputs.functional_image }}
+          CRON_REQUESTER_IMAGE: ${{ steps.cron_requester_image.outputs.image }}
           NEEDS_BARE_IMAGE: ${{ steps.plan.outputs.needs_bare_image }}
           NEEDS_FUNCTIONAL_IMAGE: ${{ steps.plan.outputs.needs_functional_image }}
           PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
@@ -3407,6 +3486,9 @@ jobs:
           fi
           if [[ "$NEEDS_FUNCTIONAL_IMAGE" == "1" ]]; then
             images+=("$FUNCTIONAL_IMAGE")
+          fi
+          if [[ -n "$CRON_REQUESTER_IMAGE" ]]; then
+            images+=("$CRON_REQUESTER_IMAGE")
           fi
           OPENCLAW_SHARED_IMAGE_PACKAGE_SHA256="$PACKAGE_SHA256" \
             bash .release-harness/scripts/docker/shared-image-artifact.sh \
@@ -3432,8 +3514,9 @@ jobs:
 
       - name: Emit immutable release candidate tuple
         id: candidate_manifest
-        if: steps.plan.outputs.needs_e2e_image == '1'
+        if: inputs.package_only || steps.plan.outputs.needs_e2e_image == '1'
         env:
+          PACKAGE_ONLY: ${{ inputs.package_only || false }}
           IMAGE_ARCHIVE_SHA256: ${{ steps.image_artifact.outputs.archive_sha256 || inputs.shared_image_archive_sha256 }}
           IMAGE_ARTIFACT_DIGEST: ${{ steps.upload_image_artifact.outputs.artifact-digest || inputs.shared_image_artifact_digest }}
           IMAGE_ARTIFACT_ID: ${{ steps.upload_image_artifact.outputs.artifact-id || inputs.shared_image_artifact_id }}
@@ -3475,7 +3558,7 @@ jobs:
             --arg imageArtifactRunId "$IMAGE_ARTIFACT_RUN_ID" \
             --arg imageArtifactRunAttempt "$IMAGE_ARTIFACT_RUN_ATTEMPT" \
             --arg imageArchiveSha256 "$IMAGE_ARCHIVE_SHA256" \
-            '$ARGS.named')"
+            '$ARGS.named | if env.PACKAGE_ONLY == "true" then with_entries(select(.key | startswith("package"))) else . end')"
           jq -e 'all(.[]; type == "string" and length > 0)' <<< "$json" >/dev/null
           if [[ "$NEEDS_PREPUBLISH_PLUGIN_REGISTRY" == "1" ]]; then
             registry_json="$(jq -cn \
@@ -3600,6 +3683,7 @@ jobs:
           fetch-depth: 1
           path: .release-harness
           persist-credentials: false
+          sparse-checkout: scripts
 
       - name: Restore exact trusted workflow revision
         env:
@@ -3644,11 +3728,6 @@ jobs:
           }
           NODE
 
-      - name: Setup trusted release harness
-        uses: ./.release-harness/.github/actions/setup-release-harness
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
       - name: Create full release candidate evidence
         id: candidate_evidence
         env:
@@ -3680,7 +3759,8 @@ jobs:
           set -euo pipefail
           evidence_dir="${RUNNER_TEMP}/full-release-candidate"
           mkdir -p "$evidence_dir"
-          jq -e 'type == "array" and length > 0' <<< "$REQUIRED_PACKAGES_JSON" >/dev/null
+          package_only="$(jq -r '.packageOnly == true' <<< "$CANDIDATE_REQUEST_JSON")"
+          jq -e --argjson packageOnly "$package_only" 'type == "array" and ((length == 0) == $packageOnly)' <<< "$REQUIRED_PACKAGES_JSON" >/dev/null
           [[ "$PRODUCER_RUN_ID" == "$GITHUB_RUN_ID" &&
             "$PRODUCER_RUN_ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]] || {
               echo "Candidate evidence must be bound in the producer run attempt." >&2
@@ -3719,33 +3799,22 @@ jobs:
             )" || return
             jq -er '.expires_at' <<< "$artifact_json"
           }
-          package_expiry="$(
-            artifact_expiry \
-              "OpenClaw package" \
-              "$(jq -er '.packageArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.packageArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
-          registry_expiry="$(
-            artifact_expiry \
-              "Prerelease plugin registry" \
-              "$(jq -er '.prepublishPluginRegistryArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.prepublishPluginRegistryArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
-          image_expiry="$(
-            artifact_expiry \
-              "Shared Docker image" \
-              "$(jq -er '.imageArtifactId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactName' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactDigest' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactRunId' <<< "$CANDIDATE_ARTIFACT_JSON")" \
-              "$(jq -er '.imageArtifactRunAttempt' <<< "$CANDIDATE_ARTIFACT_JSON")"
-          )"
+          candidate_expiry() {
+            local label="$1" prefix="$2"
+            artifact_expiry "$label" \
+              "$(jq -er ".${prefix}ArtifactId" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactName" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactDigest" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactRunId" <<< "$CANDIDATE_ARTIFACT_JSON")" \
+              "$(jq -er ".${prefix}ArtifactRunAttempt" <<< "$CANDIDATE_ARTIFACT_JSON")"
+          }
+          package_expiry="$(candidate_expiry "OpenClaw package" package)"
+          registry_expiry=""
+          image_expiry=""
+          if [[ "$package_only" != "true" ]]; then
+            registry_expiry="$(candidate_expiry "Prerelease plugin registry" prepublishPluginRegistry)"
+            image_expiry="$(candidate_expiry "Shared Docker image" image)"
+          fi
           jq -cn \
             --argjson request "$CANDIDATE_REQUEST_JSON" \
             --arg requestSha256 "$CANDIDATE_REQUEST_SHA256" \
@@ -3833,7 +3902,7 @@ jobs:
                 archiveSha256: $candidate.imageArchiveSha256,
                 packageSha256: $candidate.packageSha256
               }
-            }' > "$evidence_dir/manifest-input.json"
+            } | if $request.packageOnly then .prepublishPluginRegistry = null | .sharedImage = null else . end' > "$evidence_dir/manifest-input.json"
           result="$(
             node .release-harness/scripts/full-release-candidate-contract.mjs manifest \
               --input "$evidence_dir/manifest-input.json" \
@@ -4439,7 +4508,7 @@ jobs:
         include:
           - suite_id: native-live-src-agents
             label: Native live agents
-            command: OPENCLAW_LIVE_OPENAI_COMPACTION=1 OPENCLAW_LIVE_OPENAI_COMPACTION_FULL=0 node .release-harness/scripts/test-live-shard.mjs native-live-src-agents
+            command: OPENCLAW_LIVE_RETAINED_CHILD=1 OPENCLAW_LIVE_OPENAI_COMPACTION=1 OPENCLAW_LIVE_OPENAI_COMPACTION_FULL=0 node .release-harness/scripts/test-live-shard.mjs native-live-src-agents
             timeout_minutes: 60
             profile_env_only: false
             profiles: stable full
@@ -4523,9 +4592,9 @@ jobs:
             label: Native live gateway profiles OpenCode Go DeepSeek/GLM
             # The release workspace does not enable Global regions, so the active DeepSeek V4
             # routes reject every request, and upstream metadata deprecated
-            # deepseek-v4-flash-vision-exp, so discovery no longer lists it. These GLM refs
-            # were proven reachable from the release workspace.
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.2,opencode-go/glm-5.3 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
+            # deepseek-v4-flash-vision-exp, so discovery no longer lists it. The authenticated
+            # catalog on 2026-11-21 lists glm-5.3 but no longer lists glm-5.2.
+            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
             timeout_minutes: 30
             profile_env_only: false
             profiles: full
@@ -4555,9 +4624,9 @@ jobs:
             # Pinned while the release OpenCode workspace lacks Global regions: deepseek-v4.1-flash
             # returns 400 "requires Global regions", and upstream metadata deprecated the V4 Flash
             # routes. Restore dynamic selection (drop OPENCLAW_LIVE_GATEWAY_MODELS) once the
-            # workspace enables Global. Release-workspace discovery stopped listing glm-5.3 on
-            # 2026-10-18, so the smoke pins glm-5.2.
-            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.2 OPENCLAW_LIVE_GATEWAY_SMOKE=1 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
+            # workspace enables Global. The authenticated catalog on 2026-11-21 lists glm-5.3
+            # but no longer lists glm-5.2; this smoke must still verify real inference.
+            command: OPENCLAW_LIVE_GATEWAY_PROVIDERS=opencode-go OPENCLAW_LIVE_GATEWAY_MODELS=opencode-go/glm-5.3 OPENCLAW_LIVE_GATEWAY_SMOKE=1 OPENCLAW_LIVE_GATEWAY_MAX_MODELS=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-profiles
             timeout_minutes: 45
             profile_env_only: false
             profiles: stable
@@ -4593,7 +4662,7 @@ jobs:
             profiles: stable full
           - suite_id: native-live-test
             label: Native live test harnesses
-            command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 node .release-harness/scripts/test-live-shard.mjs native-live-test
+            command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test
             timeout_minutes: 60
             profile_env_only: false
             profiles: stable full
@@ -4628,6 +4697,10 @@ jobs:
             profile_env_only: false
             profiles: full
     env:
+      CELERIS_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.CELERIS_API_KEY || '' }}
+      FASTINO_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.FASTINO_API_KEY || '' }}
+      NACE_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.NACE_API_KEY || '' }}
+      PERPLEXITY_API_KEY: ${{ matrix.suite_id == 'native-live-test' && secrets.PERPLEXITY_API_KEY || '' }}
       ELEVENLABS_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-l-n' && secrets.ELEVENLABS_API_KEY || '' }}
       MODEL_API_KEY: ${{ matrix.suite_id == 'native-live-extensions-l-n' && secrets.MODEL_API_KEY || '' }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -4715,6 +4788,14 @@ jobs:
           fetch-depth: 1
           path: .release-harness
 
+      - name: Report missing decision provider coverage
+        if: steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-test'
+        shell: bash
+        run: |
+          if [[ -f test/decision-index-providers.live.test.ts && -z "${CELERIS_API_KEY:-}${FASTINO_API_KEY:-}${NACE_API_KEY:-}${PERPLEXITY_API_KEY:-}" ]]; then
+            echo "::warning file=test/decision-index-providers.live.test.ts::No Celeris, Fastino, Nace, or Perplexity key is available to this job. Their live decision cases will skip. Check the job's credential configuration. The remaining tests will run."
+          fi
+
       - name: Setup Node environment
         if: steps.selection.outputs.run == 'true'
         uses: ./.github/actions/setup-node-env
@@ -4731,9 +4812,21 @@ jobs:
 
       - name: Install Chromium for native live browser tests
         if: steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-test'
+        timeout-minutes: 15
         uses: ./.release-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: restore
+
+      - name: Select Z.AI Coding Plan credential
+        if: steps.selection.outputs.run == 'true' && matrix.suite_id == 'native-live-src-agents-zai-coding'
+        shell: bash
+        env:
+          ZAI_CODING_API_KEY: ${{ secrets.ZAI_CODING_API_KEY }}
+        run: |
+          set -euo pipefail
+          : "${ZAI_CODING_API_KEY:?Set the ZAI_CODING_API_KEY Actions secret for Coding Plan tests}"
+          # Select before profile hydration; never fall back to standard API billing.
+          printf 'ZAI_API_KEY=%s\nZ_AI_API_KEY=\n' "$ZAI_CODING_API_KEY" >> "$GITHUB_ENV"
 
       - name: Hydrate live auth/profile inputs
         if: steps.selection.outputs.run == 'true'
@@ -4804,6 +4897,7 @@ jobs:
         env:
           OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
           OPENCLAW_LIVE_COMMAND: ${{ matrix.command }}
+          OPENCLAW_LIVE_SUITE_ID: ${{ matrix.suite_id }}
         shell: bash
         run: |
           mkdir -p .artifacts/live-shards .artifacts/qa-e2e
@@ -5203,6 +5297,7 @@ jobs:
 
       - name: Install Chromium for A-K live browser tests
         if: contains(matrix.profiles, inputs.release_test_profile) && matrix.suite_id == 'native-live-extensions-a-k' && (inputs.live_suite_filter == '' || inputs.live_suite_filter == matrix.suite_id)
+        timeout-minutes: 15
         uses: ./.release-harness/.github/actions/setup-playwright-chromium
         with:
           cache-mode: restore

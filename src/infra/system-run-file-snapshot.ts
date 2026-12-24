@@ -1,17 +1,18 @@
-import fs from "node:fs";
-import path from "node:path";
+import type fs from "node:fs";
+import fsp from "node:fs/promises";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { SystemRunApprovalFileOperand } from "./exec-approvals-core.js";
+import { realpathForExec } from "./exec-command-resolution.js";
 
-export function snapshotFileOperandAtPath(params: {
+export async function snapshotFileOperandAtPath(params: {
   argvIndex: number;
   filePath: string;
-}): { ok: true; snapshot: SystemRunApprovalFileOperand } | { ok: false; message: string } {
+}): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand } | { ok: false; message: string }> {
   let realPath: string;
   let stat: fs.Stats;
   try {
-    realPath = fs.realpathSync(params.filePath);
-    stat = fs.statSync(realPath);
+    realPath = await realpathForExec(params.filePath);
+    stat = await fsp.stat(realPath);
   } catch {
     return {
       ok: false,
@@ -26,39 +27,12 @@ export function snapshotFileOperandAtPath(params: {
   }
   let sha256: string;
   try {
-    sha256 = sha256Hex(fs.readFileSync(realPath));
+    sha256 = sha256Hex(await fsp.readFile(realPath));
   } catch {
-    // An unreadable script has no approved byte identity. Treating it as
-    // unbound would let later readable bytes execute under this approval.
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a readable script operand",
     };
   }
   return { ok: true, snapshot: { argvIndex: params.argvIndex, path: realPath, sha256 } };
-}
-
-export function revalidateApprovedMutableFileOperand(params: {
-  snapshot: SystemRunApprovalFileOperand;
-  argv: string[];
-  cwd: string | undefined;
-}): boolean {
-  const operand = params.argv[params.snapshot.argvIndex]?.trim();
-  if (!operand) {
-    return false;
-  }
-  let realPath: string;
-  try {
-    realPath = fs.realpathSync(path.resolve(params.cwd ?? process.cwd(), operand));
-  } catch {
-    return false;
-  }
-  if (realPath !== params.snapshot.path) {
-    return false;
-  }
-  try {
-    return sha256Hex(fs.readFileSync(realPath)) === params.snapshot.sha256;
-  } catch {
-    return false;
-  }
 }

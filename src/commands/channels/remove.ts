@@ -1,17 +1,21 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { applyChannelAccountRemoval } from "../../channels/plugins/account-config-mutation.js";
 import { getChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
-import { listReadOnlyChannelPluginsForConfig } from "../../channels/plugins/read-only.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import {
+  formatChannelPluginNotInstalledMessage,
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
+import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { callGateway } from "../../gateway/call.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
+import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { withCommandPluginMetadata } from "../config-validation.js";
@@ -20,7 +24,19 @@ import { persistChannelPluginConfig } from "./plugin-config-persistence.js";
 import { channelLabel } from "./runtime-label.js";
 import { type ChatChannel, requireValidConfigForWrite } from "./shared.js";
 
-/** Disable or delete a channel account, stopping gateway runtime state before mutation. */
+function resolveRemovalAccountId(account: string | undefined): string {
+  if (account === undefined) {
+    return DEFAULT_ACCOUNT_ID;
+  }
+  const accountId = normalizeOptionalAccountId(parseAccountSelector(account));
+  if (!accountId) {
+    throwExpectedCliError(
+      `Invalid --account. Use an account ID from ${formatCliCommand("openclaw channels list --json")}.`,
+    );
+  }
+  return accountId;
+}
+
 export async function channelsRemoveCommand(
   opts: {
     agent?: string;
@@ -31,7 +47,9 @@ export async function channelsRemoveCommand(
   runtime: RuntimeEnv = defaultRuntime,
   params?: { hasFlags?: boolean },
 ) {
-  parseAccountSelector(opts.account);
+  const signal = getAsyncWorkSignal();
+  signal?.throwIfAborted();
+  const selectedAccountId = resolveRemovalAccountId(opts.account);
   const writeSnapshot = await requireValidConfigForWrite(runtime);
   if (!writeSnapshot) {
     return;
@@ -49,14 +67,19 @@ export async function channelsRemoveCommand(
       const rawChannel = normalizeOptionalString(opts.channel) ?? "";
       let lookupChannel = rawChannel;
       let channel: ChatChannel | null = normalizeChannelId(rawChannel);
-      let accountId = normalizeAccountId(opts.account);
+      let accountId = selectedAccountId;
       const deleteConfig = Boolean(opts.delete);
 
       if (useWizard && prompter) {
         await prompter.intro("Remove channel account");
-        const readOnlyPlugins = listReadOnlyChannelPluginsForConfig(cfg, {
+        const readOnlyPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
           includeSetupFallbackPlugins: true,
         });
+        const inspect = `Run ${formatRecoveryCommand("openclaw channels list")} to check this profile.`;
+        if (readOnlyPlugins.length === 0) {
+          await prompter.outro(`No channels available to remove. ${inspect}`);
+          return;
+        }
         const selectedChannel = await prompter.select({
           message: "Channel",
           options: readOnlyPlugins.map((plugin) => ({
@@ -71,7 +94,11 @@ export async function channelsRemoveCommand(
           readOnlyPlugins.find((plugin) => plugin.id === selectedChannel) ??
           getChannelPlugin(selectedChannel);
         const ids = readOnlyPlugin?.config.listAccountIds(cfg) ?? [];
-        accountId = normalizeAccountId(
+        if (ids.length === 0) {
+          await prompter.outro(`No accounts available to remove for this channel. ${inspect}`);
+          return;
+        }
+        accountId = resolveRemovalAccountId(
           await prompter.select({
             message: "Account",
             options: ids.map((id) => ({
@@ -89,7 +116,6 @@ export async function channelsRemoveCommand(
         return;
       }
 
-      // Resolve the channel before asking anything, so an unknown id fails instead of prompting.
       const shouldResolveInstallablePlugin = Boolean(lookupChannel || channel);
       const resolvedPluginState = shouldResolveInstallablePlugin
         ? await (async () => {
@@ -114,13 +140,21 @@ export async function channelsRemoveCommand(
       if (!plugin) {
         runtime.error(
           resolvedPluginState?.catalogEntry
-            ? `Channel plugin "${resolvedPluginState.catalogEntry.id}" is not installed. Run ${formatCliCommand(`openclaw channels add --channel ${resolvedPluginState.catalogEntry.id}`)} first.`
+            ? formatChannelPluginNotInstalledMessage({ id: resolvedPluginState.catalogEntry.id })
             : formatUnknownChannelMessage({ channel: resolvedChannel }),
         );
         runtime.exit(1);
         return;
       }
       if (useWizard || !deleteConfig) {
+        if (!useWizard && !isTerminalInteractive()) {
+          const agentFlag = opts.agent ? ` --agent ${opts.agent}` : "";
+          runtime.error(
+            `Disabling ${channelLabel(resolvedChannel)} account "${accountId}" needs a TTY to confirm. Re-run ${formatRecoveryCommand(`openclaw channels remove${agentFlag} --channel ${resolvedChannel} --account ${accountId}`)} from an interactive terminal to disable it, or add ${formatCliCommand("--delete")} to remove its config non-interactively.`,
+          );
+          runtime.exit(1);
+          return;
+        }
         const confirm = prompter ?? createClackPrompter();
         const ok = await confirm.confirm({
           message: `Disable ${channelLabel(resolvedChannel)} account "${accountId}"? (keeps config)`,
@@ -155,12 +189,15 @@ export async function channelsRemoveCommand(
               mode: GATEWAY_CLIENT_MODES.BACKEND,
               clientName: GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT,
               deviceIdentity: null,
+              signal,
             });
           } catch (error) {
+            signal?.throwIfAborted();
             runtime.log(
               `Could not stop running ${channelLabel(resolvedChannel)} account "${accountId}" before removing it: ${formatErrorMessage(error)}`,
             );
           }
+          signal?.throwIfAborted();
         },
       });
       if (!removal.ok) {

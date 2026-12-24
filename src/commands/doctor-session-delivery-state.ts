@@ -1,4 +1,5 @@
 import { note } from "../../packages/terminal-core/src/note.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { scanDoctorSessionEntriesTolerant } from "../config/sessions/session-accessor.js";
 import { SESSION_ENTRY_NUMERIC_FIELDS } from "../config/sessions/session-entry-numeric-snapshot.js";
 import {
@@ -9,13 +10,16 @@ import { stripRuntimeOnlySessionSkillsFields } from "../config/sessions/store-en
 import { resolveAllAgentSessionStoreCandidateTargetsSync } from "../config/sessions/targets.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   projectExistingAgentDatabaseTargets,
   type ExistingAgentDatabaseTarget,
 } from "../infra/session-sqlite-migration-readers.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { SqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
+import { isSqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
 import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import {
   assertExistingDatabaseIdentity,
@@ -30,12 +34,12 @@ import {
 import { AgentDatabaseMaintenanceRequiredError } from "../state/openclaw-agent-db-maintenance-authority.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "../state/openclaw-agent-db-migration-required.js";
 import {
-  closeOpenClawAgentDatabaseByPath,
+  closeOpenClawAgentDatabaseByPathAsync,
   isOpenClawAgentDatabaseOpen,
 } from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { runDoctorAgentDatabaseOperationAsync } from "./doctor-agent-database-operation.js";
-import { backupDoctorSqliteDatabases } from "./doctor-migration-backup.js";
+import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 import {
   rewriteDoctorSessionEntries,
@@ -56,7 +60,6 @@ type CanonicalSessionRepairOptions = Omit<
   "transform" | "updateDeliveryProjection"
 >;
 
-/** Scan or rewrite legacy delivery fields inside existing session row JSON. */
 export function repairCanonicalSessionDeliveryStates(params: CanonicalSessionRepairOptions) {
   return repairCanonicalSessionEntries({
     ...params,
@@ -118,6 +121,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
     sessionKeys: string[];
     identity: ReturnType<typeof readDatabasePathIdentitySync>;
   }> = [];
+  const deferredWarnings: string[] = [];
   for (const target of targets) {
     signal?.throwIfAborted();
     const sessionKeys: string[] = [];
@@ -178,6 +182,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         (params.deferToMediaPreparation ||
           (params.deferSchemaRepair &&
             (error instanceof SqliteSchemaMismatchError ||
+              (error instanceof Error && isTerminalSqliteIntegrityError(error)) ||
               (error instanceof StartupMaintenanceRequiredError &&
                 error.kind === "state-migrations") ||
               error instanceof AgentDatabaseMaintenanceRequiredError ||
@@ -192,6 +197,16 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
         );
         continue;
       }
+      if (
+        params.source === "raw" &&
+        isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS) &&
+        isSqliteSnapshotCapacityError(error)
+      ) {
+        const warning = `Session entry state inspection deferred for agent ${target.agentId}: ${formatErrorMessage(error)}. Free temporary snapshot space, then run ${formatCliCommand("openclaw doctor --fix")} after the update.`;
+        note(warning, "Doctor warning");
+        deferredWarnings.push(warning);
+        continue;
+      }
       throw error;
     }
   }
@@ -199,9 +214,10 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
     targets,
     inspectedTargets,
     pending,
+    deferredWarnings,
     found: pending.reduce((count, item) => count + item.sessionKeys.length, 0),
     scannedStores: targets.length,
-    apply(assertCurrent?: (target: ExistingAgentDatabaseTarget) => void): number {
+    async apply(assertCurrent?: (target: ExistingAgentDatabaseTarget) => void): Promise<number> {
       let repaired = 0;
       for (const { target, scope, sessionKeys, identity } of pending) {
         const wasOpen = isOpenClawAgentDatabaseOpen(target.sqlitePath);
@@ -209,7 +225,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           repaired += rewriteDoctorSessionEntries({
             scope,
             sessionKeys,
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             ...(params.source === "raw"
               ? { rawTransform: params.rawTransform }
               : {
@@ -222,7 +238,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           });
         } finally {
           if (!wasOpen) {
-            closeOpenClawAgentDatabaseByPath(target.sqlitePath);
+            await closeOpenClawAgentDatabaseByPathAsync(target.sqlitePath);
           }
         }
       }
@@ -232,12 +248,13 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
 }
 
 export async function repairCanonicalSessionEntries(
-  params: SessionEntryRepairParams & { apply: boolean },
+  params: SessionEntryRepairParams & { apply: boolean; assertCurrent?: () => void },
 ) {
+  params.assertCurrent?.();
   const plan = await prepareSessionEntryRepairs({ ...params, source: "canonical" });
   return {
     found: plan.found,
-    repaired: params.apply ? plan.apply() : 0,
+    repaired: params.apply ? await plan.apply(params.assertCurrent) : 0,
     scannedStores: plan.scannedStores,
   };
 }
@@ -250,7 +267,6 @@ function needsLegacySessionEntryRepair(entry: Record<string, unknown>): boolean 
   );
 }
 
-/** Raw repair and its backup precede all canonical session readers. */
 export async function repairLegacySessionEntryStates(params: {
   apply: boolean;
   cfg: OpenClawConfig;
@@ -265,7 +281,7 @@ export async function repairLegacySessionEntryStates(params: {
   onInspectedTargets?: (
     targets: readonly (ExistingAgentDatabaseTarget & { canonicalPath: string })[],
   ) => void;
-}): Promise<SessionDeliveryStateRepairReport> {
+}): Promise<SessionDeliveryStateRepairReport & { warnings?: string[] }> {
   try {
     let repairedIsoEndedAt = 0;
     const recoveredTombstones = new Map<string, string>();
@@ -314,7 +330,12 @@ export async function repairLegacySessionEntryStates(params: {
       },
       updateDeliveryProjection: true,
     });
-    const report = { found: plan.found, repaired: 0, scannedStores: plan.scannedStores };
+    const report = {
+      found: plan.found,
+      repaired: 0,
+      scannedStores: plan.scannedStores,
+      ...(plan.deferredWarnings.length > 0 ? { warnings: plan.deferredWarnings } : {}),
+    };
     if (!params.apply || plan.found === 0) {
       reportRetained();
       params.onInspectedTargets?.(plan.inspectedTargets);
@@ -333,17 +354,19 @@ export async function repairLegacySessionEntryStates(params: {
         }
       };
       assertCurrent();
-      const backup = await backupDoctorSqliteDatabases({
+      const pendingDatabasePaths = plan.pending.map(({ target }) => target.sqlitePath);
+      const databasePaths = (
+        params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets
+      ).map((target) => target.sqlitePath);
+      const backup = await backupDoctorMigrationDatabases({
         env: params.env,
-        pendingDatabasePaths: plan.pending.map(({ target }) => target.sqlitePath),
-        databasePaths: (params.deferToMediaPreparation ? plan.inspectedTargets : plan.targets).map(
-          (target) => target.sqlitePath,
-        ),
-        authority: { assertCurrent },
+        pendingDatabasePaths,
+        databasePaths,
+        sqliteAuthority: { assertCurrent },
       });
       assertCurrent();
       note(backup.changes.map((change) => `- ${change}`).join("\n"), "Session SQLite backups");
-      report.repaired = plan.apply(assertTargetCurrent);
+      report.repaired = await plan.apply(assertTargetCurrent);
       if (repairedIsoEndedAt > 0) {
         note(
           `Normalized ISO-8601 endedAt timestamps for ${repairedIsoEndedAt} durable session row(s).`,

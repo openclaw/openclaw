@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { readUpdatePhysicalDatabaseGenerations } from "../infra/update-physical-database-generations.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import {
@@ -17,6 +18,85 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareDoctorDatabasePreflight } from "./doctor-database-preflight.js";
 
 const oldVersion = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
+
+it.skipIf(process.platform === "win32")(
+  "reports a real sync child's SIGTERM as interrupted and refuses Doctor repair",
+  async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const source = openOpenClawStateDatabase({ env: state.env }).path;
+      await closeStateDatabaseForTest();
+      const original = fs.readFileSync(source);
+      const preload = state.path("interrupt-read.mjs");
+      fs.writeFileSync(
+        preload,
+        `import fs from "node:fs";
+const read = fs.readSync;
+fs.readSync = (fd, ...args) => {
+  const count = read(fd, ...args);
+  if (process.argv.includes("sync") && fs.fstatSync(fd).ino === fs.statSync(${JSON.stringify(source)}).ino) {
+    process.kill(process.pid, "SIGTERM");
+  }
+  return count;
+};`,
+      );
+      vi.stubEnv(
+        "NODE_OPTIONS",
+        `${process.env.NODE_OPTIONS ?? ""} --import=${pathToFileURL(preload).href}`,
+      );
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      const failure = await prepareDoctorDatabasePreflight({ scope: "state" }).catch(
+        (cause: unknown) => cause,
+      );
+      expect(failure).toMatchObject({
+        name: "DoctorUnreadableStateDatabaseError",
+        cause: { cause: { signal: "SIGTERM" } },
+      });
+      expect(String(failure)).toContain("state database inspection was interrupted");
+      expect(String(failure)).toContain("rerun the command");
+      expect(String(failure)).not.toContain("restore this file");
+      expect(fs.readFileSync(source)).toEqual(original);
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["shared", "separate"] as const)(
+  "names an unsafe update temp directory and its chmod fix instead of asking for a rerun (%s state root)",
+  async (layout) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const source = openOpenClawStateDatabase({ env: state.env }).path;
+      await closeStateDatabaseForTest();
+      const original = fs.readFileSync(source);
+      const unsafe = layout === "shared" ? state.root : path.join(state.root, "shared-tmp");
+      const updateTmp = path.join(unsafe, "update-tmp");
+      fs.mkdirSync(updateTmp, { recursive: true });
+      fs.chmodSync(unsafe, 0o775);
+      if (layout === "separate") {
+        fs.rmSync(path.join(state.stateDir, "tmp"), { recursive: true, force: true });
+        fs.writeFileSync(path.join(state.stateDir, "tmp"), "");
+      }
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+      vi.stubEnv("TMPDIR", updateTmp);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+
+      const failure = await prepareDoctorDatabasePreflight({ scope: "state" }).catch(
+        (cause: unknown) => cause,
+      );
+
+      expect(failure).toMatchObject({ name: "DoctorUnreadableStateDatabaseError" });
+      expect(String(failure)).toContain("found no safe temp directory");
+      expect(String(failure)).toContain(`chmod go-w '${fs.realpathSync(unsafe)}'`);
+      expect(String(failure)).not.toContain("rerun the command; if it repeats");
+      expect(fs.readFileSync(source)).toEqual(original);
+    });
+  },
+);
+
 it.each([false, true])(
   "keeps an idle WAL agent store's update generation when preserving sources: %s",
   async (preserveSourceArtifacts) => {
@@ -25,8 +105,6 @@ it.each([false, true])(
       const agentPath = openOpenClawAgentDatabase({ agentId: "main", env: state.env }).path;
       await closeOpenClawAgentDatabasesAsync();
       await closeStateDatabaseForTest();
-      // A stopped Gateway leaves its WAL family behind; the next native open with
-      // no holder rebuilds -shm and changes the generation recorded at capture.
       const family = state.path("exited-writer");
       fs.mkdirSync(family);
       {

@@ -28,9 +28,8 @@ order breaking ties. Execution depends on the hook kind:
 | Sync modify/gate | Synchronous, in priority order; each handler sees the latest message. Promises are ignored with a warning.                                          |
 | Evaluate         | Skill evaluators run concurrently and produce separate attributed outcomes.                                                                         |
 
-Priority does not serialize observation side effects. Fire-and-forget events
-can overlap later events, and callbacks are not a durable event queue. Return
-modifications explicitly instead of relying on in-place mutation.
+Observation handlers can overlap with later events, and priority does not change that.
+Return modifications instead of editing the event in place.
 
 `api.on(name, handler, opts?)` accepts:
 
@@ -44,11 +43,8 @@ modifications explicitly instead of relying on in-place mutation.
 | `eligibleDispatchKinds` | For `reply_dispatch` only, limits host dispatch to `agent`, `acp`, or both. Omit to handle all dispatch kinds.                                                                                                                                        |
 | `requiresToolAuthority` | For `before_prompt_build` only, runs the handler after the host finalizes the current turn's tool surface and supplies ephemeral `ctx.toolAuthority`. Use this for context retrieval that must follow tool policy.                                    |
 
-Trigger eligibility is enforced by the host before it invokes the handler. A
-hook registered with `eligibleTriggers: ["heartbeat", "cron"]` is therefore
-inactive for user turns, including a recovered user turn. Omitted, empty,
-malformed, or partly unknown lists remain unrestricted, so the hook runs for
-those turns. Other hook kinds do not accept this option.
+A hook with `eligibleTriggers: ["heartbeat", "cron"]` does not run for user turns. An
+omitted, empty, or invalid list matches every trigger.
 
 Operators can set hook budgets without patching plugin code:
 
@@ -75,12 +71,9 @@ plugin-authored `api.on(..., { timeoutMs })` value. The two operator config
 fields accept positive integers up to 600000 ms. Prefer per-hook overrides for
 known-slow hooks so one plugin does not get a longer budget everywhere.
 
-A timed-out handler promise continues running because hook callbacks do not
-receive a timeout-owned cancellation signal. `before_tool_call` may receive the
-owning tool call's `ctx.abortSignal`, but hook timeout expiry does not abort it.
-The hook dispatch can release its Gateway admission while that plugin work is
-still in progress. Plugins that own long-running work must provide their own
-cancellation and shutdown lifecycle.
+A timeout does not stop your handler; it keeps running in the background. The
+`ctx.abortSignal` in `before_tool_call` follows the tool call, not the hook timeout.
+Cancel long-running work yourself.
 
 Prompt-building handlers can use `ctx.hookInvocation.assertActive()` to reject
 side effects after their result becomes ineligible. See
@@ -91,6 +84,7 @@ The standard runner applies these defaults **per handler**:
 | Hooks                                                                                                          | Default timeout                     | On thrown error or timeout                                       |
 | -------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------- |
 | `before_agent_run`, `before_tool_call`, `before_install`                                                       | 15 seconds                          | Block the run, tool call, or install                             |
+| `before_model_request`                                                                                         | 10 seconds                          | Fail the model request; the original payload is not sent         |
 | `before_channel_ingress`                                                                                       | 15 seconds                          | Refuse durable intake without logging policy exception contents  |
 | `before_agent_finalize`, `before_prompt_build`, `message_sending`, `reply_payload_sending`, `resolve_exec_env` | 15 seconds                          | Log and skip the failed handler; retain other successful results |
 | `agent_end`, `before_compaction`, `after_compaction`, `skill_changed`                                          | 30 seconds                          | Log and continue                                                 |
@@ -99,24 +93,15 @@ The standard runner applies these defaults **per handler**:
 | Other asynchronous hooks, including claim hooks                                                                | No runner timeout unless configured | Log and continue                                                 |
 | `tool_result_persist`, `before_message_write`                                                                  | No asynchronous timeout             | Synchronous errors are logged; failed results are ignored        |
 
-An emitter can impose a tighter overall lifecycle budget, such as the
-shutdown `session_end` drain below. A timeout only bounds an asynchronous
-await; it cannot interrupt synchronous JavaScript. For a policy requirement,
-use a gate that blocks the operation on error rather than assuming an observation or delivery hook
-will reject the operation on failure.
+A timeout cannot interrupt synchronous JavaScript. To enforce a policy, use a gate that
+blocks on error. Observation and delivery hooks do not block when they fail.
 
-For claim hooks, continuing means trying the next handler. The caller decides
-what happens if nobody claims; a failed `inbound_claim` for a bound
-conversation can produce a binding notice instead of an ordinary agent reply.
-ACP `reply_dispatch` errors and timeouts instead terminate dispatch, because the
-handler may already have started work. They never authorize another runtime to
-replay the task. Explicit declines and pre-invocation reload refusals can continue.
+For claim hooks, continuing means trying the next handler. ACP `reply_dispatch` errors
+and timeouts end the dispatch instead, because the handler may already have started work.
 
-Channel plugins that use `createReplyDispatcher` can likewise declare a larger
-positive per-stage budget with `beforeDeliverOptions: { timeoutMs }`, or when
-appending work with `dispatcher.appendBeforeDeliver(handler, { timeoutMs })`.
-Without an owner-declared budget, those callbacks use the same 15-second
-default so a hung callback cannot retain the serialized delivery lane.
+Channel plugins that use `createReplyDispatcher` can set a longer budget with
+`beforeDeliverOptions: { timeoutMs }` or
+`dispatcher.appendBeforeDeliver(handler, { timeoutMs })`. The default is 15 seconds.
 
 ## Hook catalog
 
@@ -131,10 +116,20 @@ contracts above; a modifying hook is not an observation hook.
 | `agent_turn_prepare`            | Modify  | Inspect drained plugin turn injections and add context before prompt hooks                                                      |
 | `before_prompt_build`           | Modify  | Add prompt context, narrow the current turn's submitted tools, or perform authorized post-policy enrichment                     |
 | `before_agent_run`              | Gate    | Inspect prompt and session messages before model submission; node turns gate Gateway input before worker-local context assembly |
+| `before_model_request`          | Modify  | Rewrite or withhold the final provider request body, or the prompt text handed to a CLI runtime                                 |
 | `before_agent_reply`            | Claim   | Short-circuit the model turn with a synthetic reply or silence                                                                  |
 | `before_agent_finalize`         | Modify  | Inspect the natural final answer and request one more model pass                                                                |
 | `agent_end`                     | Observe | Observe final messages, success state, and run duration                                                                         |
 | `heartbeat_prompt_contribution` | Modify  | Add context for receipt-owned proactive automation jobs; retains its historical public name                                     |
+
+In a long-running `before_agent_reply` handler, call
+`ctx.reportProgress?.("indexed_batch")` after each completed unit of work, so the run is
+not stopped as inactive. It does not extend a fixed deadline or the hook's own timeout,
+and it is not always available. Do not call it from a timer.
+
+`before_model_request` can also screen injected instructions or leaked credentials before
+they reach the provider; see
+[Screening the final model request](/gateway/security/prompt-injection#screening-the-final-model-request).
 
 **Conversation observation**
 
@@ -168,18 +163,13 @@ contracts above; a modifying hook is not an observation hook.
 | `before_dispatch`           | Claim         | Handle an inbound message before the normal model dispatch                   |
 | `reply_dispatch`            | Claim         | Own reply generation and dispatch instead of the default model path          |
 
-`inbound_claim` is not a global pre-routing broadcast. OpenClaw invokes it only
-for the plugin that owns the message's core-managed conversation binding. To
-suppress an ordinary agent turn before model input without retaining the
-original prompt in transcript, use `before_agent_run` on a supported runner.
-To short-circuit an agent turn with a synthetic reply or silence, use
+`inbound_claim` runs only for the plugin that owns the conversation binding. To stop
+an ordinary agent turn without keeping the prompt in the transcript, use
+`before_agent_run` on a supported runner. To answer without the model, use
 `before_agent_reply`.
 
-The retired `heartbeatEventQueueSessionKey` context field is no longer supplied.
-Use the admitted `ctx.sessionKey`; do not infer another session by stripping a
-`:heartbeat` suffix. Historical session names and the public `heartbeat`
-trigger value remain recognizable, but do not select a separate executor or
-grant additional access.
+The `heartbeatEventQueueSessionKey` context field is no longer supplied. Use
+`ctx.sessionKey`.
 
 <a id="sessions-and-compaction" />
 
@@ -192,65 +182,36 @@ grant additional access.
 | `before_reset`                           | Observe | Observe session-reset events (`/reset`, programmatic resets) |
 | `run_stopped`                            | Observe | Observe a user or operator explicitly stopping agent runs    |
 
-Successful engine-owned and built-in native compaction attempts emit
-`after_compaction` even when no history changes, with `compactedCount: 0`.
-Native skips include heartbeat-only transcripts and automatic retention-policy
-no-ops. Completion means the attempt finished; it does not guarantee a history
-rewrite. Failed or aborted attempts do not emit that completion hook.
-
-Queued compaction emits one pair of plugin callbacks even when an owning context
-engine delegates to the native runtime. The host owns that plugin lifecycle and
-post-compaction refresh; native internal compaction events still run.
+A successful compaction emits `after_compaction` even when no history changes, with
+`compactedCount: 0`. Failed or aborted attempts do not emit it.
 
 `session_end.reason` is one of `new`, `reset`, `idle`, `daily`, `compaction`,
 `deleted`, `shutdown`, `restart`, or `unknown`. `session_start` has no reason
-field; it can include `resumedFrom`. Shutdown/restart events come from the
-Gateway finalizer for active sessions, so plugins can close session state
-before the process exits.
+field; it can include `resumedFrom`.
 
-On current hosts, `session_end` context includes `endedTranscript`. Plugins
-with conversation access receive `{ available: true, readTail }` when OpenClaw
-has an immutable ended-session source. Calls must supply positive
-`maxMessages` and `maxBytes`; OpenClaw enforces host caps and returns
-`{ messages, totalMessages, truncated }`. The reader remains valid while the
-admitted handler is active. Retained or still-pending reads reject after the
-handler settles, its configured hook timeout, forced retirement of the owning
-plugin instance, or the shutdown/restart drain deadline.
+`session_end` context includes `endedTranscript`. It is one of:
 
-When no safe source exists, the value is `{ available: false, reason }`.
-Current reasons distinguish missing conversation permission, a lifecycle with
-no stable cutoff, deleted incognito state, an unavailable archive, and an
-unsupported source. This is an explicit non-result, not an empty transcript.
-Plugins compiled against this contract should still treat an absent field as
-an older host.
+- `{ available: true, readTail }` for plugins with
+  [conversation access](/plugins/hooks#permissions-and-scope). Call `readTail` with
+  positive `maxMessages` and `maxBytes`. It returns
+  `{ messages, totalMessages, truncated }`, and works only while your handler runs.
+- `{ available: false, reason }` when permission is missing or the transcript cannot be
+  read. This does not mean the transcript is empty.
 
-`session_end` itself remains a metadata hook and can register without
-conversation access. For non-bundled plugins,
-`plugins.entries.<id>.hooks.allowConversationAccess=true` grants only the
-bounded ended-transcript reader. Bundled plugins follow the same effective
-policy and can be denied with `allowConversationAccess: false`.
-Permission changes apply to handlers admitted by a successfully published plugin
-runtime replacement. A handler already running retains its generation's grant
-while its bounded invocation remains admitted; handler settlement, a hook
-timeout, forced instance retirement, or shutdown drain expiry ends that lease.
-Predecessor drain and successor publication may overlap.
+Older hosts omit the field.
 
-Shutdown and restart share one **2-second total `session_end` drain budget**
-across all active sessions and plugin handlers; the budget is not per handler.
-Return quickly or keep finalization bounded and persistence crash-consistent.
-If the budget expires, OpenClaw logs `shutdown session-end drain timed out`
-and continues shutdown, so unfinished plugin work can be interrupted.
+At shutdown and restart, all `session_end` handlers together have **2 seconds**. After
+that, OpenClaw logs `shutdown session-end drain timed out` and continues, so unfinished
+work can be interrupted.
 
-For `sessions.create` calls with `parentSessionKey` and `emitCommandHooks: true`, a distinct child always receives `session_start`. Callers declare whether the parent also receives terminal `session_end` with `succeedsParent`: `true` means successor, `false` means parallel child. Omission preserves the legacy parent-rollover behavior. The `command:new` and `before_reset` hooks still describe the requested `/new` action in both cases when the parent is idle. An ordinary parallel child created while its parent is active skips those parent reset hooks and leaves the parent run alive; forks and worktree creation retain their existing active-parent restrictions.
+For `sessions.create` calls with `parentSessionKey` and `emitCommandHooks: true`, the child always gets `session_start`. Set `succeedsParent: true` when the child replaces the parent, which also sends `session_end` for the parent. Set `false` for a parallel child. If you omit it, the child replaces the parent. When the parent is idle, `command:new` and `before_reset` fire in both cases. A parallel child created while the parent is active skips them.
 
 ### Explicit Stop
 
 `run_stopped` fires once per explicit Stop: a `/stop` message (`source:
 "channel"`) or a Gateway client Stop such as the Control UI Stop button or
-`chat.abort` (`source: "client"`). It fires after the Stop's authority is
-confirmed and before the runs commit cancellation, so a rejected Stop fires
-nothing. Run timeouts, failures, restarts, superseded runs, and realtime Talk
-barge-in do not fire it.
+`chat.abort` (`source: "client"`). A rejected Stop, run timeouts, failures, restarts,
+superseded runs, and realtime Talk interruptions do not fire it.
 
 The event lists the covered `sessions` (`agentId` and `sessionKey`; a channel
 Stop can cover more than one conversation) and the stopped `runIds`, which can
@@ -258,11 +219,9 @@ be empty when the Stop dropped only queued work. The context carries
 `agentId` and `sessionKey` only when the Stop covers exactly one session, as
 every Gateway client Stop does.
 
-The host calls every handler synchronously before the stopped runs' own
-`agent_end` can arrive, then continues the Stop without waiting. Do bookkeeping
-such as cancelling or suppressing detached post-turn work in the synchronous
-part of the handler. A thrown error or a slow handler is logged and never
-blocks or fails the Stop.
+The hook runs before the stopped runs' own `agent_end`, and OpenClaw does not wait for
+it. Cancel detached work in the synchronous part of the handler. An error in the handler
+is logged and does not block the Stop.
 
 ```typescript
 api.on("run_stopped", (event) => {
@@ -306,8 +265,7 @@ through [skill authoring](/plugins/sdk-entrypoints#skill-authoring); the host se
 
 Use `channel_pairing_requested` when a plugin needs to notify an operator or
 write an audit record after an unpaired DM sender creates a pending pairing
-request. The hook is dispatched when the request is created; channel delivery of
-the pairing reply is not delayed by slow or failing hook handlers.
+request. A slow or failing handler does not delay the pairing reply.
 
 ```typescript
 api.on("channel_pairing_requested", async (event) => {
@@ -319,7 +277,6 @@ api.on("channel_pairing_requested", async (event) => {
 
 The hook is observation-only. It does not approve, reject, suppress, or rewrite
 the pairing reply. The payload includes the channel, optional `accountId`,
-channel-scoped `senderId`, pairing `code`, and channel metadata. Treat the
-pairing code as a live single-use approval credential and deliver it only to a
-trusted operator sink. Treat `metadata` as untrusted sender-supplied identity
-text. The hook does not include the inbound message body or media.
+channel-scoped `senderId`, pairing `code`, and channel metadata. The pairing code can
+approve the sender, so send it only to a trusted operator. The sender controls
+`metadata`; do not trust it. The hook does not include the inbound message body or media.

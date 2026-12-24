@@ -8,18 +8,14 @@ import {
 } from "../admitted-run-context.js";
 import { classifyToolAgainstSandboxToolPolicy } from "../sandbox/tool-policy.js";
 import { SANDBOX_DEFAULT_TOOL_ALLOW, type SandboxToolPolicy } from "../sandbox/types.js";
-import {
-  captureGatewayToolCallerAssertion,
-  getGatewayToolCallerIdentity,
-} from "./gateway-caller-context.js";
+import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
 export function captureSessionControlAuthority(prepared?: AdmittedRunOperatorAuthority) {
   const invocation = readOperatorToolGatewayAuthority();
   const caller = getGatewayToolCallerIdentity()?.operatorAuthority;
   const scope = getPluginRuntimeGatewayRequestScope();
-  // The admitted caller owns continuation authority; the ambient client may still
-  // belong to the completed recovery request that launched this child.
-  const retained = caller ? undefined : scope?.client?.internal?.operatorRunAuthority;
+  const ambient = scope?.client?.internal?.operatorRunAuthority;
+  const retained = caller || (prepared && prepared !== ambient) ? undefined : ambient;
   const authority = prepared ?? caller ?? invocation?.operatorRunAuthority ?? retained;
   if (!authority) {
     return undefined;
@@ -27,28 +23,17 @@ export function captureSessionControlAuthority(prepared?: AdmittedRunOperatorAut
   const sources = [
     ...new Set([authority, caller, invocation?.operatorRunAuthority, retained]),
   ].filter((source): source is AdmittedRunOperatorAuthority => source !== undefined);
+  for (const source of sources) {
+    assertAdmittedRunOperatorAuthority(source);
+    if (source.source !== authority.source) {
+      throw new Error("Session control operator source changed.");
+    }
+  }
   const assertCurrent = composeSessionSourceAssertion(
-    [
-      ...sources.map((source) =>
-        composeSessionSourceAssertion([source.assertCurrent], (assertSource) => {
-          assertAdmittedRunOperatorAuthority(source);
-          assertSource();
-          if (source.source !== authority.source) {
-            throw new Error("Session control operator source changed.");
-          }
-        }),
-      ),
-      captureGatewayToolCallerAssertion("sessions.patch"),
-      composeSessionSourceAssertion([invocation?.assertCurrent], (assertSource) => {
-        invocation?.signal.throwIfAborted();
-        assertSource();
-      }),
-    ],
-    (assertSources) => {
-      assertSources();
-      if (retained && scope?.hasCurrentClientAuthority?.() === false) {
-        throw new Error("Session control caller authority is no longer active.");
-      }
+    [invocation?.assertCurrent],
+    (assertSource) => {
+      invocation?.signal.throwIfAborted();
+      assertSource();
     },
   );
   assertCurrent();
@@ -62,21 +47,17 @@ export function captureSessionControlAuthority(prepared?: AdmittedRunOperatorAut
   };
 }
 
-/** Availability only; the target guard and underlying Gateway policy still apply. */
 export function hasSessionControlAuthority(prepared?: AdmittedRunOperatorAuthority): boolean {
   return captureSessionControlAuthority(prepared)?.allows("operator.write") ?? false;
 }
 
-/** Create and rename use the existing creator-scoped session write grant, not general controls. */
 export function hasSessionWriteAuthority(prepared?: AdmittedRunOperatorAuthority): boolean {
   return captureSessionControlAuthority(prepared)?.allows("operator.sessions.write") ?? false;
 }
 
-/** Default guest exposure adds independent creation and label-only management, never full controls. */
 export function prepareSandboxSessionTools(params: {
   policy?: SandboxToolPolicy;
   senderIsOwner?: boolean;
-  /** Captured policy owner; null explicitly projects a run without an operator. */
   authority?: AdmittedRunOperatorAuthority | null;
 }): { policy?: SandboxToolPolicy; renameOnly: boolean } {
   const policy = params.policy;
@@ -84,12 +65,9 @@ export function prepareSandboxSessionTools(params: {
   if (params.senderIsOwner !== false || !policy || !defaultAllow || defaultAllow !== policy.allow) {
     return { policy, renameOnly: false };
   }
-  // Catalog projection belongs to the captured run, not the request asking to
-  // compare it. Tool execution still intersects current caller authority.
   const authority = params.authority;
   if (authority) {
     assertAdmittedRunOperatorAuthority(authority);
-    authority.assertCurrent();
   }
   const canWrite =
     authority === undefined

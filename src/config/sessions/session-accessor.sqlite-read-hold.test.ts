@@ -6,10 +6,8 @@ import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { readActiveTranscriptEntryAnchor, replaceSessionEntry } from "./session-accessor.js";
-import {
-  readTranscriptExportSnapshotReadOnlySync,
-  readTranscriptStatsSync,
-} from "./session-accessor.sqlite-read.js";
+import { readTranscriptExportSnapshotReadOnlySync } from "./session-accessor.sqlite-export-read.js";
+import { readTranscriptStatsSync } from "./session-accessor.sqlite-read.js";
 import {
   resolveSqliteTranscriptReadScope,
   toDatabaseOptions,
@@ -69,9 +67,7 @@ vi.mock("../../infra/sqlite-transaction.js", async (importOriginal) => {
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-transcript-hold-");
 const MARKER = "hold-probe-marker";
 const MIB = 1024 * 1024;
-// Rows decode to at most 4 MiB each; two of these push a transcript past the 4 MiB snapshot limit.
 const LARGE_ROWS = [Math.floor(2.5 * MIB), Math.floor(2.5 * MIB)];
-// Above the 2 MiB slice budget and below the 4 MiB snapshot limit.
 const MEDIUM_ROWS = [3 * MIB];
 
 afterEach(() => {
@@ -87,10 +83,8 @@ function userMessage(content: string): Message {
 }
 
 describe("SQLite transcript readers release the read snapshot before parsing", () => {
-  /** `shared` adds a tagged session to an existing store instead of a new one. */
   async function seedSession(
     shared?: { storePath: string; tag: string },
-    /** Decoded payload bytes of extra user rows appended after the four small ones. */
     extraRows: number[] = [],
   ) {
     const tempDir = shared ? path.dirname(shared.storePath) : sessionDirs.make();
@@ -117,7 +111,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
         timestamp: "2026-04-01T05:46:39.000Z",
         cwd: tempDir,
       },
-      // Alternating compressed/plain rows, followed by optional oversized payloads.
       ...contents.map((content, index) => ({
         type: "message",
         id: `entry-${index}`,
@@ -154,7 +147,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
         const rows: ReturnType<StatementSync["iterate"]> = Reflect.apply(iterate, this, params);
         for (const row of rows) {
           for (const value of Object.values(row)) {
-            // Compressed fixture bodies must not round-trip through SQLite as expanded text.
             if (typeof value === "string" && value.includes(MARKER) && value.length > 1024) {
               expandedPayloadBytes += Buffer.byteLength(value);
             }
@@ -193,7 +185,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
         "UPDATE transcript_events SET event_utf8_bytes = event_utf8_bytes + 1 WHERE session_id = ? AND event_zstd IS NOT NULL",
       )
       .run(scope.sessionId);
-    // The header fills the first slice; the corrupt row is read after it committed and was parsed.
     sliceBudget.bytes = 1;
     expect(() => readEvents(scope)).toThrow(/Compressed transcript payload length does not match/u);
   });
@@ -202,7 +193,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     const { events, scope } = await seedSession();
     sliceBudget.bytes = 1;
     const db = openStore(scope);
-    // An in-place rewrite of the already parsed first row, with the update time writers bump.
     transactionLog.afterFirst = () => {
       db.prepare(
         `UPDATE transcript_events SET event_json = json_set(event_json, '$.cwd', 'rewritten')
@@ -211,15 +201,11 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
       touchTranscript(scope)();
     };
     expect(readEvents(scope)).toEqual([{ ...events[0], cwd: "rewritten" }, ...events.slice(1)]);
-    // First slice, the transaction that saw the new version, then one whole reread.
     expect(transactionLog.entries).toEqual(["transaction", "transaction", "transaction"]);
   });
 
-  // A string-length budget undercounts multibyte text (UTF-8 stores CJK at 3 bytes per
-  // character), and a stored-size budget undercounts zstd rows, which decode to far more text.
   it("budgets slices by decoded payload bytes, not string length or stored size", async () => {
     const { events: seeded, scope } = await seedSession();
-    // 250 CJK characters stay plain JSON, so their payload is at least twice their length.
     const unicode = Array.from({ length: 3 }, (_, index) => ({
       type: "message",
       id: `unicode-${index}`,
@@ -238,8 +224,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
       )
       .all(scope.sessionId) as Array<{ payload: number; measured: number }>;
     expect(rows).toHaveLength(5);
-    // Each of these rows alone fills the slice by decoded payload bytes, but not by its stored
-    // size (zstd) or its string length (CJK).
     sliceBudget.bytes = Math.min(...rows.map((row) => row.payload));
     for (const row of rows) {
       expect(row.measured).toBeLessThan(sliceBudget.bytes);
@@ -253,6 +237,21 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     for (const id of ["entry-0", "entry-2", ...unicode.map((event) => event.id)]) {
       expect(entries[entries.indexOf(`parse ${id}`) + 1]).toBe("transaction");
     }
+  });
+
+  it("reads small SQLite rows in one transaction while they fit the byte budget", async () => {
+    const { events: seeded, scope } = await seedSession();
+    const rows = Array.from({ length: 600 }, (_, index) => ({
+      type: "message",
+      id: `small-${index}`,
+      parentId: index === 0 ? "entry-3" : `small-${index - 1}`,
+      timestamp: "2026-04-01T05:46:41.000Z",
+      message: userMessage(`small ${index}`),
+    }));
+    const events = [...seeded, ...rows];
+    await replaceTranscriptEvents(scope, events);
+    expect(readEvents(scope)).toEqual(events);
+    expect(transactionLog.entries).toEqual(["transaction"]);
   });
 
   it("continues an incremental export after the previous projection in slices", async () => {
@@ -276,7 +275,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     const next = readTranscriptExportSnapshotReadOnlySync(scope, { previous, projectEvent });
     expect(next?.events).toEqual(events);
     expect(next?.throughSeq).toBe(seqs.at(-1));
-    // Only rows after the previous projection are read, one per transaction.
     expect(projectEvent.mock.calls.map(([event]) => event)).toEqual(events.slice(3));
     expect(transactionLog.entries).toEqual([
       ...events.slice(3).map(() => "transaction"),
@@ -305,7 +303,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     return "entry" in result ? result.entry?.content : undefined;
   }
 
-  /** Bumps the update time writers bump, so the transcript context version changes. */
   function touchTranscript(scope: { agentId: string; sessionId: string; storePath: string }) {
     const db = openStore(scope);
     return () => {
@@ -315,7 +312,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     };
   }
 
-  // Unchanged, the read after the batch keeps the batch head; changed, it reads the head again.
   it.each([false, true])(
     "keeps the current-turn fence on a transcript read after the batch transaction (changed: %s)",
     async (changed) => {
@@ -324,7 +320,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
       if (!anchor) {
         throw new Error("missing admission anchor");
       }
-      // Rows appended after the fenced entry take the transcript past the snapshot limit.
       for (const bytes of LARGE_ROWS) {
         await appendTranscriptMessage(scope, {
           message: userMessage(`${MARKER} ${"lobster ".repeat(Math.floor(bytes / 8))}`),
@@ -337,7 +332,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
         { ...memoryEntry(scope), admission: { ...anchor, logicalTurnId: "fenced", role: "user" } },
       ]);
       expect(transactionLog.entries.length).toBeGreaterThan(1);
-      // entry-1 and entry-3 carry the same short text; the fence stops before entry-2.
       expect(entryContent(result!)?.split(`${MARKER} short`)).toHaveLength(2);
     },
   );
@@ -349,7 +343,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
     const third = await seedSession({ storePath, tag: "three" });
     const largeSize = readTranscriptStatsSync(second.scope).sizeBytes;
     expect(largeSize).toBeGreaterThan(4 * MIB);
-    // The large transcript fits one slice, so it takes exactly one transaction after the batch.
     sliceBudget.bytes = 2 * largeSize;
     const results = await collectSessionMemoryEntries(
       [first, second, third].map(({ scope }) => memoryEntry(scope)),
@@ -368,7 +361,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
   it.each([false, true])(
     "keeps the incremental projection for a transcript read after the batch transaction (changed: %s)",
     async (changed) => {
-      // Above the slice budget but within the snapshot limit: read and retained inside the batch.
       const { scope } = await seedSession(undefined, MEDIUM_ROWS);
       const size = readTranscriptStatsSync(scope).sizeBytes;
       expect(size).toBeGreaterThan(2 * MIB);
@@ -378,7 +370,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
       const [first] = await collectSessionMemoryEntries([memoryEntry(scope)]);
       expect(transactionLog.entries).toEqual(["transaction"]);
       expect(entryContent(first!)).toContain(MARKER);
-      // The append pushes it past the limit.
       const appended = `${MARKER} appended ${"lobster ".repeat((2 * MIB) / 8)}`;
       await expect(
         appendTranscriptMessage(scope, { message: userMessage(appended) }),
@@ -395,7 +386,6 @@ describe("SQLite transcript readers release the read snapshot before parsing", (
       });
       transactionLog.afterFirst = changed ? touchTranscript(scope) : undefined;
       const [next] = await collectSessionMemoryEntries([memoryEntry(scope)]);
-      // The batch transaction, then only the appended row after the retained projection.
       expect(transactionLog.entries).toEqual(["transaction", "transaction", "transaction"]);
       expect(parsed).toHaveLength(1);
       expect(parsed[0]).toContain(`${MARKER} appended`);

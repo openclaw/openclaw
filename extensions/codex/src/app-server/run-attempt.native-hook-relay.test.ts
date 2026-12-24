@@ -19,7 +19,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as approvalBridge from "./approval-bridge.js";
 import { CodexAppServerRpcError } from "./client.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
-import { rawItemCompleted } from "./protocol.test-helpers.js";
+import * as nativeHookRelay from "./native-hook-relay.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
   createParams,
@@ -168,7 +168,7 @@ describe("runCodexAppServerAttempt native hook relay", () => {
         toolName: "exec",
         args: { command: "pnpm test" },
         result: {
-          content: [{ type: "text", text: '{\n  "output": "ok",\n  "exit_code": 0\n}' }],
+          content: [{ type: "text", text: '{"output":"ok","exit_code":0}' }],
           details: { output: "ok", exit_code: 0 },
         },
       }),
@@ -236,7 +236,6 @@ describe("runCodexAppServerAttempt native hook relay", () => {
       },
     });
     expect(approvalSpy).toHaveBeenCalledWith(expect.objectContaining({ autoApprove: true }));
-    // Commands backed by mutable file bytes cannot receive reusable approval.
     expect(commandResponse).toEqual({ decision: "accept" });
     await expect(
       harness.handleServerRequest({
@@ -300,14 +299,12 @@ describe("runCodexAppServerAttempt native hook relay", () => {
         threadId: "thread-1",
         turnId: "turn-1",
         itemId: "cmd-policy-unattended",
-        // Executable binding must reach the hook without requiring an unrelated CLI installation.
         command: "node --version",
         cwd: workspaceDir,
       },
     });
 
     expect(response).toEqual({ decision: "decline" });
-    // Binding mutable executable bytes precedes the hook; the decision must not wait for review.
     expect(reviewRequestedAtMs).toBeGreaterThan(0);
     expect(performance.now() - reviewRequestedAtMs).toBeLessThan(1_000);
     expect(onResolution).toHaveBeenCalledWith("cancelled");
@@ -328,58 +325,70 @@ describe("runCodexAppServerAttempt native hook relay", () => {
     await nativeHookRelayUnregisterQueue.flush();
   });
 
-  it("throttles default native hook relay renewal on current-turn progress", async () => {
+  it("paces default relay renewal from registration and each drained renewal", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.now();
+    const createRelay = nativeHookRelay.createCodexNativeHookRelay;
+    const factory = vi
+      .spyOn(nativeHookRelay, "createCodexNativeHookRelay")
+      .mockImplementation((params) => {
+        const relay = createRelay(params);
+        if (relay) {
+          vi.spyOn(relay, "renew");
+        }
+        return relay;
+      });
     const sessionFile = path.join(tempDir, "session.jsonl");
     const workspaceDir = path.join(tempDir, "workspace");
     const harness = createStartedThreadHarness();
-
     const run = runCodexAppServerAttempt(
       createLoopRelayParams(sessionFile, workspaceDir),
       preToolUse,
     );
     await run.waitForTurnAccepted();
-
     const relayId = extractRelayIdFromThreadRequest(threadRequest(harness));
-    const registration = nativeHookRelayTesting.getNativeHookRelayRegistrationForTests(relayId);
-    if (!registration) {
-      throw new Error("Expected native hook relay registration");
-    }
-    const firstExpiresAtMs = registration.expiresAtMs;
+    try {
+      const result = factory.mock.results[0];
+      if (result?.type !== "return" || !result.value) {
+        throw new Error("Expected native hook relay registration");
+      }
+      const relay = result.value;
+      const firstExpiresAtMs = relay.expiresAtMs;
+      const progress = async (elapsedMs: number, threadId = "thread-1") => {
+        vi.setSystemTime(startedAt + elapsedMs);
+        await harness.notify({
+          method: "rawResponseItem/completed",
+          params: {
+            threadId,
+            turnId: "turn-1",
+            item: {
+              type: "message",
+              id: `progress-${threadId}-${elapsedMs}`,
+              role: "assistant",
+              content: [{ type: "output_text", text: "Still working." }],
+            },
+          },
+        });
+        await relay.drain();
+      };
+      await progress(59_999);
+      await progress(60_000, "foreign-thread");
+      expect(relay.renew).not.toHaveBeenCalled();
+      expect(relay.expiresAtMs).toBe(firstExpiresAtMs);
 
-    for (const id of ["raw-progress-1", "raw-progress-2"]) {
-      await harness.notify(
-        rawItemCompleted({
-          type: "message",
-          id,
-          role: "assistant",
-          content: [{ type: "output_text", text: "Still working." }],
-        }),
-      );
+      await progress(60_000);
+      expect(relay.renew).toHaveBeenCalledOnce();
+      expect(relay.expiresAtMs).toBe(firstExpiresAtMs + 60_000);
       expect(
         nativeHookRelayTesting.getNativeHookRelayRegistrationForTests(relayId)?.expiresAtMs,
-      ).toBe(firstExpiresAtMs);
+      ).toBe(relay.expiresAtMs);
+      await progress(60_001);
+      expect(relay.renew).toHaveBeenCalledOnce();
+    } finally {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      await nativeHookRelayUnregisterQueue.flush();
     }
-
-    await harness.notify({
-      method: "rawResponseItem/completed",
-      params: {
-        threadId: "foreign-thread",
-        turnId: "turn-1",
-        item: {
-          type: "message",
-          id: "foreign-progress",
-          role: "assistant",
-          content: [{ type: "output_text", text: "Wrong thread." }],
-        },
-      },
-    });
-    expect(
-      nativeHookRelayTesting.getNativeHookRelayRegistrationForTests(relayId)?.expiresAtMs,
-    ).toBe(firstExpiresAtMs);
-
-    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-    await run;
-    await nativeHookRelayUnregisterQueue.flush();
     expect(nativeHookRelayTesting.getNativeHookRelayRegistrationForTests(relayId)).toBeUndefined();
   });
 

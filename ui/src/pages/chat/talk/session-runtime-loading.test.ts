@@ -73,7 +73,6 @@ it.each(["stopped", "failed"] as const)(
       expect(createRealtimeTalkTransport).not.toHaveBeenCalled();
       expect(session.getVoiceSessionId()).toBeUndefined();
 
-      // Both supported call slots must remain usable; one retry alone can hide a leaked slot.
       await session.start();
       await sibling.start();
       expect(session.getVoiceSessionId()).toBe("voice-runtime-1");

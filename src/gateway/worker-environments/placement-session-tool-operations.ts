@@ -120,7 +120,6 @@ export function createPlacementSessionToolOperationOps(runtime: {
         } catch {
           throw error;
         }
-        // Never retry uncertain writes or keep teardown waiting for a lost terminal receipt.
         const recoveryError = new Error(
           command.type === "placementTools.begin"
             ? "Worker session operation admission outcome is unknown; restart recovery is required"
@@ -189,7 +188,6 @@ export function createPlacementSessionToolOperationOps(runtime: {
         waiting.subscribers++;
         waiters.set(id, waiting);
         try {
-          // Subscribe before checking, so a terminal commit cannot race the teardown waiter.
           const cleared = await execute({ type: "placementTools.clear", input: input([claim]) });
           if (cleared.changed) {
             waiters.delete(id);

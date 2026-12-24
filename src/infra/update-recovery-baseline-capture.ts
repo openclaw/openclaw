@@ -18,6 +18,7 @@ import {
   withArtifactPreservingStateReads,
   withOpenClawStateDatabaseReadSnapshot,
 } from "../state/openclaw-state-db-readonly.js";
+import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { resolveBackupConfigCapture } from "./backup-config-capture.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
 import { sha256Hex } from "./crypto-digest.js";
@@ -108,7 +109,6 @@ async function markPrivateCapture(directory: string): Promise<void> {
   requireDirectorySync(await syncDirectory(directory), "Private update capture marker");
 }
 
-/** Capture chosen originals for manual recovery, not authority to restore active sources. */
 export function captureUpdateRecoveryBaseline(params: {
   runId: string;
   installRoot: string;
@@ -120,10 +120,8 @@ export function captureUpdateRecoveryBaseline(params: {
   timeoutMs?: number;
   acquisition?: UpdateRecoveryCaptureAcquisition;
   fullIntegrityCheck?: boolean;
-  /** Standalone Doctor retains live custody separately from its capture deadline. */
   discardIncompleteOnFailure?: { assertCurrent: () => void };
 }) {
-  // Sealed helpers consume retained evidence; the installed CLI owns fresh capture.
   if (typeof SEALED_RUNTIME_BUILD === "boolean" && SEALED_RUNTIME_BUILD) {
     throw new Error("Fresh original-state capture requires the installed CLI.");
   }
@@ -334,7 +332,6 @@ export function captureUpdateRecoveryBaseline(params: {
       await visit(pathname, kind);
     }
     assertCurrent();
-    // Plugin resource trees can exceed the database budget; refuse before the first capture write.
     checkPayloadCapacity();
     await ensurePrivateSnapshotRepositoryRoot(store);
     await markPrivateCapture(store);
@@ -361,7 +358,6 @@ export function captureUpdateRecoveryBaseline(params: {
         additionalPaths: [...forcedSqlite],
         additionalFiles: [...files.keys()].filter((pathname) => !configPaths.has(pathname)),
         rehearsal,
-        // Capture is best effort; its callers continue and own the next-step guidance.
         retryAdvice: false,
       });
       assertCurrent();
@@ -383,6 +379,13 @@ export function captureUpdateRecoveryBaseline(params: {
       const databaseOwners = databases.databaseOwners;
       if (!databaseOwners) {
         throw new Error("Original update database ownership inventory is unavailable.");
+      }
+      for (const owner of databaseOwners) {
+        if (owner.role === "agent") {
+          const trajectoryDirectory = declare(owner.path + ".trajectories", "directory");
+          roots.add(trajectoryDirectory);
+          await visit(trajectoryDirectory, "directory");
+        }
       }
       for (const pathname of [...databases.sourcePaths, ...databasePaths]) {
         const canonical = canonicalEntryPath(pathname);
@@ -416,7 +419,6 @@ export function captureUpdateRecoveryBaseline(params: {
           "Original database snapshot removal",
         );
         assertCurrent();
-        // No-replace rename transfers the verified image without copying its bytes.
         const stat = files.get(file.path);
         if (!stat) {
           throw new Error(`Original database disappeared during capture: ${file.path}`);
@@ -440,8 +442,8 @@ export function captureUpdateRecoveryBaseline(params: {
           files.delete(pathname);
         }
       }
-      // Database acquisition used this volume first; reserve remaining payload and metadata now.
       checkPayloadCapacity();
+      const filePayloads: string[] = [];
       for (const [pathname, before] of files) {
         assertCurrent();
         await pin.assertCurrent();
@@ -455,7 +457,6 @@ export function captureUpdateRecoveryBaseline(params: {
         const archivePath = `payload/${payloadIndex++}`;
         await using handle = source.handle;
         const opened = await handle.stat({ bigint: true });
-        // Before the private copy exists, no content witness can admit timestamp drift.
         if (!matchesCapturedStat(pathname, before, opened)) {
           throw new Error(`Original update file changed before capture: ${pathname}`);
         }
@@ -464,9 +465,10 @@ export function captureUpdateRecoveryBaseline(params: {
           throw new Error(`Original update file changed before capture: ${pathname}`);
         }
         assertCurrent();
-        await using output = await fs.open(path.join(directory, archivePath), "wx+", 0o600);
+        const payloadPath = path.join(directory, archivePath);
+        await using output = await fs.open(payloadPath, "wx+", 0o600);
         await copyFileHandle(handle, output, { assertBeforeMutation: assertCurrent });
-        await output.sync();
+        filePayloads.push(payloadPath);
         const content = await sha256File(output);
         if (
           content.digest !== sha256 ||
@@ -484,6 +486,18 @@ export function captureUpdateRecoveryBaseline(params: {
           mode: Number(before.mode & 0o777n),
         });
       }
+      const synced = await runTasksWithConcurrency({
+        tasks: filePayloads.map((payloadPath) => async () => {
+          await using payload = await fs.open(payloadPath, "r+");
+          await payload.sync();
+        }),
+        limit: 32,
+        errorMode: "stop",
+      });
+      if (synced.hasError) {
+        throw synced.firstError;
+      }
+      assertCurrent();
       await configCapture.revalidate();
       assertCurrent();
       const boundedWarnings = warnings.slice(0, 32).map((warning) => ({
@@ -503,7 +517,9 @@ export function captureUpdateRecoveryBaseline(params: {
         creator,
         drivers,
         createdAt,
-        roots: [...roots].filter((pathname) => !rehearsal?.excludes(pathname)).toSorted(),
+        roots: [...roots]
+          .filter((pathname) => !sidecars.has(pathname) && !rehearsal?.excludes(pathname))
+          .toSorted(),
         excludedRoots: [
           ...new Set([
             ...(rehearsal?.paths ?? []),
@@ -570,7 +586,6 @@ export function captureUpdateRecoveryBaseline(params: {
       const discard = params.discardIncompleteOnFailure;
       if (discard && !hasCommandProcessCleanupError(cause)) {
         try {
-          // A final name can mean publication completed before its acknowledgement failed.
           if (!(await statOrMissing(path.join(directory, "manifest.json")))) {
             await pin.assertCurrent();
             discard.assertCurrent();

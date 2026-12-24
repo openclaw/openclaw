@@ -16,7 +16,6 @@ import { isUserMessage } from "../../sessions/user-turn-transcript.message.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { encodeOpenClawStateWorkerError } from "../../state/openclaw-state-worker-error.js";
-import { runWithCliHistoryWriter } from "./cli-history-boundary.js";
 import { ensureSessionEntryInTransaction } from "./session-accessor.sqlite-initial-entry.js";
 import { readSessionPendingInputWorkerReceipt } from "./session-accessor.sqlite-pending-inputs.js";
 import {
@@ -29,7 +28,7 @@ import type { SessionActorAppend, SessionActorAppendCommitted } from "./session-
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { hydrateSessionActorState } from "./session-actor-hydration.worker.js";
 import { writableSessionActorMap } from "./session-actor-transaction.js";
-import { assertCanonicalSessionKeyWrite } from "./session-canonical-key.js";
+import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
 import type {
   InitialSessionEntryCommit,
   SessionMetadataOperations,
@@ -38,9 +37,12 @@ import { applySessionMessageRewrite } from "./session-message-rewrite.worker.js"
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
+import {
+  beginAgentToolUsageInDatabase,
+  flushAgentToolUsageInDatabase,
+} from "./tool-usage.kernel.js";
 import { transcriptSerializedBytes } from "./transcript-payload.js";
 
-/** Prepared SessionManager appends share the actor's transaction and its live admission. */
 export function applySessionActorAppend(
   append: SessionActorAppend,
   state: SessionActorStoredState,
@@ -87,7 +89,17 @@ export function applySessionActorAppend(
     database: database.db,
     databasePath: database.path,
     admit,
-    checkMessage: (facts: unknown) => context.admit("transaction", facts),
+  };
+  const applyToolUsage = () => {
+    const usage = append.toolUsage;
+    if (!usage) {
+      return undefined;
+    }
+    if (usage.kind === "begin") {
+      return beginAgentToolUsageInDatabase(database.db, usage.now, usage.runId).generation;
+    }
+    flushAgentToolUsageInDatabase(database.db, usage);
+    return usage.generation;
   };
   let initialEntry: InitialSessionEntryCommit | undefined;
   if (append.initialization) {
@@ -113,8 +125,6 @@ export function applySessionActorAppend(
       throw new Error("Session actor initializer lost its session identity");
     }
     if (absent && !heldTranscript) {
-      // Acquire only previously unheld transcript facts after the initializer claims its target.
-      // A retained tombstone window already carries the complete hydrated preimage.
       Object.assign(
         state,
         hydrateSessionActorState(
@@ -133,7 +143,6 @@ export function applySessionActorAppend(
     }
     return { ...bound, ...initialEntry?.fence };
   };
-  // Complete actor identities admit the initializer without re-reading its pending rows.
   const initializationBatch =
     append.header &&
     append.kind === "metadata" &&
@@ -154,8 +163,6 @@ export function applySessionActorAppend(
     if (!snapshot.ok) {
       throw new SessionTranscriptWriterClaimReboundError(snapshot.error);
     }
-    // A fresh carrier publishes the rewrite's watermark in the same transaction.
-    // A duplicate carrier leaves the changed prompt as the only mutation.
     if (
       !modelPromptProjection.result.unchanged &&
       snapshot.value.after.updatedAt === modelPromptProjection.before.updatedAt
@@ -177,38 +184,30 @@ export function applySessionActorAppend(
         ? { options: { ...input.options, expectedMutationAt: undefined } }
         : {}),
     };
-    const result = runWithCliHistoryWriter(
-      input.cliWriter
-        ? {
-            ...input.cliWriter,
-            target: scoped.scope,
-            assertCurrent: () => context.admit("transaction"),
-            assertReadable: () => context.admit("transaction"),
-          }
-        : undefined,
-      () =>
-        runWithMetadataMessageAdmission(messageContext, input.message, (authorize, beforeFresh) => {
-          const value = applySessionMetadataAppendInTransaction(
-            database,
-            scoped,
-            beforeFresh,
-            undefined,
-            persistActorMutation,
-            initializationBatch?.cursor,
+    const result = runWithMetadataMessageAdmission(
+      messageContext,
+      input.message,
+      (authorize, beforeFresh) => {
+        const value = applySessionMetadataAppendInTransaction(
+          database,
+          scoped,
+          beforeFresh,
+          undefined,
+          persistActorMutation,
+          initializationBatch?.cursor,
+        );
+        if (initializationBatch && input.initialModel) {
+          initializationBatch.settle(
+            true,
+            initializationBatch.cursor.batch.events.length,
+            value.projectionNeedsReconcile,
+            { steps: 0, adjustedTime: 0 },
           );
-          if (initializationBatch && input.initialModel) {
-            // Each append already advanced the actor; settlement only persists that watermark.
-            initializationBatch.settle(
-              true,
-              initializationBatch.cursor.batch.events.length,
-              value.projectionNeedsReconcile,
-              { steps: 0, adjustedTime: 0 },
-            );
-          }
-          authorize("commit");
-          value.pendingInputReceipt = readSessionPendingInputWorkerReceipt(database);
-          return value;
-        }),
+        }
+        authorize("commit");
+        value.pendingInputReceipt = readSessionPendingInputWorkerReceipt(database);
+        return value;
+      },
     );
     const value = result.value;
     finalizeProjection(value.snapshot);
@@ -239,7 +238,6 @@ export function applySessionActorAppend(
     if (decodeMetadataAppendEvent(append.header).type !== "session") {
       throw new Error("Session actor header must be a session event");
     }
-    // The required thinking append publishes the whole initialization transaction.
     header = metadata(
       append.header,
       undefined,
@@ -296,32 +294,34 @@ export function applySessionActorAppend(
     );
   }
   if (append.kind === "metadata") {
+    const value = metadata(append.input, appendScope);
     return {
       kind: "metadata",
-      value: metadata(append.input, appendScope),
+      value,
+      ...(value.snapshot.ok ? { toolUsageGeneration: applyToolUsage() } : {}),
       initialEntry,
       header,
       modelPromptProjection,
     };
   }
   const input = { ...append.input, scope: appendScope };
-  const result = runWithCliHistoryWriter(
-    input.cliWriter
-      ? {
-          ...input.cliWriter,
-          target: input.scope,
-          assertCurrent: () => context.admit("transaction"),
-          assertReadable: () => context.admit("transaction"),
-        }
-      : undefined,
-    () =>
-      runWithMetadataMessageAdmission(messageContext, input, (authorize, beforeFresh) => {
-        const value = applySessionDirectMessageInTransaction(database, input, beforeFresh);
-        authorize("commit");
-        value.pendingInputReceipt = readSessionPendingInputWorkerReceipt(database);
-        return value;
-      }),
+  const result = runWithMetadataMessageAdmission(
+    messageContext,
+    input,
+    (authorize, beforeFresh) => {
+      const value = applySessionDirectMessageInTransaction(database, input, beforeFresh);
+      authorize("commit");
+      value.pendingInputReceipt = readSessionPendingInputWorkerReceipt(database);
+      return value;
+    },
   );
   finalizeProjection(result.value.snapshot);
-  return { kind: "message", value: result.value, initialEntry, header, modelPromptProjection };
+  return {
+    kind: "message",
+    value: result.value,
+    ...(result.value.snapshot.ok ? { toolUsageGeneration: applyToolUsage() } : {}),
+    initialEntry,
+    header,
+    modelPromptProjection,
+  };
 }

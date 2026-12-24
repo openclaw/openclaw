@@ -1,8 +1,13 @@
 export { createBoundedLineFramer } from "../process/bounded-line-framer.js";
 export { stripGatewayAllocatorEnv } from "../process/child-env.js";
 export { SUPERVISOR_HINT_ENV_VARS } from "../infra/supervisor-markers.js";
-export { resolveNodeRuntimeExecutable } from "../infra/node-runtime-executable.js";
+export { AGENT_GIT_CONFIG_PARAMETERS } from "../infra/git-maintenance-env.js";
+export {
+  resolveNodeRuntimeExecutable,
+  resolveNodeRuntimeExecutableAsync,
+} from "../infra/node-runtime-executable.js";
 export { resolveLaunchableNodePath } from "../infra/stable-node-path.js";
+export { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 export { splitCommandArgs } from "../utils/shell-argv.js";
 export {
   type CommandOptions,
@@ -16,9 +21,14 @@ export {
   type SpawnResult,
 } from "../process/exec.js";
 export { withCommandProcessScope } from "../process/exec-spawn.js";
+export { trySpawnDetachedBrokerStdio, type StdioBrokerGeneration } from "../process/spawn-utils.js";
 export { prepareOomScoreAdjustedSpawn, spawnOomScoreAdjusted } from "../process/linux-oom-score.js";
 export type { OomScoreAdjustedSpawn, OomWrapOptions } from "../process/linux-oom-score.js";
-export { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+export {
+  resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
+  resolveRuntimeWorkerUrl,
+} from "../infra/runtime-worker-url.js";
 export { resolvePackageRuntimeProcessEntrypointUrl } from "../infra/runtime-process-package-url.js";
 export { createPluginRuntimeProcessEntrypoint } from "../infra/runtime-process-manifest.js";
 export {
@@ -27,8 +37,6 @@ export {
 } from "../infra/runtime-process-dependency-url.js";
 export { createCpuTrackedWorker } from "../infra/worker-cpu.js";
 export { WorkerTaskError, WorkerTaskPool } from "../infra/worker-task-pool.js";
-// Released official plugins retain these exports until their supported hosts
-// provide worker-task-server; bundled workers use that narrower entrypoint.
 export { serveWorkerTasks } from "../infra/worker-task-server.js";
 export type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 export type { WorkerTaskResponse } from "../infra/worker-task-pool.js";

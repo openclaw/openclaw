@@ -35,6 +35,14 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
     </queries>
 
     <application
@@ -107,6 +115,11 @@
         <receiver
             android:name=".ConversationReplyReceiver"
             android:exported="false" />
+        <activity
+            android:name=".BrowserSignInActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity
             android:name=".ConversationNotificationLaunchActivity"
             android:excludeFromRecents="true"

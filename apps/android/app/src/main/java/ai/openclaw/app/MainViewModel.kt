@@ -3,6 +3,8 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatPendingToolCall
@@ -19,24 +21,32 @@ import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.SessionDiffSnapshot
-import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionGroupCatalogSnapshot
-import ai.openclaw.app.chat.SessionRewindResult
+import ai.openclaw.app.chat.SessionWakeDeadline
 import ai.openclaw.app.chat.defaultChatThinkingLevelSelection
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.runCatchingCancellable
+import ai.openclaw.app.gateway.BrowserProfilesUnavailableException
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayMediaKind
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxyPrincipal
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
+import ai.openclaw.app.gateway.browserOrigin
+import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.i18n.NativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.systemagent.SystemAgentChatState
 import ai.openclaw.app.ui.GatewayConnectPlan
+import ai.openclaw.app.ui.GatewayProxyAuthAction
 import ai.openclaw.app.ui.GatewaySavedAuthAction
+import ai.openclaw.app.ui.LaunchBrowserSignIn
 import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.chat.ChatComposerSendStartResult
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
@@ -45,11 +55,12 @@ import ai.openclaw.app.ui.chat.chatComposerTextDraftsFromSnapshot
 import ai.openclaw.app.ui.chat.matchesSession
 import ai.openclaw.app.ui.chat.shouldMigrateComposerDraft
 import ai.openclaw.app.ui.chat.toOutgoingAttachment
+import ai.openclaw.app.ui.gatewayProxyAccountLockedMessage
 import ai.openclaw.app.voice.AndroidAudioInputSession
 import ai.openclaw.app.voice.AudioInputDeviceOption
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.TalkFailureNotice
 import ai.openclaw.app.voice.VoiceWakePreferences
-import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -63,11 +74,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -78,6 +91,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
@@ -90,10 +104,6 @@ internal data class ChatDraft(
   val text: String,
   val placement: ChatDraftPlacement,
   val owner: ChatComposerOwner? = null,
-  val expectedExistingText: String? = null,
-  val acceptsEmptyText: Boolean = false,
-  // Attachment payloads stay in ViewModel heap state; saved drafts persist text only.
-  val attachments: List<PendingAttachment>? = null,
 )
 
 internal fun claimChatDraftForOwner(
@@ -148,9 +158,13 @@ private const val CHAT_COMPOSER_DRAFTS_STATE_KEY = "chat-composer-text-drafts"
 internal class ChatShareDraftQueue(
   private val capacity: Int = MAX_PENDING_CHAT_SHARES,
 ) {
+  private class QueuedDraft(
+    val draft: ChatShareDraft,
+    var owner: ChatComposerOwner,
+  )
+
   private val lock = Any()
-  private val drafts = ArrayDeque<ChatShareDraft>()
-  private val ownersById = mutableMapOf<Long, ChatComposerOwner>()
+  private val drafts = ArrayDeque<QueuedDraft>()
   private val headLease = Mutex()
   private val _queued = MutableStateFlow<List<ChatShareDraft>>(emptyList())
   val queued: StateFlow<List<ChatShareDraft>> = _queued.asStateFlow()
@@ -167,8 +181,7 @@ internal class ChatShareDraftQueue(
   ): Boolean =
     synchronized(lock) {
       if (drafts.size >= capacity) return@synchronized false
-      drafts.addLast(draft)
-      ownersById[draft.id] = owner
+      drafts.addLast(QueuedDraft(draft, owner))
       publishQueueLocked()
       true
     }
@@ -180,9 +193,8 @@ internal class ChatShareDraftQueue(
   ): Boolean =
     synchronized(lock) {
       val ownedHead = firstForOwnerLocked(owner)
-      if (ownedHead?.id != id) return@synchronized false
+      if (ownedHead?.draft?.id != id) return@synchronized false
       drafts.remove(ownedHead)
-      ownersById.remove(id)
       publishQueueLocked()
       true
     }
@@ -195,7 +207,7 @@ internal class ChatShareDraftQueue(
   ): Boolean =
     headLease.withLock {
       synchronized(lock) {
-        if (firstForOwnerLocked(owner)?.id != id) return@withLock false
+        if (firstForOwnerLocked(owner)?.draft?.id != id) return@withLock false
       }
       block()
       true
@@ -207,16 +219,15 @@ internal class ChatShareDraftQueue(
   ) {
     if (from == to) return
     synchronized(lock) {
-      val ownedIds = ownersById.filterValues { it == from }.keys
-      ownedIds.forEach { ownersById[it] = to }
-      if (ownedIds.isNotEmpty()) _ownerRevision.value += 1
+      val ownedDrafts = drafts.filter { it.owner == from }
+      ownedDrafts.forEach { it.owner = to }
+      if (ownedDrafts.isNotEmpty()) _ownerRevision.value += 1
     }
   }
 
   fun clear() {
     synchronized(lock) {
       drafts.clear()
-      ownersById.clear()
       publishQueueLocked()
     }
   }
@@ -224,23 +235,19 @@ internal class ChatShareDraftQueue(
   suspend fun removeOwners(matches: (ChatComposerOwner) -> Boolean) {
     headLease.withLock {
       synchronized(lock) {
-        val removedIds = ownersById.filterValues(matches).keys
-        if (removedIds.isEmpty()) return@synchronized
-        drafts.removeAll { it.id in removedIds }
-        removedIds.forEach(ownersById::remove)
-        publishQueueLocked()
+        if (drafts.removeAll { matches(it.owner) }) publishQueueLocked()
       }
     }
   }
 
-  fun ownerOf(id: Long): ChatComposerOwner? = synchronized(lock) { ownersById[id] }
+  fun ownerOf(id: Long): ChatComposerOwner? = synchronized(lock) { drafts.firstOrNull { it.draft.id == id }?.owner }
 
   internal fun size(): Int = synchronized(lock) { drafts.size }
 
-  private fun firstForOwnerLocked(owner: ChatComposerOwner): ChatShareDraft? = drafts.firstOrNull { draft -> ownersById[draft.id] == owner }
+  private fun firstForOwnerLocked(owner: ChatComposerOwner): QueuedDraft? = drafts.firstOrNull { it.owner == owner }
 
   private fun publishQueueLocked() {
-    _queued.value = drafts.toList()
+    _queued.value = drafts.map { it.draft }
   }
 }
 
@@ -319,7 +326,9 @@ class MainViewModel internal constructor(
   private val requestedSettingsRouteState = MutableStateFlow<SettingsRoute?>(null)
   internal val requestedSettingsRoute: StateFlow<SettingsRoute?> get() = requestedSettingsRouteState
 
-  internal class GatewayAdditionRequest
+  internal class GatewayAdditionRequest {
+    val proxySaveFailure = MutableStateFlow<GatewayProxySaveResult?>(null)
+  }
 
   private val gatewayAdditionRequestState = MutableStateFlow<GatewayAdditionRequest?>(null)
   internal val gatewayAdditionRequest: StateFlow<GatewayAdditionRequest?> = gatewayAdditionRequestState
@@ -364,6 +373,11 @@ class MainViewModel internal constructor(
   private val assistantAutoSendLock = Any()
 
   init {
+    viewModelScope.launch {
+      runtimeRef.flatMapLatest { it?.voiceWakeChatPending ?: flowOf(false) }.collect { pending ->
+        if (pending) openPendingVoiceWakeChat()
+      }
+    }
     val recoveredChatComposerSends = chatComposerState.recoveredSends()
     if (recoveredChatComposerSends.isNotEmpty()) {
       // A pending checkpoint is hidden until the durable outbox gives a definitive answer.
@@ -487,11 +501,11 @@ class MainViewModel internal constructor(
   internal fun resumeNodeServiceForConnection(): () -> Boolean = NodeForegroundService.resume(context = nodeApp, startNow = prefs.onboardingCompleted.value)
 
   /**
-   * Adapts a runtime StateFlow to a stable ViewModel StateFlow before runtime startup.
+   * Adapts a runtime Flow to a stable ViewModel StateFlow before runtime startup.
    */
   private fun <T> runtimeState(
     initial: T,
-    selector: (NodeRuntime) -> StateFlow<T>,
+    selector: (NodeRuntime) -> Flow<T>,
   ): StateFlow<T> =
     runtimeRef
       .flatMapLatest { runtime -> runtime?.let(selector) ?: flowOf(initial) }
@@ -514,8 +528,11 @@ class MainViewModel internal constructor(
   val notificationForwardingMaxEventsPerMinute: StateFlow<Int> =
     prefs.notificationForwardingMaxEventsPerMinute
 
-  val isConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.isConnected }
-  val gatewayControlPage: StateFlow<NodeRuntime.GatewayControlPage?> =
+  val isConnected: StateFlow<Boolean> = runtimeState(initial = false) { it.gatewayConnectionDisplay.map { display -> display.isConnected } }
+  val desktopCommands: Flow<DesktopCommandPresentation> =
+    runtimeRef.flatMapLatest { it?.desktopCommands ?: emptyFlow() }
+
+  val gatewayControlPage: StateFlow<GatewayControlPage?> =
     runtimeState(initial = null) { it.gatewayControlPage }
   val desktopObserveAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.desktopObserveAvailable }
@@ -527,6 +544,7 @@ class MainViewModel internal constructor(
   val gatewayConnectionDisplay: StateFlow<GatewayConnectionDisplay> =
     runtimeState(initial = GatewayConnectionDisplay(false, "Offline", null)) { it.gatewayConnectionDisplay }
   val operatorAdminScopeAvailable: StateFlow<Boolean> = runtimeState(initial = false) { it.operatorAdminScopeAvailable }
+  val operatorRoleAllowsAdmin: StateFlow<Boolean?> = runtimeState(initial = null) { it.operatorRoleAllowsAdmin }
   internal val systemAgentChatState: StateFlow<SystemAgentChatState> =
     runtimeState(initial = SystemAgentChatState()) { it.systemAgentChatController.state }
   val serverName: StateFlow<String?> = runtimeState(initial = null) { it.serverName }
@@ -548,6 +566,14 @@ class MainViewModel internal constructor(
 
   internal fun refreshSessionGroups() = ensureRuntime().chat.refreshSessionGroups()
 
+  internal val sessionBrowserRevision: StateFlow<Long> = runtimeState(initial = 0L) { it.chat.sessionBrowserRevision }
+
+  internal val sessionWindowWake: StateFlow<SessionWakeDeadline?> = runtimeState(initial = null) { it.chat.sessionWindowWake }
+
+  internal fun refreshChatSessionsAfterWake(wake: SessionWakeDeadline) = ensureRuntime().chat.refreshSessionsAfterWake(wake)
+
+  internal fun refreshCurrentChatSessionWindow(): Unit = ensureRuntime().chat.refreshSessionsForCurrentWindow()
+
   internal suspend fun loadMoreChatSessions(): Boolean = ensureRuntime().chat.loadMoreSessions()
 
   val sessionCustomGroups: StateFlow<List<String>> = prefs.sessionCustomGroups
@@ -555,6 +581,7 @@ class MainViewModel internal constructor(
   val sidebarVisiblePages: StateFlow<List<String>> = prefs.sidebarVisiblePages
   val sessionCatalogAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.sessionCatalogAvailable }
+  internal val personalSessionPinAccess = runtimeState(initial = PersonalSessionPinAccess.Unsupported) { it.personalSessionPinAccess }
   internal val sessionDiffAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.sessionDiffAvailable }
   val sessionCatalogState: StateFlow<SessionCatalogState> =
@@ -574,7 +601,7 @@ class MainViewModel internal constructor(
   val cronActionState: StateFlow<GatewayCronActionState> = runtimeState(initial = GatewayCronActionState.Idle) { it.cronActionState }
   val pendingCronRunJobIds: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.pendingCronRunJobIds }
   internal val usageState = runtimeState(initial = GatewaySummaryState<GatewayUsageSummary>()) { it.usageState }
-  internal val skillsState = runtimeState(initial = GatewaySummaryState<GatewaySkillsSummary>()) { it.skillsState }
+  internal val skillsState = runtimeState(initial = GatewaySummaryState<List<GatewaySkillSummary>>()) { it.skillsState }
   val clawHubSkillMethodsAvailable: StateFlow<Boolean> =
     runtimeState(initial = false) { it.clawHubSkillMethodsAvailable }
   val skillMutationKeys: StateFlow<Set<String>> = runtimeState(initial = emptySet()) { it.skillMutationKeys }
@@ -591,7 +618,6 @@ class MainViewModel internal constructor(
   val devicePairingMutation: StateFlow<GatewayDevicePairingMutation?> =
     runtimeState(initial = null) { it.devicePairingMutation }
   internal val channelsState = runtimeState(initial = GatewaySummaryState<GatewayChannelsSummary>()) { it.channelsState }
-  internal val dreamingState = runtimeState(initial = GatewaySummaryState<GatewayDreamingSummary>()) { it.dreamingState }
   internal val healthLogsState = runtimeState(initial = GatewaySummaryState<GatewayHealthLogsSummary>()) { it.healthLogsState }
   val pendingGatewayTrust: StateFlow<NodeRuntime.GatewayTrustPrompt?> = runtimeState(initial = null) { it.pendingGatewayTrust }
   val gatewayAccentArgb: StateFlow<Long?> = runtimeState(initial = null) { it.gatewayAccentArgb }
@@ -624,6 +650,14 @@ class MainViewModel internal constructor(
   val onboardingCompleted: StateFlow<Boolean> = prefs.onboardingCompleted
   val installedAppsSharingEnabled: StateFlow<Boolean> = prefs.installedAppsSharingEnabled
   val accessibilityControlEnabled: StateFlow<Boolean> = prefs.accessibilityControlEnabled
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = prefs.talkChimeEnabled(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = prefs.setTalkChimeEnabled(cue, enabled)
+
   val speakerEnabled: StateFlow<Boolean> = prefs.speakerEnabled
   val preferredAudioInputDevice: StateFlow<String?> = prefs.preferredAudioInputDevice
   val voiceWakeEnabled: StateFlow<Boolean> = prefs.voiceWakeEnabled
@@ -668,14 +702,21 @@ class MainViewModel internal constructor(
 
   val chatSessionOwnerAgentId: StateFlow<String?> = runtimeState(initial = null) { it.chat.sessionOwnerAgentId }
   val chatMessages: StateFlow<List<ChatMessage>> = runtimeState(initial = emptyList()) { it.chat.messages }
+  internal val chatSideAnswers: StateFlow<Map<String, String>> = runtimeState(initial = emptyMap()) { it.chat.sideAnswers }
   internal val chatMessageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = runtimeState(initial = emptyMap()) { it.chat.messageReactions }
   internal val chatCanReact: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canReact }
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
   val chatTranscriptAnchor: StateFlow<ChatTranscriptAnchorState?> =
     runtimeState(initial = null) { it.chat.transcriptAnchor }
   val chatHistoryLoading: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.historyLoading }
+  internal val chatHistoryPaging: StateFlow<ChatHistoryPaging> = runtimeState(initial = ChatHistoryPaging()) { it.chat.historyPaging }
+
+  internal fun loadChatHistoryPage(older: Boolean) = ensureRuntime().chat.loadHistoryPage(older)
+
   internal val chatSessionCreating: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.isCreatingSession }
   val chatError: StateFlow<String?> = runtimeState(initial = null) { it.chat.errorText }
+  val chatErrorOffersRefresh: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.errorOffersRefresh }
+  val chatModelDiscoveryRetrying: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.modelDiscoveryRetrying }
   val chatHealthOk: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.healthOk }
   val chatThinkingLevel: StateFlow<String> = runtimeState(initial = "off") { it.chat.thinkingLevel }
   val chatThinkingLevelSelection: StateFlow<ChatThinkingLevelSelection> =
@@ -685,7 +726,7 @@ class MainViewModel internal constructor(
   val chatModelCatalog: StateFlow<List<GatewayModelSummary>> = runtimeState(initial = emptyList()) { it.chat.modelCatalog }
   val chatPendingSessionSettingsKeys: StateFlow<Set<String>> =
     runtimeState(initial = emptySet()) { it.chat.pendingSessionSettingsKeys }
-  val chatStreamingAssistantText: StateFlow<String?> = runtimeState(initial = null) { it.chat.streamingAssistantText }
+  internal val chatStreamingAssistant: StateFlow<ChatController.StreamingAssistant?> = runtimeState(initial = null) { it.chat.streamingAssistant }
   val chatPendingToolCalls: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.pendingToolCalls }
   val chatToolActivities: StateFlow<List<ChatPendingToolCall>> = runtimeState(initial = emptyList()) { it.chat.toolActivities }
   val chatQuestions: StateFlow<List<ChatQuestionPrompt>> = runtimeState(initial = emptyList()) { it.chat.questions }
@@ -736,6 +777,11 @@ class MainViewModel internal constructor(
       queueRuntimeStartup()
     }
     runtimeRef.value?.setForeground(value)
+    if (value) openPendingVoiceWakeChat()
+  }
+
+  private fun openPendingVoiceWakeChat() {
+    if (foreground && runtimeRef.value?.openVoiceWakeChat() == true) requestHomeDestination(HomeDestination.Chat)
   }
 
   fun refreshNodePermissionSurface() {
@@ -760,7 +806,7 @@ class MainViewModel internal constructor(
   internal suspend fun clearChatComposerGateway(stableId: String) {
     val gateway = stableId.trim()
     if (gateway.isEmpty()) return
-    clearChatComposerOwners { it.gatewayStableId == gateway }
+    shareLaunchMutex.withLock { clearChatComposerOwners { it.gatewayStableId == gateway } }
   }
 
   internal suspend fun clearChatComposerSession(
@@ -803,81 +849,202 @@ class MainViewModel internal constructor(
     chatBrowserDismissalsState.update { dismissals -> dismissals.filterKeys { !matches(it) } }
   }
 
+  internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
+
+  internal fun usesBrowserLogin(
+    stableId: String,
+    origin: String?,
+  ): Boolean = origin != null && nodeApp.browserSessions.ownsAccountData(origin) && prefs.usesBrowserIdentity(stableId)
+
+  internal fun leavesBrowserLogin(
+    endpoint: GatewayEndpoint,
+    action: GatewayProxyAuthAction,
+  ): Boolean {
+    if (action == GatewayProxyAuthAction.Keep && endpoint.tlsEnabled) return false
+    val saved = pairedGateways.value.firstOrNull { it.stableId == endpoint.stableId } ?: return false
+    return usesBrowserLogin(saved.stableId, saved.browserOrigin())
+  }
+
+  internal fun hasGatewayProxyCredentials(stableId: String): Boolean = prefs.hasGatewayProxyCredentials(stableId)
+
+  internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? = prefs.gatewayProxyPrincipal(stableId)
+
+  internal suspend fun saveGatewayProxyCredentials(
+    endpoint: GatewayEndpoint,
+    credentials: GatewayProxyCredentials?,
+  ): GatewayProxySaveResult =
+    withContext(Dispatchers.Default) {
+      val sequence = gatewayConfigOperationSeq.incrementAndGet()
+      gatewayConfigOperationMutex.withLock {
+        ensureRuntime().updateGatewayProxyCredentials(endpoint, credentials, clearComposer = ::clearChatComposerGateway) {
+          sequence == gatewayConfigOperationSeq.get()
+        }
+      }
+    }
+
+  internal suspend fun signOutBrowserSession(
+    target: HttpUrl,
+    retry: Boolean = false,
+  ) {
+    gatewayConfigOperationMutex.withLock {
+      ensureRuntime().signOutBrowserSession(target, retry, ::clearChatComposerGateway)
+    }
+  }
+
+  internal fun gatewaySettingsEntry(
+    entry: GatewayRegistryEntry,
+    discovered: List<GatewayEndpoint>,
+  ): GatewayRegistryEntry {
+    if (entry.kind != GatewayRegistryEntryKind.DISCOVERED) return entry
+    val endpoint = runtimeRef.value?.resolveGatewaySwitchEndpoint(entry, discovered) ?: return entry
+    return entry.copy(host = endpoint.host, port = endpoint.port, tls = endpoint.tlsEnabled, contextPath = endpoint.contextPath)
+  }
+
+  internal fun signInToGateway(
+    endpoint: GatewayEndpoint,
+    launchBrowser: LaunchBrowserSignIn,
+  ) {
+    if (!canBeginQuickGatewayConnection(ensureRuntime())) return
+    launchGatewayConnectionOperation(quickSwitch = true) { runtime, operation ->
+      if (!endpoint.tlsEnabled || !runtime.matchesGatewayProxyEditDestination(endpoint)) return@launchGatewayConnectionOperation showUnavailableGateway(operation)
+      withBrowserSignIn(runtime, operation, endpoint, launchBrowser) { runtime.connectSwitchingGateway(endpoint, isCurrent = operation) }
+    }
+  }
+
+  private suspend fun selectGateway(
+    stableId: String,
+    runtime: NodeRuntime,
+    operation: NodeRuntime.GatewayConnectionOperation,
+  ): Boolean {
+    val selected = runtime.switchToGateway(stableId, operation)
+    if (selected == GatewayTargetSelection.Unavailable) showUnavailableGateway(operation)
+    return selected is GatewayTargetSelection.Selected
+  }
+
+  private suspend fun withBrowserSignIn(
+    runtime: NodeRuntime,
+    operation: NodeRuntime.GatewayConnectionOperation,
+    endpoint: GatewayEndpoint,
+    launchBrowser: LaunchBrowserSignIn?,
+    replacement: GatewayCredentials? = null,
+    connect: suspend () -> Boolean,
+  ) {
+    if (launchBrowser == null) {
+      connect()
+      return
+    }
+    withContext(Dispatchers.Main.immediate) {
+      if (!operation()) return@withContext
+      val sessions = nodeApp.browserSessions
+
+      fun reportFailure() = Toast.makeText(nodeApp, nativeString("Could not open browser sign-in."), Toast.LENGTH_LONG).show()
+
+      try {
+        check(prefs.gatewayProxyPrincipal(endpoint.stableId) == null)
+        val target = gatewayProxyDestination(endpoint)
+        val login =
+          sessions.begin(target, endpoint, replacement, prefs.gatewayRegistry.entries.value, runtime.browserCancellation(endpoint)) { keepScope ->
+            runtime.browserAccountCleanup(target, endpoint.stableId, keepScope, ::clearChatComposerGateway)
+          }
+        operation.browserTarget = target
+        val admitted =
+          try {
+            withContext(Dispatchers.Default) {
+              runtime.drainBrowserConnections(target, operation)
+              operation() && connect()
+            }
+          } catch (error: Throwable) {
+            sessions.cancel(login)
+            throw error
+          }
+        viewModelScope.launch(Dispatchers.Main, start = CoroutineStart.UNDISPATCHED) {
+          var launched = false
+          try {
+            if (!admitted || !operation.awaitBrowserTrust() || !sessions.isCurrent(login)) return@launch
+            launchBrowser(login.profileName)
+            launched = true
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (_: Exception) {
+            reportFailure()
+          } finally {
+            if (!launched) sessions.cancel(login)
+          }
+        }
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (_: BrowserProfilesUnavailableException) {
+        Toast.makeText(nodeApp, nativeString("Update Android System WebView to use browser sign-in."), Toast.LENGTH_LONG).show()
+      } catch (_: Exception) {
+        reportFailure()
+      }
+    }
+  }
+
   internal fun saveGatewayConfigAndConnect(
     plan: GatewayConnectPlan,
     addition: GatewayAdditionRequest? = null,
+    launchBrowser: LaunchBrowserSignIn? = null,
+    onTargetAdmitted: ((String) -> Unit)? = null,
   ) {
     if (addition != null && (gatewayAdditionRequestState.value !== addition || !canBeginQuickGatewayConnection(ensureRuntime()))) return
     // Only an explicitly confirmed, still-current addition enters connection admission.
     // Opening, editing, scanning, and dismissing the dialog never reach this boundary.
-    launchGatewayConnectionOperation(
-      quickSwitch = addition != null,
-      onAdmitted = { addition?.let(::dismissGatewayAddition) },
-    ) { runtime, operation ->
+    launchGatewayConnectionOperation(quickSwitch = addition != null) { runtime, operation ->
+      if (addition != null && gatewayAdditionRequestState.value !== addition) return@launchGatewayConnectionOperation
+      addition?.proxySaveFailure?.value = null
       val config = plan.config
-      val endpoint =
-        GatewayEndpoint.manual(
-          host = config.host,
-          port = config.port,
-          tlsEnabled = config.tls,
-          contextPath = config.contextPath,
-        )
-      val targetAlreadyPaired =
-        prefs.gatewayRegistry.entries.value
-          .any { it.stableId == endpoint.stableId }
-      if (addition != null && targetAlreadyPaired) {
-        // Adding an existing target selects it; replacing its credentials belongs to Manage Gateways.
-        if (runtime.switchToGateway(endpoint.stableId, operation) == GatewayTargetSelection.Unavailable) {
-          showUnavailableGateway(operation)
+      val endpoint = config.endpoint
+      val proxyCredentials = (plan.proxyAuthAction as? GatewayProxyAuthAction.Save)?.credentials
+      // Checked before setup-auth replacement can clear anything; the durable write rechecks.
+      if (prefs.gatewayProxyPrincipal(endpoint.stableId)?.admits(proxyCredentials) == false) {
+        withContext(Dispatchers.Main) {
+          Toast.makeText(nodeApp, gatewayProxyAccountLockedMessage(), Toast.LENGTH_LONG).show()
         }
         return@launchGatewayConnectionOperation
       }
-      val blankCredentials = config.token.isEmpty() && config.bootstrapToken.isEmpty() && config.password.isEmpty()
-      val preservesPairedTarget =
-        targetAlreadyPaired && blankCredentials && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
+      val targetAlreadyPaired = pairedGateways.value.any { it.stableId == endpoint.stableId }
+      val provided = GatewayCredentials(config.token, config.bootstrapToken, config.password, config.tlsFingerprintSha256).normalized()
+      val preservesPairedTarget = targetAlreadyPaired && provided == GatewayCredentials() && plan.savedAuthAction == GatewaySavedAuthAction.REPLACE_ENDPOINT
       val replacesSavedAuth = plan.savedAuthAction != GatewaySavedAuthAction.PRESERVE && !preservesPairedTarget
-      runtime.configureGatewayAndConnect(
-        endpoint = endpoint,
-        explicitAuth =
-          if (replacesSavedAuth) {
-            NodeRuntime.GatewayConnectAuth(
-              token = config.token.ifEmpty { null },
-              bootstrapToken = config.bootstrapToken.ifEmpty { null },
-              password = config.password.ifEmpty { null },
-            )
-          } else {
-            null
-          },
-        operation = operation,
-        replaceAuth = replacesSavedAuth,
-        clearComposer = { clearChatComposerGateway(endpoint.stableId) },
-      ) {
-        prefs.setManualEnabled(true)
-        prefs.setManualHost(config.host)
-        prefs.setManualPort(config.port)
-        prefs.setManualTls(config.tls)
-
-        // A blank same-endpoint save means "keep access". Secrets remain runtime-owned,
-        // including password-only setups that Compose deliberately cannot read back.
-        if (replacesSavedAuth) {
-          prefs.saveGatewayCredentials(
-            stableId = endpoint.stableId,
-            token = config.token,
-            bootstrapToken = config.bootstrapToken,
-            password = config.password,
-          )
+      val staged = provided.takeIf { launchBrowser != null && addition == null && targetAlreadyPaired && replacesSavedAuth }
+      val persistAuth = replacesSavedAuth && staged == null
+      withBrowserSignIn(runtime, operation, endpoint, launchBrowser, staged) connect@{
+        if (addition != null && targetAlreadyPaired) {
+          // Keep the confirmed form and its staged login until persistence succeeds.
+          if (plan.proxyAuthAction != GatewayProxyAuthAction.Keep) {
+            val result = runtime.updateGatewayProxyCredentials(endpoint, proxyCredentials, ::clearChatComposerGateway, operation)
+            if (result != GatewayProxySaveResult.SAVED) {
+              if (operation() && gatewayAdditionRequestState.value === addition) addition.proxySaveFailure.value = result
+              return@connect false
+            }
+          }
+          dismissGatewayAddition(addition)
+          // Adding an existing target selects it; Gateway credential replacement belongs to Manage Gateways.
+          return@connect selectGateway(endpoint.stableId, runtime, operation)
         }
-        prefs.gatewayRegistry.upsert(
-          GatewayRegistryEntry(
-            stableId = endpoint.stableId,
-            kind = GatewayRegistryEntryKind.MANUAL,
-            name = endpoint.name,
-            host = config.host,
-            port = config.port,
-            tls = config.tls,
-            contextPath = config.contextPath,
-          ),
-        )
+        addition?.let(::dismissGatewayAddition)
+        if (onTargetAdmitted != null) withContext(Dispatchers.Main) { if (operation()) onTargetAdmitted(endpoint.stableId) }
+        runtime.configureGatewayAndConnect(
+          endpoint = endpoint,
+          explicitAuth = if (replacesSavedAuth) NodeRuntime.GatewayConnectAuth(provided.token, provided.bootstrapToken, provided.password) else null,
+          operation = operation,
+          replaceAuth = persistAuth,
+          changeProxy = plan.proxyAuthAction != GatewayProxyAuthAction.Keep,
+          proxyCredentials = proxyCredentials,
+          setupTlsFingerprint = provided.setupTlsFingerprint,
+          clearComposer = { clearChatComposerGateway(endpoint.stableId) },
+        ) { saveGatewayLogin ->
+          prefs.setManualEnabled(true)
+          prefs.setManualHost(config.host)
+          prefs.setManualPort(config.port)
+          prefs.setManualTls(config.tls)
+
+          // A blank same-endpoint save means "keep access". Secrets remain runtime-owned,
+          // including password-only setups that Compose deliberately cannot read back.
+          if (saveGatewayLogin) prefs.saveGatewayCredentials(endpoint.stableId, provided)
+          prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+        }
       }
     }
   }
@@ -925,6 +1092,10 @@ class MainViewModel internal constructor(
   fun setNotificationForwardingMode(mode: NotificationPackageFilterMode): Unit = ensureRuntime().setNotificationForwardingMode(mode)
 
   fun setNotificationForwardingPackages(packages: List<String>): Unit = ensureRuntime().setNotificationForwardingPackages(packages)
+
+  fun notificationForwardingSessionKey(): String? = ensureRuntime().notificationForwardingSessionKey()
+
+  fun setNotificationForwardingSessionKey(value: String?): Unit = ensureRuntime().setNotificationForwardingSessionKey(value)
 
   fun setNotificationForwardingQuietHours(
     enabled: Boolean,
@@ -1183,6 +1354,46 @@ class MainViewModel internal constructor(
     pendingTalkSetupMessageMutable.update { if (it === message) null else it }
   }
 
+  internal fun selectedTalkTarget(): SelectedTalkTarget = ensureRuntime().chat.selectedTalkTarget()
+
+  internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
+
+  internal data class TalkAudioState(
+    val microphoneMuted: Boolean,
+    val playbackEnabled: Boolean,
+  )
+
+  internal fun currentTalkAudioState(): TalkAudioState =
+    TalkAudioState(
+      microphoneMuted = ensureRuntime().talkMicrophoneMuted.value,
+      playbackEnabled = speakerEnabled.value,
+    )
+
+  internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean = ensureRuntime().shouldStartWebRtcTalk(target)
+
+  internal fun requireLiveCameraTransport(target: SelectedTalkTarget) {
+    ensureRuntime().requireLiveCameraTransport(target)
+  }
+
+  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession = ensureRuntime().prepareLiveCameraSession(target, ::reportLiveCameraCleanupFailure)
+
+  private fun reportLiveCameraCleanupFailure() {
+    Toast.makeText(getApplication(), nativeString("Live camera stopped. Gateway cleanup could not be confirmed; reconnect if the call still appears active."), Toast.LENGTH_LONG).show()
+  }
+
+  internal fun closeLiveCameraSession(session: ai.openclaw.app.voice.LiveCameraSession) {
+    session.stop()
+    viewModelScope.launch {
+      try {
+        session.close()
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (_: Exception) {
+        reportLiveCameraCleanupFailure()
+      }
+    }
+  }
+
   fun setTalkModeEnabled(enabled: Boolean): Unit = ensureRuntime().setTalkModeEnabled(enabled)
 
   fun setTalkMicrophoneMuted(muted: Boolean): Unit = ensureRuntime().setTalkMicrophoneMuted(muted)
@@ -1190,8 +1401,12 @@ class MainViewModel internal constructor(
   internal suspend fun requestRecordAudioPermission(): Boolean {
     val requester = permissionRequester ?: return false
     return runCatchingCancellable {
-      requester.requestIfMissing(listOf(Manifest.permission.RECORD_AUDIO))[Manifest.permission.RECORD_AUDIO] == true
+      requester.requestRecordAudioFromComposer()
     }.getOrDefault(false)
+  }
+
+  internal suspend fun showSettingsForPermanentDenials(grants: Map<String, Boolean>) {
+    permissionRequester?.showSettingsForPermanentDenials(grants)
   }
 
   internal fun tryAcquireVoiceNoteMic(): Boolean = runtimeRef.value?.tryAcquireVoiceNoteMic() == true
@@ -1254,9 +1469,16 @@ class MainViewModel internal constructor(
     launchGatewayConnectionOperation { runtime, isCurrent -> runtime.refreshGatewayConnection(isCurrent) }
   }
 
-  fun startGatewayDiscovery() {
-    queueRuntimeStartup()
+  fun enterGatewayFingerprintManually() {
+    launchGatewayConnectionOperation { runtime, isCurrent -> runtime.refreshGatewayConnection(isCurrent, manualTlsTrust = true) }
   }
+
+  fun loadGatewaySettings(): Unit = queueRuntimeStartup()
+
+  fun startGatewayDiscovery(): Job =
+    viewModelScope.launch(Dispatchers.Default) {
+      ensureRuntime().discoverGateways()
+    }
 
   fun connect(endpoint: GatewayEndpoint) {
     launchGatewayConnectionOperation { runtime, isCurrent -> runtime.connectSwitchingGateway(endpoint, isCurrent = isCurrent) }
@@ -1291,11 +1513,7 @@ class MainViewModel internal constructor(
     // Read owners now; Compose's last enabled state is not admission authority.
     if (stableId == runtime.gatewayConnectionHandoff.value.focusedStableId) return
     if (!canBeginQuickGatewayConnection(runtime)) return
-    launchGatewayConnectionOperation(quickSwitch = true) { owner, isCurrent ->
-      if (owner.switchToGateway(stableId, isCurrent) == GatewayTargetSelection.Unavailable) {
-        showUnavailableGateway(isCurrent)
-      }
-    }
+    launchGatewayConnectionOperation(quickSwitch = true) { owner, operation -> selectGateway(stableId, owner, operation) }
   }
 
   private fun canBeginQuickGatewayConnection(runtime: NodeRuntime): Boolean {
@@ -1308,11 +1526,7 @@ class MainViewModel internal constructor(
   }
 
   fun switchToGateway(stableId: String) {
-    launchGatewayConnectionOperation { runtime, isCurrent ->
-      if (runtime.switchToGateway(stableId, isCurrent) == GatewayTargetSelection.Unavailable) {
-        showUnavailableGateway(isCurrent)
-      }
-    }
+    launchGatewayConnectionOperation { runtime, operation -> selectGateway(stableId, runtime, operation) }
   }
 
   private suspend fun showUnavailableGateway(isCurrent: () -> Boolean) =
@@ -1346,7 +1560,6 @@ class MainViewModel internal constructor(
 
   private fun launchGatewayConnectionOperation(
     quickSwitch: Boolean = false,
-    onAdmitted: () -> Unit = {},
     action: suspend (NodeRuntime, NodeRuntime.GatewayConnectionOperation) -> Unit,
   ) {
     val createIntent = {
@@ -1375,7 +1588,6 @@ class MainViewModel internal constructor(
         return@launch
       }
       try {
-        onAdmitted()
         withContext(Dispatchers.Default) {
           gatewayConfigOperationMutex.withLock {
             if (operation()) action(runtime, operation)
@@ -1514,8 +1726,6 @@ class MainViewModel internal constructor(
 
   fun refreshChannels(): Unit = ensureRuntime().refreshChannels()
 
-  fun refreshDreaming(): Unit = ensureRuntime().refreshDreaming()
-
   fun refreshHealthLogs(): Unit = ensureRuntime().refreshHealthLogs()
 
   fun loadCurrentChat(): Unit = ensureRuntime().loadCurrentChat()
@@ -1588,9 +1798,28 @@ class MainViewModel internal constructor(
     fromLastCompleted: Boolean = false,
   ): String? = ensureRuntime().chat.forkSession(parentKey, ownerAgentId, fromLastCompleted)
 
-  suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = ensureRuntime().rewindChatAtEntry(entryId)
+  internal fun rewindChatAtEntry(
+    entryId: String,
+    owner: ChatComposerOwner,
+  ) {
+    val guard = chatComposerState.textDrafts.captureForRestore(owner)
+    viewModelScope.launch {
+      val result = ensureRuntime().rewindChatAtEntry(entryId) ?: return@launch
+      chatComposerState.restoreSessionEditor(guard, result.editorText, result.editorAttachments)
+    }
+  }
 
-  suspend fun forkChatAtEntry(entryId: String): SessionForkResult? = ensureRuntime().forkChatAtEntry(entryId)
+  internal fun forkChatAtEntry(
+    entryId: String,
+    owner: ChatComposerOwner,
+    selectionGeneration: Long,
+  ) {
+    if (!isCurrentChatSelection(owner, selectionGeneration)) return
+    viewModelScope.launch {
+      val result = ensureRuntime().forkChatAtEntry(entryId, owner, selectionGeneration) ?: return@launch
+      chatComposerState.seedForkDraft(owner.copy(sessionKey = result.sessionKey), result.editorText, result.editorAttachments)
+    }
+  }
 
   suspend fun refreshChatSessionBranches(): Boolean = ensureRuntime().chat.refreshSessionBranches()
 
@@ -1833,7 +2062,7 @@ class MainViewModel internal constructor(
   suspend fun fetchChatSessionList(
     search: String?,
     archived: Boolean,
-  ): List<ChatSessionEntry> = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
+  ): List<ChatSessionEntry>? = ensureRuntime().chat.fetchSessionList(search = search, archived = archived)
 
   fun abortChat(): Unit = ensureRuntime().chat.abort()
 

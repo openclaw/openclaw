@@ -1,7 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import { isContainerLoopbackPeer } from "../infra/container-environment.js";
 import { OAUTH_PAGE_CSP } from "../infra/oauth-page-csp.js";
+import {
+  ProviderAuthFailure,
+  providerAuthFailureFromOAuthError,
+} from "../plugins/provider-auth-failure.js";
 import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -10,64 +15,62 @@ import { renderOAuthPage } from "../shared/oauth-page.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import type { GatewayAuthPolicy } from "./auth-policy.types.js";
 import { isLoopbackHost } from "./net.js";
+import { isOpenClawIdClawOrigin } from "./openclaw-id/claw-origin.js";
 import { isGatewayHostBrowserOrigin } from "./origin-check.js";
-import type { GatewayWsBrowserOrigin } from "./server/ws-types.js";
+import type { GatewayWsBrowserOrigin, GatewayWsClient } from "./server/ws-types.js";
 import { getTailscalePublishedOrigin } from "./tailscale-published-origin.js";
 
 export const PROVIDER_OAUTH_CALLBACK_PATH = "/oauth/provider/callback";
+export const PROVIDER_OAUTH_CONTINUE_PATH = "/oauth/provider/continue";
 const CALLBACK_MAX_URL_BYTES = 8 * 1024;
 
 type Authorization = NonNullable<ProviderAuthContext["oauth"]["authorize"]>;
 type AuthorizationResult = Awaited<ReturnType<Authorization>>;
+type PreparedAuthorization<Result> =
+  | { state: string; authorizationUrl: string; callbackRelayUrl?: string }
+  | { result: Result };
 type PendingAuthorization = {
   accept: (result: AuthorizationResult) => void;
   reject: (error: Error) => void;
   isCurrent: () => boolean;
+  relay?: { startUrl: string; continuationUrl: string; refusal?: ProviderAuthFailure };
   browserBinding?: { cookieName: string; cookieValue: string };
+  onRefusal?: (failure: ProviderAuthFailure) => void;
 };
 
 const pendingAuthorizations = resolveGlobalMap<string, PendingAuthorization>(
   Symbol.for("openclaw.providerBrowserAuthorizations"),
   (pending) => {
     for (const authorization of pending.values()) {
-      authorization.reject(new Error("Browser sign-in ended because the Gateway restarted."));
+      authorization.reject(new ProviderAuthFailure("timed_out"));
     }
     pending.clear();
   },
 );
 
-export class ProviderBrowserSignInUnavailableError extends Error {
-  constructor() {
-    super(
-      "Browser sign-in needs a secure Gateway address reachable from your browser. Open the dashboard on this Gateway's HTTPS address or its local loopback address, then retry; or use the CLI sign-in flow.",
-    );
-  }
-}
-
-export class ProviderBrowserSignInError extends Error {
-  constructor(readonly reason: "declined" | "expired") {
-    super(
-      reason === "expired"
-        ? "Browser sign-in expired. Retry /login."
-        : "Provider sign-in was declined. Retry /login when you are ready.",
-    );
-    this.name = "ProviderBrowserSignInError";
-  }
-}
-
-export function resolveBrowserAuthOrigin(
+function resolveBrowserAuthOrigin(
   browser: GatewayWsBrowserOrigin | undefined,
   {
     signal = getGatewayRestartDrainSignal(),
     authPolicy,
+    cookieBound = false,
   }: {
     signal?: AbortSignal;
     authPolicy?: GatewayAuthPolicy;
+    cookieBound?: boolean;
   } = {},
 ) {
   const published = getTailscalePublishedOrigin();
   if (!browser || browser.origin === published?.origin) {
     return published;
+  }
+  if (
+    browser.openclawIdTunnel &&
+    !cookieBound &&
+    browser.origin &&
+    isOpenClawIdClawOrigin(browser.origin)
+  ) {
+    return { origin: new URL(browser.origin).origin, signal };
   }
   const config = authPolicy?.authMethod === "trusted-proxy" ? readRuntimeConfig() : null;
   const isPublicProxyOrigin = Boolean(
@@ -77,8 +80,6 @@ export function resolveBrowserAuthOrigin(
   );
   if (browser.origin && (isGatewayHostBrowserOrigin(browser) || isPublicProxyOrigin)) {
     const url = new URL(browser.origin);
-    // The authenticated browser connection already passed Gateway origin policy.
-    // Only authenticated trusted proxies may use publicOrigin when Host was rewritten.
     if (
       url.protocol === "https:" ||
       (url.protocol === "http:" && browser.isLocalClient && isLoopbackHost(url.hostname))
@@ -92,16 +93,27 @@ export function resolveBrowserAuthOrigin(
 export function createProviderBrowserAuthSession(params: {
   signal?: AbortSignal;
   openUrl: (url: string) => Promise<void>;
-  browserOrigin?: GatewayWsBrowserOrigin;
+  browserOrigin?: GatewayWsClient["browserOrigin"];
   authPolicy?: GatewayAuthPolicy;
-  /** Bind account-link callbacks to the browser that initiated them. */
   browserBinding?: { cookieName: string; cookieValue: string };
+  onRefusal?: (failure: ProviderAuthFailure) => void;
 }) {
+  let { browserOrigin } = params;
+  if (
+    browserOrigin?.directOperatorIp &&
+    browserOrigin.requestHost &&
+    browserOrigin.origin === `http://${browserOrigin.requestHost}` &&
+    isContainerLoopbackPeer(browserOrigin.requestHost, browserOrigin.directOperatorIp)
+  ) {
+    browserOrigin = { ...browserOrigin, isLocalClient: true };
+  }
   const lifetime = new AbortController();
-  const browserOriginSignal = params.browserOrigin
-    ? resolveBrowserAuthOrigin(params.browserOrigin, {
+  const cookieBound = params.browserBinding !== undefined;
+  const browserOriginSignal = browserOrigin
+    ? resolveBrowserAuthOrigin(browserOrigin, {
         signal: lifetime.signal,
         authPolicy: params.authPolicy,
+        cookieBound,
       })?.signal
     : undefined;
   const signal = AbortSignal.any([
@@ -113,14 +125,11 @@ export function createProviderBrowserAuthSession(params: {
   let origin: ReturnType<typeof resolveBrowserAuthOrigin>;
   let deadline: ReturnType<typeof setTimeout> | undefined;
   let expiresAt: number | undefined;
-  const originClosed = () =>
-    lifetime.abort(
-      new Error("Browser sign-in ended because the Gateway address changed. Retry /login."),
-    );
+  const originClosed = () => lifetime.abort(new ProviderAuthFailure("timed_out"));
   const isOriginCurrent = () =>
     !origin ||
-    resolveBrowserAuthOrigin(params.browserOrigin, { authPolicy: params.authPolicy })?.origin ===
-      origin.origin;
+    resolveBrowserAuthOrigin(browserOrigin, { authPolicy: params.authPolicy, cookieBound })
+      ?.origin === origin.origin;
   const assertCurrent = () => {
     signal.throwIfAborted();
     origin?.signal.throwIfAborted();
@@ -129,7 +138,7 @@ export function createProviderBrowserAuthSession(params: {
       signal.throwIfAborted();
     }
     if (expiresAt !== undefined && Date.now() >= expiresAt) {
-      throw new ProviderBrowserSignInError("expired");
+      throw new ProviderAuthFailure("timed_out");
     }
   };
   const authorizePrepared = async <Result = never>({
@@ -139,28 +148,23 @@ export function createProviderBrowserAuthSession(params: {
     timeoutMs: number;
     prepare: (
       redirectUrl: string,
-    ) =>
-      | { state: string; authorizationUrl: string }
-      | { result: Result }
-      | Promise<{ state: string; authorizationUrl: string } | { result: Result }>;
+    ) => PreparedAuthorization<Result> | Promise<PreparedAuthorization<Result>>;
   }): Promise<AuthorizationResult | Result> => {
     assertCurrent();
-    const published = resolveBrowserAuthOrigin(params.browserOrigin, {
+    const published = resolveBrowserAuthOrigin(browserOrigin, {
       signal: lifetime.signal,
       authPolicy: params.authPolicy,
+      cookieBound,
     });
     if (!published) {
-      throw new ProviderBrowserSignInUnavailableError();
+      throw new ProviderAuthFailure("secure_origin_unavailable");
     }
     if (origin) {
       throw new Error("Browser sign-in requires a unique authorization state.");
     }
     origin = published;
     origin.signal.addEventListener("abort", originClosed, { once: true });
-    deadline = setTimeout(
-      () => lifetime.abort(new ProviderBrowserSignInError("expired")),
-      timeoutMs,
-    );
+    deadline = setTimeout(() => lifetime.abort(new ProviderAuthFailure("timed_out")), timeoutMs);
     deadline.unref();
     expiresAt = Date.now() + timeoutMs;
     const prepared = await prepare(new URL(PROVIDER_OAUTH_CALLBACK_PATH, published.origin).href);
@@ -178,6 +182,7 @@ export function createProviderBrowserAuthSession(params: {
     const onAbort = () => callback.reject(requestSignal.reason);
     const pending: PendingAuthorization = {
       browserBinding: params.browserBinding,
+      onRefusal: params.onRefusal,
       accept: callback.resolve,
       reject: callback.reject,
       isCurrent: () =>
@@ -197,13 +202,20 @@ export function createProviderBrowserAuthSession(params: {
       ) {
         throw new Error("Provider sign-in requires an HTTPS authorization URL.");
       }
+      let openUrl = authorizationUrl;
+      if (prepared.callbackRelayUrl) {
+        openUrl = new URL("/oauth/relay/start", prepared.callbackRelayUrl);
+        openUrl.searchParams.set("gateway", published.origin);
+        openUrl.searchParams.set("state", state);
+        pending.relay = { startUrl: openUrl.href, continuationUrl: authorizationUrl.href };
+      }
       const [result] = await Promise.all([
         callback.promise,
-        Promise.resolve().then(() => params.openUrl(authorizationUrl.href)),
+        Promise.resolve().then(() => params.openUrl(openUrl.href)),
       ]);
       assertCurrent();
       if (!pending.isCurrent()) {
-        throw new ProviderBrowserSignInError("expired");
+        throw new ProviderAuthFailure("timed_out");
       }
       return result;
     } finally {
@@ -221,9 +233,10 @@ export function createProviderBrowserAuthSession(params: {
   return {
     get available() {
       return Boolean(
-        resolveBrowserAuthOrigin(params.browserOrigin, {
+        resolveBrowserAuthOrigin(browserOrigin, {
           signal: lifetime.signal,
           authPolicy: params.authPolicy,
+          cookieBound,
         }),
       );
     },
@@ -248,16 +261,29 @@ function respond(res: ServerResponse, status: number, message: string): void {
   res.end(
     renderOAuthPage({
       title: "Provider sign-in",
-      heading: message,
-      message: "Return to OpenClaw for the sign-in result.",
+      heading: status >= 400 ? "Sign-in didn’t complete" : "Sign-in response received",
+      message:
+        status >= 400
+          ? `${message} Return to OpenClaw to try again.`
+          : "You can close this tab and return to OpenClaw for the sign-in result.",
+      state: status >= 400 ? "error" : undefined,
     }),
   );
+}
+
+function redirect(res: ServerResponse, location: string): void {
+  res.statusCode = 302;
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Location", location);
+  res.end();
 }
 
 export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerResponse): boolean {
   const rawUrl = req.url ?? "/";
   const url = new URL(rawUrl, "http://localhost");
-  if (url.pathname !== PROVIDER_OAUTH_CALLBACK_PATH) {
+  const continuation = url.pathname === PROVIDER_OAUTH_CONTINUE_PATH;
+  if (!continuation && url.pathname !== PROVIDER_OAUTH_CALLBACK_PATH) {
     return false;
   }
   if (req.method !== "GET" || Buffer.byteLength(rawUrl) > CALLBACK_MAX_URL_BYTES) {
@@ -269,7 +295,7 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
   if (!state || !pending || !pending.isCurrent()) {
     if (state && pending) {
       pendingAuthorizations.delete(state);
-      pending.reject(new ProviderBrowserSignInError("expired"));
+      pending.reject(new ProviderAuthFailure("timed_out"));
     }
     respond(res, 410, "This sign-in link expired or was already used.");
     return true;
@@ -285,14 +311,42 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
       return true;
     }
   }
+  if (url.searchParams.getAll("state").length !== 1) {
+    respond(res, 400, "Invalid sign-in response.");
+    return true;
+  }
+  if (continuation) {
+    if (!pending.relay) {
+      respond(res, 410, "This sign-in link expired or was already used.");
+      return true;
+    }
+    const { refusal } = pending.relay;
+    if (refusal) {
+      pending.relay.refusal = undefined;
+      respond(res, 400, refusal.message);
+      return true;
+    }
+    redirect(res, pending.relay.continuationUrl);
+    return true;
+  }
   const code = url.searchParams.get("code");
   const denied = url.searchParams.has("error");
   if (
-    url.searchParams.getAll("state").length !== 1 ||
     url.searchParams.getAll("iss").length > 1 ||
     (denied ? Boolean(code) : !code?.trim() || url.searchParams.getAll("code").length !== 1)
   ) {
     respond(res, 400, "Invalid sign-in response.");
+    return true;
+  }
+  if (denied) {
+    const failure = providerAuthFailureFromOAuthError(url.searchParams.get("error") ?? "");
+    pending.onRefusal?.(failure);
+    if (pending.relay) {
+      pending.relay.refusal = failure;
+      redirect(res, pending.relay.startUrl);
+      return true;
+    }
+    respond(res, 400, failure.message);
     return true;
   }
   if (pending.browserBinding) {
@@ -302,13 +356,8 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
     );
   }
   pendingAuthorizations.delete(state);
-  if (denied) {
-    pending.reject(new ProviderBrowserSignInError("declined"));
-    respond(res, 400, "Sign-in was not completed.");
-  } else {
-    const iss = url.searchParams.get("iss");
-    pending.accept({ code: code!, state, ...(iss === null ? {} : { iss }) });
-    respond(res, 200, "Sign-in response received.");
-  }
+  const iss = url.searchParams.get("iss");
+  pending.accept({ code: code!, state, ...(iss === null ? {} : { iss }) });
+  respond(res, 200, "Sign-in response received.");
   return true;
 }

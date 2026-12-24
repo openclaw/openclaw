@@ -3,6 +3,7 @@ import {
   buildProjectedAgentRunIndex,
   resolveProjectedAgentRunProgressState,
 } from "../../infra/agent-run-registry.js";
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import { sqliteReaderDatabasePathKey } from "../../infra/sqlite-reader-lifecycle.js";
 import {
   assertDatabasePathIdentity,
@@ -87,12 +88,11 @@ import {
   type SessionStoreReadCandidate,
 } from "./session-store-read-candidates.js";
 import { captureSessionStoreReadCandidates } from "./session-store-target-inventory.js";
-import { maintenanceLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 
-/** Reports the same physical total enforce mode compares, without projecting logical row bytes. */
 export async function inspectSqliteSessionHistoryDiskBudget(
   input: SessionHistoryDiskBudgetParams,
 ): Promise<{ diskBudget: SessionDiskBudgetSweepResult | null; wouldMutate: boolean }> {
@@ -135,9 +135,6 @@ async function inspectSessionHistoryDiskBudget(
       wouldMutate: false,
     };
   }
-  // Predict only definite reclamation: prunable archives or unprotected
-  // historical generations. Checkpoint-only byte reclamation stays out of the
-  // preview; applied summaries report it via their byte-decrease predicate.
   const resolved = resolveSqliteScope({
     ...(params.agentId ? { agentId: params.agentId } : {}),
     env: params.env,
@@ -173,7 +170,6 @@ async function inspectSessionHistoryDiskBudget(
   };
 }
 
-/** Session ids owned by live runs or work admissions, without durable-reference protection. */
 export function collectAdmissionProtectedSessionIds(params: {
   database: Pick<OpenClawAgentDatabase, "db">;
   storePath: string;
@@ -215,7 +211,7 @@ async function readHistoricalSessionIds(params: {
         ...input,
         env: params.databaseOptions.env ?? process.env,
       }),
-    maintenanceLane,
+    sessionStoreLane,
   );
 }
 
@@ -241,7 +237,7 @@ async function readDiskEvictableArchivedSessionBatch({
       options,
       (owner) =>
         owner.readArchivedEvictionCandidates({ archived, env: options.env ?? process.env }),
-      maintenanceLane,
+      sessionStoreLane,
     );
     assertCurrent();
     return batch;
@@ -268,7 +264,6 @@ function isSessionHistoryAdmitted(storePath: string, sessionId: string, sessionK
   );
 }
 
-/** Fire-and-forget budget pass from the ordinary entry-write maintenance seam. */
 export function kickSessionHistoryDiskBudgetMaintenance(input: SessionHistoryBudgetKick): void {
   if (resolveExplicitIncognitoAgentSqliteTarget(input.storePath, { agentId: input.agentId })) {
     return;
@@ -296,8 +291,6 @@ export function kickSessionHistoryDiskBudgetMaintenance(input: SessionHistoryBud
     : PHYSICAL_BUDGET_CHECK_INTERVAL_MS;
   const lastCheckAt = input.force ? state.lastForcedCheckAt : state.lastCheckAt;
   if (now < (state.blockedUntil ?? -Infinity) || now - lastCheckAt < interval) {
-    // Like ordinary writes, coalesced deletes retry on subsequent activity.
-    // Manual cleanup bypasses this scheduling gate entirely.
     return;
   }
   const params = { ...input, env: { ...(input.env ?? process.env) } };
@@ -314,14 +307,10 @@ export function kickSessionHistoryDiskBudgetMaintenance(input: SessionHistoryBud
     mode: maintenance.mode,
     maintenance,
   };
-  // Store-wide cleanup must not inherit the kicking turn's cancellation or custody.
   void runWithSessionControllerCleanup(() =>
     runSessionHistoryDiskBudgetMaintenance(budgetParams, true),
   )
     .catch((error: unknown) => {
-      // Best-effort: budget pressure is retried on the next throttled kick,
-      // but a persistently failing sweep must stay operator-visible — silent
-      // failure here means unbounded disk growth with no signal.
       log.warn("session history disk-budget sweep failed; retrying on next kick", {
         error,
         storePath: params.storePath,
@@ -337,12 +326,8 @@ export function kickSessionHistoryDiskBudgetMaintenance(input: SessionHistoryBud
     });
 }
 
-// One enforcement pass per store at a time: overlapping passes (background
-// kick vs `sessions cleanup`) would evict on stale usage measurements and
-// prune each other's freshly extracted archives.
 const SESSION_HISTORY_MAINTENANCE_QUEUES = new Map<string, StoreWriterQueue>();
 
-/** Extracts historical sessions durably before reclaiming their SQLite rows. */
 export async function enforceSqliteSessionHistoryDiskBudget(
   input: SessionHistoryDiskBudgetParams,
 ): Promise<SessionDiskBudgetSweepResult | null> {
@@ -356,7 +341,6 @@ async function runSessionHistoryDiskBudgetMaintenance(
   if (resolveExplicitIncognitoAgentSqliteTarget(input.storePath, { agentId: input.agentId })) {
     return null;
   }
-  // Measurement and queued cleanup must keep the invoking shared-state owner.
   const params = { ...input, env: { ...(input.env ?? process.env) } };
   params.env.OPENCLAW_STATE_DIR = resolveStateDir(params.env);
   const candidates =
@@ -373,8 +357,6 @@ async function runSessionHistoryDiskBudgetMaintenance(
     fn: async () => {
       try {
         if (automatic && getBudgetKickState(params.storePath, params.maintenance).protected) {
-          // Released readers can allow truncation without changing WAL length;
-          // the throttled probe retries retained WAL as well as newly eligible data.
           const preview = await inspectSessionHistoryDiskBudget(params, true);
           if (!preview.wouldMutate) {
             recordPhysicalBudgetOutcome(params, preview.diskBudget);
@@ -398,10 +380,6 @@ async function runSessionHistoryDiskBudgetMaintenance(
   });
 }
 
-// Reclaims checkpointable pages, retained archives, then historical SQLite
-// rows. Unreferenced session-dir artifacts (orphan transcripts, stale blobs)
-// are owned by per-save store maintenance and `sessions cleanup`, not by this
-// supplementary pressure pass.
 async function enforceSessionHistoryMaintenanceSerialized(
   params: SessionHistoryDiskBudgetParams,
   source: {
@@ -460,16 +438,18 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   const databaseOptions = toDatabaseOptions(resolved);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);
   const budgetState = getBudgetKickState(params.storePath, params.maintenance);
+  // Share one delay allowance across all archive removals and evictions in this sweep.
+  const checkpointRetry = { remainingMs: 1_000 };
   const checkpointGate = (budgetState.checkpointGate ??= {
     databasePath: sqliteReaderDatabasePathKey(databasePath),
-    afterNs: process.hrtime.bigint(),
+    afterNs: readProcessClockNs(),
     completedAtNs: 0n,
   });
   const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(resolved);
   const pruneArchives = (trigger: SqliteSessionArchivePruningDiagnostics["trigger"]) => {
     assertDatabasePathIdentity(databasePath, expectedIdentity);
     if (trigger === "after-eviction") {
-      checkpointGate.afterNs = process.hrtime.bigint();
+      checkpointGate.afterNs = readProcessClockNs();
     }
     const archivePruning: SqliteSessionArchivePruningDiagnostics = { trigger };
     return pruneAllSessionTranscriptArchivesToHighWater({
@@ -477,6 +457,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       databaseOptions,
       diagnostics: archivePruning,
       checkpointGate,
+      checkpointRetry,
       highWaterBytes,
       storePath: params.storePath,
       onCheckpointIncomplete: (checkpoint) =>
@@ -552,8 +533,6 @@ async function enforceSessionHistoryMaintenanceForDatabase(
           async () => assertDatabasePathIdentity(databasePath, expectedIdentity),
           "session.history.eviction-prepare",
         );
-        // Extract-before-delete is the retention invariant. The lifecycle hold
-        // fences admission while the store writer is released for archive I/O.
         return await runExclusiveSqliteSessionReclamation(async () => {
           assertDatabasePathIdentity(databasePath, expectedIdentity);
           const plan = await materializeSessionHistoryEvictionPlan({
@@ -591,8 +570,6 @@ async function enforceSessionHistoryMaintenanceForDatabase(
             assertCommitAllowed: (operation) => {
               assertPersonalPins(plan.snapshot.sessionKey, operation);
               assertDatabasePathIdentity(databasePath, expectedIdentity);
-              // Durable entry references and the window snapshot are checked under the
-              // worker transaction. Only its exact owner and id need live host admission.
               if (isSessionHistoryAdmitted(params.storePath, sessionId, plan.snapshot.sessionKey)) {
                 throw new Error("Session became active; history eviction was canceled");
               }
@@ -609,13 +586,9 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       },
     });
     if (!eviction) {
-      // A no-op can outlive a peer freeing space. Refresh after both holds
-      // release so the next candidate cannot use stale physical pressure.
       usage = await measureSessionPhysicalDiskUsage(params.storePath);
       continue;
     }
-    // The lifecycle and SQLite writer lanes are both released before file I/O;
-    // publication reacquires the writer only for its short status commit.
     assertDatabasePathIdentity(databasePath, expectedIdentity);
     const publishedArchives = await publishSessionStateArchives(
       resolved,
@@ -624,15 +597,8 @@ async function enforceSessionHistoryMaintenanceForDatabase(
     );
     removedEntries += 1;
     emitArchivedTranscriptUpdates(publishedArchives);
-    // Publication adds both the derived file and SQLite status WAL after the
-    // deletion measurement. Re-read physical usage before declaring high water.
     usage = await measureSessionPhysicalDiskUsage(params.storePath);
     if (usage.totalBytes > highWaterBytes) {
-      // Reclaim archives (oldest first, including ones this pass committed)
-      // before spending another session's rows: each session's data should be
-      // destroyed at most once, and pruning an extracted copy beats evicting
-      // additional searchable history. No prune runs between an archive write
-      // and its row-deletion commit, so a sole copy is never mid-flight here.
       const repruned = await pruneArchives("after-eviction");
       pruning = repruned;
       removedFiles += repruned.removedFiles;
@@ -644,8 +610,6 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   }
 
   if (usage.totalBytes > highWaterBytes) {
-    // Candidates are exhausted but archives may remain; finish the pass at the
-    // target instead of returning over budget with removable artifacts.
     const finalPrune = await pruneArchives("final");
     pruning = finalPrune;
     removedFiles += finalPrune.removedFiles;
@@ -707,7 +671,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         const pageDiagnostics: SqliteSessionArchivePruningDiagnostics = {
           trigger: "after-eviction",
         };
-        checkpointGate.afterNs = process.hrtime.bigint();
+        checkpointGate.afterNs = readProcessClockNs();
         const checkpointCompleted = await withSqliteSessionPageReclamation(
           databaseOptions,
           async (reclaimPages, assertCurrent, preparedOptions) => {
@@ -715,12 +679,12 @@ async function enforceSessionHistoryMaintenanceForDatabase(
               return await reclaimSqliteFreePages(preparedOptions, pageDiagnostics, {
                 reclaimPages,
                 checkpointGate,
+                checkpointRetry,
                 assertCurrent,
                 onCheckpointIncomplete: (checkpoint) =>
                   deferPhysicalBudgetForCheckpoint(params, databasePath, checkpoint),
               });
             } catch {
-              // The durable deletion succeeded; a later pass can reclaim pages.
               assertCurrent();
               return true;
             }
@@ -743,8 +707,6 @@ async function enforceSessionHistoryMaintenanceForDatabase(
     }
   }
   if (removedEntries > 0) {
-    // Historical generations do not change entry cardinality. Whole-database
-    // analysis after their eviction stalls foreground writers on large stores.
     await refreshSqliteSessionPlannerStatisticsBestEffort(resolved, deletedSessionEntries);
     usage = await measureSessionPhysicalDiskUsage(params.storePath);
   }
