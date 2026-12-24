@@ -207,48 +207,54 @@ suite.define(() => {
     });
   });
 
-  it("brings a hidden draft back as a Side chat after the window narrows", async () => {
-    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      const gateway = await installMockGateway(page);
-      await page.goto(`${suite.server.baseUrl}chat`);
-      const side = await openSideDraft(page);
-      await side.fill("Half a question");
-      await chatInputs(page).first().click();
-      await page.setViewportSize({ width: 900, height: 900 });
-      await page.keyboard.press("ControlOrMeta+Shift+S");
-      const create = await gateway.waitForRequest("sessions.create");
-      expect(create.params).toMatchObject({ fork: true, surface: "side-chat" });
-      expect(create.params).not.toHaveProperty("message");
-      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
-      const shown = page
-        .locator("openclaw-chat-pane")
-        .getByRole("textbox", { name: "Chat composer", exact: true })
-        .filter({ visible: true });
-      await expect.poll(() => shown.count()).toBe(1);
-      await expect.poll(() => shown.inputValue()).toBe("Half a question");
-    });
-  });
-  it("leaves focus in the parent when the user returns there during a narrow reopen", async () => {
+  it("shows a hidden draft again when Side chat is reopened after the window narrows", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page);
       await page.goto(`${suite.server.baseUrl}chat`);
       const parentUrl = page.url();
       const side = await openSideDraft(page);
       await side.fill("Half a question");
-      const parent = chatInputs(page).first();
-      await parent.click();
+      await chatInputs(page).first().click();
       await page.setViewportSize({ width: 900, height: 900 });
-      await gateway.deferNext("sessions.create");
+      await expect.poll(() => side.isVisible()).toBe(false);
       await page.keyboard.press("ControlOrMeta+Shift+S");
-      await gateway.waitForRequest("sessions.create");
-      await parent.click();
-      await page.keyboard.type("Still here");
-      await gateway.resolveDeferred("sessions.create");
-      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
-      await page.waitForTimeout(500);
-      await page.keyboard.type(" typing");
-      expect(await parent.inputValue()).toBe("Still here typing");
+      await expect.poll(() => side.isVisible()).toBe(true);
+      await expect.poll(() => side.evaluate((el) => el === document.activeElement)).toBe(true);
+      expect(await side.inputValue()).toBe("Half a question");
       expect(page.url()).toBe(parentUrl);
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+      await side.press("Enter");
+      expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+        message: "Half a question",
+      });
+      await expect.poll(() => sideDraftPane(page).count()).toBe(0);
+    });
+  });
+
+  it("gives a draft's width back to the pane it split from", async () => {
+    await suite.withPage({ viewport: { width: 2200, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await openSideDraft(page);
+      await page.evaluate(() =>
+        window.dispatchEvent(
+          new CustomEvent("openclaw:ui-command", {
+            detail: {
+              command: { kind: "split", direction: "right", sessionKey: "agent:main:other" },
+              sessionKey: "agent:main:main",
+            },
+            cancelable: true,
+          }),
+        ),
+      );
+      await expect.poll(() => chatInputs(page).count()).toBe(3);
+      const saved = await page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? "{}").chatSplitLayout,
+        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+      );
+      expect(saved.columnWeights).toHaveLength(2);
+      expect(saved.columnWeights[0]).toBeCloseTo(0.75);
+      expect(saved.columnWeights[1]).toBeCloseTo(0.25);
     });
   });
 });

@@ -407,6 +407,8 @@ export function createChatPageState(
     }
   }
 
+  const draftSources = new Map<string, string>();
+
   function creatingPaneIds(layout: ChatSplitLayout | undefined) {
     return (layout ? panesOf(layout) : []).filter(paneCreating).map((pane) => pane.id);
   }
@@ -420,10 +422,17 @@ export function createChatPageState(
     if (!location) {
       return layout;
     }
+    const sourceId = draftSources.get(paneId);
+    const source = sourceId ? findPane(layout, sourceId) : undefined;
     const solo = location.column.panes.length === 1;
     const weights = [...(solo ? layout.columnWeights : location.column.paneWeights)];
     const index = solo ? location.columnIndex : location.paneIndex;
-    const neighbor = index > 0 ? index - 1 : index + 1;
+    const sourceIndex = solo
+      ? source?.columnIndex
+      : source?.columnIndex === location.columnIndex
+        ? source.paneIndex
+        : undefined;
+    const neighbor = sourceIndex ?? (index > 0 ? index - 1 : index + 1);
     weights[neighbor] = (weights[neighbor] ?? 0) + (weights[index] ?? 0);
     weights[index] = 0;
     return solo
@@ -531,9 +540,16 @@ export function createChatPageState(
           const located = layout && findPane(layout, newPaneId)?.pane;
           return layout && located?.sessionKey === trimmed ? layout : undefined;
         };
+        draftSources.set(newPaneId, paneId);
         persistLayout(setActivePane(next, paneId));
         pending({
-          visible: () => !state.narrow,
+          visible: () => !state.narrow || state.splitLayout?.activePaneId === newPaneId,
+          activate: () => {
+            const layout = ownsPane();
+            if (layout) {
+              persistLayout(setActivePane(layout, newPaneId));
+            }
+          },
           isOpen: () => ownsPane() !== undefined,
           open: (draft, requestedForeground, restore) => {
             const layout = ownsPane();

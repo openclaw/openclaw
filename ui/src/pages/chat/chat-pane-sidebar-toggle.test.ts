@@ -125,6 +125,7 @@ describe("chat pane sidebar toggles", () => {
       (_paneId: string, _key: string, options?: PaneSessionChangeOptions) => {
         options?.splitRight?.pending?.({
           visible: () => true,
+          activate: vi.fn(),
           isOpen: () => true,
           open: vi.fn(),
           close: vi.fn(),

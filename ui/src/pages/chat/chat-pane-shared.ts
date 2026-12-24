@@ -31,6 +31,7 @@ export type SplitPaneRestore = {
 };
 export type PendingSplitPane = {
   visible: () => boolean;
+  activate: () => void;
   isOpen: () => boolean;
   open: (draft: string, foreground?: boolean, restore?: SplitPaneRestore) => void;
   close: () => void;
