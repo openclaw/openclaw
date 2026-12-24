@@ -40,18 +40,35 @@ function lookupOpenVoiceSessions(
   database: Pick<OpenClawAgentDatabase, "db">,
   input: VoiceSessionLookup,
 ): VoiceSessionMatch[] {
-  let query = voiceSessionRowsQuery(database).where(
-    voiceSessionField(database.db, "status"),
-    "=",
-    sql.lit("open"),
-  );
+  const postgres = isPostgresSqlConnection(database.db);
+  const openUpdatedAt = sql.ref<number>("open_voice_updated_at");
+  const rows = voiceSessionRowsQuery(database);
+  let query = postgres
+    ? rows.where(openUpdatedAt, "is not", null)
+    : rows.where(voiceSessionField(database.db, "status"), "=", sql.lit("open"));
   if (input.kind === "legacy") {
     query = query
-      .where(voiceSessionField(database.db, "agentId"), "=", input.agentId)
-      .where(voiceSessionField(database.db, "sessionKey"), "=", input.sessionKey)
-      .where(voiceSessionField(database.db, "origin"), "=", "client");
+      .where(
+        postgres
+          ? sql.ref<string>("open_voice_agent_id")
+          : voiceSessionField(database.db, "agentId"),
+        "=",
+        input.agentId,
+      )
+      .where(
+        postgres
+          ? sql.ref<string>("open_voice_session_key")
+          : voiceSessionField(database.db, "sessionKey"),
+        "=",
+        input.sessionKey,
+      )
+      .where(
+        postgres ? sql.ref<string>("open_voice_origin") : voiceSessionField(database.db, "origin"),
+        "=",
+        "client",
+      );
   } else {
-    query = query.where("updated_at", "<=", input.updatedBefore);
+    query = query.where(postgres ? openUpdatedAt : "updated_at", "<=", input.updatedBefore);
     if (input.excludeVoiceSessionId !== undefined) {
       query = query.where(
         voiceSessionField(database.db, "voiceSessionId"),

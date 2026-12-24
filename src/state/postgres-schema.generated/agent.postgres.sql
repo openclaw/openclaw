@@ -98,6 +98,10 @@ CREATE TABLE "cache_entries" (
   "blob" bytea,
   "expires_at" bigint,
   "updated_at" bigint NOT NULL,
+  "open_voice_agent_id" text COLLATE "C",
+  "open_voice_session_key" text COLLATE "C",
+  "open_voice_origin" text COLLATE "C",
+  "open_voice_updated_at" bigint,
   PRIMARY KEY ("scope", "key")
 );
 
@@ -736,11 +740,9 @@ CREATE INDEX "idx_agent_board_widgets_tab_position" ON "board_widgets" (("sessio
 
 CREATE INDEX "idx_agent_cache_expiry" ON "cache_entries" (("scope") ASC, ("expires_at") ASC, ("key") ASC) WHERE "expires_at" IS NOT NULL;
 
-CREATE INDEX "idx_agent_cache_updated" ON "cache_entries" (("scope") ASC, ("updated_at") DESC, ("key") ASC);
+CREATE INDEX "idx_agent_voice_session_open_scope" ON "cache_entries" ("open_voice_agent_id", "open_voice_session_key", "open_voice_origin") WHERE "open_voice_updated_at" IS NOT NULL;
 
-CREATE INDEX "idx_agent_voice_session_open_scope" ON "cache_entries" ((CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> 'agentId')) = 'string' THEN (("value_json"::json -> 'agentId') #>> '{}') END ELSE NULL END) ASC NULLS FIRST, (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> 'sessionKey')) = 'string' THEN (("value_json"::json -> 'sessionKey') #>> '{}') END ELSE NULL END) ASC NULLS FIRST, (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> 'origin')) = 'string' THEN (("value_json"::json -> 'origin') #>> '{}') END ELSE NULL END) ASC NULLS FIRST) WHERE ("scope" = 'talk-client-voice-sessions') AND (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> 'status')) = 'string' THEN (("value_json"::json -> 'status') #>> '{}') END ELSE NULL END = 'open');
-
-CREATE INDEX "idx_agent_voice_session_open_updated" ON "cache_entries" (("scope") ASC, ("updated_at") ASC) WHERE ("scope" = 'talk-client-voice-sessions') AND (CASE WHEN ("value_json" IS JSON) THEN CASE WHEN json_typeof(("value_json"::json -> 'status')) = 'string' THEN (("value_json"::json -> 'status') #>> '{}') END ELSE NULL END = 'open');
+CREATE INDEX "idx_agent_voice_session_open_updated" ON "cache_entries" ("open_voice_updated_at") WHERE "open_voice_updated_at" IS NOT NULL;
 
 CREATE INDEX "idx_agent_context_engine_turn_outbox_engine" ON "context_engine_turn_outbox" (("engine_id") ASC, ("created_at") ASC);
 
@@ -930,6 +932,28 @@ BEGIN
 END;
 $trigger$;
 
+CREATE FUNCTION "openclaw_cache_project_open_voice"() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $trigger$
+DECLARE
+  document json;
+BEGIN
+  IF NEW.scope = 'talk-client-voice-sessions' AND NEW.value_json IS JSON THEN
+    document := NEW.value_json::json;
+    IF json_typeof(document -> 'status') = 'string' AND document ->> 'status' = 'open' THEN
+      NEW.open_voice_agent_id := CASE WHEN json_typeof(document -> 'agentId') = 'string' THEN document ->> 'agentId' END;
+      NEW.open_voice_session_key := CASE WHEN json_typeof(document -> 'sessionKey') = 'string' THEN document ->> 'sessionKey' END;
+      NEW.open_voice_origin := CASE WHEN json_typeof(document -> 'origin') = 'string' THEN document ->> 'origin' END;
+      NEW.open_voice_updated_at := NEW.updated_at;
+      RETURN NEW;
+    END IF;
+  END IF;
+  NEW.open_voice_agent_id := NULL;
+  NEW.open_voice_session_key := NULL;
+  NEW.open_voice_origin := NULL;
+  NEW.open_voice_updated_at := NULL;
+  RETURN NEW;
+END;
+$trigger$;
+
 CREATE TRIGGER "session_conversations_route_context_invalidate_after_update" AFTER UPDATE OF "role", "last_seen_at" ON "session_conversations" FOR EACH ROW WHEN (NEW.route_context_json IS NOT DISTINCT FROM OLD.route_context_json) EXECUTE FUNCTION "openclaw_session_conversations_trigger"();
 
 CREATE TRIGGER "session_entry_snapshots_after_delete" AFTER DELETE ON "session_entry_snapshots" FOR EACH ROW EXECUTE FUNCTION "openclaw_session_entry_snapshots_trigger"();
@@ -937,3 +961,5 @@ CREATE TRIGGER "session_entry_snapshots_after_delete" AFTER DELETE ON "session_e
 CREATE TRIGGER "session_entry_snapshots_after_insert" AFTER INSERT ON "session_entry_snapshots" FOR EACH ROW EXECUTE FUNCTION "openclaw_session_entry_snapshots_trigger"();
 
 CREATE TRIGGER "session_entry_snapshots_after_update" AFTER UPDATE OF "session_key", "field", "value_json" ON "session_entry_snapshots" FOR EACH ROW WHEN (NEW.session_key IS DISTINCT FROM OLD.session_key OR NEW.field IS DISTINCT FROM OLD.field OR NEW.value_json IS DISTINCT FROM OLD.value_json) EXECUTE FUNCTION "openclaw_session_entry_snapshots_trigger"();
+
+CREATE TRIGGER "cache_entries_project_open_voice" BEFORE INSERT OR UPDATE ON "cache_entries" FOR EACH ROW EXECUTE FUNCTION "openclaw_cache_project_open_voice"();

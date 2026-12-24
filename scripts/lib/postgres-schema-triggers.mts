@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
+import {
+  openVoiceFunction,
+  openVoiceTrigger,
+} from "../../src/state/openclaw-agent-cache-projection.ts";
 import { quote, type Catalog, type Item } from "./postgres-schema-catalog.mts";
 
 export type TriggerDefinition = {
@@ -114,13 +118,24 @@ export async function assertPostgresTriggers(
       .toLowerCase() ?? null;
   const expected = data.objects
     .filter((item) => item.kind === "trigger" && !item.pendingCapability)
-    .map((item) => parseTrigger(item, data))
+    .map((item) =>
+      item.name === openVoiceTrigger
+        ? {
+            name: openVoiceTrigger,
+            table: "cache_entries",
+            columns: [],
+            functionName: openVoiceFunction,
+            event: "BEFORE INSERT OR UPDATE",
+            condition: null,
+          }
+        : parseTrigger(item, data),
+    )
     .map((item) => ({
       name: item.name,
       table: item.table,
       columns: item.columns,
       functionName: item.functionName,
-      event: { INSERT: 5, UPDATE: 17, DELETE: 9 }[item.event],
+      event: { INSERT: 5, UPDATE: 17, DELETE: 9, "BEFORE INSERT OR UPDATE": 23 }[item.event],
       condition: condition(item.condition),
       body: data.objects.find(
         (entry) => entry.kind === "triggerFunction" && entry.name === item.functionName,
@@ -128,7 +143,11 @@ export async function assertPostgresTriggers(
       enabled: "O",
       language: "plpgsql",
       functionSchema: data.schema,
-      config: [`search_path=${quote(data.schema)}`],
+      config: [
+        item.name === openVoiceTrigger
+          ? "search_path=pg_catalog"
+          : `search_path=${quote(data.schema)}`,
+      ],
     }));
   const facts = z
     .array(
