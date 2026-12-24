@@ -218,8 +218,9 @@ export function listUnsettledRequesterChildrenInRuns(params: {
   const excludedTurnRunId = params.excludeRequesterTurnRunId?.trim() || undefined;
   const latestByChildSessionKey = new Map<string, SubagentRunRecord>();
   const storePathsByAgent = new Map<string, { gateway?: string; current: string }>();
-  const resolveStoreScope = (agentId: string) => {
-    let scope = storePathsByAgent.get(agentId);
+  const resolveStoreScope = (agentId: string | undefined) => {
+    const cacheKey = agentId ?? "";
+    let scope = storePathsByAgent.get(cacheKey);
     if (!scope) {
       const gateway = getSystemEventStorePath(requesterSessionKey, agentId);
       scope = {
@@ -231,7 +232,7 @@ export function listUnsettledRequesterChildrenInRuns(params: {
             getRuntimeConfigSnapshot() ?? {},
           ),
       };
-      storePathsByAgent.set(agentId, scope);
+      storePathsByAgent.set(cacheKey, scope);
     }
     return scope;
   };
