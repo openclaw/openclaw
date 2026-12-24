@@ -35,6 +35,7 @@ type ScheduledMessageActionAuthority = {
 };
 
 type MessageActionDeliveryAttempt = {
+  prepare?: () => Promise<void>;
   beforeAttempt: () => Promise<void>;
   assertCurrent: SessionSourceAssertion;
 };
@@ -244,6 +245,13 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
           assertSource();
         },
       ),
+      prepare: async () => {
+        assertActive();
+        deliveryAttempt.assertCurrent();
+        await deliveryAttempt.prepare?.();
+        assertActive();
+        deliveryAttempt.assertCurrent();
+      },
       beforeAttempt: async () => {
         assertActive();
         deliveryAttempt.assertCurrent();
