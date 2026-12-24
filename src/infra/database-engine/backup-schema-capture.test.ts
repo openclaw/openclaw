@@ -926,6 +926,10 @@ it.skipIf(!connection).each([true, false])(
     }),
 );
 
+function expectedRetirementPath(directory: string, schema: string) {
+  return `${directory}.retiring-${schema}`;
+}
+
 async function markRetiring(client: Client, schema: string) {
   const { rows } = await client.query<{ note: string }>(
     "SELECT jsonb_set(obj_description(to_regnamespace($1), 'pg_namespace')::jsonb, '{openclawCapture,retiring}', 'true')::text AS note",
@@ -962,7 +966,7 @@ it
       }
       const directory =
         phase === "staged" || afterRename
-          ? databaseBackup.retiringPostgresCapturePath(old.directory, old.schema)
+          ? expectedRetirementPath(old.directory, old.schema)
           : old.directory;
       if (phase === "staged") {
         await fs.rename(old.directory, directory);
@@ -1266,10 +1270,7 @@ it
           if (phase === "initial prune") {
             const interrupted = await capture();
             older.push(interrupted);
-            staged = databaseBackup.retiringPostgresCapturePath(
-              interrupted.directory,
-              interrupted.schema,
-            );
+            staged = expectedRetirementPath(interrupted.directory, interrupted.schema);
             await fs.rename(interrupted.directory, staged);
             await limit();
           } else if (phase === "after verification") {
@@ -1347,19 +1348,13 @@ it.skipIf(!connection).each(["supervised", "environment"])(
       const marked = await capture();
       const manual = await capture();
       const replaced = await capture();
-      const unrelated = databaseBackup.retiringPostgresCapturePath(
-        replaced.directory,
-        replaced.schema,
-      );
+      const unrelated = expectedRetirementPath(replaced.directory, replaced.schema);
       await fs.rename(replaced.directory, unrelated);
       await seeded.client.query(
         `UPDATE "${replaced.schema}".openclaw_schema_meta SET store_id = $1`,
         [randomUUID()],
       );
-      const staged = databaseBackup.retiringPostgresCapturePath(
-        interrupted.directory,
-        interrupted.schema,
-      );
+      const staged = expectedRetirementPath(interrupted.directory, interrupted.schema);
       await fs.rename(interrupted.directory, staged);
       await fs.rm(manual.directory, { recursive: true });
       await fs.rm(marked.directory, { recursive: true });
@@ -1461,7 +1456,7 @@ it.skipIf(!connection).each([
   ({ cleanup, session, expected }) =>
     withSeededWorkboard(async (seeded) => {
       const old = await captureDoctorServer(seeded);
-      const staged = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+      const staged = expectedRetirementPath(old.directory, old.schema);
       if (cleanup === "automatic") {
         await fs.rename(old.directory, staged);
       } else {
@@ -1506,7 +1501,7 @@ it.skipIf(!connection)("requires sync on retry even after removing the staged di
   withSeededWorkboard(async (seeded) => {
     const old = await captureDoctorServer(seeded);
     await dateCapture(old.directory, "2000-01-01T00:00:00.000Z");
-    const retired = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+    const retired = expectedRetirementPath(old.directory, old.schema);
     const sync = durability.syncDirectory;
     const refuse = vi.spyOn(durability, "syncDirectory").mockImplementation(async (directory) => {
       if (
@@ -1564,7 +1559,7 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
         );
         expect(saved.cleanupWarnings).toEqual([expect.stringContaining(failure)]);
         expect(saved.cleanupWarnings[0]).toContain(
-          databaseBackup.retiringPostgresCapturePath(old.directory, old.schema),
+          expectedRetirementPath(old.directory, old.schema),
         );
         expect(saved.changes).not.toContainEqual(expect.stringContaining("Removed pre-migration"));
         expect(await present(old.directory)).toBe(false);
@@ -1579,7 +1574,7 @@ it.skipIf(!connection).each(["retirement sync failed", "ENOTSUP"])(
           }),
         ).rejects.toThrow(failure);
         expect(await schemaExists(seeded.client, old.schema)).toBe(true);
-        const retired = databaseBackup.retiringPostgresCapturePath(old.directory, old.schema);
+        const retired = expectedRetirementPath(old.directory, old.schema);
         const recovered = seeded.state.path("recovered", path.basename(old.directory));
         await fs.cp(retired, recovered, { recursive: true });
         expect((await verifyMatchedPostgresBackup(recovered, "exact")).schema).toBe(old.schema);
@@ -1841,10 +1836,7 @@ it.skipIf(!connection)(
     );
     const stagedId = randomUUID();
     const predecessorId = randomUUID();
-    const staged = databaseBackup.retiringPostgresCapturePath(
-      `${prefix}${stagedId}.postgres.bak`,
-      schemas.staged,
-    );
+    const staged = expectedRetirementPath(`${prefix}${stagedId}.postgres.bak`, schemas.staged);
     const storeId = randomUUID();
     await admin.connect();
     const url = new URL(connection);
@@ -2042,10 +2034,7 @@ it.skipIf(!connection)(
             .rows,
         ).toEqual([{ main_key: "main" }]);
         const previous = await captureDoctorServer({ anchorPath: agentPath, namespaces });
-        const staged = databaseBackup.retiringPostgresCapturePath(
-          previous.directory,
-          previous.schema,
-        );
+        const staged = expectedRetirementPath(previous.directory, previous.schema);
         await fs.rename(previous.directory, staged);
         const env = { ...state.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
         const selection = await resolveDatabaseEngineSelection(

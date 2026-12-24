@@ -36,7 +36,6 @@ import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js
 export {
   captureDatabaseArtifact,
   assertDatabaseArtifact,
-  retiringPostgresCapturePath,
   syncPostgresCaptureParent,
 } from "./database-backup-core.worker.js";
 export {

@@ -298,10 +298,6 @@ export async function discardPostgresNamespace(client: Client, namespace: string
   await client.query(`DROP SCHEMA IF EXISTS "${namespace}" CASCADE`);
 }
 
-export function retiringPostgresCapturePath(directory: string, schema: string) {
-  return `${directory}.retiring-${schema}`;
-}
-
 export async function syncPostgresCaptureParent(parent: string) {
   const outcome = await syncDirectory(parent);
   if (outcome.status !== "synced") {
@@ -490,7 +486,7 @@ export async function pruneOrphanedPostgresCaptures(
       if ((!existing || params.selected) && params.protectedSchemas?.includes(schema)) {
         continue;
       }
-      const retired = retiringPostgresCapturePath(directory, schema);
+      const retired = `${directory}.retiring-${schema}`;
       const pending = existing ? undefined : await fs.lstat(retired).catch(ignoreMissingPath);
       if (pending) {
         cleanupTarget = retired;
