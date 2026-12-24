@@ -15,7 +15,7 @@ import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account
 import { getChannelPlugin, getLoadedChannelPlugin } from "../../channels/plugins/index.js";
 import { resolveChannelSetupExecutionAdapter } from "../../channels/plugins/setup-contract.js";
 import type { ChannelSetupPlugin } from "../../channels/plugins/setup-wizard-types.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
 import { readConfigFileSnapshotForWrite, type OpenClawConfig } from "../../config/config.js";
 import { readCurrentConfigForPolicyCheckAsync } from "../../config/io.runtime.js";
@@ -382,7 +382,7 @@ export async function runChannelsAddWizardFlow(params: ChannelsAddWizardFlowPara
   );
   if (!clientHosted) {
     await prompter.outro(
-      `Channel settings saved. To check that they connect, run ${formatCliCommand("openclaw channels status --probe")}.`,
+      `Channel settings saved. To check that they connect, run ${formatRecoveryCommand("openclaw channels status --probe")}.`,
     );
   }
 }
