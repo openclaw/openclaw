@@ -50,6 +50,7 @@ import type {
   DiagnosticAsyncQueueDroppedFields,
   DiagnosticRuntimeMeasurementFields,
   DiagnosticWorkerRequestFields,
+  PostgresStatementBatch,
 } from "./diagnostic-process-types.js";
 import type { DiagnosticGatewayFields } from "./diagnostic-rpc-types.js";
 import type {
@@ -768,6 +769,7 @@ type DiagnosticToolCallContent = Readonly<{ toolInput?: unknown; toolOutput?: un
 type DiagnosticSkillUsagePrivateData = Readonly<{ skillFile: string }>;
 
 export type DiagnosticEventPrivateData = Readonly<{
+  postgres?: PostgresStatementBatch & { traceparent: string };
   errorMessage?: string;
   modelContent?: DiagnosticModelCallContent;
   skillUsage?: DiagnosticSkillUsagePrivateData;

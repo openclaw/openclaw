@@ -1,0 +1,35 @@
+import { DatabaseSync } from "node:sqlite";
+import type { SqliteWorkerBackend } from "../sqlite-worker-contract.js";
+import { PostgresSyncConnection } from "./connection.js";
+
+export type TraceOperations = {
+  query: { input: string; output: unknown };
+};
+
+export function createSqliteWorkerBackend(input: {
+  connection: string;
+  schema: string;
+}): SqliteWorkerBackend<TraceOperations> {
+  const anchor = new DatabaseSync(":memory:");
+  const db = new PostgresSyncConnection(input.connection, input.schema, anchor, input.schema);
+  const statement = db.prepare("SELECT current_query() AS sql, ?::int AS value");
+  return {
+    execute(command) {
+      const bulk = command.input === "bulk";
+      if (bulk) {
+        for (let i = 0; i < 1024; i++) {
+          statement.get(i);
+        }
+      }
+      const row = statement.get(bulk ? 0 : command.input);
+      return {
+        sql: row?.sql,
+        prepared: db.prepare("SELECT count(*)::int AS n FROM pg_prepared_statements").get()?.n,
+      };
+    },
+    close() {
+      db.close();
+      anchor.close();
+    },
+  };
+}

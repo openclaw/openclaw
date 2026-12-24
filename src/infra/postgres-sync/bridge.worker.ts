@@ -7,6 +7,7 @@ import {
   lockPostgresGeneration,
 } from "../../snapshot/postgres-generation.js";
 import { listDatabaseEngineStores } from "../database-engine/registry.js";
+import type { PostgresStatementTiming } from "../diagnostic-process-types.js";
 import { materializeErrorStack } from "../error-graph-internal.js";
 import type { PostgresPoolEndpoint } from "./pool-state.js";
 import type { PostgresPoolSetup, PostgresPoolWorkerData } from "./pool.js";
@@ -48,10 +49,19 @@ const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
 const TRANSPORT_TIMEOUT_MS = 10_000;
 
-function applicationName(namespace: string) {
+function storeFamily(namespace: string) {
   const family = /^[a-z_][a-z0-9_]{0,26}_([a-z-]+)_[0-9a-f]{16}$/u.exec(namespace)?.[1];
   const store = listDatabaseEngineStores().find(({ id, postgres }) => postgres && id === family);
-  return `openclaw:${store?.id ?? "other"}:${process.pid}`;
+  return store?.id ?? "other";
+}
+
+function statementOperation(command: string | undefined) {
+  return command &&
+    /^(?:SELECT|INSERT|UPDATE|DELETE|MERGE|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|SET|SHOW|CREATE|ALTER|DROP|TRUNCATE|COPY|LOCK|CALL|DO|EXPLAIN|ANALYZE|VACUUM)$/u.test(
+      command,
+    )
+    ? command
+    : "OTHER";
 }
 
 function createStatementCache(client: pg.Client) {
@@ -73,7 +83,16 @@ function createStatementCache(client: pg.Client) {
       sql: string,
       parameters: readonly unknown[],
       singleStatement = false,
+      traceparent?: string,
     ): Promise<QueryResult | QueryResult[]> {
+      if (traceparent && /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/u.test(traceparent)) {
+        const config = {
+          text: `/*traceparent='${traceparent}'*/ ${sql}`,
+          values: [...parameters],
+          queryMode: singleStatement ? "extended" : undefined,
+        };
+        return client.query(config);
+      }
       if (parameters.length === 0 && !singleStatement) {
         return client.query(sql);
       }
@@ -164,7 +183,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       values: [
         `"${namespace.replaceAll('"', '""')}"`,
         initial ? "" : generatedName,
-        applicationName(namespace),
+        `openclaw:${storeFamily(namespace)}:${process.pid}`,
         ...(initial ? [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`] : []),
       ],
       query_timeout: TRANSPORT_TIMEOUT_MS,
@@ -234,15 +253,15 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     }
   }
 
-  async function query(sql: string, parameters: readonly unknown[]) {
+  async function query(sql: string, parameters: readonly unknown[], traceparent?: string) {
     if (!data.readOnly) {
-      return statements.query(sql, parameters);
+      return statements.query(sql, parameters, false, traceparent);
     }
     if (
       /^\s*BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY\s*;?\s*$/i.test(sql) ||
       /^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?)\s*;?\s*$/i.test(sql)
     ) {
-      return statements.query(sql, parameters, true);
+      return statements.query(sql, parameters, true, traceparent);
     }
     const ownTransaction = client.getTransactionStatus() === "I";
     try {
@@ -250,7 +269,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         await client.query("BEGIN READ ONLY");
       }
       await client.query("SELECT 1");
-      return await statements.query(sql, parameters, true);
+      return await statements.query(sql, parameters, true, traceparent);
     } finally {
       if (ownTransaction && client.getTransactionStatus() !== "I") {
         await client.query("ROLLBACK");
@@ -260,6 +279,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
 
   async function handleRequest(request: BridgeRequest) {
     let reply: BridgeReply;
+    let statement: PostgresStatementTiming | undefined;
     const cutoff =
       request.operation === "query" || request.operation === "recovery-generation"
         ? setTimeout(() => void client.end().catch(() => {}), request.deadlineMs - 20_000)
@@ -311,8 +331,26 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
           request.reconnectIfIdle === true,
           request.validateIfIdle === true,
         );
-        const results = await query(request.sql, request.parameters);
+        if (request.trace) {
+          statement = {
+            operation: statementOperation(/^\s*([a-z]+)\b/iu.exec(request.sql)?.[1]?.toUpperCase()),
+            store: storeFamily(schema),
+            startedAt: performance.timeOrigin + performance.now(),
+            durationMs: 0,
+            outcome: "error",
+          };
+        }
+        const results = await query(
+          request.sql,
+          request.parameters,
+          request.trace?.comment ? request.trace.traceparent : undefined,
+        );
         const result: QueryResult = Array.isArray(results) ? results.at(-1)! : results;
+        if (statement) {
+          statement.durationMs = performance.timeOrigin + performance.now() - statement.startedAt;
+          statement.operation = statementOperation(result.command);
+          statement.outcome = "ok";
+        }
         const commands = (Array.isArray(results) ? results : [results]).map(
           ({ command }) => command,
         );
@@ -374,6 +412,12 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       reply = { id: request.id, error: details };
     }
     clearTimeout(cutoff);
+    if (statement) {
+      if (statement.outcome === "error") {
+        statement.durationMs = performance.timeOrigin + performance.now() - statement.startedAt;
+      }
+      reply.statement = statement;
+    }
     send(reply);
     if (
       request.operation === "close" ||

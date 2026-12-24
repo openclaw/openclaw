@@ -1,0 +1,96 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, it } from "vitest";
+import { withDatabaseEngineSelection } from "../database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../database-engine/registry.js";
+import {
+  areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPrivateData,
+} from "../diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../diagnostic-trace-propagation.js";
+import { SqliteWorkerBroker } from "../sqlite-worker-broker.js";
+import { usePostgresTestHarness } from "./postgres.test-support.js";
+import type { TraceOperations } from "./trace.worker.test-support.js";
+
+const { connection, prefix, directories } = usePostgresTestHarness("trace");
+
+it.skipIf(!connection)(
+  "attributes only the current worker request's PostgreSQL statements, including failures",
+  async () => {
+    const databasePath = path.join(directories.make("pg-trace-"), "anchor.sqlite");
+    await writeFile(databasePath, "");
+    const broker = new SqliteWorkerBroker();
+    const enabled = areDiagnosticsEnabledForProcess();
+    setDiagnosticsEnabledForProcess(true);
+    const events: DiagnosticEventPrivateData["postgres"][] = [];
+    const stop = onTrustedInternalDiagnosticEvent(
+      (event, _metadata, data) => {
+        if (event.type === "worker.request" && event.phase === "completed" && event.trace) {
+          events.push(data.postgres);
+        }
+      },
+      { include: ["worker.request"] },
+    );
+    try {
+      const store = await withDatabaseEngineSelection(
+        {
+          effectiveEngines: resolveDatabaseFamilyEngines({ database: { engine: "postgres" } }),
+          postgres: { connection: connection!, schemaPrefix: prefix },
+        },
+        () =>
+          broker.open<TraceOperations>({
+            moduleUrl: new URL("./trace.worker.test-support.ts", import.meta.url),
+            databasePath,
+            input: { connection, schema: prefix + "_agent_0123456789abcdef" },
+          }),
+      );
+      if (!store) {
+        throw new Error("Expected worker to open");
+      }
+      const run = (input = "73") => store.execute({ type: "query", input });
+      const trace = createDiagnosticTraceContext();
+      const exported = createDiagnosticTraceContext();
+      const traced = (postgresTraceComment: boolean, input?: string) => {
+        const unregister = registerDiagnosticTracePropagationBridge({
+          postgresTraceComment,
+          resolveTraceContext: () => exported,
+        });
+        return runWithDiagnosticTraceContext(trace, () => run(input)).finally(unregister);
+      };
+      const plain = "SELECT current_query() AS sql, $1::int AS value";
+      expect(await traced(false)).toEqual({ sql: plain, prepared: 1 });
+      expect(await traced(true)).toEqual({
+        sql: `/*traceparent='00-${exported.traceId}-${exported.spanId}-01'*/ ${plain}`,
+        prepared: 1,
+      });
+      expect(await run()).toEqual({ sql: plain, prepared: 1 });
+      await traced(false, "bulk");
+      await expect(traced(true, "private-value")).rejects.toThrow(/invalid input syntax/);
+      await waitForDiagnosticEventsDrained();
+      const statement = { operation: "SELECT", store: "agent", outcome: "ok" };
+      const success = { statements: [statement, statement], dropped: 0 };
+      expect(events).toMatchObject([
+        success,
+        success,
+        { dropped: 2 },
+        { statements: [{ ...statement, outcome: "error" }] },
+      ]);
+      expect(events[2]?.statements).toHaveLength(1024);
+      expect(JSON.stringify(events)).not.toMatch(
+        /current_query|pg_prepared_statements|private-value/,
+      );
+      await store.close();
+    } finally {
+      stop();
+      setDiagnosticsEnabledForProcess(enabled);
+      await broker.close();
+    }
+  },
+);

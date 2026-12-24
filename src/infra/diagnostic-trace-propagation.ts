@@ -5,6 +5,7 @@ import {
 } from "./diagnostic-trace-context.js";
 
 export type DiagnosticTracePropagationBridge<TEvent, TMetadata> = Readonly<{
+  postgresTraceComment?: boolean;
   shouldPrepareEvent?: (event: TEvent) => boolean;
   prepareEvent?: (event: TEvent, metadata: TMetadata) => void;
   resolveTraceContext: (traceContext: DiagnosticTraceContext) => DiagnosticTraceContext | undefined;
@@ -109,6 +110,19 @@ export function formatPropagatedDiagnosticTraceparent(
     return undefined;
   }
   return formatDiagnosticTraceparent(propagated);
+}
+
+export type PostgresTrace = { traceparent: string; comment: boolean };
+
+export function capturePostgresTrace(trace: DiagnosticTraceContext): PostgresTrace | undefined {
+  const bridge = tracePropagationState.activeBridge;
+  if (!bridge) {
+    return undefined;
+  }
+  const traceparent = formatPropagatedDiagnosticTraceparent(trace);
+  return traceparent && (Number.parseInt(traceparent.slice(-2), 16) & 1) !== 0
+    ? { traceparent, comment: bridge.postgresTraceComment === true }
+    : undefined;
 }
 
 export function resetDiagnosticTracePropagationForTest(): void {

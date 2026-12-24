@@ -18,7 +18,7 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
   - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
-  - The dispatch span covers the whole request and is the parent of its phase and SQLite spans.
+  - The dispatch span covers the whole request and is the parent of its phase and database spans.
 - `openclaw.diagnostic.phase`
   - `openclaw.phase` (for example `chat.send.persist`), optional `openclaw.phase.cpu_*`, and `openclaw.phase.detail.*`
   - `chat.send` phases carry `openclaw.phase.detail.stage`: `request`, `startup`, `steer` or `queued`. The last three belong to the run's trace.
@@ -31,6 +31,11 @@ Attributes marked "optional" are missing when unknown. Content attributes appear
   - Times in milliseconds: `openclaw.sqlite.queue_wait_ms`, `delivery_ms`, `admission_wait_ms`, `lock_wait_ms`, `execute_ms`, `commit_ms`, `native_commit_ms`, `wal_checkpoint_ms`, `wal_checkpoint_overlap_ms`
   - `openclaw.sqlite.lock_holder_operation` names the operation this request waited for
   - Requests shorter than 1 ms are not exported. SQL text is never exported.
+- `openclaw.postgresql.request`
+  - `db.system.name` is `postgresql`. The same `openclaw.sqlite.*` attributes describe the shared store worker. Requests with traced queries include sub-millisecond calls.
+  - Each store query has a client span with `db.system.name`, `db.operation.name` and `db.query.summary`. The summary combines the operation and store family, for example `SELECT agent`. Neither SQL text nor parameter values are exported, even with content capture on. A worker request keeps up to 1,024 query spans. `openclaw.postgresql.statements_dropped` counts any omitted queries.
+
+To match a slow query to a trace, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. Look for its trace ID in PostgreSQL statement logs or `pg_stat_activity`. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse. `pg_stat_statements` groups executions by query shape, so its representative text is not a per-execution record.
 
 ### Agent and model spans
 

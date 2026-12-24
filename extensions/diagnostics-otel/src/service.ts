@@ -38,7 +38,7 @@ import { registerOwnedSdkRuntime } from "./service-propagation.js";
 import { createAuditHealthRecorder } from "./service-recorders-audit.js";
 import { createHarnessRecorders } from "./service-recorders-harness.js";
 import { createModelRecorders } from "./service-recorders-model.js";
-import { createOperationsRecorders } from "./service-recorders-operations.js";
+import { createOperationsRecorders, prepareRpcDispatch } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
@@ -596,19 +596,30 @@ export function createDiagnosticsOtelService(
       if (tracesActive) {
         active.unregisterTracePropagationBridge =
           ctx.internalDiagnostics?.registerTracePropagationBridge?.({
+            postgresTraceComment: otel.postgresTraceComment === true,
             shouldPrepareEvent(event) {
-              return event.type === "model.call.started" || event.type === "tool.execution.started";
+              return (
+                event.type === "model.call.started" ||
+                event.type === "tool.execution.started" ||
+                (event.type === "gateway.rpc" && event.phase === "received")
+              );
             },
             prepareEvent(event, metadata) {
-              if (event.type === "model.call.started") {
+              if (event.type === "gateway.rpc" && event.phase === "received") {
+                prepareRpcDispatch(recorderRuntime, dispatchSpans, event, metadata);
+              } else if (event.type === "model.call.started") {
                 recorders["model.call.started"](event, metadata);
               } else if (event.type === "tool.execution.started") {
                 recorders["tool.execution.started"](event, metadata);
               }
             },
             resolveTraceContext(traceContext) {
+              const dispatch = dispatchSpans.liveContext(traceContext);
+              const retained = dispatch ?? dispatchSpans.parentContext(traceContext);
               const spanContext =
-                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext);
+                (dispatch && trace.getSpanContext(dispatch)) ??
+                diagnosticsTrace.exportedSpanContextForDiagnosticTraceContext(traceContext) ??
+                (retained && trace.getSpanContext(retained));
               return spanContext
                 ? {
                     traceId: spanContext.traceId,

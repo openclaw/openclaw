@@ -1,4 +1,4 @@
-import { context, ROOT_CONTEXT, trace } from "@opentelemetry/api";
+import { context, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 import {
@@ -7,6 +7,9 @@ import {
   emitDiagnosticEvent,
   emitTrustedDiagnosticEvent,
   emitTrustedDiagnosticEventWithPrivateData,
+  formatDiagnosticTraceparent,
+  type DiagnosticTraceContext,
+  type DiagnosticEventPrivateData,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import {
@@ -937,6 +940,131 @@ test("nests request phases and SQLite worker requests under the live Gateway RPC
       .filter((span) => span.name === "openclaw.diagnostic.phase")
       .map((span) => span.attributes["openclaw.phase.detail.intervalsTruncated"]),
   ).toEqual([undefined, undefined, undefined, "true", undefined]);
+});
+
+test("links fast PostgreSQL statements to the RPC without exporting SQL or error text", async () => {
+  let resolve:
+    | ((context: DiagnosticTraceContext) => DiagnosticTraceContext | undefined)
+    | undefined;
+  await startOtelService({
+    traces: true,
+    captureContent: false,
+    configure(ctx) {
+      const diagnostics = ctx.internalDiagnostics!;
+      const register = diagnostics.registerTracePropagationBridge!;
+      ctx.internalDiagnostics = {
+        ...diagnostics,
+        registerTracePropagationBridge(bridge) {
+          resolve = bridge.resolveTraceContext;
+          return register(bridge);
+        },
+      };
+    },
+  });
+  const request = createDiagnosticTraceContext({ parentSpanId: "1111111111111111" });
+  const rpc = { ...healthRpc, method: "chat.send", trace: request } as const;
+  emit({ ...rpc, phase: "received" });
+  const worker = {
+    type: "worker.request",
+    kind: "sqlite_writer",
+    requestClass: "session.transcript.append",
+    phase: "completed",
+    queueDepth: 0,
+    durationMs: 0.8,
+    trace: request,
+  } as const;
+  const traceparent = formatDiagnosticTraceparent(resolve?.(request));
+  if (!traceparent) {
+    throw new Error("Dispatch must be ready before the first worker request");
+  }
+  const postgres: NonNullable<DiagnosticEventPrivateData["postgres"]> = {
+    traceparent,
+    dropped: 2,
+    statements: [
+      {
+        operation: "SELECT",
+        store: "agent",
+        outcome: "ok",
+        startedAt: Date.now(),
+        durationMs: 0.2,
+      },
+      {
+        operation: "INSERT",
+        store: "agent",
+        outcome: "error",
+        startedAt: Date.now(),
+        durationMs: 0.3,
+      },
+    ],
+  };
+  emitDiagnosticEvent(worker);
+  emitTrustedDiagnosticEventWithPrivateData(worker, { postgres });
+  emit({ ...rpc, ...dispatched(5) });
+  await waitForDiagnosticEventsDrained();
+  const spans = sdk.exporter.getFinishedSpans();
+  const dispatch = spanNamed(spans, "openclaw.gateway.rpc.dispatch")!;
+  const database = spanNamed(spans, "openclaw.postgresql.request")!;
+  expect(spans).toHaveLength(4);
+  expect(database.parentSpanContext?.spanId).toBe(dispatch.spanContext().spanId);
+  expect(database.attributes["db.system.name"]).toBe("postgresql");
+  expect(database.attributes["openclaw.postgresql.statements_dropped"]).toBe(2);
+  for (const { operation, outcome } of postgres.statements) {
+    const summary = operation + " agent";
+    const span = spanNamed(spans, summary)!;
+    expect(span.kind).toBe(SpanKind.CLIENT);
+    expect(span.parentSpanContext?.spanId).toBe(database.spanContext().spanId);
+    expect(span.spanContext().traceId).toBe(dispatch.spanContext().traceId);
+    expect(span.attributes).toEqual({
+      "db.system.name": "postgresql",
+      "db.operation.name": operation,
+      "db.query.summary": summary,
+    });
+    expect(span.status).toEqual({
+      code: outcome === "error" ? SpanStatusCode.ERROR : SpanStatusCode.UNSET,
+    });
+  }
+});
+
+test("keeps a queued PostgreSQL request on its completed run, not the live harness", async () => {
+  await startOtelService({ traces: true });
+  const harness = { runId: "run", harnessId: "openclaw", trace: createDiagnosticTraceContext() };
+  const run = { runId: harness.runId, trace: createChildDiagnosticTraceContext(harness.trace) };
+  emit({ ...harness, type: "harness.run.started" });
+  emit({ ...run, type: "run.started" });
+  emit({ ...run, type: "run.completed", ...completed });
+  const span = spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.run")!;
+  const { traceId, spanId } = span.spanContext();
+  emitTrustedDiagnosticEventWithPrivateData(
+    {
+      type: "worker.request",
+      phase: "completed",
+      kind: "sqlite_writer",
+      requestClass: "interactive",
+      trace: run.trace,
+      queueDepth: 0,
+      durationMs: 1,
+    },
+    {
+      postgres: {
+        traceparent: formatDiagnosticTraceparent({ traceId, spanId })!,
+        dropped: 0,
+        statements: [
+          {
+            operation: "SELECT",
+            store: "state",
+            startedAt: Date.now(),
+            durationMs: 0.1,
+            outcome: "ok",
+          },
+        ],
+      },
+    },
+  );
+  await waitForDiagnosticEventsDrained();
+  expect(
+    spanNamed(sdk.exporter.getFinishedSpans(), "openclaw.postgresql.request")?.parentSpanContext
+      ?.spanId,
+  ).toBe(spanId);
 });
 
 test("keeps dispatch and handler span durations equal to the measured RPC timings", async () => {

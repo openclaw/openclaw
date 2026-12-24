@@ -18,6 +18,7 @@ import {
   finishSqliteDatabaseWrite,
 } from "../sqlite-database-admission.js";
 import { withSqlitePostCommitPublications } from "../sqlite-post-commit.js";
+import { currentSqliteOperationTiming } from "../sqlite-reader-lifecycle.js";
 import { SqliteWorkerError } from "../sqlite-worker-contract.js";
 import { recordWorkerMessage } from "../worker-message-metrics.js";
 import {
@@ -43,6 +44,8 @@ import {
   type PostgresBridge,
 } from "./protocol.js";
 import { runPostgresTransactionSync } from "./transaction.js";
+
+const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;
 
 export class PostgresSyncConnection implements PostgresSqlConnection {
   isOpen = true;
@@ -211,6 +214,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
         (retainedIdle && Date.now() - this.lastResponseAt >= POSTGRES_IDLE_VALIDATION_MS));
     bridge.inTransaction = undefined;
     this.idleCheckout = undefined;
+    const postgres =
+      request.operation === "query"
+        ? currentSqliteOperationTiming()?.transactions.postgres
+        : undefined;
+    if (postgres && request.operation === "query") {
+      request.trace = postgres.trace;
+    }
     bridge.port.postMessage(
       {
         ...request,
@@ -244,6 +254,13 @@ export class PostgresSyncConnection implements PostgresSqlConnection {
     }
     if (!reply || reply.id !== id) {
       throw this.loseConnection();
+    }
+    if (postgres && reply.statement) {
+      if (postgres.batch.statements.length < MAX_TRACED_STATEMENTS_PER_REQUEST) {
+        postgres.batch.statements.push(reply.statement);
+      } else {
+        postgres.batch.dropped++;
+      }
     }
     if ("error" in reply) {
       if (request.operation === "connect") {

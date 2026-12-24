@@ -1,9 +1,13 @@
-import { ROOT_CONTEXT, SpanKind, SpanStatusCode } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import {
   normalizeDiagnosticValue,
   normalizeDiagnosticLane,
+  parseDiagnosticTraceparent,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import type { DiagnosticEventPayload } from "openclaw/plugin-sdk/diagnostic-runtime";
+import type {
+  DiagnosticEventMetadata,
+  DiagnosticEventPayload,
+} from "openclaw/plugin-sdk/diagnostic-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { assignOptionalNumberAttrs } from "./service-attributes.js";
 import {
@@ -14,10 +18,39 @@ import { CONTROL_UI_TELEMETRY_EXPORT_METHOD } from "./service-control-ui-relay.j
 import type { DiagnosticHandlers } from "./service-events.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
+import { contextForTraceContext } from "./service-trace-context.js";
 import type { SessionRecoveryDiagnosticEvent } from "./service-types.js";
 
 // Fixed floor so trivial SQLite worker round trips do not each become a span.
 const SQLITE_WORKER_REQUEST_SPAN_MIN_MS = 1;
+
+export function prepareRpcDispatch(
+  runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
+  evt: Extract<DiagnosticEventPayload, { type: "gateway.rpc"; phase: "received" }>,
+  metadata: DiagnosticEventMetadata,
+) {
+  if (!metadata.trusted || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
+    return;
+  }
+  const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
+  if (traceContext?.spanId && !dispatchSpans.has(traceContext)) {
+    dispatchSpans.start(
+      traceContext,
+      runtime.spanWithDuration(
+        "openclaw.gateway.rpc.dispatch",
+        { "openclaw.gateway.rpc.method": evt.method },
+        undefined,
+        {
+          startTimeMs: evt.ts,
+          parentContext:
+            runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+        },
+      ),
+      evt.ts,
+    );
+  }
+}
 
 export function createOperationsRecorders(
   runtime: DiagnosticsRecorderRuntime,
@@ -114,19 +147,20 @@ export function createOperationsRecorders(
         runtime.sessionEventRowsResetCounter.add(evt.count, { cause: evt.cause });
       }
     },
-    "worker.request"(evt, metadata) {
+    "worker.request"(evt, metadata, { postgres }) {
       if (
         !runtime.tracesEnabled ||
         !metadata.trusted ||
         evt.phase !== "completed" ||
         (evt.kind !== "sqlite_read" && evt.kind !== "sqlite_writer") ||
         evt.durationMs === undefined ||
-        evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS
+        (!postgres && evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS)
       ) {
         return;
       }
       const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
       const parentContext =
+        (postgres && contextForTraceContext(parseDiagnosticTraceparent(postgres.traceparent))) ??
         dispatchSpans.liveContext(traceContext) ??
         runtime.exportedInternalOrTrustedContext(evt, metadata) ??
         dispatchSpans.parentContext(traceContext) ??
@@ -135,10 +169,13 @@ export function createOperationsRecorders(
         return;
       }
       const attrs: Record<string, string | number> = {
-        "db.system.name": "sqlite",
+        "db.system.name": postgres ? "postgresql" : "sqlite",
         "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
         "openclaw.sqlite.request_class": evt.requestClass,
       };
+      if (postgres?.dropped) {
+        attrs["openclaw.postgresql.statements_dropped"] = postgres.dropped;
+      }
       const timing = evt.timing;
       if (timing) {
         const between = (start?: number, end?: number) =>
@@ -162,13 +199,37 @@ export function createOperationsRecorders(
           evt.lockHolderOperation,
         );
       }
-      runtime
-        .spanWithDuration("openclaw.sqlite.request", attrs, evt.durationMs, {
+      const request = runtime.spanWithDuration(
+        postgres ? "openclaw.postgresql.request" : "openclaw.sqlite.request",
+        attrs,
+        evt.durationMs,
+        {
           endTimeMs: evt.ts,
           parentContext,
           kind: SpanKind.CLIENT,
-        })
-        .end(evt.ts);
+        },
+      );
+      if (postgres && request.isRecording()) {
+        const parent = trace.setSpan(parentContext, request);
+        for (const statement of postgres.statements) {
+          const summary = `${statement.operation} ${statement.store}`;
+          const span = runtime.spanWithDuration(
+            summary,
+            {
+              "db.system.name": "postgresql",
+              "db.operation.name": statement.operation,
+              "db.query.summary": summary,
+            },
+            undefined,
+            { parentContext: parent, startTimeMs: statement.startedAt, kind: SpanKind.CLIENT },
+          );
+          if (statement.outcome === "error") {
+            span.setStatus({ code: SpanStatusCode.ERROR });
+          }
+          span.end(statement.startedAt + statement.durationMs);
+        }
+      }
+      request.end(evt.ts);
     },
     "gateway.rpc"(evt, metadata) {
       if (!metadata.trusted || (evt.phase === "response" && evt.firstResponse === false)) {
@@ -179,18 +240,6 @@ export function createOperationsRecorders(
       const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
-        const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-        if (traced && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
-          dispatchSpans.start(
-            traceContext,
-            runtime.spanWithDuration("openclaw.gateway.rpc.dispatch", attrs, undefined, {
-              startTimeMs: evt.ts,
-              parentContext:
-                runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
-            }),
-            evt.ts,
-          );
-        }
         return;
       }
       const outcomeAttrs = {
