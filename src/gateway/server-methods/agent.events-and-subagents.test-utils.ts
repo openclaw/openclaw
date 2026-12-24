@@ -164,12 +164,11 @@ describe("gateway agent handler", () => {
     { source: "agent:main:peer", owned: true, joins: true },
     { source: "agent:main:main", owned: false },
     { source: "agent:ops:peer", owned: true, joins: true },
-    { source: "agent:ops:send-only", owned: true, visibility: "agent" as const },
+    { source: "agent:ops:send-only", owned: true, mayReadTarget: false },
     { source: "agent:main:poster", owned: true, deliver: true },
   ])("records who a sessions_send run from $source answers", async (row) => {
-    const { source, owned, joins, visibility, deliver } = row;
-    const cfg = { ...mocks.loadConfigReturn, tools: { sessions: { visibility } } };
-    primeMainAgentRun({ cfg });
+    const { source, owned, joins, mayReadTarget = true, deliver } = row;
+    primeMainAgentRun({ cfg: mocks.loadConfigReturn });
     mocks.registerAgentRunContext.mockClear();
     const runId = `test-peer-delivery-${source}`;
     await withSessionSendDelivery(
@@ -188,6 +187,7 @@ describe("gateway agent handler", () => {
             sessionId: "existing-session-id",
           },
           sandboxed: false,
+          mayReadTarget,
           message: "peer task",
         },
       },

@@ -27,7 +27,6 @@ import {
   clearAgentRunContext,
   getAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import { resolveEffectiveSessionToolsVisibility } from "../../plugin-sdk/session-visibility.js";
 import { isCronSessionKey } from "../../routing/session-key.js";
 import {
   isCronExecutionInputProvenance,
@@ -334,11 +333,7 @@ export async function prepareAgentRunDispatch(
         replyOwnedByPeerSession &&
         controlUiVisible &&
         !params.delivery.deliver &&
-        (delivery.source.agentId === delivery.target.agentId ||
-          resolveEffectiveSessionToolsVisibility({
-            cfg: params.cfgForAgent ?? params.cfg,
-            sandboxed: delivery.sandboxed,
-          }) === "all");
+        delivery.mayReadTarget;
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };

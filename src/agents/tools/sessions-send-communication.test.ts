@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -20,6 +21,7 @@ import { sessionChanges, type SessionRowChange } from "../../sessions/session-ro
 import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { acceptCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
+import { wrapToolWithSessionReadInvocationPolicy } from "../session-read-invocation-policy.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import {
   COLLECTOR_CONTINUATION_REFUSAL,
@@ -27,6 +29,7 @@ import {
 } from "../subagents/collector-input-contract.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import * as registryRead from "../subagents/registry/subagent-registry-read.js";
+import { jsonResult } from "./common.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
@@ -466,6 +469,56 @@ describe("sessions_send communication boundary", () => {
     using gate = await openGate({ ...input, inputProvenance });
     await gate.callGateway(agentRequest(input, { idempotencyKey: "saved-peer", inputProvenance }));
     expect(input.callGateway).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { sender: "a session of the same agent", agentId: "main", mayRead: true },
+    { sender: "an agent that may read the chat", agentId: "worker", mayRead: true },
+    { sender: "an agent that may only send", agentId: "worker", sendOnly: true, mayRead: false },
+    {
+      sender: "a run that may only read its own agent",
+      agentId: "worker",
+      policy: { sessionReadAgentOnly: true },
+      mayRead: false,
+    },
+  ])("records whether $sender may read the target", async (row) => {
+    const { agentId, sendOnly, policy = {}, mayRead } = row;
+    const agentToAgent = sendOnly ? { send: ["main"] } : undefined;
+    state.config = {
+      agents: { entries: { main: {}, worker: { tools: { agentToAgent } } } },
+      tools: {
+        sessions: { visibility: sendOnly ? "agent" : "all" },
+        agentToAgent: { enabled: true, allow: ["main", "worker"] },
+      },
+    };
+    const input = operation(endpoint("source", {}, agentId), endpoint("target"));
+    const inputProvenance = {
+      kind: "inter_session" as const,
+      sourceTool: "sessions_send",
+      sourceSessionKey: input.source.sessionKey,
+    };
+    const target = { agentId: "main", sessionKey: input.target.sessionKey, sessionId: "target" };
+    let recorded: boolean | undefined;
+    input.callGateway.mockImplementation(async () => {
+      recorded = readSessionSendDeliveryAdmission({ ...target, runId: "peer" })?.delivery
+        .mayReadTarget;
+    });
+    const send = wrapToolWithSessionReadInvocationPolicy(
+      {
+        name: "sessions_send",
+        label: "Send",
+        description: "Send to a session",
+        parameters: Type.Object({}),
+        execute: async () => {
+          using gate = await openGate({ ...input, inputProvenance });
+          await gate.callGateway(agentRequest(input, { idempotencyKey: "peer", inputProvenance }));
+          return jsonResult(null);
+        },
+      },
+      policy,
+    );
+    await send.execute("send", {});
+    expect(recorded).toBe(mayRead);
   });
 
   it.each([

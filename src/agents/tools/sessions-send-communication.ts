@@ -16,6 +16,7 @@ import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js"
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
 import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { createSessionHistoryVisibilityGuard } from "../../plugin-sdk/session-visibility.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   communicationEndpointBinding,
@@ -607,6 +608,19 @@ export async function prepareSessionsSendCommunication(params: {
       if (request.method !== "agent") {
         return params.callGateway<T>(request);
       }
+      const readTarget = target[0]!;
+      let mayReadTarget = false;
+      if (inputProvenance?.sourceTool === "sessions_send" && readTarget.entry) {
+        const { checkRow } = await createSessionHistoryVisibilityGuard({
+          config: currentPolicyConfig(),
+          requesterAgentId: params.source.agentId,
+          requesterSessionKey: params.source.sessionKey,
+          sandboxed,
+        });
+        const { sessionId } = readTarget.entry;
+        const { agentId, sessionKey: key } = readTarget;
+        mayReadTarget = (await checkRow({ key, agentId, sessionId })).allowed;
+      }
       await refresh();
       if (
         !isRecord(request.params) ||
@@ -695,6 +709,7 @@ export async function prepareSessionsSendCommunication(params: {
                   : { lifecycleRevision: endpoint.entry.lifecycleRevision }),
               },
               sandboxed,
+              mayReadTarget,
               message: dispatchMessage,
             },
           },
