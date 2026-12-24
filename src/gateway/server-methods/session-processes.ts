@@ -103,7 +103,10 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
     sessionKey: selected.key,
     storeAgentId: selected.agentId,
   });
-  const runKeys = listAutomationRunScopeKeys(canonicalKey);
+  const runKeys = listAutomationRunScopeKeys(
+    canonicalKey,
+    operation.action === "stop" ? operation.processId : undefined,
+  );
   const placement = await context.workerSessionPlacementService?.prepareRuntimeRefresh?.(sessionId);
   const assertCurrent = () => {
     select(projection, selected);
@@ -156,7 +159,9 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
     return Boolean(authorization && !authorization.error);
   };
   try {
-    const runs = await withReadySessionRows(projection, runQueries, readRuns);
+    const runs = runKeys.length
+      ? await withReadySessionRows(projection, runQueries, readRuns)
+      : readRuns(projection);
     assertCurrent();
     const owner = placement?.placement;
     if (placement?.move) {
@@ -193,7 +198,8 @@ async function observeProcesses(options: GatewayRequestHandlerOptions, stop: boo
         "This session's remote process owner is unavailable. Reconnect its worker and retry.",
       );
     }
-    for (const key of [...(stop ? [] : [selected.key]), ...runs.recorded]) {
+    const recordedRuns = runs.readable.filter((key) => runs.recorded.has(key));
+    for (const key of [...(stop ? [] : [selected.key]), ...recordedRuns]) {
       await authorizeStop(key);
     }
     await withReadySessionRows(projection, runQueries, (read) => {

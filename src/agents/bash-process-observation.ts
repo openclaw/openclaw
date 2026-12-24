@@ -98,11 +98,16 @@ export function prepareBackgroundProcessActivity() {
   });
 }
 
-export function listAutomationRunScopeKeys(automationKey: string): string[] {
+export function listAutomationRunScopeKeys(automationKey: string, processId?: string): string[] {
   const keys = new Set<string>();
-  for (const { scopeKey } of [...listRunningSessions(), ...listFinishedSessions()]) {
+  for (const { id, scopeKey } of [...listRunningSessions(), ...listFinishedSessions()]) {
     const { baseSessionKey, runId } = parseCronRunScopeSuffix(scopeKey);
-    if (scopeKey && runId && baseSessionKey === automationKey) {
+    if (
+      scopeKey &&
+      runId &&
+      baseSessionKey === automationKey &&
+      (processId === undefined || id === processId)
+    ) {
       keys.add(scopeKey);
     }
   }
