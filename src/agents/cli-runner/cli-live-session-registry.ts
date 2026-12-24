@@ -45,7 +45,6 @@ type CliLiveSessionRecord = {
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
-  idleEviction?: boolean;
   slowRetirement?: boolean;
   checkingExit?: boolean;
   capture?: {
@@ -64,12 +63,15 @@ const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 let unconfirmedStartups = 0;
 const starting = new Set<AbortSignal>();
+const launching = new Set<AbortSignal>();
+let memoryRecheck: NodeJS.Timeout | undefined;
 const requiredCleanupWaits = new WeakMap<
   AbortSignal,
   ReturnType<typeof captureAgentCleanupScope>
 >();
 const slotDeadlines = new WeakMap<OperationalRunInstanceRef, number>();
 const waiters: Array<{
+  context: PreparedCliRunContext;
   signal: AbortSignal;
   foreground: boolean;
   key: string;
@@ -103,7 +105,12 @@ function occupiedSlots(): number {
   );
 }
 
-function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
+function tryReserveSlot(
+  context: PreparedCliRunContext,
+  signal: AbortSignal,
+  foreground: boolean,
+  canWait = true,
+): "capacity" | "memory" | "reserved" {
   const host = getGatewayResourceProfile();
   const total = host
     ? Math.min(
@@ -113,11 +120,41 @@ function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
       )
     : BASE_LIVE_SESSIONS;
   const limit = Math.max(BASE_LIVE_SESSIONS, foreground ? total : total - 1);
-  if (occupiedSlots() >= limit) {
-    return false;
+  const occupied = occupiedSlots();
+  if (occupied >= limit) {
+    return "capacity";
+  }
+  const floor = minimumFreeBytes(context);
+  if (floor > 0) {
+    const extra = occupied >= BASE_LIVE_SESSIONS;
+    const free = availableCliMemoryBytes(extra);
+    const required = floor + (extra ? BYTES_PER_LIVE_SESSION : 0);
+    if (free < required) {
+      if (canWait) {
+        if (!Array.from(retiringSessions.values()).some((record) => !record.slowRetirement)) {
+          for (const candidate of liveSessions.values()) {
+            if (isIdleCandidate(candidate) && evictIdleSession(candidate)) {
+              return "memory";
+            }
+          }
+        }
+        if (retiringSessions.size) {
+          return "memory";
+        }
+      }
+      throw createCapacityError(
+        context,
+        "Host memory is too low for another CLI live session.",
+        CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+      );
+    }
+    if (extra && free - launching.size * BYTES_PER_LIVE_SESSION < required) {
+      return "memory";
+    }
   }
   starting.add(signal);
-  return true;
+  launching.add(signal);
+  return "reserved";
 }
 
 function makeRoomForWaiters(eligible: typeof waiters): void {
@@ -145,14 +182,10 @@ function makeRoomForWaiters(eligible: typeof waiters): void {
 }
 
 function evictIdleSession(record: CliLiveSessionRecord): boolean {
-  record.idleEviction = true;
   try {
     record.handle.close("idle");
     return true;
   } catch (error) {
-    if (!record.cleanupPromise) {
-      record.idleEviction = false;
-    }
     logCleanupFailure(error);
     return false;
   }
@@ -195,13 +228,30 @@ function admitWaitingStarts(): void {
     if (!next) {
       return;
     }
-    if (!tryReserveSlot(next.signal, next.foreground)) {
-      makeRoomForWaiters(eligible);
-      return;
+    try {
+      const result = tryReserveSlot(next.context, next.signal, next.foreground);
+      if (result === "capacity") {
+        makeRoomForWaiters(eligible);
+        return;
+      }
+      if (result === "memory") {
+        memoryRecheck ??= setTimeout(() => {
+          memoryRecheck = undefined;
+          admitWaitingStarts();
+        }, IDLE_RETIREMENT_GRACE_MS);
+        memoryRecheck.unref();
+        return;
+      }
+    } catch (error) {
+      waiters.splice(waiters.indexOf(next), 1);
+      next.ready.reject(error);
+      continue;
     }
     waiters.splice(waiters.indexOf(next), 1);
     next.ready.resolve();
   }
+  clearTimeout(memoryRecheck);
+  memoryRecheck = undefined;
   if (!unconfirmedExits.size || performance.now() >= exitRecheckUntil) {
     clearTimeout(exitRecheck);
     exitRecheck = undefined;
@@ -269,14 +319,21 @@ export async function prepareCliLiveSessionStart(
     if (waiters.length > 0) {
       admitWaitingStarts();
     }
-    if (tryReserveSlot(signal, foreground)) {
+    const earlier = waiters.some(
+      (entry) =>
+        !entry.signal.aborted &&
+        (entry.foreground || !foreground) &&
+        !liveSessions.has(entry.key) &&
+        !retiringSessions.has(entry.key),
+    );
+    if (!earlier && tryReserveSlot(context, signal, foreground) === "reserved") {
       if (unconfirmedExits.size && !exitRecheck) {
         void recheckUnconfirmedExits().catch(logCleanupFailure);
       }
-      return ensureCliLiveSessionMemory(context, signal, onWait);
+      return;
     }
   }
-  const entry = { key, signal, foreground, ready: createDeferredCore() };
+  const entry = { key, context, signal, foreground, ready: createDeferredCore() };
   if (retiring) {
     requiredCleanupWaits.set(signal, captureAgentCleanupScope());
   }
@@ -302,6 +359,7 @@ export async function prepareCliLiveSessionStart(
     );
   } catch (error) {
     starting.delete(signal);
+    launching.delete(signal);
     if (
       !signal.aborted &&
       isRecordedModelFallbackStop(error) &&
@@ -322,11 +380,17 @@ export async function prepareCliLiveSessionStart(
       admitWaitingStarts();
     }
   }
-  await ensureCliLiveSessionMemory(context, signal, onWait);
+}
+
+export function noteCliLiveSessionReady(signal: AbortSignal): void {
+  if (launching.delete(signal)) {
+    admitWaitingStarts();
+  }
 }
 
 export function finishCliLiveSessionTurn(signal: AbortSignal): void {
   starting.delete(signal);
+  launching.delete(signal);
   admitWaitingStarts();
 }
 
@@ -494,6 +558,8 @@ async function closeRecord(
 }
 
 export async function disposeAllCliLiveSessions(): Promise<void> {
+  clearTimeout(memoryRecheck);
+  memoryRecheck = undefined;
   exitRecheckUntil = 0;
   clearTimeout(exitRecheck);
   exitRecheck = undefined;
@@ -551,10 +617,9 @@ export function createSessionLimitError(context: PreparedCliRunContext, signal?:
   );
 }
 
-function availableCliMemoryBytes(): number {
+function availableCliMemoryBytes(extra: boolean): number {
   const free = readHostFreeMemoryBytes();
-  return occupiedSlots() > BASE_LIVE_SESSIONS &&
-    getGatewayResourceProfile()?.memoryLimitSource === "cgroup-v2"
+  return extra && getGatewayResourceProfile()?.memoryLimitSource === "cgroup-v2"
     ? Math.min(free, readProcessMemory().availableBytes ?? 0)
     : free;
 }
@@ -564,76 +629,6 @@ function minimumFreeBytes(context: PreparedCliRunContext): number {
     context.params.config?.agents?.defaults?.cliLiveSessionMinFreeMiB ??
     DEFAULT_MIN_FREE_MEMORY_MIB;
   return minFreeMiB * 1024 ** 2;
-}
-
-function assertLaunchMemory(context: PreparedCliRunContext, minFreeBytes: number): void {
-  if (minFreeBytes > 0 && availableCliMemoryBytes() < minFreeBytes) {
-    throw createCapacityError(
-      context,
-      "Host memory is too low for another CLI live session.",
-      CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
-    );
-  }
-}
-
-export async function ensureCliLiveSessionMemory(
-  context: PreparedCliRunContext,
-  signal: AbortSignal,
-  onWait?: (waiting: boolean) => void,
-): Promise<void> {
-  if (liveSessions.has(buildCliLiveSessionKey(context))) {
-    return;
-  }
-  const minFreeBytes = minimumFreeBytes(context);
-  if (minFreeBytes === 0) {
-    return;
-  }
-  const candidates = new Set(liveSessions.values());
-  const nextIdle = () => Array.from(candidates).find(isIdleCandidate);
-  for (;;) {
-    const record = nextIdle();
-    const pending = Array.from(retiringSessions.values()).flatMap((other) =>
-      other.idleEviction && other.cleanupPromise ? [other.cleanupPromise] : [],
-    );
-    if (!record && !pending.length) {
-      break;
-    }
-    if (availableCliMemoryBytes() >= minFreeBytes) {
-      return;
-    }
-    let recheck: NodeJS.Timeout | undefined;
-    try {
-      await waitForAdmission(
-        context,
-        signal,
-        () => {
-          if (record) {
-            candidates.delete(record);
-            cliBackendLog.warn(
-              `cli live session memory pressure: closing idle session activeSessions=${liveSessions.size}`,
-            );
-            evictIdleSession(record);
-            if (!record.cleanupPromise) {
-              return Promise.resolve();
-            }
-            pending.push(record.cleanupPromise);
-          }
-          const progress = createDeferredCore();
-          recheck = setInterval(() => {
-            if (availableCliMemoryBytes() >= minFreeBytes || nextIdle()) {
-              progress.resolve();
-            }
-          }, IDLE_RETIREMENT_GRACE_MS);
-          recheck.unref();
-          return Promise.race([...pending, progress.promise]).catch(() => undefined);
-        },
-        onWait,
-      );
-    } finally {
-      clearInterval(recheck);
-    }
-  }
-  assertLaunchMemory(context, minFreeBytes);
 }
 
 export function acceptsCliLiveSession(context: PreparedCliRunContext): boolean {
@@ -835,14 +830,14 @@ export function createCliLiveSessionCapability(params: {
         (admittedWarmSession || startedHandle) &&
         !waiters.some((entry) => entry.signal === params.abortSignal)
       ) {
-        if (!tryReserveSlot(params.abortSignal, isForegroundStart(context))) {
+        const reservation = tryReserveSlot(
+          context,
+          params.abortSignal,
+          isForegroundStart(context),
+          false,
+        );
+        if (reservation !== "reserved") {
           throw createSessionLimitError(context);
-        }
-        try {
-          assertLaunchMemory(context, minimumFreeBytes(context));
-        } catch (error) {
-          finishCliLiveSessionTurn(params.abortSignal);
-          throw error;
         }
       }
       if (!starting.delete(params.abortSignal)) {
@@ -895,6 +890,7 @@ export function createCliLiveSessionCapability(params: {
       }
       record.capture?.revoke();
       liveSessions.delete(ownerKey);
+      launching.delete(params.abortSignal);
       retiringSessionHandles.add(handle);
       retiringSessions.set(ownerKey, record);
       void settleRetirement(ownerKey, record);

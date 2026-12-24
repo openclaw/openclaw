@@ -22,6 +22,7 @@ import {
   closeCliLiveSession,
   createCliLiveSessionCapability,
   disposeAllCliLiveSessions,
+  finishCliLiveSessionTurn,
   prepareCliLiveSessionStart,
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
@@ -95,6 +96,7 @@ async function registerOwnerSession(
     waitForExit: vi.fn(async () => {}),
   };
   capability.register(session);
+  finishCliLiveSessionTurn(signal);
   activeSessions.add(session);
   return { handle: session, close, capability };
 }
@@ -349,6 +351,64 @@ describe("plugin-owned CLI execution host boundary", () => {
     await runPlugin(context, execute, { liveSession: true });
     expect(execute).toHaveBeenCalledOnce();
   });
+
+  it.each(["ready", "cancel"] as const)(
+    "bounds additional concurrent starts until the first is %s",
+    async (outcome) => {
+      vi.useFakeTimers();
+      setCapacity(64, 16);
+      const { context: owner } = await createExecution();
+      await fillLiveSessions(owner);
+      hostMemory.availableBytes.mockReturnValue(3 * 1024 ** 3);
+      const controller = new AbortController();
+      const { context: first } = await createExecution({ abortSignal: controller.signal });
+      const { context: second } = await createExecution();
+      first.params.sessionId = "first-extra";
+      second.params.sessionId = "second-extra";
+      first.params.trigger = "user";
+      second.params.trigger = "user";
+      const release = createDeferred();
+      const registered = vi.fn();
+      const launched = vi.fn();
+      const primary = runPlugin(
+        first,
+        async function* ({ liveSession }) {
+          assert(liveSession);
+          const handle: CliBackendLiveSessionHandle = {
+            generation: "launching",
+            fingerprint: liveSession.fingerprint,
+            isIdle: () => false,
+            close: () => liveSession.remove(handle),
+            waitForExit: async () => {},
+          };
+          liveSession.register(handle);
+          activeSessions.add(handle);
+          liveSession.activate(handle);
+          registered();
+          await release.promise;
+          yield SUCCESS_RESULT;
+        },
+        { liveSession: true },
+      ).catch((error: unknown) => error);
+      const secondary = runTurn(second, launched, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(1_100);
+        expect(registered).toHaveBeenCalledOnce();
+        expect(launched).not.toHaveBeenCalled();
+        if (outcome === "cancel") {
+          controller.abort();
+        }
+      } finally {
+        release.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.all([primary, secondary]);
+      }
+      if (outcome === "cancel") {
+        expect(await primary).toMatchObject({ name: "AbortError" });
+      }
+      expect(launched).toHaveBeenCalledOnce();
+    },
+  );
 
   it("awaits command admission before a synchronous live backend can submit input", async () => {
     const { context } = await createExecution();
@@ -1055,7 +1115,7 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(started).not.toHaveBeenCalled();
   });
 
-  it.each(["recovery", "low", "stop"] as const)(
+  it.each(["recovery", "low", "stop", "stopped holders"] as const)(
     "joins a second capacity eviction while the first waiter needs memory: %s",
     async (outcome) => {
       vi.useFakeTimers();
@@ -1064,8 +1124,9 @@ describe("plugin-owned CLI execution host boundary", () => {
       assert(first && second);
       const a = createDeferred();
       const b = createDeferred();
-      vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
-      vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+      const stopped = outcome === "stopped holders";
+      vi.spyOn(first.handle, "isIdle").mockReturnValue(!stopped);
+      vi.spyOn(second.handle, "isIdle").mockReturnValue(!stopped);
       vi.spyOn(first.handle, "waitForExit").mockReturnValue(a.promise);
       vi.spyOn(second.handle, "waitForExit").mockReturnValue(b.promise);
       const controller = new AbortController();
@@ -1084,8 +1145,12 @@ describe("plugin-owned CLI execution host boundary", () => {
       const two = submit("second");
       try {
         await vi.advanceTimersByTimeAsync(1);
-        expect(first.close).toHaveBeenCalledExactlyOnceWith("idle");
-        expect(second.close).toHaveBeenCalledExactlyOnceWith("idle");
+        if (stopped) {
+          first.handle.close("abort");
+          second.handle.close("abort");
+        }
+        expect(first.close).toHaveBeenCalledExactlyOnceWith(stopped ? "abort" : "idle");
+        expect(second.close).toHaveBeenCalledExactlyOnceWith(stopped ? "abort" : "idle");
         hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
         a.resolve();
         await vi.advanceTimersByTimeAsync(500);
@@ -1109,7 +1174,7 @@ describe("plugin-owned CLI execution host boundary", () => {
           expect(starts).toEqual(["second"]);
         } else {
           expect(failures).toEqual([]);
-          expect(starts.toSorted()).toEqual(["first", "second"]);
+          expect(starts).toEqual(["first", "second"]);
         }
       } finally {
         hostMemory.freeBytes.mockReturnValue(8 * 1024 ** 3);

@@ -347,8 +347,8 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     const healthyStore = await loadAuthProfileStoreForRuntimeAsync(state.agentDir("native"));
     expect(healthyStore.usageStats?.["anthropic:pasted"]?.lastUsed).toBeGreaterThan(0);
     let beforeRevocation: number[] = [];
-    const originalMemory = cliSessions.ensureCliLiveSessionMemory;
-    const revokeBeforeLaunch: typeof originalMemory = async (context, runSignal) => {
+    const originalAdmission = cliSessions.prepareCliLiveSessionStart;
+    const revokeBeforeLaunch: typeof originalAdmission = async (...args) => {
       for (const agentId of ["main", "native"]) {
         expect(
           await removeAuthProfilesAcrossOwnerStores({
@@ -364,10 +364,10 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       expect(revokedStore.profiles["anthropic:pasted"]).toBeUndefined();
       await settleCatalogs();
       beforeRevocation = [await launches(), requests.length];
-      return originalMemory(context, runSignal);
+      return originalAdmission(...args);
     };
     using gate = vi
-      .spyOn(cliSessions, "ensureCliLiveSessionMemory")
+      .spyOn(cliSessions, "prepareCliLiveSessionStart")
       .mockImplementationOnce(revokeBeforeLaunch);
     const terminalEvents: unknown[] = [];
     const stopEvents = onAgentEvent((event) => {

@@ -6,7 +6,7 @@ import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { FailoverError } from "../failover/error.js";
 import {
   createSessionLimitError,
-  ensureCliLiveSessionMemory,
+  prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { settlePreparedCliRun } from "./cli-run-settlement.js";
 import { createCliExitFailoverError } from "./exit-error.js";
@@ -91,7 +91,7 @@ async function presentFailure(error: unknown, controlUi: boolean) {
 
 describe("a local CLI live-session refusal versus a provider rate limit", () => {
   it("keeps the saved login usable and explains the host, not the provider", async () => {
-    const refusal = await ensureCliLiveSessionMemory(
+    const refusal = await prepareCliLiveSessionStart(
       buildPreparedCliRunContext({ provider: "claude-cli", sessionId: "starved" }),
       new AbortController().signal,
     ).catch((error: unknown) => error);
