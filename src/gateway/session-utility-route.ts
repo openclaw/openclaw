@@ -5,6 +5,7 @@ import { getPreparedModelFactsRevision } from "../agents/prepared-model-runtime.
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
+import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { LruCache } from "../infra/lru-cache.js";
@@ -22,7 +23,9 @@ export const inPublishedSessionUtilityScope = <T>(run: () => T) =>
   );
 
 function sessionProfilePin(entry?: Partial<SessionEntry>) {
-  return entry?.authProfileOverrideSource === "auto" ? undefined : entry?.authProfileOverride;
+  return resolveCollapsedSessionAuthPinSource(entry) === "auto"
+    ? undefined
+    : entry?.authProfileOverride;
 }
 
 export function projectSessionUtilitySelection(entry: SessionEntry) {

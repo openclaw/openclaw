@@ -464,7 +464,7 @@ async function resolveApiKeyForProviderCoreInner(input: {
           store,
           provider,
           preferredProfile,
-          forModel: params.modelId ?? "",
+          forModel: params.modelId,
           includePendingOAuthRefresh: true,
         });
   const order = selection?.profileIds ?? [];

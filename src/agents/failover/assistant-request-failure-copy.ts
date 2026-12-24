@@ -491,7 +491,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     error.provider &&
     !attempts?.length &&
     (error.authMode === "oauth" || error.authMode === "token") &&
-    !text.includes(account)
+    !text.includes(describeSignInAccount(account, error.provider))
   ) {
     const label = escapeMarkdownText(describeSignInAccount(account, error.provider));
     if (error.reason === "rate_limit") {

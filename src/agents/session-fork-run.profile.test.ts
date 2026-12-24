@@ -3,6 +3,7 @@ import * as cliBackends from "../plugins/cli-backends.runtime.js";
 import { resolveSessionForkModel } from "./session-fork-run.js";
 
 it.each([
+  ["anthropic", "anthropic", "auto", "anthropic:second"],
   ["claude-cli", "anthropic", "user", "anthropic:second"],
   ["claude-cli", "anthropic", "user-link", "anthropic:second"],
   ["claude-cli", "anthropic", "auto", undefined],
@@ -32,5 +33,8 @@ it.each([
       turnModel: { provider, model },
     });
     expect(fork.model?.authProfileId).toBe(authProfileId);
+    if (authProfileId) {
+      expect(fork.model?.authProfileIdSource).toBe(source === "auto" ? "auto" : "user");
+    }
   },
 );
