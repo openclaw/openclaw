@@ -1,3 +1,4 @@
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { PluginStateOperationInvalidatedError } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { canonicalBytes, sha256Hex } from "../protocol/canonical.js";
 import { fromBase64url } from "../protocol/encoding.js";
@@ -228,7 +229,7 @@ export class ReefMessageFlow {
       return undefined;
     }
     const peer = parseHandleEpoch(review.to).handle;
-    const completion = Promise.withResolvers<void>();
+    const completion = createDeferred<void>();
     this.approving.set(digest, completion.promise);
     let dispatched = false;
     try {
