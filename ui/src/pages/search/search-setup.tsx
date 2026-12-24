@@ -16,6 +16,7 @@ import { SettingsDisclosure } from "../../components/solid/settings-disclosure.t
 import { LearnMoreLink, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
+import type { ConfigFieldFailureReporter } from "../../lib/config/config-gateway-operations.ts";
 import type { ConfigSecretFields } from "../../lib/config/config-secret-fields.ts";
 import {
   currentConfigObject,
@@ -32,11 +33,14 @@ type SearchSettingsProps = {
   state: () => Readonly<RuntimeConfigState>;
   canEdit: () => boolean;
   busy: () => boolean;
-  commit: (path: Array<string | number>, value: unknown) => Promise<boolean>;
+  commit: (
+    path: Array<string | number>,
+    value: unknown,
+    reportFailure?: ConfigFieldFailureReporter,
+  ) => Promise<boolean>;
   secretFields: ConfigSecretFields;
 };
 
-/** Leaf rows for one config object; nested objects become labeled rows, never a row control. */
 function searchConfigFields(
   props: Pick<SearchSettingsProps, "state" | "canEdit" | "busy" | "secretFields">,
   object: {
@@ -71,7 +75,6 @@ function SearchConfigField(props: { field: ConfigLeafField; nested?: boolean }) 
   const params = createMemo(() => ({
     ...props.field,
     showLabel: false,
-    // The control's accessible name carries the full nested label, like its row title.
     hints: {
       ...props.field.hints,
       [pathKey(props.field.path)]: {
@@ -92,7 +95,16 @@ function SearchConfigField(props: { field: ConfigLeafField; nested?: boolean }) 
   );
 }
 
-export function SearchSetup(
+function searchCredentialFeedback(report: ConfigFieldFailureReporter): ConfigFieldFailureReporter {
+  return (reason) => {
+    if (reason !== "unconfirmed") {
+      report(reason);
+    }
+    return false;
+  };
+}
+
+function SearchSetup(
   props: SearchSettingsProps & {
     context: ApplicationContext;
     gateway: Pick<GatewayPageBinding, "capture" | "isCurrent" | "epoch" | "connected" | "client">;
@@ -129,7 +141,7 @@ export function SearchSetup(
   );
   return (
     <>
-      {/* The list row carries the status; a missing key shows as its empty field. */}
+      {}
       <Show when={props.provider.credentialSource !== "missing" || !credential()}>
         <SettingsRow
           info
@@ -160,11 +172,13 @@ export function SearchSetup(
                   gateway: props.gateway,
                   canInspect: props.canEdit(),
                   getPresentationLifetime: () => props.getPresentationLifetime(),
-                  get saveError() {
-                    return props.state().lastError;
-                  },
-                  onCommit: props.commit,
-                  onDiscard: () => props.context.runtimeConfig.discardFormValue(descriptor().path),
+                  onCommit: (path, value, report) =>
+                    props.commit(path, value, searchCredentialFeedback(report)),
+                  onDiscard: (report) =>
+                    props.context.runtimeConfig.discardFormValue(
+                      descriptor().path,
+                      searchCredentialFeedback(report),
+                    ),
                 }}
               />
             }
@@ -202,11 +216,9 @@ export function SearchSetup(
   );
 }
 
-/** One provider in the setup list: its status at a glance, its setup in place when opened. */
 export function SearchProviderRow(
   props: Parameters<typeof SearchSetup>[0] & {
     open: boolean;
-    /** Only a provider in use warns, so unused providers don't read as a wall of problems. */
     inUse: boolean;
     onToggle: () => void;
   },
@@ -255,8 +267,8 @@ export function SearchProviderRow(
           secretFields={props.secretFields}
           canEdit={props.canEdit}
           busy={props.busy}
-          commit={(path, value) =>
-            props.open ? props.commit(path, value) : Promise.resolve(false)
+          commit={(path, value, reportFailure) =>
+            props.open ? props.commit(path, value, reportFailure) : Promise.resolve(false)
           }
         />
       </Show>

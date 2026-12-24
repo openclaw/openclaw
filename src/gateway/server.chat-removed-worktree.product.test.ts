@@ -8,8 +8,19 @@ import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import * as sandbox from "../agents/sandbox/context.js";
 import * as checkout from "../agents/worktrees/checkout-materialize.js";
-import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import { git } from "../agents/worktrees/git-fixture.test-support.js";
+import { captureWorktreeRegistryReadGuard } from "../agents/worktrees/registry-read.js";
+import { deleteRegistryWorktree, updateRegistryWorktree } from "../agents/worktrees/registry.js";
+import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
+import { managedWorktrees } from "../agents/worktrees/service.js";
+import { expireRemovedWorktree } from "../agents/worktrees/service.test-support.js";
+import { dispatchInboundMessage } from "../auto-reply/dispatch.js";
+import { createReplyDispatcher } from "../auto-reply/reply/reply-dispatcher.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { abortActiveCronTaskRuns } from "../cron/service/active-run-cancellation.js";
+import * as providerBackoff from "../cron/service/provider-backoff.js";
+import { ReplyRunLifecycleAdmissionBlockedError } from "../sessions/session-controller.contracts.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
@@ -25,7 +36,7 @@ import {
   withLocalWorkspaceProjection,
 } from "./worker-environments/local-workspace-projection.js";
 
-it("explains a removed active session worktree without a snapshot before preparing its sandbox", async () => {
+it("reports an invalid snapshot instead of replacing it with a fresh checkout", async () => {
   const state = await createProductState("chat-removed-worktree");
   vi.stubEnv("OPENCLAW_TEST_FAST", "0");
   const terminal = createDeferredCore<string>();
@@ -65,7 +76,6 @@ it("explains a removed active session worktree without a snapshot before prepari
       "sessions.create",
       {
         key: sessionKey,
-        // Longer than the 40-character cap, so the refusal still fits the chat error preview.
         label: "Repair the Telegram final delivery custody lane for issue 182487",
         worktree: true,
         worktreeSource: "empty",
@@ -74,7 +84,9 @@ it("explains a removed active session worktree without a snapshot before prepari
     expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
       removed: true,
     });
-    await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
+    await updateRegistryWorktree(process.env, created.worktree.id, {
+      snapshotRef: "refs/openclaw/snapshots/unavailable",
+    });
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(loadSessionEntry({ sessionKey, agentId: "main" })?.archivedAt).toBeUndefined();
     using preparation = vi.spyOn(sandbox, "resolveSandboxContext");
@@ -85,9 +97,8 @@ it("explains a removed active session worktree without a snapshot before prepari
     }
     const activity = { lastInteractionAt: 100, lastActivityAt: 200 };
     await upsertSessionEntryCore(scope, { ...entry, ...activity });
-    // Parents usually resume a child lane the person never opened, so the refusal names it.
     const refusal =
-      'Session "Repair the Telegram final delivery cust…": its worktree was removed. Agents can\'t restore it. Its creator or an admin can open that session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.';
+      'Session "Repair the Telegram final delivery cust…": its worktree was removed and could not be restored. Worktree snapshot is missing or invalid; restore the source repository snapshot before retrying. Send another message to retry, or start a new session.';
     for (const sourceTool of ["subagent_announce", "subagent_settle"]) {
       await expect(
         client.request(
@@ -104,7 +115,6 @@ it("explains a removed active session worktree without a snapshot before prepari
       ).rejects.toThrow(refusal);
       expect(loadSessionEntry(scope)).toMatchObject(activity);
     }
-    // A parent agent resumes its child with sessions_send; this refusal is the text it reads.
     await expect(
       client.request(
         "agent",
@@ -125,12 +135,10 @@ it("explains a removed active session worktree without a snapshot before prepari
       idempotencyKey: randomUUID(),
     });
     const errorMessage = await terminal.promise;
-    // The whole refusal, including its last step, survives the chat error preview.
     expect(errorMessage).toContain(refusal);
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(preparation).not.toHaveBeenCalled();
     expect(loadSessionEntry(scope)?.lastInteractionAt).toBeGreaterThan(activity.lastInteractionAt);
-    // Bypassing admission must still refuse a removed binding at the projection owner.
     await expect(resolveLocalWorkspaceOwner({ cfg, agentId: "main", sessionKey })).rejects.toThrow(
       "Local sandbox managed workspace owner changed",
     );
@@ -144,16 +152,77 @@ it("explains a removed active session worktree without a snapshot before prepari
   }
 });
 
-it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
-  "refuses chat.send until explicit workspace restore (%s)",
+async function sendChannelMessage(sessionKey: string, text: string, replies: string[] = []) {
+  const dispatcher = createReplyDispatcher({
+    deliver: async (payload) => {
+      replies.push(payload.text ?? "");
+    },
+  });
+  await dispatchInboundMessage({
+    ctx: {
+      Body: text,
+      RawBody: text,
+      From: "telegram:4321",
+      To: "telegram:4321",
+      ChatType: "direct",
+      Provider: "telegram",
+      Surface: "telegram",
+      AccountId: "default",
+      SenderId: "4321",
+      SessionKey: sessionKey,
+      InboundAccessAuthorized: true,
+    },
+    cfg: getRuntimeConfig(),
+    dispatcher,
+    replyOptions: { turnAdoptionLifecycle: { onAdopted() {} } },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  return replies;
+}
+
+it.each([
+  "snapshot",
+  "fresh",
+  "first-message",
+  "protected-projection",
+  "incognito",
+  "scheduled-restore",
+  "scheduled-restore-two-messages",
+  "scheduled-restore-fresh",
+  "scheduled-restore-interrupt",
+  "scheduled-restore-stop",
+  "scheduled-restore-requeued",
+  "scheduled-restore-cancelled",
+  "scheduled-restore-detached",
+  "scheduled-restore-history",
+  "archived-web",
+  "archived-channel",
+])(
+  "restores a removed workspace before running the next chat.send (%s)",
   { timeout: 90_000 },
   async (mode) => {
-    const state = await createProductState("chat-explicit-restore-worktree");
+    const state = await createProductState("chat-restore-worktree");
     vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+    const scheduled = mode.startsWith("scheduled-restore");
+    if (scheduled) {
+      vi.stubEnv("OPENCLAW_SKIP_CRON", "0");
+    }
     const requests: string[] = [];
     const failures: unknown[] = [];
-    const providerServer = productProvider(failures, (body, response) => {
+    const finishScheduledTurn = createDeferredCore();
+    if (mode !== "scheduled-restore-interrupt") {
+      finishScheduledTurn.resolve();
+    }
+    let scheduledFile: string | undefined;
+    const providerServer = productProvider(failures, async (body, response) => {
       requests.push(body);
+      if (scheduledFile && body.includes("Run the scheduled check.")) {
+        const changedFile = scheduledFile;
+        scheduledFile = undefined;
+        await fs.appendFile(changedFile, "changed by the scheduled run\n");
+        await finishScheduledTurn.promise;
+      }
       writeOpenAiResponsesText(response, {
         text: "Continued the saved task.",
         messageId: randomUUID(),
@@ -163,9 +232,17 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
     const incognito = mode === "incognito";
     const sessionKey = `agent:main:dashboard:${incognito ? "incognito-" : ""}restore`;
     const workspaceStates: unknown[] = [];
-    const failed = createDeferredCore<string>();
+    let failed = createDeferredCore<string>();
     let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+    const archived = mode.startsWith("archived-");
     try {
+      if (archived) {
+        await fs.mkdir(state.workspaceDir, { recursive: true });
+        await git(state.workspaceDir, "init", "-b", "main");
+        await git(state.workspaceDir, "config", "user.name", "OpenClaw Test");
+        await git(state.workspaceDir, "config", "user.email", "openclaw-test@example.invalid");
+        await git(state.workspaceDir, "commit", "--allow-empty", "-m", "initial");
+      }
       const provider = buildMockOpenAiResponsesProvider(
         await listenProvider(providerServer),
         "worktree-restore",
@@ -175,12 +252,16 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         cfg: {
           agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
           models: model.models,
+          cron: { enabled: scheduled },
+          ...(mode === "scheduled-restore-interrupt"
+            ? { messages: { queue: { mode: "interrupt" as const } } }
+            : {}),
           plugins: { enabled: false, slots: { memory: "none" } },
           tools: { profile: "minimal" },
-          gateway: { auth: { mode: "token", token: "synthetic-explicit-restore-worktree" } },
+          gateway: { auth: { mode: "token", token: "synthetic-restore-worktree" } },
         },
         configPath: state.configPath,
-        token: "synthetic-explicit-restore-worktree",
+        token: "synthetic-restore-worktree",
         scopes: ["operator.admin", "operator.read", "operator.write"],
         onEvent(event) {
           const payload = event.payload;
@@ -204,10 +285,29 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
           incognito,
           label: "Synthetic workspace restore",
           worktree: true,
-          worktreeSource: "empty",
+          ...(archived ? {} : { worktreeSource: "empty" }),
         },
       );
       await client.request("sessions.subscribe", {});
+      if (mode !== "first-message") {
+        const initial = await client.request<{ runId: string }>("chat.send", {
+          sessionKey,
+          message: "Prepare the empty workspace.",
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        });
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: initial.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
+        await failed.promise;
+        failed = createDeferredCore<string>();
+        expect(requests).toHaveLength(1);
+      }
+      const requestsBeforeRemoval = requests.length;
       const saved = path.join(created.worktree.path, "saved-task.txt");
       await fs.writeFile(saved, "saved work survives cleanup\n");
       expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
@@ -228,87 +328,413 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         });
         await fs.rm(created.worktree.path, { recursive: true });
       }
-      if (mode === "fresh") {
+      const noticeLost =
+        mode === "scheduled-restore-requeued" || mode === "scheduled-restore-cancelled";
+      const recordsHistory = mode === "scheduled-restore-history";
+      const detached = mode === "scheduled-restore-detached" || recordsHistory;
+      if (mode === "fresh" || mode === "scheduled-restore-fresh" || noticeLost || detached) {
         await updateRegistryWorktree(process.env, created.worktree.id, { snapshotRef: undefined });
+      }
+      if (archived) {
+        const { sessionId } = loadSessionEntry({ agentId: "main", sessionKey })!;
+        const target = { key: sessionKey, expectedSessionId: sessionId };
+        await client.request("sessions.patch", { ...target, archived: true });
+        await expireRemovedWorktree(created.worktree);
+        const replies: string[] = [];
+        if (mode === "archived-web") {
+          await client.request("sessions.patch", { ...target, archived: false });
+          await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
+          const run = await client.request<{ runId: string }>("chat.send", {
+            sessionKey,
+            message: "Continue the archived task.",
+            deliver: false,
+            idempotencyKey: randomUUID(),
+          });
+          expect(
+            await client.request(
+              "agent.wait",
+              { runId: run.runId, timeoutMs: 30_000 },
+              { timeoutMs: 35_000 },
+            ),
+          ).toMatchObject({ status: "ok" });
+        } else {
+          replies.push(...(await sendChannelMessage(sessionKey, "Continue the archived task.")));
+          expect(replies).toEqual(["Continued the saved task."]);
+        }
+        expect(failures).toEqual([]);
+        expect(requests).toHaveLength(requestsBeforeRemoval + 1);
+        expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+        expect(loadSessionEntry({ agentId: "main", sessionKey })?.archivedAt).toBeUndefined();
+        await fs.access(created.worktree.path);
+        await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
+      if (detached) {
+        const job = await client.request<{ id: string }>("cron.add", {
+          name: "Synthetic detached check",
+          agentId: "main",
+          schedule: { kind: "every", everyMs: 86_400_000 },
+          sessionTarget: "isolated",
+          sessionKey,
+          wakeMode: "now",
+          delivery: { mode: "none" },
+          payload: { kind: "agentTurn", message: "Run the scheduled check." },
+        });
+        for (const finishedRuns of [1, 2]) {
+          await client.request("cron.run", { id: job.id, mode: "force" });
+          await vi.waitFor(
+            async () => {
+              const { entries } = await client.request<{ entries: Array<{ status: string }> }>(
+                "cron.runs",
+                { id: job.id },
+              );
+              expect(entries.map(({ status }) => status)).toEqual(
+                Array.from({ length: finishedRuns }, () => "ok"),
+              );
+            },
+            { timeout: 30_000, interval: 100 },
+          );
+          if (recordsHistory) {
+            const { entries } = await client.request<{ entries: Array<{ sessionKey: string }> }>(
+              "cron.runs",
+              { id: job.id },
+            );
+            const history = await client.request<{
+              messages: Array<{ content?: unknown; text?: unknown }>;
+            }>("chat.history", { sessionKey: entries[0]!.sessionKey.replace(/:run:.*$/u, "") });
+            const shown = history.messages.map(({ content, text }) =>
+              JSON.stringify([content, text]),
+            );
+            const prompt = shown.find((message) => message.includes("Run the scheduled check."));
+            expect(prompt, JSON.stringify([entries, shown])).toBeDefined();
+            expect(prompt).not.toContain("[cron:");
+            expect(shown.join("\n")).not.toContain("workspace was recreated");
+            expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            expect(failures).toEqual([]);
+            return;
+          }
+        }
+        await client.request("chat.send", {
+          sessionKey,
+          message: "Continue after the scheduled check.",
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        });
+        await vi.waitFor(() => expect(requests).toHaveLength(requestsBeforeRemoval + 3), {
+          timeout: 30_000,
+        });
+        const turns = requests.slice(requestsBeforeRemoval);
+        expect(turns[0]).toContain("Run the scheduled check.");
+        expect(turns[1]).toContain("Run the scheduled check.");
+        expect(turns[2]).toContain("Continue after the scheduled check.");
+        await fs.access(created.worktree.path);
+        expect(turns.map((body) => body.split("workspace was recreated").length - 1)).toEqual([
+          1, 0, 1,
+        ]);
+        expect(failures).toEqual([]);
+        return;
+      }
+      if (scheduled) {
+        scheduledFile = saved;
+        const changedContent = `${mode === "scheduled-restore-fresh" ? "" : "saved work survives cleanup\n"}changed by the scheduled run\n`;
+        const restoring = createDeferredCore();
+        const finishRestore = createDeferredCore();
+        const materializeCheckout = checkout.materializeManagedWorktree;
+        using materialize = vi
+          .spyOn(checkout, "materializeManagedWorktree")
+          .mockImplementation(async (...args) => {
+            restoring.resolve();
+            await finishRestore.promise;
+            return await materializeCheckout(...args);
+          });
+        const slotRefused = vi.fn();
+        const createCharge = providerBackoff.createCronExtraRunCharge;
+        using chargeSpy = vi
+          .spyOn(providerBackoff, "createCronExtraRunCharge")
+          .mockImplementation((...args) => {
+            const charge = createCharge(...args);
+            return {
+              ...charge,
+              tryStart(target) {
+                if (mode === "scheduled-restore-requeued" && !slotRefused.mock.calls.length) {
+                  slotRefused();
+                  return false;
+                }
+                return charge.tryStart(target);
+              },
+            };
+          });
+        const restoreWorktree = managedWorktrees.restore.bind(managedWorktrees);
+        using restoreSpy =
+          mode === "scheduled-restore-cancelled"
+            ? vi.spyOn(managedWorktrees, "restore").mockImplementation(async (input) => {
+                const restored = await restoreWorktree(input);
+                abortActiveCronTaskRuns(new Error("Stopped after the restore"));
+                return restored;
+              })
+            : undefined;
+        try {
+          const job = await client.request<{ id: string }>("cron.add", {
+            name: "Synthetic workspace check",
+            agentId: "main",
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget: `session:${sessionKey}`,
+            wakeMode: "now",
+            delivery: { mode: "none" },
+            payload: { kind: "agentTurn", message: "Run the scheduled check." },
+          });
+          await client.request("cron.run", { id: job.id, mode: "force" });
+          await restoring.promise;
+          if (mode === "scheduled-restore-requeued") {
+            finishRestore.resolve();
+            await vi.waitFor(() => expect(requests).toHaveLength(requestsBeforeRemoval + 1), {
+              timeout: 30_000,
+            });
+            expect(chargeSpy).toHaveBeenCalled();
+            expect(slotRefused).toHaveBeenCalledOnce();
+            expect(requests.at(-1)).toContain("Run the scheduled check.");
+            expect(requests.at(-1)!.split("workspace was recreated")).toHaveLength(2);
+            return;
+          }
+          if (mode === "scheduled-restore-interrupt") {
+            using restore = vi.spyOn(managedWorktrees, "restore");
+            // This race is on main too: background-session-result.ts briefly blocks new turns while
+            // it stores the interrupted run's result. Remove the resend with that fix.
+            const replies: string[] = [];
+            const reply = sendChannelMessage(sessionKey, "Do this instead.", replies).catch(
+              async (error: unknown) => {
+                if (
+                  !(error instanceof ReplyRunLifecycleAdmissionBlockedError) ||
+                  error.message !== `Session "${sessionKey}" changed during turn admission. Retry.`
+                ) {
+                  throw error;
+                }
+                console.warn("interrupt resent after a refused turn admission");
+                return await sendChannelMessage(sessionKey, "Do this instead.", replies);
+              },
+            );
+            await vi.waitFor(() => expect(restore).toHaveBeenCalledOnce(), { timeout: 10_000 });
+            finishRestore.resolve();
+            expect(await reply).toEqual(["Continued the saved task."]);
+            expect(materialize).toHaveBeenCalledOnce();
+            expect(requests.at(-1)).toContain("Do this instead.");
+            expect(requests.filter((body) => body.includes("Do this instead."))).toHaveLength(1);
+            const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
+              "chat.history",
+              { sessionKey },
+            );
+            expect(
+              messages.filter(
+                (message) =>
+                  message.role === "user" && JSON.stringify(message).includes("Do this instead."),
+              ),
+            ).toHaveLength(1);
+            expect(await fs.readFile(saved, "utf8")).toContain("saved work survives cleanup\n");
+            return;
+          }
+          const run = await client.request<{ runId: string }>("chat.send", {
+            sessionKey,
+            message: "Continue after the scheduled check.",
+            deliver: false,
+            idempotencyKey: randomUUID(),
+          });
+          await vi.waitFor(
+            async () =>
+              expect(await client.request("chat.history", { sessionKey })).toMatchObject({
+                pendingInputs: {
+                  items: [expect.objectContaining({ runId: run.runId, queued: true })],
+                },
+              }),
+            { timeout: 10_000 },
+          );
+          expect(requests).toHaveLength(requestsBeforeRemoval);
+          if (mode === "scheduled-restore-stop") {
+            expect(
+              await client.request("chat.abort", { sessionKey, runId: run.runId }),
+            ).toMatchObject({ aborted: true });
+          }
+          const second =
+            mode === "scheduled-restore-two-messages" || mode === "scheduled-restore-stop"
+              ? await client.request<{ runId: string }>("chat.send", {
+                  sessionKey,
+                  message: "Then summarize the result.",
+                  deliver: false,
+                  idempotencyKey: randomUUID(),
+                })
+              : undefined;
+          finishRestore.resolve();
+          const answeredRuns =
+            mode === "scheduled-restore-stop" ? [second!] : second ? [run, second] : [run];
+          for (const { runId } of answeredRuns) {
+            const deadline = Date.now() + 30_000;
+            let result: { status: string };
+            do {
+              const timeoutMs = Math.max(1, deadline - Date.now());
+              result = await client.request<{ status: string }>(
+                "agent.wait",
+                { runId, timeoutMs },
+                { timeoutMs: timeoutMs + 5_000 },
+              );
+              if (result.status === "pending") {
+                await new Promise<void>((resolve) => {
+                  setTimeout(resolve, 50);
+                });
+              }
+            } while (result.status === "pending" && Date.now() < deadline);
+            expect(result).toMatchObject({ status: "ok" });
+          }
+        } finally {
+          finishRestore.resolve();
+          finishScheduledTurn.resolve();
+        }
+        expect(materialize).toHaveBeenCalledOnce();
+        expect(failures).toEqual([]);
+        const turns = requests.slice(requestsBeforeRemoval);
+        if (mode === "scheduled-restore-cancelled") {
+          expect(restoreSpy).toHaveBeenCalledOnce();
+          expect(turns).toHaveLength(1);
+          expect(turns[0]).toContain("Continue after the scheduled check.");
+          expect(turns[0]).not.toContain("Run the scheduled check.");
+          expect(turns[0]!.split("workspace was recreated")).toHaveLength(2);
+          return;
+        }
+        expect(turns[0]).toContain("Run the scheduled check.");
+        expect(turns[0]).not.toContain("Continue after the scheduled check.");
+        expect(await fs.readFile(saved, "utf8")).toBe(changedContent);
+        if (mode === "scheduled-restore-stop") {
+          expect(turns).toHaveLength(2);
+          expect(turns[1]).toContain("Then summarize the result.");
+          expect(turns[1]).not.toContain("Continue after the scheduled check.");
+          return;
+        }
+        if (mode === "scheduled-restore-two-messages") {
+          expect(turns).toHaveLength(3);
+          expect(turns[1]).toContain("Continue after the scheduled check.");
+          expect(turns[1]).not.toContain("Then summarize the result.");
+          expect(turns[2]).toContain("Then summarize the result.");
+          return;
+        }
+        const answered = turns.filter((body) =>
+          body.includes("Continue after the scheduled check."),
+        );
+        expect(answered).toEqual([turns.at(-1)]);
+        expect(answered[0]).toContain(created.worktree.path);
+        expect(turns[0]!.split("workspace was recreated")).toHaveLength(
+          mode === "scheduled-restore-fresh" ? 2 : 1,
+        );
+        expect(answered[0]!.split("Continued the saved task.").at(-1)).not.toContain(
+          "workspace was recreated",
+        );
+        const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
+          "chat.history",
+          { sessionKey },
+        );
+        expect(
+          messages.filter(
+            (message) =>
+              message.role === "user" &&
+              JSON.stringify(message).includes("Continue after the scheduled check."),
+          ),
+        ).toHaveLength(1);
+        return;
+      }
+      if (mode !== "protected-projection") {
+        workspaceStates.length = 0;
+        using materialize = vi.spyOn(checkout, "materializeManagedWorktree");
+        const run = await client.request<{ runId: string }>("chat.send", {
+          sessionKey,
+          message: "Continue the saved task.",
+          deliver: false,
+          idempotencyKey: randomUUID(),
+        });
+        expect(
+          await client.request(
+            "agent.wait",
+            { runId: run.runId, timeoutMs: 30_000 },
+            { timeoutMs: 35_000 },
+          ),
+        ).toMatchObject({ status: "ok" });
+        expect(materialize).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(requestsBeforeRemoval + 1);
+        expect(failures).toEqual([]);
+        await vi.waitFor(() => expect(workspaceStates).toContain("ready"));
+        if (mode === "first-message") {
+          expect(
+            loadSessionEntry({ agentId: "main", sessionKey })?.sessionDiffBaseline,
+          ).toBeDefined();
+        }
+        await fs.access(created.worktree.path);
+        if (mode === "fresh") {
+          await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
+          expect(requests.at(-1)).toContain("workspace was recreated");
+        } else {
+          expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
+          expect(requests.at(-1)).not.toContain("workspace was recreated");
+        }
+        return;
       }
       await client.request("chat.send", {
         sessionKey,
-        message: "Do not restore silently.",
+        message: "Continue the protected task.",
         deliver: false,
         idempotencyKey: randomUUID(),
       });
       expect(await failed.promise).toContain("worktree was removed");
-      expect(requests).toHaveLength(0);
+      await vi.waitFor(
+        async () =>
+          expect(JSON.stringify(await client.request("chat.history", { sessionKey }))).toContain(
+            "worktree was removed and could not be restored.",
+          ),
+        { timeout: 10_000 },
+      );
+      const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
+        "chat.history",
+        { sessionKey },
+      );
+      expect(
+        messages.filter(
+          (message) =>
+            message.role === "user" &&
+            JSON.stringify(message).includes("Continue the protected task."),
+        ),
+      ).toHaveLength(1);
+      expect(requests).toHaveLength(requestsBeforeRemoval);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
-        session: { worktreeState: mode === "fresh" ? "removed-fresh" : "removed-snapshot" },
+        session: { worktreeState: "removed-snapshot" },
       });
       expect(await client.request("sessions.list", { rowMode: "sidebar" })).toMatchObject({
         sessions: (incognito ? expect.not : expect).arrayContaining([
           expect.objectContaining({
             key: sessionKey,
             ...(!incognito && {
-              worktreeState: mode === "fresh" ? "removed-fresh" : "removed-snapshot",
+              worktreeState: "removed-snapshot",
             }),
           }),
         ]),
       });
+      const restoreTarget = {
+        id: created.worktree.id,
+        ownerKind: "session" as const,
+        ownerId: sessionKey,
+      };
+      const checkRestoreOwner = captureWorktreeRegistryReadGuard(
+        captureWorktreeRunEndContext(process.env),
+        "exact-owner",
+        restoreTarget,
+      );
       await expect(client.request("sessions.diff", { sessionKey })).rejects.toThrow(
         "worktree was removed",
       );
-      if (uniqueFile) {
-        await expect(
-          client.request("worktrees.restore", { id: created.worktree.id }),
-        ).rejects.toThrow("local workspace projection");
-        expect(await fs.readFile(uniqueFile, "utf8")).toBe("unique projection bytes\n");
-        return;
-      }
-      workspaceStates.length = 0;
-      using materialize = vi.spyOn(checkout, "materializeManagedWorktree");
-      await Promise.all([
-        client.request("worktrees.restore", { id: created.worktree.id }),
-        client.request("worktrees.restore", { id: created.worktree.id }),
-      ]);
-      expect(materialize).toHaveBeenCalledOnce();
-      await vi.waitFor(() => expect(workspaceStates).toContain("ready"));
-      expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
-        session: { worktreeState: "ready" },
-      });
-      const run = await client.request<{ runId: string }>("chat.send", {
-        sessionKey,
-        message: "Continue the saved task.",
-        deliver: false,
-        idempotencyKey: randomUUID(),
-      });
-      expect(
-        await client.request(
-          "agent.wait",
-          { runId: run.runId, timeoutMs: 30_000 },
-          { timeoutMs: 35_000 },
-        ),
-      ).toMatchObject({ status: "ok" });
-      expect(requests).toHaveLength(1);
-      expect(failures).toEqual([]);
-      if (mode !== "fresh") {
-        expect(await fs.readFile(saved, "utf8")).toBe("saved work survives cleanup\n");
-        expect(await client.request("sessions.diff", { sessionKey })).toMatchObject({
-          files: expect.arrayContaining([expect.objectContaining({ path: "saved-task.txt" })]),
-        });
-      } else {
-        await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
-      }
-      await client.request("worktrees.remove", { id: created.worktree.id });
-      await updateRegistryWorktree(process.env, created.worktree.id, {
-        snapshotRef: "refs/openclaw/snapshots/unavailable",
-      });
+      checkRestoreOwner(restoreTarget);
       await expect(
         client.request("worktrees.restore", { id: created.worktree.id }),
-      ).rejects.toThrow("snapshot-invalid");
-      expect(requests).toHaveLength(1);
+      ).rejects.toThrow("local workspace projection");
+      expect(await fs.readFile(uniqueFile!, "utf8")).toBe("unique projection bytes\n");
     } finally {
       if (gateway) {
         await disconnectGatewayClient(gateway.client);
-        await gateway.server.close({ reason: "explicit worktree restore proof complete" });
+        await gateway.server.close({ reason: "worktree restore proof complete" });
       }
       await closeProvider(providerServer);
       vi.unstubAllEnvs();
@@ -316,3 +742,94 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
     }
   },
 );
+
+it("recovers missing registry records: re-adopts live checkouts, restores fresh checkouts when source exists, and marks unavailable when source is gone", async () => {
+  const state = await createProductState("chat-missing-worktree-record");
+  vi.stubEnv("OPENCLAW_TEST_FAST", "0");
+  const sessionKey = "agent:main:dashboard:missing-registry-record";
+  const renamed = createDeferredCore<unknown>();
+  const provider = buildMockOpenAiResponsesProvider("http://127.0.0.1:1", "missing-record");
+  const model = productModelConfig(state.workspaceDir, provider);
+  let gateway: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
+  try {
+    gateway = await startGatewayWithClient({
+      cfg: {
+        agents: { defaults: { ...model.defaults, utilityModel: "", sandbox: { mode: "off" } } },
+        models: model.models,
+        plugins: { enabled: false, slots: { memory: "none" } },
+        tools: { profile: "minimal" },
+        gateway: { auth: { mode: "token", token: "synthetic-missing-record-worktree" } },
+      },
+      configPath: state.configPath,
+      token: "synthetic-missing-record-worktree",
+      scopes: ["operator.admin", "operator.read", "operator.write"],
+      onEvent(event) {
+        const payload = event.payload;
+        if (
+          event.event === "sessions.changed" &&
+          isRecord(payload) &&
+          payload.sessionKey === sessionKey &&
+          isRecord(payload.session) &&
+          payload.session.label === "Renamed recovery session"
+        ) {
+          renamed.resolve(payload.session);
+        }
+      },
+    });
+    await gateway.server.startupSettled;
+    const { client } = gateway;
+    const created = await client.request<{
+      worktree: { id: string; path: string; branch: string };
+    }>("sessions.create", {
+      key: sessionKey,
+      label: "Missing registry recovery",
+      worktree: true,
+      worktreeSource: "empty",
+    });
+    const localFile = path.join(created.worktree.path, "local-work.txt");
+    await fs.writeFile(localFile, "keep local work\n");
+
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "ready" },
+    });
+    expect(await fs.readFile(localFile, "utf8")).toBe("keep local work\n");
+
+    const boundRepoRoot = loadSessionEntry({ agentId: "main", sessionKey })!.worktree!.repoRoot;
+    await fs.unlink(localFile);
+    await git(boundRepoRoot, "worktree", "remove", "--", created.worktree.path);
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "removed-fresh" },
+    });
+    await client.request("sessions.subscribe", {});
+    await client.request("sessions.patch", { key: sessionKey, label: "Renamed recovery session" });
+    expect(await renamed.promise).toMatchObject({ worktreeState: "removed-fresh" });
+    expect(
+      await client.request("worktrees.restore", { id: created.worktree.id, sessionKey }),
+    ).toMatchObject({
+      id: created.worktree.id,
+      path: created.worktree.path,
+    });
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "ready" },
+    });
+    await fs.access(created.worktree.path);
+
+    expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
+      removed: true,
+    });
+    await deleteRegistryWorktree(process.env, created.worktree.id);
+    await fs.rm(boundRepoRoot, { recursive: true, force: true });
+    expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
+      session: { worktreeState: "unavailable" },
+    });
+  } finally {
+    if (gateway) {
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({ reason: "missing record recovery proof complete" });
+    }
+    vi.unstubAllEnvs();
+    await state.cleanup();
+  }
+});

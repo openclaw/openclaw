@@ -3,6 +3,7 @@ import { rowToRecord } from "../agents/worktrees/registry-read.kernel.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { projectSessionEntryPredicateChange } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
+import { projectSessionRowEntry } from "../config/sessions/session-entry-snapshot-values.js";
 import {
   pluginStatePublication,
   pluginStateReadDependenciesAffected,
@@ -16,10 +17,9 @@ import {
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import * as records from "./session-row-projection-record.js";
-import { observeSessionRowProjectionRetention } from "./session-row-projection-retention.js";
 import type { createSessionRowProjectionRevisions } from "./session-row-projection-revisions.js";
+import { needsSessionRowFallbackTitle } from "./session-row-transcript-preview.js";
 
-/** Apply committed metadata before observers without reacquiring it from SQLite. */
 export function createSessionRowPublication(owner: {
   store: (path: string) => records.SessionRowStore | undefined;
   runAsOwner: <T>(run: () => T) => T;
@@ -44,7 +44,6 @@ export function createSessionRowPublication(owner: {
     owner.runAsOwner(() => {
       if (entry.archivedAt !== undefined && !owner.registryFactsReady()) {
         owner.invalidateSelection();
-        // Retain committed metadata while the independent lineage owner recovers.
         const previous = row.storedEntry ?? row.entry;
         const changedIdentity =
           previous &&
@@ -59,7 +58,6 @@ export function createSessionRowPublication(owner: {
         });
         return;
       }
-      // Board facts install after entry comparison and still require broad invalidation.
       if (databaseFacts && row.hasBoard !== databaseFacts.hasBoard) {
         owner.invalidateSelection();
       }
@@ -105,7 +103,6 @@ export function createSessionRowPublication(owner: {
       !change.factsInvalidated &&
       owner.placement.publish(row.entry.sessionId, change)
     ) {
-      // This receipt changes only placement; the agent's prepared facets remain current.
       owner.defer(row);
       return;
     }
@@ -143,7 +140,7 @@ export function createSessionRowPublication(owner: {
     }
     const previousFacts = row.retainedDatabaseFacts ?? row.pendingDatabaseFacts;
     const committed = prepared?.projection;
-    const entry = prepared?.entry;
+    const entry = prepared?.entry && projectSessionRowEntry(prepared.entry);
     const sameSession =
       entry &&
       previousFacts?.entry.sessionId === entry.sessionId &&
@@ -168,8 +165,6 @@ export function createSessionRowPublication(owner: {
       sameSession &&
       previousFacts.activitySummaryWatermark?.generation === activitySummaryWatermark?.generation &&
       previousFacts.activitySummaryWatermark?.maxSeq === activitySummaryWatermark?.maxSeq;
-    // Entry-only writes preserve Board/transcript facts. Shared facets retain their
-    // independent lifetime; a changed binding requires preparation by that owner.
     const databaseFacts: records.RetainedSessionRowDatabaseFacts | undefined =
       entry && projection && !change.factsInvalidated
         ? {
@@ -185,6 +180,11 @@ export function createSessionRowPublication(owner: {
             transcriptTerminalModel: sameTranscript
               ? previousFacts.transcriptTerminalModel
               : undefined,
+            fallbackTitle:
+              sameTranscript &&
+              (previousFacts.fallbackTitle !== undefined || !needsSessionRowFallbackTitle(entry))
+                ? previousFacts.fallbackTitle
+                : undefined,
             runtimeOwnership: sameRuntimeOwner ? previousFacts.runtimeOwnership : undefined,
             runtimeOwnershipDependencies: sameRuntimeOwner
               ? previousFacts.runtimeOwnershipDependencies
@@ -273,21 +273,20 @@ export function createSessionRowPublication(owner: {
       change.factsInvalidated &&
       owner.invalidateFacts(row, change.factsInvalidated)
     ) {
-      // Category uncertainty cannot retire an otherwise current row identity.
       owner.defer(row);
       return;
     }
     if (row.entry && change.scope !== "session-entry") {
       owner.placement.invalidate(row.entry.sessionId);
     }
-    if (prepared?.entry) {
+    if (prepared && entry) {
       acquirePublishedEntry(
         {
           ...row,
           publishedSource: prepared.source,
           unresolvedDatabaseFacts: undefined,
         },
-        prepared.entry,
+        entry,
         databaseFacts,
       );
       return;
@@ -352,7 +351,6 @@ export function subscribeSessionRowPublications({
   mutateGeneration: Parameters<typeof onSessionIdentityMutation>[0];
 }): Array<() => void> {
   return [
-    observeSessionRowProjectionRetention(rows),
     worktreeRegistryPublication.subscribeFacts((change) => {
       if (change.kind !== "committed" && change.kind !== "unknown") {
         return;
@@ -375,27 +373,30 @@ export function subscribeSessionRowPublications({
           ) {
             continue;
           }
-          const worktree = rowToRecord(fact.value);
-          if (isIncognitoSessionKey(fact.value.owner_id)) {
-            // Memory-only conversations never enter the resident roster.
+          const record = fact.value;
+          if (isIncognitoSessionKey(record.owner_id)) {
             const sessionKey = fact.value.owner_id;
             queueMicrotask(() =>
               emitSessionLifecycleEvent({ sessionKey, reason: "workspace", scope: "runtime" }),
             );
           }
-          for (const id of byKey.get(`key:${worktree.ownerId}`) ?? []) {
+          let worktree: ReturnType<typeof rowToRecord> | undefined;
+          for (const id of byKey.get(`key:${record.owner_id}`) ?? []) {
             const row = rows.get(id);
-            if (!row || row.storedEntry?.worktree?.id !== worktree.id) {
+            if (!row || row.storedEntry?.worktree?.id !== record.id) {
               continue;
             }
             const previous = row.retainedDatabaseFacts?.worktree?.record;
             if (
               previous &&
-              previous.removedAt === worktree.removedAt &&
-              previous.snapshotRef === worktree.snapshotRef
+              !row.missingWorktree &&
+              (previous.removedAt ?? null) === record.removed_at &&
+              (record.removed_at === null || (previous.snapshotRef ?? null) === record.snapshot_ref)
             ) {
               continue;
             }
+            row.missingWorktree = undefined;
+            worktree ??= rowToRecord(record);
             records.invalidateDatabaseFacts(
               row,
               row.retainedDatabaseFacts && {
@@ -418,6 +419,7 @@ export function subscribeSessionRowPublications({
           ) {
             continue;
           }
+          row.missingWorktree = undefined;
           records.invalidateDatabaseFacts(
             row,
             row.retainedDatabaseFacts && { ...row.retainedDatabaseFacts, worktree: undefined },
@@ -450,7 +452,6 @@ export function subscribeSessionRowPublications({
         return;
       }
       const changed: records.Row[] = [];
-      // Plugin writes are frequent; avoid an iterator result for every resident row.
       rows.forEach((row) => {
         if (
           !row.runtimeOwnershipDependencies?.length ||
@@ -475,14 +476,12 @@ export function subscribeSessionRowPublications({
         for (const row of changed) {
           revisions.publishFacts(row);
         }
-        // Facts install synchronously; preparation starts after the publication frame.
         queueMicrotask(() => void ensureMaterialized().catch(() => {}));
       }
     }),
     sessionChanges.subscribeFacts(publishTranscript),
     sessionChanges.subscribeFacts(invalidateMembership),
     sessionChanges.subscribeProjection(mark),
-    // Participant writers publish facts before their display-only lifecycle notice.
     onSessionLifecycleEvent((change) => {
       if (change.reason !== "participants") {
         mark(change);

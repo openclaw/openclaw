@@ -1,7 +1,7 @@
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveCodexAppServerPreparedAuthHandoff } from "./auth-bridge.js";
 import type { CodexAppServerPreparedAuth } from "./auth-types.js";
-import { resolveCodexBoundedTurnIsolation } from "./bounded-turn-isolation.js";
+import { resolveCodexBoundedTurnLaunch } from "./bounded-turn-isolation.js";
 import { runBoundedCodexAppServerTurn, type CodexBoundedTurnOptions } from "./bounded-turn.js";
 import { resolveCodexAppServerHomeScope } from "./config.js";
 import { createAttributedCodexAssistantMessage } from "./event-projector-assistant-message.js";
@@ -17,7 +17,6 @@ type AgentHarnessIsolatedCompletionResult = Awaited<
   ReturnType<NonNullable<AgentHarnessV2["runIsolatedCompletionV2"]>>
 >;
 
-/** Runs prompt-only Codex inference on an ephemeral, ring-zero native thread. */
 export async function runCodexIsolatedCompletion(
   params: CodexIsolatedCompletionParams,
   options: CodexBoundedTurnOptions,
@@ -34,8 +33,6 @@ export async function runCodexIsolatedCompletion(
   let supportedReasoningEfforts: readonly string[] | undefined;
   if (authorization.owner === "host") {
     const { model, auth } = authorization;
-    // The host resolved this exact endpoint and credential. Never reinterpret
-    // an OAuth token as an API key or fall back to ambient native authentication.
     if (model.api !== "openai-responses" || auth.mode !== "api-key" || !auth.apiKey) {
       throw new Error(
         "Codex native isolated completion requires prepared Responses API-key auth or a harness-owned OAuth profile.",
@@ -51,7 +48,6 @@ export async function runCodexIsolatedCompletion(
     modelId = model.id;
     authRequirement = "api-key";
     preparedAuth = { kind: "api-key", apiKey: auth.apiKey };
-    // Codex's own listing may omit `none`; the route row decides, as on main turns.
     supportedReasoningEfforts = readCodexSupportedReasoningEfforts(model.compat);
   } else {
     authRequirement = authorization.plan.modelRoute?.authRequirement;
@@ -74,14 +70,25 @@ export async function runCodexIsolatedCompletion(
   }
   params.assertCurrent?.();
   const outputSchema = isJsonObject(params.outputSchema) ? params.outputSchema : undefined;
+  const { isolation, commandSource } = resolveCodexBoundedTurnLaunch(options);
+  // Operator commands cannot own the managed sampling relay. Native subscription turns
+  // can run without those defaults; explicit limits and API routes still require it.
+  const nativeSubscriptionCommand =
+    authRequirement === "subscription" &&
+    isolation === "private-stdio" &&
+    (commandSource === "config" || commandSource === "env");
+  const streamParams =
+    params.streamParamsMode === "preferred" &&
+    (isCodexResponsesOAuth(preparedAuth) || nativeSubscriptionCommand)
+      ? undefined
+      : params.streamParams;
   const hasStreamParams =
-    params.streamParams?.maxTokens !== undefined || params.streamParams?.temperature !== undefined;
+    streamParams?.maxTokens !== undefined || streamParams?.temperature !== undefined;
   if (hasStreamParams && isCodexResponsesOAuth(preparedAuth)) {
     throw new Error(
       "ChatGPT token sharing does not support explicit token or temperature limits; select an API-key model.",
     );
   }
-  const isolation = resolveCodexBoundedTurnIsolation(options);
   if (authRequirement === "api-key" && !baseUrl) {
     throw new Error("Codex native isolated completion requires its prepared Responses endpoint.");
   }
@@ -90,6 +97,12 @@ export async function runCodexIsolatedCompletion(
       "Prepared Codex API routes require a private stdio app-server; no direct fallback was attempted.",
     );
   }
+  const launchAdmission =
+    params.allowProcessReuse === undefined
+      ? undefined
+      : params.allowProcessReuse
+        ? "no-operator-authority"
+        : "operator";
   const result = await runBoundedCodexAppServerTurn({
     config: params.config,
     model: {
@@ -108,7 +121,7 @@ export async function runCodexIsolatedCompletion(
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
     supportedReasoningEfforts,
-    streamParams: params.streamParams,
+    streamParams,
     signal: params.abortSignal,
     assertCurrent: params.assertCurrent,
     agentDir: params.agentDir,
@@ -116,6 +129,16 @@ export async function runCodexIsolatedCompletion(
       authorization.owner === "harness" ? authorization.authProfileStore : undefined,
     options,
     taskLabel: "isolated completion",
+    launchReason: params.purpose,
+    launchAdmission,
+    privateClientScope: params.allowProcessReuse
+      ? [
+          params.agentId,
+          authorization.owner,
+          authorization.owner === "host" ? authorization.auth.profileId : undefined,
+          baseUrl,
+        ]
+      : undefined,
     developerInstructions: params.systemPrompt,
     input: [{ type: "text", text: params.prompt, text_elements: [] }],
     ...(outputSchema ? { outputSchema } : {}),

@@ -62,3 +62,22 @@ it("tells the catalog which providers share a manifest group", () => {
   expect(groupOf("minimax")).toBe("minimax");
   expect(groupOf("minimax-portal")).toBe("minimax");
 });
+
+it("offers each Qwen plan and region instead of an unqualified key", () => {
+  const capabilities = bundledCapabilities(["qwen"], {});
+  expect(capabilities.map((entry) => entry.quickApiKeySetup)).toEqual([false, false]);
+  expect(capabilities.flatMap((entry) => entry.loginOptions?.map((option) => option.id))).toEqual([
+    "qwen/qwen-api-key",
+    "qwen/qwen-api-key-cn",
+    "qwen/qwen-standard-api-key-cn",
+    "qwen/qwen-standard-api-key",
+    "qwen/qwen-token-plan-cn",
+    "qwen/qwen-token-plan",
+  ]);
+});
+
+it("offers llmman a quick API-key setup", () => {
+  expect(bundledCapabilities(["llmman"], {})).toMatchObject([
+    { provider: "llmman", apiKeySupported: true, quickApiKeySetup: true },
+  ]);
+});

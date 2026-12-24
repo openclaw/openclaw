@@ -4,6 +4,7 @@ import {
   type NormalizedPluginsConfig,
 } from "./config-normalization-shared.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
+import { providesWorkspaceMemoryFeatures } from "./slots.js";
 
 type PluginKindLike = string | readonly string[] | undefined;
 
@@ -31,7 +32,6 @@ export function resolvePluginActivationStateShared(params: {
   activationSource?: PluginActivationConfigSourceLike;
   autoEnabledReason?: string;
   allowBundledChannelExplicitBypassesAllowlist?: boolean;
-  /** Manifest-owned channel ids; the plugin id alone cannot resolve `channels.<id>` for every owner. */
   channelIds?: readonly string[];
 }): PluginActivationStateLike {
   const activationSource = params.activationSource ?? {
@@ -63,7 +63,6 @@ export function resolvePluginActivationStateShared(params: {
     explicitReason = "selected in allowlist";
   }
 
-  // Keep result construction shared; policy precedence stays in the ordered branches below.
   const decision = (
     source: PluginActivationSource,
     details: Partial<Pick<PluginActivationStateLike, "explicitlyEnabled" | "reason">> = {},
@@ -87,8 +86,6 @@ export function resolvePluginActivationStateShared(params: {
   if (entry?.enabled === false) {
     return decision("disabled", { reason: "disabled in config" });
   }
-  // An owner-wide channel disable wins over plugin enablement left by install/enable flows.
-  // Enabled or unspecified sibling channels must still be able to load their shared plugin.
   if (
     resolveChannelConfigEnablement(
       activationSource.rootConfig ?? params.rootConfig,
@@ -132,6 +129,9 @@ export function resolvePluginActivationStateShared(params: {
   if (explicitReason) {
     return decision("explicit", { explicitlyEnabled: true, reason: explicitReason });
   }
+  if (providesWorkspaceMemoryFeatures(params.origin, params.id, params.config.slots.memory)) {
+    return decision("default", { reason: "workspace memory features" });
+  }
   const autoEnabledReason =
     params.autoEnabledReason ||
     (entry?.enabled === true ? "enabled by effective config" : undefined) ||
@@ -139,7 +139,6 @@ export function resolvePluginActivationStateShared(params: {
     resolveChannelConfigEnablement(params.rootConfig, params.id, params.channelIds) === true
       ? "channel configured"
       : undefined);
-  // Only promote auto-enable to a bundled default when the authored policy permits it.
   if (
     params.origin === "bundled" &&
     params.enabledByDefault === true &&
@@ -170,8 +169,6 @@ export function resolveMemorySlotDecisionShared(params: {
   if (!(Array.isArray(params.kind) ? params.kind.includes("memory") : params.kind === "memory")) {
     return { enabled: true };
   }
-  // A dual-kind plugin (e.g. ["memory", "context-engine"]) that lost the
-  // memory slot must stay enabled so its other slot role can still load.
   const isMultiKind = Array.isArray(params.kind) && params.kind.length > 1;
   if (params.slot === null) {
     return isMultiKind ? { enabled: true } : { enabled: false, reason: "memory slot disabled" };

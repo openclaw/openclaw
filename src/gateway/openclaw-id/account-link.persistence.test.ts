@@ -1,14 +1,14 @@
-// A device-code approval (RFC 8628) does not show who approved it, so a device sign-in creates a
-// profile's first OpenClaw ID link only for a verified email equal to the connection's own login
-// email; otherwise it only recognizes an existing link. Real profile state.
-import { afterAll, beforeAll, expect, vi } from "vitest";
+import { afterAll, beforeAll, expect, onTestFinished, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import { bytesToBase64url } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   readOpenClawIdLinkedProfile,
   readOpenClawIdLinksOfProfile,
 } from "../../state/user-profile-openclaw-id.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
+import { preparePersonalProfileAction } from "../server-methods/personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
@@ -16,7 +16,6 @@ import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-
 const ISSUER = "https://issuer.example.test/api/auth";
 const PROFILE_EMAIL = "person@example.test";
 
-// The personal-profile authority owner has its own tests; here it admits the caller's profile.
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
   preparePersonalProfileAction: vi.fn(
@@ -29,7 +28,6 @@ vi.mock("../server-methods/personal-profile-authorization.js", async (importOrig
 }));
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-// The account that approves the next user code, and extra ID token claims it carries.
 let approver = "ocid-other";
 let claims: Record<string, unknown> = {};
 let handlers: typeof import("../server-methods/openclaw-id.js").openclawIdHandlers;
@@ -65,7 +63,6 @@ beforeAll(async () => {
       });
     }),
   );
-  // The sign-in flow captures fetch when the handler module loads.
   ({ openclawIdHandlers: handlers } = await import("../server-methods/openclaw-id.js"));
 });
 
@@ -102,8 +99,6 @@ async function call(
   return reply!;
 }
 
-// A personal connection whose own sign-in verified `ownEmail` (a Tailscale or trusted-proxy
-// login); `undefined` models a login that is not an email address.
 const personal = (profileId: string, ownEmail?: string, connId = "conn-person") => ({
   connId,
   connect: { role: "operator", scopes: ["operator.read"] },
@@ -112,7 +107,6 @@ const personal = (profileId: string, ownEmail?: string, connId = "conn-person") 
   ...(ownEmail === undefined ? {} : { authenticatedUserId: ownEmail }),
 });
 
-// device_begin, approval of the code by `sub` with `tokenClaims`, then device_poll.
 async function signIn(client: Client, sub: string, link: boolean, tokenClaims = {}) {
   approver = sub;
   claims = tokenClaims;
@@ -131,11 +125,9 @@ it("links an admin's profile to the claw owner account through the owner browser
 }) => {
   state.applyEnv();
   const profile = await ensureCanonicalUserProfileForEmail(PROFILE_EMAIL);
-  // The setup connection over Tailscale, and an approved owner browser (direct loopback here).
   const setup = personal(profile.id);
   const owner = { connId: "conn-owner", internal: { isLocalClient: true } };
   const claw = await linkedClaw({ read: readStoredClaw, write: writeStoredClaw });
-  // After remote access setup the claw has an owner account; the invite links it like any other.
   await claw.authority.recordDiscovery({ owner_account_id: "acct-owner" });
   const { service } = serviceFor(claw.authority);
   const as = (
@@ -153,7 +145,6 @@ it("links an admin's profile to the claw owner account through the owner browser
       proofKey: bytesToBase64url(invite.proofKey),
       existingProfileId: profile.id,
     };
-    // People and the invite form need an owner browser.
     expect(await as(setup, {}, "openclawId.people")).toMatchObject({
       ok: false,
       code: "not_owner",
@@ -163,8 +154,6 @@ it("links an admin's profile to the claw owner account through the owner browser
       payload: { link: { existingProfiles: [{ id: profile.id }] } },
     });
     expect(await as(owner, register)).toMatchObject({ ok: true });
-    // The /join page and Discovery mailbox are outside this repository; the redemption arrives
-    // as the mailbox reader delivers it.
     const mail = await redemptionMail({
       clawId: claw.clawId,
       ...invite,
@@ -191,7 +180,6 @@ it("links an admin's profile to the claw owner account through the owner browser
     expect(await call(setup, { action: "link_held", idToken: held })).toMatchObject({
       payload: { link: "linked" },
     });
-    // The owner account is now also a member; its owner devices keep owner authority.
     expect(await claw.authority.resolvePeer(claw.w1)).toMatchObject({ kind: "owner" });
   } finally {
     await service.stop();
@@ -201,7 +189,6 @@ it("links an admin's profile to the claw owner account through the owner browser
 const OTHER_LOGIN = "other-login@example.test";
 const ME = PROFILE_EMAIL;
 const verified = (email?: string) => ({ ...(email ? { email } : {}), email_verified: true });
-// [name, this sign-in's own email, ID token claims, linked]; "alias" is the profile's own alias.
 const cases: Array<[string, string | undefined, Record<string, unknown>, boolean]> = [
   ["same verified email", ME, verified(), true],
   ["case and spacing that normalize equal", ME, verified("  Person@EXAMPLE.test "), true],
@@ -221,7 +208,6 @@ const cases: Array<[string, string | undefined, Record<string, unknown>, boolean
 
 it.for(cases)("first link for %s", async ([, own, tokenClaims, linked], { state }) => {
   state.applyEnv();
-  // The profile's own email alias is never compared with the account's email.
   const alias = `alias-${PROFILE_EMAIL}`;
   const profile = await ensureCanonicalUserProfileForEmail(alias);
   const reported = tokenClaims.email === "alias" ? { ...tokenClaims, email: alias } : tokenClaims;
@@ -233,8 +219,6 @@ it.for(cases)("first link for %s", async ([, own, tokenClaims, linked], { state 
   expect(await readOpenClawIdLinksOfProfile(profile.id)).toHaveLength(linked ? 1 : 0);
 });
 
-// The held path follows the same rule; a linked profile then recognizes its account and tells a
-// second account to unlink first, and the second account is never added.
 it("applies the same rule to a held sign-in, then recognizes the link and refuses a second account", async ({
   state,
 }) => {
@@ -255,4 +239,53 @@ it("applies the same rule to a held sign-in, then recognizes the link and refuse
     expect(await readOpenClawIdLinksOfProfile(profile.id)).toHaveLength(rows);
   }
   expect(await readOpenClawIdLinkedProfile("ocid-other")).toBeNull();
+});
+
+it("shows a linked profile's account over the tunnel without allowing link changes", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const actual = await vi.importActual<
+    typeof import("../server-methods/personal-profile-authorization.js")
+  >("../server-methods/personal-profile-authorization.js");
+  const profile = await ensureCanonicalUserProfileForEmail(PROFILE_EMAIL);
+  const { polled } = await signIn(personal(profile.id, ME), "ocid-person", true, verified());
+  expect(polled).toMatchObject({ payload: { link: "linked" } });
+  const catalog = await prepareUserProfileCatalog();
+  const mocked = vi.mocked(preparePersonalProfileAction);
+  const stand = mocked.getMockImplementation();
+  mocked.mockImplementation(actual.preparePersonalProfileAction);
+  onTestFinished(() => {
+    mocked.mockImplementation(stand!);
+    catalog.release();
+  });
+  const peerKey = `iroh:${"ab".repeat(32)}`;
+  const tunnel = (profileId: string) => ({
+    connId: "conn-tunnel",
+    connect: { role: "operator", scopes: ["operator.read"] },
+    internal: {
+      authenticatedOperator: true,
+      openclawIdPeerKey: peerKey,
+      openclawIdPrincipal: { kind: "member", peerKey, accountId: "ocid-person", role: "operator" },
+    },
+    authenticatedUserProfile: { profileId },
+  });
+  expect(await call(tunnel(profile.id), { action: "link_status" })).toEqual({
+    ok: true,
+    payload: { linked: [{ email: PROFILE_EMAIL, owner: false }] },
+    code: undefined,
+  });
+  for (const action of ["device_begin", "device_poll", "link_held", "unlink"]) {
+    expect(await call(tunnel(profile.id), { action })).toMatchObject({
+      ok: false,
+      code: "not_personal_connection",
+    });
+  }
+  expect(await call(tunnel(GATEWAY_OWNER_PROFILE_ID), { action: "link_status" })).toMatchObject({
+    ok: false,
+    code: "not_personal_connection",
+  });
+  expect(await readOpenClawIdLinksOfProfile(profile.id)).toEqual([
+    { accountId: "ocid-person", email: PROFILE_EMAIL },
+  ]);
 });

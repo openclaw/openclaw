@@ -12,7 +12,6 @@ vi.mock("../plugins/bundled-discovery-state.js", () => ({
 // mock-isolation: Discovery ordering uses fixture providers without initializing the plugin loader.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
   resolvePluginWebSearchProviders: discovery.providers,
-  resolveRuntimeWebSearchProviders: discovery.providers,
 }));
 
 it("prepares persisted discovery policy before selecting runtime providers", async () => {
@@ -23,5 +22,14 @@ it("prepares persisted discovery policy before selecting runtime providers", asy
   expect(discovery.providers).not.toHaveBeenCalled();
   ready.resolve(() => {});
   await expect(pending).resolves.toEqual([]);
-  expect(discovery.providers).toHaveBeenCalledOnce();
+  expect(discovery.providers).toHaveBeenCalledExactlyOnceWith({ config: {} });
+
+  discovery.providers.mockClear();
+  await expect(
+    listWebSearchProvidersAsync({ config: {}, includeUnloadedCandidates: true }),
+  ).resolves.toEqual([]);
+  expect(discovery.providers).toHaveBeenCalledExactlyOnceWith({
+    config: {},
+    includeUnloadedCandidates: true,
+  });
 });

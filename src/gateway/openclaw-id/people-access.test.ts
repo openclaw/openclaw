@@ -1,8 +1,3 @@
-// Who may read people (OCF-318): openclawId.status is the same small summary for
-// every client, and openclawId.people answers only the direct-loopback operator
-// and a tunnel client whose device key is an active owner device right now.
-// Members (viewer or operator), expired owners and LAN clients are refused even
-// though they reach the method.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatEd25519PublicKey,
@@ -19,6 +14,7 @@ import {
 } from "../server-methods.authorization.test-support.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, nowSeconds, serviceFor, type LinkedClaw } from "./openclaw-id.test-support.js";
 import type { OpenClawIdService } from "./service.js";
 
@@ -28,23 +24,22 @@ type Response = {
   error?: { details?: { code?: string } };
 };
 
-// A client as the connection handshake records it: direct loopback, relayed by
-// the tunnel with its device key, or anything else (LAN, proxied).
 const loopback = { internal: { isLocalClient: true } };
 const tunnel = (peerKey: string) => ({
   internal: { isLocalClient: true as const, openclawIdPeerKey: peerKey },
 });
 const lan = { internal: {} };
 
-// Calls an openclawId.* handler as `client`.
 async function call(
   service: OpenClawIdService,
-  method: "openclawId.status" | "openclawId.people",
+  method: "openclawId.status" | "openclawId.people" | "openclawId.formerPeople",
   client: unknown,
+  params: Record<string, unknown> = {},
 ): Promise<Response> {
   let response: Response | undefined;
   await openclawIdHandlers[method]!({
-    params: {},
+    req: { type: "req", id: "people", method, params },
+    params,
     client,
     respond: (ok: boolean, payload?: Response["payload"], error?: Response["error"]) => {
       response = { ok, payload, error };
@@ -54,21 +49,13 @@ async function call(
   return response!;
 }
 
-// Adds a member with one tunnel key, as an approved invite would.
 async function addMember(claw: LinkedClaw, accountId: string, role: "operator" | "viewer") {
   const peerKey = formatIrohEndpointKey(randomBytes(32));
-  const add = await claw.sign({
-    op: "add",
-    account_id: accountId,
-    role,
-    peer_keys: [peerKey],
-    invite_id: null,
-  });
+  const add = await claw.sign(memberAddition(accountId, role, [peerKey], null));
   expect(await claw.authority.submit(add, "tunnel")).toMatchObject({ ok: true });
   return peerKey;
 }
 
-// Enrolls a second owner device whose certificate expires in `seconds`.
 async function addExpiringOwner(claw: LinkedClaw, seconds: number) {
   const device = await generateEd25519Signer();
   const peerKey = formatIrohEndpointKey(randomBytes(32));
@@ -100,7 +87,64 @@ afterEach(() => {
 describe("OpenClaw ID people access", () => {
   it("needs the admin scope as well as an owner", () => {
     expect(resolveCoreOperatorGatewayMethodScope("openclawId.people")).toBe("operator.admin");
+    expect(resolveCoreOperatorGatewayMethodScope("openclawId.formerPeople")).toBe("operator.admin");
     expect(resolveCoreOperatorGatewayMethodScope("openclawId.status")).toBe("operator.read");
+  });
+
+  it("reports protocol to everyone but limits upgrade impact to owners", async () => {
+    const claw = await linkedClaw();
+    const { service } = serviceFor(claw.authority);
+    const protocol = { active: "v1", offered: "v2" } as const;
+    const upgrade = {
+      state: "available" as const,
+      hostname: "studio.example.test",
+      impact: { ownerDevices: 1, members: 2, nodes: 3, pendingInvites: 4, automations: null },
+    };
+    vi.spyOn(service, "protocolStatus").mockResolvedValue({ protocol, upgrade });
+    expect((await call(service, "openclawId.status", loopback)).payload).toMatchObject({
+      protocol,
+      upgrade,
+    });
+    expect((await call(service, "openclawId.status", lan)).payload).toMatchObject({
+      protocol,
+      upgrade: null,
+    });
+  });
+
+  it("restricts reconnect reads and explicit dismissal to local owners", async () => {
+    const claw = await linkedClaw();
+    const { service } = serviceFor(claw.authority);
+    const method = "openclawId.formerPeople";
+    const snapshot = {
+      ownerDevices: [{ label: "phone", state: "waiting" as const }],
+      members: [],
+      nodes: [],
+      pendingInvites: 2,
+    };
+    const former = vi
+      .spyOn(service, "formerPeople")
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValue(null);
+    for (const client of [lan, tunnel(claw.w1)]) {
+      for (const params of [{}, { dismiss: true }]) {
+        expect(await call(service, method, client, params)).toMatchObject({
+          ok: false,
+          error: { details: { code: "not_local_operator" } },
+        });
+      }
+    }
+    expect(await call(service, method, loopback, { dismiss: "true" })).toMatchObject({
+      ok: false,
+      error: { details: { code: "malformed" } },
+    });
+    expect(former).not.toHaveBeenCalled();
+    expect(await call(service, method, loopback)).toMatchObject({ ok: true, payload: snapshot });
+    expect(former).toHaveBeenLastCalledWith(false, expect.any(Function));
+    expect(await call(service, method, loopback, { dismiss: true })).toMatchObject({
+      ok: true,
+      payload: null,
+    });
+    expect(former).toHaveBeenLastCalledWith(true, expect.any(Function));
   });
 
   it("admits a verified viewer status read through the dispatcher without granting owner methods", async () => {
@@ -134,7 +178,7 @@ describe("OpenClaw ID people access", () => {
     expect(JSON.stringify(payload)).not.toMatch(
       /acct-other|ownerDevices|sessionKey|runId|lastSeenAt/,
     );
-    for (const method of ["openclawId.people", "openclawId.authority"]) {
+    for (const method of ["openclawId.people", "openclawId.formerPeople", "openclawId.authority"]) {
       const response = await sendAuthorizationRequest(method, {}, { client, context });
       expect(response).toHaveBeenCalledWith(
         false,
@@ -175,7 +219,6 @@ describe("OpenClaw ID people access", () => {
       expect(status.payload?.owner).toBe(false);
       expect(status.payload).not.toHaveProperty("ownerDeviceCount");
       expect(Object.keys(status.payload!.link!).toSorted()).toEqual(SUMMARY_KEYS);
-      // Its own account is who it is (the account menu); nobody else's appears.
       expect(status.payload?.connection).toMatchObject({ kind: "member", accountId: self });
       expect(JSON.stringify(status.payload)).not.toMatch(
         new RegExp(`${other}|sessionKey|runId|lastSeenAt`),

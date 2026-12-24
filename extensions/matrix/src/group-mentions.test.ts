@@ -1,4 +1,3 @@
-// Matrix tests cover group mentions plugin behavior.
 import { describe, expect, it } from "vitest";
 import { matrixPlugin } from "./channel.js";
 
@@ -54,7 +53,7 @@ describe("Matrix group policy", () => {
       groupChannel: "!RoomABC:example.org",
     });
 
-    expect(policy).toEqual({ allow: ["sessions_spawn"] });
+    expect(policy).toEqual({ allow: ["sessions_spawn"], deny: [] });
   });
 
   it("keeps wildcard fields hidden by a matched whole entry", () => {
@@ -74,7 +73,7 @@ describe("Matrix group policy", () => {
     };
 
     expect(resolveMatrixGroupRequireMention(params)).toBe(true);
-    expect(resolveMatrixGroupToolPolicy(params)).toBeUndefined();
+    expect(resolveMatrixGroupToolPolicy(params)).toEqual({ deny: [] });
   });
 
   it("projects autoReply ahead of requireMention", () => {

@@ -48,11 +48,18 @@ describe("config gateway operations", () => {
     "retires an in-flight %s when read access is revoked on the same client",
     async (method) => {
       const pending = deferred<unknown>();
+      const dispatched = deferred();
       const response =
         method === "config.get"
           ? { config: { endpoint: "restricted" }, hash: "restricted", valid: true, issues: [] }
           : { schema: { type: "object" }, uiHints: {}, version: "restricted" };
-      const request = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(response);
+      const request = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          dispatched.resolve();
+          return pending.promise;
+        })
+        .mockResolvedValue(response);
       const client = createTestGatewayClient(request);
       const { gateway, publish } = createGatewayHarness(client);
       const runtimeConfig = createRuntimeConfigCapability(gateway);
@@ -61,7 +68,8 @@ describe("config gateway operations", () => {
         method === "config.get" ? runtimeConfig.refresh() : runtimeConfig.refreshSchema();
       try {
         const loading = refresh();
-        await vi.waitFor(() => expect(request).toHaveBeenCalledWith(method, {}));
+        await Promise.race([dispatched.promise, loading]);
+        expect(request).toHaveBeenCalledWith(method, {});
         publish(true, client, gatewayHelloForMethods([method], ["operator.sessions.read"]));
         publish(true, client);
         pending.resolve(response);
@@ -174,7 +182,6 @@ describe("config gateway operations", () => {
     runtimeConfig.patchForm(["count"], 2);
     const save = runtimeConfig.save();
     await vi.advanceTimersByTimeAsync(0);
-    // config.set acked; the post-save reload is held open while a new edit lands.
     runtimeConfig.patchForm(["count"], 3);
     reloadGate.resolve({});
     await expect(save).resolves.toBe(true);
@@ -231,7 +238,6 @@ describe("config gateway operations", () => {
     await staleRefresh;
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-2");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1, patched: true });
-    // A refresh requested after the ack still owns its new snapshot.
     await runtimeConfig.refresh();
     expect(runtimeConfig.state.configSnapshot?.hash).toBe("hash-1");
     expect(runtimeConfig.state.configForm).toEqual({ count: 1 });

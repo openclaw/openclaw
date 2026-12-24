@@ -1,4 +1,3 @@
-// One installation-bound trust decision shared by manifest and channel catalog discovery.
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { resolveUserPath } from "../utils.js";
@@ -6,10 +5,11 @@ import {
   isPluginCandidateInstallOwnerAmbiguous,
   resolvePluginCandidateInstallOwner,
 } from "./candidate-install-owner.js";
-import { isConversationAccessAccepted } from "./capability-summary.js";
+import { isConversationAccessAccepted } from "./declared-surface-hash.js";
 import type { PluginCandidate } from "./discovery.js";
 import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
 import {
+  isCommunityClawHubInstallRecord,
   isThirdPartyNpmInstallRecord,
   isTrustedOfficialPluginInstallRecord,
 } from "./official-external-install-records.js";
@@ -53,8 +53,6 @@ export function matchesInstalledPluginRecord(params: {
       const resolved = resolveUserPath(entry, params.env);
       return pluginCacheRealpathSync(resolved) ?? resolved;
     });
-  // Security decisions must bind to the current install output. sourcePath can
-  // legitimately identify path installs, but it can also survive a source switch.
   const trackedPaths = (
     params.installPathOnly ? [record.installPath] : [record.installPath, record.sourcePath]
   )
@@ -101,6 +99,8 @@ export function resolvePluginTrust(params: {
     reason = "record-missing";
   } else if (!matchesInstalledPluginRecord({ ...params, installPathOnly: true })) {
     reason = "install-path-mismatch";
+  } else if (record.source === "archive") {
+    reason = "origin-path";
   } else if (
     isTrustedOfficialPluginInstallRecord({
       pluginId: installOwner,
@@ -121,6 +121,8 @@ export function resolvePluginTrust(params: {
     reason = "provenance-missing";
   } else if (isThirdPartyNpmInstallRecord(installOwner, params.candidate.packageName, record)) {
     reason = "third-party-npm";
+  } else if (isCommunityClawHubInstallRecord(installOwner, params.candidate.packageName, record)) {
+    reason = "community-clawhub";
   } else if (record.source === "git") {
     const spec = record.spec ? parseGitPluginSpec(record.spec) : null;
     reason =
@@ -135,7 +137,6 @@ export function resolvePluginTrust(params: {
   } else {
     reason = "provenance-invalid";
   }
-  // Approval binds to the recorded install, so it grants only when that install is what loaded.
   const conversationAccessAccepted =
     record !== undefined &&
     reason !== "owner-ambiguous" &&

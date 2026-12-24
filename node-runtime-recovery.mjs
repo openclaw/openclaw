@@ -14,7 +14,11 @@ import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
 } from "./gateway-shutdown-budget.mjs";
-import { nodeRuntimePathEntries, withNodeRuntimePath } from "./node-runtime-env.mjs";
+import {
+  nodeRuntimePathEntries,
+  resolveSystemdUserUnitDir,
+  withNodeRuntimePath,
+} from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
 import { formatNodeSecurityWarning } from "./node-version.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
@@ -204,8 +208,8 @@ export const runRespawnedChild = ({ command, args, env }) => {
   });
 };
 
-function readSmallFile(filename, encoding = "utf8") {
-  const resolved = resolveRecoveryPath(filename);
+function readSmallFile(filename, { encoding = "utf8", trustedRoot } = {}) {
+  const resolved = resolveRecoveryPath(filename, undefined, { trustedRoot });
   if (!resolved) {
     return null;
   }
@@ -271,7 +275,7 @@ const WINDOWS_SERVICE_CODEPAGE_LABELS = {
 };
 
 function readWindowsServiceScript(filename) {
-  let buffer = readSmallFile(filename, null);
+  let buffer = readSmallFile(filename, { encoding: null });
   if (!buffer) {
     return null;
   }
@@ -531,7 +535,9 @@ function managedServiceNode(homeDir, env) {
       return null;
     }
     const filename = name.endsWith(".service") ? name : `${name}.service`;
-    const text = readSmallFile(path.join(homeDir, ".config", "systemd", "user", filename));
+    const text = readSmallFile(
+      path.join(resolveSystemdUserUnitDir(homeDir, env.XDG_CONFIG_HOME), filename),
+    );
     const service = text?.split(/^\s*\[Service\]\s*$/m)[1]?.split(/^\s*\[/m)[0];
     const executable = service?.match(/^\s*ExecStart=\s*(?:"((?:[^"\\]|\\.)*)"|(\S+))/m);
     command = (executable?.[1] ?? executable?.[2])?.replace(/\\(.)/g, "$1");
@@ -564,7 +570,8 @@ function directoryNames(directory) {
     return [];
   }
   try {
-    return readdirSync(resolved).toSorted().slice(0, 256);
+    // oxlint-disable-next-line unicorn/no-array-sort -- Sort a fresh directory listing before Node admission.
+    return readdirSync(resolved).sort().slice(0, 256);
   } catch {
     return [];
   }
@@ -583,14 +590,16 @@ function resolveNvmDefault(root) {
             name === `v${prefix}` ||
             name.startsWith(`v${prefix}.`),
         )
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh candidates before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))[0];
       return version ? path.join(root, "versions", "node", version, "bin", "node") : null;
     }
     if (alias === "lts/*") {
       const versions = directoryNames(path.join(root, "alias", "lts"))
         .map((name) => readSmallFile(path.join(root, "alias", "lts", name))?.trim())
         .filter((value) => value && /^v?\d+\.\d+\.\d+$/.test(value))
-        .toSorted((a, b) => b.localeCompare(a, "en", { numeric: true }));
+        // oxlint-disable-next-line unicorn/no-array-sort -- Sort fresh aliases before Node admission.
+        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
       alias = versions[0];
     } else if (/^(?:lts\/)?[A-Za-z0-9_-]+$/.test(alias)) {
       alias = readSmallFile(path.join(root, "alias", alias))?.trim();
@@ -753,6 +762,30 @@ export async function findUsableNodeRuntime({
     reason = "private OpenClaw runtime";
   }
   return nodePath ? { nodePath, reason } : null;
+}
+
+// A converted npm shim forwards before its own runtime check. Only claim the
+// adjacent Windows npm prefix when that package selected this resident launcher.
+export async function recoverWindowsNpmLauncherRuntime(env) {
+  const launcher = globalThis[Symbol.for("openclaw.gitReleaseLauncher")];
+  if (
+    typeof launcher !== "string" ||
+    process.versions.bun ||
+    !formatNodeSecurityWarning(process.versions.node)
+  ) {
+    return false;
+  }
+  const prefix = path.dirname(process.execPath);
+  const root = path.join(prefix, "node_modules", "openclaw");
+  const marker = readSmallFile(path.join(root, ".openclaw-launcher"), {
+    trustedRoot: root,
+  })?.trim();
+  const forwarded = marker && path.isAbsolute(marker) && realNodePath(marker);
+  if (!forwarded || forwarded !== realNodePath(launcher)) {
+    return false;
+  }
+  const hasPrefix = Object.keys(env).some((key) => key.toUpperCase() === "NPM_CONFIG_PREFIX");
+  return recoverNodeRuntime({ env: hasPrefix ? env : { ...env, NPM_CONFIG_PREFIX: prefix } });
 }
 
 /**

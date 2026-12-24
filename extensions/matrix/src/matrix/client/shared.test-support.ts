@@ -47,8 +47,6 @@ export function createMockClient(name: string, callOrder: string[] = []) {
   };
 }
 
-// These lifecycle fixtures exclude disk selection; real token-alias admission is
-// exercised with the factory's selected storage paths in create-client.storage.test.ts.
 export async function prepareMockMatrixClientStorage(auth: MatrixAuth) {
   return {
     homeserver: auth.homeserver,

@@ -4,9 +4,11 @@ import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js
 import type { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
-import { clearCronJobActive } from "../active-jobs.js";
+import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
+import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { resolveCronContinuationSessionKey } from "../session-target.js";
 import { cronSourceIdentity, ownsCronSource } from "../source-schedule.js";
@@ -15,6 +17,7 @@ import { hasUnstartedCronAdmission } from "./admission-deferred.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import { assertExecutionPolicy } from "./jobs-validation.js";
+import { blockedByOpenClawIdReset } from "./openclaw-id-impact.js";
 import { clearManualCronJobActive, markManualCronJobActive } from "./ops-shared.js";
 import type { createCronExtraRunCharge } from "./provider-backoff.js";
 import { createCronRunHandle } from "./run-history.js";
@@ -33,8 +36,8 @@ import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-executio
 import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
+import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-session-route.js";
 
-/** Transient payloads and reply promises only; the worker owns queue order and capacity. */
 export type CronLaunchContext = {
   job: CronQueuedRun["job"];
   receipt: CronQueuedRun["runReceipt"];
@@ -51,10 +54,6 @@ export type CronLaunchContext = {
   receiptSettlement?: Promise<void>;
 };
 
-/**
- * Wait on the existing receipt after a fired condition or a provider returns a provisional
- * extra slot. The queue owns regrant and order, including across a scheduler handover.
- */
 async function takeRunSlot(
   state: CronServiceState,
   run: CronQueuedRun,
@@ -66,8 +65,6 @@ async function takeRunSlot(
 ): Promise<ConditionFiredRunSlot> {
   const { context } = pending;
   const signal = wait.signal ?? new AbortController().signal;
-  // A stop ends the wait. A reload handover does not: like runs already executing here, the
-  // payload goes on, and the replacement's drain hands it the slot.
   const ended = () =>
     signal.aborted || (state.lifecycleGeneration !== pending.generation && !state.handedOver);
   let parkProvider = wait.parkProvider;
@@ -89,8 +86,6 @@ async function takeRunSlot(
     }
     if (job) {
       applyCronRuntimeRowsToState(state, [job]);
-      // Its check is free for the next waiting condition, and a waiting payload needs a drain
-      // that reads its wait: one already running may have read the queue before it.
       void state.op.then(() => wakeCronRunQueues(state));
     }
     return stale ? "stale" : runSlot;
@@ -99,9 +94,11 @@ async function takeRunSlot(
   let waited = false;
   try {
     while (!ended()) {
-      // Registered before asking, so a slot handed out in between still wakes this run.
       next = awaitCronRunQueueTurn(state, signal);
       const answer = await settle().catch((error: unknown) => {
+        if (pending.options.streamBatch !== undefined) {
+          throw error;
+        }
         state.deps.log.warn(
           { jobId: run.job.id, err: String(error) },
           "cron: run slot request failed; still waiting",
@@ -112,7 +109,6 @@ async function takeRunSlot(
         return "taken";
       }
       if (answer === "stale") {
-        // Before any wait a stale receipt goes ahead: the checks that follow the trigger stop it.
         return waited || wait.parkProvider !== undefined ? "stopped" : "taken";
       }
       if (!waited) {
@@ -140,17 +136,12 @@ export async function launchCronRun(
   const { options } = pending;
   const continuationSession = resolveCronContinuationSessionKey(entry.job);
   if (continuationSession) {
-    // The queue parks a timed occurrence while its conversation is busy, so for those this
-    // normally returns at once. Requested and event runs, and a turn that starts between the
-    // drain and this launch, wait here with their slot held.
     await waitForSessionRunIdle(continuationSession, undefined, {
       signal: state.schedulerScope.signal,
     });
   }
   await ensureLoaded(state);
   pending.context.admission.assertCurrent();
-  // Request authority ends at enqueue; occurrences restore the job's scheduled authority.
-  // On-exit watchers still own their source until execution consumes the exit.
   options.onExit?.commitGuard();
   const current = state.store?.jobs.find((job) => job.id === entry.job.id);
   const force = options.mode === "force" || options.onExit !== undefined;
@@ -158,8 +149,6 @@ export async function launchCronRun(
     state.deps.isAgentAvailable?.(entry.runReceipt.agentId, {
       deletionBlocked: false,
     }) === false;
-  // The queue retires a command schedule while charging its final attempt. That attempt still
-  // launches unless the definition changed again after the charge, such as an operator disable.
   const retiredByThisLaunch =
     isPluginCommandCronJob(current ?? entry.job) &&
     !isJobEnabled(entry.job) &&
@@ -169,12 +158,12 @@ export async function launchCronRun(
     isJobEnabled(pending.job) &&
     !isJobEnabled(current) &&
     !retiredByThisLaunch;
-  // One final live owner/eligibility check; a disable may still race dispatch.
   if (
     state.stopped ||
     pending.generation !== state.lifecycleGeneration ||
     !current ||
     unavailable ||
+    blockedByOpenClawIdReset(state, current, entry.job) ||
     disabledBeforeLaunch ||
     current.state.runningReceiptId !== entry.runReceipt.receiptId ||
     (options.event && cronSourceIdentity(current) !== options.event.input.sourceIdentity) ||
@@ -186,7 +175,7 @@ export async function launchCronRun(
       unavailable
         ? describeUnavailableCronAgent(entry.runReceipt.agentId)
         : !current
-          ? "cron: job removed before launch"
+          ? CRON_QUEUED_JOB_REMOVED
           : disabledBeforeLaunch
             ? "cron: job disabled before launch"
             : "cron: job became ineligible before launch",
@@ -199,6 +188,15 @@ export async function launchCronRun(
     admittedJob.enabled = false;
   }
   const executionJob = structuredClone(admittedJob);
+  if (executionJob.state.restartResume) {
+    executionJob.agentId = entry.runReceipt.agentId;
+  }
+  if (manual) {
+    delete executionJob.state.restartResume;
+  }
+  if (manual && executionJob.state.restartRetryConsumed) {
+    executionJob.state.restartRetryConsumed = true;
+  }
   executionJob.payload = options.event
     ? cronEventPayload(entry.job, options.event.input)
     : (options.onExit?.payload?.(structuredClone(entry.job)) ??
@@ -213,7 +211,6 @@ export async function launchCronRun(
       mode: "announce",
       ...configured,
       ...options.delivery,
-      // Per-run routing cannot widen the stored delivery policy.
       ...(configured?.target === "owner"
         ? { target: "owner", to: undefined, threadId: undefined }
         : {}),
@@ -225,10 +222,31 @@ export async function launchCronRun(
   }
   if (isImmediateCronRunMode(options.mode)) {
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
+  } else if (
+    executionJob.schedule.kind === "at" &&
+    executionJob.state.startupCatchupAtMs !== undefined &&
+    !executionJob.state.restartRetryConsumed
+  ) {
+    const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
+    const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;
+    executionJob.state.nextRunAtMs =
+      scheduledAtMs !== undefined && lastRunAtMs !== undefined && lastRunAtMs >= scheduledAtMs
+        ? Math.max(scheduledAtMs, scheduleActivatedAtMs ?? scheduledAtMs)
+        : scheduledAtMs;
   }
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)
     : markServiceCronJobActive(entry.job, entry.runReceipt);
+  if (
+    activeJobMarker &&
+    executionJob.schedule.kind === "at" &&
+    preparesCronSessionEvents(executionJob)
+  ) {
+    activeJobMarker.exposedNoticeThroughMs = noticeExposureThroughMs(executionJob);
+    activeJobMarker.unreadNoticeThroughMs = isJobEnabled(executionJob)
+      ? entry.runReceipt.startedAtMs
+      : executionJob.state.unreadNoticeThroughMs;
+  }
   const taskRunId = createCronRunHandle({
     state,
     job: entry.job,
@@ -259,6 +277,7 @@ export async function launchCronRun(
   try {
     result = await executeJobCoreWithTimeout(state, executionJob, {
       runId: taskRunId,
+      manualRun: options.manualRun,
       migrationPending: entry.migrationPending,
       activeJobMarker,
       streamBatch: options.streamBatch,
@@ -289,6 +308,7 @@ export async function launchCronRun(
         state,
         entry.runReceipt,
         pending.context,
+        executionJob.state.restartResume?.phase === "running",
       ),
       ...(onExit
         ? {
@@ -334,11 +354,15 @@ export async function launchCronRun(
             ? "fired"
             : "dropped",
   );
+  let terminalSettlement: Promise<void> | undefined;
   const finalized = await finalizeCompletedCronRunOutcomes(
     state,
     [
       {
         ...result,
+        manualRun: options.source === "manual" && !options.event,
+        unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
+        exposedNoticeThroughMs: activeJobMarker?.exposedNoticeThroughMs,
         jobId: entry.job.id,
         job: admittedJob,
         taskRunId,
@@ -364,12 +388,21 @@ export async function launchCronRun(
     ],
     {
       discardWhenStopped: true,
-      onReceiptSettlement: (settlement) => {
+      onReceiptSettlement: (settlement, terminal = settlement) => {
         pending.receiptSettlement = settlement;
+        terminalSettlement = terminal;
       },
     },
   );
-  if (!manual && finalized.length && !pending.batch.notified) {
+  if (
+    !manual &&
+    !pending.batch.notified &&
+    (finalized.length ||
+      (result.executionSettlement &&
+        result.isolatedAgentSetupTimeout &&
+        (!state.stopped || state.handedOver) &&
+        isCronActiveJobMarkerCurrent(activeJobMarker)))
+  ) {
     pending.batch.notified = maybeNotifyIsolatedAgentSetupTimeout(state, {
       ...result,
       jobId: entry.job.id,
@@ -377,5 +410,12 @@ export async function launchCronRun(
     });
   }
   pending.removeCancellation?.();
-  pending.completion.resolve({ ok: true, ran: true });
+  if (options.runId && !options.terminalTracker?.emitted && terminalSettlement) {
+    void terminalSettlement.then(
+      () => pending.completion.resolve({ ok: true, ran: true }),
+      (error: unknown) => pending.completion.reject(error),
+    );
+  } else {
+    pending.completion.resolve({ ok: true, ran: true });
+  }
 }

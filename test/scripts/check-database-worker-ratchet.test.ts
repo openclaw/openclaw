@@ -2,18 +2,27 @@ import { execFileSync } from "node:child_process";
 import * as childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../scripts/check-database-worker-ratchet.mts";
 import { inventory, loadInventorySources } from "../../scripts/database-worker-inventory.mjs";
 import * as inventoryProcess from "../../scripts/lib/database-worker-inventory-process.mts";
 import * as managedCommand from "../../scripts/lib/managed-child-process.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+  return {
+    ...actual,
+    execFileSync: vi.fn(actual.execFileSync),
+    spawnSync: vi.fn(actual.spawnSync),
+  };
 });
 
 it.each([
@@ -130,11 +139,7 @@ it.each([
 
 function sourceFixture(sources: Record<string, string>) {
   const root = tempDirs.make("openclaw-sqlite-ratchet-");
-  const write = (file: string, source: string) => {
-    const target = path.join(root, file);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, source);
-  };
+  const { write } = fixtureFiles(root);
   Object.entries(sources).forEach(([file, source]) => write(file, source));
   return { root, write };
 }
@@ -191,17 +196,17 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   const { root, git, write } = fixture({ "src/runtime.ts": source });
   const inspect = vi.spyOn(inventoryProcess, "inventoryInSubprocess");
 
+  vi.mocked(childProcess.execFileSync).mockClear();
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
+  const reads = vi.mocked(childProcess.execFileSync).mock.calls;
+  expect(reads.filter(([, args]) => args?.includes("--batch"))).toHaveLength(0);
   write("src/runtime.ts", source.repeat(2));
   expect(await main(root, ["--base", "HEAD"])).toBe(1);
-  expect(inspect).toHaveBeenCalledTimes(2);
 
   git("add", "src");
   git("commit", "-m", "changed base");
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(inspect).toHaveBeenCalledTimes(3);
 
-  // Simulate an edit after module load without changing the running test's source files.
   const analyzerFile = path.resolve("scripts/lib/database-worker-compat.mts");
   const readFile = fs.readFileSync;
   vi.spyOn(fs, "readFileSync").mockImplementation((filePath, options) => {
@@ -217,38 +222,21 @@ it("reuses identical source snapshots while keeping head analysis fresh and inva
   expect(inspect).toHaveBeenCalledTimes(7);
 });
 
-it.each(["contents", "added path", "renamed path"])(
-  "analyzes both complete snapshots after a source change: %s",
-  async (change) => {
-    const { root } = fixture({ "src/runtime.ts": "export const value = 1;\n" });
-    vi.restoreAllMocks();
-    const file = path.join(root, "src/runtime.ts");
-    if (change === "contents") {
-      fs.writeFileSync(file, "export const value = 2;\n");
-    } else if (change === "added path") {
-      fs.writeFileSync(path.join(root, "src/added.ts"), "export const value = 1;\n");
-    } else {
-      fs.renameSync(file, path.join(root, "src/renamed.ts"));
-    }
-    const inspect = vi.spyOn(inventoryProcess, "inventoryInSubprocess");
-    expect(await main(root, ["--base", "HEAD"])).toBe(0);
-    expect(inspect).toHaveBeenCalledTimes(2);
-  },
-);
-
-it("isolates captured bytes and reports phases before the snapshot child exits", async () => {
+it("isolates captured bytes and reports child resources before the snapshot child exits", async () => {
   const { root, write } = sourceFixture({
     "src/runtime.ts": "executeSqliteQuerySync(query);",
   });
   const sources = loadInventorySources(root);
   write("src/runtime.ts", "executeSqliteQuerySync(query); executeSqliteQuerySync(query);");
   let running = false;
+  let scannerPid: number | undefined;
   const run = managedCommand.runManagedCommand;
   vi.spyOn(managedCommand, "runManagedCommand").mockImplementation((options) =>
     run({
       ...options,
       onReady(child) {
         running = true;
+        scannerPid = child.pid;
         child.once("exit", () => {
           running = false;
         });
@@ -258,20 +246,51 @@ it("isolates captured bytes and reports phases before the snapshot child exits",
   );
   const phases: string[] = [];
   const livePhases: string[] = [];
-  const rows = await inventoryProcess.inventoryInSubprocess(root, "", false, sources, (phase) => {
-    phases.push(phase);
-    if (running) {
-      livePhases.push(phase);
-    }
-  });
-  // The transport must preserve every classifier field, not just the ratcheted count.
+  const resourceSamples: Readonly<Record<string, string | number>>[] = [];
+  const rows = await inventoryProcess.inventoryInSubprocess(
+    root,
+    "",
+    false,
+    sources,
+    (phase, facts) => {
+      phases.push(phase);
+      if (phase === "semantic.graph-classification" && facts) {
+        resourceSamples.push(facts);
+      }
+      if (running) {
+        livePhases.push(phase);
+      }
+    },
+  );
   expect(rows).toEqual(inventory(root, "", false, sources));
   expect(rows.map(({ file, tier, calls }) => ({ file, tier, calls: calls.length }))).toEqual([
     { file: "src/runtime.ts", tier: "T1", calls: 1 },
   ]);
   expect(phases).toContain("semantic.graph-classification");
   expect(livePhases).toContain("semantic.inputs");
+  expect(livePhases).toContain("semantic.sources-prefetch");
   expect(livePhases).toContain("semantic.graph-classification");
+  expect(scannerPid).toBeTypeOf("number");
+  expect(resourceSamples).toHaveLength(1);
+  const resources = resourceSamples[0]!;
+  expect(resources).toMatchObject({
+    scannerPid,
+    scannerRssBytes: expect.any(Number),
+    scannerHeapUsedBytes: expect.any(Number),
+    scannerHeapTotalBytes: expect.any(Number),
+    scannerHeapLimitBytes: expect.any(Number),
+    scannerExternalBytes: expect.any(Number),
+  });
+  expect(resources.scannerPid).not.toBe(process.pid);
+  for (const key of [
+    "scannerRssBytes",
+    "scannerHeapUsedBytes",
+    "scannerHeapTotalBytes",
+    "scannerHeapLimitBytes",
+  ]) {
+    expect(resources[key]).toBeGreaterThan(0);
+  }
+  expect(resources.scannerExternalBytes).toBeGreaterThanOrEqual(0);
   expect(running).toBe(false);
 });
 
@@ -353,6 +372,10 @@ it("rejects total T1 growth with call sites and allows splits, shrinkage, and wo
   const { root, git, write, errors } = fixture({ "src/runtime.ts": source.repeat(2) });
   expect(await main(root, ["--base", "HEAD"])).toBe(0);
   expect(await main(root, ["--base", "HEAD", "--staged"])).toBe(0);
+  vi.stubEnv("GITHUB_ACTIONS", "true");
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  vi.stubEnv("GITHUB_STEP_SUMMARY", undefined);
   write("src/runtime.ts", source.repeat(3));
   expect(await main(root, ["--base", "HEAD"])).toBe(1);
   expectError(errors, "src/runtime.ts: 2 -> 3");

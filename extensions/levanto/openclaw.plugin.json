@@ -2,6 +2,9 @@
   "id": "levanto",
   "name": "Levanto Sage",
   "description": "Native Yes/No, Choice, Scale, Sort, and Tags decisions with explicit abstention.",
+  "homepage": "https://levanto.ai/",
+  "privacyPolicyUrl": "https://levanto.ai/privacy",
+  "termsOfServiceUrl": "https://levanto.ai/terms",
   "categories": [
     "models"
   ],
@@ -12,6 +15,9 @@
   "providers": [
     "levanto"
   ],
+  "providerNames": {
+    "levanto": "Levanto Sage"
+  },
   "contracts": {
     "decisionProviders": [
       "levanto"

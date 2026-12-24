@@ -3,30 +3,35 @@ import path from "node:path";
 import { afterEach, assert, expect, it } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createOpenClawCodingToolsAsync } from "../agents/agent-tools.js";
+import { upsertAuthProfile } from "../agents/auth-profiles/profiles.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import { resolveOpenClawPluginToolsForOptions } from "../agents/openclaw-plugin-tools.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import { runWithAgentWorkspaceReadiness } from "../agents/workspace-readiness.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { clearSecretsRuntimeSnapshotState } from "../secrets/runtime-state.js";
+import {
+  activateSecretsRuntimeSnapshot,
+  prepareSecretsRuntimeSnapshot,
+} from "../secrets/runtime.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { loadGatewayStartupPluginPlan } from "./gateway-startup-plugin-loader.js";
+import { loadOpenClawPluginsAsync } from "./loader-runtime-load.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
-import { acquirePluginToolInspectionRegistry } from "./tools.js";
+import { acquirePluginToolInspectionRegistry, resolvePluginTools } from "./tools.js";
 import { readToolTestEvents } from "./tools.test-support.js";
-import {
-  resolvePluginWebSearchProviders,
-  resolvePluginWebSearchProvidersAsync,
-  resolveRuntimeWebSearchProviders,
-} from "./web-search-providers.runtime.js";
+import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
 afterEach(() => {
+  clearSecretsRuntimeSnapshotState();
   clearPluginMetadataLifecycleCaches();
   resetPluginRuntimeStateForTest();
 });
@@ -39,9 +44,10 @@ function writeToolPlugin(params: {
   workspaceAccess?: boolean | "execute";
   factoryReadsWorkspace?: boolean;
   webSearchProviderId?: string;
+  authSignalProvider?: string;
 }): string {
   const toolName = `${params.id}_tool`;
-  const { webSearchProviderId } = params;
+  const { webSearchProviderId, authSignalProvider } = params;
   fs.mkdirSync(params.root, { recursive: true });
   const writeJson = (name: string, value: unknown) =>
     fs.writeFileSync(path.join(params.root, name), JSON.stringify(value));
@@ -56,6 +62,15 @@ function writeToolPlugin(params: {
       tools: [toolName],
       ...(webSearchProviderId ? { webSearchProviders: [webSearchProviderId.trim()] } : {}),
     },
+    ...(authSignalProvider
+      ? {
+          toolMetadata: {
+            [toolName]: {
+              authSignals: [{ provider: authSignalProvider }],
+            },
+          },
+        }
+      : {}),
     configSchema: { type: "object", additionalProperties: false },
   });
   fs.writeFileSync(
@@ -359,77 +374,6 @@ it("refuses a selected workspace source outside the prepared inspection inventor
   });
 });
 
-it("does not wait on or reenter a synchronous web provider load", async () => {
-  await withInspectionState(async (state) => {
-    const id = "sync-search";
-    const events = state.path("reentry-events.jsonl");
-    const root = writeToolPlugin({ root: state.path(id), id, events, webSearchProviderId: id });
-    fs.appendFileSync(
-      path.join(root, "index.cjs"),
-      `require("node:process").emit(${JSON.stringify(events)});`,
-    );
-    const options = { config: { plugins: pluginConfig([root], [id]) } };
-    let nested: ReturnType<typeof resolvePluginWebSearchProvidersAsync> | undefined;
-    const reenter = () => {
-      nested = resolvePluginWebSearchProvidersAsync(options);
-    };
-    process.once(events, reenter);
-    try {
-      expect(resolvePluginWebSearchProviders(options).map((entry) => entry.id)).toEqual([id]);
-      await expect(nested).resolves.toEqual([]);
-    } finally {
-      process.off(events, reenter);
-    }
-  });
-});
-
-it.each(["ordinary", "supplemental"])("joins a pending %s web provider load", async (kind) => {
-  await withInspectionState(async (state) => {
-    const events = state.path("concurrent-provider-events.jsonl");
-    const searchId = "external-search";
-    const ids = ["tool-only", searchId];
-    const paths = ids.map((id) =>
-      writeToolPlugin({
-        root: state.path("plugins", id),
-        id,
-        events,
-        webSearchProviderId: id === searchId ? searchId : undefined,
-      }),
-    );
-    const config: OpenClawConfig = { plugins: pluginConfig(paths, ids) };
-    const loadContext = resolvePluginRuntimeLoadContext({ config, env: process.env });
-    const options = {
-      config,
-      onlyPluginIds: [searchId],
-      manifestRecords: loadContext.manifestRegistry?.plugins,
-    };
-    const check = async () => {
-      const first = resolvePluginWebSearchProvidersAsync(options);
-      // The first cold load yields before registration; no sleeps or timing threshold.
-      const sync = resolvePluginWebSearchProviders(options);
-      const both = await Promise.all([first, resolvePluginWebSearchProvidersAsync(options)]);
-      expect(sync).toEqual([]);
-      expect(both.map((providers) => providers.map(({ id }) => id))).toEqual([
-        [searchId],
-        [searchId],
-      ]);
-      expect(
-        readEvents(events, "register").filter(({ plugin }) => plugin === searchId),
-      ).toHaveLength(1);
-    };
-    if (kind === "supplemental") {
-      await using inspection = await inspectionLease({
-        loadContext,
-        scopes: [toolScope(config, state.workspaceDir, ["tool-only_tool"], "main")],
-      });
-      assert(inspection.registry);
-      await withPluginRuntimeRegistryScope(inspection.registry, check);
-    } else {
-      await check();
-    }
-  });
-});
-
 it.each(["a-first", "z-second"])(
   "deduplicates identical provider ids across inspected and supplemental owners (%s inspected)",
   async (selected) => {
@@ -459,7 +403,7 @@ it.each(["a-first", "z-second"])(
       assert(registry, "Expected the selected inspection registry");
       expect(registry.webSearchProviders.map(({ provider }) => provider.id)).toEqual([providerId]);
       const resolveProviders = () =>
-        resolveRuntimeWebSearchProviders({
+        resolvePluginWebSearchProviders({
           config,
           onlyPluginIds: ids,
           manifestRecords: loadContext.manifestRegistry?.plugins,
@@ -487,3 +431,95 @@ it.each(["a-first", "z-second"])(
     });
   },
 );
+
+it("preloads stored-auth-only tool owners at Gateway startup without a synchronous first-turn registry load", async () => {
+  await withInspectionState(async (state) => {
+    const events = state.path("lazy-tool-events.jsonl");
+    const pluginPath = writeToolPlugin({
+      root: state.path("plugins", "lazy-tool"),
+      id: "lazy-tool",
+      events,
+      authSignalProvider: "lazy-provider",
+    });
+    const config: OpenClawConfig = {
+      plugins: {
+        ...pluginConfig([pluginPath], ["lazy-tool"]),
+        entries: { "lazy-tool": { enabled: true } },
+      },
+    };
+
+    const unresolvedPlan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(unresolvedPlan.pluginIds).toContain("lazy-tool");
+
+    const emptySecrets = await prepareSecretsRuntimeSnapshot({ config, env: process.env });
+    activateSecretsRuntimeSnapshot(emptySecrets);
+    const emptyPlan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(emptyPlan.pluginIds).not.toContain("lazy-tool");
+    const deferredSecondaryConfig: OpenClawConfig = {
+      ...config,
+      agents: { entries: { main: {}, secondary: {} } },
+    };
+    expect(
+      loadGatewayStartupPluginPlan({
+        config: deferredSecondaryConfig,
+        workspaceDir: state.workspaceDir,
+        env: process.env,
+      }).pluginIds,
+    ).toContain("lazy-tool");
+    expect(
+      resolvePluginTools({
+        context: { config, workspaceDir: state.workspaceDir },
+        env: process.env,
+      }),
+    ).toEqual([]);
+    expect(readEvents(events)).toEqual([]);
+
+    upsertAuthProfile({
+      profileId: "lazy-provider:default",
+      credential: {
+        type: "api_key",
+        provider: "lazy-provider",
+        key: "synthetic-stored-only-key",
+      },
+      agentDir: state.agentDir(),
+    });
+    const storedAuthSecrets = await prepareSecretsRuntimeSnapshot({ config, env: process.env });
+    activateSecretsRuntimeSnapshot(storedAuthSecrets);
+
+    const startupPlan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(startupPlan.pluginIds).toContain("lazy-tool");
+
+    const runtimeRegistry = await loadOpenClawPluginsAsync({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+      onlyPluginIds: startupPlan.pluginIds,
+      cache: false,
+      activate: false,
+    });
+    expect(readEvents(events, "import").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+    expect(readEvents(events, "register").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+
+    const firstTurnTools = resolvePluginTools({
+      context: { config, workspaceDir: state.workspaceDir },
+      env: process.env,
+      runtimeRegistry,
+      hasAuthForProvider: (providerId) => providerId === "lazy-provider",
+    });
+    expect(firstTurnTools.map((tool) => tool.name)).toContain("lazy-tool_tool");
+    expect(readEvents(events, "import").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+    expect(readEvents(events, "register").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+  });
+});

@@ -10,7 +10,6 @@ const processRole = resolveGlobalSingleton(
   (): { role?: DatabaseProcessRole } => ({}),
 );
 
-/** Entry points install this once; embedded Gateways cannot inherit a CLI exception. */
 export function installDatabaseProcessRole(role: DatabaseProcessRole): void {
   if (processRole.role && processRole.role !== role) {
     throw new Error(`Database process role is already ${processRole.role}; cannot become ${role}`);
@@ -18,14 +17,12 @@ export function installDatabaseProcessRole(role: DatabaseProcessRole): void {
   processRole.role ??= role;
 }
 
-/** Undefined until an entry point installs one; embedders keep the shared defaults. */
 export function getDatabaseProcessRole(): DatabaseProcessRole | undefined {
   return processRole.role;
 }
 
 let admissionDepth = 0;
 
-/** Temporarily admit synchronous boot and migration SQL on the Gateway main thread. */
 export function withEngineStoreAdmission<T>(operation: () => T): T {
   admissionDepth += 1;
   try {

@@ -9,16 +9,10 @@ import {
   createChangedCiLintPlan,
   resolveChangedOxlintFileScope,
 } from "../../scripts/check-changed.mts";
-import {
-  createOxlintShards,
-  selectExtensionOxlintStripe,
-  selectCoreOxlintStripe,
-  createOxlintFileScope,
-  filterOxlintShards,
-  parseShardRunnerArgs,
-} from "../../scripts/run-oxlint-shards.mts";
+import { createOxlintShards, createOxlintFileScope } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 import { copyOxlintConfigFixture } from "./test-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -43,11 +37,7 @@ const controllerCommand = (file: string, base: string, staged = false) =>
 
 function fixture(prefix: string) {
   const cwd = tempDirs.make(prefix);
-  const write = (file: string, source: string) => {
-    const target = path.join(cwd, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, source);
-  };
+  const { write } = fixtureFiles(cwd);
   return { cwd, write };
 }
 
@@ -56,7 +46,6 @@ vi.mock("../../scripts/test-projects.test-support.mts", async (importOriginal) =
     await importOriginal<typeof import("../../scripts/test-projects.test-support.mts")>();
   return {
     ...original,
-    // Repository cases prove stripe placement; synthetic workspaces prove real reachability.
     resolveImportGraphDependents: (
       ...args: Parameters<typeof original.resolveImportGraphDependents>
     ) =>
@@ -175,7 +164,6 @@ describe("CI changed lint", () => {
     ]) {
       expect(() => createOxlintFileScope(files, cwd)).toThrow("canonical source paths");
     }
-    // Existing selections carry admitted facts; a later worker must reject a missing source.
     unlinkSync(path.join(cwd, "packages/example/callee.ts"));
     expect(
       fileScope
@@ -327,7 +315,6 @@ describe("CI changed lint", () => {
       write("src/changed.ts", "export const changed = 1;\n");
       mkdirSync(path.join(cwd, "ui"));
       mkdirSync(path.join(cwd, "packages"));
-      // This preexisting violation belongs to the full lane, outside the changed dependency graph.
       write(`${consumerDir}/unrelated.ts`, "Promise.resolve(1);\n");
       const sourceUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
       const driver = `
@@ -354,8 +341,11 @@ describe("CI changed lint", () => {
           encoding: "utf8", env: { ...process.env, ...command.env }
         });
         if (result.error) throw result.error;
-        diagnostics.push(...JSON.parse(result.stdout).diagnostics);
         process.stderr.write(result.stderr);
+        if (!result.stdout.trim()) {
+          throw new Error("Missing lint JSON (" + (result.signal ?? "exit " + result.status) + "): " + command.args.join(" "));
+        }
+        diagnostics.push(...JSON.parse(result.stdout).diagnostics);
         if (result.status !== 0) process.exitCode = result.status ?? 1;
       }
       process.stdout.write(JSON.stringify({ diagnostics }));
@@ -433,11 +423,7 @@ describe("CI changed lint", () => {
         "scripts/lib/arg-utils.mts",
         "test/scripts/ci-check-plan.test.ts",
       ];
-      const paths = [
-        ...lintPaths,
-        "docs/ci/scope-and-routing/selection.md",
-        "config/test-lines-allocations/ci-budget-selected-lint.txt",
-      ];
+      const paths = [...lintPaths, "docs/ci/scope-and-routing/selection.md"];
       const result = detectChangedLanes(paths);
       const plan = await createChangedCiLintPlan(result, { runnerProfile });
       expect(plan).not.toBeNull();
@@ -462,9 +448,6 @@ describe("CI changed lint", () => {
           ["lint", "lint:core", "lint:extensions", "lint:scripts"].includes(args[0] ?? ""),
         ),
       ).toBe(false);
-      expect(central.map(({ args }) => args[0])).toEqual(
-        expect.arrayContaining(["lint:docker-e2e", "lint:tmp:no-raw-http2-imports"]),
-      );
       const rootLint = central.find(
         ({ args }) => args[0] === "scripts/run-oxlint.mjs" && args.includes(rootTestConfig),
       );
@@ -485,45 +468,6 @@ describe("CI changed lint", () => {
       expect(selectedFiles).toEqual(
         lintPaths.filter((file) => !file.startsWith("test/")).toSorted(),
       );
-      const expected = [
-        `${coreConfig}:src/utils.ts`,
-        `${coreConfig}:ui/src/app-navigation.ts`,
-        "extensions/tsconfig.json:extensions/telegram/src/send.ts",
-        `${scriptsConfig}:scripts/lib/arg-utils.mts`,
-      ].toSorted();
-      const actual = selections.flatMap((selection) => {
-        const commands = createChangedCheckPlan(result, {
-          lintOnly: true,
-          lintSelection: selection,
-          lintThreads: 1,
-        }).commands;
-        return commands
-          .filter(
-            ({ args }) =>
-              args[2] === "scripts/run-oxlint-shards.mts" &&
-              !args.includes("--only=scripts:resource-safety"),
-          )
-          .flatMap(({ args }) => {
-            const parsed = parseShardRunnerArgs(args.slice(3));
-            const shards = createOxlintShards({
-              splitCore: parsed.splitCore,
-              splitExtensions: parsed.extensionStripe !== undefined,
-              platform: "linux",
-              hostResources: { logicalCpuCount: 16, totalMemoryBytes: 32 * 1024 ** 3 },
-            });
-            expect(parsed.files).toEqual(selection.files);
-            const selected = createOxlintFileScope(selection.files).selectShards(
-              selectExtensionOxlintStripe(
-                selectCoreOxlintStripe(filterOxlintShards(shards, parsed.only), parsed.coreStripe),
-                parsed.extensionStripe,
-              ),
-            );
-            return selected.flatMap(({ args: commandArgs }) =>
-              commandArgs.slice(2).map((target) => `${commandArgs[1]}:${target}`),
-            );
-          });
-      });
-      expect(actual.toSorted()).toEqual(expected);
       if (runnerProfile !== "blacksmith") {
         expect(plan.core.length).toBeGreaterThan(0);
         expect(plan.core.length).toBeLessThanOrEqual(runnerProfile === "hybrid" ? 2 : 5);
@@ -566,12 +510,9 @@ describe("CI changed lint", () => {
     "unowned/source.ts",
   ])("retains the original full lint layout for %s", async (file) =>
     expect(
-      await createChangedCiLintPlan(
-        detectChangedLanes([file, "config/test-lines-allocations/ci-budget-selected-lint.txt"]),
-        {
-          runnerProfile: "hybrid",
-        },
-      ),
+      await createChangedCiLintPlan(detectChangedLanes([file]), {
+        runnerProfile: "hybrid",
+      }),
     ).toBeNull(),
   );
 

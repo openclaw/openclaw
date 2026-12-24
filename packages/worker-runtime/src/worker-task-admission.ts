@@ -11,7 +11,6 @@ type ClassedTask = {
   options: { pointRead?: true; onRequest?: unknown; onRequestSync?: unknown };
 };
 
-/** Class 0 (point reads) keeps its own arrival order ahead of every queued bulk task. */
 export function enqueueWorkerTask<T extends Pick<ClassedTask, "options">>(queue: T[], task: T) {
   const firstBulk = task.options.pointRead
     ? queue.findIndex((queued) => !queued.options.pointRead)
@@ -19,7 +18,6 @@ export function enqueueWorkerTask<T extends Pick<ClassedTask, "options">>(queue:
   queue.splice(firstBulk === -1 ? queue.length : firstBulk, 0, task);
 }
 
-/** Owns a pool's admitted inputs and notifies rejected callers when their budget can fit. */
 export class WorkerTaskAdmission {
   private taskCount = 0;
   private byteCount = 0;
@@ -47,7 +45,6 @@ export class WorkerTaskAdmission {
     return this.byteCount;
   }
 
-  /** Class 0 skips the pending caps; it carries every fact it needs, so it cannot call the host. */
   admitTask(task: ClassedTask, describeTask: () => string | undefined): Error | undefined {
     const { pointRead, onRequest, onRequestSync } = task.options;
     if (pointRead) {
@@ -60,30 +57,45 @@ export class WorkerTaskAdmission {
     return refusal;
   }
 
-  /** Formats diagnostics only on refusal; successful admission returns undefined. */
   admit(inputBytes: number, describeTask: () => string | undefined): WorkerTaskError | undefined {
-    let detail: string;
-    if (this.taskCount >= this.maxPendingTasks) {
-      detail = `pool pending tasks: pendingTasks=${this.taskCount} maxPendingTasks=${this.maxPendingTasks} inputBytes=${inputBytes}`;
-    } else if (this.byteCount + inputBytes > this.maxPendingBytes) {
-      detail = `pool pending bytes: pendingBytes=${this.byteCount} maxPendingBytes=${this.maxPendingBytes} inputBytes=${inputBytes}`;
-    } else if (this.shared && !this.shared.admit(inputBytes)) {
-      const { pendingTasks, pendingBytes } = this.shared.getSnapshot();
-      detail =
-        pendingTasks >= DEFAULT_WORKER_PENDING_TASKS
-          ? `shared compute pending tasks: pendingTasks=${pendingTasks} maxPendingTasks=${DEFAULT_WORKER_PENDING_TASKS} inputBytes=${inputBytes}`
-          : `shared compute pending bytes: pendingBytes=${pendingBytes} maxPendingBytes=${DEFAULT_WORKER_PENDING_BYTES} inputBytes=${inputBytes}`;
-    } else {
+    const detail = this.checkCapacity(inputBytes, "admit");
+    if (!detail) {
       this.taskCount++;
       this.byteCount += inputBytes;
       return undefined;
     }
     const label = describeTask();
-    return new WorkerTaskError(
-      `worker task capacity reached [${label ? `task=${label} ` : ""}${detail}]`,
-      "overloaded",
-      { capacityAvailable: this.waitForCapacity(inputBytes) },
-    );
+    const message = (reason: string) =>
+      `worker task capacity reached [${label ? `task=${label} ` : ""}${reason}]`;
+    return new WorkerTaskError(message(detail), "overloaded", {
+      capacityAvailable: this.waitForCapacity(inputBytes),
+      recheckCapacity: () => {
+        // A wakeup is a hint. Another reader may have consumed a different budget.
+        const blocked = !this.closed && this.checkCapacity(inputBytes, "recheck");
+        if (!blocked) {
+          return undefined;
+        }
+        const capacityAvailable = this.waitForCapacity(inputBytes);
+        return capacityAvailable && { message: message(blocked), capacityAvailable };
+      },
+    });
+  }
+
+  private checkCapacity(inputBytes: number, mode: "admit" | "recheck"): string | undefined {
+    if (this.taskCount >= this.maxPendingTasks) {
+      return `pool pending tasks: pendingTasks=${this.taskCount} maxPendingTasks=${this.maxPendingTasks} inputBytes=${inputBytes}`;
+    } else if (this.byteCount + inputBytes > this.maxPendingBytes) {
+      return `pool pending bytes: pendingBytes=${this.byteCount} maxPendingBytes=${this.maxPendingBytes} inputBytes=${inputBytes}`;
+    } else if (
+      this.shared &&
+      !(mode === "admit" ? this.shared.admit(inputBytes) : this.shared.canAdmit(inputBytes))
+    ) {
+      const { pendingTasks, pendingBytes } = this.shared.getSnapshot();
+      return pendingTasks >= DEFAULT_WORKER_PENDING_TASKS
+        ? `shared compute pending tasks: pendingTasks=${pendingTasks} maxPendingTasks=${DEFAULT_WORKER_PENDING_TASKS} inputBytes=${inputBytes}`
+        : `shared compute pending bytes: pendingBytes=${pendingBytes} maxPendingBytes=${DEFAULT_WORKER_PENDING_BYTES} inputBytes=${inputBytes}`;
+    }
+    return undefined;
   }
 
   finish(inputBytes: number): void {

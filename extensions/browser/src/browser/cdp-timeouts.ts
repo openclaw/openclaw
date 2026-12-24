@@ -1,7 +1,3 @@
-/**
- * Centralizes timing so local loopback probes stay fast while remote/browser
- * node probes retain enough handshake slack for real networks.
- */
 import {
   addTimerTimeoutGraceMs,
   clampTimerTimeoutMs,
@@ -15,7 +11,6 @@ export const PLAYWRIGHT_TARGET_INFO_TIMEOUT_MS = 2000;
 
 export const CHROME_REACHABILITY_TIMEOUT_MS = 500;
 export const CHROME_WS_READY_TIMEOUT_MS = 800;
-// Launch and owned-browser actions must tolerate the same Gateway scheduling delays.
 export const MANAGED_CDP_READY_HTTP_TIMEOUT_MS = 1500;
 export const CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS = 10_000;
 export const CHROME_BOOTSTRAP_PREFS_POLL_MS = 100;
@@ -62,8 +57,6 @@ export function resolveCdpReachabilityTimeouts(params: {
       attachOnly: params.attachOnly,
     })
   ) {
-    // Local launch probes run frequently during readiness checks; keep them
-    // short so missing Chrome ports fail quickly without delaying startup.
     const httpTimeoutMs = normalized ?? PROFILE_HTTP_REACHABILITY_TIMEOUT_MS;
     const wsTimeoutMs = Math.max(
       PROFILE_WS_REACHABILITY_MIN_TIMEOUT_MS,
@@ -73,8 +66,6 @@ export function resolveCdpReachabilityTimeouts(params: {
   }
 
   if (normalized !== undefined) {
-    // Remote probes get the caller's timeout plus WebSocket grace, because
-    // HTTP reachability and WS handshake are separate network operations.
     const requestedWsTimeoutMs = addTimerTimeoutGraceMs(normalized, normalized) ?? normalized;
     return {
       httpTimeoutMs: Math.max(normalized, remoteHttpTimeoutMs),

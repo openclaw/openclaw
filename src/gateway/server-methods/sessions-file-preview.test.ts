@@ -10,13 +10,16 @@ const policy =
   "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 const html = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${policy}"><script defer src="app.js"></script></head><body>Preview</body></html>`;
 
-async function preview(tunnel: boolean) {
+async function preview(tunnel: boolean, managedTailscaleServe = false) {
   setOpenClawIdClawOriginResolver(() => "https://fsn1-r7pd5.crabd.xyz");
   const { client } = makeClient("preview", "operator", ["operator.read"]);
   client.connId = "preview-conn";
   client.connectionSignal = new AbortController().signal;
   if (tunnel) {
     client.browserOrigin = { openclawIdTunnel: true };
+  }
+  if (managedTailscaleServe) {
+    client.browserOrigin = { managedTailscaleServe: true };
   }
   const respond = vi.fn();
   const readAssets = vi.fn(async (refs: string[]) => ({
@@ -53,4 +56,10 @@ it("keeps the Gateway resource grant for connections outside the OpenClaw ID tun
   expect(result).toMatchObject({ status: "ready", html });
   expect(result).toHaveProperty("previewId");
   expect(onGrantCreated).toHaveBeenCalledOnce();
+});
+
+it("guides Serve users when the sandbox route is unavailable", async () => {
+  await expect(preview(false, true)).rejects.toThrow(
+    /try opening the view again shortly.*if it remains unavailable.*administrator.*port conflict.*restart the gateway/i,
+  );
 });

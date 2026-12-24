@@ -253,6 +253,47 @@ describe("scheduled session prompts", () => {
     },
   );
 
+  it("does not bind a later send to the preview config when the route is unchanged", async () => {
+    const deliveryPlan = { source: "delivery", mode: "announce", requested: true } as const;
+    const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute } as const;
+    fixture.delivery.mockResolvedValue({
+      deliveryPlan,
+      resolvedDelivery,
+      deliveryRequested: true,
+      sourceDelivery: resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery }),
+      deliverySystemPrompt: undefined,
+      messageToolFormatPrompt: undefined,
+    });
+    const { terminal, enqueued } = captureSession();
+    const beforeAttempt = vi.fn(async () => {});
+    const original = fixture.config;
+    const run = runCronSessionTurn({
+      ...input(),
+      deliveryAttemptFence: { beforeAttempt, assertCurrent: () => {} },
+    });
+    try {
+      const options = await awaitGateBeforeSettlement(
+        enqueued.promise,
+        run,
+        "settled before enqueue",
+      );
+      const fence = options.scheduledAutomation?.deliveryAttemptFence;
+      assert(fence?.prepare);
+      await fence.prepare();
+      expect(beforeAttempt).not.toHaveBeenCalled();
+      fixture.config = { ...original };
+      fence.assertCurrent();
+      await fence.beforeAttempt();
+      expect(beforeAttempt).toHaveBeenCalledOnce();
+      fixture.config = { ...original };
+      expect(() => fence.assertCurrent()).toThrow("policy changed before send");
+    } finally {
+      fixture.config = original;
+      terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
+      await run;
+    }
+  });
+
   it("resolves store off-thread before submitting localized job context", async () => {
     await withOpenClawTestState({ label: "cron-session-store-path" }, async (state) => {
       const storePath = state.statePath("cron", "jobs.json");
@@ -279,7 +320,7 @@ describe("scheduled session prompts", () => {
           sessionKey: prepared.sessionKey,
           notices: await prepareAutomationSystemEvents(
             prepared.sessionKey,
-            prepared.job.id,
+            prepared.job,
             prepared.job.state.runningAtMs,
           ),
           scratch: {
@@ -379,14 +420,10 @@ describe("scheduled session prompts", () => {
           expect(prompt).not.toContain("Use the message tool");
           expect(prompt).not.toContain("Message delivery destination metadata");
         }
-      } else if (messageToolAvailable) {
-        expect(prompt).toContain("Message-only channel formatting");
-        expect(prompt).toContain(
-          "Your final reply is not sent to anyone. Use the message tool to reach a person.",
-        );
-        expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(prompt).toBe(`${candidatePrompt}\n\nYour final reply is not sent to anyone.`);
+        expect(prompt).toBe(
+          `${candidatePrompt}\n\nYour final reply appears in this conversation. No separate notification is sent.${messageToolAvailable ? "\n\nMessage-only channel formatting" : ""}`,
+        );
       }
     },
   );
@@ -497,12 +534,11 @@ describe("scheduled session execution custody", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(triggerTimeout).not.toHaveBeenCalled();
       options.scheduledAutomation?.onLaneWait?.({ waiting: false });
-      // The controller has the turn, but workspace/account preparation never finishes.
       await vi.advanceTimersByTimeAsync(59_999);
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: isolated agent setup timed out before runner start",
+        "cron: agent setup timed out before runner start — check this automation's run history for a later attempt before retrying.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });

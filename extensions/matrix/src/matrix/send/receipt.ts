@@ -25,7 +25,6 @@ export function createMatrixSendReceipt(params: {
       roomId: params.roomId,
     })),
   });
-  // Caption overflow is not a native reply; never copy the first event's relation onto later parts.
   receipt.parts = receipt.parts.map((part, index) => {
     const event = params.events[index]!;
     const actualPart = { ...part, kind: event.kind };

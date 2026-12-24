@@ -1,9 +1,9 @@
 import { writeSync } from "node:fs";
 import { parentPort, receiveMessageOnPort, workerData } from "node:worker_threads";
 
-const deadlineNs = workerData?.deadlineNs;
-if (!parentPort || typeof deadlineNs !== "bigint") {
-  throw new Error("Shutdown watchdog requires its monotonic deadline");
+const { armedAtMs, delayMs } = workerData ?? {};
+if (!parentPort || typeof armedAtMs !== "number" || typeof delayMs !== "number") {
+  throw new Error("Shutdown watchdog requires its start time and delay");
 }
 
 const port = parentPort;
@@ -18,9 +18,8 @@ const receive = (message) => {
     pending = message;
   }
 };
-const delayMs = Math.max(0, Number(deadlineNs - process.hrtime.bigint()) / 1_000_000);
+const remainingMs = Math.max(0, delayMs - Math.max(0, Date.now() - armedAtMs));
 const timer = setTimeout(() => {
-  // A deadline spent starting this worker can run before its queued cancellation event.
   for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
     receive(next.message);
   }
@@ -34,5 +33,5 @@ const timer = setTimeout(() => {
       process.kill(process.pid, "SIGKILL");
     }
   }
-}, delayMs);
+}, remainingMs);
 port.on("message", receive);

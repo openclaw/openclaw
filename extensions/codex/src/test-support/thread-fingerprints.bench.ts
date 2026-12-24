@@ -1,4 +1,3 @@
-/** Owner-only: node --expose-gc --import ./scripts/tsx.mjs extensions/codex/src/test-support/thread-fingerprints.bench.ts */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -16,7 +15,6 @@ import {
   stabilizeJsonValue,
 } from "../app-server/thread-fingerprints.js";
 
-// Frozen pre-optimization algorithm; the complete canonical JSON is a persisted contract.
 function baseline(tools: readonly JsonValue[]) {
   return JSON.stringify(
     tools

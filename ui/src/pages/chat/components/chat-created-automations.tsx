@@ -36,7 +36,9 @@ function LiveAutomation(props: { jobId: string; name: string }) {
   let watch: ReturnType<typeof watchCronJobDefinition> | undefined;
   onSettled(() => {
     if (app) {
-      const observer = watchCronJobDefinition(app.gateway, props.jobId, publish);
+      const observer = watchCronJobDefinition(app.gateway, props.jobId, publish, {
+        reuseForChat: true,
+      });
       watch = observer;
       return () => observer.dispose();
     }
@@ -52,7 +54,6 @@ function LiveAutomation(props: { jobId: string; name: string }) {
   const href = () => pathForRoute("cron", app?.basePath ?? "") + search();
   const open = () => app?.navigate("cron", { search: search() });
   const menuId = createUniqueId();
-  // The optimistic target shows while the write is in flight.
   const enabled = (saved: { enabled: boolean }) => state().saving ?? saved.enabled;
   const menuItem = (id: string, label: string, icon: IconName, rest: Partial<MenuItem> = {}) =>
     ({
@@ -75,13 +76,12 @@ function LiveAutomation(props: { jobId: string; name: string }) {
         "toggle",
         t(active ? "chat.sessionAutomation.pause" : "chat.sessionAutomation.resume"),
         active ? "pause" : "play",
-        { disabled: locked || state().saving !== undefined },
+        { disabled: locked || (!active && !state().runnable) || state().saving !== undefined },
       ),
-      // A paused script copy must be reviewed and resumed before it may run.
       ...(saved.enabled || saved.payloadSource?.kind !== "scriptCopy"
         ? [
             menuItem("run", t("cron.actions.runNow"), "zap", {
-              disabled: locked || state().running,
+              disabled: !state().runnable || state().running,
             }),
           ]
         : []),
@@ -167,7 +167,6 @@ function LiveAutomation(props: { jobId: string; name: string }) {
                   iconButtonClass({ size: 28, glyph: "row" }),
                   "chat-created-automations__menu-trigger",
                 ]}
-                triggerAttributes={{ title: t("cron.actions.moreJob", { name: name() }) }}
                 trigger={sessionIcon("moreHorizontal", 12, ROW_GLYPH_STROKE)}
                 placement="bottom-end"
                 items={menuItems(loaded())}

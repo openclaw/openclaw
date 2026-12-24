@@ -20,6 +20,7 @@ import {
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { ExitError } from "../runtime.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -50,7 +51,6 @@ const mocks = vi.hoisted(() => {
   const partials = {
     "@clack/prompts": { intro: vi.fn(), note: vi.fn(), outro: handles.outro },
     "../infra/openclaw-root.js": { resolveOpenClawPackageRoot: async () => handles.packageRoot() },
-    // This worker-thread lane lacks the shared-state ledger's host broker.
     "../infra/deferred-plugin-migrations.js": {
       readDeferredPluginMigrationsAsync: handles.pendingPluginMigrations,
     },
@@ -138,17 +138,12 @@ const createRuntime = () => ({
 const runDoctor = () => runDoctorHealthFlow(createRuntime(), { nonInteractive: true });
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 beforeEach(async () => {
-  // Keep Doctor IPC artifacts and diagnostics in test-owned temporary storage.
   const control = path.join(dirs.make("doctor-update-coordinator-"), "control");
   await fs.mkdir(control, { mode: 0o700 });
   vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
-  // Exercise the adapter independently of the host supervisor policy.
   vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", undefined);
   vi.stubEnv("OPENCLAW_SUPERVISOR_MODE", undefined);
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", undefined);
@@ -351,8 +346,6 @@ it.each(["ok", "pending"] as const)("preserves update handoff (%s)", async (outc
     typeof import("../commands/doctor-update.js")
   >("../commands/doctor-update.js");
   mocks.offerUpdate.mockImplementation(maybeOfferUpdateBeforeDoctor);
-  // Custody and real SQLite settlement are covered by the managed flow fixture.
-  // This owner exercises update handoff and consent ordering without another repair boot.
   const maintenance = await import("../commands/doctor-maintenance.js");
   const beginMaintenance = vi
     .spyOn(maintenance, "beginDoctorMaintenance")

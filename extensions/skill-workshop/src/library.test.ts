@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as cleanupBaselineModule from "./cleanup-baseline.js";
 import * as libraryModule from "./library.js";
 import { undoWorkshopReview, workshopReviewRunId } from "./review-undo.js";
 import { getWorkshopRuntime, setWorkshopRuntime } from "./runtime.js";
@@ -19,8 +20,6 @@ import * as skillsRootModule from "./skills-root.js";
 import { useWorkshopPluginScope, workshopPluginConfig } from "./test-support.js";
 import * as unusedArchiveModule from "./unused-archive.js";
 
-// Reading cron payloads is a host fact; the Gateway maintenance pin
-// (src/gateway/server-maintenance.workshop-contract.test.ts) proves it against a real cron store.
 const hostCron = vi.hoisted(() => ({ payloadText: "" }));
 vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-workshop-host-runtime")>()),
@@ -31,6 +30,7 @@ const { run, scoped } = useWorkshopPluginScope();
 const lib = scoped(libraryModule);
 const { resolveWorkshopSkillsDir } = scoped(skillsRootModule);
 const { archiveUnusedWorkshopSkills } = scoped(unusedArchiveModule);
+const { noteUnusedArchiveTurn } = scoped(cleanupBaselineModule);
 
 let state: OpenClawTestState;
 let ctx: libraryModule.WorkshopMutationContext;
@@ -143,7 +143,10 @@ it.each(["later edit", "restore original", "recreate"] as const)(
 
 it("reports unreadable skill files instead of returning an incomplete inventory", async () => {
   await seed("oversized", Buffer.alloc(1024 * 1024 + 1, "x"));
-  await refuses(lib.listWorkshopSkills({}, "main"), /file exceeds limit of 1048576 bytes/);
+  await expect(lib.listWorkshopSkills({}, "main")).rejects.toMatchObject({
+    message: 'Could not read SKILL.md for learned skill "oversized".',
+    cause: { message: expect.stringContaining("file exceeds limit of 1048576 bytes") },
+  });
 });
 
 it("lists broken frontmatter but prunes links, hidden and dependency trees before budgets", async () => {
@@ -222,7 +225,6 @@ it("versions and restores legacy names, including undoing an undo and an archive
   });
   expect(await readLive()).toContain("step 1");
 
-  // The merge target stays locked, so archiving it first refuses the merge instead of racing.
   const [target, merge] = await Promise.allSettled([
     lib.archiveWorkshopSkill(ctx, { name: "release" }),
     archive("release"),
@@ -408,6 +410,18 @@ it("never lists or reads a symlinked saved version", async () => {
   await refuses(view(undefined, id), /has no version/);
 });
 
+it("restores a saved package manifest without its installed dependencies", async () => {
+  await create("Run the script.");
+  await write("scripts/package.json", "{}");
+  const { versionId = "" } = await archive();
+  const installed = skillPath(".archive", liveSkillName, versionId, "scripts/node_modules/kleur");
+  await fs.mkdir(installed, { recursive: true });
+  await fs.writeFile(path.join(installed, "package.json"), "{}");
+
+  await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
+  expect(await fs.readdir(skillPath(liveSkillName, "scripts"))).toEqual(["package.json"]);
+});
+
 it("refuses to restore a tampered saved version and leaves the live skill untouched", async () => {
   await create("step 1");
   const { versionId = "" } = await patch("step 1", "step 2");
@@ -443,7 +457,6 @@ it.each(["patch", "archive"] as const)(
   "does not %s once authority is revoked during the snapshot",
   async (action) => {
     await create("step 0");
-    // Live at lock time; revoked by the time the snapshot copy finishes.
     const revoking = revokedAfter(1);
     await refuses(
       action === "patch"
@@ -458,7 +471,6 @@ it.each(["patch", "archive"] as const)(
 
 it("keeps the live skill when restore is revoked between the swap's two renames", async () => {
   await createPatched();
-  // Lock time, snapshot publish and the first swap check pass; the final publish is refused.
   await refuses(restore(revokedAfter(3)), "Learning is off.");
   expect(await readLive("deploy")).toContain("step 1");
 });
@@ -520,15 +532,21 @@ describe("archiveUnusedWorkshopSkills", () => {
     return { agents: { defaults } };
   }
   const config = agentConfig();
-  // Host facts the pass reads through the plugin runtime: the live config snapshot and recorded
-  // skill use. The Gateway maintenance pin proves the real usage owner records and returns them.
   let liveConfig: OpenClawConfig;
   let usageTracked: boolean;
   let usage: Map<string, { useCount: number; lastUsedAtMs: number }>;
   const archiveUnused = (cfg = config, now = Date.now() + 31 * DAY_MS) =>
     archiveUnusedWorkshopSkills(cfg, "main", now);
   const createNamed = (name: string) => create("1. Do it.", name, `${name} steps`);
-  beforeEach(() => {
+  const baselineStore = () =>
+    run(() =>
+      getWorkshopRuntime().state.openKeyedStoreV2<{ sinceMs: number }>({
+        namespace: "unused-archive-baseline",
+        retention: "retained",
+      }),
+    );
+  beforeEach(async () => {
+    await baselineStore().register("main", { sinceMs: 0 });
     ctx = { config, agentId: "main", actor: "agent" };
     liveConfig = config;
     usageTracked = true;
@@ -624,7 +642,6 @@ describe("archiveUnusedWorkshopSkills", () => {
     await write("references/kept.md", "keep this\n");
     await write(removedPath, "removed\n");
     const cutoff = Date.now() + 1;
-    // The real filesystem clock must cross the cutoff before the unlink.
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(cutoff + 20));
     const removed = await lib.removeWorkshopSkillFile(ctx, {
       name: liveSkillName,
@@ -669,13 +686,11 @@ describe("archiveUnusedWorkshopSkills", () => {
     const cutoff = Date.now() + 1;
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(cutoff + 20));
     for (const name of names) {
-      // Save the real pre-mutation version without creating an activity row.
       await refuses(
         lib.removeWorkshopSkillFile(revokedAfter(2), { name, filePath }),
         "Learning is off.",
       );
     }
-    // These are the two on-disk outcomes an older writer can leave after feed eviction.
     await fs.unlink(skillPath("committed", filePath));
     expect(await lib.listWorkshopChanges("main")).toEqual([]);
     const changes = await archiveUnused(config, cutoff + 30 * DAY_MS);
@@ -701,12 +716,25 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(changes.map(({ skillName }) => skillName)).toEqual([liveSkillName]);
   });
 
+  it("archives old unused skills and preserves used ones on the Codex runtime", async () => {
+    const createdAtMs = Date.now();
+    await createNamed("stale");
+    await createNamed("used");
+    usage.set(canonicalizePath(skillPath("used", "SKILL.md")), {
+      useCount: 1,
+      lastUsedAtMs: createdAtMs + 20 * DAY_MS,
+    });
+    const archived = await archiveUnused(agentConfig("codex"), createdAtMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    expect(await liveNames()).toEqual(["used"]);
+  });
+
   it.each(["runtime", "sandbox", "tracking", "learning"] as const)(
     "fails closed at the %s guard",
     async (guard) => {
       await createNamed("stale");
       const cfg = agentConfig(
-        guard === "runtime" ? "codex" : "openclaw",
+        guard === "runtime" ? "claude-cli" : "openclaw",
         guard === "sandbox" ? "non-main" : undefined,
       );
       if (guard === "tracking") {
@@ -719,4 +747,95 @@ describe("archiveUnusedWorkshopSkills", () => {
       expect(await liveNames()).toEqual(["stale"]);
     },
   );
+
+  it("keeps existing skills for 30 days after cleanup first runs for the agent", async () => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const firstPassMs = Date.now() + 60 * DAY_MS;
+    expect(await archiveUnused(config, firstPassMs)).toEqual([]);
+    expect(await archiveUnused(config, firstPassMs + 29 * DAY_MS)).toEqual([]);
+    const archived = await archiveUnused(config, firstPassMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it.each([
+    { label: "another harness", turn: { agentHarnessId: "claude-cli" } },
+    { label: "an unlabeled harness", turn: {} },
+    { label: "a sandboxed Codex turn", turn: { agentHarnessId: "codex", sandboxed: true } },
+  ])("restarts the observation window after $label", async ({ turn }) => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const codex = agentConfig("codex");
+    const startMs = Date.now() + 60 * DAY_MS;
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, startMs);
+    expect(await archiveUnused(codex, startMs)).toEqual([]);
+    const gapMs = startMs + 45 * DAY_MS;
+    await noteUnusedArchiveTurn("main", turn, gapMs);
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, gapMs + DAY_MS);
+    expect(await archiveUnused(codex, gapMs + DAY_MS)).toEqual([]);
+    expect(await archiveUnused(codex, gapMs + 29 * DAY_MS)).toEqual([]);
+    const archived = await archiveUnused(codex, gapMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it("keeps the observation window across observed turns", async () => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const startMs = Date.now() + 60 * DAY_MS;
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "openclaw" }, startMs);
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, startMs + 20 * DAY_MS);
+    const archived = await archiveUnused(config, startMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it.each(["maintenance", "observed turn"])(
+    "restarts a failed gap reset on recovery through %s",
+    async (recovery) => {
+      await createNamed("stale");
+      const codex = agentConfig("codex");
+      const gapMs = Date.now() + 60 * DAY_MS;
+      const recoveredMs = gapMs + 45 * DAY_MS;
+      const runtime = run(() => getWorkshopRuntime());
+      const outage = vi.spyOn(runtime.state, "openKeyedStoreV2").mockImplementation(() => {
+        throw new Error("baseline unavailable");
+      });
+      try {
+        await expect(
+          noteUnusedArchiveTurn("main", { agentHarnessId: "claude-cli" }, gapMs),
+        ).rejects.toThrow("baseline unavailable");
+        expect(await archiveUnused(codex, gapMs)).toEqual([]);
+      } finally {
+        outage.mockRestore();
+      }
+      if (recovery === "observed turn") {
+        await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, recoveredMs);
+      }
+      expect(await archiveUnused(codex, recoveredMs)).toEqual([]);
+      expect(await archiveUnused(codex, recoveredMs + 29 * DAY_MS)).toEqual([]);
+      const archived = await archiveUnused(codex, recoveredMs + 31 * DAY_MS);
+      expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    },
+  );
+
+  it("archives nothing when the cleanup baseline cannot be stored", async () => {
+    await createNamed("stale");
+    const runtime = run(() => getWorkshopRuntime());
+    run(() =>
+      setWorkshopRuntime({
+        ...runtime,
+        state: {
+          ...runtime.state,
+          openKeyedStoreV2: () => {
+            throw new Error("Plugin keyed storage is unavailable.");
+          },
+        },
+      }),
+    );
+    try {
+      expect(await archiveUnused()).toEqual([]);
+      expect(await liveNames()).toEqual(["stale"]);
+    } finally {
+      run(() => setWorkshopRuntime(runtime));
+    }
+  });
 });

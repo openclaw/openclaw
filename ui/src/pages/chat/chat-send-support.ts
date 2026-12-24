@@ -1,4 +1,3 @@
-import { isAbortTrigger } from "../../../../src/auto-reply/reply/abort-trigger-text.js";
 import type { SessionsListResult } from "../../api/types.ts";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import type { RetainedChatSubmission } from "../../app/chat-submissions.ts";
@@ -12,26 +11,33 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleSessionMatches,
+  visibleDeliverySessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
+  areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
 } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { isExpiredIncognitoSession } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   readDeliveredQueuedChatSendForRun,
   readQueuedMessageById,
   removeDeliveredQueuedChatSendForRun,
   updateQueuedMessage,
 } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
   admitChatSubmission,
+  awaitsSteerTranscript,
+  clearConsumedSendStatus,
   retireChatSubmissionDisplay,
   shouldDisplayChatSubmission,
 } from "./history-merge.ts";
@@ -41,17 +47,27 @@ import {
   prepareOutboxPayload,
 } from "./outbox-payloads.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export function chatOfflineQueueStorageError(): string {
   return t("chat.queue.storageFailed");
 }
 
+export function chatQueueCleanupError(): string {
+  return t("chat.queue.cleanupFailed");
+}
+
+export function chatQueueVerificationError(): string {
+  return t("chat.queue.verificationFailed");
+}
+
 export function formatChatQueueAdmissionError(
   result: Exclude<ChatQueueAdmissionResult, "admitted">,
   editing: boolean,
 ): string {
+  if (result === "unverified") {
+    return t("chat.queue.admissionUnverified");
+  }
   if (result === "source-changed") {
     return t("chat.queue.editSourceChanged");
   }
@@ -69,30 +85,30 @@ export function isChatResetCommand(text: string) {
   );
 }
 
-/** Commands and Goals never acquire ambient context, including during queued-row edits. */
 export function acceptsChatAmbientContext(
   message: string,
-  quotedMessage: string,
   intent?: ChatQueueItem["intent"],
 ): boolean {
-  return (
-    !intent &&
-    !message.startsWith("/") &&
-    !message.startsWith("!") &&
-    !isAbortTrigger(quotedMessage)
-  );
+  return !intent && !message.startsWith("/") && !message.startsWith("!");
 }
 
-/** Commands and Goals have their own terminal receipts; chat needs input consumption. */
-export function requiresChatInputConsumption(item: ChatQueueItem): boolean {
+function requiresChatInputConsumption(item: ChatQueueItem): boolean {
   return !item.intent && !item.localCommandName && !item.text.trimStart().startsWith("/");
 }
 
-/** Local queue admission does not require the initial turn to have settled. */
 export function chatSendAdmissionHoldReason(
   host: ChatHost,
   sessionKey: string,
   agentId?: string,
+): string | null {
+  return readChatSendAdmissionHoldReason(host, sessionKey, agentId, chatProviderReviewRow);
+}
+
+function readChatSendAdmissionHoldReason(
+  host: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  readRow: typeof chatProviderReviewRow | typeof storedChatProviderReviewRow,
 ): string | null {
   if (sessionKey === host.sessionKey && host.isRouteSessionPending?.()) {
     return t("chat.thread.loading");
@@ -100,7 +116,7 @@ export function chatSendAdmissionHoldReason(
   if (isExpiredIncognitoSession(host, sessionKey)) {
     return t("chat.incognitoExpiredTitle");
   }
-  const sendDisabledReason = chatProviderReviewRow(host, sessionKey, agentId)?.sendDisabledReason;
+  const sendDisabledReason = readRow(host, sessionKey, agentId)?.sendDisabledReason;
   if (sendDisabledReason) {
     return sendDisabledReason;
   }
@@ -120,9 +136,24 @@ export function chatSendHoldReason(
   );
 }
 
-function chatConnectionPendingReason(host: Pick<ChatHost, "client" | "connected">): string | null {
-  // A cold connection has no account to own an offline send yet. An established
-  // account can still queue locally while its Gateway is disconnected.
+export function storedChatSendHoldReason(
+  host: ChatHost,
+  sessionKey: string,
+  initialTurnPending = false,
+  agentId?: string,
+): string | null {
+  return (
+    (host.gatewayWorkPaused ? t("chat.queue.states.waitingForReconnect") : null) ??
+    readChatSendAdmissionHoldReason(host, sessionKey, agentId, storedChatProviderReviewRow) ??
+    (initialTurnPending || host.hasPendingStoredInitialTurn?.(sessionKey)
+      ? t("chat.queue.initialTurnPending")
+      : null)
+  );
+}
+
+export function chatConnectionPendingReason(
+  host: Pick<ChatHost, "client" | "connected">,
+): string | null {
   return host.client &&
     !host.client.recoveryScopeReady &&
     (host.connected || !readOfflineStorageScope(host))
@@ -130,8 +161,6 @@ function chatConnectionPendingReason(host: Pick<ChatHost, "client" | "connected"
     : null;
 }
 
-// Sending waits for the authenticated outbox scope and locally owned session creation.
-// Renderers show loading only for these transient holds, never terminal expiry.
 export function chatSendPendingReason(
   host: Pick<ChatHost, "client" | "connected" | "hasPendingInitialTurn">,
   sessionKey: string,
@@ -152,6 +181,7 @@ function preserveDeliveredUserTurn(
   if (submission?.kind !== "delivered" || !submission.pending) {
     return;
   }
+  // Delivery keys retain stored custody; the submission targets the actual Gateway conversation.
   const { sessionKey, agentId, message } = submission;
   if (visibleSessionMatches(state, sessionKey, agentId)) {
     if (
@@ -177,34 +207,51 @@ function preserveDeliveredUserTurn(
   }
 }
 
-type DeliveredTurnRetirement = "retired" | "retained" | "stale";
+type DeliveredTurnRetirement = "retired" | "retained" | "stale" | "storage-failed";
 
-/** Preserve local display bytes until canonical consumption retires the submission. */
 export function retireDeliveredQueuedUserTurn(
   host: ChatHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-  options?: { retainUntilConsumed?: boolean; inputConsumed?: boolean },
+  options?: {
+    retainUntilConsumed?: boolean;
+    inputConsumed?: boolean;
+    routingSessionKey?: string;
+    storageMode?: "durable" | "memory";
+  },
 ): DeliveredTurnRetirement | Promise<DeliveredTurnRetirement> {
   const client = host.client;
   const owner = client ?? host;
   const submissions = host.chatSubmissions;
   const deliveryKey = chatOutboxDeliveryKey(host, scope, runId);
-  const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
+  // A memory-only send has explicit custody; its consumed ACK must not depend on
+  // unrelated durable storage being readable.
+  const stored =
+    options?.storageMode === "memory"
+      ? null
+      : readDeliveredQueuedChatSendForRun(host, runId, scope);
+  if (stored === "storage-failed") {
+    return stored;
+  }
+  const routingSessionKey =
+    options?.routingSessionKey ??
+    stored?.routingSessionKey ??
+    submissions.readDelivered(deliveryKey, owner)?.sessionKey;
+  const sessionKey = routingSessionKey ?? stored?.sessionKey ?? scope.sessionKey;
+  retainReconnectReply(host, runId, scope, routingSessionKey, stored?.sessionId);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
-    if (remembered && !persistedSteerTargetRunId(remembered.message)) {
+    clearConsumedSendStatus(remembered);
+    if (remembered && !awaitsSteerTranscript(remembered.message)) {
       remembered.pending = false;
     }
     if (
-      visibleSessionMatches(host, scope.sessionKey, scope.agentId) &&
+      visibleSessionMatches(host, sessionKey, scope.agentId) &&
       (!stored?.sessionId || stored.sessionId === host.currentSessionId)
     ) {
       retireChatSubmissionDisplay(host, new Set([runId]), { awaitTranscriptReceipt: true });
     }
-    return !stored || removeDeliveredQueuedChatSendForRun(host, runId, scope)
-      ? "retired"
-      : "retained";
+    return !stored ? "retired" : removeDeliveredQueuedChatSendForRun(host, runId, scope);
   }
   if (!stored) {
     preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
@@ -225,41 +272,47 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const current = currentItem();
+    if (current === "storage-failed") {
+      return current;
+    }
     if (!current) {
       preserveDeliveredUserTurn(host, submissions.readDelivered(deliveryKey, owner));
-      // Consumption can retire the outbox during hydration. A replacement
-      // attempt still owns the row; an absent row must not swallow chat.final.
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
     }
     if (!sameQueuedDeliveryVersion(current, stored) || !stored.sendRunId) {
       return "stale";
     }
-    // Every pane receives the terminal. Retain complete message bytes before
-    // the first pane removes the outbox item and releases its Blob/preview URLs.
     const remembered = submissions.readDelivered(deliveryKey, owner);
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
+      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
-      sessionKey: stored.sessionKey ?? scope.sessionKey,
+      sessionKey,
       agentId: stored.agentId,
       sessionId: stored.sessionId,
       pendingRunId: stored.sendRunId,
       message:
         remembered?.kind === "delivered" &&
         remembered.pending &&
-        persistedSteerTargetRunId(remembered.message)
+        awaitsSteerTranscript(remembered.message)
           ? remembered.message
           : message,
     });
     preserveDeliveredUserTurn(host, submission);
     const beforeRemoval = currentItem();
+    if (beforeRemoval === "storage-failed") {
+      return beforeRemoval;
+    }
     if (!isCurrent() || !beforeRemoval || !sameQueuedDeliveryVersion(beforeRemoval, stored)) {
       return "stale";
     }
-    return !options?.retainUntilConsumed && removeDeliveredQueuedChatSendForRun(host, runId, scope)
-      ? "retired"
-      : "retained";
+    // Decide from the same verified row used for retirement, never a caller's
+    // separate read that may have failed or observed a different version.
+    if (options?.retainUntilConsumed && requiresChatInputConsumption(stored)) {
+      return "retained";
+    }
+    return removeDeliveredQueuedChatSendForRun(host, runId, scope);
   };
   const live = readQueuedMessageById(host, stored.id);
   const source =
@@ -296,6 +349,9 @@ export function retireDeliveredQueuedUserTurn(
       }
     }
     const current = currentItem();
+    if (current === "storage-failed") {
+      return current;
+    }
     if (!current) {
       return readQueuedMessageById(host, stored.id) ? "stale" : "retired";
     }
@@ -303,20 +359,32 @@ export function retireDeliveredQueuedUserTurn(
       return "stale";
     }
     const reason = result.status === "failed" ? result.reason : "missing";
-    // Keep the same key if local projection fails after delivery.
-    updateQueuedMessage(host, stored.id, (item) =>
-      failOutboxPayload(
-        { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
-        reason,
-      ),
+    let persistenceFailed = false;
+    const retained = updateQueuedMessage(
+      host,
+      stored.id,
+      (item) =>
+        failOutboxPayload(
+          { ...item, sendState: item.sendState === "held" ? "held" : "failed" },
+          reason,
+        ),
+      (outcome) => {
+        persistenceFailed = outcome === "failed" || outcome === "unverified";
+      },
     );
-    return "retained";
+    return retained ? "retained" : persistenceFailed ? "storage-failed" : "stale";
   });
 }
 
-/** Surface a terminal delivery failure in the owning pane or a named toast. */
+export function reportChatQueueStorageFailure(
+  ...args: Parameters<typeof surfaceChatDeliveryFailure>
+): "storage-failed" {
+  surfaceChatDeliveryFailure(...args);
+  return "storage-failed";
+}
+
 export function surfaceChatDeliveryFailure(
-  host: Parameters<typeof visibleSessionMatches>[0] & {
+  host: Parameters<typeof visibleDeliverySessionMatches>[0] & {
     lastError?: string | null;
     chatError?: string | null;
     sessionsResult?: SessionsListResult | null;
@@ -324,30 +392,41 @@ export function surfaceChatDeliveryFailure(
   sessionKey: string,
   agentId: string | undefined,
   error: string,
-  options: { inline?: boolean } = {},
+  options: { inline?: boolean; routingSessionKey?: string; presentationSessionKey?: string } = {},
 ): void {
   const message = formatUiError(error);
-  if (visibleSessionMatches(host, sessionKey, agentId)) {
+  const route = options.routingSessionKey ?? sessionKey;
+  if (
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey, agentId },
+      options.routingSessionKey,
+      options.presentationSessionKey,
+    )
+  ) {
     host.lastError = options.inline ? null : message;
     host.chatError = options.inline ? null : message;
     return;
   }
   const scopedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
+  const keysMatch =
+    options.routingSessionKey === undefined
+      ? areStoredUiSessionKeysEquivalent
+      : areUiSessionKeysEquivalent;
   const row = host.sessionsResult?.sessions.find(
     (session) =>
-      areUiSessionKeysEquivalent(session.key, sessionKey) &&
-      (!isUiGlobalSessionKey(sessionKey) ||
+      keysMatch(session.key, route) &&
+      (!isUiGlobalSessionKey(route) ||
         !scopedAgentId ||
         (session.agentId !== undefined && normalizeAgentId(session.agentId) === scopedAgentId)),
   );
   showToast({
     placement: "top-right",
     severity: "error",
-    message: `${resolveSessionDisplayName(sessionKey, row)}: ${message}`,
+    message: `${resolveSessionDisplayName(route, row)}: ${message}`,
   });
 }
 
-/** Model-facing text an annotation contributes ahead of the user's own message. */
 export function annotationMessageContext(attachment: ChatAttachment): string | undefined {
   return attachment.selectionAnnotation
     ? formatChatSelectionQuote(attachment.selectionAnnotation)
@@ -360,12 +439,6 @@ export function prependReplyQuote(
 ): string {
   const label = (replyTarget.senderLabel ?? "User").replace(/([\\`*_{}[\]()#+\-.!|>])/g, "\\$1");
   const text = replyTarget.text.trim();
-  if (!text.includes("\n")) {
-    return `> **${label}:** ${text}\n\n${message}`;
-  }
-  const quoted = text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n");
-  return `> **${label}:**\n${quoted}\n\n${message}`;
+  const excerpt = text.includes("\n") ? `\n> ${text.replaceAll("\n", "\n> ")}` : ` ${text}`;
+  return `> **${label}:**${excerpt}\n\n${message}`;
 }

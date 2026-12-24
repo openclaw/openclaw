@@ -3,7 +3,6 @@ import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js"
 import { readAutomationCreationEvent } from "../shared/automation-creation.js";
 import { readAutomationSavedDefinition } from "../shared/automation-saved-definition.js";
 
-/** Only call at cron.add's result boundary. Read/update return the same job shape. */
 export function automationJobResultId(value: unknown): string | undefined {
   const result = asOptionalRecord(value);
   if (
@@ -53,14 +52,12 @@ export function automationCreationCall(value: unknown) {
   return undefined;
 }
 
-/** Project this tool's host-authored facts for harness progress and public history. */
 export function readAutomationToolCreation(toolName: unknown, details: unknown) {
   return typeof toolName === "string" && isAutomationsToolName(toolName)
     ? automationCreationFromToolDetails(details)
     : undefined;
 }
 
-/** Compact, allowlisted facts for the scheduler tool's terminal result, never output text. */
 export function automationCreationFromToolDetails(details: unknown) {
   const record = asOptionalRecord(details);
   const event = readAutomationCreationEvent(record?.automationCreation ?? record);

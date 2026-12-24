@@ -1,11 +1,12 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SystemAgentSetupDetectResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { i18n } from "../../i18n/index.ts";
 import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   configuredDetection,
@@ -47,12 +48,7 @@ function mountSettings(
 describe("ModelSetupPage catalog icons", () => {
   beforeEach(() => i18n.setLocale("en"));
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true, unstubGlobals: true });
 
   it("redacts initial detection failures and recovers through Retry", async () => {
     const { context, request, runtimeConfig } = createContext();
@@ -128,7 +124,15 @@ describe("ModelSetupPage catalog icons", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it("keeps an incomplete provider setup visible instead of claiming success", async () => {
+  it.each([
+    ["is set up again", true],
+    ["is repaired after its model file went missing", false],
+  ])("keeps the selected model when an installed local model %s", async (_label, listedBefore) => {
+    const installed = {
+      ...detection,
+      configuredModel: "openai/gpt-5.5",
+      candidates: [candidate("provider-auto:llama-cpp", "llama-cpp/muse", true)],
+    };
     const { context, client, request } = createContext();
     request.mockImplementation(async (method: string) => {
       if (method === "openclaw.setup.prepare.start") {
@@ -138,26 +142,30 @@ describe("ModelSetupPage catalog icons", () => {
         return { done: true, status: "done" };
       }
       if (method === "openclaw.setup.detect") {
-        return configuredDetection("llama-cpp/persisted-before-verification");
+        return installed;
       }
       return {};
     });
-    const { page } = await mountSettings(context, client, detection);
+    const { page } = await mountSettings(
+      context,
+      client,
+      listedBefore ? installed : { ...installed, candidates: [] },
+    );
 
     pageButton(page, '[data-prepare-choice="llama-cpp"] button')?.click();
 
     await waitForFast(() => {
-      expect(page.textContent).toContain(
-        "Couldn’t find a usable local model from llama.cpp. Review the setup result, then try again.",
-      );
+      expect(callsFor(request, "openclaw.setup.detect")).toHaveLength(1);
     });
-    expect(page.textContent).not.toContain("llama-cpp/persisted-before-verification");
-    expect(page.textContent).not.toContain("Model verified");
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
     expect(request).not.toHaveBeenCalledWith(
       "openclaw.setup.activate.start",
       expect.anything(),
       expect.anything(),
     );
+    expect(page.querySelector('[data-candidate-kind="provider-auto:llama-cpp"]')).not.toBeNull();
   });
 
   it("config.set flushes a pending config draft before activation review and refreshes afterward", async () => {

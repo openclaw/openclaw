@@ -1,4 +1,3 @@
-/// Prevents delayed callbacks from a retired socket from adopting a replacement route.
 public struct GatewaySocketGenerationState: Sendable {
     public private(set) var activeGeneration: UInt64?
     private var lastRetiredGeneration: UInt64?

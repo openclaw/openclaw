@@ -1,8 +1,10 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ConfigAuditRecord } from "../../../config/io.audit.js";
+import { readRecentConfigAuditRecords, type ConfigAuditRecord } from "../../../config/io.audit.js";
+import { hashConfigRaw } from "../../../config/io.read-helpers.js";
 import { getRecord } from "../../../config/legacy.shared.js";
-import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   providerModelEntries,
   resolveConfiguredModelCatalogOwnership,
@@ -14,8 +16,6 @@ const GENERATED_MODEL_FALLBACK = {
   maxTokens: 8192,
   reasoning: false,
 } as const;
-// The old writer persisted this complete generic-default tuple into untouched rows.
-// Requiring every field avoids reclassifying ordinary explicit capability overrides.
 const GENERATED_MODEL_FIELDS = ["cost", "input", "maxTokens", "reasoning"] as const;
 
 type ConfigWriteRecord = Extract<ConfigAuditRecord, { event: "config.write" }>;
@@ -63,9 +63,25 @@ function hasAuditProvenance(params: {
   );
 }
 
-/** Repairs audit-proven model metadata written by the historical runtime-materialization bug. */
-export function repairGeneratedModelMetadataCorruption(params: {
+export function repairSnapshotModelMetadata(
+  config: OpenClawConfig,
+  snapshot: ConfigFileSnapshot,
+  plannedConfig?: OpenClawConfig,
+) {
+  return repairGeneratedModelMetadataCorruption({
+    config,
+    plannedConfig,
+    authoredRoot: snapshot.parsed,
+    configPath: snapshot.path,
+    currentHash: hashConfigRaw(snapshot.raw),
+    loadAuditRecords: () =>
+      readRecentConfigAuditRecords({ env: process.env, homedir, limit: 2048 }),
+  });
+}
+
+function repairGeneratedModelMetadataCorruption(params: {
   config: OpenClawConfig;
+  plannedConfig?: OpenClawConfig;
   authoredRoot: unknown;
   configPath: string;
   currentHash: string | null;
@@ -75,6 +91,7 @@ export function repairGeneratedModelMetadataCorruption(params: {
   let auditRecords: readonly ConfigAuditRecord[] | undefined;
   const changes: string[] = [];
   const warnings: string[] = [];
+  const authoredProviders = getRecord(getRecord(getRecord(params.authoredRoot)?.models)?.providers);
   for (const { providerId, provider, modelIndex, model } of providerModelEntries(
     params.config.models?.providers,
   )) {
@@ -82,14 +99,26 @@ export function repairGeneratedModelMetadataCorruption(params: {
     if (!modelId || !hasGeneratedFallbackFingerprint(model)) {
       continue;
     }
-    const authoredProvider = getRecord(
-      getRecord(getRecord(params.authoredRoot)?.models)?.providers,
-    )?.[providerId];
-    const authoredModels = getRecord(authoredProvider)?.models;
+    const authoredProvider = getRecord(authoredProviders?.[providerId]);
+    const authoredModels = authoredProvider?.models;
     const authoredCandidate = Array.isArray(authoredModels)
       ? getRecord(authoredModels[modelIndex])
       : undefined;
     const authoredModel = authoredCandidate?.id === modelId ? authoredCandidate : undefined;
+    if (params.plannedConfig && authoredModel) {
+      const targetProvider = params.plannedConfig.models?.providers?.[providerId];
+      const target = getRecord(targetProvider?.models?.[modelIndex]);
+      if (
+        !target ||
+        target.id !== modelId ||
+        !hasGeneratedFallbackFingerprint(target) ||
+        (target.api ?? targetProvider?.api) !== (authoredModel.api ?? authoredProvider?.api) ||
+        (target.baseUrl ?? targetProvider?.baseUrl) !==
+          (authoredModel.baseUrl ?? authoredProvider?.baseUrl)
+      ) {
+        continue;
+      }
+    }
     const catalog = resolveConfiguredModelCatalogOwnership({ providerId, provider, model });
     if (
       !catalog ||

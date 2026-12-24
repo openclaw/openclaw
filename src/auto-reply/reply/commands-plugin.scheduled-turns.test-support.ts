@@ -1,4 +1,3 @@
-// Real-loader fixture; callers own their module mocks.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -83,24 +82,19 @@ export type Fixture = {
   removeOwner: () => void;
   installAgentTurnFacade: () => void;
   readJobs: () => Promise<import("../../cron/types.js").CronStoredJob[]>;
-  /** The scheduler of the current Gateway process; replaced by `restart`. */
   readonly cron: CronService;
-  /** Retires the old runtime, applies changes, then recovers a scheduler on the same database. */
   restart: (
     change?: (cfg: OpenClawConfig, pluginDir: string) => Promise<void> | void,
   ) => Promise<void>;
-  /** The live loaded instance identity of the fixture plugin. */
   pluginIncarnation: () => string | undefined;
-  /** For a `bundled` fixture, the build record of the package that ships the plugin. */
   bundledBuildInfoPath?: string;
   scheduledResults: Array<Awaited<ReturnType<CronServiceDeps["runIsolatedAgentJob"]>>>;
   resetParent: () => Promise<unknown>;
   reloadPlugin: () => Promise<void>;
   onExecutionStarted?: (info: CronAgentExecutionStarted) => void;
+  onScheduledResult?: () => void;
 };
 
-// Only the application handler crosses the bridge; registration and authority use real owners.
-// Bundled fixtures are discovered in a built package's dist/extensions.
 export async function withCommandPlugin(
   run: (fixture: Fixture) => Promise<void>,
   options: {
@@ -114,7 +108,6 @@ export async function withCommandPlugin(
     const { cfg, state, admins, context, gateway, resolveGatewayContext } = ingress;
     const sdkResources = new LegacyPluginSdkResourceHost();
     bindLegacyPluginSdkResourceHost(resolveGatewayContext, sdkResources);
-    // The test state restores both bundled-plugin variables when it ends.
     const bundledDist = options.bundled ? state.path("openclaw-package", "dist") : undefined;
     if (bundledDist) {
       await fs.mkdir(path.join(bundledDist, "extensions"), { recursive: true });
@@ -227,7 +220,6 @@ export async function withCommandPlugin(
         enqueueSystemEvent: vi.fn(),
         runSchedulerOwned,
         admitScheduledOccurrence: ({ job }) => admitGatewayCronOccurrence(job, resolveCronAgent),
-        // Present, as in the Gateway, so a misrouted command schedule would be observed here.
         runSessionEvent: async ({ text }) => {
           sessionEventPrompts.push(text);
           return { status: "error", error: "ordinary session prompt" };
@@ -244,6 +236,7 @@ export async function withCommandPlugin(
             },
           });
           scheduledResults.push(result);
+          fixtureRef?.onScheduledResult?.();
           return result;
         },
       });
@@ -390,7 +383,6 @@ export async function withCommandPlugin(
           entry.execution.outcome?.error ===
             "Queued channel operator authority changed; submit a new request.",
       );
-      // Queued source revocation still needs this lifecycle to delete the child session.
       await closeSwarmScheduler(resolveGatewayContext);
       agentTurnRuntime?.close();
       for (const child of queuedChildCleanups) {

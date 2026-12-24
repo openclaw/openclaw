@@ -12,12 +12,12 @@ type SessionRowSelectionBaseline = {
   resets: number;
 };
 const sessionRowSelectionBaselines = new WeakMap<Meter, Map<string, SessionRowSelectionBaseline>>();
+const auditHealthBaselines = new WeakMap<Meter, Map<string, Map<string, number>>>();
 
 export function createDiagnosticsMetrics(
   meter: Meter,
   metricNamePrefix = DEFAULT_METRIC_NAME_PREFIX,
 ) {
-  // A preloaded SDK retains its meter and instruments across plugin service reloads.
   let meterBaselines = sessionRowSelectionBaselines.get(meter);
   if (!meterBaselines) {
     sessionRowSelectionBaselines.set(meter, (meterBaselines = new Map()));
@@ -27,6 +27,17 @@ export function createDiagnosticsMetrics(
     sessionRowSelectionBaseline = { selections: new Map(), resets: 0 };
     meterBaselines.set(metricNamePrefix, sessionRowSelectionBaseline);
   }
+  let auditMeterBaselines = auditHealthBaselines.get(meter);
+  if (!auditMeterBaselines) {
+    auditHealthBaselines.set(meter, (auditMeterBaselines = new Map()));
+  }
+  let auditHealthBaseline = auditMeterBaselines.get(metricNamePrefix);
+  if (!auditHealthBaseline) {
+    auditHealthBaseline = new Map();
+    auditMeterBaselines.set(metricNamePrefix, auditHealthBaseline);
+  }
+  const createGauge = (name: string, description: string, unit = "1") =>
+    meter.createGauge(`${metricNamePrefix}${name}`, { unit, description });
   const createCounter = (name: string, description: string, unit = "1") =>
     meter.createCounter(`${metricNamePrefix}${name}`, { unit, description });
   const createHistogram = (
@@ -44,6 +55,58 @@ export function createDiagnosticsMetrics(
     createHistogram(name, description, "ms", AGENT_DURATION_MS_BUCKETS);
 
   return {
+    auditHealthBaseline,
+    auditWriterRowsCounter: createCounter(
+      "audit.writer.rows",
+      "Process audit writer row units by queue disposition; not persisted or lost database rows",
+    ),
+    auditWriterRetriesCounter: createCounter(
+      "audit.writer.retries",
+      "Audit writer backoff schedules, including maintenance",
+    ),
+    auditWriterUnknownOutcomesCounter: createCounter(
+      "audit.writer.unknown_outcomes",
+      "Audit worker attempts with an unknown outcome; not lost records",
+    ),
+    auditWriterMaintenanceErrorsCounter: createCounter(
+      "audit.writer.maintenance_errors",
+      "Reported audit maintenance errors",
+    ),
+    auditWritersGauge: createGauge("audit.writers", "Current audit writers in this process"),
+    auditWriterPendingRequestsGauge: createGauge(
+      "audit.writer.pending_requests",
+      "Audit writer requests awaiting a terminal disposition, including in-flight work",
+    ),
+    auditWriterPendingRowsGauge: createGauge(
+      "audit.writer.pending_rows",
+      "Audit writer row units awaiting a terminal disposition, including in-flight work",
+    ),
+    auditWriterInFlightRowsGauge: createGauge(
+      "audit.writer.in_flight_rows",
+      "Audit row units in a worker operation awaiting its result",
+    ),
+    auditWriterRetryingGauge: createGauge(
+      "audit.writer.retrying",
+      "Audit writers waiting for retry backoff",
+    ),
+    auditBufferedRunStartsGauge: createGauge(
+      "audit.buffered_run_starts",
+      "Buffered run starts not yet accepted by the audit writer",
+    ),
+    auditPendingRunTerminalsGauge: createGauge(
+      "audit.pending_run_terminals",
+      "Run terminals awaiting audit outcome settlement",
+    ),
+    auditWriterOldestPendingGauge: createGauge(
+      "audit.writer.oldest_pending_ms",
+      "Oldest unresolved audit queue admission age; not database persistence latency",
+      "ms",
+    ),
+    auditOldestBufferedStartGauge: createGauge(
+      "audit.oldest_buffered_start_ms",
+      "Oldest buffered run start age; a long-running run is not necessarily an audit failure",
+      "ms",
+    ),
     sessionRowSelectionBaseline,
     sessionsListBaselineRetirementsCounter: createCounter(
       "sessions.list.baseline_retirements",

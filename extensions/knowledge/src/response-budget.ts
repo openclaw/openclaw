@@ -1,8 +1,6 @@
 import type { Static } from "typebox";
 import type { Summary } from "./inspection-contract.js";
 
-// Leave headroom beneath the host's 4096-node / 256 KiB feature JSON limits.
-// Counting rows alone is insufficient: cards contain nested evidence/identity data.
 export function withinBudget(value: unknown): boolean {
   const json = JSON.stringify(value);
   if (Buffer.byteLength(json, "utf8") > 240 * 1024) {

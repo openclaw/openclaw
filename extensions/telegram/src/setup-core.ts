@@ -10,7 +10,7 @@ import {
   type WizardPrompter,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
-import { resolveDefaultTelegramAccountId, resolveTelegramAccount } from "./accounts.js";
+import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
 import { isNumericTelegramSenderUserId, normalizeTelegramAllowFromEntry } from "./allow-from.js";
 import { namedAccountPromotionKeys, singleAccountKeysToMove } from "./setup-contract.js";
 
@@ -23,11 +23,9 @@ export function getTelegramTokenHelpLines(): string[] {
     t("wizard.telegram.tokenHelpOpenBotFather"),
     t("wizard.telegram.tokenHelpNewBot"),
     t("wizard.telegram.tokenHelpCopyToken"),
-    // Telegram's documented BotFather Mini App deep link (core.telegram.org/bots/features);
-    // web-based alternative to the /newbot chat flow, also works on web.telegram.org.
     t("wizard.telegram.tokenHelpWebApp", { url: "https://t.me/BotFather?startapp" }),
     t("wizard.telegram.tokenEnvTip"),
-    t("wizard.channels.docs", { link: formatDocsLink("/telegram") }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
     t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
@@ -39,7 +37,7 @@ export function getTelegramUserIdHelpLines(): string[] {
     }),
     t("wizard.telegram.userIdHelpGetUpdates"),
     t("wizard.telegram.userIdHelpThirdParty"),
-    t("wizard.channels.docs", { link: formatDocsLink("/telegram") }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
     t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
@@ -55,14 +53,14 @@ export async function promptTelegramAllowFromForAccount(params: {
   accountId?: string;
 }) {
   const accountId = params.accountId ?? resolveDefaultTelegramAccountId(params.cfg);
-  const resolved = resolveTelegramAccount({ cfg: params.cfg, accountId });
+  const { allowFrom } = mergeTelegramAccountConfig(params.cfg, accountId);
   await params.prompter.note(
     getTelegramUserIdHelpLines().join("\n"),
     t("wizard.telegram.userIdTitle"),
   );
   const unique = await promptResolvedAllowFrom({
     prompter: params.prompter,
-    existing: resolved.config.allowFrom ?? [],
+    existing: allowFrom ?? [],
     message: t("wizard.telegram.allowFromPrompt"),
     placeholder: "123456789",
     label: t("wizard.telegram.allowlistTitle"),

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { resolveNodeProgramArguments } from "../src/daemon/program-args.js";
 import { buildSystemdUnit, parseSystemdExecStart } from "../src/daemon/systemd-unit.js";
 import { stageLauncherFixture } from "./helpers/openclaw-launcher-fixture.js";
@@ -22,12 +23,21 @@ beforeAll(async () => {
     const built = await esbuild({
       bundle: true,
       entryPoints: [path.resolve(entry)],
-      external: ["@openclaw/fs-safe", "@openclaw/fs-safe/*"],
+      // Match the real tsdown build: native loaders stay external. The bootstrap now
+      // reaches the release lease, which pulls in pid-alive's native process helpers.
+      external: [
+        "@openclaw/fs-safe",
+        "@openclaw/fs-safe/*",
+        "@openclaw/proc-safe",
+        "@openclaw/proc-safe/*",
+      ],
       format: "esm",
       platform: "node",
       target: "node24",
       banner: {
-        js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+        // Alias the injected createRequire so it does not collide with the same-named
+        // import that pid-alive's FreeBSD process-identity helper brings into the bundle.
+        js: 'import { createRequire as __ocCreateRequire } from "node:module"; const require = __ocCreateRequire(import.meta.url);',
       },
       write: false,
     });
@@ -73,7 +83,8 @@ async function writePackage(root: string, version: string, body: string, schema 
       version,
       openclaw: {
         nodeLauncherTransport: "byte-pipe-v1",
-        schemaVersions: { state: schema, agent: schema },
+        // Every release changes the agent schema; only the state schema may block activation.
+        schemaVersions: { state: schema, agent: Number(version.split(".")[2]) },
       },
     }),
   );
@@ -85,6 +96,7 @@ import {
   getManagedNodeHostStatePath,
   isNodeHostLauncherChild,
   notifyNodeHostLauncherReady,
+  onNodeHostLauncherUpdateOutcome,
   requestNodeHostLauncherBootstrap,
   requestNodeHostLauncherRestart,
   setNodeHostLauncherRestartArguments,
@@ -92,7 +104,7 @@ import {
 const version = ${JSON.stringify(version)};
 const report = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const ready = () => notifyNodeHostLauncherReady(version);
-const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION });
+const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION, requestId: process.env.TEST_REQUEST_ID });
 async function restartAndExit(failureLabel, successCode = 0, failureCode = 2) {
   try {
     await restart();
@@ -243,7 +255,6 @@ it.each(["commit", "disconnect"])(
     child.stdout.on("data", (chunk: Buffer) => {
       output += chunk.toString();
     });
-    // Locally disconnecting IPC need not emit the aggregate child "close" event.
     const exited = once(child, "exit");
     const joined = Promise.all([exited, finished(child.stdout), finished(child.stderr)]);
     try {
@@ -341,7 +352,6 @@ fs.renameSync = (source, destination) => {
 
 describe("managed node launcher", () => {
   it("acknowledges large bootstrap data using the supported transport", async () => {
-    // Windows keeps legacy IPC and has a smaller per-variable environment limit.
     const payloadSize = process.platform === "win32" ? 8000 : 80000;
     const f = await fixture(`
 if (!process.env.TEST_BOOTSTRAPPED) {
@@ -438,7 +448,6 @@ setTimeout(async () => {
   }, 30);
 }, 30);
 `);
-      // An installed runtime can still use the legacy Node IPC channel.
       const manifestPath = path.join(candidate.packageRoot, "package.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
       delete manifest.openclaw.nodeLauncherTransport;
@@ -470,16 +479,25 @@ setTimeout(async () => {
     const candidate = await f.release(`
 fs.mkdirSync(process.env.TEST_CURRENT + '.' + process.ppid + '.next');
 report('candidate-work-started');
+const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
 await ready();
-setTimeout(() => {
+setTimeout(async () => {
+  report({ outcome: await outcome });
   report('candidate-work-complete');
   process.exit(0);
 }, 100);
 `);
     await f.select(previous.prefix, { stale: true });
     const before = await fs.lstat(f.current);
-    const result = await completed(f.update(candidate));
+    const result = await completed(f.update(candidate, { TEST_REQUEST_ID: "request-1" }));
     expect(result.stdout).toContain('"candidate-work-started"');
+    expect(jsonLines(result.stdout)).toContainEqual({
+      outcome: {
+        requestId: "request-1",
+        version: "2026.9.2",
+        error: expect.stringContaining("is running now, but it could not be saved"),
+      },
+    });
     expect(result.stdout).toContain('"candidate-work-complete"');
     expect(result.stdout).not.toContain("fallback-started");
     expect(result.stderr).toContain("could not remove the staged node selector");
@@ -529,7 +547,6 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
       });
       if (interrupted) {
         if (failure === "crash") {
-          // Crash recovery keeps the existing operator-owned stale-lock policy.
           await fs.unlink(f.lock);
         }
         await completed(
@@ -632,12 +649,64 @@ ${requestUpdate}
     await expectSelection(selectedPath, current.prefix);
   });
 
-  it("rejects automatic activation across database schema versions", async () => {
+  it.each([
+    ["success", "await reportOutcome();", undefined],
+    ["rollback", "process.exit(42);", expect.stringContaining("exited with code 42")],
+  ])(
+    "skips the restart interval for a requested update and tells the next process about %s",
+    async (_label, candidateBody, error) => {
+      const reportOutcome = `
+async function reportOutcome() {
+  const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
+  const keepAlive = setInterval(() => {}, 1_000);
+  await ready();
+  report({ outcome: await outcome });
+  clearInterval(keepAlive);
+  process.exit(0);
+}
+`;
+      const body = `${reportOutcome}
+if (fs.existsSync(process.env.TEST_ATTEMPT)) {
+  await reportOutcome();
+} else {
+  fs.writeFileSync(process.env.TEST_ATTEMPT, 'started');
+  await ready();
+  await requestNodeHostLauncherRestart({
+    runtimeRoot: process.env.TEST_RUNTIME_ROOT,
+    version: process.env.TEST_VERSION,
+    requestId: 'request-1',
+  });
+  process.exit(0);
+}
+`;
+      const f = await fixture(body);
+      const previous = await f.release(body, "2026.9.1");
+      await f.select(previous.prefix);
+      const candidate = await f.release(`${reportOutcome}\n${candidateBody}`);
+      const result = await completed(f.update(candidate));
+      expect(jsonLines(result.stdout)).toEqual([
+        {
+          outcome: { requestId: "request-1", version: "2026.9.2", ...(error ? { error } : {}) },
+        },
+      ]);
+    },
+  );
+
+  it("rejects automatic activation across state database schema versions", async () => {
     const f = await fixture(requestUpdate);
     const candidate = await f.release("throw new Error('must not launch');", undefined, 2);
     const result = await completed(f.update(candidate), 2);
     expect(jsonLines(result.stdout)).toEqual([expect.objectContaining({ ok: false })]);
     expect(result.stdout).toContain("schema");
+  });
+
+  it("updates a node that never connected, past a lock its crashed owner left behind", async () => {
+    const f = await fixture("await restartAndExit();");
+    const candidate = await f.release("await ready(); process.exit(0);");
+    await fs.writeFile(f.lock, "999999999:crashed-owner");
+    await completed(f.update(candidate));
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(f.lock);
   });
 
   it("serializes competing parents until the candidate reconnects", async () => {
@@ -661,5 +730,96 @@ const poll = setInterval(async () => {
     await fs.writeFile(releaseFile, "release");
     await completed(first);
     await expectSelection(f.current, candidate.prefix);
+  });
+
+  it("keeps the supervisor's fallback release when collection runs during a candidate trial", async () => {
+    // End-to-end against the real collector: while the supervisor holds release A's lease,
+    // switching the slot to B and aging A leaves A protected. Without the supervisor lease
+    // (the pre-fix gap), collection deletes A, so the supervisor could not respawn it after
+    // a failed candidate. Releasing the lease lets the next collection reclaim A.
+    const { collectPackageReleases, PACKAGE_RELEASE_MIN_AGE_MS } =
+      await import("../src/infra/package-release-retention.js");
+    const root = temporary.make("node-launcher-fallback-");
+    const stateDir = path.join(root, "state");
+    const gitInstall = path.join(stateDir, "git-install");
+    const slot = path.join(gitInstall, "openclaw");
+    const exitMarker = path.join(root, "exit-marker");
+    const release = async (id: string, version: string) => {
+      const packageRoot = path.join(gitInstall, "releases", id, "openclaw");
+      await writePackage(
+        packageRoot,
+        version,
+        `
+await ready();
+while (!fs.existsSync(process.env.TEST_EXIT_MARKER)) {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+process.exit(0);
+`,
+      );
+      return packageRoot;
+    };
+    const releaseA = await release("git-a", "2026.9.1");
+    const releaseB = await release("git-b", "2026.9.2");
+    await fs.symlink(
+      process.platform === "win32" ? releaseA : path.relative(gitInstall, releaseA),
+      slot,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+
+    const child = spawn(process.execPath, [path.join(releaseA, "openclaw.mjs"), "node", "run"], {
+      cwd: releaseA,
+      env: {
+        ...process.env,
+        HOME: path.join(stateDir, "home"),
+        OPENCLAW_STATE_DIR: stateDir,
+        TEST_EXIT_MARKER: exitMarker,
+        NODE_DISABLE_COMPILE_CACHE: "1",
+      },
+      stdio: "pipe",
+    });
+    processes.set(child, once(child, "close"));
+    let stderr = "";
+    assert(child.stderr);
+    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    const closed = once(child, "close");
+    const ageA = async () => {
+      const old = new Date(Date.now() - PACKAGE_RELEASE_MIN_AGE_MS - 60_000);
+      await fs.lutimes(path.join(gitInstall, "releases", "git-a"), old, old);
+    };
+    const collect = () =>
+      collectPackageReleases({
+        slot,
+        prefix: gitInstall,
+        readOpenRuns: async () => [],
+      });
+    try {
+      const leaseDirA = path.join(gitInstall, "releases", ".leases", "git-a");
+      await vi.waitFor(() => expect(existsSync(leaseDirA)).toBe(true), { timeout: 30_000 });
+      // Switch selection to B and make A old enough to be collectible.
+      await fs.rm(slot, { force: true });
+      await fs.symlink(
+        process.platform === "win32" ? releaseB : path.relative(gitInstall, releaseB),
+        slot,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await ageA();
+      const whileLeased = await collect();
+      expect(whileLeased.removed).toEqual([]);
+      expect(existsSync(path.join(gitInstall, "releases", "git-a"))).toBe(true);
+      // Clean supervisor shutdown drops its lease; A is now reclaimable.
+      await fs.writeFile(exitMarker, "exit");
+      const [code] = await closed;
+      expect(code, stderr).toBe(0);
+      await ageA();
+      const afterExit = await collect();
+      expect(afterExit.removed).toEqual([path.join(gitInstall, "releases", "git-a")]);
+      expect(existsSync(path.join(gitInstall, "releases", "git-a"))).toBe(false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
+      await closed;
+    }
   });
 });

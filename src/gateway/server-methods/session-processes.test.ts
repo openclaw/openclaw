@@ -5,12 +5,17 @@ import { resetProcessRegistryForTests } from "../../agents/bash-process-registry
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
+import * as placementRuntime from "../worker-environments/placement-session-runtime.js";
+import { activePlacement } from "../worker-environments/placement-suite.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { sessionProcessHandlers } from "./session-processes.js";
 
-afterEach(resetProcessRegistryForTests);
+afterEach(() => {
+  resetProcessRegistryForTests();
+  vi.restoreAllMocks();
+});
 const stateOptions = { scenario: "minimal", prepareProfileCatalog: true } as const;
 
 it.each([
@@ -46,17 +51,12 @@ it.each([
       record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
       addSession(record);
       const context = await createHistoryReadContext({ getRuntimeConfig: () => cfg });
-      const dispatch = async (method: string, params: Record<string, unknown>) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: method, method, params },
+      const dispatch = (method: string, params: Record<string, unknown>) => {
+        return dispatchAuthorizationRequest(method, params, {
           context,
           client: viewer,
-          respond,
-          isWebchatConnect: () => false,
           extraHandlers: sessionProcessHandlers,
         });
-        return respond;
       };
       const listed = await dispatch("sessions.processes.list", { key });
       const stopped = await dispatch("sessions.processes.stop", {
@@ -72,6 +72,122 @@ it.each([
       expect(record.cancellationRequested).toBeUndefined();
       const process = expect.objectContaining({ processId: record.id, canStop: allowed });
       expect(listed).toHaveBeenCalledWith(true, expect.objectContaining({ processes: [process] }));
+    });
+  },
+);
+
+it("lists Gateway-side processes for an OpenClaw session placed on a remote host", async () => {
+  await withOpenClawTestState(stateOptions, async () => {
+    const cfg = { agents: { defaults: { model: { primary: "anthropic/claude-test" } } } };
+    setRuntimeConfigSnapshot(cfg);
+    const key = "agent:main:remote-process-test";
+    const sessionId = "remote-process-test";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: key },
+      { sessionId, updatedAt: 1, providerOverride: "anthropic", modelOverride: "claude-test" },
+    );
+    const record = createProcessSessionFixture({ id: "remote-build", backgrounded: true });
+    record.scopeKey = key;
+    record.agentId = "main";
+    record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
+    addSession(record);
+    const placement = activePlacement(sessionId, {
+      sessionKey: key,
+      executionMode: "remote-exec",
+    });
+    const context = await createHistoryReadContext({
+      getRuntimeConfig: () => cfg,
+      workerSessionPlacementService: {
+        getMany: (ids: readonly string[]) =>
+          new Map(ids.filter((id) => id === sessionId).map((id) => [id, placement])),
+        prepareRuntimeRefresh: async () => ({
+          placement,
+          assertCurrent: () => {},
+          release: () => {},
+        }),
+      } as never,
+    });
+    const respond = await dispatchAuthorizationRequest(
+      "sessions.processes.list",
+      { key },
+      {
+        context,
+        client: roleClient("write", "remote-process-owner"),
+        extraHandlers: sessionProcessHandlers,
+      },
+    );
+    expect(respond).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({
+        processes: [expect.objectContaining({ processId: record.id })],
+      }),
+    );
+  });
+});
+
+it.each([true, false])(
+  "keeps Gateway-owned processes controllable after a runtime switch (process present: %s)",
+  async (present) => {
+    await withOpenClawTestState(stateOptions, async () => {
+      const cfg = { agents: { defaults: { model: { primary: "anthropic/claude-test" } } } };
+      setRuntimeConfigSnapshot(cfg);
+      vi.spyOn(placementRuntime, "resolveWorkerPlacementSessionRuntimeAsync").mockResolvedValue(
+        "codex",
+      );
+      const key = "agent:main:switched-process-test";
+      const sessionId = "switched-process-test";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: key },
+        { sessionId, updatedAt: 1, providerOverride: "anthropic", modelOverride: "claude-test" },
+      );
+      const record = createProcessSessionFixture({ id: "switched-build", backgrounded: true });
+      record.scopeKey = key;
+      record.agentId = "main";
+      record.processActivity = { resultSettled: false, lastOutputAtMs: record.startedAt };
+      if (present) {
+        addSession(record);
+      }
+      const placement = activePlacement(sessionId, {
+        sessionKey: key,
+        executionMode: "remote-exec",
+      });
+      const context = await createHistoryReadContext({
+        getRuntimeConfig: () => cfg,
+        workerSessionPlacementService: {
+          getMany: (ids: readonly string[]) =>
+            new Map(ids.filter((id) => id === sessionId).map((id) => [id, placement])),
+          prepareRuntimeRefresh: async () => ({
+            placement,
+            assertCurrent: () => {},
+            release: () => {},
+          }),
+        } as never,
+      });
+      const request = (method: string, params: Record<string, unknown>) =>
+        dispatchAuthorizationRequest(method, params, {
+          context,
+          client: roleClient("write", "switched-process-owner"),
+          extraHandlers: sessionProcessHandlers,
+        });
+      const listed = await request("sessions.processes.list", { key });
+      if (!present) {
+        expect(listed.mock.calls[0]?.[0]).toBe(false);
+        expect(JSON.stringify(listed.mock.calls[0]?.[2])).toContain(
+          "remote process owner is unavailable",
+        );
+        return;
+      }
+      expect(listed).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ processes: [expect.objectContaining({ processId: record.id })] }),
+      );
+      const stopped = await request("sessions.processes.stop", {
+        key,
+        sessionId,
+        processId: record.id,
+        instanceId: "stale",
+      });
+      expect(stopped).toHaveBeenCalledWith(true, { requested: false });
     });
   },
 );

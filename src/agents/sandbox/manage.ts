@@ -4,8 +4,10 @@ import type { SandboxBackendManager, SandboxBackendRuntimeInfo } from "./backend
 import {
   stopCachedBrowserBridgesForContainer,
   stopCachedBrowserBridge,
+  type BrowserBridgeKey,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
+import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
 import {
@@ -25,14 +27,13 @@ import {
 } from "./registry.js";
 import { resolveSandboxAgentId } from "./shared.js";
 
-export type SandboxContainerInfo = SandboxRegistryEntry & {
-  running: boolean;
-  imageMatch: boolean;
-};
+type ListedRuntime<T> = T & { running: boolean | null; imageMatch: boolean | null };
+export type SandboxContainerInfo = ListedRuntime<SandboxRegistryEntry>;
+export type SandboxBrowserInfo = ListedRuntime<SandboxBrowserRegistryEntry>;
 
-export type SandboxBrowserInfo = SandboxBrowserRegistryEntry & {
-  running: boolean;
-  imageMatch: boolean;
+type ListOptions = {
+  matches?: (entry: SandboxRegistryEntry) => boolean;
+  requireLiveStatus?: boolean;
 };
 
 function toBrowserDockerRuntimeEntry(entry: SandboxBrowserRegistryEntry): SandboxRegistryEntry {
@@ -50,36 +51,47 @@ async function listSandboxRuntimes<T extends SandboxRegistryEntry>(
     manager: SandboxBackendManager | null;
     entry: SandboxRegistryEntry;
   },
-  matches?: (entry: T) => boolean,
-): Promise<Array<T & { running: boolean; imageMatch: boolean }>> {
+  { matches, requireLiveStatus }: ListOptions,
+): Promise<ListedRuntime<T>[]> {
   const config = getRuntimeConfig();
   const registry = await read();
-  const results: Array<T & { running: boolean; imageMatch: boolean }> = [];
+  const results: ListedRuntime<T>[] = [];
   for (const entry of registry.entries) {
-    // Select before probing: an unrelated backend may be unavailable or use another connection.
     if (matches && !matches(entry)) {
       continue;
     }
     const selected = resolveRuntime(entry);
-    const runtime: SandboxBackendRuntimeInfo = selected.manager
-      ? await selected.manager.describeRuntime({
-          entry: selected.entry,
-          config,
-          agentId: resolveSandboxAgentId(entry.sessionKey),
-        })
-      : { running: false, configLabelMatch: true };
+    let runtime: SandboxBackendRuntimeInfo | null;
+    try {
+      runtime = selected.manager
+        ? await selected.manager.describeRuntime({
+            entry: selected.entry,
+            config,
+            agentId: resolveSandboxAgentId(entry.sessionKey),
+          })
+        : { running: false, configLabelMatch: true };
+    } catch (error) {
+      if (
+        requireLiveStatus ||
+        !(error instanceof SandboxContainerEngineNotFoundError) ||
+        error.engineId !== "docker"
+      ) {
+        throw error;
+      }
+      runtime = null;
+    }
     results.push({
       ...entry,
-      image: runtime.actualConfigLabel ?? entry.image,
-      running: runtime.running,
-      imageMatch: runtime.configLabelMatch,
+      image: runtime?.actualConfigLabel ?? entry.image,
+      running: runtime?.running ?? null,
+      imageMatch: runtime?.configLabelMatch ?? null,
     });
   }
   return results;
 }
 
 export async function listSandboxContainers(
-  matches?: (entry: SandboxRegistryEntry) => boolean,
+  options: ListOptions = {},
 ): Promise<SandboxContainerInfo[]> {
   return listSandboxRuntimes(
     readRegistry,
@@ -87,12 +99,12 @@ export async function listSandboxContainers(
       manager: getSandboxBackendManager(entry.backendId ?? "docker"),
       entry,
     }),
-    matches,
+    options,
   );
 }
 
 export async function listSandboxBrowsers(
-  matches?: (entry: SandboxBrowserRegistryEntry) => boolean,
+  options: ListOptions = {},
 ): Promise<SandboxBrowserInfo[]> {
   return listSandboxRuntimes(
     readBrowserRegistry,
@@ -100,11 +112,10 @@ export async function listSandboxBrowsers(
       manager: dockerSandboxBackendManager,
       entry: toBrowserDockerRuntimeEntry(entry),
     }),
-    matches,
+    options,
   );
 }
 
-/** Retire only the physical generation fenced by local workspace settlement. */
 export async function removeSandboxRuntimeGeneration(params: {
   runtime:
     | { kind: "container"; entry: SandboxRegistryEntry }
@@ -112,7 +123,7 @@ export async function removeSandboxRuntimeGeneration(params: {
   database: { path: string; env: NodeJS.ProcessEnv; assertCurrent: () => void };
   engine: SandboxContainerEngine;
   id: string | null;
-  bridges: ReadonlyArray<readonly [string, CachedBrowserBridge]>;
+  bridges: ReadonlyArray<readonly [BrowserBridgeKey, CachedBrowserBridge]>;
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
@@ -142,8 +153,6 @@ export async function removeSandboxRuntimeGeneration(params: {
     assertCurrent,
     signal: params.signal,
   });
-  // A name can be rebound without a registry update. Never forget its replacement's
-  // metadata or bridge merely because the old physical ID was already absent.
   const assertAbsent = async () => {
     const named = await execContainer(
       engine,
@@ -159,9 +168,9 @@ export async function removeSandboxRuntimeGeneration(params: {
     }
   };
   await assertAbsent();
-  for (const [sessionKey, bridge] of params.bridges) {
+  for (const [key, bridge] of params.bridges) {
     assertCurrent();
-    await stopCachedBrowserBridge(sessionKey, bridge, assertCurrent);
+    await stopCachedBrowserBridge(key, bridge, assertCurrent);
     await revalidateGeneration();
     assertCurrent();
   }

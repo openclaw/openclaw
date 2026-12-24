@@ -1,4 +1,5 @@
 import { raceWithTimeout, sleepWithAbort } from "@openclaw/retry";
+import { fetchControlUiResource } from "../../../app/browser-http.ts";
 
 export type ChatMediaPlaybackMode = "native" | "transcode";
 
@@ -60,7 +61,7 @@ export async function waitForChatMediaPlayback(params: {
       const controller = new AbortController();
       const response = await raceWithTimeout(
         () =>
-          fetch(playbackSource, {
+          fetchControlUiResource(playbackSource, {
             method: "HEAD",
             headers: playbackHeaders,
             credentials: "same-origin",

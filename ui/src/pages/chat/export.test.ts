@@ -1,10 +1,8 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { buildChatMarkdown, exportChatMarkdown } from "./export.ts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 const toolCall = {
   role: "assistant",
@@ -16,6 +14,17 @@ function msg(role: string, content: unknown, extra: Record<string, unknown> = {}
 }
 const header = "# Chat with OpenClaw\n\n";
 const transcript = (messages: unknown[]) => buildChatMarkdown(messages, "OpenClaw");
+
+it("exports the canonical form of a requester-private command reply", () => {
+  const content = textBlock("Setup code: [redacted]");
+  const markdown = transcript([
+    msg("assistant", textBlock("synthetic-private-code"), {
+      openclawPrivateCommand: { content, text: "Setup code: [redacted]" },
+    }),
+  ]);
+  expect(markdown).toContain("Setup code: [redacted]");
+  expect(markdown).not.toContain("synthetic-private-code");
+});
 
 it("exports saved inline summaries for direct and nested results, without component payloads", () => {
   const view = {

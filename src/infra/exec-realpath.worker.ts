@@ -13,7 +13,6 @@ serveWorkerTasks<string | undefined, ExecRealpathInput>(({ path, mode, ordinary 
       const resolved = resolvePathPrefixSync(path);
       return resolved.unresolvedSegments.length === 0 ? resolved.existingPath : undefined;
     } catch {
-      // The former safe canonicalization owner reports unavailable paths without retiring.
       return undefined;
     }
   }),

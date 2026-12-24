@@ -7,6 +7,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createSkill } from "../skills/view.test-support.ts";
 import { createAgentViewTestProps } from "./agents-view.test-helpers.ts";
 import { AgentSkills } from "./panels-skills.tsx";
+import { ReportedAgentSkillsResetError } from "./skills.ts";
 
 installBrowserHistoryIsolation();
 
@@ -150,7 +151,7 @@ describe("agents skills panel (browser)", () => {
     view.expectRows([rows[1], rows[0]]);
   });
 
-  it("shows inherited skills while resetting and restores the allowlist after rejection before retry", async () => {
+  it.each([false, true])("rolls back a failed reset (reported: %s)", async (reported) => {
     const first = deferred();
     const retry = deferred();
     const onClear = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
@@ -163,7 +164,10 @@ describe("agents skills panel (browser)", () => {
       {
         onClear,
         configForm: {
-          agents: { defaults: { skills: ["github"] }, entries: { main: { skills: ["weather"] } } },
+          agents: {
+            defaults: { skills: ["github"] },
+            entries: { main: { skills: ["weather"] } },
+          },
         },
       },
     );
@@ -181,10 +185,15 @@ describe("agents skills panel (browser)", () => {
       expect(container.textContent).toContain("Saving");
       expect(container.textContent).toContain("inherits the default skill allowlist");
     });
-    first.reject(new Error("Reset was rejected."));
+    const message = "Reset was rejected.";
+    first.reject(reported ? new ReportedAgentSkillsResetError(message) : new Error(message));
     await waitForSolid(() => {
-      expect(container.textContent).toContain("Reset was rejected.");
       expect(checked()).toEqual([true, false, true]);
+      if (reported) {
+        expect(container.textContent).not.toContain(message);
+      } else {
+        expect(container.textContent).toContain(message);
+      }
     });
     expect(view.filter()).toBe(filter);
 

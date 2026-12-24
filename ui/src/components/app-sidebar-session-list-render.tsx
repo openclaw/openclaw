@@ -31,15 +31,17 @@ function RosterLoadMore(props: {
   host: SidebarSessionListHost;
   hasMore: boolean;
   loading: boolean;
+  focusList: () => void;
 }) {
   const [button, setButton] = createSignal<HTMLButtonElement>();
-  // One page per entry into view: the button has to leave and come back before
-  // the next load, so a page whose rows land off-screen or a failed load never
-  // turns into a request loop. The button stays as the manual fallback.
-  // Grouped and people-sorted views place older rows inside earlier sections,
-  // so they keep the explicit button. The flat list mostly appends; when
-  // Created order or catalog sections put a page above the fold, this still
-  // loads at most one page per entry into view.
+  const label = () =>
+    t(
+      props.loading
+        ? "common.loading"
+        : props.host.effectiveSessionsGrouping() === "none"
+          ? "chat.selectors.loadMoreSessions"
+          : "chat.selectors.loadMoreRosterSessions",
+    );
   createIntersectionObserver(
     () => {
       const target = button();
@@ -63,15 +65,32 @@ function RosterLoadMore(props: {
           ref={setButton}
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={
-            props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")
-          }
+          aria-label={label()}
           disabled={props.loading}
           aria-busy={props.loading ? "true" : "false"}
-          onClick={() => void props.host.loadMoreSidebarSessions()}
+          onClick={(event) => {
+            const trigger = event.currentTarget;
+            const document = trigger.ownerDocument;
+            const hadFocus = document.activeElement === trigger;
+            const focusList = props.focusList;
+            void props.host.loadMoreSidebarSessions().then(() => {
+              if (!hadFocus) {
+                return;
+              }
+              document.defaultView?.requestAnimationFrame(() => {
+                if (document.activeElement === document.body) {
+                  if (trigger.isConnected) {
+                    trigger.focus({ preventScroll: true });
+                  } else {
+                    focusList();
+                  }
+                }
+              });
+            });
+          }}
         >
           {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-          {props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")}
+          {label()}
         </button>
       </div>
     </Show>
@@ -113,7 +132,6 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
         <Show
           when={section().id.startsWith("catalog:")}
           fallback={
-            // The projection decides which empty sections render.
             <SessionSection host={host()} section={section()} personHeaders={personHeaders()} />
           }
         >
@@ -141,14 +159,16 @@ export function renderSessionList(params: {
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
   const host = createMemo(() => params.host);
+  let list: HTMLDivElement;
   return renderSessionListFrame(
     host,
-    <div class="sidebar-recent-sessions">
+    <div ref={(element) => (list = element)} class="sidebar-recent-sessions" tabindex={-1}>
       {renderSessionListBody(params)}
       <RosterLoadMore
         host={host()}
         hasMore={params.nativeSessionsHaveMore}
         loading={params.nativeSessionsLoading}
+        focusList={() => list.focus({ preventScroll: true })}
       />
       {renderPersonalSessionEmpty(
         host(),
@@ -167,13 +187,9 @@ export function renderSessionList(params: {
     </div>,
   );
 }
-/** Personal pins keep their saved order in one section above every list section. */
 function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   const pinWindow = createMemo(() => params.host.gatewayPinWindow);
   const sampled = createMemo(() => ({ result: pinWindow(), at: performance.now() }));
-  // A filtered window (e.g. Archived) can omit a saved active row obtained by describe.
-  // Wake the same list for fresh Gateway time; never unhide it on the device clock.
-  // A failed wake read retries like the list's own snooze cutoff.
   createTimeout(
     () => params.host.sessionData.wakeSidebarSessions(),
     () => {
@@ -181,7 +197,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
       if (!result) {
         return undefined;
       }
-      const zone = params.host.reconciledSidebarZone();
+      const zone = params.host.sidebarZone();
       const listed = new Set(result.sessions.map((row) => row.key));
       const outside = zone.entries.flatMap((entry) => {
         const row =
@@ -203,7 +219,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   );
   const section = createMemo((): RenderableSessionSection | undefined => {
     const host = params.host;
-    const zone = host.reconciledSidebarZone();
+    const zone = host.sidebarZone();
     const sessions = host.sessionDataContext?.sessions;
     const gatewayTime = host.gatewayPinTime;
     const now = gatewayTime ?? Date.now();
@@ -231,7 +247,6 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   return (
     <Show when={section()}>
       {(pinned) => (
-        // The list container owns row insets; chip and roster bodies share this section.
         <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
           <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
         </div>
@@ -240,12 +255,7 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
   );
 }
 
-/** The roster leads with its agents; the session list keeps its own sections first. */
-export function renderSessionListFrame(
-  host: () => SidebarSessionListHost,
-  body: JSX.Element,
-  bodyFirst = false,
-) {
+export function renderSessionListFrame(host: () => SidebarSessionListHost, body: JSX.Element) {
   const home = createMemo(() =>
     host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
   );
@@ -286,9 +296,8 @@ export function renderSessionListFrame(
         </div>
       ) : undefined}
       {renderSessionListError(host())}
-      {bodyFirst ? body : undefined}
       <PinnedSessionSection host={host()} />
-      {bodyFirst ? undefined : body}
+      {body}
     </section>
   );
 }

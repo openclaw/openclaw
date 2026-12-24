@@ -1,6 +1,7 @@
 import { unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, onTestFinished, vi } from "vitest";
 import {
   DEFAULT_COMPACTION_SETTINGS,
@@ -22,6 +23,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { compactEmbeddedAgentSessionDirect as compactSession } from "../embedded-agent-runner/compact.js";
+import { log } from "../embedded-agent-runner/logger.js";
 import { readCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { resolveCompactionRetentionBudgetFromTokens } from "../sessions/compaction/request-budget.js";
 import { estimateCompactionHistoryTokens } from "../sessions/context-token-pressure.js";
@@ -458,6 +460,7 @@ it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)"
         ...request,
         workspaceDir: state.workspaceDir,
         modelInput: ["text", "image"],
+        workspaceOnly: false,
         assertCurrent: () => {},
       }),
     );
@@ -502,7 +505,7 @@ it.each([1, 2])("bounds restored images and reuses their prepared snapshot (%s)"
 );
 
 it.each(["throws", "rejects"] as const)(
-  "returns the bounded seed when the context observer %s",
+  "logs omitted history and returns the bounded seed when the context observer %s",
   (failure) =>
     withOpenClawTestState({ label: "native-seed-observer" }, async (state) => {
       const fixture = await seedFixture(state, "observer");
@@ -518,6 +521,8 @@ it.each(["throws", "rejects"] as const)(
           }
         }),
       );
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
       const source = new AbortController();
       const onAgentEvent = vi.fn(() => {
         if (failure === "throws") {
@@ -533,6 +538,11 @@ it.each(["throws", "rejects"] as const)(
       const seed = await prepare({ assertCurrent: () => {} });
       expect(JSON.stringify(seed)).toContain("Older history outside that window is omitted");
       expect(seed).toContainEqual(makeUserMessage("recent request", 2));
+      expect(warn.mock.calls.filter(([line]) => line.startsWith("Older history omitted"))).toEqual([
+        [
+          `Older history omitted from new runtime thread: sessionId=observer sessionKey=${redactIdentifier(fixture.target.sessionKey)}`,
+        ],
+      ]);
       expect(onAgentEvent).toHaveBeenCalledOnce();
       expect(onAgentEvent).toHaveBeenCalledWith({
         stream: "compaction",

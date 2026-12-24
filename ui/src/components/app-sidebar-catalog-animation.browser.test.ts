@@ -30,7 +30,6 @@ it("keeps a catalog's active animation across unread changes and shows later sta
   ]).catalogs;
   sidebar.sessionData.requestSessionDataUpdate();
   await settleRoster(sidebar);
-  // The header spinner only summarizes a closed group.
   sidebar.sessionOrganizer.saveCollapsedSessionSections(new Set(["catalog:codex"]));
   await settleRoster(sidebar);
   const header = sidebar.querySelector<HTMLElement>(
@@ -42,7 +41,6 @@ it("keeps a catalog's active animation across unread changes and shows later sta
   const animation = spinner.getAnimations()[0]!;
   expect(animation).toBeDefined();
   expect(animation.playState).toBe("running");
-  // Freeze the browser timeline so a recreated animation deterministically reads zero.
   animation.pause();
   animation.currentTime = 500;
 

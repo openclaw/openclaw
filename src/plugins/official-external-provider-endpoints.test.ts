@@ -24,7 +24,6 @@ function listExtensionManifests() {
   });
 }
 
-// Dist-excluded plugins are invisible to bundled discovery and need catalog mirrors.
 const distExcludedExtensionDirs = new Set(
   (rootPackageJson.files ?? []).flatMap((entry) => {
     const match = /^!dist\/extensions\/([^/*]+)\/\*\*$/.exec(entry);
@@ -62,7 +61,6 @@ describe("official external provider endpoint catalog mirror", () => {
         checkedPluginIds.push(pluginId);
       }
     }
-    // Keep the scan from passing vacuously.
     expect(checkedPluginIds).toEqual(expect.arrayContaining(["qwen", "moonshot"]));
   });
 

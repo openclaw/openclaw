@@ -1,10 +1,10 @@
-import { Errored, lazy, Loading, Show } from "solid-js";
+import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ProjectBrowserFocus } from "./draft-place-browser.ts";
 import { SessionPicker } from "./picker.tsx";
-import type { resolveProjectChip } from "./project-chip.ts";
+import { remoteFolderPath, type resolveProjectChip } from "./project-chip.ts";
 import { ProjectFolderIcon } from "./project-folder-icon.tsx";
 import type { NewSessionPlaceControlsOptions } from "./target-controls.ts";
 
@@ -23,14 +23,13 @@ export type ProjectChipProps = {
 };
 
 export function ProjectChip(props: ProjectChipProps) {
-  // A chosen device folder shows its own name; an empty path shows the choice.
   const fallback = () => <ProjectFolderIcon />;
+  const remotePath = createMemo(() => remoteFolderPath(props.params.place, props.nativeTerminal));
   const label = () => {
-    const deviceFolder = props.params.place.deviceFolder;
-    if (!deviceFolder) {
-      return props.state.label;
-    }
-    return pathDisplayName(deviceFolder.path.trim()) || t("newSession.deviceFolder");
+    const path = remotePath();
+    return path === undefined
+      ? props.state.label
+      : pathDisplayName(path.trim()) || t("newSession.deviceFolder");
   };
   const folderWarning = () =>
     props.params.place.deviceFolder
@@ -60,8 +59,8 @@ export function ProjectChip(props: ProjectChipProps) {
       summary={folderWarning() ? t("newSession.deviceFolderModelUnsupported") : undefined}
       triggerAttributes={{
         "data-project-id": props.params.place.browser.projectId || undefined,
-        title: props.params.place.deviceFolder?.path,
-        "aria-description": folderWarning() ?? props.params.place.deviceFolder?.path,
+        title: remotePath() || undefined,
+        "aria-description": (folderWarning() ?? remotePath()) || undefined,
       }}
       params={props.params}
     >

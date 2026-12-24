@@ -83,4 +83,27 @@ describe("Canvas plugin entry", () => {
     expect(mocks.createCanvasTool).toHaveBeenCalledWith({ agentSessionKey: "agent:main:canvas" });
     expect(mocks.toolExecute).toHaveBeenCalledWith("tool-call", { action: "hide" });
   });
+
+  it("does not read api.runtime.nodes during register", () => {
+    const readNodes = vi.fn(() => {
+      throw new Error("api.runtime.nodes must stay lazy during Canvas registration");
+    });
+    const runtime = {} as OpenClawPluginApi["runtime"];
+    Object.defineProperty(runtime, "nodes", {
+      configurable: true,
+      enumerable: true,
+      get: readNodes,
+    });
+    const registerWidgetPresenter = vi.fn<OpenClawPluginApi["registerWidgetPresenter"]>();
+    canvasPlugin.register?.(
+      createTestPluginApi({
+        config: {},
+        runtime,
+        registerWidgetPresenter,
+      }),
+    );
+
+    expect(readNodes).not.toHaveBeenCalled();
+    expect(registerWidgetPresenter).toHaveBeenCalledTimes(1);
+  });
 });

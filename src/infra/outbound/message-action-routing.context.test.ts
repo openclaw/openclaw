@@ -1,5 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { runMessageAction } from "./message-action-runner.js";
 import {
@@ -109,6 +113,139 @@ describe("runMessageAction context isolation", () => {
       policyRef: "message-target:valid",
     });
     await expect(failure).rejects.toThrow('Channel id "U12345678" resolved to a user target.');
+  });
+
+  it.each(["send", "upload-file", "poll", "sticker", "thread-reply"] as const)(
+    "confines %s to the conversation selected by an attached thread",
+    async (action) => {
+      const run = (actionParams: Record<string, unknown>, allowWithinProvider = false) =>
+        runDryAction({
+          cfg: {
+            channels: { threadchat: {} },
+            tools: { message: { crossContext: { allowWithinProvider } } },
+          } as OpenClawConfig,
+          action,
+          actionParams: {
+            channel: "threadchat",
+            message: "hello",
+            ...(action === "poll" ? { pollQuestion: "Choose one", pollOption: ["yes", "no"] } : {}),
+            ...(action === "upload-file" ? { filePath: "/tmp/report.png" } : {}),
+            ...(action === "sticker" ? { stickerId: ["sticker-1"] } : {}),
+            ...actionParams,
+          },
+          toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+        });
+
+      for (const args of [
+        { threadId: "T2" },
+        { target: "T1", threadId: "T2" },
+        { thread_id: "T2" },
+        { channelId: "", threadId: "T2" },
+      ]) {
+        await expect(run(args)).rejects.toThrow(/Cross-context messaging denied/);
+      }
+      await expect(run({ threadId: "T1" })).resolves.toMatchObject({ channel: "threadchat" });
+      await expect(run({ target: "T1", threadId: "T2" }, true)).resolves.toMatchObject({
+        channel: "threadchat",
+      });
+    },
+  );
+
+  it("normalizes a thread-create parent before applying cross-context policy", async () => {
+    const run = (actionParams: Record<string, unknown>) =>
+      runDryAction({
+        cfg: {
+          channels: { threadchat: {} },
+          tools: { message: { crossContext: { allowWithinProvider: false } } },
+        } as OpenClawConfig,
+        action: "thread-create",
+        actionParams: { channel: "threadchat", threadName: "topic", ...actionParams },
+        toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },
+      });
+    await expect(run({ channel_id: "T2" })).rejects.toThrow(/Cross-context messaging denied/);
+    await expect(run({ target: "T1", channel_id: "T2" })).resolves.toMatchObject({
+      channel: "threadchat",
+    });
+  });
+
+  it("checks the Telegram chat that topic actions change", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    const handleAction = vi.fn(async () => ({ content: [], details: { ok: true } }));
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          plugin: { ...telegramPlugin, actions: { ...telegramPlugin.actions, handleAction } },
+          source: "test",
+        },
+      ]),
+    );
+    const current = "-1001111111111";
+    const other = "-1002222222222";
+    const run = (
+      action: "topic-create" | "topic-edit",
+      actionParams: Record<string, unknown>,
+      allowWithinProvider = false,
+    ) =>
+      runMessageAction({
+        cfg: {
+          channels: { telegram: { botToken: "123:abc" } },
+          tools: { message: { crossContext: { allowWithinProvider } } },
+        } as OpenClawConfig,
+        action,
+        params: { channel: "telegram", name: "Deploys", threadId: 5, ...actionParams },
+        toolContext: {
+          currentChannelId: `telegram:${current}`,
+          currentChannelProvider: "telegram",
+        },
+        dryRun: false,
+      });
+    const sameChat = [
+      {},
+      { target: current },
+      { chatId: current },
+      { chatId: Number(current) },
+      { target: `telegram:${current}`, chatId: current },
+      { target: current, chat_id: `telegram:${current}` },
+      { channelId: `telegram:${current}`, chatId: current },
+      { target: `telegram:${current}`, channelId: current, chatId: current },
+    ];
+
+    for (const action of ["topic-create", "topic-edit"] as const) {
+      for (const params of [
+        { target: other },
+        { chatId: other },
+        { chat_id: other },
+        { channelId: Number(other) },
+        { target: current, chatId: other },
+        { target: current, channelId: Number(other) },
+      ]) {
+        await expect(run(action, params)).rejects.toThrow(
+          new RegExp(
+            `Cross-context messaging denied: action=${action} target="(telegram:)?${other}"`,
+          ),
+        );
+      }
+      for (const allowWithinProvider of [false, true]) {
+        for (const params of sameChat) {
+          await expect(run(action, params, allowWithinProvider)).resolves.toMatchObject({
+            kind: "action",
+            action,
+          });
+        }
+      }
+      handleAction.mockClear();
+      await expect(run(action, { target: current, chatId: other }, true)).resolves.toMatchObject({
+        kind: "action",
+        action,
+      });
+      expect(handleAction).toHaveBeenCalledWith(
+        expect.objectContaining({ params: expect.objectContaining({ chatId: other }) }),
+      );
+    }
   });
 
   it("retains direct-operator cross-provider reads", async () => {
