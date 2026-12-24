@@ -378,8 +378,9 @@ id, or an unsafe schema are declined under every value.
 
 Native MCP approvals use the active call’s plugin identity. OpenClaw declines
 unlisted or inactive plugins and unverified origins under native plugin policy.
-Other unverified delegated requests require one-time consent. One-time form responses
-include only recognized approval fields. Incompatible required fields cause refusal.
+Other unverified requests require one-time consent. Their custom forms must offer
+an explicit single-use choice. One-time responses omit unrelated fields and decline
+forms with incompatible required fields.
 Same-named configured MCP servers keep their own policy. Computer Use keeps its
 separate consent flow. `/btw` uses permissions allowed by both the parent thread
 and current plugin settings. Start a normal turn for newly granted access.

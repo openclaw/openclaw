@@ -47,6 +47,7 @@ type BridgeableApprovalElicitation = {
   meta: JsonObject;
   persistHintsMode?: "legacy" | "explicit";
   allowedDecisions?: ExecApprovalDecision[];
+  requireExplicitOneTimeChoice?: true;
 };
 
 type CodexApprovalElicitationResult =
@@ -170,8 +171,10 @@ export async function routeCodexAppServerElicitationRequest(params: {
   if (!approvalPrompt) {
     return handled(createCodexElicitationResponse("decline"));
   }
-  if (dedicatedComputerUse && activePluginId === undefined) {
+  const unverifiedOrigin = serverName !== CODEX_APPS_SERVER_NAME && activePluginId === undefined;
+  if (unverifiedOrigin) {
     approvalPrompt.allowedDecisions = ["allow-once", "deny"];
+    approvalPrompt.requireExplicitOneTimeChoice = true;
   }
   let persistence:
     | Pick<
@@ -188,7 +191,6 @@ export async function routeCodexAppServerElicitationRequest(params: {
           params.projectedMcpServers?.[serverName],
         )
       : undefined;
-    const unverifiedOrigin = serverName !== CODEX_APPS_SERVER_NAME && activePluginId === undefined;
     if (
       !unverifiedOrigin &&
       !requiresMcpCodexToolApproval({ mode, fullPermission: params.autoApproveMcpTools })
@@ -196,9 +198,10 @@ export async function routeCodexAppServerElicitationRequest(params: {
       params.paramsForRun.hostCapabilities.assertActive();
       return handled(buildElicitationResponse(approvalPrompt, "approved-once"));
     }
-    if (mode === "prompt" || unverifiedOrigin) {
+    if (mode === "prompt") {
       approvalPrompt.allowedDecisions = ["allow-once", "deny"];
     } else if (
+      !unverifiedOrigin &&
       serverName &&
       serverName !== CODEX_APPS_SERVER_NAME &&
       Object.hasOwn(params.paramsForRun.config?.mcp?.servers ?? {}, serverName) &&
@@ -225,6 +228,12 @@ export async function routeCodexAppServerElicitationRequest(params: {
     }
   }
 
+  const oneTimeResponse = unverifiedOrigin
+    ? buildElicitationResponse(approvalPrompt, "approved-once")
+    : undefined;
+  if (oneTimeResponse?.action === "decline") {
+    return handled(oneTimeResponse);
+  }
   const outcome = await requestPluginApprovalOutcome({
     hostCapabilities: params.paramsForRun.hostCapabilities,
     title: approvalPrompt.title,
@@ -235,7 +244,11 @@ export async function routeCodexAppServerElicitationRequest(params: {
     ...persistence,
     signal: params.signal,
   });
-  return handled(buildElicitationResponse(approvalPrompt, outcome));
+  return handled(
+    oneTimeResponse && (outcome === "approved-once" || outcome === "approved-session")
+      ? oneTimeResponse
+      : buildElicitationResponse(approvalPrompt, outcome),
+  );
 }
 
 function matchesMcpApprovalDisplay(item: CodexActiveMcpToolCall, meta: JsonObject): boolean {
@@ -721,7 +734,7 @@ function sanitizeDisplayText(value: string): string {
 function buildElicitationResponse(
   approvalPrompt: Pick<
     BridgeableApprovalElicitation,
-    "requestedSchema" | "meta" | "persistHintsMode"
+    "requestedSchema" | "meta" | "persistHintsMode" | "requireExplicitOneTimeChoice"
   >,
   outcome: PluginApprovalOutcome,
 ): CodexElicitationResponse {
@@ -735,7 +748,7 @@ function buildElicitationResponse(
 
   const content = buildAcceptedContent(approvalPrompt, outcome);
   if (!content && !hasNoSchemaProperties(requestedSchema)) {
-    embeddedAgentLog.warn("codex MCP approval elicitation approved without a mappable response", {
+    embeddedAgentLog.warn("codex MCP approval elicitation has no mappable response", {
       approvalKind: meta[MCP_TOOL_APPROVAL_KIND_KEY],
       fields: Object.keys(requestedSchema.properties ?? {}),
       outcome,
@@ -752,7 +765,7 @@ function buildElicitationResponse(
 function buildAcceptedContent(
   approvalPrompt: Pick<
     BridgeableApprovalElicitation,
-    "requestedSchema" | "meta" | "persistHintsMode"
+    "requestedSchema" | "meta" | "persistHintsMode" | "requireExplicitOneTimeChoice"
   >,
   outcome: "approved-once" | "approved-session",
 ): JsonObject | undefined {
@@ -778,6 +791,7 @@ function buildAcceptedContent(
       outcome,
       persist,
       approvalPrompt.persistHintsMode ?? "legacy",
+      approvalPrompt.requireExplicitOneTimeChoice === true,
     );
 
     if (next === undefined) {
@@ -801,6 +815,7 @@ function readAcceptedPropertyValue(
   outcome: "approved-once" | "approved-session",
   persist: "always" | "session" | undefined,
   persistHintsMode: "legacy" | "explicit",
+  requireExplicitOneTimeChoice: boolean,
 ): JsonValue | undefined {
   const oneTime = outcome === "approved-once";
   if (oneTime && !/^(approve|approval|allow|accept|decision)$/i.test(property.name)) {
@@ -809,14 +824,19 @@ function readAcceptedPropertyValue(
   if (isApprovalField(property)) {
     const persistenceField = isPersistField(property);
     if (readNonBlankString(property.schema.type) === "boolean") {
-      return oneTime && persistenceField ? undefined : true;
+      return oneTime && (requireExplicitOneTimeChoice || persistenceField) ? undefined : true;
     }
     const options = readEnumOptions(property.schema);
     const choice =
       (outcome === "approved-session"
         ? options.find((option) => isPersistentApprovalOption(option, persist))
         : undefined) ??
-      options.find((option) => isOneTimeApprovalOption(option, oneTime && persistenceField));
+      options.find((option) =>
+        isOneTimeApprovalOption(
+          option,
+          oneTime && (requireExplicitOneTimeChoice || persistenceField),
+        ),
+      );
     return choice?.value;
   }
   if (!isPersistField(property)) {
@@ -841,11 +861,13 @@ function isApprovalField(property: ApprovalPropertyContext): boolean {
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
   const haystack = propertyText(property).toLowerCase();
+  const title = readNonBlankString(property.schema.title)?.toLowerCase() ?? "";
   return (
     /\b(persist|persistent|permanent|permanently|remember|session|always|scope|ongoing|forever|unlimited|duration)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/.test(
       haystack,
     ) ||
-    /\b(?:allow|approve|authorize|permit|grant(?: access)?(?: to)?|applies to|apply to|for|covers?) (?:all |any )?(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)\b/.test(
+    /\b(future|subsequent|later)\b/.test(title) ||
+    /\b(?:allow|approve|authorize|permit|grant(?: access)?(?: to)?|applies to|apply to|covers?) (?:all |any )?(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)\b/.test(
       haystack,
     )
   );

@@ -335,8 +335,13 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
-  it.each([
-    { name: "empty form", schema: objectSchema({}), content: null },
+  it.each<{
+    name: string;
+    schema: JsonObject;
+    content: JsonObject | null | undefined;
+    verified?: true;
+  }>([
+    { name: "empty unverified form", schema: objectSchema({}), content: null },
     {
       name: "persistent option first",
       schema: objectSchema(
@@ -369,7 +374,26 @@ describe("Codex app-server elicitation bridge", () => {
       content: undefined,
     },
     {
-      name: "future tool calls require separate consent",
+      name: "unverified boolean approval",
+      schema: approvalSchema("Approve this tool call"),
+      content: undefined,
+    },
+    {
+      name: "verified approval of current and future tool calls",
+      schema: approvalSchema("Approve this call and future tool calls"),
+      content: undefined,
+      verified: true,
+    },
+    {
+      name: "verified separate consent for future tool calls",
+      schema: approvalSchema("Approve this tool call", {
+        description: "Separate consent is required for future tool calls.",
+      }),
+      content: { approve: true },
+      verified: true,
+    },
+    {
+      name: "verified future tool calls require separate consent",
       schema: objectSchema(
         {
           approve: {
@@ -382,6 +406,7 @@ describe("Codex app-server elicitation bridge", () => {
         ["approve"],
       ),
       content: { approve: true },
+      verified: true,
     },
     {
       name: "explicit one-time choice in a mixed-scope field",
@@ -413,25 +438,34 @@ describe("Codex app-server elicitation bridge", () => {
       ),
       content: undefined,
     },
-  ])(
-    "keeps an unverified Computer Use approval one-time with $name",
-    async ({ schema, content }) => {
-      mockApprovalDecision("plugin:unverified-desktop", "allow-always");
-      const result = await handleCodexAppServerElicitationRequest({
-        requestParams: buildComputerUseApprovalElicitation({ requestedSchema: schema }),
-        computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
-        getActiveMcpToolCall: () => undefined,
-        autoApproveMcpTools: true,
-      });
-      expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
-      expect(result).toEqual({
-        action: content === undefined ? "decline" : "accept",
-        content: content ?? null,
-        _meta: null,
-      });
+  ])("maps Computer Use one-time consent with $name", async ({ schema, content, verified }) => {
+    const shouldPrompt = verified || content !== undefined;
+    if (shouldPrompt) {
+      mockApprovalDecision("plugin:desktop", verified ? "allow-once" : "allow-always");
+    }
+    const result = await handleCodexAppServerElicitationRequest({
+      requestParams: buildComputerUseApprovalElicitation({ requestedSchema: schema }),
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+      getActiveMcpToolCall: (server) =>
+        verified
+          ? { id: "active", server, tool: "show", arguments: {}, pluginId: "computer-use@fixture" }
+          : undefined,
+      autoApproveMcpTools: true,
+    });
+    expect(result).toEqual({
+      action: content === undefined ? "decline" : "accept",
+      content: content ?? null,
+      _meta: null,
+    });
+    if (shouldPrompt) {
+      if (!verified) {
+        expect(approvalRequest().allowedDecisions).toEqual(["allow-once", "deny"]);
+      }
       expectApprovalRoundtrip();
-    },
-  );
+    } else {
+      expectNoApproval();
+    }
+  });
 
   it("rejects native plugins without a policy and asks once for an unverified origin", async () => {
     const requestParams = buildCurrentCodexApprovalElicitation({ serverName: "native" }, {});
@@ -795,12 +829,19 @@ describe("Codex app-server elicitation bridge", () => {
       }),
       pluginAppPolicyContext: createPluginAppPolicyContext({ apps: [] }),
       computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+      getActiveMcpToolCall: (server) => ({
+        id: "active",
+        server,
+        tool: "show",
+        arguments: {},
+        pluginId: "computer-use@fixture",
+      }),
     });
 
     expect(result).toEqual({ action: "decline", content: null, _meta: null });
     expectApprovalRoundtrip();
     expect(warnSpy).toHaveBeenCalledWith(
-      "codex MCP approval elicitation approved without a mappable response",
+      "codex MCP approval elicitation has no mappable response",
       expect.objectContaining({
         fields: ["appName"],
         outcome: "approved-once",
