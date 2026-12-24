@@ -18,6 +18,9 @@ export function formatHostDesktopStatus(status?: HostDesktopStatus): string {
           ? "managed · runtime state unavailable"
           : `managed · ${status.managedState === "not-started" ? "not started" : "starting"}`;
   }
+  if (status.security === "paired-native") {
+    return `native · ${status.state === "unprobed" ? "not checked" : status.state}`;
+  }
   return `${status.state} · 127.0.0.1:${status.port}${status.security ? ` · security ${status.security}` : ""}`;
 }
 

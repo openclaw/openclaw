@@ -36,6 +36,12 @@ export type HostDesktopAcquireResult = {
 
 export type HostDesktopStatus =
   | { enabled: false; state: "disabled"; port: number }
+  | {
+      enabled: true;
+      state: "attached" | "unavailable" | "unprobed";
+      security: "paired-native";
+      port?: never;
+    }
   | { enabled: true; state: "attached"; port: number; security: string }
   | { enabled: true; state: "unavailable"; port: number; security?: string }
   | {
@@ -116,29 +122,40 @@ type HostDesktopProbeAuthority = {
   signal?: AbortSignal;
 };
 
+function allowsNativeDesktop(config?: DesktopHostConfig): boolean {
+  return (
+    config?.native === true &&
+    config.managed !== true &&
+    config.port === undefined &&
+    config.passwordFile === undefined
+  );
+}
+
+function implicitVncRefused(probe: RfbProbeResult): boolean {
+  return probe.kind === "unreachable" && probe.connectionRefused === true;
+}
+
+function nativeDesktopStatus(provider?: { available: boolean; error?: string }): HostDesktopStatus {
+  return {
+    enabled: true,
+    state: provider?.available ? "attached" : provider?.error ? "unavailable" : "unprobed",
+    security: "paired-native",
+  };
+}
+
 export async function inspectHostDesktop(
   params: HostDesktopInspectionParams,
   authority?: HostDesktopProbeAuthority,
   preparedProbe?: RfbProbeResult,
 ): Promise<HostDesktopInspection> {
-  if (params.config?.enabled !== true) {
-    return {
-      status: {
-        enabled: false,
-        state: "disabled",
-        port: params.config?.port ?? DEFAULT_HOST_DESKTOP_PORT,
-      },
-      detail: "disabled; enable the Desktop lab with desktop.host.enabled=true",
-    };
-  }
-  return inspectConfiguredHostDesktop(params, true, authority, preparedProbe);
+  return inspectConfiguredHostDesktop(params, "standalone", authority, preparedProbe);
 }
 
 export async function inspectHostDesktopSetup(
   params: Omit<HostDesktopInspectionParams, "managedDesktop">,
   preparedProbe?: RfbProbeResult,
 ): Promise<NonNullable<EnvironmentSummary["desktopSetup"]>> {
-  const inspection = await inspectConfiguredHostDesktop(params, false, undefined, preparedProbe);
+  const inspection = await inspectConfiguredHostDesktop(params, "setup", undefined, preparedProbe);
   if (inspection.status.state === "attached") {
     return { state: "ready" };
   }
@@ -179,16 +196,25 @@ async function readConfiguredVncPassword(
 
 async function inspectConfiguredHostDesktop(
   params: HostDesktopInspectionParams,
-  authenticate: boolean,
+  mode: "standalone" | "setup" | "vnc",
   authority?: HostDesktopProbeAuthority,
   preparedProbe?: RfbProbeResult,
 ): Promise<HostDesktopInspection> {
+  if (mode !== "setup" && params.config?.enabled !== true) {
+    return {
+      status: {
+        enabled: false,
+        state: "disabled",
+        port: params.config?.port ?? DEFAULT_HOST_DESKTOP_PORT,
+      },
+      detail: "disabled; enable the Desktop lab with desktop.host.enabled=true",
+    };
+  }
   const port = params.config?.port ?? DEFAULT_HOST_DESKTOP_PORT;
   const platform = params.platform ?? process.platform;
   authority?.assertCurrent?.();
-  const configuredPassword = authenticate
-    ? await readConfiguredVncPassword(params.config?.passwordFile)
-    : {};
+  const configuredPassword =
+    mode !== "setup" ? await readConfiguredVncPassword(params.config?.passwordFile) : {};
   authority?.assertCurrent?.();
   const probe =
     preparedProbe ??
@@ -200,6 +226,12 @@ async function inspectConfiguredHostDesktop(
       assertCurrent: authority?.assertCurrent,
       ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
     }));
+  if (mode === "standalone" && allowsNativeDesktop(params.config) && implicitVncRefused(probe)) {
+    return {
+      status: nativeDesktopStatus(),
+      detail: "native sharing enabled. Check provider availability on the running Gateway.",
+    };
+  }
   const unavailable = (
     detail: string,
     unavailableReason: NonNullable<HostDesktopInspection["unavailableReason"]>,
@@ -352,12 +384,13 @@ export function createHostDesktopSource(params: {
         }
       : undefined,
     inspect: (authority?: HostDesktopProbeAuthority, preparedProbe?: RfbProbeResult) =>
-      inspectHostDesktop(
+      inspectConfiguredHostDesktop(
         {
           config: params.config,
           platform,
           managedDesktop,
         },
+        "vnc",
         authority,
         preparedProbe,
       ),
@@ -498,13 +531,7 @@ export function createHostDesktopService(params: {
     }
   };
   const nativeComputerStatus = async (config: DesktopHostConfig | undefined) => {
-    if (
-      !params.openComputer ||
-      config?.native !== true ||
-      config.managed === true ||
-      config?.port !== undefined ||
-      config?.passwordFile !== undefined
-    ) {
+    if (!params.openComputer || !allowsNativeDesktop(config)) {
       return undefined;
     }
     const status = params.computerStatus
@@ -529,9 +556,7 @@ export function createHostDesktopService(params: {
       assertCurrent: authority?.assertCurrent,
     });
     authority?.assertCurrent?.();
-    return probe.kind === "unreachable" && probe.connectionRefused === true
-      ? { native, probe: undefined }
-      : { native: undefined, probe };
+    return implicitVncRefused(probe) ? { native, probe: undefined } : { native: undefined, probe };
   };
   const observeNative = async (
     runtime: HostDesktopRuntime,
@@ -765,12 +790,7 @@ export function createHostDesktopService(params: {
       });
       if (native) {
         assertCurrent(runtime);
-        return {
-          enabled: true as const,
-          state: native.available ? ("attached" as const) : ("unavailable" as const),
-          port: DEFAULT_HOST_DESKTOP_PORT,
-          security: "paired-native",
-        };
+        return nativeDesktopStatus(native);
       }
       return (
         await runtime.source.inspect(

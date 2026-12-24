@@ -752,15 +752,40 @@ describe("provider-owned Gateway desktop", () => {
   });
 });
 
+it("only reports unprobed native sharing for an opted-in, refused implicit VNC port", async () => {
+  const probe = unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
+  const inspect = (config: DesktopHostConfig) =>
+    inspectHostDesktop({ config: { enabled: true, ...config } });
+  expect((await inspect({ native: true })).status).toEqual({
+    enabled: true,
+    state: "unprobed",
+    security: "paired-native",
+  });
+  expect((await inspect({})).unavailableReason).toBe("not-listening");
+  expect((await inspect({ native: true, port: 5900 })).unavailableReason).toBe("not-listening");
+  probe.mockResolvedValue({ kind: "timeout" });
+  expect((await inspect({ native: true })).status).toMatchObject({
+    state: "unavailable",
+    port: 5900,
+  });
+  probe.mockResolvedValue({ kind: "rfb", securityTypes: [2] });
+  expect((await inspect({ native: true })).status).toMatchObject({
+    state: "attached",
+    security: "VncAuth",
+    port: 5900,
+  });
+  expect(probe).toHaveBeenCalledTimes(5);
+});
+
 it("projects native setup eligibility passively without starting capture or granting access", async () => {
   const registry = createDesktopSessionRegistry();
   cleanups.push(() => registry.stopAll());
   const probe = unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
-  const readiness: { error?: string } = {};
+  const readiness: { available: boolean; error?: string } = { available: false };
   let config: DesktopHostConfig = { enabled: false, native: true };
   const computerStatus = vi.fn(async (_options?: { probe?: boolean }) => ({
     configured: true,
-    available: false,
+    available: readiness.available,
     error: readiness.error,
   }));
   const openComputer = vi.fn(async () => {
@@ -783,7 +808,23 @@ it("projects native setup eligibility passively without starting capture or gran
   expect(openComputer).not.toHaveBeenCalled();
   await expect(service.observe({ control: false })).rejects.toThrow("disabled");
   config = { enabled: true, native: true };
-  expect(await service.status()).toMatchObject({ state: "unavailable", security: "paired-native" });
+  expect(await service.status()).toEqual({
+    enabled: true,
+    state: "unavailable",
+    security: "paired-native",
+  });
+  delete readiness.error;
+  expect(await service.status()).toEqual({
+    enabled: true,
+    state: "unprobed",
+    security: "paired-native",
+  });
+  readiness.available = true;
+  expect(await service.status()).toEqual({
+    enabled: true,
+    state: "attached",
+    security: "paired-native",
+  });
   expect(computerStatus.mock.calls.every(([options]) => options?.probe === false)).toBe(true);
   expect(openComputer).not.toHaveBeenCalled();
 });
@@ -813,4 +854,6 @@ it("retains implicit external VNC when no native provider is configured", async 
   expect(probe).toHaveBeenCalledWith(expect.objectContaining({ host: "127.0.0.1", port: 5900 }));
   expect(openComputer).not.toHaveBeenCalled();
   expect(computerStatus).toHaveBeenCalledExactlyOnceWith({ probe: false });
+  probe.mockResolvedValue({ kind: "unreachable", connectionRefused: true });
+  expect(await service.status()).toEqual({ enabled: true, state: "unavailable", port: 5900 });
 });
