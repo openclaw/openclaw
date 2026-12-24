@@ -29,6 +29,8 @@ export type ResolvePreferredOpenClawTmpDirOptions = {
   warn?: (message: string) => void;
 };
 
+export class UnsafeTempDirectoryError extends Error {}
+
 type ResolveSecureTempRoot =
   typeof import("@openclaw/fs-safe/secure-temp-root").resolveSecureTempRoot;
 
@@ -89,7 +91,7 @@ function assertSafeTempAncestors(
     const stat = lstat(directory);
     if (stat.mode !== undefined && (stat.mode & 0o022) !== 0 && (stat.mode & 0o1000) === 0) {
       const quoted = `'${directory.replaceAll("'", "'\\''")}'`;
-      throw new Error(
+      throw new UnsafeTempDirectoryError(
         `Temp workspace ancestor ${JSON.stringify(directory)} is group/world writable without sticky protection; have its owner run chmod +t ${quoted} for a shared temp directory or chmod go-w ${quoted} for a private ancestor.`,
       );
     }
@@ -137,7 +139,8 @@ export function resolvePreferredOpenClawTmpDir(
     );
     return fallbackRoot;
   } catch (error) {
-    throw new Error(
+    const Failure = rejected instanceof UnsafeTempDirectoryError ? UnsafeTempDirectoryError : Error;
+    throw new Failure(
       `No safe OpenClaw temp root is available. Default root: ${String(rejected)} State fallback ${JSON.stringify(stateDir)}: ${String(error)}`,
       { cause: error },
     );
