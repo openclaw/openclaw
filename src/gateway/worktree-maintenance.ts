@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   listAgentEntries,
@@ -7,6 +9,8 @@ import {
   tryResolveLegacyCompatibilityAgentId,
   tryResolveLegacyDataOwnerAgentId,
 } from "../agents/agent-scope-config.js";
+import { listActiveExecOutputPaths } from "../agents/bash-process-registry.js";
+import { spillRootName } from "../agents/sessions/tools/private-temp-file.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { createWorktreeGcStallMonitor } from "../agents/worktrees/gc-result.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
@@ -30,6 +34,7 @@ import {
   createBtrfsReservationProbe,
   createHostIoPressureProbe,
 } from "../infra/host-io-pressure.js";
+import { cleanSavedOutput } from "../infra/saved-output-cleanup.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
@@ -51,6 +56,16 @@ export class WorktreeCleanupRetryConflictError extends Error {
       `Worktree cleanup job ${jobId} does not retry deferred worktrees. Wait for it to finish, then run openclaw worktrees gc --retry-deferred again.`,
     );
   }
+}
+
+function listRunningOutput(): ReadonlySet<string> {
+  const root = tmpdir();
+  return new Set(
+    listActiveExecOutputPaths().map((file) => {
+      const name = path.relative(root, file);
+      return name.includes(path.sep) ? path.dirname(name) : name;
+    }),
+  );
 }
 
 type MaintenanceRequest = { jobId?: string; retryDeferred?: boolean };
@@ -379,20 +394,23 @@ export function startWorktreeMaintenance(params: {
                     }
                   };
                   assertScratchCurrent();
+                  const pacing = {
+                    now: scheduler.now(),
+                    assertCurrent: assertScratchCurrent,
+                    pause: async (milliseconds: number) => {
+                      assertBetweenRemovals();
+                      await pause(milliseconds, suspension.signal);
+                      assertBetweenRemovals();
+                      await updateStoragePressure();
+                    },
+                    signal: scheduler.signal,
+                  };
                   const scratch = await prepareScratchMaintenanceTargets(config);
                   try {
                     current.scratch = await cleanScratch({
+                      ...pacing,
                       targets: scratch.targets,
-                      now: scheduler.now(),
-                      assertCurrent: assertScratchCurrent,
-                      pause: async (milliseconds) => {
-                        assertBetweenRemovals();
-                        await pause(milliseconds, suspension.signal);
-                        assertBetweenRemovals();
-                        await updateStoragePressure();
-                      },
                       cursor: scratchCursor,
-                      signal: scheduler.signal,
                       onProgress: (progress) => {
                         current.scratch = progress;
                       },
@@ -400,6 +418,13 @@ export function startWorktreeMaintenance(params: {
                   } finally {
                     scratch.release();
                   }
+                  await cleanSavedOutput({
+                    ...pacing,
+                    root: tmpdir(),
+                    directory: spillRootName(),
+                    listRunning: listRunningOutput,
+                    result: current.scratch,
+                  });
                 } catch (error) {
                   assertCurrent();
                   if (error === scratchDeferred) {

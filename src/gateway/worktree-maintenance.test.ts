@@ -5,7 +5,11 @@ import { Value } from "typebox/value";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorktreesGcResultSchema } from "../../packages/gateway-protocol/src/schema/worktrees.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { addSession } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import { openPrivateTempFileStream } from "../agents/sessions/tools/private-temp-file.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
@@ -138,6 +142,95 @@ it("reports scratch progress and deferrals before GC and preserves completed rem
     await dirs.cleanup();
   }
 });
+
+it.runIf(process.platform !== "win32")(
+  "expires saved command output after 7 idle days, but never a running command's",
+  async () => {
+    const dirs = createTrackedTempDirs();
+    try {
+      const root = await fs.realpath(await dirs.make("worktree-maintenance-output-"));
+      vi.stubEnv("TMPDIR", root);
+      const now = 1_800_000_000_000;
+      const day = 24 * 60 * 60 * 1000;
+      const age = (file: string, days: number) =>
+        fs.utimes(file, (now - days * day) / 1000, (now - days * day) / 1000);
+      const output = path.join(root, `openclaw-tool-output-${process.getuid!()}`);
+      const chat = async (id: string, fileDays: number[], folderDays: number) => {
+        const folder = path.join(output, id.repeat(32));
+        await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+        for (const [index, days] of fileDays.entries()) {
+          const file = path.join(folder, `openclaw-exec-${String(index).padStart(16, "0")}.log`);
+          await fs.writeFile(file, "proof");
+          await age(file, days);
+        }
+        await age(folder, folderDays);
+        return folder;
+      };
+      const loose = async (name: string, days: number) => {
+        const file = path.join(root, name);
+        await fs.writeFile(file, "proof");
+        await age(file, days);
+        return file;
+      };
+      const expired = [
+        await chat(
+          "a",
+          Array.from({ length: 300 }, () => 8),
+          8,
+        ),
+        await chat("b", [], 8),
+      ];
+      for (let index = 0; index < 140; index++) {
+        expired.push(await loose(`openclaw-exec-${index.toString(16).padStart(16, "a")}.log`, 8));
+      }
+      const kept = [
+        await chat("c", [8], 1),
+        await chat("d", [8, 6], 8),
+        await loose("openclaw-exec-fedcba9876543210.log", 6),
+        await loose("openclaw-exec-notes.log", 30),
+        await loose("another-program.log", 30),
+      ];
+      for (const owner of [undefined, { agentId: "main", sessionId: "quiet" }]) {
+        const stream = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+        await stream.close();
+        await age(stream.path, 30);
+        await age(path.dirname(stream.path), 30);
+        addSession(
+          Object.assign(createProcessSessionFixture({ id: stream.path }), { outputFile: stream }),
+        );
+        kept.push(stream.path);
+      }
+      await using fixture = maintenanceFixture();
+      fixture.clock.setTime(now);
+      fixture.start().request();
+      const running = fixture.run();
+      await vi.waitFor(
+        async () => {
+          await fixture.clock.advanceBy(100);
+          expect(fixture.onComplete).toHaveBeenCalled();
+        },
+        { timeout: 20_000 },
+      );
+      await running;
+      for (const file of expired) {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      for (const file of kept) {
+        await expect(fs.stat(file)).resolves.toBeDefined();
+      }
+      expect(fixture.onComplete.mock.calls[0]![0].scratch).toMatchObject({
+        entriesRemoved: 142,
+        filesRemoved: 440,
+        skippedLive: 2,
+        errors: [],
+      });
+    } finally {
+      resetProcessRegistryForTests();
+      vi.unstubAllEnvs();
+      await dirs.cleanup();
+    }
+  },
+);
 
 it("reports counted scratch deferrals with a bounded sample only in the completion summary", async () => {
   vi.mocked(prepareScratchMaintenanceTargets).mockResolvedValueOnce({

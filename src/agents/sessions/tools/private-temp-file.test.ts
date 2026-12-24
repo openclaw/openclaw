@@ -1,8 +1,19 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.async.js";
 import { createCoreCodingTools } from "../../core-coding-tools.js";
 import {
   resolveOwnSpillFile,
@@ -23,7 +34,7 @@ function freshOwner() {
   return { agentId: "spill-test", sessionId: randomUUID() };
 }
 
-async function workspaceTools(spillOwner = freshOwner()) {
+async function workspaceTools(spillOwner = freshOwner(), workspaceOnly = true) {
   const root = await mkdtemp(path.join(tmpdir(), "spill-workspace-"));
   cleanupPaths.push(root);
   return createCoreCodingTools({
@@ -31,7 +42,7 @@ async function workspaceTools(spillOwner = freshOwner()) {
     containmentRoot: root,
     includeBaseCodingTools: true,
     shellTools: "patch-only",
-    workspaceOnly: true,
+    workspaceOnly,
     readOnly: false,
     applyPatchEnabled: true,
     applyPatchWorkspaceOnly: true,
@@ -110,6 +121,33 @@ describe("session-owned spill reads", () => {
     await rm(file);
     await mkdir(file);
     await expect(read.execute("directory", { path: file })).rejects.toThrow(/(root|workspace)/iu);
+  });
+
+  it.each([true, false])("says a removed file expired (workspaceOnly: %s)", async (only) => {
+    const owner = freshOwner();
+    const read = (await workspaceTools(owner, only)).find((tool) => tool.name === "read")!;
+    const file = await spill(owner);
+    await rm(path.dirname(file), { recursive: true });
+    await expect(read.execute("expired", { path: file })).rejects.toThrow(
+      `Saved output expired: ${file}.`,
+    );
+    await expect(
+      read.execute("missing", { path: path.join(path.dirname(file), "notes.log") }),
+    ).rejects.not.toThrow(/expired/u);
+  });
+
+  it("marks a chat's folder active when a run prepares its tools", async () => {
+    const owner = freshOwner();
+    const folder = path.dirname(await spill(owner));
+    const workspace = await mkdtemp(path.join(tmpdir(), "spill-workspace-"));
+    cleanupPaths.push(workspace);
+    await utimes(folder, 1, 1);
+    await createOpenClawCodingToolsInternalAsync({
+      config: { plugins: { enabled: false } },
+      workspaceDir: workspace,
+      ...owner,
+    });
+    await vi.waitFor(async () => expect((await stat(folder)).mtimeMs).toBeGreaterThan(1_000));
   });
 
   it("allows aliases of exactly the issued file, not its neighbour", async () => {

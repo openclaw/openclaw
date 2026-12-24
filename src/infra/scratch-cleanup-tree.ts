@@ -24,7 +24,7 @@ export type ScratchTreeResult = {
 };
 export const SCRATCH_MAX_ENTRIES = 2_000_000;
 export const SCRATCH_DELETE_BATCH_SIZE = 128;
-const SCRATCH_INSPECT_BATCH_SIZE = 4096;
+export const SCRATCH_INSPECT_BATCH_SIZE = 4096;
 
 export function isScratchInspectionCheckpoint(scanned: number) {
   return scanned % SCRATCH_INSPECT_BATCH_SIZE === 0;

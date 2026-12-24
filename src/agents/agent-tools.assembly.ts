@@ -66,6 +66,7 @@ import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
+import { markSpillOwnerActive } from "./sessions/tools/private-temp-file.js";
 import { subagentAttachmentRootForRun } from "./subagents/subagent-attachment-paths.js";
 import { applySwarmCollectorToolContract } from "./subagents/swarm/swarm-collector-capability.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
@@ -126,6 +127,9 @@ export function* assembleOpenClawCodingTools(
     (executionAgentId && options?.sessionId
       ? { agentId: executionAgentId, sessionId: options.sessionId }
       : undefined);
+  if (spillOwner) {
+    void markSpillOwnerActive(spillOwner);
+  }
   const attachmentReadRoot = subagentAttachmentRootForRun(executionAgentId, executionSessionKey);
 
   const toolSearchConfig = options?.toolSearchConfig
