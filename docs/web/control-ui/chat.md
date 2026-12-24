@@ -165,7 +165,7 @@ Later requests may omit older clips. Unconfirmed clips remain playable but won�
 
 ### Voice dictation
 
-Can’t send audio? **Dictation** needs browser support, microphone permission and a working Gateway transcription provider. Choose **Set up dictation** if prompted. Select **+ → Microphone options**. Click the microphone to start, again for editable text. **Escape** discards it. Mobile browsers may interrupt background recording.
+For text instead of clips, disable **Audio recordings**. Dictation requires browser support, microphone permission and Gateway transcription. Choose **Set up dictation** if prompted. Select input beside the microphone (mobile: **+ → Microphone options**). Tap the microphone to start, again for editable text. **Escape** cancels. Backgrounding may interrupt capture.
 
 For possible recovery, reopen an eligible existing non-Incognito chat within 30 minutes using the same browser and account. Gateway restarts erase recoverable dictation.
 
