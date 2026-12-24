@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, Loading, Show, createMemo, isPending } from "solid-js";
+import { Errored, Loading, Show, createMemo, createSignal, isPending, onSettled } from "solid-js";
 import { isKnownCoreToolId } from "../../../../src/agents/tool-catalog.js";
 import { createToolPolicyMatcher } from "../../../../src/agents/tool-policy-match.js";
 import { normalizeToolPolicyName } from "../../../../src/agents/tool-policy-shared.js";
@@ -397,15 +397,24 @@ function PluginOverview(props: DetailProps): JSX.Element {
         previous.packageName === next.packageName,
     },
   );
+  // Keep an already painted description ahead of newly discovered examples.
+  const [summaryShown, setSummaryShown] = createSignal(false);
+  onSettled(() => {
+    const frame = requestAnimationFrame(() => setSummaryShown(true));
+    return () => cancelAnimationFrame(frame);
+  });
   // Only examples available at first inspection can precede local documentation.
   const firstInspection = createMemo(
     () => ({
       owner: layout(),
       inspected: Boolean(props.inspection),
       examples: Boolean(props.prompts?.length),
+      afterSummary: layout().earlySummary && summaryShown(),
     }),
     { equals: (previous, next) => previous.owner === next.owner && previous.inspected },
   );
+  const leadingExamples = () =>
+    layout().examples || (firstInspection().examples && !firstInspection().afterSummary ? 1 : 0);
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const installedCatalogFallback = () =>
@@ -569,11 +578,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
         recommendations={
           recoveryLayout() ? (
             <>
-              <Show when={layout().examples || firstInspection().examples}>
+              <Show when={leadingExamples()}>
                 {/* Size from inventory, never from a later replacement list. */}
                 <div
                   style={{
-                    "block-size": `${2 + 6 * Math.min(3, layout().examples || 1)}rem`,
+                    "block-size": `${2 + 6 * Math.min(3, leadingExamples())}rem`,
                     "overflow-y": "auto",
                   }}
                 >
@@ -592,6 +601,9 @@ function PluginOverview(props: DetailProps): JSX.Element {
         }
         afterPanel={
           <Show when={recoveryLayout()}>
+            <Show when={!leadingExamples() && firstInspection().examples}>
+              <div style={{ "block-size": "8rem", "overflow-y": "auto" }}>{renderExamples()}</div>
+            </Show>
             <Show when={!layout().earlySummary}>
               <div style={{ "block-size": "4.5rem", "overflow-y": "auto" }}>{renderSummary()}</div>
             </Show>

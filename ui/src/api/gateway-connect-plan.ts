@@ -297,6 +297,7 @@ export async function buildBrowserGatewayConnectPlan({
           "agent-kind",
           "approvals",
           "approval-review-evidence",
+          "plugin-clawhub-release",
           "template-greeting-pending",
           "template-scripts",
           "terminal-offset-seq",

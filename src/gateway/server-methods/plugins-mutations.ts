@@ -35,6 +35,7 @@ import {
 import { uninstallManagedPlugin } from "../../plugins/management-uninstall.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
 import { isFirstRunWelcomeSessionKey } from "../first-run-welcome-session.js";
+import { pluginForClient } from "./plugin-release-fields.js";
 import { pluginLifecycleError } from "./plugins-lifecycle-error.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
@@ -139,7 +140,14 @@ function lifecycleHandler<T>(
           ok: true,
           restartRequired,
           runtime,
-          ...(plugin ? { plugin: { ...plugin, catalogId: pluginCatalogId(plugin) } } : {}),
+          ...(plugin
+            ? {
+                plugin: {
+                  ...pluginForClient(plugin, client?.connect.caps),
+                  catalogId: pluginCatalogId(plugin),
+                },
+              }
+            : {}),
           ...(pluginId ? { pluginId } : {}),
           ...(pluginIds ? { pluginIds } : {}),
           ...(removed ? { removed } : {}),

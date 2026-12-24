@@ -870,6 +870,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     }
   });
   it.each([
+    [400, "first example"],
+    [1280, "first example"],
     [400, "no examples at inspection"],
     [1280, "no examples at inspection"],
     [400, "saved"],
@@ -884,16 +886,17 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
     async (width, examples) => {
       const context = await newContext({ width, height: 1400 });
       const page = await context.newPage();
+      const firstExample = examples === "first example";
       const saved = examples === "saved" ? [prompts[1]] : [];
-      const published = examples === "recovered" ? [prompts[1]] : saved;
+      const published = firstExample || examples === "recovered" ? [prompts[1]] : saved;
       const plugin =
-        examples === "recovered"
+        firstExample || examples === "recovered"
           ? { ...installed, recommendedPrompts: undefined, clawhubFamily: "bundle-plugin" as const }
           : cachedInstalled(saved);
       const remote = publishedRelease(plugin.version, published);
       const inspection = {
         ...calendarInspection,
-        plugin,
+        plugin: firstExample ? cachedInstalled(published) : plugin,
         overview: { readme: "# Local guide\n\nChoose a shared calendar to plan your week." },
       };
       const gateway = await installMockGateway(page, {
@@ -930,7 +933,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       try {
         await page.goto(new URL("/new", server.baseUrl).href);
         await waitForControlUiRoute(page, { routeId: "new-session" });
-        const holdInspection = examples === "no examples at inspection";
+        const holdInspection = firstExample || examples === "no examples at inspection";
         if (holdInspection) {
           await gateway.deferNext("plugins.inspect");
         }
@@ -983,7 +986,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
           };
         };
         const before = await measure("pending");
-        expect(await recommendation(page).count()).toBe(saved.length);
+        expect(await recommendation(page).count()).toBe(firstExample ? 1 : saved.length);
         if (examples === "recovered") {
           await gateway.setMethodResponse("plugins.inspect", {
             ...inspection,
