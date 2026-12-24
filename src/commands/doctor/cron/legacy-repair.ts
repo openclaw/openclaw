@@ -51,7 +51,7 @@ import {
   type LegacyCronRepairState,
   type LegacyCronStoreRepairParams,
 } from "./legacy-repair-plan.js";
-import { cronPartitionRepair } from "./partition-repair.js";
+import { cronPartitionRepair, formatDoctorCronError } from "./partition-repair.js";
 import { archiveLegacyCronFile } from "./quarantine-archive.js";
 import { mergeRuntimeEntryIntoConfigJob } from "./repair-plan.js";
 import {
@@ -449,7 +449,7 @@ export async function collectCronCodexRuntimePolicyTargetsReadOnly(params: {
     return {
       targets: [],
       warnings: [
-        `Failed reading cron storage at ${shortenHomePath(storePath)} while planning Codex model migration: ${errorMessage(err)}`,
+        `Failed reading cron storage at ${shortenHomePath(storePath)} while planning Codex model migration: ${formatDoctorCronError(err)}`,
       ],
     };
   }
@@ -552,7 +552,7 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
     return {
       changes: [],
       warnings: [
-        `Failed reading cron storage at ${shortenHomePath(storePath)} while committing Codex model migration: ${errorMessage(err)}`,
+        `Failed reading cron storage at ${shortenHomePath(storePath)} while committing Codex model migration: ${formatDoctorCronError(err)}`,
       ],
     };
   }

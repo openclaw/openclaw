@@ -586,6 +586,7 @@ export async function runCli(
   argv: string[] = process.argv,
   options: {
     additionalStartupTrace?: ReturnType<typeof createGatewayDispatchStartupTrace>;
+    explicitProfile?: string | null;
     retainConsoleRoutingUntilProcessExit?: boolean;
     runtimeRecoveryEnv?: NodeJS.ProcessEnv;
   } = {},
@@ -607,9 +608,15 @@ export async function runCli(
           const serviceInstallation: GatewayServiceInstallationContext = {};
           let gatewayCleanup: "drained" | "retained" | undefined;
           try {
+            const earlyProfile = parseCliProfileArgs(originalArgv);
+            const profile = earlyProfile.ok ? earlyProfile.profile : null;
+            const explicitProfile = profile ?? options.explicitProfile;
+            if (profile) {
+              applyCliProfileEnv({ profile });
+            }
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withCliStateReadScope(originalInvocation.primary, () =>
+                withCliStateReadScope(originalInvocation.primary, explicitProfile, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -662,6 +669,7 @@ export async function runCli(
 
 async function withCliStateReadScope<T>(
   primary: string | null | undefined,
+  explicitProfile: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
   if (primary === "status") {
@@ -674,7 +682,7 @@ async function withCliStateReadScope<T>(
   const { withSqliteSnapshotReuse } = await import("../infra/sqlite-snapshot-reuse.js");
   if (primary === "doctor") {
     const { withDoctorRecoveryContext } = await import("./doctor-recovery-command.js");
-    return withDoctorRecoveryContext(() => withSqliteSnapshotReuse(run));
+    return withDoctorRecoveryContext(() => withSqliteSnapshotReuse(run), explicitProfile);
   }
   return withSqliteSnapshotReuse(run);
 }
@@ -692,10 +700,6 @@ async function runCliWithPreparedOutputMode(
   },
 ) {
   const startupTrace = createGatewayDispatchStartupTrace(originalArgv, "cli.main");
-  const earlyProfile = parseCliProfileArgs(originalArgv);
-  if (earlyProfile.ok && earlyProfile.profile) {
-    applyCliProfileEnv({ profile: earlyProfile.profile });
-  }
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
   let consoleCaptureInstalled = false;
   const installConsoleCapture = async () => {

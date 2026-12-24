@@ -51,11 +51,14 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(shouldLoadCliDotEnv(true)).toBe(true);
   });
 
-  function doctorHint() {
+  function doctorHint(explicitProfile?: string) {
+    if (explicitProfile) {
+      applyCliProfileEnv({ profile: explicitProfile });
+    }
     return withDoctorRecoveryContext(() => {
       loadCliDotEnv();
       return formatDoctorRecoveryCommand("openclaw doctor --fix", { ...process.env });
-    });
+    }, explicitProfile);
   }
 
   it("keeps the profile unset when the original state's .env selects it", () => {
@@ -77,9 +80,21 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     expect(resolveStateDir()).toBe(path.join(alternate, ".openclaw-work"));
 
     vi.stubEnv("OPENCLAW_HOME", undefined);
-    applyCliProfileEnv({ profile: "work" });
-    expect(doctorHint()).toBe("openclaw --profile work doctor --fix");
+    expect(doctorHint("work")).toBe("openclaw --profile work doctor --fix");
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
+  });
+
+  it("keeps the explicit dev port when dotenv redirects a home-relative state directory", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    vi.stubEnv("OPENCLAW_STATE_DIR", "~/dev-state");
+    vi.stubEnv("OPENCLAW_HOME", undefined);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    const alternate = path.join(root, "alternate");
+    writeHomeFile("dev-state/.env", `OPENCLAW_HOME=${alternate}\n`);
+
+    expect(doctorHint("dev")).toBe("openclaw --profile dev doctor --fix");
+    expect(resolveStateDir()).toBe(path.join(alternate, "dev-state"));
+    expect(resolveGatewayPort({ gateway: { port: 19901 } })).toBe(19001);
   });
 
   it("keeps a blank dev port that blocks the profile's .env override", () => {
@@ -109,8 +124,7 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
 
     expect(doctorHint()).toBe(`openclaw --profile ${profile} doctor --fix`);
     vi.stubEnv(key, undefined);
-    applyCliProfileEnv({ profile });
-    expect(doctorHint()).toBe(`openclaw --profile ${profile} doctor --fix`);
+    expect(doctorHint(profile)).toBe(`openclaw --profile ${profile} doctor --fix`);
     expect(process.env[key]).not.toBe(value);
   });
 

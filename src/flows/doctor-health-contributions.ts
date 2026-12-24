@@ -445,7 +445,8 @@ async function runDoctorHealthContributionList(
         ) {
           throw error;
         }
-        const detail = scrubDoctorErrorMessage(cronPartitionError(error, env)?.message ?? error);
+        const partition = cronPartitionError(error, env);
+        const detail = scrubDoctorErrorMessage(partition?.message ?? error);
         const message = `${contribution.id} run failed: ${detail}`;
         renderStructuredHealthFindings(ctx, [
           {
@@ -454,6 +455,7 @@ async function runDoctorHealthContributionList(
             category: "fix-now",
             message: `Doctor could not complete ${contribution.label}: ${detail}`,
             fixHint:
+              partition?.fixHint ??
               "Resolve the reported inspection failure, then rerun openclaw doctor. This check could not establish its health.",
           },
         ]);

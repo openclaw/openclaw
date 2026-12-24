@@ -59,7 +59,10 @@ import {
   resolveHeartbeatSchedulerSeed,
 } from "./doctor-heartbeat-schedule.js";
 import { collectHeartbeatScratchMigrationFindings } from "./doctor-heartbeat-scratch-migration.js";
-import { collectHeartbeatTaskMigrationFindings } from "./doctor-heartbeat-task-migration.js";
+import {
+  collectHeartbeatTaskMigrationFindings,
+  maybeMigrateHeartbeatTasksToCron,
+} from "./doctor-heartbeat-task-migration.js";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -351,6 +354,12 @@ describe("heartbeat cadence Doctor cutover", () => {
           fixHint:
             "Run openclaw --profile default doctor --fix in an interactive terminal and complete Select the default cron partition. --yes does not choose a partition.",
         }),
+      ]);
+    }
+    for (const migrate of [maybeMigrateHeartbeatCadenceToCron, maybeMigrateHeartbeatTasksToCron]) {
+      const result = await migrate({ cfg: f.cfg, env, shouldRepair: true });
+      expect(result.warnings).toEqual([
+        expect.stringContaining("cron is paused. Run openclaw --profile default doctor --fix "),
       ]);
     }
     expect(await fs.readFile(scratch, "utf8")).toBe(instructions);

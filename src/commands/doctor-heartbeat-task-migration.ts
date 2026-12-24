@@ -45,7 +45,7 @@ import { readLegacyHeartbeatScratch } from "./doctor-heartbeat-task-scratch.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import { noteDoctorMigrationResult } from "./doctor-migration-notes.js";
-import { cronPartitionError } from "./doctor/cron/partition-repair.js";
+import { cronPartitionError, formatDoctorCronError } from "./doctor/cron/partition-repair.js";
 import {
   analyzeLegacyHeartbeatTasks,
   validateHeartbeatTasks,
@@ -264,7 +264,7 @@ async function collectHeartbeatTaskMigrationCandidates(
     } catch (error) {
       inspectionFailed = true;
       warnings.push(
-        `Agent "${agent.agentId}" heartbeat scratch could not be inspected: ${errorMessage(error)}.`,
+        `Agent "${agent.agentId}" heartbeat scratch could not be inspected: ${formatDoctorCronError(error, env)}.`,
       );
       continue;
     }

@@ -250,7 +250,9 @@ async function runEntryMain(): Promise<void> {
       if (!tryHandleRootVersionFastPath(process.argv)) {
         const run = async (finalize?: () => Promise<void>) => {
           const { withCliProcessScope } = await import("./cli/runtime-cleanup-scope.js");
-          return withCliProcessScope(() => runMainOrRootHelp(process.argv, { finalize }));
+          return withCliProcessScope(() =>
+            runMainOrRootHelp(process.argv, { finalize, explicitProfile: parsed.profile }),
+          );
         };
         const managedNodeStatePath = getManagedNodeHostStatePath();
         if (managedNodeStatePath) {
@@ -369,7 +371,7 @@ async function prepareCliFailureHandler(argv: string[], commandStarted: () => bo
 
 export async function runMainOrRootHelp(
   argv: string[],
-  options: { finalize?: () => Promise<void> } = {},
+  options: { finalize?: () => Promise<void>; explicitProfile?: string | null } = {},
 ): Promise<void> {
   let commandStarted = false;
   let failureHandler: Awaited<ReturnType<typeof prepareCliFailureHandler>> | undefined;
@@ -403,6 +405,7 @@ export async function runMainOrRootHelp(
       commandStarted = true;
       await runCli(argv, {
         additionalStartupTrace: gatewayEntryStartupTrace,
+        explicitProfile: options.explicitProfile,
         runtimeRecoveryEnv: inheritedRuntimeEnv,
         retainConsoleRoutingUntilProcessExit: true,
       });

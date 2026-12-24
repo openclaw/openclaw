@@ -11,7 +11,6 @@ import { cloneCronJobForMutation, finalizeUpdatedJob } from "../cron/service/job
 import { publishCronJobsStoreMutation, resolveCronJobsStorePathFromConfig } from "../cron/store.js";
 import { resolveCronStoreKeyInDatabase } from "../cron/store/paths.js";
 import { loadCronRows, upsertCronJobRow } from "../cron/store/row-codec.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { prepareProviderModelPolicySurfaces } from "../plugins/provider-model-routes.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
@@ -45,6 +44,7 @@ import {
 } from "./doctor-heartbeat-task-migration.js";
 import { decideDoctorPendingFromLiveStores } from "./doctor-live-store-pending.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
+import { formatDoctorCronError } from "./doctor/cron/partition-repair.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { migrateHeartbeatVisibility } from "./doctor/shared/channel-legacy-config-migrate.js";
 
@@ -291,7 +291,7 @@ export async function maybeMigrateHeartbeatCadenceToCron(params: {
     note(changes.join("\n"), "Doctor changes");
     return { changes, warnings: [] };
   } catch (error) {
-    const warnings = [formatErrorMessage(error)];
+    const warnings = [formatDoctorCronError(error, params.env)];
     note(warnings.join("\n"), "Doctor warnings");
     return { changes: [], warnings };
   }

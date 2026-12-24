@@ -3,10 +3,14 @@ import { resolveStateDir } from "../config/state-dir.js";
 import { formatRecoveryCommand } from "./command-format.js";
 import { isValidProfileName } from "./profile-name.js";
 
-const recovery = new AsyncLocalStorage<{ profile?: string; profileFromFile?: boolean }>();
+const recovery = new AsyncLocalStorage<{
+  explicitProfile?: string | null;
+  profile?: string;
+  profileFromFile?: boolean;
+}>();
 
-export function withDoctorRecoveryContext<T>(run: () => T): T {
-  return recovery.run({}, run);
+export function withDoctorRecoveryContext<T>(run: () => T, explicitProfile?: string | null): T {
+  return recovery.run({ explicitProfile }, run);
 }
 
 export function recordDoctorDotEnvOverrides(
@@ -14,7 +18,7 @@ export function recordDoctorDotEnvOverrides(
   appliedKeys: readonly string[],
 ): void {
   const current = recovery.getStore();
-  if (!current || appliedKeys.length === 0) {
+  if (!current || current.explicitProfile || appliedKeys.length === 0) {
     return;
   }
   const profile = process.env.OPENCLAW_PROFILE?.trim();

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDoctorConfigSnapshot } from "../commands/doctor-config-snapshot.test-helpers.js";
 import { createAuthProfileImportResult } from "../commands/doctor/auth-profile-repair.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import { readConfigMachineState } from "../state/config-machine-state.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -198,7 +199,6 @@ const mocks = vi.hoisted(() => ({
       typeof value === "object" && value !== null && !Array.isArray(value),
   ),
   shortenHomePath: vi.fn((p: string) => p),
-  formatCliCommand: vi.fn((cmd: string) => cmd),
   findInstalledSystemdGatewayScope: vi.fn<
     (typeof import("../daemon/systemd.js"))["findInstalledSystemdGatewayScope"]
   >(async () => ({
@@ -603,10 +603,6 @@ vi.mock("../utils.js", async (importOriginal) => {
     shortenHomePath: mocks.shortenHomePath,
   };
 });
-
-vi.mock("../cli/command-format.js", () => ({
-  formatCliCommand: mocks.formatCliCommand,
-}));
 
 function requireDoctorContribution(id: string) {
   const contribution = resolveDoctorHealthContributions().find((entry) => entry.id === id);
@@ -1063,6 +1059,31 @@ describe("doctor health contributions", () => {
     await contribution.run(ctx);
 
     expect(invalidatePluginMetadataSnapshot).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the cron partition warning and its next step on the inspected profile", async () => {
+    const ctx = createDoctorContext({ env: { OPENCLAW_PROFILE: "default" } });
+    const contribution = createDoctorHealthContribution(
+      "doctor:state",
+      "State integrity",
+      async () => {
+        throw new CronStoreSelectionRequiredError({
+          status: "unresolved",
+          storePath: "/previous/cron/jobs.json",
+          partitions: [],
+          message: "Run openclaw doctor --fix",
+        });
+      },
+    );
+
+    await runDoctorHealthContributionList(ctx, [contribution]);
+    showDoctorHealthSummary(ctx);
+
+    const repair = "Run openclaw --profile default doctor --fix in an interactive terminal";
+    expect(ctx.runtime.log).toHaveBeenCalledWith(
+      expect.stringContaining(`cron is paused. ${repair}`),
+    );
+    expect(ctx.runtime.log).toHaveBeenCalledWith(expect.stringContaining(`Next step: ${repair}`));
   });
 
   it("commits config migrations before reporting a runtime schema diagnostic failure", async () => {

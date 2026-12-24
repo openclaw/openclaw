@@ -4,6 +4,7 @@ import {
   CRON_PARTITION_SELECTION_PROMPT,
   formatCronPartitionSelectionMessage,
 } from "../../../cron/store/selection-message.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
 
 export function cronPartitionRepair(
   selection: CronStoreSelectionRequiredError["selection"],
@@ -20,4 +21,8 @@ export function cronPartitionError(error: unknown, env: NodeJS.ProcessEnv) {
   return error instanceof CronStoreSelectionRequiredError
     ? cronPartitionRepair(error.selection, env)
     : undefined;
+}
+
+export function formatDoctorCronError(error: unknown, env: NodeJS.ProcessEnv = process.env) {
+  return cronPartitionError(error, env)?.message ?? formatErrorMessage(error);
 }

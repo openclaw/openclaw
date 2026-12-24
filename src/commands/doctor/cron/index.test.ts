@@ -35,7 +35,11 @@ import { createDoctorPrompter } from "../../doctor-prompter.js";
 import { inspectDoctorModelReferences } from "../shared/model-reference-inventory.js";
 import { readCronStoreSelectionForDoctor } from "./default-store-selection.js";
 import { collectLegacyCronStoreHealthFindings, maybeRepairLegacyCronStore } from "./index.js";
-import { repairLegacyCronStoreWithoutPrompt } from "./legacy-repair.js";
+import {
+  collectCronCodexRuntimePolicyTargetsReadOnly,
+  repairCronCodexModelRefsAfterConfigWrite,
+  repairLegacyCronStoreWithoutPrompt,
+} from "./legacy-repair.js";
 import { inspectCronJobsForDoctor } from "./store-repair.js";
 
 type StoredJob = Record<string, unknown>;
@@ -1082,8 +1086,13 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   await expect(resolveCronStoreKeyAsync(storePath)).rejects.toThrow(
     "Run openclaw doctor --fix in an interactive terminal",
   );
-  const preflight = await repairLegacyCronStoreWithoutPrompt({ cfg: {} });
-  expect(preflight.warnings[0]).toContain("Run openclaw --profile work doctor --fix ");
+  for (const result of [
+    await repairLegacyCronStoreWithoutPrompt({ cfg: {} }),
+    await collectCronCodexRuntimePolicyTargetsReadOnly({ cfg: {} }),
+    await repairCronCodexModelRefsAfterConfigWrite({ cfg: {}, migrateCodexModelRefs: true }),
+  ]) {
+    expect(result.warnings[0]).toContain("Run openclaw --profile work doctor --fix ");
+  }
   const inventory = await inspectDoctorModelReferences({
     cfg: {},
     env: { ...process.env, OPENCLAW_PROFILE: "default" },
