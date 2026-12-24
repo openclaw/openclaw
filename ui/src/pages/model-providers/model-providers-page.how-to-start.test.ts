@@ -186,6 +186,7 @@ it.each([
     name,
     available: true,
     recommended,
+    agentRuntime: { id: "openclaw", source: "model" },
   });
   let signedIn = false;
   request.mockImplementation(async (method, ...args) =>
@@ -220,7 +221,10 @@ it.each([
     startChat()!.click();
     await waitForSolid(() =>
       expect(create).toHaveBeenCalledWith(
-        { agentId: "writer", model: "example/free" },
+        // With a fixed runtime the Gateway only accepts the full catalog ID.
+        listed
+          ? { agentId: "writer", model: "example/example/free", agentRuntime: "openclaw" }
+          : { agentId: "writer", model: "example/free" },
         { signal: expect.any(AbortSignal) },
       ),
     );

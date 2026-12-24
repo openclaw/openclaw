@@ -751,8 +751,11 @@ describe("setup activation credentials and configuration", () => {
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
   });
 
-  it("saves no free sign-in that a later setup could not tell from an ordinary one", async () => {
-    const setup = await fixture({ onboardingFree: true, subscription: true });
+  it.each([
+    ["returns another credential type", { subscription: true }],
+    ["returns no account", { profiles: [] }],
+  ])("refuses a free sign-in that %s", async (_case, options) => {
+    const setup = await fixture({ onboardingFree: true, ...options });
     expect(await setup.activate()).toMatchObject({
       ok: false,
       error: expect.stringContaining("must return an API key"),

@@ -234,8 +234,8 @@ async function stagePreparedCandidate(
       error: `${params.provider?.label ?? ref.provider} did not return credentials for "${modelRef}".`,
     };
   }
-  if (params.choice?.onboardingFree && profile && params.credentialState === "new") {
-    if (profile.credential.type !== "api_key") {
+  if (params.choice?.onboardingFree && params.credentialState === "new") {
+    if (profile?.credential.type !== "api_key") {
       // Only API keys carry the entry that keeps a later setup on the free model.
       return { error: `${params.choice.choiceLabel} must return an API key to start free.` };
     }
