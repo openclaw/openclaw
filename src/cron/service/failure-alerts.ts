@@ -401,7 +401,7 @@ const ADDRESS_TOPIC = /:(?:(?:direct-)?topic:)?\d+$/i;
 
 function readNumericChat({ to = "" }: AlertRoute) {
   const chat = stripPrefixes(to, ["telegram", "tg", "group"]).replace(ADDRESS_TOPIC, "");
-  return /^-?\d+$/.test(chat) ? chat : undefined;
+  return /^-?[1-9]\d*$/.test(chat) ? chat : undefined;
 }
 
 /** One chat can have several names, so only channels and numeric IDs prove that it changed. */
@@ -450,7 +450,7 @@ export function prepareDeclaredFailureAlert(
     const { threadId: _, ...failureAlert } = original;
     const defaults = resolveReportDefaults(state, announcement);
     const report = resolveCronDeliveryPlan(announcement, defaults);
-    // Retargeting below drops an account of another channel, so look up the topic without it.
+    // The alert after retargeting below, which also drops an account of another channel.
     const settled = { ...failureAlert };
     clearRetargetedCronDeliveryAccount(settled, {}, oldAlert, newAlert, true);
     const ownTopic = resolveFailureAlert(state, {
@@ -468,7 +468,7 @@ export function prepareDeclaredFailureAlert(
         !sameFailureAlertRecipient(report, newAlert)) &&
       // Without any route of its own, an owned alert would become an owner repair.
       (!hasFailureRepairOwner(next) ||
-        hasJobFailureDestination({ ...next, failureAlert }, "announce"))
+        hasJobFailureDestination({ ...next, failureAlert: settled }, "announce"))
     ) {
       candidate.failureAlert = failureAlert;
     }
