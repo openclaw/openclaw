@@ -1,14 +1,22 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope.js";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../../cron/agent-id.js";
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
+import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { prepareUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { assertValidCronUpdatePatch, captureCronCreatorSession } from "./cron-input-validation.js";
 import { createHistoryJob } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
@@ -125,3 +133,64 @@ it.each([false, true])(
     });
   },
 );
+
+it("tells operators how to select an agent when a new job has no owner", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+    const catalog = await prepareUserProfileCatalogForTest();
+    using _ = { [Symbol.dispose]: catalog.release };
+    const cfg: OpenClawConfig = {
+      gateway: { auth: { mode: "none" } },
+      agents: { ownership: "explicit", entries: { ops: {}, dev: {} } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const cron = new CronService(
+      cronTestDeps({
+        storePath: state.path("cron", "jobs.json"),
+        resolveDefaultAgentId: () => tryResolveAmbientOwnerAgentId(cfg),
+      }),
+    );
+    const client = createOperatorClient({
+      profileId: owner.id,
+      scopes: ["operator.admin"],
+    });
+    client.authenticatedUserId = undefined;
+    client.authenticatedUserProfile = undefined;
+    client.internal = { isLocalClient: true };
+    client.authPolicy = captureGatewayAuthPolicy(cfg, { role: "operator", authMethod: "none" });
+    const context = createDirectChatContext({ cron, getRuntimeConfig: () => cfg });
+    const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
+    const params = {
+      name: "ownerless",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "next-heartbeat",
+      payload: { kind: "agentTurn", message: "ping" },
+      delivery: { mode: "none" },
+    };
+    const respond = vi.fn<RespondFn>();
+    try {
+      await expectDefined(
+        cronHandlers["cron.add"],
+        "cron handler",
+      )({
+        req: { type: "req", id: "ownerless", method: "cron.add", params },
+        params,
+        respond,
+        context,
+        client,
+        hasCurrentClientAuthority: device.isCurrent,
+        isWebchatConnect: () => false,
+      });
+      expect(respond.mock.calls[0]?.[2]).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: `invalid cron.add params: ${CRON_AGENT_SELECTION_REQUIRED_MESSAGE}`,
+      });
+      expect(await cron.list({ includeDisabled: true })).toEqual([]);
+    } finally {
+      device.release();
+      cron.stop();
+    }
+  });
+});

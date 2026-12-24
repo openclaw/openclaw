@@ -357,18 +357,6 @@ export function registerCronAddCommand(cron: Command) {
               ...(opts.triggerOnce ? { once: true } : {}),
             };
 
-            if (
-              (resolvedPayload.kind === "agentTurn" || resolvedPayload.kind === "script") &&
-              !agentId
-            ) {
-              defaultRuntime.error(
-                theme.warn(
-                  "No --agent specified; the job will run with the configured default agent. " +
-                    "Specify --agent to choose a specific agent, or set agents.defaults.systemAgent.agentId.",
-                ),
-              );
-            }
-
             const params = {
               name,
               declarationKey,
@@ -414,6 +402,17 @@ export function registerCronAddCommand(cron: Command) {
 
             const res = await callGatewayFromCli("cron.add", opts, params);
             printCronJson(res);
+            if (
+              (resolvedPayload.kind === "agentTurn" || resolvedPayload.kind === "script") &&
+              !agentId
+            ) {
+              defaultRuntime.error(
+                theme.warn(
+                  "No --agent specified; the job will run with the configured default agent. " +
+                    "Specify --agent to choose a specific agent, or set agents.defaults.systemAgent.agentId.",
+                ),
+              );
+            }
             await warnIfCronSchedulerDisabled(opts);
           } catch (err) {
             handleCronCliError(err);

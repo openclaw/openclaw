@@ -520,6 +520,19 @@ it("keeps the default-agent warning off JSON stdout and preserves an empty tool 
   });
 });
 
+it("does not claim a default agent when the Gateway refuses an ownerless job", async () => {
+  resetGatewayMock();
+  callGatewayFromCli.mockRejectedValue(
+    new GatewayClientRequestError({
+      code: "INVALID_REQUEST",
+      message: "invalid cron.add params: Agent-less cron job has no resolvable owner.",
+    }),
+  );
+  await expect(parse(AGENT_ADD)).rejects.toMatchObject({ name: "ExitError", code: 1 });
+  expect(defaultRuntime.error).toHaveBeenCalledOnce();
+  expectRuntimeErrorContaining("no resolvable owner");
+});
+
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-05-25T00:00:00.000Z"));

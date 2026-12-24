@@ -12,6 +12,7 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawn
 import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  CRON_AGENT_SELECTION_REQUIRED_MESSAGE,
   resolveCronJobEffectiveAgentId,
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
@@ -450,9 +451,7 @@ export async function captureCronCreatorSession(
                     caller.context.cron.getDefaultAgentId(),
                   );
                   if (!selected) {
-                    throw new TypeError(
-                      "The automation has no effective agent for its authenticated source.",
-                    );
+                    throw new TypeError(CRON_AGENT_SELECTION_REQUIRED_MESSAGE);
                   }
                   return selected;
                 })()
