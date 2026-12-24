@@ -60,7 +60,7 @@ import {
   startDurableExecProcess,
 } from "./bash-process-durable.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
-import { readBackgroundProcesses } from "./bash-process-observation.js";
+import { readBackgroundProcesses, stopBackgroundProcess } from "./bash-process-observation.js";
 import {
   getSession,
   getFinishedSession,
@@ -689,6 +689,33 @@ void it("keeps a stopped and cleared durable process gone across restart", async
     assert.deepEqual(list.details, { status: "completed", sessions: [] });
   });
 });
+
+void it(
+  "ends a refused stop unconfirmed and lets Stop try again",
+  { timeout: 20_000 },
+  async (t) => {
+    await scenario(async (state) => {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false);
+      const session = getSession(id)!;
+      const scope = { agentId: "main", scopeKeys: [sessionKey] };
+      const refused = t.mock.method(systemdDurableSupervisor, "stop", async () => {
+        throw new Error("user manager unreachable");
+      });
+      await assert.rejects(
+        stopSessionExecProcesses([sessionKey], () => {}),
+        /still draining/,
+      );
+      refused.mock.restore();
+      const [row] = readBackgroundProcesses(scope).processes;
+      assert.partialDeepStrictEqual(row, { status: "running", canStop: true });
+
+      assert.deepEqual(stopBackgroundProcess(scope, row!), { requested: true });
+      await waitForExecSession(session);
+      assert.equal(readBackgroundProcesses(scope).processes[0]?.status, "killed");
+    });
+  },
+);
 
 void it("records a downtime exit as one display-only session result", async () => {
   await scenario(async (state, managerFile) => {
