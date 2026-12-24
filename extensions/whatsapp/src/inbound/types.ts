@@ -58,7 +58,7 @@ export function groupText(payload: WebInboundCallbackMessage["payload"], body = 
   return {
     body,
     structuredContext: payload.channelStructuredContext?.filter(
-      (entry) => entry.type === "contact" || entry.type === "contacts",
+      (entry) => entry.type === "contact" || entry.type === "contacts" || entry.type === "album",
     ),
   };
 }

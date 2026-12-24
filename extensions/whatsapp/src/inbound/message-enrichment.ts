@@ -67,7 +67,7 @@ export async function enrichWhatsAppInboundMessage(params: {
   const locationText = location ? formatLocationText(location) : undefined;
   const contactContext = extractContactContext(messageProjection);
   const externalAdReplyContext = extractExternalAdReplyContext(messageProjection);
-  const albumId = extractAlbumId(msg.message ?? undefined);
+  const albumId = extractAlbumId(msg.message ?? undefined, messageProjection);
   let mediaKind = extractMediaKind(messageProjection);
   let body = extractText(messageProjection);
   if (locationText) {

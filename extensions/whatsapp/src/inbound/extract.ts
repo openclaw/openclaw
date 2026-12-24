@@ -38,7 +38,7 @@ function getFutureProofInnerMessage(message: proto.IMessage): proto.IMessage | u
   return undefined;
 }
 
-type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
+export type WhatsAppInboundMessageProjection = readonly proto.IMessage[];
 type WhatsAppInboundMessageSource = proto.IMessage | WhatsAppInboundMessageProjection | undefined;
 
 export function projectWhatsAppInboundMessage(
@@ -148,10 +148,17 @@ export function extractContextInfo(
   return undefined;
 }
 
-export function extractAlbumId(message: proto.IMessage | undefined): string | undefined {
-  for (const candidate of [message, ...projectWhatsAppInboundMessage(message)]) {
+export function extractAlbumId(
+  message: proto.IMessage | undefined,
+  projection: WhatsAppInboundMessageProjection,
+): string | undefined {
+  for (const candidate of [message, ...projection]) {
     const association = candidate?.messageContextInfo?.messageAssociation;
-    if (association?.associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM) {
+    if (
+      association &&
+      proto.MessageAssociation.fromObject({ associationType: association.associationType })
+        .associationType === proto.MessageAssociation.AssociationType.MEDIA_ALBUM
+    ) {
       return readNonBlankString(association.parentMessageKey?.id);
     }
   }

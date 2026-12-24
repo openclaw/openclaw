@@ -553,27 +553,39 @@ describe("web inbound media saves with extension", () => {
 
   it("keeps each photo's WhatsApp album when two albums arrive interleaved", async () => {
     const { onMessage, send } = await startMediaCase();
+    const { proto: wire } = await vi.importActual<typeof import("baileys")>("baileys");
+    const { MEDIA_ALBUM, HD_IMAGE_DUAL_UPLOAD } = wire.MessageAssociation.AssociationType;
     const linked = (type: number, parentId: string): proto.IMessageContextInfo => ({
       messageAssociation: {
         associationType: type,
         parentMessageKey: { id: parentId, remoteJid: "999@s.whatsapp.net", fromMe: true },
       },
     });
-    const albumPhoto = (albumId: string) => ({
-      ...imageMessage(),
-      messageContextInfo: linked(1, albumId),
-    });
-    const wrappedAlbumPhoto = (albumId: string) => ({
-      associatedChildMessage: { message: albumPhoto(albumId) },
-    });
+    const albumPhoto = (albumId: string) =>
+      wire.Message.fromObject({
+        ...imageMessage(),
+        messageContextInfo: linked(MEDIA_ALBUM, albumId),
+      });
+    const wrappedAlbumPhoto = (albumId: string) =>
+      wire.Message.fromObject({
+        associatedChildMessage: {
+          message: { ...imageMessage(), messageContextInfo: linked(MEDIA_ALBUM, albumId) },
+        },
+      });
 
     for (const [id, message] of [
       ["a-1", albumPhoto("album-a")],
       ["b-1", wrappedAlbumPhoto("album-b")],
       ["a-2", wrappedAlbumPhoto("album-a")],
       ["b-2", albumPhoto("album-b")],
-      ["hd-1", { ...imageMessage(), messageContextInfo: linked(10, "a-1") }],
-      ["single", imageMessage()],
+      [
+        "hd-1",
+        wire.Message.fromObject({
+          ...imageMessage(),
+          messageContextInfo: linked(HD_IMAGE_DUAL_UPLOAD, "a-1"),
+        }),
+      ],
+      ["single", wire.Message.fromObject(imageMessage())],
     ] as const) {
       send(id, message);
       await inboundWork.waitForDrained();
