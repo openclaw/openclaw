@@ -19,7 +19,10 @@ import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.
 import { resolveSandboxRuntimeStatus } from "./runtime-status.js";
 import { resolveSandboxSession } from "./session-selection.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
-import { captureSharedWorkspaceProgress } from "./shared-workspace-progress.js";
+import {
+  attachSharedWorkspaceProgressReporter,
+  captureSharedWorkspaceProgress,
+} from "./shared-workspace-progress.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
   protectSandboxWorkspaceBeforePrune,
@@ -386,6 +389,32 @@ it("propagates cancellation during discovery of an already prepared workspace", 
     ).rejects.toBe(failure);
   } finally {
     plan.mockRestore();
+  }
+});
+
+it("propagates cancellation during the final progress report", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const controller = new AbortController();
+  const failure = new Error("cancelled during the final progress report");
+  const detach = attachSharedWorkspaceProgressReporter(
+    captureOpenClawStateWorkerContext(),
+    async () => async (status) => {
+      if (status.state === "completed") {
+        controller.abort(failure);
+      }
+    },
+  );
+  try {
+    await expect(
+      runSharedSandboxWorkspaceRepair({
+        config: { agents: { defaults: { sandbox: shared(path.join(state.root, "sandboxes")) } } },
+        cursor: {},
+        signal: controller.signal,
+        assertCurrent: owner.assertCurrent,
+      }),
+    ).rejects.toBe(failure);
+  } finally {
+    detach();
   }
 });
 

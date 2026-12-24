@@ -403,6 +403,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       throw error;
     }
   }
+  assertAdmissionCurrent();
   if (!protectedRoots) {
     return {
       pending: true,
@@ -486,6 +487,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       await finish({ completed, error: failure });
     }
   }
+  assertAdmissionCurrent();
   return {
     pending: pendingRoots.size > 0,
     repaired,
