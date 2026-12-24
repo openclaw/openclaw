@@ -188,6 +188,18 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               },
             }),
       });
+      if (mode === "managed") {
+        for (const message of [
+          {
+            role: "user",
+            content: "Only import decisions.",
+            __openclaw: { knowledgeMemorySources: ["memory-md"] },
+          },
+          { role: "user", content: "Earlier restart notice." },
+        ]) {
+          await appendTranscriptMessage({ ...target, sessionId: "prepared" }, { message });
+        }
+      }
       const database = openOpenClawAgentDatabase({ agentId: "main" });
       const open = createDeferredCore();
       const opened = createDeferredCore();
@@ -315,6 +327,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               if (mode === "prepared") {
                 expect(startupFinished).toBe(false);
               } else {
+                expect(resume.mock.calls[0]?.[0]).toBe("Only import decisions.");
                 expect(resume.mock.calls[0]?.[1].memoryImport).toEqual({
                   kind: "memory",
                   sources: ["memory-md"],
