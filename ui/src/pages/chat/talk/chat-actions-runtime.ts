@@ -9,7 +9,7 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { RealtimeTalkSelectedMicrophoneError } from "./capture.ts";
 import type { TalkChimePreferences } from "./chimes.ts";
 import { orderRealtimeTalkConversation, updateRealtimeTalkConversation } from "./conversation.ts";
-import { discoverRealtimeTalkCameras } from "./input.ts";
+import { discoverRealtimeTalkCameras } from "./device-discovery.ts";
 import { RealtimeTalkSession } from "./session.ts";
 import type { SplitTalkOptions } from "./split.ts";
 import { RealtimeTalkVoiceSelection } from "./voice-selection.ts";

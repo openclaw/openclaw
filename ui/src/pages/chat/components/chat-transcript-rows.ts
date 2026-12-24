@@ -4,6 +4,7 @@ import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { ActivityGroup, MessageGroup } from "./chat-message-group-view.tsx";
 import { StreamGroup, UnplacedSubagentWait } from "./chat-message-stream-view.tsx";
 import { ChatNotice } from "./chat-notice-view.tsx";
+import { RealtimeTalkConversation } from "./chat-realtime-controls.tsx";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import { ChatTranscriptStatus } from "./chat-working-indicator.tsx";
 
@@ -18,9 +19,7 @@ export const nativeRows = {
   status: ChatTranscriptStatus,
   divider: lazy(() => import("./chat-divider.tsx"), { export: "ChatDivider" }),
   notice: ChatNotice,
-  realtime: lazy(() => import("./chat-realtime-controls.tsx"), {
-    export: "RealtimeTalkConversation",
-  }),
+  realtime: RealtimeTalkConversation,
   typing: lazy(() => import("./chat-typing-indicator.tsx"), { export: "ChatTypingIndicator" }),
 };
 

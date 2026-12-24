@@ -562,7 +562,7 @@ export function projectChatTranscript(
       content: new GuardedTranscriptItem([content], content),
       after,
     });
-  for (const { afterMessageId, content } of realtimeConversation.blocks()) {
+  for (const { afterMessageId, content } of realtimeConversation.blocks(messageRowKeysById)) {
     appendContent(
       afterMessageId === undefined ? "realtime-talk" : `realtime-talk:${afterMessageId ?? ""}`,
       content,
