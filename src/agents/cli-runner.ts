@@ -9,6 +9,7 @@ import {
   buildAgentHookContextChannelFields,
   buildAgentHookContextIdentityFields,
 } from "../plugins/hook-agent-context.js";
+import { isInsideModelRequestPolicy } from "../plugins/hook-model.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { isHostGeneratedInputProvenance } from "../sessions/input-provenance.js";
@@ -330,7 +331,10 @@ async function runPreparedCliAgentOwned(
   } as const;
 
   context.beforeModelRequest = createCliRunModelRequestGate({
-    hookRunner: params.controlOperation === "fork" ? getGlobalHookRunner() : hookRunner,
+    hookRunner:
+      params.controlOperation === "fork" || (isolatedCompletion && !isInsideModelRequestPolicy())
+        ? getGlobalHookRunner()
+        : hookRunner,
     hookContext: buildAgentHookContext(hookContext),
     run: params,
     model: context.modelId,

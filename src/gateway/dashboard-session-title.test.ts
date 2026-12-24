@@ -222,6 +222,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   it.each([
     ["auto", "openai:work"],
     ["user", "openai:default"],
+    [undefined, "openai:default"],
   ] as const)(
     "respects the %s account source for titles",
     async (authProfileOverrideSource, profile) => {
