@@ -14,6 +14,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
+import { registerActiveRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
 import { createVisibleActiveSessionRunProjector } from "./server-methods/session-active-runs.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { ConnectionSessionRows } from "./session-ancestor-references.js";
@@ -613,16 +614,22 @@ it("reuses executionAncestors across broadcasts at the same key and invalidates 
 
       // 1. Interleaved active candidate set change: childA -> childB.
       clearAgentRunContext("exec-anc-a");
-      registerAgentRunContext("exec-anc-b", {
-        sessionKey: childB,
-        sessionId: `${childB}-id`,
-        agentId: "main",
-        projectSessionActive: true,
-      });
+      await registerActiveRpcSourceForTest(
+        "exec-anc-b",
+        {},
+        {
+          sessionKey: childB,
+          sessionId: `${childB}-id`,
+          agentId: "main",
+          storeScope: describeParent(childB).storeTarget.storePath,
+        },
+      );
       await projection.ensureMaterialized();
       expect(presentOnce(parentB)?.hasActiveSubagentRun).toBe(true);
       expect(presentOnce(parentA)?.hasActiveSubagentRun).not.toBe(true);
+      using projected = vi.spyOn(childDisplay, "projectSessionChildContribution");
       expect(presentOnce(parentB)?.hasActiveSubagentRun).toBe(true);
+      expect(projected.mock.calls.map(([link]) => link.key)).not.toContain(idleB);
       expect(presentOnce(parentA)?.hasActiveSubagentRun).not.toBe(true);
       expect(candidateScans()).toBe(2);
 
@@ -662,7 +669,6 @@ it("reuses executionAncestors across broadcasts at the same key and invalidates 
     } finally {
       subagentRuns.delete(subagentRunId);
       clearAgentRunContext("exec-anc-a");
-      clearAgentRunContext("exec-anc-b");
     }
   });
 });
