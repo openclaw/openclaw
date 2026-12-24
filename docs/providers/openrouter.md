@@ -29,6 +29,20 @@ Onboarding defaults to `openrouter/auto`; chat and Control UI login does not cho
 openclaw models set openrouter/<provider>/<model>
 ```
 
+## Start free
+
+You can use OpenClaw without paying for an AI subscription. When setup asks **Do you already pay for an AI subscription?**, choose **No, start free** and sign in to OpenRouter. You do not need a card. From the command line:
+
+```bash
+openclaw onboard --auth-choice openrouter-free
+```
+
+This selects `openrouter/free`, which sends each request to a free model that is available.
+
+- **Daily limit:** 50 requests a day, or 1,000 after you buy at least 10 credits. One chat message can use several requests. See [OpenRouter limits](https://openrouter.ai/docs/api_reference/limits).
+- **Privacy:** some free models can train on your messages. Do not send private information. You control this in [OpenRouter privacy settings](https://openrouter.ai/settings/privacy); if you turn off training, fewer free models are available.
+- **Paid models:** OpenClaw never switches a free start to a paid model. To use one, connect another provider or run `openclaw models set`.
+
 ## Config example
 
 ```json5
@@ -49,6 +63,7 @@ Any `openrouter/<provider>/<model>` ref from [OpenRouter's model catalog](https:
 | Model ref                         | Notes                        |
 | --------------------------------- | ---------------------------- |
 | `openrouter/auto`                 | OpenRouter automatic routing |
+| `openrouter/free`                 | Free models only             |
 | `openrouter/moonshotai/kimi-k2.6` | Kimi K2.6 via MoonshotAI     |
 | `openrouter/moonshotai/kimi-k2.5` | Kimi K2.5 via MoonshotAI     |
 
