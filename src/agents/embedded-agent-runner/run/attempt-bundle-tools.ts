@@ -20,6 +20,7 @@ import {
 import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { applyGatewayToolPolicy } from "../../gateway-tool-policy.js";
 import { filterLocalModelLeanTools } from "../../local-model-lean.js";
 import { participationAllowsTool, participationToolPolicy } from "../../participation-ceiling.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
@@ -300,7 +301,17 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
         const finalTools = [
           ...executable,
           ...applyEmbeddedToolGrant(
-            toolsEnabled ? additionalInheritedToolNamesRef.map((name) => ({ name })) : [],
+            toolsEnabled
+              ? [
+                  ...additionalInheritedToolNamesRef.map((name) => ({ name })),
+                  ...applyGatewayToolPolicy(
+                    params.preparedToolBase.hasNativeWebSearch
+                      ? [{ name: "web_search", parameters: {} }]
+                      : [],
+                    params.attempt.config,
+                  ),
+                ]
+              : [],
             effectiveToolsAllow,
           ),
         ];
