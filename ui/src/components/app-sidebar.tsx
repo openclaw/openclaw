@@ -14,6 +14,7 @@ import {
 import { sidebarViewForPage } from "../app-navigation.ts";
 import { pluginTabKey, pluginTabRefFromSearch } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
+import { selectRenderedRouteMatch } from "../app/router-outlet-presentation.ts";
 import { projectApplicationConfig } from "../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../lib/reactive/context.ts";
 import { i18nRevision } from "../lib/reactive/i18n.ts";
@@ -128,6 +129,12 @@ function AppSidebarContent(
       return;
     }
     previousSelection = selection;
+    const pending = state.pendingMatches[0];
+    const awaitingDestination =
+      pending !== undefined && selectRenderedRouteMatch(state.matches[0], pending) !== pending;
+    if (awaitingDestination && !hidePortals) {
+      return;
+    }
     const nextView =
       (view === "portals" && !alongside ? undefined : view) ??
       (hidePortals ? "sessions" : undefined);
