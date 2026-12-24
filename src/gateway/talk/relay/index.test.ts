@@ -2059,11 +2059,13 @@ describe("talk realtime gateway relay", () => {
     const fixture = await createForcedConsultFixture([]);
     consultCall(fixture.bridgeRequest, "native-item", "native-call", "Can you check this?");
     void fixture.submit(WORKING_RESULT, { willContinue: true });
+    const beforeAnswer = fixture.submitToolResult.mock.calls.slice();
     const final = fixture.submit({ result: "Original task complete" });
     fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
     await vi.advanceTimersByTimeAsync(0);
     fixture.bridgeRequest?.onResponseDone?.({ status: "completed" });
     await final;
+    expect(beforeAnswer).toEqual([]);
     expect(fixture.sendUserMessage).not.toHaveBeenCalledWith(
       expect.stringContaining("Briefly tell the person"),
     );

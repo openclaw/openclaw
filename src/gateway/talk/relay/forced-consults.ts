@@ -384,18 +384,17 @@ export function submitForcedTalkRealtimeRelayToolResult(
     const text = readSpeakableRealtimeVoiceToolResult(params.result, {
       maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
     });
-    const nativeCalls =
-      !working && !suppressedToolResultOptions(session)
-        ? session.harness.forcedConsults
-            .nativeCallIds(forcedConsult)
-            .filter(
-              (id) =>
-                !session.toolCalls.isProviderCompleted(id) &&
-                !session.pendingProviderToolResults.has(id),
-            )
-        : [];
+    const nativeCalls = !suppressedToolResultOptions(session)
+      ? session.harness.forcedConsults
+          .nativeCallIds(forcedConsult)
+          .filter(
+            (id) =>
+              !session.toolCalls.isProviderCompleted(id) &&
+              !session.pendingProviderToolResults.has(id),
+          )
+      : [];
     const submissions =
-      suppressResponse || (!working && !text)
+      suppressResponse || (working ? nativeCalls.length > 0 : !text)
         ? []
         : nativeCalls.length
           ? nativeCalls.map((id) => {
