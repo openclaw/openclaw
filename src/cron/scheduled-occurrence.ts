@@ -17,7 +17,6 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
   Readonly<{
     telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
     requesterCeiling?: ScheduledRequesterCeiling;
-    requesterAuthority?: AdmittedRunOperatorAuthority;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;
   }>;

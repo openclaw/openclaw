@@ -151,10 +151,8 @@ async function stopOperatorWork(
   const commands = captureExecRequestCancellation(
     selectedSession ?? {},
     (identity) =>
-      startedBy(
-        identity,
-        identity.initiatingPersonalOperator ?? (automationLosesAccess && identity.runOperator),
-      ) || Boolean(identity.runId && automationRunIds?.has(identity.runId)),
+      startedBy(identity, identity.initiatingPersonalOperator) ||
+      Boolean(identity.runId && automationRunIds?.has(identity.runId)),
     { includeIndependentServices: true },
   );
   context.sessionActivitySummaries?.stopMatching(startedBy);

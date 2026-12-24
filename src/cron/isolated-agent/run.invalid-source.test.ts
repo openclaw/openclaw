@@ -12,7 +12,6 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
-import { requestActiveCronJobCancellationsStartedBy } from "../active-jobs.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { readCronRunHistoryPageForTests } from "../run-history.test-support.js";
 import {
@@ -192,7 +191,6 @@ describe("undecodable scheduled authority", () => {
                   providerRunSlot: {
                     tryStart: () => false,
                     wait: async () => {
-                      requestActiveCronJobCancellationsStartedBy(matchesWaitingRun, "role lowered");
                       memberActive = false;
                     },
                   },
@@ -201,7 +199,6 @@ describe("undecodable scheduled authority", () => {
           }),
         ),
       );
-      const matchesWaitingRun = vi.fn(() => false);
       const enqueueSystemEvent = vi.fn();
       const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
         async () => {},
@@ -227,7 +224,6 @@ describe("undecodable scheduled authority", () => {
         await onTimer(state);
         await cron.waitForIdle();
         expect(runIsolatedAgentJob).toHaveBeenCalledTimes(1);
-        expect(matchesWaitingRun).not.toHaveBeenCalled();
         expect(cron.getJob(job.id)).toMatchObject({
           enabled: unavailable,
           state: { lastRunStatus: "error", consecutiveErrors: 1 },

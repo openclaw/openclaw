@@ -1,4 +1,3 @@
-import { noteActiveCronJobOperator } from "../cron/active-jobs.js";
 import { runCronCommandJob } from "../cron/command-runner.js";
 import type { CronStoredJob } from "../cron/types.js";
 import {
@@ -27,9 +26,6 @@ export async function withCronHostProcessSource<T>(
     deliveryAttemptFence: params.deliveryAttemptFence,
     sourceGuard: params.sourceGuard,
   });
-  if (operator) {
-    noteActiveCronJobOperator(params.job.id, operator.authority);
-  }
   const identity = {
     runId: `cron:${params.job.id}`,
     initiatingPersonalOperator: operator?.authority,

@@ -19,6 +19,7 @@ import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { noteActiveCronJobOperator } from "./active-jobs.js";
 import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
@@ -235,16 +236,22 @@ export async function admitScheduledOccurrence(
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
-  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) =>
-    !operatorSourceRequester &&
-    !run.operatorAuthority &&
-    (requester?.kind === "channel" || requester?.kind === "profile")
-      ? await admitScheduledRequesterGrant(
-          await captureRuntimeConfigAsyncReader()(),
-          run.agentId,
-          requester,
-        )
-      : undefined;
+  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
+    if (
+      operatorSourceRequester ||
+      run.operatorAuthority ||
+      (requester?.kind !== "channel" && requester?.kind !== "profile")
+    ) {
+      return undefined;
+    }
+    const admission = await admitScheduledRequesterGrant(
+      await captureRuntimeConfigAsyncReader()(),
+      run.agentId,
+      requester,
+    );
+    noteActiveCronJobOperator(job.id, admission?.authority);
+    return admission;
+  };
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
@@ -255,7 +262,6 @@ export async function admitScheduledOccurrence(
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
-      let requesterAuthority: ScheduledExecutionContext["requesterAuthority"];
       try {
         const requesterAdmission = await admitRequester(run);
         if (
@@ -283,7 +289,6 @@ export async function admitScheduledOccurrence(
             : requesterAdmission?.grant.owner,
         );
         requesterCeiling = requesterAdmission?.ceiling;
-        requesterAuthority = requesterAdmission?.authority;
         result = buildScheduledExecutionContext(
           job,
           run.operatorAuthority ? { ...facts, operatorGrant: run.operatorAuthority.grant } : facts,
@@ -327,7 +332,6 @@ export async function admitScheduledOccurrence(
             ...result.facts,
             telegramPostingRestrictions,
             ...(requesterCeiling ? { requesterCeiling } : {}),
-            requesterAuthority,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

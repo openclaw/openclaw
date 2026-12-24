@@ -36,7 +36,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { resolveUserPath } from "../../utils.js";
-import { readRunExecutionGrant, readRunOperatorAuthority } from "../admitted-run-context.js";
+import { readRunExecutionGrant } from "../admitted-run-context.js";
 import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../agent-scope.js";
@@ -732,7 +732,6 @@ async function runEmbeddedAgentForSession(
           sessionId: params.sessionId,
           agentId: params.agentId,
           storePath: params.sessionTarget?.storePath,
-          runOperator: readRunOperatorAuthority(params),
         },
         owners: requestOwners,
         abortSignal: params.abortSignal,
