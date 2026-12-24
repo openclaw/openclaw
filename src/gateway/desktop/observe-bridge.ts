@@ -6,6 +6,7 @@ import {
   WebSocketServer as NpmWebSocketServer,
 } from "../../../packages/gateway-client/src/websocket.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { NATIVE_DESKTOP_PERMISSION_EVENT } from "../../shared/node-desktop-stream.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
 import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
 import { getRemoteControlUiIngressContext } from "../ingress-attribution.js";
@@ -321,6 +322,14 @@ export function handleDesktopObserveUpgrade(
     });
     ws.once("error", () => closeBoth(1011, "desktop observer failed", "browser-error"));
     desktopSocket.once("close", () => closeBoth(1000, "desktop stream closed", "stream-close"));
+    // Code 1008 can reopen the account form after a previous ARD connection.
+    desktopSocket.once(NATIVE_DESKTOP_PERMISSION_EVENT, () =>
+      closeBoth(
+        1011,
+        "On the paired Mac, enable Computer Control and grant OpenClaw Screen Recording access. Then reconnect.",
+        "stream-error",
+      ),
+    );
     desktopSocket.once("error", () =>
       closeBoth(
         1011,

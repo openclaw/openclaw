@@ -47,7 +47,7 @@ private actor StubMacNodeHostWorker: MacNodeHostWorking {
 
 @Suite(.serialized, .testWaitLimit)
 struct MacNodeHostWorkerTests {
-    @Test(arguments: ["unfinished", "closed", "close-failed", "rejected"])
+    @Test(arguments: ["unfinished", "closed", "close-failed", "rejected", "permission"])
     func `native desktop children require the pending stream and release its execution`(
         disposition: String) async throws
     {
@@ -60,11 +60,14 @@ struct MacNodeHostWorkerTests {
                 #expect(parent.admissionSettled)
             }
             continuation.yield(request)
-            if disposition == "rejected", request.id == "capture" {
+            if ["rejected", "permission"].contains(disposition), request.id == "capture" {
                 return BridgeInvokeResponse(
                     id: request.id,
                     ok: false,
-                    error: OpenClawNodeError(code: .unavailable, message: "Synthetic admission failure"))
+                    payloadJSON: #"{"private":"synthetic"}"#,
+                    error: OpenClawNodeError(
+                        code: disposition == "permission" ? .permissionMissing : .unavailable,
+                        message: "PERMISSION_MISSING: private synthetic detail"))
             }
             if request.id == "explicit-close", disposition == "close-failed" {
                 return BridgeInvokeResponse(
@@ -91,6 +94,7 @@ struct MacNodeHostWorkerTests {
                 '"executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}'
               ;;
             *'"id":"capture"'*)
+              capture=$line
               if [ '\#(disposition)' != unfinished ]; then
                 printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
                   '"id":"explicit-close","parentInvokeId":"stream",' \
@@ -105,7 +109,8 @@ struct MacNodeHostWorkerTests {
                 '"executionId":"00000000-0000-4000-8000-000000000002","command":"screen.snapshot","params":{}}'
               ;;
             *'"id":"replacement"'*)
-              printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true}}\n' "$generation"
+              printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true,"payload":%s}}\n' \
+                "$generation" "$capture"
               ;;
           esac
         done
@@ -135,6 +140,14 @@ struct MacNodeHostWorkerTests {
             let response = await worker.invoke(BridgeInvokeRequest(
                 id: "stream", command: "desktop.stream", nodeId: "test-node", sessionKey: "test-session"))
             #expect(response.ok)
+            if ["rejected", "permission"].contains(disposition) {
+                let reply = try #require(response.payload?.value as? [String: Any])
+                let error = try #require(reply["error"] as? [String: String])
+                #expect(reply["ok"] as? Bool == false)
+                #expect(error["code"] == (disposition == "permission" ? "PERMISSION_MISSING" : "UNAVAILABLE"))
+                #expect(error["message"]?.contains("private synthetic detail") == false)
+                #expect((reply["result"] as? [String: Any])?.isEmpty == true)
+            }
             var iterator = requests.makeAsyncIterator()
             let capture = try #require(await iterator.next())
             #expect(capture.command == "screen.snapshot")
@@ -146,7 +159,7 @@ struct MacNodeHostWorkerTests {
                 #expect(explicitClose.id == "explicit-close")
                 #expect(explicitClose.command == "computer.act")
                 #expect(explicitClose.paramsJSON?.contains("__close_execution") == true)
-                if disposition == "closed" || disposition == "rejected" {
+                if disposition != "close-failed" {
                     let replacement = try #require(await iterator.next())
                     try #require(replacement.command == "screen.snapshot")
                     #expect(replacement.id == "replacement")

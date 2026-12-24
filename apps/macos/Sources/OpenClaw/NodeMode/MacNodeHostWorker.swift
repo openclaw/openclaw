@@ -814,10 +814,13 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                         try? JSONSerialization.jsonObject(with: $0)
                     }
                 } ?? [:]
+                let missingPermission = request.command == "screen.snapshot" && result.error?.code == .permissionMissing
+                let error = missingPermission
+                    ? ["code": "PERMISSION_MISSING", "message": "Check Screen Recording and Computer Control"]
+                    : ["code": "UNAVAILABLE", "message": "Native desktop unavailable"]
                 try? self.enqueueWriteLocked([
                     "type": "native-desktop-response", "generation": parent.gatewayGeneration,
-                    "id": id, "ok": result.ok, "result": payload,
-                    "error": ["code": "UNAVAILABLE", "message": result.error?.message ?? "Native desktop unavailable"],
+                    "id": id, "ok": result.ok, "result": result.ok ? payload : [:], "error": error,
                 ])
             }
         }

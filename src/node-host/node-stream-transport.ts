@@ -6,6 +6,7 @@ import {
   buildCloudflareAccessHeaders,
   type CloudflareAccessCredentials,
 } from "../../packages/gateway-client/src/cloudflare-access.js";
+import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import {
   formatUnixGatewayUrl,
   parseUnixGatewayUrl,
@@ -16,7 +17,10 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createLoopbackConnectOptions } from "../infra/loopback-connect.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
-import { NODE_STREAM_MAX_FRAME_BYTES } from "../shared/node-desktop-stream.js";
+import {
+  NATIVE_DESKTOP_PERMISSION_DENIED,
+  NODE_STREAM_MAX_FRAME_BYTES,
+} from "../shared/node-desktop-stream.js";
 
 const loadWebSocketConstructor = createLazyRuntimeNamedExport(
   () => import("../../packages/gateway-client/src/websocket.js"),
@@ -211,15 +215,16 @@ export async function runNodeStreamTransport(params: {
         }, RESUME_CHECK_MS);
         resumeTimer.unref?.();
       });
-      streamWs.once("close", () => finish("websocket-close"));
+      let permissionFailure: Error | undefined;
+      streamWs.once("close", () => finish("websocket-close", permissionFailure));
       streamWs.once("error", (error) => finish("websocket-error", error));
       socket.once("close", () => {
         diagnostics.trigger ??= "target-close";
         stopInbound();
-        if (socket.readableEnded && streamWs.readyState === WEBSOCKET_OPEN) {
+        if ((socket.readableEnded || permissionFailure) && streamWs.readyState === WEBSOCKET_OPEN) {
           const retireUnacknowledged = () => {
             cancelCloseAck = undefined;
-            finish("websocket-close");
+            finish("websocket-close", permissionFailure);
             if (
               streamWs.readyState === WEBSOCKET_OPEN ||
               streamWs.readyState === WEBSOCKET_CLOSING
@@ -227,8 +232,8 @@ export async function runNodeStreamTransport(params: {
               streamWs.terminate();
             }
           };
-          if (forwardedBytes === 0) {
-            streamWs.close();
+          if (permissionFailure || forwardedBytes === 0) {
+            streamWs.close(permissionFailure ? NATIVE_DESKTOP_PERMISSION_DENIED : undefined);
             const timer = setTimeout(retireUnacknowledged, STREAM_CLOSE_ACK_MS);
             cancelCloseAck = () => clearTimeout(timer);
             return;
@@ -264,7 +269,19 @@ export async function runNodeStreamTransport(params: {
         }
       });
       socket.off("error", onStartupError);
-      socket.once("error", (error) => finish("target-error", error));
+      socket.once("error", (error) => {
+        if (
+          params.metadata.auth === "paired-native" &&
+          error instanceof GatewayProtocolRequestError &&
+          error.code === "PERMISSION_MISSING"
+        ) {
+          // Let the carrier acknowledge the refusal before invocation settlement retires it.
+          diagnostics.trigger = "target-error";
+          permissionFailure = new Error("Native desktop capture permission missing");
+          return;
+        }
+        finish("target-error", error);
+      });
     });
     void done.catch(() => undefined);
     const splice = {
