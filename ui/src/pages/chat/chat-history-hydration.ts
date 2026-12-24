@@ -138,10 +138,15 @@ function confirmsCompletedTurn(
   return last ? last === runId : hasCompletedReply(result.messages, runId, isHistoryCursor(result));
 }
 
+function captureInputs(state: ChatHistoryHost) {
+  const view = getChatPendingInputs(state);
+  return [view, view?.queuedInputs, view?.page] as const;
+}
+
 export type RecoveredChatHistory = {
   response: ObservedChatHistoryResponse;
   inputRunIds: string[];
-  inputChange?: () => boolean | undefined;
+  inputSnapshot?: ReturnType<typeof captureInputs>;
   turn?: ReturnType<typeof captureChatHistoryRun>;
   beforeReset?: ReturnType<typeof getChatSessionProjection>;
   beforeCursorRead?: ReturnType<typeof getChatSessionProjection>;
@@ -174,7 +179,7 @@ export async function hydrateChatHistory(
   const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
   const recoveryScope = client.recoveryScope;
   let inputRunIds = requestedRunIds;
-  let inputChange = recovered?.inputChange;
+  let inputSnapshot = recovered?.inputSnapshot ?? captureInputs(state);
   const isCurrent = () =>
     !read.signal.aborted &&
     (!recoveryScope ||
@@ -265,13 +270,6 @@ export async function hydrateChatHistory(
         isCurrent,
         signal: read.signal,
         captureRun: (pending) => {
-          const view = getChatPendingInputs(state);
-          const queued = view?.queuedInputs;
-          const page = view?.page;
-          inputChange = () =>
-            view === getChatPendingInputs(state)
-              ? view?.queuedInputs !== queued || view?.page !== page
-              : undefined;
           recovery = pending && ownsTurn() ? pending : undefined;
           return pending ? recovery && turn : captureChatHistoryRun(state, isCurrent);
         },
@@ -372,6 +370,7 @@ export async function hydrateChatHistory(
       }
       if (!compactOpeningOverlapsSavedHistory(state, response)) {
         compactPageRequested = false;
+        inputSnapshot = captureInputs(state);
         response = await request(cursor);
         if (!isCurrent()) {
           return undefined;
@@ -385,6 +384,7 @@ export async function hydrateChatHistory(
         rejection = { client, connectionEpoch, projection: beforeReset };
         rejectedCursors.set(receipt, rejection);
       }
+      inputSnapshot = captureInputs(state);
       response = await request();
       if (!isCurrent()) {
         return undefined;
@@ -459,9 +459,12 @@ export async function hydrateChatHistory(
     const previousMessages = state.chatMessages;
     const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
-    const inputsChanged = inputChange?.();
-    const staleInputs =
-      previousSessionId === nextSessionId && inputChange && inputsChanged !== false;
+    const [view, queued, page] = inputSnapshot;
+    const inputsChanged =
+      view === getChatPendingInputs(state)
+        ? view?.queuedInputs !== queued || view?.page !== page
+        : undefined;
+    const staleInputs = previousSessionId === nextSessionId && inputsChanged !== false;
     if (staleInputs) {
       response = {
         ...response,
@@ -851,7 +854,7 @@ export async function hydrateChatHistory(
               recover({
                 response: { ...result, observation: result.observation },
                 inputRunIds,
-                inputChange,
+                inputSnapshot,
                 turn,
                 beforeReset,
                 beforeCursorRead,
