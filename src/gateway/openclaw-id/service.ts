@@ -1467,8 +1467,13 @@ export function createOpenClawIdService(params: {
     ...connectionAccess,
     /** The account last signed in on this computer, kept in memory until a v2 claw is linked. */
     unlinkedLocalAccount() {
-      const account = enabled() ? verifiedAccount : undefined;
-      return { accountEmail: account?.email ?? null, accountName: account?.name ?? null };
+      return enabled() && verifiedAccount
+        ? {
+            kind: "local" as const,
+            accountEmail: verifiedAccount.email,
+            accountName: verifiedAccount.name,
+          }
+        : undefined;
     },
     async recordVerifiedAccount(account: OpenClawIdAccount): Promise<void> {
       await selectProtocol();

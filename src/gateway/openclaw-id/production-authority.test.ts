@@ -171,6 +171,25 @@ it("sets up a new claw on v2 when no protocol is configured", async ({ state }) 
   }
 });
 
+it("shows a verified name without an email on an unlinked v1 claw", async ({ state }) => {
+  const settings = { ...config, protocol: "v1" as const };
+  const owner = service(state.stateDir, settings);
+  try {
+    await owner.recordVerifiedAccount({
+      sub: "owner",
+      exp: Date.now() / 1000 + 600,
+      name: "Pat",
+      email: null,
+    });
+    expect((await requestStatus(owner, settings)).connection).toMatchObject({
+      kind: "local",
+      accountName: "Pat",
+    });
+  } finally {
+    await owner.stop();
+  }
+});
+
 it("keeps local account sign-in when remote access services are missing", async ({ state }) => {
   const settings = { enabled: true, issuerUrl: config.issuerUrl, clientId: config.clientId };
   const owner = service(state.stateDir, settings);
@@ -191,10 +210,10 @@ it("keeps local account sign-in when remote access services are missing", async 
       accountName: "Pat",
     });
     settings.enabled = false;
-    expect(owner.unlinkedLocalAccount()).toEqual({ accountEmail: null, accountName: null });
+    expect(owner.unlinkedLocalAccount()).toBeUndefined();
     await owner.reconcileRuntimePolicy();
     settings.enabled = true;
-    expect(owner.unlinkedLocalAccount()).toEqual({ accountEmail: null, accountName: null });
+    expect(owner.unlinkedLocalAccount()).toBeUndefined();
   } finally {
     await owner.stop();
   }

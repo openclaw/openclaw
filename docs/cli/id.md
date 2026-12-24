@@ -197,8 +197,8 @@ or `"unconfigured"`.
 | `binding_unpublished` | A move to new keys is unfinished. Run `openclaw id publish --code <link-code>` first.       |
 | `claw_changed`        | The claw changed while you were confirming. Run the command again and read the new warning. |
 
-To use OpenClaw ID on this computer again, choose **Turn on remote access** and pick
-a new name.
+To use OpenClaw ID on this computer again, [set up remote access](/concepts/experimental-features#turn-on-remote-access)
+and pick a new name.
 
 ## Publish
 

@@ -818,7 +818,11 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         owner: false,
         connection:
           channel === "local_operator"
-            ? { kind: "local", ...service.unlinkedLocalAccount() }
+            ? ((protocol.active === null ? service.unlinkedLocalAccount() : undefined) ?? {
+                kind: "local",
+                accountEmail: null,
+                accountName: null,
+              })
             : { kind: "none" },
         services,
       });
@@ -864,8 +868,8 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       owner,
       ...(owner ? { ownerDeviceCount: ownerDeviceCount ?? 0 } : {}),
       connection:
-        connection.kind === "local" && protocol.active === null && !connection.accountEmail
-          ? { ...connection, ...service.unlinkedLocalAccount() }
+        connection.kind === "local" && protocol.active === null
+          ? (service.unlinkedLocalAccount() ?? connection)
           : connection,
       services,
     });
