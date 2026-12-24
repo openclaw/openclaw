@@ -226,11 +226,14 @@ export async function resolveClawHubRecommendations(
           if (!matches) {
             return unavailable;
           }
-          official = matches.items.some(
+          official = matches.items.find(
             (item) => item.installRef === installRef && item.official === true,
-          );
-          if (!official && listing === null) {
-            return unavailable;
+          )?.official;
+          if (official == null) {
+            if (listing === null) {
+              return unavailable;
+            }
+            notice = `ClawHub couldn’t verify whether ${installRef} is official or community. Review the publisher before installing.`;
           }
         }
         cards = await skillCards([{ installRef, displayName, summary, icon, official }], params);
@@ -247,7 +250,7 @@ export async function resolveClawHubRecommendations(
       return { cards: [], text: `No public ClawHub ${kind} matched that exact name. ${review}` };
     }
     if (!card.official && !card.installed) {
-      notice = `${packageReference(card) ?? "This"} is a community package. Review it before you install it.`;
+      notice ??= `${packageReference(card) ?? "This"} is a community package. Review it before you install it.`;
     }
   } else {
     const query = request.query.replace(/^install\s+/iu, "");

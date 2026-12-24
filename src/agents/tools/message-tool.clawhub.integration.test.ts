@@ -471,6 +471,8 @@ it("keeps a named skill when a plugin owns the same generic package route", asyn
   expect(recommendations).toMatchObject([
     { kind: "skill", name: "Notion notes", id: "@maker/notion", official: false },
   ]);
+  expect(reply?.text).toContain("couldn’t verify whether @maker/notion is official or community");
+  expect(reply?.text).not.toContain("is a community package");
   expect(reply?.text).toContain("community");
 });
 
