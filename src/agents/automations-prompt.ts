@@ -26,8 +26,6 @@ type ChatAudience = { shared: boolean; profileIds: ReadonlySet<string> };
 export async function preparePrivateChatAudience(params: {
   chatType?: string;
   config: OpenClawConfig;
-  profileId?: string;
-  senderIsOwner?: boolean;
   readParticipants: () => Promise<readonly SessionParticipant[] | undefined>;
 }): Promise<ChatAudience | undefined> {
   if (params.chatType !== "direct") {
@@ -89,11 +87,6 @@ export async function preparePrivateChatAudience(params: {
   const people = named.size + strangers.size + (hasOwner ? 1 : 0);
   if (people > 1) {
     return { shared: true, profileIds: new Set() };
-  }
-  if (people === 0) {
-    const profileId =
-      params.profileId ?? (params.senderIsOwner ? GATEWAY_OWNER_PROFILE_ID : undefined);
-    return { shared: false, profileIds: new Set(profileId ? [canonicalProfileId(profileId)] : []) };
   }
   return { shared: false, profileIds: hasOwner ? ownerProfileIds : named };
 }

@@ -197,8 +197,6 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             chatType: attempt.chatType,
           }).chatType,
           config: attempt.config ?? {},
-          profileId: readRunOperatorAuthority(attempt)?.profileId,
-          senderIsOwner: attempt.senderIsOwner,
           readParticipants: async () => {
             await waitForSessionParticipantRecording(
               sessionLock.ownedTranscriptWriteContext.sessionTarget,

@@ -33,8 +33,6 @@ async function listed(
   chat: {
     chatType?: string;
     participants?: SessionParticipant[];
-    profileId?: string;
-    senderIsOwner?: boolean;
   },
 ) {
   const audience = await preparePrivateChatAudience({
@@ -67,7 +65,6 @@ it.each([
   {
     name: "the owner on several devices and with an agent and a bot",
     chat: {
-      senderIsOwner: true,
       participants: [
         profile("gateway-owner"),
         telegram("1"),
@@ -80,27 +77,22 @@ it.each([
     },
     expected: owners,
   },
-  { name: "a teammate", chat: { profileId: "teammate" }, expected: teammates },
+  { name: "a teammate", chat: { participants: [profile("teammate")] }, expected: teammates },
   {
-    name: "a teammate who is an administrator",
-    chat: { profileId: "teammate", senderIsOwner: true, participants: [profile("teammate")] },
-    expected: teammates,
-  },
-  { name: "a group", chat: { chatType: "group", senderIsOwner: true }, expected: undefined },
-  { name: "a stranger", chat: { participants: [telegram("2")] }, expected: undefined },
-  {
-    name: "an owner's automation running in a stranger's chat",
-    chat: { senderIsOwner: true, participants: [discord("2")] },
+    name: "a group",
+    chat: { chatType: "group", participants: [profile("gateway-owner")] },
     expected: undefined,
   },
+  { name: "a stranger", chat: { participants: [telegram("2")] }, expected: undefined },
+  { name: "nobody recorded yet", chat: {}, expected: undefined },
   {
     name: "the owner after a stranger wrote",
-    chat: { senderIsOwner: true, participants: [telegram("1"), telegram("2")] },
+    chat: { participants: [telegram("1"), telegram("2")] },
     expected: undefined,
   },
   {
     name: "a teammate joining the owner's chat",
-    chat: { profileId: "teammate", participants: [profile("gateway-owner"), profile("teammate")] },
+    chat: { participants: [profile("gateway-owner"), profile("teammate")] },
     expected: undefined,
   },
 ])(
@@ -112,7 +104,7 @@ it.each([
 
 it("resends only the automation that changed", async () => {
   const render = async (current: unknown[]) =>
-    `## Before\n${await listed(current, { senderIsOwner: true })}\n## Runtime\nhost`;
+    `## Before\n${await listed(current, { participants: [profile("gateway-owner")] })}\n## Runtime\nhost`;
   const before = [job("a", 1), job("b", 2), job("c", 3)];
   const after = [job("a", 1), job("c", 3, { description: "New reason" }), job("d", 4)];
   expect(promptDelta(await render(before), await render(after))).toEqual([
