@@ -632,12 +632,24 @@ describe("Workboard SQLite schema admission", () => {
     }
     const trialFile = path.join(releases, ".trial");
     const before = fs.readFileSync(dbPath);
-    for (const phase of ["trial", "restoring"]) {
-      fs.writeFileSync(trialFile, JSON.stringify({ v: 2, phase, runId: "test-run" }));
+    const slot = path.join(state, "git-install", "openclaw");
+    const previous = path.join(releases, "previous", "openclaw");
+    const target = path.join(releases, "candidate", "openclaw");
+    fs.mkdirSync(previous, { recursive: true });
+    fs.mkdirSync(target, { recursive: true });
+    fs.symlinkSync(previous, slot, "junction");
+    const receipt = { v: 2, runId: "test-run", target, previous };
+    fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "pending" }));
+    await reopen(path.join(state, "before-switch.sqlite"));
+    fs.unlinkSync(slot);
+    fs.symlinkSync(target, slot, "junction");
+    for (const phase of ["pending", "trial", "restoring"]) {
+      fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase }));
       expect(() => createWorkboardSqliteKernel(dbPath)).toThrow(/trial/i);
+      await expect(reopen(dbPath)).rejects.toThrow(/trial/i);
       expect(fs.readFileSync(dbPath)).toEqual(before);
     }
-    fs.writeFileSync(trialFile, JSON.stringify({ v: 2, phase: "committed", runId: "test-run" }));
+    fs.writeFileSync(trialFile, JSON.stringify({ ...receipt, phase: "committed" }));
     await reopen(dbPath);
     using upgraded = new DatabaseSync(dbPath, { readOnly: true });
     expect(upgraded.prepare("PRAGMA user_version").get()?.user_version).toBe(5);

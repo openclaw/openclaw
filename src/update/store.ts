@@ -122,7 +122,8 @@ export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
   return readJsonIfExists<Trial>(path.join(prefix, "releases", ".trial"));
 }
 
-export async function launcherTrial(request: { buildId: string | null } | { signal: AbortSignal }) {
+type TrialWait = { signal: AbortSignal; prefix: string };
+export async function launcherTrial(request: { buildId: string | null } | TrialWait) {
   const send = new AbortController();
   const signal = "signal" in request ? request.signal : send.signal;
   await using frames = on(process, "message", { signal, close: ["disconnect"] });
@@ -130,7 +131,7 @@ export async function launcherTrial(request: { buildId: string | null } | { sign
     const ready = { type: "openclaw.ready", buildId: request.buildId };
     process.send!(ready, (error) => error && send.abort(error));
   } else {
-    const current = await readTrial();
+    const current = await readTrial(request.prefix);
     if (!process.connected || current?.phase !== "trial") {
       return current;
     }

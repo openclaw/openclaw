@@ -9,29 +9,7 @@ export {
 export { resolveLaunchableNodePath } from "../infra/stable-node-path.js";
 export { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 
-export function pendingReleaseTrial(signal: AbortSignal) {
-  if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send) {
-    return undefined;
-  }
-  return import("../update/store.js").then(async ({ readTrial, launcherTrial }) => {
-    const active = await readTrial();
-    if (active?.phase !== "trial") {
-      return undefined;
-    }
-    const committed = launcherTrial({ signal }).then(async (trial) => {
-      const { matchesUpdateRunId } = await import("../infra/update-run-activity.js");
-      if (
-        trial?.phase !== "committed" ||
-        trial.outcome?.status !== "succeeded" ||
-        !matchesUpdateRunId(active, trial.runId)
-      ) {
-        throw new Error("Release trial did not commit; retry after the Gateway restarts.");
-      }
-    });
-    void committed.catch(() => {});
-    return { committed };
-  });
-}
+export { pendingReleaseTrial } from "../infra/update-run-activity.js";
 export { splitCommandArgs } from "../utils/shell-argv.js";
 export {
   type CommandOptions,

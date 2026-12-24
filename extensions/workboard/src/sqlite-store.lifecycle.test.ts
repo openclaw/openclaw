@@ -25,7 +25,7 @@ beforeEach(() => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-function launcher(active: boolean) {
+function launcher(active: boolean, separateProfile = false) {
   const state = tempDirs.make("workboard-trial-");
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
   vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
@@ -50,9 +50,23 @@ function launcher(active: boolean) {
   if (active) {
     const dir = path.join(state, "git-install", "releases");
     fs.mkdirSync(dir, { recursive: true });
+    const config = path.join(state, "owner.json");
+    if (separateProfile) {
+      const root = path.join(dir, "candidate", "openclaw");
+      const slot = path.join(state, "git-install", "openclaw");
+      fs.mkdirSync(root, { recursive: true });
+      fs.symlinkSync(root, slot, "junction");
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(state, "other"));
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
+      const argv = process.argv;
+      process.argv = [process.execPath, path.join(slot, "dist", "index.js")];
+      onTestFinished(() => {
+        process.argv = argv;
+      });
+    }
     fs.writeFileSync(
       path.join(dir, ".trial"),
-      JSON.stringify({ v: 2, runId: "test-run", phase: "trial" }),
+      JSON.stringify({ v: 2, runId: "test-run", phase: "trial", config }),
     );
   }
 }
@@ -118,10 +132,11 @@ describe("Workboard SQLite facade cleanup", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["commit", "stop", "other"] as const)(
+  it.each(["commit", "separate profile", "stop", "other"] as const)(
     "defers trial admission until the matching launcher commits (%s)",
     async (outcome) => {
-      launcher(true);
+      launcher(true, outcome === "separate profile");
+      const commits = outcome === "commit" || outcome === "separate profile";
       const { stores, execute } = workerFixture();
       execute.mockResolvedValue({ ok: true, value: [] });
       try {
@@ -135,13 +150,13 @@ describe("Workboard SQLite facade cleanup", () => {
             : {
                 type: "openclaw.trial",
                 trial: {
-                  runId: outcome === "commit" ? "test-run" : "other",
+                  runId: commits ? "test-run" : "other",
                   phase: "committed",
                   outcome: { status: "succeeded" },
                 },
               },
         );
-        if (outcome === "commit") {
+        if (commits) {
           await expect(read).resolves.toEqual([]);
           expect(openEngineWorkerStore).toHaveBeenCalledOnce();
         } else {

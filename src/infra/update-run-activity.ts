@@ -1,8 +1,16 @@
 import path from "node:path";
 import { formatCliCommand } from "../cli/command-format.js";
 import { hasErrnoCode } from "./errno.js";
-import { GIT_RELEASE_TRIAL, resolveGitReleasePrefix } from "./git-release-paths.js";
+import {
+  GIT_RELEASE_TRIAL,
+  resolveGitReleaseLauncherForEntrypoint,
+  resolveGitReleasePrefix,
+  resolveServingGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "./git-release-paths.js";
 import { JsonFileReadError, readJsonSync, tryReadJsonObjectSync } from "./json-files.js";
+import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
+import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import {
   inspectUpdateRunDriver,
   sameUpdateRunDriver,
@@ -27,10 +35,7 @@ export function updateRunLastActivity(record: UpdateRunRecord): number {
   );
 }
 
-export function matchesUpdateRunId(
-  record: Pick<UpdateRunRecord, "runId">,
-  runId: unknown,
-): boolean {
+function matchesUpdateRunId(record: Pick<UpdateRunRecord, "runId">, runId: unknown): boolean {
   return record.runId === runId;
 }
 
@@ -66,14 +71,35 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
-function releaseTrialPath() {
-  return path.join(resolveGitReleasePrefix(), "releases", GIT_RELEASE_TRIAL);
+function releaseTrialPath(prefix = resolveGitReleasePrefix()) {
+  return path.join(prefix, "releases", GIT_RELEASE_TRIAL);
 }
 
-export function assertReleaseTrialSettledForMigration(): void {
+function servingTrialPrefix() {
+  const launcher = process.argv[1] && resolveGitReleaseLauncherForEntrypoint(process.argv[1]);
+  if (launcher) {
+    return path.dirname(launcher);
+  }
+  const root = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
+  return (root && resolveServingGitReleasePrefix(root)) ?? resolveGitReleasePrefix();
+}
+
+function migrationTrial(canWait: boolean) {
+  const prefix = servingTrialPrefix();
   try {
-    const trial = readJsonSync<{ phase?: string }>(releaseTrialPath());
-    if (trial.phase === "trial" || trial.phase === "restoring") {
+    const trial = readJsonSync<{ phase: string; runId: string; target: string }>(
+      releaseTrialPath(prefix),
+    );
+    if (canWait && trial.phase === "trial") {
+      return { prefix, runId: trial.runId };
+    }
+    if (
+      trial.phase === "trial" ||
+      trial.phase === "restoring" ||
+      (trial.phase === "pending" &&
+        readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))?.releaseRoot ===
+          path.resolve(prefix, trial.target))
+    ) {
       throw new Error(
         "Release trial is not settled. Start the Gateway to finish activation or rollback, then retry the database operation.",
       );
@@ -83,6 +109,33 @@ export function assertReleaseTrialSettledForMigration(): void {
       throw error;
     }
   }
+  return undefined;
+}
+
+export function assertReleaseTrialSettledForMigration(): void {
+  migrationTrial(false);
+}
+
+export function pendingReleaseTrial(signal: AbortSignal) {
+  const active = migrationTrial(
+    process.env.OPENCLAW_LAUNCHER_IPC === "1" && typeof process.send === "function",
+  );
+  if (!active) {
+    return undefined;
+  }
+  return import("../update/store.js").then(({ launcherTrial }) => {
+    const committed = launcherTrial({ signal, prefix: active.prefix }).then((trial) => {
+      if (
+        trial?.phase !== "committed" ||
+        trial.outcome?.status !== "succeeded" ||
+        !matchesUpdateRunId(active, trial.runId)
+      ) {
+        throw new Error("Release trial did not commit; retry after the Gateway restarts.");
+      }
+    });
+    void committed.catch(() => {});
+    return { committed };
+  });
 }
 
 export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
