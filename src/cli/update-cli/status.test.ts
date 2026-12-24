@@ -986,7 +986,7 @@ it("reports temporarily unavailable progress during offline maintenance", async 
   }
   const released = await jsonStatus();
   expect(released.activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
-  expect(released.releaseStatus.notice).toContain("update --tag");
+  expect(released.releaseStatus.notice).toMatch(/It was not downgraded\. Run: openclaw update$/u);
   expect(report).toMatchObject({
     runStatusPending: "offline-maintenance",
     availability: { available: true },
