@@ -108,21 +108,40 @@ describe("config cli integration", () => {
       });
     },
   );
-  it("records a root-authored fetch opt-out without changing an included sibling", async () => {
-    const raw = JSON.stringify({
-      tools: { web: { fetch: { $include: "limits.json", provider: "firecrawl" } } },
-    });
-    await withConfig(raw, async ({ configPath, tempDir }) => {
-      const leaf = path.join(tempDir, "limits.json"),
-        limits = '{"maxChars":7654}';
-      fs.writeFileSync(leaf, limits);
-      await run("unset", "tools.web.fetch.provider");
-      const saved = load(configPath);
-      expect(saved.tools.web.fetch).toEqual({ $include: "limits.json" });
-      expect(saved.meta.migrations.webFetchProvider).toBe(true);
-      expect(read(leaf)).toBe(limits);
-    });
-  });
+  it.each([
+    { shadowed: false, recorded: false },
+    { shadowed: true, recorded: false },
+    { shadowed: true, recorded: true },
+  ])(
+    "clears a root provider without revealing an included fallback (shadowed=$shadowed, recorded=$recorded)",
+    async ({ shadowed, recorded }) => {
+      const raw = JSON.stringify({
+        ...(recorded ? { meta: { migrations: { webFetchProvider: true } } } : {}),
+        tools: { web: { fetch: { $include: "limits.json", provider: "firecrawl" } } },
+      });
+      await withConfig(raw, async ({ configPath, tempDir }) => {
+        const leaf = path.join(tempDir, "limits.json"),
+          limits = '{"maxChars":7654}';
+        if (shadowed) {
+          const original = JSON.stringify({ provider: "firecrawl", maxChars: 7654 });
+          fs.writeFileSync(leaf, original);
+          await reject(run("unset", "tools.web.fetch.provider"));
+          expect(read(configPath)).toBe(raw);
+          expect(read(leaf)).toBe(original);
+          const message = errors.join(" ");
+          expect(message).toContain("The root selection stays active until you retry.");
+          expect(message).toContain('Remove only "provider" from "limits.json"');
+          expect(message).not.toContain("firecrawl");
+        }
+        fs.writeFileSync(leaf, limits);
+        await run("unset", "tools.web.fetch.provider");
+        const saved = load(configPath);
+        expect(saved.tools.web.fetch).toEqual({ $include: "limits.json" });
+        expect(saved.meta.migrations.webFetchProvider).toBe(true);
+        expect(read(leaf)).toBe(limits);
+      });
+    },
+  );
 
   it("does not guess which file to edit for a merged fetch include", async () => {
     const raw = JSON.stringify({

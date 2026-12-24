@@ -7,9 +7,13 @@ import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-gu
 import { replaceConfigFile } from "../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../config/deferred-plugin-migration-config.js";
 import { resolveIncludeWriteBoundary } from "../config/include-write-boundary.js";
-import { isInternalIncludeWriteTarget } from "../config/includes.js";
+import { isInternalIncludeWriteTarget, type ConfigIncludeOwnership } from "../config/includes.js";
 import { AUTO_MANAGED_CONFIG_META_PATHS } from "../config/io.meta.js";
-import { coerceConfig } from "../config/io.read-helpers.js";
+import {
+  coerceConfig,
+  normalizeConfigIoDeps,
+  resolveConfigIncludesForRead,
+} from "../config/io.read-helpers.js";
 import {
   ConfigWritePostCommitError,
   isConfigValidationFailedError,
@@ -81,14 +85,34 @@ function pathEquals(path: readonly PathSegment[], expected: readonly PathSegment
 }
 
 function assertFetchOptOutSource(snapshot: ConfigFileSnapshot, fieldPath: PathSegment[]) {
-  const provenance = snapshot.includeProvenance;
-  if (
-    !provenance?.some(({ path }) => pathStartsWith(fieldPath, path)) ||
-    getAtPath(snapshot.parsed, fieldPath).found
-  ) {
+  let provenance = snapshot.includeProvenance;
+  if (!provenance?.some(({ path }) => pathStartsWith(fieldPath, path))) {
+    return;
+  }
+  const rootOverride = typeof getAtPath(snapshot.parsed, fieldPath).value === "string";
+  if (rootOverride && isRecord(snapshot.parsed)) {
+    const projectedRoot = structuredClone(snapshot.parsed);
+    unsetAtPath(projectedRoot, fieldPath);
+    const owners: ConfigIncludeOwnership[] = [];
+    const resolved = resolveConfigIncludesForRead(
+      projectedRoot,
+      snapshot.path,
+      normalizeConfigIoDeps({ configPath: snapshot.path }),
+      undefined,
+      undefined,
+      undefined,
+      ({ value: _value, ...ownership }) => owners.push(ownership),
+    );
+    const fallback = getAtPath(resolved, fieldPath).value;
+    if (fallback === undefined || (typeof fallback === "string" && !fallback.trim())) {
+      return;
+    }
+    provenance = owners;
+  } else if (snapshot.sourceConfig.meta?.migrations?.webFetchProvider) {
     return;
   }
   assertConfigWriteAllowedInCurrentMode({ configPath: snapshot.path });
+  const retry = formatCliCommand("openclaw config unset tools.web.fetch.provider");
   const owner = resolveIncludeWriteBoundary({
     provenance,
     changed: { paths: [fieldPath], rootChanged: false },
@@ -107,12 +131,12 @@ function assertFetchOptOutSource(snapshot: ConfigFileSnapshot, fieldPath: PathSe
     ) {
       const field = fieldPath.slice(owner.boundaryPath.length).join(".");
       throw new Error(
-        `No settings were changed: the fetch provider and its opt-out record belong to different files. Remove only ${JSON.stringify(field)} from ${JSON.stringify(file)} in the config directory, then immediately rerun openclaw config unset tools.web.fetch.provider to record your choice.`,
+        `No settings were changed. ${rootOverride ? "Clearing the root override would reveal an included fetch provider. The root selection stays active until you retry." : "The fetch provider and its opt-out record belong to different files."} Remove only ${JSON.stringify(field)} from ${JSON.stringify(file)} in the config directory, then immediately rerun ${retry} to record your choice.`,
       );
     }
   }
   throw new Error(
-    "No settings were changed. OpenClaw cannot identify a single safe include to edit. Ask the config owner to locate and remove tools.web.fetch.provider at its source, then immediately rerun openclaw config unset tools.web.fetch.provider. Keep the $include in place.",
+    `No settings were changed. OpenClaw cannot identify a single safe include to edit. Ask the config owner to locate and remove tools.web.fetch.provider at its source, then immediately rerun ${retry}. Keep the $include in place.`,
   );
 }
 
@@ -307,7 +331,7 @@ export async function runConfigOperations(params: {
         operation.inputMode === "unset" &&
         pathEquals(writePath, ["tools", "web", "fetch", "provider"]);
       if (explicitFetchOptOut) {
-        if (unsetResult.removed && !snapshot.sourceConfig.meta?.migrations?.webFetchProvider) {
+        if (unsetResult.removed) {
           assertFetchOptOutSource(snapshot, writePath);
         }
         setAtPath(next, ["meta", "migrations", "webFetchProvider"], true);
