@@ -3763,7 +3763,6 @@
 ["src/flows/doctor-health-contributions.test.ts","../agents/agent-scope.js","f60c31fd4a77a8f689cc4e49956bfa8405400e006b02544aef86bb3075f1a155",1]
 ["src/flows/doctor-health-contributions.test.ts","../agents/model-selection.js","6a6fa9e9d8e92c932761df8053f35dd636f703c80131934743b6a42f1f00445d",1]
 ["src/flows/doctor-health-contributions.test.ts","../agents/prepared-model-catalog.js","e6ac7193bf876df1c799bf92eff50995c1d3f52af6e847314f070f40ec432b66",1]
-["src/flows/doctor-health-contributions.test.ts","../cli/command-format.js","bc97017f7c5f4a463a0efc37b2b4cdde798995777b83ececf08d2efab5099e4f",1]
 ["src/flows/doctor-health-contributions.test.ts","../cli/daemon-cli/status.gather.js","f7d7dbb94589e616016a3b7e1b08e5b9963ef04be2b2c7ba8a8af3c55aa89f90",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-disk-space.js","dde6929dd87f667af863313923256c51bec4eca4d7ad6d7ec592aafe444f4c6c",1]
 ["src/flows/doctor-health-contributions.test.ts","../commands/doctor-foreign-launchd-jobs.js","220accbf68812e5342270eba39cdf39a2c29e0ad3c4974ad79bd0b341db208ed",1]
