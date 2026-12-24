@@ -3,6 +3,7 @@ import type {
   LobsterCheckpointCaller,
   LobsterCheckpointProvenance,
 } from "./lobster-checkpoint-provenance.js";
+import type { LobsterCallerGrant } from "./lobster-runner.js";
 
 /** Recorded alongside operator scopes when the host let the caller override models. */
 const MODEL_OVERRIDE_AUTHORITY = "model-override";
@@ -20,10 +21,10 @@ function embeddedRouteRunsInGateway(): boolean {
 }
 
 /**
- * Re-authorize the caller before a saved LLM answer is shown. A saved answer is
- * disclosure, so it gets the same check as a live request at the moment it is
- * returned: the gateway request must still be bound, its admitted grant is
- * rechecked, and the connection's authority must still be current.
+ * The host check behind a saved LLM answer. A saved answer is disclosure, so it
+ * needs what a live request needs: the gateway request must be bound, its
+ * admitted grant must hold, and the connection's authority must be current.
+ * Called only by admitLobsterCaller, once per run or resume.
  */
 export async function authorizeSavedAnswerForCaller(): Promise<void> {
   const scope = getPluginRuntimeGatewayRequestScope();
@@ -64,26 +65,56 @@ export function describeCurrentCaller(agentId: string | undefined): LobsterCheck
 }
 
 /**
- * Authorize a resume before Lobster discloses or consumes what its checkpoint
- * stored. Output from an LLM stage gets the same check as a saved answer; output
- * from an embedded stage also stays with the agent it was produced for, and with
- * a caller who still holds every authority the producing caller held. A
- * checkpoint with no record cannot be shown to carry no model output, so it is
- * treated as carrying a saved answer.
+ * Decide the caller's authority once, when a run or resume starts, and return a
+ * decision the stages read without asking the host again. The host check runs
+ * here and nowhere else. A refusal is kept rather than thrown, because a run that
+ * never returns a saved answer does not need it; every saved answer and every
+ * checkpoint that holds LLM output is then refused with that reason.
  */
-export async function authorizeCheckpointForCaller(
-  provenance: LobsterCheckpointProvenance | undefined,
+export async function admitLobsterCaller(
   callerAgentId: string | undefined,
-): Promise<void> {
+): Promise<LobsterCallerGrant> {
+  let refusal: { error: unknown } | undefined;
+  try {
+    await authorizeSavedAnswerForCaller();
+  } catch (error) {
+    refusal = { error };
+  }
+  const caller = describeCurrentCaller(callerAgentId);
+  const assertSavedAnswer = (): void => {
+    if (refusal) {
+      throw refusal.error;
+    }
+  };
+  return Object.freeze({
+    caller,
+    assertSavedAnswer,
+    assertCheckpoint: (provenance: LobsterCheckpointProvenance | undefined) =>
+      assertCheckpointForCaller(provenance, caller, assertSavedAnswer),
+  });
+}
+
+/**
+ * Decide whether the admitted caller may resume what a checkpoint stored, before
+ * Lobster discloses or consumes it. Output from an LLM stage needs the same
+ * admission as a saved answer; output from an embedded stage also stays with the
+ * agent it was produced for, and with a caller who holds every authority the
+ * producing caller held. A checkpoint with no record cannot be shown to carry no
+ * model output, so it is treated as carrying a saved answer.
+ */
+function assertCheckpointForCaller(
+  provenance: LobsterCheckpointProvenance | undefined,
+  current: LobsterCheckpointCaller,
+  assertSavedAnswer: () => void,
+): void {
   if (provenance && !provenance.untrackedOrigin && provenance.stages.length === 0) {
     return;
   }
-  await authorizeSavedAnswerForCaller();
+  assertSavedAnswer();
   if (!provenance?.stages.some((stage) => stage.provider === "embedded")) {
     return;
   }
   const producer = provenance.caller;
-  const current = describeCurrentCaller(callerAgentId);
   if (!producer?.agentId || producer.agentId !== current.agentId) {
     throw new Error(
       "lobster checkpoint refused: its embedded LLM output was produced for another agent",

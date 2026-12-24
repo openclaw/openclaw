@@ -13,13 +13,16 @@ import { createLobsterTool } from "./lobster-tool.js";
 // Stub the scope-bound guards here so these tool tests stay about the tool's
 // envelopes and the adapter, and cover the real guards in
 // lobster-gateway-scope.test.ts: with no scope bound in a unit test, a resume's
-// re-authorization would preempt the tool's own error (Lobster's not-found for a
+// admission would preempt the tool's own error (Lobster's not-found for a
 // consumed token) with a scope error.
 const gatewayScopeSpy = vi
   .spyOn(lobsterGatewayScope, "assertEmbeddedRouteRunsInGateway")
   .mockImplementation(() => {});
-vi.spyOn(lobsterGatewayScope, "authorizeCheckpointForCaller").mockResolvedValue();
-vi.spyOn(lobsterGatewayScope, "authorizeSavedAnswerForCaller").mockResolvedValue();
+vi.spyOn(lobsterGatewayScope, "admitLobsterCaller").mockImplementation(async (agentId) => ({
+  caller: { ...(agentId ? { agentId } : {}), authority: [] },
+  assertSavedAnswer: () => {},
+  assertCheckpoint: () => {},
+}));
 
 function fakeApi(overrides: Partial<OpenClawPluginApi> = {}): OpenClawPluginApi {
   return createTestPluginApi({
@@ -166,7 +169,7 @@ describe("lobster plugin tool embedded LLM route", () => {
     }
   });
 
-  it("binds the tool to the agent of the calling session", () => {
+  it("binds the tool to the agent of the calling session", async () => {
     const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
     const runnerFactory = vi
       .spyOn(lobsterRunner, "createEmbeddedLobsterRunner")
@@ -179,9 +182,7 @@ describe("lobster plugin tool embedded LLM route", () => {
       }
       factory(fakeCtx({ agentId: "work" }));
       const options = runnerFactory.mock.calls[0]?.[0];
-      expect(options?.authorizeReplay).toBeTypeOf("function");
-      expect(options?.authorizeCheckpoint).toBeTypeOf("function");
-      expect(options?.describeCaller?.()).toMatchObject({ agentId: "work" });
+      expect((await options?.admitCaller?.())?.caller).toMatchObject({ agentId: "work" });
       expect(options?.llmAdapters?.embedded).toBeDefined();
     } finally {
       runnerFactory.mockRestore();

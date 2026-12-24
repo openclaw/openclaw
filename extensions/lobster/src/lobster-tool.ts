@@ -10,12 +10,7 @@ import {
   configureCheckpointProvenanceStore,
   type LobsterCheckpointProvenance,
 } from "./lobster-checkpoint-provenance.js";
-import {
-  assertEmbeddedRouteRunsInGateway,
-  authorizeCheckpointForCaller,
-  authorizeSavedAnswerForCaller,
-  describeCurrentCaller,
-} from "./lobster-gateway-scope.js";
+import { admitLobsterCaller, assertEmbeddedRouteRunsInGateway } from "./lobster-gateway-scope.js";
 import {
   createEmbeddedLobsterRunner,
   resolveLobsterCwd,
@@ -203,10 +198,7 @@ function createDefaultRunner(api: OpenClawPluginApi | undefined, options?: Lobst
     // existing provider=openclaw workflows would silently switch from their
     // configured Gateway URL/token to host-owned inference on upgrade.
     llmAdapters: { embedded: createOpenClawLlmAdapter(api, options?.callerAgentId) },
-    authorizeReplay: async () => await authorizeSavedAnswerForCaller(),
-    authorizeCheckpoint: async (provenance) =>
-      await authorizeCheckpointForCaller(provenance, options?.callerAgentId),
-    describeCaller: () => describeCurrentCaller(options?.callerAgentId),
+    admitCaller: async () => await admitLobsterCaller(options?.callerAgentId),
   });
 }
 

@@ -253,6 +253,22 @@ type LobsterRegistry = {
 
 export type LobsterReplayRequest = { provider: string; command: string };
 
+/**
+ * The caller's authority, decided once when a run or resume starts. Every stage of
+ * that run reads this decision; none of them asks the host again.
+ */
+export type LobsterCallerGrant = {
+  /** The caller's agent and authority, recorded on a checkpoint when an embedded stage spends it. */
+  caller: LobsterCheckpointCaller;
+  /** Throws unless the start-time decision lets this caller see a saved LLM answer. */
+  assertSavedAnswer: (request: LobsterReplayRequest) => void;
+  /**
+   * Throws unless the start-time decision lets this caller resume what the
+   * checkpoint stored. Receives undefined for a checkpoint with no record.
+   */
+  assertCheckpoint: (provenance: LobsterCheckpointProvenance | undefined) => void;
+};
+
 const LLM_COMMANDS = new Set(["llm.invoke", "llm_task.invoke"]);
 
 /**
@@ -366,8 +382,9 @@ function checkpointHandle(envelope: EmbeddedToolEnvelope): LobsterCheckpointHand
  *   cache or run state, and every embedded stage executes under a fresh host
  *   authorization. These are command arguments, which a workflow, a step
  *   environment or a `--refresh false` flag cannot override.
- * - Other routes keep their cache, but a saved answer is shown only after the
- *   caller is re-authorized. A fresh call is not gated here, because the remote
+ * - Other routes keep their cache, but a saved answer is shown only when the
+ *   caller's admission, decided once when the run or resume started, allows it.
+ *   No stage asks the host again. A fresh call is not gated here, because the remote
  *   provider applies its own credentials. The direct adapter is hidden from the
  *   runtime for these stages, so Lobster's sole-adapter preference cannot move a
  *   provider-omitted step onto the embedded route: the runtime resolves the
@@ -376,9 +393,8 @@ function checkpointHandle(envelope: EmbeddedToolEnvelope): LobsterCheckpointHand
  */
 function wrapLlmCommands(
   base: LobsterRegistry,
-  authorizeReplay: (request: LobsterReplayRequest) => Promise<void>,
+  admitted: () => LobsterCallerGrant,
   onStage: (stage: LobsterLlmStage) => void,
-  beforeStage: () => Promise<void>,
 ): LobsterRegistry {
   const drain = async (
     result: { output?: AsyncIterable<unknown> } & Record<string, unknown>,
@@ -401,7 +417,7 @@ function wrapLlmCommands(
       return {
         ...command,
         async run({ input, args, ctx }) {
-          await beforeStage();
+          const grant = admitted();
           const env = ctx.env ?? {};
           if (embeddedRouteWasRequested(args, env)) {
             const result = await command.run({
@@ -418,7 +434,7 @@ function wrapLlmCommands(
             const items = await drain(result);
             onStage({ provider: "embedded", command: name });
             if (wasReplayed(items)) {
-              await authorizeReplay({ provider: "embedded", command: name });
+              grant.assertSavedAnswer({ provider: "embedded", command: name });
             }
             return { ...result, output: replayItems(items) };
           }
@@ -431,7 +447,7 @@ function wrapLlmCommands(
           const provider = nonEmbeddedRouteLabel(args, env, items);
           onStage({ provider, command: name });
           if (wasReplayed(items)) {
-            await authorizeReplay({ provider, command: name });
+            grant.assertSavedAnswer({ provider, command: name });
           }
           return { ...result, output: replayItems(items) };
         },
@@ -443,16 +459,12 @@ function wrapLlmCommands(
 export function createEmbeddedLobsterRunner(options?: {
   loadRuntime?: () => Promise<EmbeddedToolRuntime>;
   llmAdapters?: Record<string, EmbeddedLlmAdapter>;
-  /** Re-authorizes the caller before a saved non-embedded answer is shown. Required with llmAdapters. */
-  authorizeReplay?: (request: LobsterReplayRequest) => Promise<void>;
   /**
-   * Re-authorizes the caller before a resume discloses or consumes what a
-   * checkpoint stored. Receives undefined for a checkpoint with no record.
+   * Decides the caller's authority, called once when a run or a resume starts and
+   * never by a stage. Cancelling a checkpoint discloses nothing and is not admitted.
    * Required with llmAdapters.
    */
-  authorizeCheckpoint?: (provenance: LobsterCheckpointProvenance | undefined) => Promise<void>;
-  /** The current caller's agent and authority, recorded when an embedded stage runs. Required with llmAdapters. */
-  describeCaller?: () => LobsterCheckpointCaller;
+  admitCaller?: () => Promise<LobsterCallerGrant>;
 }): LobsterRunner {
   const loadRuntime = options?.loadRuntime ?? loadEmbeddedToolRuntimeFromPackage;
   let runtimePromise: Promise<EmbeddedToolRuntime> | undefined;
@@ -461,40 +473,34 @@ export function createEmbeddedLobsterRunner(options?: {
       runtimePromise ??= loadRuntime();
       const runtime = await runtimePromise;
       let registry: LobsterRegistry | undefined;
-      // Re-runs the resumed checkpoint's producer check at each downstream LLM
-      // dispatch boundary; undefined for a fresh run.
-      let reauthorizeResume: (() => Promise<void>) | undefined;
+      // Set once, before Lobster runs a stage, and read by every stage after it.
+      let grant: LobsterCallerGrant | undefined;
+      const admitted = (): LobsterCallerGrant => {
+        if (!grant) {
+          throw new Error(
+            "lobster LLM stage refused: the caller was not admitted when the run started",
+          );
+        }
+        return grant;
+      };
       let checkpoints:
-        | {
-            authorize: (provenance: LobsterCheckpointProvenance | undefined) => Promise<void>;
-            trace: LlmStageTrace;
-          }
+        | { admit: () => Promise<LobsterCallerGrant>; trace: LlmStageTrace }
         | undefined;
       if (options?.llmAdapters) {
-        const { authorizeReplay, authorizeCheckpoint, describeCaller } = options;
-        if (
-          !runtime.createDefaultRegistry ||
-          !authorizeReplay ||
-          !authorizeCheckpoint ||
-          !describeCaller
-        ) {
+        const { admitCaller } = options;
+        if (!runtime.createDefaultRegistry || !admitCaller) {
           throw new Error(
-            "lobster embedded route requires the Lobster command registry, a replay authorizer and a checkpoint authorizer",
+            "lobster embedded route requires the Lobster command registry and a caller admission",
           );
         }
         const trace: LlmStageTrace = { stages: [] };
-        checkpoints = { authorize: authorizeCheckpoint, trace };
-        registry = wrapLlmCommands(
-          runtime.createDefaultRegistry(),
-          authorizeReplay,
-          (stage) => {
-            trace.stages.push(stage);
-            if (stage.provider === "embedded") {
-              trace.caller = mergeCaller(trace.caller, describeCaller());
-            }
-          },
-          async () => await reauthorizeResume?.(),
-        );
+        checkpoints = { admit: admitCaller, trace };
+        registry = wrapLlmCommands(runtime.createDefaultRegistry(), admitted, (stage) => {
+          trace.stages.push(stage);
+          if (stage.provider === "embedded") {
+            trace.caller = mergeCaller(trace.caller, admitted().caller);
+          }
+        });
       }
       const controller = new AbortController();
       // The live request signal is linked into this controller, so Lobster state-lock
@@ -532,6 +538,9 @@ export function createEmbeddedLobsterRunner(options?: {
             const pipeline = params.pipeline ?? "";
             if (!pipeline.trim()) {
               throw new Error("pipeline required");
+            }
+            if (checkpoints) {
+              grant = await checkpoints.admit();
             }
 
             const filePath = await detectWorkflowFile(pipeline, params.cwd);
@@ -592,11 +601,9 @@ export function createEmbeddedLobsterRunner(options?: {
               // continues past either.
               const handle = { token, approvalId };
               const provenance = await readCheckpointProvenance(ctx.env ?? {}, handle);
-              await checkpoints.authorize(provenance);
+              grant = await checkpoints.admit();
+              grant.assertCheckpoint(provenance);
               resumed = { handle, ...(provenance ? { provenance } : {}) };
-              reauthorizeResume = async () => {
-                await checkpoints.authorize(provenance);
-              };
             }
             envelope = await runtime.resumeToolRequest({
               ...(token ? { token } : {}),

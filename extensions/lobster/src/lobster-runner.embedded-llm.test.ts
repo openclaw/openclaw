@@ -25,6 +25,12 @@ const success = {
   requiresApproval: null,
 };
 
+const openGrant = {
+  caller: { authority: [] },
+  assertSavedAnswer: () => {},
+  assertCheckpoint: () => {},
+};
+
 function createRunner() {
   const runtime = {
     runToolRequest: vi.fn<Runtime["runToolRequest"]>(),
@@ -69,9 +75,7 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
     const runner = createEmbeddedLobsterRunner({
       loadRuntime: vi.fn().mockResolvedValue(runtime),
       llmAdapters,
-      authorizeReplay: async () => {},
-      authorizeCheckpoint: async () => {},
-      describeCaller: () => ({ authority: [] }),
+      admitCaller: async () => openGrant,
     });
 
     await runner.run(runParams());
@@ -120,9 +124,7 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
     };
     const runner = createEmbeddedLobsterRunner({
       llmAdapters,
-      authorizeReplay: async () => {},
-      authorizeCheckpoint: async () => {},
-      describeCaller: () => ({ authority: [] }),
+      admitCaller: async () => openGrant,
     });
     const schema = JSON.stringify({
       type: "object",
@@ -161,9 +163,7 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
     const invoke = vi.fn();
     const runner = createEmbeddedLobsterRunner({
       llmAdapters: { embedded: { source: "openclaw-embedded", invoke } },
-      authorizeReplay: async () => {},
-      authorizeCheckpoint: async () => {},
-      describeCaller: () => ({ authority: [] }),
+      admitCaller: async () => openGrant,
     });
     const schema = JSON.stringify({ type: "object", additionalProperties: true });
     const pipeline =
@@ -190,9 +190,7 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
     const invoke = vi.fn();
     const runner = createEmbeddedLobsterRunner({
       llmAdapters: { embedded: { source: "openclaw-embedded", invoke } },
-      authorizeReplay: async () => {},
-      authorizeCheckpoint: async () => {},
-      describeCaller: () => ({ authority: [] }),
+      admitCaller: async () => openGrant,
     });
 
     // Lobster selects a sole direct adapter before OPENCLAW_URL, so without the
@@ -230,6 +228,7 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
       let checkpointAllowed = true;
       const replayChecks: unknown[] = [];
       const checkpointChecks: Array<LobsterCheckpointProvenance | undefined> = [];
+      let admissions = 0;
       const caller = { agentId: "main", authority: ["operator.write"] };
       const runner = createEmbeddedLobsterRunner({
         llmAdapters: {
@@ -244,19 +243,27 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
             },
           },
         },
-        authorizeReplay: async (request) => {
-          replayChecks.push(request);
-          if (!replayAllowed) {
-            throw new Error("replay not authorized");
-          }
+        admitCaller: async () => {
+          admissions += 1;
+          // Decided here, once per run or resume, the way the host check is.
+          const savedAnswerAllowed = replayAllowed;
+          const resumeAllowed = checkpointAllowed;
+          return {
+            caller: { ...caller, authority: [...caller.authority] },
+            assertSavedAnswer: (request) => {
+              replayChecks.push(request);
+              if (!savedAnswerAllowed) {
+                throw new Error("replay not authorized");
+              }
+            },
+            assertCheckpoint: (provenance) => {
+              checkpointChecks.push(provenance);
+              if (!resumeAllowed) {
+                throw new Error("checkpoint not authorized");
+              }
+            },
+          };
         },
-        authorizeCheckpoint: async (provenance) => {
-          checkpointChecks.push(provenance);
-          if (!checkpointAllowed) {
-            throw new Error("checkpoint not authorized");
-          }
-        },
-        describeCaller: () => ({ ...caller, authority: [...caller.authority] }),
       });
       const run = (pipeline: string) =>
         runner.run(runParams({ pipeline, cwd: dir, maxStdoutBytes: 64_000 }));
@@ -301,6 +308,7 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
           ),
         replayChecks,
         checkpointChecks,
+        admissions: () => admissions,
       };
     }
 
@@ -570,16 +578,58 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
       expect(f.calls()).toBe(1);
     });
 
-    it("re-runs the checkpoint authorization at the downstream dispatch boundary", async () => {
+    it("admits a resume once, when it starts, and not again at each later stage", async () => {
       const f = fixture();
-      const paused = await f.run("approve --emit | " + embedded);
+      const paused = await f.run(
+        embedded + " | approve --emit --prompt once | " + embedded + " | " + embedded,
+      );
       const token = approvalToken(paused);
+      expect(f.admissions()).toBe(1);
       await expect(f.resume({ token, approve: true })).resolves.toMatchObject({ ok: true });
-      // The resume authorized once, and the resumed embedded stage authorized again at dispatch.
-      expect(f.checkpointChecks).toEqual([
-        { version: 1, stages: [] },
-        { version: 1, stages: [] },
+      // One admission for the resume, one checkpoint decision, and the two stages
+      // that ran after it read that decision rather than deciding again.
+      expect(f.admissions()).toBe(2);
+      expect(f.checkpointChecks).toEqual([embeddedProvenance]);
+      expect(f.calls()).toBe(3);
+    });
+
+    it("admits a run once and serves its saved answers from that one decision", async () => {
+      const f = fixture();
+      const e = await endpoint();
+      vi.stubEnv("LOBSTER_LLM_ADAPTER_URL", e.url);
+      const filePath = path.join(f.dir, "two-saved.json");
+      await fs.writeFile(
+        filePath,
+        JSON.stringify({
+          name: "two-saved",
+          steps: [
+            { id: "first", pipeline: "llm.invoke --provider http --prompt first" },
+            { id: "second", pipeline: "llm.invoke --provider http --prompt second" },
+          ],
+        }),
+      );
+      const runWorkflow = () =>
+        f.runner.run(runParams({ pipeline: filePath, cwd: f.dir, maxStdoutBytes: 64_000 }));
+      await runWorkflow();
+      expect(e.calls()).toBe(2);
+      const before = f.admissions();
+      await expect(runWorkflow()).resolves.toMatchObject({ ok: true });
+      expect(f.admissions() - before).toBe(1);
+      expect(f.replayChecks).toEqual([
+        { provider: "http", command: "llm.invoke" },
+        { provider: "http", command: "llm.invoke" },
       ]);
+      expect(e.calls()).toBe(2);
+    });
+
+    it("does not admit a cancel, which discloses nothing", async () => {
+      const f = fixture();
+      const token = approvalToken(await f.run("approve --emit --prompt drop-admission"));
+      const before = f.admissions();
+      await expect(f.resume({ token, cancel: true })).resolves.toMatchObject({
+        status: "cancelled",
+      });
+      expect(f.admissions()).toBe(before);
     });
 
     it("refuses a resume whose authority was revoked mid-flight, before consuming it", async () => {
@@ -642,16 +692,6 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
         output: [],
       });
       expect(f.checkpointChecks).toEqual([]);
-    });
-
-    it("refuses to supply the embedded adapter without a checkpoint authorizer", async () => {
-      const dir = tempDirs.make("openclaw-lobster-checkpoint-missing-");
-      stageEnv(dir);
-      const runner = createEmbeddedLobsterRunner({
-        llmAdapters: { embedded: { source: "openclaw-embedded", invoke: vi.fn() } },
-        authorizeReplay: vi.fn(),
-      });
-      await expect(runner.run(runParams({ cwd: dir }))).rejects.toThrow("checkpoint authorizer");
     });
 
     it("refuses a provider-omitted stage with no route instead of inferring embedded", async () => {
@@ -726,13 +766,13 @@ describe("createEmbeddedLobsterRunner embedded LLM route", () => {
       expect(f.calls()).toBe(0);
     });
 
-    it("refuses to supply the embedded adapter without a replay authorizer", async () => {
+    it("refuses to supply the embedded adapter without a caller admission", async () => {
       const dir = tempDirs.make("openclaw-lobster-auth-missing-");
       stageEnv(dir);
       const runner = createEmbeddedLobsterRunner({
         llmAdapters: { embedded: { source: "openclaw-embedded", invoke: vi.fn() } },
       });
-      await expect(runner.run(runParams({ cwd: dir }))).rejects.toThrow("replay authorizer");
+      await expect(runner.run(runParams({ cwd: dir }))).rejects.toThrow("caller admission");
     });
   });
 
