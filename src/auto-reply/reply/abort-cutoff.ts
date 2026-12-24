@@ -62,20 +62,12 @@ function toTimestampMessageSid(value: string, timestamp: number): bigint | undef
   return toNumericMessageSid(value.replace(".", ""));
 }
 
-type MessageCutoffComparison = {
+export function shouldSkipMessageByAbortCutoff(params: {
   cutoffMessageSid?: string;
   cutoffTimestamp?: number;
   messageSid?: string;
   timestamp?: number;
-};
-
-export function shouldSkipMessageByAbortCutoff(params: MessageCutoffComparison): boolean {
-  return isMessageAtOrBeforeAbortCutoff(params) === true;
-}
-
-export function isMessageAtOrBeforeAbortCutoff(
-  params: MessageCutoffComparison,
-): boolean | undefined {
+}): boolean {
   const cutoffTimestamp = asFiniteNumber(params.cutoffTimestamp);
   const timestamp = asFiniteNumber(params.timestamp);
   const cutoffSid = normalizeOptionalString(params.cutoffMessageSid);
@@ -97,9 +89,7 @@ export function isMessageAtOrBeforeAbortCutoff(
       }
     }
   }
-  return cutoffTimestamp !== undefined && timestamp !== undefined
-    ? timestamp <= cutoffTimestamp
-    : undefined;
+  return cutoffTimestamp !== undefined && timestamp !== undefined && timestamp <= cutoffTimestamp;
 }
 
 export function shouldPersistAbortCutoff(params: {

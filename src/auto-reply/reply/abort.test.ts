@@ -44,6 +44,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
+import type { MsgContext } from "../templating.js";
 import { stopSubagentsForRequester } from "./abort-operation.js";
 import { getAbortMemory, setAbortMemory } from "./abort-primitives.js";
 import { addSubagentFixture } from "./abort-subagent-registry.test-support.js";
@@ -113,8 +114,7 @@ describe("abort handling", () => {
     commandSource?: "native" | "text";
     targetSessionKey?: string;
     messageSid?: string;
-    chatId?: string;
-    providerMessageTimestamp?: number;
+    context?: MsgContext;
     timestamp?: number;
     body?: string;
   }) {
@@ -133,8 +133,7 @@ describe("abort handling", () => {
         CommandAuthorized: true,
         Provider: "telegram",
         Surface: "telegram",
-        ChatId: params.chatId,
-        ProviderMessageTimestamp: params.providerMessageTimestamp,
+        ...params.context,
         From: from,
         To: to,
         ...(params.sessionKey ? { SessionKey: params.sessionKey } : {}),
@@ -285,29 +284,39 @@ describe("abort handling", () => {
     acpManagerMocks,
   });
 
-  it("keeps the next channel message when a delayed native stop reaches the queue", async () => {
+  it("delayed native stop spares only a proven later message in a shared queue", async () => {
     const sessionKey = "agent:main:main";
     const { cfg, start, stop } = await storedSession(sessionKey);
     const active = start();
-    const prepare = async (ctx: Parameters<typeof prepareReplySourceInput>[0]) => {
+    const chat = {
+      SessionKey: sessionKey,
+      Provider: "telegram",
+      AccountId: "default",
+      ChatId: "123",
+    };
+    const prepare = async (ctx: MsgContext) => {
       const { input } = await prepareReplySourceInput(
-        { SessionKey: sessionKey, Provider: "telegram", ChatId: "123", Timestamp: 1000, ...ctx },
+        { ...chat, Timestamp: 1000, ...ctx },
         cfg,
         undefined,
       );
       onTestFinished(() => retireUnadoptedReplySource(input));
       return input?.abortSignal;
     };
-    const otherChat = await prepare({ ChatId: "456", MessageSid: "900" });
-    const slack = await prepare({ Provider: "slack", ChatId: "D123", Timestamp: 1250 });
+    const otherChat = await prepare({ ChatId: "456", MessageSid: "900", Timestamp: 2000 });
+    const slack = await prepare({
+      Provider: "slack",
+      ChatId: "D123",
+      MessageSid: "1.250000",
+      Timestamp: 1250,
+    });
     const newer = await prepare({ MessageSid: "43" });
 
     const result = await stop({
       commandSource: "native",
       sessionKey: "agent:main:telegram:slash:123",
       targetSessionKey: sessionKey,
-      chatId: "123",
-      providerMessageTimestamp: 1000,
+      context: { AccountId: "default", ChatId: "123", ProviderMessageTimestamp: 1000 },
       messageSid: "42",
       timestamp: 1000,
     });
@@ -340,7 +349,7 @@ describe("abort handling", () => {
 
   it("ignores a replayed stop routed to a newer link but accepts a fresh stop", async () => {
     const sessionKey = "agent:main:acp:replay";
-    const { cfg, start } = await storedSession(sessionKey);
+    const { start, stop } = await storedSession(sessionKey);
     const active = start();
     bindAcpSessionForTest(sessionKey, 2500);
     const conversation = { channel: "telegram", accountId: "default", conversationId: "123" };
@@ -351,26 +360,12 @@ describe("abort handling", () => {
       "main",
       conversation,
     );
-    const stop = (timestamp: number) =>
-      tryFastAbortFromMessage({
-        cfg,
-        ctx: buildTestCtx({
-          ...route,
-          SessionKey: sessionKey,
-          Provider: "telegram",
-          Surface: "telegram",
-          From: "telegram:123",
-          CommandAuthorized: true,
-          CommandBody: "/stop",
-          RawBody: "/stop",
-          Timestamp: timestamp,
-          ProviderMessageTimestamp: timestamp,
-        }),
-      });
+    const replay = (timestamp: number) =>
+      stop({ timestamp, context: { ...route, ProviderMessageTimestamp: timestamp } });
 
-    expect(await stop(1000)).toMatchObject({ handled: true, aborted: false });
+    expect(await replay(1000)).toMatchObject({ handled: true, aborted: false });
     expect(active.cancel).not.toHaveBeenCalled();
-    await stop(2000);
+    await replay(2000);
     expect(active.cancel).toHaveBeenCalledOnce();
   });
 

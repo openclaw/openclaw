@@ -54,9 +54,9 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
 import type { MsgContext } from "../templating.js";
 import {
-  isMessageAtOrBeforeAbortCutoff,
   resolveAbortCutoffFromContext,
   shouldPersistAbortCutoff,
+  shouldSkipMessageByAbortCutoff,
 } from "./abort-cutoff.js";
 import { setAbortMemory } from "./abort-primitives.js";
 import { completeAbortRetirements } from "./abort-retirements.js";
@@ -239,27 +239,25 @@ function combineChannelStopCaptures(
 export function prepareChannelStop(ctx: MsgContext) {
   const messageIdentity = resolveAbortCutoffFromContext(ctx);
   const sentAt = messageIdentity?.timestamp;
-  const cutoffTimestamp =
-    sentAt !== undefined && sentAt === ctx.ProviderMessageTimestamp && sentAt % 1000 === 0
-      ? sentAt + 999
-      : sentAt;
+  const cutoffTimestamp = sentAt !== undefined && sentAt % 1000 === 0 ? sentAt + 999 : sentAt;
   const channel = ctx.Surface ?? ctx.Provider ?? ctx.OriginatingChannel;
   const isNewer = (input: SessionControllerInput) => {
     const message = input.sourceAdapter?.channelMessage;
-    if (!message || !messageIdentity) {
-      return false;
-    }
-    const sameChat =
-      message.channel === channel &&
+    return Boolean(
+      channel &&
+      ctx.AccountId &&
+      ctx.ChatId &&
+      message?.channel === channel &&
       message.accountId === ctx.AccountId &&
-      message.chatId === ctx.ChatId;
-    return (
-      isMessageAtOrBeforeAbortCutoff({
-        cutoffMessageSid: sameChat ? messageIdentity.messageSid : undefined,
+      message.chatId === ctx.ChatId &&
+      sentAt !== undefined &&
+      message.timestamp !== undefined &&
+      message.timestamp >= sentAt &&
+      !shouldSkipMessageByAbortCutoff({
+        ...message,
+        cutoffMessageSid: messageIdentity?.messageSid,
         cutoffTimestamp,
-        messageSid: message.messageSid,
-        timestamp: message.timestamp,
-      }) === false
+      }),
     );
   };
   return {

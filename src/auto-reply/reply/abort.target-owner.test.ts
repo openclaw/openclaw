@@ -283,9 +283,10 @@ describe.each(["fast", "command"] as const)("%s Stop current owner", (pathKind) 
 
   it("keeps the command owned by a newer channel reply running", async () => {
     const state = await setupStop();
-    state.ctx.Timestamp = 1000;
+    const chat = { Provider: "slack", AccountId: "default", ChatId: "G12345678" };
+    Object.assign(state.ctx, chat, { Timestamp: 1000 });
     const { input } = await prepareReplySourceInput(
-      { SessionKey: sessionKey, Provider: "slack", Timestamp: 2000 },
+      { ...chat, SessionKey: sessionKey, Timestamp: 2000 },
       state.cfg,
       undefined,
     );
