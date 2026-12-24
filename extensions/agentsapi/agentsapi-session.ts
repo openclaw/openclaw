@@ -246,8 +246,6 @@ export function createAgentsApiSession(options: {
           if (!prefixAborted && !isAgentsApiOptionalHistoryReadFailure(error)) {
             throw error;
           }
-          options.onTranscriptOrderingGap?.(true);
-          assertCurrent();
         }
         for (const call of calls) {
           if (
