@@ -184,7 +184,6 @@ export async function hydrateChatHistory(
       ? currentTurn
       : (recovered?.turn ?? currentTurn);
   const cursorRead = readChatHistoryCursor(state) !== undefined;
-  // A completed live turn can precede the retry, but its owned cursor can still be rejected.
   const captureRun = () =>
     captureChatHistoryRun(state, isCurrent) ??
     (cursorRead &&
@@ -780,7 +779,6 @@ export async function hydrateChatHistory(
     } as const;
     const waiting = suppressed ? ({ phase: "idle" } as const) : failure;
     setChatHistoryLoad(state, waiting);
-    // Keep a cursor retry long enough to observe an authoritative reset, even without a warning.
     if (timedOutTurn && recovery && (!suppressed || beforeCursorRead)) {
       recovering = true;
       void recovery

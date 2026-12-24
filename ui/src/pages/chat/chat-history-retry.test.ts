@@ -797,9 +797,7 @@ describe("shared chat history transient recovery", () => {
         await newer;
       }
       const expectedReads = history().length;
-      socket.emitMessage(
-        gatewaySuccessFrame(history()[1].id, { kind: "reset", reason: "transcript-edit" }),
-      );
+      socket.emitMessage(gatewaySuccessFrame(history()[1].id, { kind: "reset" }));
       await vi.advanceTimersByTimeAsync(0);
       if (
         [
@@ -973,9 +971,7 @@ describe("shared chat history transient recovery", () => {
         );
       }
       if (scope === "reset") {
-        socket.emitMessage(
-          gatewaySuccessFrame(history()[1].id, { kind: "reset", reason: "transcript-edit" }),
-        );
+        socket.emitMessage(gatewaySuccessFrame(history()[1].id, { kind: "reset" }));
         await vi.advanceTimersByTimeAsync(0);
         expect(history()[2].params.inputRunIds).toEqual(["first"]);
         expect(history()[2].params).not.toHaveProperty("cursor");
