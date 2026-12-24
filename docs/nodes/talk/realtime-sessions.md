@@ -58,7 +58,7 @@ Client-owned realtime Talk forwards provider tool calls through `talk.client.too
 With forced agent consultations in Gateway-relay Talk, a spoken follow-up during
 an existing Talk task also enables spoken replies and short progress updates.
 For tasks started by the voice service, early replies require that service to
-support updates before a task finishes.
+speak partial results before the task finishes.
 Replies wait for the current voice response to finish; received audio keeps its
 playback order. Stop and supported voice interruptions still cancel the work.
 

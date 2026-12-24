@@ -409,6 +409,8 @@ export function submitForcedTalkRealtimeRelayToolResult(
                 if (
                   relaySessions.get(session.id) === session &&
                   session.toolResultEpoch === epoch &&
+                  !session.toolCalls.isAgentCompleted(callId) &&
+                  !session.toolCalls.hasCancelled(callId) &&
                   !session.toolCalls.isProviderCompleted(id)
                 ) {
                   return session.bridge.submitToolResult(id, params.result, { willContinue: true });
