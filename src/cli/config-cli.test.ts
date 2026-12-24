@@ -626,6 +626,7 @@ describe("config cli", () => {
         vi.stubEnv("OPENCLAW_STATE_DIR", "");
         vi.stubEnv("OPENCLAW_CONFIG_PATH", "");
         vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
         let output = "";
         try {
           const initial = parseCliProfileArgs(["node", "openclaw", ...profileFlag.split(" ")]);
@@ -655,6 +656,7 @@ describe("config cli", () => {
         vi.stubEnv("OPENCLAW_PROFILE", "work");
         vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-work"));
         vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, ".openclaw-work", "openclaw.json"));
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
         try {
           applyCliProfileEnv({ profile: parsed.profile });
           expect(process.env.OPENCLAW_STATE_DIR).toBe(path.join(home, stateDirName));
