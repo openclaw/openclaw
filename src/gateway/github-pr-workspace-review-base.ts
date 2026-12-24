@@ -39,7 +39,7 @@ export async function importSandboxReviewBase(params: {
     }
     return result;
   };
-  const selected: string[] = [];
+  const selected = new Map<string, boolean>();
   let sparseRules: Buffer | undefined;
   let ignoreCase = "false";
   if (sourcePaths) {
@@ -67,16 +67,31 @@ export async function importSandboxReviewBase(params: {
       .subarray(rulesEnd + 1)
       .toString("utf8")
       .split("\0")) {
-      if (entry[1] === " " && entry[0] !== "S") {
-        const name = entry.slice(2);
-        if (sourcePaths.has(name)) {
-          selected.push(name);
+      if (!entry || entry.startsWith("# ")) {
+        continue;
+      }
+      let name: string;
+      let removed = false;
+      if (entry.startsWith("? ")) {
+        name = entry.slice(2);
+      } else {
+        const fields = entry.split(" ");
+        const kind = fields[0];
+        if (kind !== "1" && kind !== "u") {
+          throw new Error(
+            "The sandbox Git status is invalid; saved work was preserved. Retry PR preparation.",
+          );
         }
+        name = fields.slice(kind === "1" ? 8 : 10).join(" ");
+        removed = fields[kind === "1" ? 5 : 6] === "000000";
+      }
+      if (sourcePaths.has(name)) {
+        selected.set(name, removed && selected.get(name) !== false);
       }
     }
   }
   let paths: Buffer = Buffer.from(
-    selected
+    [...selected.keys()]
       .toSorted()
       .map((name) => `${name}\0`)
       .join(""),
@@ -120,12 +135,19 @@ export async function importSandboxReviewBase(params: {
       await fs.rm(temporary, { recursive: true, force: true });
     }
   }
-  const header = paths
-    .toString("utf8")
-    .replaceAll("\\", "\\\\")
-    .replaceAll("\n", "\\n")
-    .replaceAll("\0", "\\0000");
-  await run(IMPORT_REVIEW_BASE, Buffer.concat([Buffer.from(`${header}\n`), pack]));
+  const filtered = paths.toString("utf8").split("\0").filter(Boolean);
+  const header = (removed: boolean) =>
+    filtered
+      .filter((name) => selected.get(name) === removed)
+      .map((name) => `${name}\0`)
+      .join("")
+      .replaceAll("\\", "\\\\")
+      .replaceAll("\n", "\\n")
+      .replaceAll("\0", "\\0000");
+  await run(
+    IMPORT_REVIEW_BASE,
+    Buffer.concat([Buffer.from(`${header(false)}\n${header(true)}\n`), pack]),
+  );
 }
 
 const SANDBOX_GIT_WORKSPACE = String.raw`set -eu
@@ -157,10 +179,10 @@ sparse=$(git config --bool core.sparseCheckout || test "$?" = 1)
 ignore_case=$(git config --bool core.ignoreCase || test "$?" = 1)
 printf '%s\0%s\0' "$sparse" "$ignore_case"
 if test "$sparse" = true; then
-  cat "$(git rev-parse --git-path info/sparse-checkout)"
+  git -c core.sparseCheckoutCone=false sparse-checkout list
 fi
 printf '\0'
-git ls-files --cached --others --exclude-standard -t -z
+git --no-optional-locks status --porcelain=v2 -z --untracked-files=all --no-renames
 `;
 
 const IMPORT_REVIEW_BASE =
@@ -171,6 +193,8 @@ temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
 IFS= read -r paths
 printf '%b' "$paths" > "$temporary/paths"
+IFS= read -r removed
+printf '%b' "$removed" > "$temporary/removed"
 git index-pack --stdin --fix-thin >/dev/null
 for parent in $(git cat-file -p "$base" | sed -n '/^$/q; s/^parent //p'); do
   if ! git cat-file -e "$parent^{commit}" 2>/dev/null; then
@@ -180,6 +204,9 @@ for parent in $(git cat-file -p "$base" | sed -n '/^$/q; s/^parent //p'); do
   fi
 done
 if test "$3" != preserve; then
+  if test -s "$temporary/removed"; then
+    git update-index --force-remove -z --stdin < "$temporary/removed"
+  fi
   if test -s "$temporary/paths"; then
     filters=$(git config --name-only --get-regexp '^filter\..*\.(clean|smudge|process|required)$' || test "$?" = 1)
     set -- -c core.hooksPath=/dev/null -c core.fsmonitor=false

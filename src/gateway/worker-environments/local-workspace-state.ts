@@ -567,7 +567,13 @@ export function projectionOperations(
       }
       await settle();
       const snapshot = await loadStagedWorkspaceManifest(owner.worktree.path, stagedResultRef);
-      const incoming = buildCacheInputPaths(snapshot.current.entries.map((entry) => entry.path));
+      const currentPaths = new Set(snapshot.current.entries.map((entry) => entry.path));
+      const incoming = buildCacheInputPaths(currentPaths);
+      for (const entry of snapshot.base.entries) {
+        if (!currentPaths.has(entry.path)) {
+          incoming.add(entry.path);
+        }
+      }
       const selected = current();
       const admitted = parseLocalWorkspaceSourcePaths(selected.source_paths_json);
       const sourcePaths = JSON.stringify([...new Set([...admitted, ...incoming])]);

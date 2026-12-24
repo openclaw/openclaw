@@ -336,7 +336,7 @@ describe("imported PR source refresh", () => {
           if (
             fault === "inventory response" &&
             !lost &&
-            command.script.includes("git ls-files --cached")
+            command.script.includes("git update-ref -d refs/openclaw/review-base")
           ) {
             expect(result.code).toBe(0);
             lost = true;
@@ -364,6 +364,63 @@ describe("imported PR source refresh", () => {
       expect(
         await f.guestGit("diff", "--cached", "--name-only", "refs/openclaw/review-base"),
       ).not.toContain("live-base.txt");
+      expect(f.writes).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "stages a deletion introduced by an earlier refresh (interrupted=%s)",
+    async (interrupted) => {
+      const f = await fixture();
+      await f.invoke();
+      const upstreamGit = (...args: string[]) => f.local!.git("-C", f.upstream, ...args);
+      const refresh = () => f.invoke({ action: "refresh_base", pullRequestUrl: undefined });
+      await upstreamGit("checkout", f.pr.base.ref);
+      await fs.writeFile(path.join(f.upstream, "obsolete.txt"), "source introduced by refresh\n");
+      await upstreamGit("add", "obsolete.txt");
+      await upstreamGit("commit", "-m", "Introduce upstream source");
+      await refresh();
+      expect(await f.guestGit("show", ":obsolete.txt")).toBe("source introduced by refresh");
+      await upstreamGit("rm", "obsolete.txt");
+      await upstreamGit("commit", "-m", "Remove upstream source");
+      if (interrupted) {
+        const backend = f.sandbox.backend!;
+        const run = backend.runShellCommand.bind(backend);
+        let lost = false;
+        const interruption = vi
+          .spyOn(backend, "runShellCommand")
+          .mockImplementation(async (command) => {
+            const result = await run(command);
+            if (!lost && command.script.includes("git update-ref -d refs/openclaw/review-base")) {
+              expect(result.code).toBe(0);
+              lost = true;
+              throw new Error("lost deletion inventory response");
+            }
+            return result;
+          });
+        try {
+          await expect(refresh()).rejects.toThrow("lost deletion inventory response");
+        } finally {
+          interruption.mockRestore();
+        }
+        expect(lost).toBe(true);
+        await fs.writeFile(
+          path.join(f.upstream, "later-source.txt"),
+          "upstream advanced after interruption\n",
+        );
+        await upstreamGit("add", "later-source.txt");
+        await upstreamGit("commit", "-m", "Advance after interrupted deletion");
+      }
+      const base = await upstreamGit("rev-parse", "HEAD");
+      await refresh();
+      expect(await f.guestGit("ls-files", "--", "obsolete.txt")).toBe("");
+      expect(await f.guestGit("rev-parse", "refs/openclaw/review-base")).toBe(base);
+      await expect(fs.stat(path.join(f.projection, "obsolete.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const index = await f.guestGit("write-tree");
+      expect(await refresh()).toMatchObject({ status: "current" });
+      expect(await f.guestGit("write-tree")).toBe(index);
       expect(f.writes).toEqual([]);
     },
   );

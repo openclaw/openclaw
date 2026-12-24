@@ -186,7 +186,11 @@ it.each(["inventory", "pack"])(
       .spyOn(f.sandbox.backend, "runShellCommand")
       .mockImplementation(async (params) => {
         const result = await shell(params);
-        if (phase === "pack" ? params.stdin : params.script.includes("git ls-files --cached")) {
+        if (
+          phase === "pack"
+            ? params.stdin
+            : params.script.includes("git update-ref -d refs/openclaw/review-base")
+        ) {
           expect(result.code).toBe(0);
           throw new Error("lost sandbox response");
         }
@@ -220,6 +224,41 @@ it("stages an admitted file-to-directory replacement without unadmitted children
   expect(await fs.readFile(path.join(f.root, "source.txt/local.txt"), "utf8")).toBe(
     "unadmitted child\n",
   );
+});
+
+it.skipIf(process.platform === "win32")(
+  "stages a tracked directory replaced by a symlink without following obsolete children",
+  async () => {
+    const f = await fixture();
+    await fs.rm(path.join(f.root, "skills/source"), { recursive: true });
+    await f.write("skills/target/SKILL.md", "unadmitted target contents\n");
+    await fs.symlink("target", path.join(f.root, "skills/source"));
+    await f.install(new Set(["skills/source", "skills/source/SKILL.md"]));
+    expect(await f.git("ls-files", "--", "skills/source")).toBe("skills/source");
+    expect(await f.git("show", ":skills/source")).toBe("target");
+    expect(await f.git("ls-files", "--", "skills/target")).toBe("");
+    expect(await fs.readFile(path.join(f.root, "skills/target/SKILL.md"), "utf8")).toBe(
+      "unadmitted target contents\n",
+    );
+  },
+);
+
+it.each([
+  { rule: "/skills/source/   \n", included: true },
+  { rule: "\uFEFF/skills/source/\n", included: true },
+  { rule: "/skills/source/\\ \n", included: false },
+])("uses normal sparse-file parsing for $rule", async ({ rule, included }) => {
+  const f = await fixture();
+  await f.git("config", "core.sparseCheckout", "true");
+  await f.git("config", "core.sparseCheckoutCone", "false");
+  const rulesFile = path.join(f.root, ".git/info/sparse-checkout");
+  await fs.writeFile(rulesFile, rule);
+  await f.write("skills/source/SKILL.md", "updated sparse source\n");
+  await f.install(new Set(["skills/source/SKILL.md"]));
+  expect(await f.git("show", ":skills/source/SKILL.md")).toBe(
+    included ? "updated sparse source" : "original source",
+  );
+  expect(await fs.readFile(rulesFile, "utf8")).toBe(rule);
 });
 
 it("explains a pending sandbox merge without changing its work or index", async () => {
