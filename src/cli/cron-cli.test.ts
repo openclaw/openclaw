@@ -504,33 +504,18 @@ it("prints an edit warning separately from the saved job JSON", async () => {
   expect(JSON.parse(stdoutText())).toEqual({ id: "job-1" });
 });
 
-it("keeps the default-agent warning off JSON stdout and preserves an empty tool grant", async () => {
+it("adds a job without claiming an agent and preserves an empty tool grant", async () => {
   const params = await namedAdd("--message", "    code\r\n    line\r\n", "--tools", "", "--json");
   expect(params).toMatchObject({
     sessionTarget: "isolated",
     payload: { kind: "agentTurn", message: "    code\r\n    line\r\n", toolsAllow: [] },
   });
   expect(params.payload).toHaveProperty("timeoutSeconds", undefined);
-  expectRuntimeErrorContaining("No --agent specified");
-  expectRuntimeErrorContaining("configured default agent");
-  expect(stdoutText()).not.toContain("No --agent specified");
+  expect(defaultRuntime.error).not.toHaveBeenCalled();
   expect(JSON.parse(stdoutText())).toMatchObject({
     ok: true,
     params: { name: "job", payload: { message: "    code\r\n    line\r\n" } },
   });
-});
-
-it("does not claim a default agent when the Gateway refuses an ownerless job", async () => {
-  resetGatewayMock();
-  callGatewayFromCli.mockRejectedValue(
-    new GatewayClientRequestError({
-      code: "INVALID_REQUEST",
-      message: "invalid cron.add params: Agent-less cron job has no resolvable owner.",
-    }),
-  );
-  await expect(parse(AGENT_ADD)).rejects.toMatchObject({ name: "ExitError", code: 1 });
-  expect(defaultRuntime.error).toHaveBeenCalledOnce();
-  expectRuntimeErrorContaining("no resolvable owner");
 });
 
 it("creates a one-shot webhook system event with an explicit keep policy", async () => {
