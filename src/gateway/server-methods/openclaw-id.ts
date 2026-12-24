@@ -884,8 +884,15 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       refuse(opts, { code: "malformed", detail: "Expected an optional boolean dismiss flag" });
       return;
     }
+    const dismiss = params.dismiss === true;
+    if (dismiss && setup.route !== "local") {
+      refuse(opts, {
+        code: "not_local_operator",
+        detail: "Dismiss this list on the computer that runs this claw",
+      });
+      return;
+    }
     const ownerCheck = await service.prepareOwnerClientCheck(setup.channel, undefined);
-    const request = readGatewayRequestMutationAuthority(opts);
     const allowed = () => ownerCheck() && isCurrent(setup);
     if (!allowed()) {
       refuse(opts, {
@@ -894,19 +901,8 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       });
       return;
     }
-    let snapshot: Awaited<ReturnType<OpenClawIdService["formerPeople"]>>;
-    try {
-      snapshot = await service.formerPeople(params.dismiss === true, () => {
-        request.assertCurrent();
-        setup.assertCurrent();
-      });
-    } catch (error) {
-      if (!isCurrent(setup)) {
-        refuse(opts, { code: "not_admin", detail: "this connection changed" });
-        return;
-      }
-      throw error;
-    }
+    const { assertCurrent } = readGatewayRequestMutationAuthority(opts);
+    const snapshot = await service.formerPeople(dismiss, assertCurrent);
     if (!allowed()) {
       refuse(opts, {
         code: "not_owner",

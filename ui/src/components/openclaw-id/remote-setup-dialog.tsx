@@ -194,7 +194,7 @@ export function showRemoteSetupDialog(options: Options) {
               list.members.some((row) => row.state !== "joined") ||
               list.nodes.some((row) => row.state !== "paired") ||
               peopleError() ||
-              (local() && hasPausedAutomations(gateway))),
+              hasPausedAutomations(gateway)),
           )
         );
       };
@@ -1177,9 +1177,9 @@ export function showRemoteSetupDialog(options: Options) {
                   onClick={close}
                 >
                   {t(
-                    step() === "people"
+                    step() === "people" && local()
                       ? "openclawId.remoteLater"
-                      : step() === "progress" || step() === "cancel"
+                      : step() === "people" || step() === "progress" || step() === "cancel"
                         ? "common.close"
                         : "common.cancel",
                   )}
@@ -1195,25 +1195,27 @@ export function showRemoteSetupDialog(options: Options) {
                   {t("openclawId.remoteCancelSignIn")}
                 </button>
               </Show>
-              <button
-                class={["btn", { primary: !incomplete() && (local() || step() !== "done") }]}
-                type={step() === "kit" ? "submit" : "button"}
-                form={step() === "kit" ? "openclaw-recovery-kit" : undefined}
-                disabled={
-                  busy() ||
-                  needsHttps() ||
-                  (step() === "kit" && !saved()) ||
-                  (step() === "confirm" && !matched()) ||
-                  (step() === "address" && !upgrade() && !name().trim())
-                }
-                onClick={() => {
-                  if (step() !== "kit") {
-                    void run(advance);
+              <Show when={local() || step() !== "people"}>
+                <button
+                  class={["btn", { primary: !incomplete() && (local() || step() !== "done") }]}
+                  type={step() === "kit" ? "submit" : "button"}
+                  form={step() === "kit" ? "openclaw-recovery-kit" : undefined}
+                  disabled={
+                    busy() ||
+                    needsHttps() ||
+                    (step() === "kit" && !saved()) ||
+                    (step() === "confirm" && !matched()) ||
+                    (step() === "address" && !upgrade() && !name().trim())
                   }
-                }}
-              >
-                {action()}
-              </button>
+                  onClick={() => {
+                    if (step() !== "kit") {
+                      void run(advance);
+                    }
+                  }}
+                >
+                  {action()}
+                </button>
+              </Show>
             </openclaw-modal-actions>
           </div>
         </openclaw-modal-dialog>

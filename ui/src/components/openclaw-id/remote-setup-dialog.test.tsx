@@ -107,8 +107,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-function mountUpgrade(state: "available" | "unavailable") {
-  const request = vi.fn(async () => upgrade(state));
+function mountUpgrade(
+  state: "available" | "unavailable",
+  status: OpenClawIdStatusResult = upgrade(state),
+) {
+  const request = vi.fn(async (method?: string) =>
+    method === "openclawId.formerPeople"
+      ? { ownerDevices: [], members: [], nodes: [], pendingInvites: 0 }
+      : status,
+  );
   const h = createGatewayHarness(createTestGatewayClient(request));
   const context = createContext(h.gateway, createSessions("main", []));
   const view = mountSolid(() => <OpenClawIdNotifications />, {
@@ -1321,12 +1328,41 @@ it("sends a remote admin to the claw's address instead of offering approvals", a
   );
   expect(link?.href).toBe(`https://${hostname}/`);
   await shows("Not invited");
-  for (const text of ["Invite again", "Pair again", "Morning digest"]) {
+  for (const text of ["Invite again", "Pair again", "Morning digest", "Dismiss list"]) {
     expect(document.body.textContent).not.toContain(text);
   }
   const methods = request.mock.calls.map(([method]) => method);
   expect(methods).not.toContain("openclawId.membership");
   expect(methods).not.toContain("openclawId.enrollment.pending");
+});
+
+it.each([
+  ["people", "the browser that ran the upgrade", true],
+  ["people", "another admin's browser", false],
+  ["switching", "the browser that ran the upgrade", true],
+  ["switching", "another admin's browser", false],
+] as const)("reopens %s by itself only in %s", async (stage, _browser, own) => {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  if (own) {
+    sessionStorage.setItem(`openclaw.remoteUpgrade.${hostname}`, "1");
+  }
+  const status = {
+    ...(stage === "people" ? active : upgrade("switching")),
+    channel: null,
+    owner: false,
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  const show = vi.fn<typeof showRemoteSetupDialog>().mockResolvedValue(false);
+  vi.spyOn(chunks, "retryControlUiImport").mockResolvedValue({ showRemoteSetupDialog: show });
+  const { h } = mountUpgrade("available", status);
+  await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
+  if (own) {
+    await waitForSolid(() => expect(show).toHaveBeenCalledOnce());
+  } else {
+    expect(show).not.toHaveBeenCalled();
+    await remoteSetupAction(h.gateway)!.open();
+    expect(show).toHaveBeenCalledOnce();
+  }
 });
 
 it("cancels an interrupted remote upgrade with the new sign-in", async () => {

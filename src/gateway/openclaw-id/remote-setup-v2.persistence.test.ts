@@ -505,7 +505,11 @@ it("upgrades a v1 claw for the admin who owns it, but never approves people that
     }
     const reader = { ...client, connect: { role: "operator", scopes: ["operator.read"] } };
     expect(await call({}, people, reader)).toMatchObject({ ok: false, code: "not_admin" });
-    expect(await call({ dismiss: true }, people)).toMatchObject({ ok: true, payload: null });
+    expect(await call({ dismiss: true }, people)).toMatchObject({
+      ok: false,
+      code: "not_local_operator",
+    });
+    expect((await readStoredClaw())?.formerPeople).toBeTruthy();
   } finally {
     await service.stop();
   }
