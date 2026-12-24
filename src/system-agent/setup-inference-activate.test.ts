@@ -764,6 +764,17 @@ describe("setup activation credentials and configuration", () => {
     expect(setup.readProfile()).toBeUndefined();
   });
 
+  it("refuses a free sign-in whose starter model is another one", async () => {
+    const setup = await fixture({ onboardingFree: true });
+    setup.provider.auth[0]!.starterModel = "openai/gpt-5.4";
+    expect(await setup.activate()).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`must declare ${modelRef} as its starter model`),
+    });
+    expectCalls(setup, 1, 0);
+    expect(setup.readProfile()).toBeUndefined();
+  });
+
   it("starts free with the free model even when another one is requested", async () => {
     const setup = await fixture({ onboardingFree: true, authMethod: "api_key" });
     expect(

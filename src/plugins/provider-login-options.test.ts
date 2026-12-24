@@ -3,6 +3,7 @@ import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
+  hasProviderModelSignIn,
   isProviderCliLoginChoiceStartable,
   isProviderLoginChoiceStartable,
   resolveModelProviderCapabilities,
@@ -106,6 +107,15 @@ describe("provider login choices", () => {
     expect(isProviderLoginChoiceStartable(free)).toBe(true);
     expect(isProviderCliLoginChoiceStartable(free)).toBe(false);
     expect(isProviderCliLoginChoiceStartable(choice())).toBe(true);
+
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "demo", providers: ["demo"] }],
+    });
+    const offersSignIn = () => hasProviderModelSignIn({ pluginId: "demo", metadataSnapshot });
+    declarations.read.mockReturnValue([free]);
+    expect(offersSignIn()).toBe(false);
+    declarations.read.mockReturnValue([free, choice()]);
+    expect(offersSignIn()).toBe(true);
   });
 
   it("orders login methods without mutating declarations", () => {

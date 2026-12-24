@@ -95,6 +95,8 @@ export function hasProviderModelSignIn(
   return resolveManifestDeclaredProviderAuthChoices(lookup).some(
     (choice) =>
       choice.pluginId === pluginId &&
+      // Only setup starts free, so it does not make the plugin's own sign-in available.
+      !choice.onboardingFree &&
       (providers.has(choice.providerId) || modelCatalogProviders.has(choice.providerId)) &&
       isProviderLoginChoiceStartable(choice),
   );

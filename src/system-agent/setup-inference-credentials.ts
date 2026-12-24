@@ -239,6 +239,12 @@ async function stagePreparedCandidate(
       // Only API keys carry the entry that keeps a later setup on the free model.
       return { error: `${params.choice.choiceLabel} must return an API key to start free.` };
     }
+    const { choiceLabel, methodId } = params.choice;
+    const starterModel = params.provider?.auth.find(({ id }) => id === methodId)?.starterModel;
+    if (!starterModel || normalizeAgentModelRefForConfig(starterModel) !== resolvedModel) {
+      // A later setup checks the saved account with the starter model.
+      return { error: `${choiceLabel} must declare ${resolvedModel} as its starter model.` };
+    }
     const { metadata } = profile.credential;
     profile = {
       ...profile,
