@@ -83,6 +83,7 @@ const enChatToolOperations = {
       searchedTools: "Searched tools",
       searchTools: "Search tools",
       waitingForReview: "Not sent · Waiting for review",
+      reviewUnavailable: "Review status unavailable",
       reviewDenied: "Denied · Not sent",
       reviewApproved: "Approved",
       reviewHeld: "Review closed",

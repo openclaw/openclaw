@@ -84,7 +84,7 @@ function ToolRowLink(props: {
 function ReviewStatus(props: { id: string }) {
   const app = useOptionalApplication();
   if (!app) {
-    return <>{t("chat.toolCards.waitingForReview")}</>;
+    return <>{t("chat.toolCards.reviewUnavailable")}</>;
   }
   const client = projectOwner(
     app.gateway,
@@ -122,7 +122,9 @@ function ReviewStatus(props: { id: string }) {
             ? "chat.toolCards.reviewDenied"
             : status() === "none"
               ? "chat.toolCards.reviewHeld"
-              : "chat.toolCards.waitingForReview",
+              : status() === "pending"
+                ? "chat.toolCards.waitingForReview"
+                : "chat.toolCards.reviewUnavailable",
       )}
     </Loading>
   );

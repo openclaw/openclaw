@@ -70,8 +70,8 @@ it("keeps a held send out of the sent state in live and saved chat", async () =>
     ],
   });
   const live = await mountTool("message", { args, completed: true, details: result.details });
-  expect(textOf(live, ".chat-tool-row__title")).toBe("Not sent · Waiting for review");
-  const { gateway } = createApplicationGateway(
+  expect(textOf(live, ".chat-tool-row__title")).toBe("Review status unavailable");
+  const { gateway, publish } = createApplicationGateway(
     createApplicationGatewaySnapshot({
       client: createTestGatewayClient((method, params) =>
         method === "reef.reviews.get" &&
@@ -98,6 +98,10 @@ it("keeps a held send out of the sent state in live and saved chat", async () =>
   );
   await waitForSolid(() =>
     expect(textOf(history.container, ".chat-tool-row__title")).toBe("Denied · Not sent"),
+  );
+  publish(createApplicationGatewaySnapshot());
+  await waitForSolid(() =>
+    expect(textOf(history.container, ".chat-tool-row__title")).toBe("Review status unavailable"),
   );
 });
 

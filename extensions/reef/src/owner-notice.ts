@@ -306,6 +306,7 @@ export function createReefOwnerNoticeHandler(params: {
     const route = params.runtime.channel.routing.resolveAgentRoute({
       cfg: params.cfg,
       channel: "reef",
+      dmScope: params.cfg.session?.dmScope ?? "main",
       accountId: "default",
       peer: { kind: "direct", id: notice.peer ?? params.handle },
     });
