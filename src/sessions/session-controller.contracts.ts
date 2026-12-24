@@ -24,6 +24,7 @@ import type { DiagnosticEmbeddedRunOwner } from "../infra/diagnostic-model-reque
 import type { Deferred, createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import type { WebchatReplyDelivery } from "./background-result-payloads.js";
 import type {
   ReplyOperationState,
   ReplyOperationActivePhase,
@@ -509,6 +510,7 @@ export type SessionControllerInput = {
   target?: SessionTarget;
   source?: FollowupRun;
   sourceAdapter?: SessionControllerSourceAdapter;
+  webchatReply?: WebchatReplyDelivery;
   /** A person wrote this input, so it runs before waiting results and automation. */
   fromPerson?: boolean;
   /** Its turn was already put back once before it started. */

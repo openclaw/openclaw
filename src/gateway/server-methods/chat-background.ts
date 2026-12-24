@@ -146,6 +146,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
               params.runId,
               source.adapter.backgroundInput?.label() ?? "",
               source.adapter.backgroundInput?.messageId,
+              source.input.webchatReply,
             )
           ) {
             source.adapter.background = {

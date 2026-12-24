@@ -6,6 +6,7 @@ import {
   sessionControllerOperationState,
   type ReplyOperation,
   type SessionControllerEntry,
+  type SessionControllerInput,
   type SessionControllerMailboxClaim,
   type SessionControllerOperation,
 } from "./session-controller.contracts.js";
@@ -17,6 +18,7 @@ type BackgroundOperation = {
     operation: SessionControllerOperation;
     backendRunId?: string;
     usage?: UsageAccumulator;
+    webchatReply?: SessionControllerInput["webchatReply"];
     releaseTranscript?: () => void;
     attachment: SessionControllerEntry["attachment"];
     claim?: SessionControllerMailboxClaim;
@@ -156,6 +158,7 @@ export function moveSessionOperationToBackground(
   runId: string,
   label: string,
   replyToId?: string,
+  webchatReply?: SessionControllerInput["webchatReply"],
 ): boolean {
   const attempt = foregroundAttempt(operation);
   if (!attempt?.attachment.handle.moveToBackground?.()) {
@@ -169,6 +172,7 @@ export function moveSessionOperationToBackground(
       operation: active,
       attachment,
       backendRunId: attachment.handle.runId,
+      webchatReply,
       claim,
     },
   });

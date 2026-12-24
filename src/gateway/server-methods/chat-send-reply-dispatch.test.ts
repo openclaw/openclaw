@@ -519,11 +519,13 @@ describe("createChatSendReplyDispatch", () => {
     expect(markBlocked).not.toHaveBeenCalled();
   });
 
-  it("keeps one image reply when a background turn commits before dispatch", async () => {
+  it("keeps one reply with its image and downloadable document after a move", async () => {
     await withReplyTranscript(async ({ dispatch, scope, runId, inputId }, state) => {
       const mediaUrl = await writeMedia(state.statePath("media", "chart.png"));
+      const report = state.statePath("media", "sales.md");
+      await writeFile(report, "Annual sales");
       const payload = setReplyPayloadMetadata(
-        { text: "Sales chart", mediaUrl },
+        { text: "Sales chart", mediaUrls: [mediaUrl, report] },
         { assistantMessageIndex: 1 },
       );
       await dispatch.runAgentMediaTranscript({ ...admission, background: true }, async () => {
@@ -536,6 +538,7 @@ describe("createChatSendReplyDispatch", () => {
             lifecycleRevision: "initial",
             replyToId: inputId,
           },
+          webchatReply: { requesterContext: { Surface: "webchat" } },
           payloads: [payload],
           idempotencyKey: `chat:background:${runId}`,
         });
@@ -551,7 +554,17 @@ describe("createChatSendReplyDispatch", () => {
       expect(replies).toMatchObject([
         {
           openclawDelivery: { replyToId: inputId },
-          openclawDisplayContent: [textBlock("Sales chart"), { type: "image" }],
+          openclawDisplayContent: expect.arrayContaining([
+            textBlock("Sales chart"),
+            expect.objectContaining({ type: "image" }),
+            expect.objectContaining({
+              type: "attachment",
+              attachment: expect.objectContaining({
+                kind: "document",
+                url: expect.stringContaining("/api/chat/media/outgoing/"),
+              }),
+            }),
+          ]),
         },
       ]);
     });

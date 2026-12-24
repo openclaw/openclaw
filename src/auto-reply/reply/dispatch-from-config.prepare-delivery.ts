@@ -22,6 +22,7 @@ import {
 import { resolveRoutedReplyDeliveryOutcome } from "./reply-dispatch-outcome.js";
 import type { ReplyDispatchKind, ReplyDispatchOperation } from "./reply-dispatcher.types.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
+import { readReplySourceInput } from "./reply-source-binding.js";
 import {
   createReplyDeliveryContext,
   resolveReplyDeliveryAccountId,
@@ -158,6 +159,10 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
       finishFinalizationWork?.();
     }
   };
+  const webchatReply = readReplySourceInput(state.params.replyOptions)?.webchatReply;
+  if (webchatReply) {
+    webchatReply.prepareSpeech = (payload) => maybeApplyTtsWithFinalizationLease(payload, "final");
+  }
   const replyContextAccountId = routeReplyChannel
     ? resolveReplyDeliveryAccountId(cfg, routeReplyChannel, replyRoute.accountId)
     : undefined;

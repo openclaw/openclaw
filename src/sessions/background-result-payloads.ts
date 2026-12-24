@@ -36,7 +36,19 @@ export type BackgroundPayloadsCommit =
   | { ok: true; skipped?: boolean; diagnostics?: string }
   | { ok: false; reason: string };
 
+export type WebchatReplyDelivery = Pick<
+  Parameters<typeof captureWebchatReplyMediaScope>[0],
+  "accountId" | "sessionLoadOptions"
+> & {
+  requesterContext: NonNullable<
+    Parameters<typeof captureWebchatReplyMediaScope>[0]["requesterContext"]
+  >;
+  storePath?: string;
+  prepareSpeech?: (payload: ReplyPayload) => Promise<ReplyPayload>;
+};
+
 export type BackgroundPayloadsCommitParams = {
+  webchatReply?: WebchatReplyDelivery;
   agentId: string;
   sessionKey: string;
   expectedSession?: Parameters<typeof commitBackgroundResultToSession>[0]["expectedSession"];
@@ -61,6 +73,12 @@ export async function commitBackgroundPayloadsToSession(
       ? { ok: true, skipped: true, diagnostics: "native-only payload not added to conversation" }
       : { ok: false, reason: "background result has no visible payload" };
   }
+  const { webchatReply } = params;
+  const displayPayloads = webchatReply?.prepareSpeech
+    ? await Promise.all(params.payloads.map(webchatReply.prepareSpeech))
+    : webchatReply
+      ? params.payloads
+      : payloads;
   let preparedContent: Record<string, unknown>[] | undefined;
   let appended = false;
   try {
@@ -75,7 +93,8 @@ export async function commitBackgroundPayloadsToSession(
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           config: params.config,
-          payloads,
+          webchatReply,
+          payloads: displayPayloads,
           signal: params.signal,
           assertCurrent: params.assertCurrent,
         });
@@ -126,6 +145,7 @@ function toTranscriptPayload(payload: ReplyPayload): ReplyPayload {
 }
 
 async function buildResultDisplayContent(params: {
+  webchatReply?: WebchatReplyDelivery;
   agentId: string;
   sessionKey: string;
   config: OpenClawConfig;
@@ -135,6 +155,9 @@ async function buildResultDisplayContent(params: {
 }): Promise<Record<string, unknown>[]> {
   const documentReferences = new Map<string, Record<string, unknown>>();
   const displayPayloads = params.payloads.map((payload) => {
+    if (params.webchatReply) {
+      return payload;
+    }
     const documentNames: string[] = [];
     const media = collectReplyMediaEntries(payload).filter(({ url, attachment }) => {
       const mimeType = attachment?.mimeType ?? mimeTypeFromFilePath(url);
@@ -182,18 +205,26 @@ async function buildResultDisplayContent(params: {
   }
   const scope = await captureWebchatReplyMediaScope({
     cfg: params.config,
+    requesterContext: params.webchatReply?.requesterContext,
+    sessionLoadOptions: params.webchatReply?.sessionLoadOptions,
+    accountId: params.webchatReply?.accountId,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     assertCurrent: params.assertCurrent,
   });
   try {
-    const { assistantContent } = await prepareWebchatReplyMediaForDisplay({
-      scope,
-      inputs: displayPayloads.map((payload) => ({ kind: "raw", payload })),
-      abortSignal: params.signal,
-      includeSensitiveMedia: false,
-      logGateway: { warn: (message) => logWarn(message) },
-    });
+    const { assistantContent, persistedAssistantContent } =
+      await prepareWebchatReplyMediaForDisplay({
+        storePath: params.webchatReply?.storePath,
+        scope,
+        inputs: displayPayloads.map((payload) => ({ kind: "raw", payload })),
+        abortSignal: params.signal,
+        includeSensitiveMedia: false,
+        logGateway: { warn: (message) => logWarn(message) },
+      });
+    if (params.webchatReply) {
+      return persistedAssistantContent ?? [];
+    }
     return [...(assistantContent ?? []), ...documentReferences.values()];
   } finally {
     scope.release();

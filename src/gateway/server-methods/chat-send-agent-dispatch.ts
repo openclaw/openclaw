@@ -146,6 +146,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
     ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
     : ctx;
+  admission.sourceRef.input.webchatReply = {
+    requesterContext: mediaRequester,
+    accountId,
+    sessionLoadOptions: session.sessionLoadOptions,
+    storePath: session.storePath,
+  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,

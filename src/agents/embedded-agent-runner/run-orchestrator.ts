@@ -718,9 +718,11 @@ async function runEmbeddedAgentForSession(
           if (payloads?.length) {
             const { commitBackgroundPayloadsToSession } =
               await import("../../sessions/background-result-payloads.js");
-            const movedUsage =
-              params.replyOperation && getBackgroundSessionOwner(params.replyOperation)?.usage;
-            const counts = movedUsage && toNormalizedUsage(movedUsage);
+            const owner = params.replyOperation && getBackgroundSessionOwner(params.replyOperation);
+            if (!owner?.webchatReply) {
+              throw new Error("The original chat delivery is no longer available.");
+            }
+            const counts = owner.usage && toNormalizedUsage(owner.usage);
             const contextUsage = result.meta.agentMeta?.lastCallUsage?.contextUsage;
             const guardedPayloads = await guardReminderClaims(
               payloads,
@@ -737,6 +739,7 @@ async function runEmbeddedAgentForSession(
                   ...sessionOccurrence(runSessionTarget.sessionId),
                   replyToId: background.replyToId,
                 },
+                webchatReply: owner.webchatReply,
                 payloads: guardedPayloads,
                 usage: contextUsage ? { ...counts, contextUsage } : counts,
                 idempotencyKey: `chat:background:${background.runId}`,
