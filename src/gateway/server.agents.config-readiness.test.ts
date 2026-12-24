@@ -53,8 +53,13 @@ let publicationHeld = false;
 const watcherFirstAgent = "watcher-first";
 let observeAcceptedWrite: (() => void) | undefined;
 const heldLeaseAgent = "held-lease";
-const heldLeasePublished = createDeferred();
 let heldLeaseApplications = 0;
+const publications = new Map<string, ReturnType<typeof createDeferred<void>>>();
+const publicationOf = (id: string) => {
+  const publication = publications.get(id) ?? createDeferred();
+  publications.set(id, publication);
+  return publication;
+};
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -108,7 +113,9 @@ beforeAll(async () => {
           const result = await options.onHotReload(...args);
           if (args[0].changedPaths.includes(`agents.entries.${heldLeaseAgent}`)) {
             heldLeaseApplications++;
-            heldLeasePublished.resolve();
+          }
+          for (const id of Object.keys(args[1].agents?.entries ?? {})) {
+            publicationOf(id).resolve();
           }
           return result;
         },
@@ -349,13 +356,27 @@ it("publishes overlapping mutations from two operators", async ({ signal }) => {
           const otherOperator = index === 0 ? peer : client;
           for (let round = 0; round < 4; round += 1) {
             const overlapAgentId = `overlap-${index}-${round}`;
-            await matches(
+            const [creation] = await Promise.allSettled([
               operator.request("agents.create", {
                 name: overlapAgentId,
                 workspace: path.join(state.home, overlapAgentId),
               }),
-              { agentId: overlapAgentId },
-            );
+            ]);
+            if (creation.status === "fulfilled") {
+              expect(creation.value).toMatchObject({ agentId: overlapAgentId });
+            } else {
+              expect(creation.reason).toMatchObject({
+                code: "UNAVAILABLE",
+                details: {
+                  application: {
+                    status: "deferred",
+                    reason: expect.stringContaining("plugin lifecycle lease"),
+                  },
+                },
+              });
+              await publicationOf(overlapAgentId).promise;
+            }
+            expect(getRuntimeConfig().agents?.entries?.[overlapAgentId]).toBeDefined();
             await matches(
               operator.request("sessions.create", {
                 agentId: "main",
@@ -540,7 +561,7 @@ it("reports a saved create while the lifecycle lease is held and publishes it on
     expect(heldLeaseApplications).toBe(0);
     lease.assertOwned();
   });
-  await withinTest(heldLeasePublished.promise, signal);
+  await withinTest(publicationOf(id).promise, signal);
   await matches(rpc("agents.list", {}), roster({ id }));
   expect(heldLeaseApplications).toBe(1);
   expect(recoveryRestart).not.toHaveBeenCalled();
