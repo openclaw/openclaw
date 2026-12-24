@@ -74,9 +74,8 @@ function requireAuthorizer(db: DatabaseSync): void {
 export function inspectScopedMigrationTables(
   sourcePath: string,
   tables: readonly string[],
-  readLocation = sourcePath,
 ): ScopedMigrationInspection {
-  const source = openNodeSqliteDatabase(readLocation, { readOnly: true });
+  const source = openNodeSqliteDatabase(sourcePath, { readOnly: true });
   try {
     return inspectSourceTables(source, sourcePath, tables);
   } finally {
@@ -400,7 +399,6 @@ function restoreRows(
 
 export async function createScopedMigrationSnapshot(params: {
   sourcePath: string;
-  readLocation?: string;
   targetPath: string;
   tables: readonly string[];
   inspection?: ScopedMigrationInspection;
@@ -408,8 +406,7 @@ export async function createScopedMigrationSnapshot(params: {
   afterPublish?: (guard: PublishedSqliteFileGuard) => void;
 }): Promise<{ path: string; userVersion: number }> {
   const inspection =
-    params.inspection ??
-    inspectScopedMigrationTables(params.sourcePath, params.tables, params.readLocation);
+    params.inspection ?? inspectScopedMigrationTables(params.sourcePath, params.tables);
   const directory = await createPrivateSqliteTempDirectory(
     path.dirname(params.targetPath),
     ".scoped-migration-",
@@ -417,9 +414,7 @@ export async function createScopedMigrationSnapshot(params: {
   const stagedPath = path.join(directory, "archive.sqlite");
   try {
     params.beforePublish();
-    const source = openNodeSqliteDatabase(params.readLocation ?? params.sourcePath, {
-      readOnly: true,
-    });
+    const source = openNodeSqliteDatabase(params.sourcePath, { readOnly: true });
     try {
       const archive = openNodeSqliteDatabase(stagedPath);
       try {
