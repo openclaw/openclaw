@@ -3,23 +3,33 @@ set -euo pipefail
 
 ROOT_DIR="/workspaces/openclaw-sms-signalwire"
 LOG_DIR="$ROOT_DIR/.devcontainer/logs"
-LOG_FILE="$LOG_DIR/openclaw-dev.log"
-CMD_PATTERN="[p]npm dev"
-TRUSTED_PROXIES_JSON='["127.0.0.1","::1"]'
+LOG_FILE="$LOG_DIR/gateway.log"
+PORT=18789
 
 cd "$ROOT_DIR"
 mkdir -p "$LOG_DIR"
 
-if [[ "${CODESPACES:-}" == "true" ]]; then
-  echo "Configuring gateway.trustedProxies for Codespaces proxy ingress."
-  pnpm openclaw config set gateway.trustedProxies "$TRUSTED_PROXIES_JSON" --strict-json
-fi
+# Codespaces has no systemd user bus, so `pnpm openclaw` (run-node) refuses to
+# republish build output. Run the built CLI directly instead.
+openclaw() { node openclaw.mjs "$@"; }
 
-if ps -ef | grep -q "$CMD_PATTERN"; then
-  echo "OpenClaw dev process is already running."
+if ss -ltn | grep -q ":$PORT "; then
+  echo "OpenClaw Gateway is already listening on port $PORT."
   exit 0
 fi
 
-echo "Starting OpenClaw with: pnpm dev"
-nohup pnpm dev >"$LOG_FILE" 2>&1 &
-echo "OpenClaw started. Logs: $LOG_FILE"
+openclaw config set gateway.mode local
+
+if [[ "${CODESPACES:-}" == "true" ]]; then
+  # The Codespaces proxy connects over loopback and rewrites Origin to https://localhost:<port>.
+  PUBLIC_ORIGIN="https://${CODESPACE_NAME}-${PORT}.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}"
+  echo "Configuring the Gateway for Codespaces at $PUBLIC_ORIGIN"
+  openclaw config set gateway.trustedProxies '["127.0.0.1","::1"]' --strict-json
+  openclaw config set gateway.publicOrigin "\"$PUBLIC_ORIGIN\"" --strict-json
+  openclaw config set gateway.controlUi.allowedOrigins \
+    "[\"$PUBLIC_ORIGIN\",\"https://localhost:$PORT\"]" --strict-json
+fi
+
+echo "Starting OpenClaw Gateway on port $PORT"
+nohup node openclaw.mjs gateway --port "$PORT" --bind loopback >"$LOG_FILE" 2>&1 &
+echo "OpenClaw Gateway started. Logs: $LOG_FILE"
