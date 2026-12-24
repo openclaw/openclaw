@@ -107,7 +107,9 @@ export async function inspectUpdateReleaseStatus({
           const action =
             progressUnavailable || releaseOwner
               ? ""
-              : ` Run: ${formatCliCommand("openclaw update")}`;
+              : olderCli
+                ? ` To use ${cli.version}, run: ${formatCliCommand(`openclaw update --tag ${cli.version}`)}`
+                : ` Run: ${formatCliCommand("openclaw update")}`;
           const handoffOwner =
             trial && ["pending", "trial", "restoring"].includes(trial.phase) ? null : releaseOwner;
           const notice = handoffOwner

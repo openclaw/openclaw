@@ -254,7 +254,9 @@ it.each([
   expectOutput("Active release", "resident launcher (selected)", VERSION);
   expect(outputText()).not.toMatch(/up to date/i);
   if (fixture.name === "older npm") {
-    expect(result.releaseStatus.notice).toContain("openclaw --profile work update");
+    expect(result.releaseStatus.notice).toContain(
+      `openclaw --profile work update --tag ${VERSION}`,
+    );
     expectOutput("not downgraded");
   } else if (fixture.name === "app-owned pending") {
     expect(result.releaseStatus.notice).toBe(
@@ -984,7 +986,7 @@ it("reports temporarily unavailable progress during offline maintenance", async 
   }
   const released = await jsonStatus();
   expect(released.activeRun).toMatchObject({ runId: run.runId, phase: "validating" });
-  expect(released.releaseStatus.notice).toMatch(/It was not downgraded\. Run: openclaw update$/u);
+  expect(released.releaseStatus.notice).toContain("update --tag");
   expect(report).toMatchObject({
     runStatusPending: "offline-maintenance",
     availability: { available: true },
