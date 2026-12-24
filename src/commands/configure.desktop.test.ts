@@ -43,6 +43,7 @@ async function fixture(
       resolveAgentId?: () => Promise<string>,
     ) => Promise<ReturnType<typeof createWizardPrompter>>;
     read: () => Promise<OpenClawConfig>;
+    restore: (source: OpenClawConfig) => Promise<void>;
     check: ReturnType<typeof vi.fn<typeof computer.checkNativeGatewayDesktop>>;
   }) => Promise<void>,
 ) {
@@ -65,6 +66,7 @@ async function fixture(
       JSON.parse(await fs.readFile(configPath, "utf8"));
     await run({
       read,
+      restore: (source) => fs.writeFile(configPath, JSON.stringify(source)),
       check,
       attempt: async (selectValues, scope, resolveAgentId) => {
         const prompter = createWizardPrompter({}, { selectValues });
@@ -234,6 +236,71 @@ it("keeps a manually enabled provider unchanged until an explicit successful ret
     await expect(work.run(() => attempt(["test"]))).rejects.toThrow("cancelled retest");
     expect(await read()).toEqual(verified);
     expect(await hasComputerConsent(verified.desktop!.computer!)).toBe(true);
+  });
+});
+
+it("revokes the previous approval even after restoring manual provider settings", async () => {
+  await fixture(active, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValueOnce();
+    await attempt(["test"]);
+    const selection = (await read()).desktop!.computer!;
+    await restore(active);
+    expect(await hasComputerConsent(selection)).toBe(true);
+    await attempt(["off"]);
+    expect((await read()).desktop?.computer).toBe("off");
+    expect(await hasComputerConsent(selection)).toBe(false);
+  });
+});
+
+it("explains that a running Gateway needs a restart when reload is off", async () => {
+  await fixture({ ...active, gateway: { reload: { mode: "off" } } }, async ({ attempt }) => {
+    const prompts = await attempt(["off"]);
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringMatching(/restart the Gateway/i),
+      expect.any(String),
+    );
+  });
+});
+
+it("keeps the winning approval when two Configure checks finish together", async () => {
+  await fixture(active, async ({ attempt, read, check }) => {
+    const both = Promise.withResolvers<void>();
+    check
+      .mockImplementationOnce(() => both.promise)
+      .mockImplementationOnce(async () => both.resolve());
+    const results = await Promise.allSettled([attempt(["test"]), attempt(["test"])]);
+    expect(results.map((result) => result.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+    expect(await hasComputerConsent((await read()).desktop!.computer!)).toBe(true);
+  });
+});
+
+it.each(["conflict", "cancel"])("preserves the prior approval on save %s", async (failure) => {
+  await fixture(active, async ({ attempt, read, check, restore }) => {
+    check.mockResolvedValue();
+    await attempt(["test"]);
+    const approved = await read();
+    const selection = approved.desktop!.computer!;
+    const work = new AsyncWorkScope();
+    const write = shared.writeWizardConfigFile;
+    if (failure === "conflict") {
+      await restore(active);
+    }
+    using save = vi
+      .spyOn(shared, "writeWizardConfigFile")
+      .mockImplementationOnce(async (config, options) => {
+        if (failure === "conflict") {
+          await restore(approved);
+        } else {
+          work.beginClose(new Error("cancelled off"));
+        }
+        return write(config, options);
+      });
+    await expect(
+      work.run(() => attempt([failure === "conflict" ? "test" : "off"])),
+    ).rejects.toThrow(failure === "conflict" ? /changed|conflict/i : "cancelled off");
+    expect(save).toHaveBeenCalledOnce();
+    expect(await read()).toEqual(approved);
+    expect(await hasComputerConsent(selection)).toBe(true);
   });
 });
 

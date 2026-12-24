@@ -12,6 +12,20 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class Desktop {
+  public static System.Threading.Tasks.Task Relay(System.IO.Stream pipe, System.IO.Stream sink) {
+    return System.Threading.Tasks.Task.Factory.StartNew(() => {
+      var buffer = new byte[65536];
+      int count;
+      while ((count = pipe.Read(buffer, 0, buffer.Length)) > 0) {
+        int end = Array.IndexOf(buffer, (byte)0, 0, count);
+        sink.Write(buffer, 0, end < 0 ? count : end);
+        if (end < 0) continue;
+        if (end == count - 1 && pipe.ReadByte() == -1) return;
+        throw new InvalidOperationException("Invalid worker completion");
+      }
+      throw new InvalidOperationException("Missing worker completion");
+    });
+  }
   [DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
   [DllImport("kernel32.dll")] public static extern bool GetNamedPipeClientSessionId(IntPtr pipe, out uint session);
   [DllImport("kernel32.dll")] public static extern bool GetNamedPipeServerProcessId(IntPtr pipe, out uint pid);
@@ -164,6 +178,7 @@ if (![Desktop]::GetNamedPipeServerProcessId($pipe.SafePipeHandle.DangerousGetHan
 $source = $sink = $pipe
 '@
   $script = $probe.ToString() + $client.Replace('@user@', $sid.Value).Replace('@session@', [string]$console).Replace('@name@', $name).Replace('@server@', [string]$PID) + $body.ToString()
+  $script += [Environment]::NewLine + '$pipe.WriteByte(0)'
   $action.Arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
   $registered = $folder.RegisterTaskDefinition($name, $task, 2, $sid.Value, $null, 3)
   try {
@@ -175,8 +190,9 @@ $source = $sink = $pipe
     if (![Desktop]::GetNamedPipeClientSessionId($pipe.SafePipeHandle.DangerousGetHandle(), [ref]$clientSession) -or $clientSession -ne $console) { throw 'Console changed' }
   } finally { $folder.DeleteTask($name, 0) }
   $send = $source.CopyToAsync($pipe)
-  $receive = $pipe.CopyToAsync($sink)
-  if ([Threading.Tasks.Task]::WaitAny($send, $receive) -eq 1) { $receive.GetAwaiter().GetResult() | Out-Null }
+  $receive = [Desktop]::Relay($pipe, $sink)
+  if ([Threading.Tasks.Task]::WaitAny($send, $receive) -ne 1) { throw 'Gateway disconnected' }
+  $receive.GetAwaiter().GetResult() | Out-Null
 } finally { $pipe.Dispose() }
 `;
 

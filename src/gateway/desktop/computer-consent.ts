@@ -7,10 +7,12 @@ import {
   loadDeviceIdentityIfPresentAsync,
   loadOrCreateDeviceIdentityAsync,
 } from "../../infra/device-identity-async.js";
+import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
 import {
   readConfigMachineStateAsync,
   writeConfigMachineStateAsync,
 } from "../../state/config-machine-state-async.js";
+import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 
 export async function computerBinding() {
   if (process.platform !== "win32") {
@@ -60,19 +62,28 @@ export async function hasComputerConsent(selection: string, configPath = resolve
   );
 }
 
-export async function changeComputerConsent(
+export async function saveComputerConsent<T>(
   configPath: string,
   binding: string | null,
-  assertCurrent: () => void,
+  scope: { signal: AbortSignal; assertCurrent: () => void },
+  save: (computer: string) => Promise<T>,
 ) {
-  const key = await localKey(configPath, binding !== null);
-  const selection = binding ? randomUUID() : undefined;
-  if (key) {
-    assertCurrent();
-    await writeConfigMachineStateAsync(
-      key,
-      binding && selection ? sha256Hex(binding + selection) : null,
-    );
-  }
-  return selection;
+  return withPluginLifecycleLeaseAsync(scope, async (lease) => {
+    const key = await localKey(configPath, binding !== null);
+    const computer = binding === null ? "off" : randomUUID();
+    const result = await save(computer);
+    if (key) {
+      lease.assertCurrent();
+      await writeConfigMachineStateAsync(
+        key,
+        binding === null ? null : sha256Hex(binding + computer),
+      );
+    }
+    return result;
+  }).catch((error: unknown) => {
+    if (error instanceof OpenClawStateLeaseError && error.code === "OPENCLAW_STATE_LEASE_ABORTED") {
+      scope.signal.throwIfAborted();
+    }
+    throw error;
+  });
 }

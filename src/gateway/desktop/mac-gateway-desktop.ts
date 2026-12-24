@@ -277,37 +277,56 @@ function start(app: string, home: string, request: string, options: Options) {
 
 type ProvisionOptions = Guard & { setupConfirmed: boolean };
 
-export async function provisionMacGatewayDesktop(options: ProvisionOptions): Promise<void> {
+export async function provisionMacGatewayDesktop(
+  options: ProvisionOptions,
+): Promise<"retry" | void> {
   if (!options.setupConfirmed) {
     throw new Error("Gateway desktop setup not confirmed");
   }
-  await prepare(options, true);
+  const user = await consoleUser(options);
+  if (!user) {
+    return "retry";
+  }
+  const { readTrial } = await import("../../update/store.js");
+  const trial = await readTrial();
+  check(options);
+  if (trial && trial.phase !== "committed" && trial.phase !== "rolled-back") {
+    return "retry";
+  }
+  await prepare(options, user.homedir, true);
 }
 
-async function prepare(options: Guard, allowInstall: boolean, onStep?: Options["onStep"]) {
+async function consoleUser(options: Guard) {
   check(options);
   const user = os.userInfo();
-  if (
-    process.platform !== "darwin" ||
-    user.uid <= 0 ||
-    (await fs.stat("/dev/console").catch(() => undefined))?.uid !== user.uid
-  ) {
-    onStep?.("console", steps.console);
+  const owner =
+    process.platform === "darwin" && user.uid > 0
+      ? await fs.stat("/dev/console").catch(() => undefined)
+      : undefined;
+  check(options);
+  if (!owner) {
     throw new MacGatewayDesktopError("console");
   }
+  return owner.uid === user.uid ? user : undefined;
+}
+
+async function prepare(options: Guard, home: string, allowInstall: boolean) {
   check(options);
-  const app = await install(options, user.homedir, allowInstall).catch(() => {
+  const app = await install(options, home, allowInstall).catch(() => {
     check(options);
     throw new MacGatewayDesktopError("install");
   });
   check(options);
-  return { app, user };
+  return app;
 }
 
 export async function acquireMacGatewayDesktop(options: Options): Promise<MacGatewayDesktopLease> {
-  const { app, user } = await prepare(options, options.interactive, (step, message) =>
-    options.onStep(step, message),
-  );
+  const user = await consoleUser(options);
+  if (!user) {
+    options.onStep("console", steps.console);
+    throw new MacGatewayDesktopError("console");
+  }
+  const app = await prepare(options, user.homedir, options.interactive);
   const prompted = new Set<string>();
   let request = "check";
   const deadline = Date.now() + 180000;

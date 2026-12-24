@@ -172,6 +172,33 @@ async function expectJoinedFailure(
 }
 
 describe("Gateway computer process", () => {
+  it.each(["nonzero", "late"])("rejects a %s Windows relay exit after checked", async (result) => {
+    const platform = mockProcessPlatform("win32");
+    using launch = vi
+      .spyOn(nativeLaunch, "prepareNativeComputerLaunch")
+      .mockImplementation(async (command) => command);
+    vi.useFakeTimers();
+    try {
+      const f = createChildFixture({
+        check: "verified",
+        finalizationError: result === "late" ? /DESKTOP_CHECK_FAILED:cleanup/ : /shutdown failed/,
+      });
+      await f.child.ready;
+      expect(launch).toHaveBeenCalledOnce();
+      await expectJoinedFailure(f, async () => {
+        await f.stopReceived.promise;
+        if (result === "late") {
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(f.run.cancel).toHaveBeenCalledWith("manual-cancel");
+        } else {
+          f.exit(1);
+        }
+      });
+    } finally {
+      vi.useRealTimers();
+      platform.mockRestore();
+    }
+  });
   it.each([true, false])("joins Mac release before settling setup (clean=%s)", async (clean) => {
     const gate = createDeferredCore();
     const entered = createDeferredCore();

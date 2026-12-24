@@ -739,26 +739,30 @@ export async function finishGatewayStartup(params: {
     if (
       process.platform === "darwin" &&
       cfgAtStart.desktop?.computer &&
+      cfgAtStart.desktop.computer !== "off" &&
       cfgAtStart.plugins?.entries?.["cua-computer"]?.enabled
     ) {
+      const { scheduleMacGatewayMaintenance } =
+        await import("./desktop/mac-gateway-maintenance.js");
       registerGatewayLifetimeSidecars(
-        gatewayRuntimeServices.scheduleGatewayIdleTask({
-          id: "maintenance:gateway-desktop",
+        scheduleMacGatewayMaintenance({
+          service: runtime.gatewayComputerService,
           scheduler: runtime.scheduler,
           delayMs: POST_READY_MAINTENANCE_DELAY_MS,
-          retryDelayMs: POST_READY_MAINTENANCE_DELAY_MS,
-          isClosing: () => lifecycle.closePreludeStarted,
+          isClosing: () => {
+            if (lifecycle.closePreludeStarted) {
+              return true;
+            }
+            const live = getRuntimeConfig();
+            return (
+              live.desktop?.computer !== cfgAtStart.desktop?.computer ||
+              live.plugins?.enabled === false ||
+              live.plugins?.entries?.["cua-computer"]?.enabled !== true
+            );
+          },
           waitForReady: params.waitForPostReadyWork,
           isBusy: () => !getReadiness().coreReady || !isGatewayInstallationSettled(),
-          run: async (signal) => {
-            const { readTrial } = await import("../update/store.js");
-            const trial = await readTrial();
-            if (!trial || trial.phase === "committed" || trial.phase === "rolled-back") {
-              await runtime.gatewayComputerService.provisionDesktop(signal);
-            }
-          },
           log,
-          errorMessage: "Could not prepare the signed Gateway desktop helper",
         }),
       );
     }

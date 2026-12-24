@@ -66,16 +66,28 @@ async function readDesktopTarget(
   return {
     current,
     effects,
-    save: async (next: OpenClawConfig) => {
-      effects.assertCurrent();
-      const committed = await writeWizardConfigFile(next, {
-        baseSnapshot: snapshot,
-        mergeBase: current,
-        allowConfigSizeDrop: false,
-        writeOptions: { assertConfigPathForWrite: assertSetupCurrent },
-      });
+    save: async (next: OpenClawConfig, binding: string | null) => {
+      const { saveComputerConsent } = await import("../gateway/desktop/computer-consent.js");
+      const saved = await saveComputerConsent(
+        configPath,
+        binding,
+        { signal, assertCurrent: assertSetupCurrent },
+        async (computer) => {
+          effects.assertCurrent();
+          const committed = await writeWizardConfigFile(
+            { ...next, desktop: { ...current.desktop, computer } },
+            {
+              baseSnapshot: snapshot,
+              mergeBase: current,
+              allowConfigSizeDrop: false,
+              writeOptions: { assertConfigPathForWrite: assertSetupCurrent },
+            },
+          );
+          return committed.nextConfig;
+        },
+      );
       assertSetupCurrent();
-      return committed.nextConfig;
+      return saved;
     },
   };
 }
@@ -155,15 +167,16 @@ export async function setupGatewayDesktop(params: {
     return config;
   }
   const { current, effects, save } = target;
-  const { changeComputerConsent, computerBinding, hasComputerConsent } =
-    await import("../gateway/desktop/computer-consent.js");
   if (off) {
-    if (selection) {
-      await changeComputerConsent(params.configPath, null, effects.assertCurrent);
-    }
-    const saved = await save({ ...current, desktop: { ...current.desktop, computer: "off" } });
+    const saved = await save(current, null);
     await prompter.note(
-      "Desktop control is disabled in Gateway settings. Cloud and paired computers are unchanged. OS permissions are unchanged.",
+      [
+        "Saved Gateway desktop control as Off.",
+        saved.gateway?.reload?.mode === "off"
+          ? "Automatic reload is off. Restart the Gateway to stop desktop control."
+          : "A running Gateway may still have access until it reloads these settings.",
+        "Cloud and paired computers are unchanged. OS permissions are unchanged.",
+      ].join(" "),
       title,
     );
     return saved;
@@ -178,6 +191,8 @@ export async function setupGatewayDesktop(params: {
     );
     return config;
   }
+  const { computerBinding, hasComputerConsent } =
+    await import("../gateway/desktop/computer-consent.js");
   const { enablePluginInConfig } = await import("../plugins/enable.js");
   const plugin = enablePluginInConfig(current, provider);
   if (!plugin.enabled) {
@@ -278,15 +293,7 @@ export async function setupGatewayDesktop(params: {
       const confirmed =
         managing && selection && (await hasComputerConsent(selection, params.configPath));
       effects.assertCurrent();
-      let saved = current;
-      if (!confirmed) {
-        const computer = await changeComputerConsent(
-          params.configPath,
-          binding,
-          effects.assertCurrent,
-        );
-        saved = await save({ ...plugin.config, desktop: { ...current.desktop, computer } });
-      }
+      const saved = confirmed ? current : await save(plugin.config, binding);
       await prompter.note(
         `Desktop test passed on ${host}.${process.platform === "linux" ? " Capture, click and accessibility text entry/readback were verified; keyboard events were not tested." : ""} Ask an agent with vision and the computer tool to use the Gateway desktop.`,
         title,

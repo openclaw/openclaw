@@ -1,9 +1,19 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  createGatewaySchedulerClock,
+  createTestGatewayScheduler,
+} from "../../test-utils/gateway-scheduler-clock.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import * as updateStore from "../../update/store.js";
 import { VERSION } from "../../version.js";
+import * as consent from "./computer-consent.js";
+import { createComputerRegistry } from "./computer-registry.test-support.js";
+import { createGatewayComputerService } from "./computer-service.js";
+import { computerCapabilities } from "./computer.test-support.js";
 import { acquireMacGatewayDesktop, provisionMacGatewayDesktop } from "./mac-gateway-desktop.js";
+import { scheduleMacGatewayMaintenance } from "./mac-gateway-maintenance.js";
 
 const mac = vi.hoisted(() => ({
   run: vi.fn(),
@@ -132,6 +142,7 @@ function fixture(...responses: string[]) {
 }
 beforeEach(() => {
   mockProcessPlatform("darwin");
+  vi.spyOn(updateStore, "readTrial").mockResolvedValue(null);
   mac.uid = 501;
   mac.version = "2026.12.20";
   mac.installed = new Set([endpoint.binaryPath.split("/Contents/")[0]!]);
@@ -327,6 +338,104 @@ function releaseFixture(url = releaseUrl, body = "ZIP") {
   return release;
 }
 const bundled = "/Applications/OpenClaw.app/Contents/Helpers/OpenClawGatewayDesktop.app";
+
+it.each([
+  "ready",
+  "login",
+  "committed",
+  "rolled-back",
+  "disabled",
+  "revoked",
+  "shutdown",
+  "install",
+] as const)("settles Mac provisioning maintenance: %s", async (mode) => {
+  const clock = createGatewaySchedulerClock();
+  const scheduler = createTestGatewayScheduler(clock.clock);
+  const id = "cua-computer";
+  const registry = createComputerRegistry({
+    id,
+    label: id,
+    capabilities: () => computerCapabilities({ id, label: id, generation: "fixture" }),
+    isAvailable: () => true,
+    openExecution: () => {
+      throw new Error("unexpected worker");
+    },
+  });
+  const config = {
+    desktop: { computer: "123e4567-e89b-42d3-a456-426614174000" },
+    plugins: { entries: { [id]: { enabled: true } } },
+  };
+  const service = createGatewayComputerService({
+    getConfig: () => config,
+    getPluginRegistry: () => registry,
+  });
+  using consentCheck = vi.spyOn(consent, "hasComputerConsent").mockResolvedValue(true);
+  const trial = vi.mocked(updateStore.readTrial);
+  const warn = vi.fn();
+  releaseFixture(mode === "install" ? "" : releaseUrl);
+  const settlement = mode === "committed" || mode === "rolled-back";
+  const success = mode === "ready" || mode === "login" || settlement;
+  if (success) {
+    mac.verify.mockReturnValueOnce(true);
+  }
+  if (settlement) {
+    const record: updateStore.Trial = {
+      v: 2,
+      phase: mode === "committed" ? "trial" : "restoring",
+      target: "B",
+      previous: "A",
+      version: "2",
+      runId: "fixture",
+      createdAt: 0,
+      attempts: 1,
+    };
+    trial.mockResolvedValueOnce(record).mockResolvedValueOnce({ ...record, phase: mode });
+  } else if (mode !== "ready" && mode !== "install") {
+    mac.uid = 502;
+  }
+  try {
+    const task = scheduleMacGatewayMaintenance({
+      service,
+      scheduler,
+      delayMs: 10,
+      isClosing: () => false,
+      isBusy: () => false,
+      log: { warn },
+    });
+    await clock.advanceBy(10);
+    if (mode !== "ready" && mode !== "install") {
+      expect(mac.fetch).not.toHaveBeenCalled();
+    }
+    if (mode === "shutdown") {
+      await task.stop();
+    }
+    if (mode === "disabled") {
+      config.desktop.computer = "off";
+      await service.reconcileRuntimePolicy();
+    }
+    if (mode === "revoked") {
+      consentCheck.mockResolvedValue(false);
+    }
+    if (mode === "login") {
+      await clock.advanceBy(30_000);
+      expect(trial).not.toHaveBeenCalled();
+      expect(mac.fetch).not.toHaveBeenCalled();
+    }
+    mac.uid = 501;
+    await clock.advanceBy(30_000);
+    if (settlement) {
+      expect(trial).toHaveBeenCalledTimes(2);
+    }
+    expect(mac.rename).toHaveBeenCalledTimes(success ? 1 : 0);
+    expect(mac.fetch).toHaveBeenCalledTimes(success ? 2 : mode === "install" ? 1 : 0);
+    expect(warn).toHaveBeenCalledTimes(mode === "install" || mode === "revoked" ? 1 : 0);
+    expect(scheduler.nextWakeAtMs).toBeNull();
+    expect(mac.spawn).not.toHaveBeenCalled();
+  } finally {
+    await scheduler.stop();
+    await service.close();
+  }
+});
 
 it("copies and rechecks a matching signed local helper without fetching the archive", async () => {
   mac.installed = new Set([bundled]);

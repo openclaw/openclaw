@@ -301,7 +301,11 @@ export function createGatewayComputerService(options: {
         await verifyInteractive(provider, target);
         const { provisionMacGatewayDesktop } = await import("./mac-gateway-desktop.js");
         assertCurrent();
-        await provisionMacGatewayDesktop({ setupConfirmed: true, signal: lifetime, assertCurrent });
+        return await provisionMacGatewayDesktop({
+          setupConfirmed: true,
+          signal: lifetime,
+          assertCurrent,
+        });
       } finally {
         provisioning = undefined;
       }

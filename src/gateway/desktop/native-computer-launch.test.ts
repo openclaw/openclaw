@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as roots from "../../infra/windows-install-roots.js";
+import { buildEncodedPowerShellArgs } from "../../infra/windows-powershell-spawn.js";
 import * as commands from "../../process/exec.js";
 import {
   openNativeReadinessWindow,
@@ -198,6 +199,10 @@ it("keeps Windows worker paths and profile selection as data, not shell text or 
   const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
   expect(script).not.toContain("$(a)");
   expect(script).toContain("--desktop-login=$current");
+  const completion = script.indexOf("$pipe.WriteByte(0)");
+  expect(completion).toBeGreaterThan(script.indexOf("$worker.Dispose()"));
+  expect(script.slice(0, completion)).toContain("$worker.ExitCode -ne 0");
+  expect(script).toContain("[Desktop]::Relay($pipe, $sink)");
   const data = /FromBase64String\('([^']+)'\)/u.exec(script)?.[1];
   expect(JSON.parse(Buffer.from(data ?? "", "base64").toString())).toEqual({
     exe: "C:\\Program Files\\node.exe",
@@ -215,6 +220,39 @@ it("keeps Windows worker paths and profile selection as data, not shell text or 
   runner.mockRejectedValue(new Error("unrelated"));
   await expect(plan.cleanup?.()).rejects.toThrow("Could not confirm");
 });
+
+it.runIf(process.platform === "win32")(
+  "forwards checked but requires a final console acknowledgment",
+  async () => {
+    const { argv, env } = prepareWindowsComputerLaunch({
+      argv: ["node.exe", "worker.js"],
+      env: process.env,
+    });
+    const script = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+    const probe = script.slice(script.indexOf("Add-Type"), script.indexOf("$console ="));
+    const fixture = `
+$ErrorActionPreference = 'Stop'
+${probe}
+$checked = [Text.Encoding]::UTF8.GetBytes('{"type":"checked"}' + [char]10)
+foreach ($tail in @('', 'AA==', 'AAE=')) {
+  $sink = [IO.MemoryStream]::new()
+  $pipe = [IO.MemoryStream]::new([byte[]]($checked + [Convert]::FromBase64String($tail)))
+  $receive = [Desktop]::Relay($pipe, $sink)
+  try { $receive.GetAwaiter().GetResult() | Out-Null } catch { if (!$receive.IsFaulted) { throw } }
+  if ($receive.IsFaulted -ne ($tail -ne 'AA==')) { throw 'Wrong completion' }
+  if ([Convert]::ToBase64String($sink.ToArray()) -ne [Convert]::ToBase64String($checked)) { throw 'Corrupt output' }
+}
+'confirmed'
+`;
+    const result = await commands.runExec(argv[0]!, buildEncodedPowerShellArgs(fixture), {
+      baseEnv: env,
+      timeoutMs: 10000,
+      logOutput: false,
+    });
+    expect(result.stdout.trim()).toBe("confirmed");
+  },
+  15000,
+);
 
 it("rejects a Windows proof outside the worker console or after a console switch", async () => {
   vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
