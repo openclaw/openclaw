@@ -18,6 +18,7 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
+import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
@@ -58,6 +59,9 @@ it.for([
   "retained-continuation",
   "native-child",
   "exec-completion",
+  "restart-marked",
+  "restart-custody",
+  "current-run-custody",
 ] as const)("settles only an unreachable parked lifecycle (%s)", (shape) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
@@ -90,6 +94,9 @@ it.for([
         event: { ...event, runId, sessionId: target.sessionId },
       });
     }
+    if (shape === "restart-marked") {
+      await patchSessionEntryCore(target, () => ({ resumeAfterRestart: { sourceRunId: runId } }));
+    }
     const entry = loadExactSessionEntry(target)!.entry;
     expect(entry.status).toBeUndefined();
     expect(subagentRuns.get(runId)).toBeUndefined();
@@ -105,6 +112,27 @@ it.for([
         cleanupCompletedAt: 95,
       }),
     );
+    if (shape === "restart-custody" || shape === "current-run-custody") {
+      const restored = createSubagentRunRecord({
+        runId,
+        childSessionKey: sessionKey,
+        childAgentId: "main",
+        requesterSessionKey: "agent:main:main",
+        requesterAgentId: "main",
+        expectsCompletionMessage: true,
+        pauseReason: "sessions_yield",
+        execution: {
+          status: "terminal",
+          startedAt: 100,
+          endedAt: 120,
+          ...(shape === "current-run-custody" && {
+            lifecycleGeneration: getAgentEventLifecycleGeneration(),
+          }),
+        },
+      });
+      subagentRuns.set(runId, restored);
+      subagentRuns.retireCompletionAuthority(restored);
+    }
     if (shape === "pending-child") {
       subagentRuns.set(
         "synthetic-grandchild",
@@ -207,7 +235,9 @@ it.for([
         shape === "pending-child" ||
         shape === "retained-continuation" ||
         shape === "native-child" ||
-        shape === "exec-completion"
+        shape === "exec-completion" ||
+        shape === "restart-marked" ||
+        shape === "restart-custody"
       ) {
         expect(settled.status).toBeUndefined();
         if (retained) {
@@ -240,6 +270,7 @@ it.for([
       await timers.skillUsageCleanup();
       retained?.release();
       subagentRuns.delete("completed-original-task");
+      subagentRuns.delete(runId);
       subagentRuns.delete("synthetic-grandchild");
       projection.dispose();
     }
