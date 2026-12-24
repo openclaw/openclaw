@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readCliImageTurnContext } from "../agents/cli-image-turn-correlation.js";
+import { isClaudeToolUseBlockType } from "../agents/cli-output-records.js";
 import type { CliSessionReseedReceipt } from "../config/sessions.js";
 import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
@@ -26,23 +27,22 @@ export type ClaudeCliHistoryParams = {
   reseedReceipt?: CliSessionReseedReceipt;
 };
 
-function isFinalSourceReplyReceipt(message: Message | undefined): boolean {
-  const pair = message?.content;
-  if (!Array.isArray(pair) || pair.length !== 2) {
-    return false;
-  }
-  const [call, result] = pair;
+function readFinalSourceSendId(block: Message): unknown {
+  const input = asOptionalRecord(block.input);
+  return block.name === "mcp__openclaw__message" &&
+    input?.action === "send" &&
+    input.final !== false
+    ? block.id
+    : undefined;
+}
+
+function isSourceReplyReceipt(block: Message): boolean {
+  const receipt = Array.isArray(block.content) ? asOptionalRecord(block.content[0]) : undefined;
   return (
-    call?.type === "toolcall" &&
-    call.name === "mcp__openclaw__message" &&
-    call.arguments?.action === "send" &&
-    call.arguments.final !== false &&
-    result?.type === "tool_result" &&
-    result.is_error === false &&
-    Array.isArray(result.content) &&
-    result.content[0]?.type === "text" &&
-    typeof result.content[0].text === "string" &&
-    result.content[0].text.split("\n", 1)[0] ===
+    block.is_error !== true &&
+    receipt?.type === "text" &&
+    typeof receipt.text === "string" &&
+    receipt.text.split("\n", 1)[0] ===
       "Sent visible reply to the current source conversation via internal-ui."
   );
 }
@@ -161,6 +161,7 @@ export async function visitClaudeCliSessionMessages(
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
   let previousResponseId: string | undefined;
+  let finalSourceSendId: unknown;
   let sourceReplyDelivered = false;
   let turnExternalId: unknown;
   const complete = await visitClaudeCliProjectEntries(
@@ -184,14 +185,24 @@ export async function visitClaudeCliSessionMessages(
             content.some((block) => asOptionalRecord(block)?.type === "tool_result"));
         if (entry.type === "user" && !continuesTurn) {
           turnExternalId = entry.uuid;
+          finalSourceSendId = undefined;
           sourceReplyDelivered = false;
         }
-        if (sourceReplyDelivered && entry.type === "assistant" && entry.isSidechain !== true) {
-          sourceReplyDelivered = !(
-            Array.isArray(content) &&
-            content.some((block) => asOptionalRecord(block)?.type === "tool_use")
-          );
-          if (sourceReplyDelivered) {
+        if (entry.isSidechain !== true) {
+          const nativeContent = decoded.message?.content;
+          for (const value of Array.isArray(nativeContent) ? nativeContent : []) {
+            const block = asOptionalRecord(value);
+            if (block && isClaudeToolUseBlockType(block.type)) {
+              finalSourceSendId = readFinalSourceSendId(block);
+              sourceReplyDelivered = false;
+            } else if (block?.type === "tool_result") {
+              sourceReplyDelivered =
+                finalSourceSendId !== undefined &&
+                block.tool_use_id === finalSourceSendId &&
+                isSourceReplyReceipt(block);
+            }
+          }
+          if (sourceReplyDelivered && entry.type === "assistant") {
             return;
           }
         }
@@ -215,7 +226,6 @@ export async function visitClaudeCliSessionMessages(
       } catch {}
       if (parsedMessage) {
         appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
-        sourceReplyDelivered ||= isFinalSourceReplyReceipt(messages.at(-1));
         if (messages.length > 1) {
           visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
         }

@@ -117,7 +117,12 @@ it("keeps delivered replies and omits the closing note after a final source send
   withCliHistory(async ({ scope, cliSessionId, timestamp, native, append, write }) => {
     const text = "Reviewed: I posted the answer in the chat. No work remains.";
     const blocks = (value: string) => [{ type: "text", text: value }];
-    const sourceSend = (id: string, time: number, final?: boolean, isError = false) => {
+    const sourceSend = (
+      id: string,
+      time: number,
+      final?: boolean,
+      { isError = false, narration = "" } = {},
+    ) => {
       const input = { action: "send", message: "Delivered answer", final };
       const call = { type: "tool_use", id, name: "mcp__openclaw__message", input };
       const content = blocks(
@@ -128,7 +133,13 @@ it("keeps delivered replies and omits the closing note after a final source send
       const note = native(id + "-note", "assistant", blocks(text), time + 3, id + "-thinking");
       return [
         native(id + "-prompt", "user", "Question " + id, time),
-        native(id, "assistant", [call], time + 1, id + "-prompt"),
+        native(
+          id,
+          "assistant",
+          [...(narration ? blocks(narration) : []), call],
+          time + 1,
+          id + "-prompt",
+        ),
         native(id + "-result", "user", [result], time + 2, id),
         native(id + "-thinking", "assistant", thinking, time + 3, id + "-result"),
         { ...note, message: { ...note.message, stop_reason: "end_turn" } },
@@ -159,20 +170,17 @@ it("keeps delivered replies and omits the closing note after a final source send
       native(
         "lookup",
         "assistant",
-        [{ type: "tool_use", id: "lookup", name: "Read", input: { file_path: "notes.md" } }],
+        [
+          { type: "server_tool_use", id: "search", name: "WebSearch", input: { query: "notes" } },
+          { type: "web_search_tool_result", tool_use_id: "search", content: [] },
+        ],
         timestamp + 19,
         "resumed-note",
       ),
-      native(
-        "lookup-result",
-        "user",
-        [{ type: "tool_result", tool_use_id: "lookup", content: "Notes" }],
-        timestamp + 19,
-        "lookup",
-      ),
-      native("correction", "assistant", blocks(text), timestamp + 19, "lookup-result"),
+      native("correction", "assistant", blocks(text), timestamp + 19, "lookup"),
       ...sourceSend("progress", timestamp + 20, false),
-      ...sourceSend("failed", timestamp + 30, true, true),
+      ...sourceSend("mixed", timestamp + 25, true, { narration: "Sending the answer." }),
+      ...sourceSend("failed", timestamp + 30, true, { isError: true }),
     ]);
     const visible = ids(await (await historyReader(scope.sessionKey))({}));
     expect(visible).toEqual(
@@ -182,12 +190,14 @@ it("keeps delivered replies and omits the closing note after a final source send
         "quoted",
         "recorded",
         "correction",
+        "mixed",
         "progress-note",
         "failed-note",
       ]),
     );
-    expect(visible).not.toContain("sent-note");
-    expect(visible).not.toContain("resumed-note");
+    for (const note of ["sent-note", "resumed-note", "mixed-note"]) {
+      expect(visible).not.toContain(note);
+    }
   }));
 
 it("keeps an imported command visible when its delivery is on an earlier page", () =>
