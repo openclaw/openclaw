@@ -401,7 +401,7 @@ describe("Codex app-server elicitation bridge", () => {
         getActiveMcpToolCall: () => ({ ...item, pluginId }),
       }),
     ).resolves.toMatchObject({ action: "decline" });
-    expect(approvalRequest().title).toBe("Computer Use approval");
+    expect(approvalRequest().title).toBe("Approve app tool call?");
     expectApprovalRoundtrip();
     await expect(
       handleCodexAppServerElicitationRequest({

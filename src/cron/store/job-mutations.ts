@@ -564,13 +564,15 @@ export function planCronJobMutation(
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
     const sameRecipientGrant =
-      changedOwner && canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob);
+      changedOwner &&
+      previousJob !== undefined &&
+      canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob);
     const receivingOwnerCaptured =
       options.operatorSourceCaptured === true &&
       isCronReceivingOwnerSource(options.operatorSource, nextJob.ownerProfileId, nextJob);
     if (
       changedOwner &&
-      previousJob.operatorSource &&
+      previousJob?.operatorSource &&
       options.executionAccount !== "self" &&
       !receivingOwnerCaptured &&
       !sameRecipientGrant &&

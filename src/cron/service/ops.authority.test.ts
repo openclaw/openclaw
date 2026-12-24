@@ -157,8 +157,9 @@ describe("scheduled tool policy provenance", () => {
     });
     const created = await add(
       state,
-      { ...jobInput, enabled: false, agentId: "main", ownerProfileId: "owner" },
+      { ...jobInput, enabled: false, agentId: "main" },
       {
+        createdActor: { type: "human", source: "profile", id: "owner" },
         operatorSource: source("owner"),
       },
     );
@@ -248,14 +249,17 @@ describe("scheduled tool policy provenance", () => {
     async (kind) => {
       const { storePath } = await makeStorePath();
       const state = createOkIsolatedCronState({ storePath, now: Date.now() });
-      const created = await add(state, {
-        ...jobInput,
-        enabled: false,
-        agentId: "main",
-        ownerProfileId: "previous",
-        payload:
-          kind === "script" ? { kind, script: "return {}" } : { kind, argv: ["fixture-command"] },
-      });
+      const created = await add(
+        state,
+        {
+          ...jobInput,
+          enabled: false,
+          agentId: "main",
+          payload:
+            kind === "script" ? { kind, script: "return {}" } : { kind, argv: ["fixture-command"] },
+        },
+        { createdActor: { type: "human", source: "profile", id: "previous" } },
+      );
       await update(state, created.id, { ownerProfileId: "recipient" });
       const pending = (await loadCronStore(storePath)).jobs[0]!;
       expect(pending).toMatchObject({ enabled: false, ownerTransferPending: true });
