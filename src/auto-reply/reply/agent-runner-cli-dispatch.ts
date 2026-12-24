@@ -515,7 +515,10 @@ async function runCliAgentWithLifecycleInternal(
       ...(deferClaudeStart || params.deferLifecycleStartUntilExecution
         ? {
             onExecutionPhase: (info) => {
-              if (!lifecycleStarted && info.phase === "process_spawned") {
+              if (
+                !lifecycleStarted &&
+                (info.phase === "process_spawned" || info.phase === "model_call_started")
+              ) {
                 params.onCliLaunch?.();
                 startLifecycle();
               } else if (!deferClaudeStart && info.phase === "before_agent_reply") {

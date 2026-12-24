@@ -126,7 +126,7 @@ export async function runWithCliTurn(
       };
       if (isClaudeCliBackend(params.provider)) {
         admittedParams.onExecutionPhase = (info) => {
-          if (info.phase === "process_spawned") {
+          if (info.phase === "process_spawned" || info.phase === "model_call_started") {
             markStarted(operation);
           }
           params.onExecutionPhase?.(info);

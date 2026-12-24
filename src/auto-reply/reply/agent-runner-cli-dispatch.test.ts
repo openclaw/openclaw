@@ -139,6 +139,35 @@ describe("runCliAgentWithLifecycle", () => {
     },
   );
 
+  it.each([false, true])(
+    "publishes one CLI start before a model failure (spawn observed: %s)",
+    async (spawned) => {
+      const runId = "cli-started-failure";
+      const started = vi.fn();
+      const launched = vi.fn();
+      const failure = new Error("model failed after submission");
+      cliDispatchState.runCliAgentMock.mockImplementationOnce(
+        async ({ onExecutionPhase }: ProductionLifecycleParams["runParams"]) => {
+          if (spawned) {
+            onExecutionPhase?.({ phase: "process_spawned" });
+          }
+          onExecutionPhase?.({ phase: "model_call_started" });
+          throw failure;
+        },
+      );
+      await expect(
+        runCliAgentWithLifecycle({
+          runId,
+          onAgentRunStart: started,
+          onCliLaunch: launched,
+          runParams: createRunParams(runId),
+        }),
+      ).rejects.toBe(failure);
+      expect(started).toHaveBeenCalledOnce();
+      expect(launched).toHaveBeenCalledOnce();
+    },
+  );
+
   it("settles workspace attribution before launching a CLI backend", async () => {
     const enteredGate = createEnteredGate();
     cliDispatchState.runCliAgentMock.mockResolvedValueOnce({ payloads: [], meta: {} });
