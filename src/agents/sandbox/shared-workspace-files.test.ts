@@ -71,7 +71,7 @@ it.each([false, true])(
     const config = privateRoot ? { agents: { defaults: { workspace: rootDir } } } : {};
     const params = { rootDir, workspaceDir, config, assertCurrent: owner.assertCurrent };
     await expect(migrateSharedWorkspaceFiles(params)).rejects.toThrow(
-      "could not verify directory access",
+      /^OpenClaw could not verify directory access\. Run openclaw doctor --fix to retry or use a separate workspace\./u,
     );
     expect(attempted).toHaveBeenCalledOnce();
     expect(await sharedWorkspaceFilesReady(params)).toBe(false);
