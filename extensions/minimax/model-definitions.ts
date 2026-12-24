@@ -51,7 +51,7 @@ const MINIMAX_UNPRICED_COST: ModelDefinitionConfig["cost"] = {
 const MINIMAX_API_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
   [MINIMAX_M31_MODEL_ID, { input: 0.15, output: 0.6, cacheRead: 0.015, cacheWrite: 0 }],
   [MINIMAX_M31_PREVIEW_MODEL_ID, MINIMAX_HOSTED_COST],
-  // Token Plan only. MiniMax publishes no per-token price.
+  // MiniMax bills peak and off-peak rates, which one flat rate cannot represent.
   [DEEPSEEK_FLASH_MODEL_ID, MINIMAX_UNPRICED_COST],
 ]);
 

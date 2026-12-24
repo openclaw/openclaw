@@ -24,7 +24,7 @@ export function buildMinimaxProvider(env?: NodeJS.ProcessEnv): ModelProviderConf
   };
 }
 
-// Seed for strict account discovery only: plan-only rows enrich listings that include them.
+// Seed for strict account discovery only: these rows enrich account listings that include them.
 export function buildMinimaxDiscoveryProvider(env?: NodeJS.ProcessEnv): ModelProviderConfig {
   const provider = buildMinimaxProvider(env);
   return {
