@@ -28,7 +28,11 @@ export function transferConversationReadActivity(source: unknown, target: unknow
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
 export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "sessions";
-export type MemoryScribeSelection = { kind: "memory"; sources: MemoryScribeSource[] };
+export type MemoryScribeSelection = {
+  kind: "memory";
+  sources: MemoryScribeSource[];
+  privateOnly?: boolean;
+};
 
 export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSelection {
   if (
@@ -41,8 +45,10 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
     return false;
   }
   const sources = value.sources;
+  const keys = Object.keys(value);
   return (
-    Object.keys(value).length === 2 &&
+    keys.length === (keys.includes("privateOnly") ? 3 : 2) &&
+    (!("privateOnly" in value) || typeof value.privateOnly === "boolean") &&
     Array.isArray(sources) &&
     sources.length > 0 &&
     sources.length <= 4 &&

@@ -76,6 +76,7 @@ export type MemoryHistorySource = {
 export type MemoryHistoryOpenParams = {
   agentId: string;
   context: import("../plugins/memory-provider-types.js").MemoryCallerContext;
+  privateOnly?: boolean;
 };
 
 export type MemoryHistoryReader = {
@@ -91,6 +92,7 @@ export async function admitMemoryHistoryImport(params: {
   requestId: string;
   agentIds: string[];
   initialAgentIds?: string[];
+  initialPrivateHistoryAgentIds?: string[];
 }): Promise<void> {
   const runtime = await import("../gateway/server-methods/memory-provider.js");
   return runtime.admitMemoryHistoryImport(params);

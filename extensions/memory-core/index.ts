@@ -362,10 +362,14 @@ export default definePluginEntry({
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
         const agentIds = listAgentIds(config);
         const historyAgents: string[] = [];
+        const privateHistoryAgents: string[] = [];
         for (const id of agentIds) {
           const search = resolveMemorySearchSourceConfig(config, id);
           if (search.enabled && search.sources.includes("sessions")) {
             historyAgents.push(id);
+            if (!search.searchSources.includes("sessions")) {
+              privateHistoryAgents.push(id);
+            }
           }
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
           const files = await listWorkspaceMemoryFiles(
@@ -407,6 +411,7 @@ export default definePluginEntry({
               requestId,
               agentIds: historyAgents,
               initialAgentIds: agentIds,
+              initialPrivateHistoryAgentIds: privateHistoryAgents,
             });
             plugins.slots ??= {};
             plugins.slots.memory = "knowledge";

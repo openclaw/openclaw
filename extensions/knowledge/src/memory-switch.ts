@@ -12,7 +12,10 @@ export type ImportAgent = {
   status: "pending" | "importing" | "imported" | "failed";
   refusal?: string;
 };
-type Batch = { id: string; agents: (ImportAgent & { sources?: MemorySource[] })[] };
+type Batch = {
+  id: string;
+  agents: (ImportAgent & { sources?: MemorySource[]; privateOnly?: boolean })[];
+};
 const unfinished = (agent: ImportAgent) =>
   agent.status === "pending" || agent.status === "importing";
 
@@ -101,7 +104,13 @@ export function registerMemorySwitch(api: OpenClawPluginApi, stores: Stores) {
             toolBindings: {
               knowledge_memory_import_progress: {
                 requestId: id,
-                selection: { kind: "memory", sources: options.sources },
+                selection: {
+                  kind: "memory",
+                  sources: options.sources,
+                  ...(options.sources.includes("sessions")
+                    ? { privateOnly: agent.privateOnly ?? true }
+                    : {}),
+                },
                 onResult: (success: boolean, reason?: string) => {
                   complete = success;
                   refusal ??= reason;

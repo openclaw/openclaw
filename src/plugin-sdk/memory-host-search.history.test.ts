@@ -224,6 +224,18 @@ it("reads selected raw history without embedding secrets while honoring source s
           await expect(reader.open(sourcePath)).resolves.toBeNull();
         }
       }
+      const approvedPrivateReader = await openHistoryReader({
+        cfg,
+        agentId: "main",
+        context: childMemoryContext(audience),
+        privateOnly: true,
+      });
+      using approvedScope = { [Symbol.dispose]: () => approvedPrivateReader.close() };
+      void approvedScope;
+      expect(await approvedPrivateReader.listSources()).toContain(sourcePath);
+      expect(await approvedPrivateReader.listSources()).not.toContain(groupPath);
+      await expect(approvedPrivateReader.isEligible(groupPath)).resolves.toBe(false);
+      await expect(approvedPrivateReader.open(groupPath)).resolves.toBeNull();
       write("agent:main:direct:group-alias", { ...group, chatType: "direct" });
       const privateReader = await openHistoryReader({
         cfg: {

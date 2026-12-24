@@ -261,6 +261,7 @@ export async function admitMemoryHistoryImport(params: {
   requestId: string;
   agentIds: string[];
   initialAgentIds?: string[];
+  initialPrivateHistoryAgentIds?: string[];
 }) {
   if (params.agentIds.length === 0 && !params.initialAgentIds) {
     return;
@@ -339,6 +340,9 @@ export async function admitMemoryHistoryImport(params: {
             "daily-notes",
             ...(agents.includes(id) ? ["sessions"] : []),
           ],
+          ...(agents.includes(id)
+            ? { privateOnly: params.initialPrivateHistoryAgentIds?.includes(id) ?? true }
+            : {}),
         })),
       });
     }

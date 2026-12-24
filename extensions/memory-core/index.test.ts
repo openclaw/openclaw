@@ -439,6 +439,7 @@ describe("memory-core plugin runtime registration", () => {
         requestId: expect.any(String),
         agentIds: history ? ["main", "research"] : [],
         initialAgentIds: ["main", "research"],
+        initialPrivateHistoryAgentIds: [],
       });
       expect(runtime.config.mutateConfigFile).toHaveBeenCalledWith({
         baseHash: "saved",

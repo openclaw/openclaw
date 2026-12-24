@@ -8,6 +8,7 @@ import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -159,8 +160,10 @@ export async function importMemoryHistorySource(params: {
     tool.assertMemoryAudienceCurrent?.();
   };
   assertCurrent();
+  const selection = tool.toolBindings?.knowledge_scribe;
   const reader = await openMemoryHistoryReader({
     agentId: destination.agentId,
+    privateOnly: isRecord(selection) && selection.privateOnly === true,
     context: {
       authority: {
         kind: "session",

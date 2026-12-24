@@ -130,7 +130,9 @@ async function openHistorySources(params: MemoryHistoryOpenParams): Promise<Memo
       sandboxed: false,
       trustedAgentScope:
         context.authority.kind === "operator" &&
-        (settings.searchSources.includes("sessions") ? "history" : "private"),
+        (!params.privateOnly && settings.searchSources.includes("sessions")
+          ? "history"
+          : "private"),
       hits: sources.map((entry) => ({
         path: pathOf(entry),
         source: "sessions" as const,
