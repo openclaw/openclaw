@@ -268,7 +268,12 @@ describe("heartbeat cadence Doctor cutover", () => {
 
   it.each([
     ["work", undefined, undefined, "openclaw --profile work doctor --fix"],
-    ["dev", undefined, undefined, "openclaw doctor --fix"],
+    [
+      "dev",
+      undefined,
+      undefined,
+      "openclaw doctor --fix (only in a shell with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unset)",
+    ],
     ["dev", "19001", undefined, "openclaw --profile dev doctor --fix"],
     ["dev", undefined, "claw-work", "openclaw --container claw-work doctor --fix"],
   ] as const)(

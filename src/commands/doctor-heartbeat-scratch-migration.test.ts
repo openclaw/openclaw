@@ -277,20 +277,28 @@ describe("HEARTBEAT.md cron scratch migration", () => {
     const content = `# Operations\n\ntasks:\n  - name: inbox\n    interval: 1h\n    prompt: Check inbox\n`;
     const fixture = await createFixture(content);
 
-    const findings = await collectHeartbeatScratchMigrationFindings(fixture.cfg, {
-      ...process.env,
-      OPENCLAW_PROFILE: "work",
-      OPENCLAW_CONTAINER_HINT: undefined,
-    });
-    expect(findings).toEqual([
-      expect.objectContaining({
-        checkId: "core/doctor/heartbeat-scratch-migration",
-        requirement: "legacy-heartbeat-file",
-        fixHint:
-          "Run openclaw --profile work doctor --fix to migrate HEARTBEAT.md into cron scratch.",
-        target: "main",
-      }),
-    ]);
+    for (const [profile, repair] of [
+      ["work", "openclaw --profile work doctor --fix"],
+      [
+        "dev",
+        "openclaw doctor --fix (only in a shell with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unset)",
+      ],
+    ] as const) {
+      const findings = await collectHeartbeatScratchMigrationFindings(fixture.cfg, {
+        ...process.env,
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_GATEWAY_PORT: undefined,
+        OPENCLAW_CONTAINER_HINT: undefined,
+      });
+      expect(findings).toEqual([
+        expect.objectContaining({
+          checkId: "core/doctor/heartbeat-scratch-migration",
+          requirement: "legacy-heartbeat-file",
+          fixHint: `Run ${repair} to migrate HEARTBEAT.md into cron scratch.`,
+          target: "main",
+        }),
+      ]);
+    }
     await migrate(fixture.cfg, false);
     await expectFile(fixture.heartbeatPath, content);
 

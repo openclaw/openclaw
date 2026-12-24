@@ -28,7 +28,13 @@ export function formatDoctorRecoveryCommand(
   env: Record<string, string | undefined> = process.env,
 ): string {
   const inheritedDev = env.OPENCLAW_PROFILE?.trim() === "dev" && !env.OPENCLAW_GATEWAY_PORT?.trim();
-  return inheritedDev ? formatCommand(command, env, null) : formatRecoveryCommand(command, env);
+  if (!inheritedDev) {
+    return formatRecoveryCommand(command, env);
+  }
+  const targeted = formatCommand(command, env, null);
+  return targeted === command
+    ? `${command} (only in a shell with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unset)`
+    : targeted;
 }
 
 export function formatNonDevRecoveryCommand(

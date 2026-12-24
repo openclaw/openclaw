@@ -1048,7 +1048,11 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
   vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   for (const [profile, container, repair] of [
     [undefined, undefined, "openclaw doctor --fix"],
-    ["dev", undefined, "openclaw doctor --fix"],
+    [
+      "dev",
+      undefined,
+      "openclaw doctor --fix (only in a shell with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unset)",
+    ],
     ["default", undefined, "openclaw --profile default doctor --fix"],
     ["work", "claw-work", "openclaw --container claw-work doctor --fix"],
   ] as const) {
