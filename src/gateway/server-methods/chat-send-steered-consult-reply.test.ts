@@ -315,6 +315,21 @@ describe("steered realtime Talk consult reply", () => {
     expect(laterTexts("consult-new").map(({ text }) => text)).toEqual(["Anything else?"]);
   });
 
+  it("gives text that the runtime held back to the consult it began under", async () => {
+    registerAgentRunContext(activeRun, { sessionKey: "agent:main:main" });
+    steer("consult-old");
+    preamble("p1", "end", ANSWER);
+    markAgentRunTextOpen(activeRun);
+    steer("consult-new");
+    preamble("p2", "end", "Your calendar is empty too.");
+    preamble("p3", "end", "I'll add the photos too.");
+
+    expect(await settledResults("consult-new")).toEqual([{ result: "I'll add the photos too." }]);
+    expect(laterTexts("consult-old").map(({ text }) => text)).toEqual([
+      "Your calendar is empty too.",
+    ]);
+  });
+
   it("speaks later text in order, once the reply is out, until the active run is stopped", async () => {
     const submission = createDeferredCore<boolean>();
     vi.mocked(submitTalkRealtimeRelayRunResult).mockReturnValueOnce(submission.promise);

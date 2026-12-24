@@ -47,15 +47,14 @@ type ActiveRunWatch = {
   cursor?: { itemId?: string; full: string };
   segment: { start: number; openedAt?: number };
   preambleOpenedAt: Map<string, number>;
-  /** The text that the run was writing when the watch began, until it is complete. */
-  openText?: { itemId?: string };
+  /** The text that the run was already writing when a consult joined, until it is complete. */
+  openText?: { itemId?: string; openedAt: number };
   lastCompleted?: string;
   retryGrace?: ReturnType<typeof setTimeout>;
 };
 
 const watches = new Map<string, ActiveRunWatch>();
-const OPEN_BEFORE_WATCH = 0;
-let tick = OPEN_BEFORE_WATCH;
+let tick = 0;
 
 function isRealtimeVoiceConsultProvenance(provenance: InputProvenance | undefined): boolean {
   return (
@@ -79,13 +78,13 @@ function awaitSteeredConsultReply(
       unsubscribe: () => {},
       segment: { start: 0 },
       preambleOpenedAt: new Map(),
-      openText: getAgentRunContext(activeRunId)?.openText,
     };
     created.unsubscribe = onAgentEventForRun(activeRunId, (evt) => observe(created, evt));
     watches.set(activeRunId, created);
     watch = created;
   }
   const owner = watch;
+  noteOpenText(owner, activeRunId);
   // The same words can answer the next question again.
   owner.lastCompleted = undefined;
   const { promise: reply, resolve } = createDeferredCore<SteeredConsultReply>();
@@ -132,7 +131,7 @@ function observe(watch: ActiveRunWatch, evt: AgentEventPayload): void {
   const data = evt.data;
   if (evt.stream === "assistant") {
     if (typeof data.completedText === "string") {
-      const openedAt = watch.segment.openedAt ?? (watch.openText ? OPEN_BEFORE_WATCH : ++tick);
+      const openedAt = watch.segment.openedAt ?? watch.openText?.openedAt ?? ++tick;
       resetSegment(watch);
       deliver(watch, data.completedText, openedAt);
       return;
@@ -241,7 +240,18 @@ function flush(watch: ActiveRunWatch, runEnded = false): void {
 
 function textOpenedAt(watch: ActiveRunWatch, itemId: string | undefined): number {
   const open = watch.openText;
-  return open && (open.itemId === undefined || open.itemId === itemId) ? OPEN_BEFORE_WATCH : ++tick;
+  return open && (open.itemId === undefined || open.itemId === itemId) ? open.openedAt : ++tick;
+}
+
+/**
+ * A runtime can hold text back without an event, so a new consult looks for it. Such text belongs
+ * to the consults that joined before: they are older than this mark, and the new one is not.
+ */
+function noteOpenText(watch: ActiveRunWatch, activeRunId: string): void {
+  const open = getAgentRunContext(activeRunId)?.openText;
+  if (open && !watch.openText && watch.segment.openedAt === undefined) {
+    watch.openText = { ...open, openedAt: ++tick };
+  }
 }
 
 function resetSegment(watch: ActiveRunWatch): void {
