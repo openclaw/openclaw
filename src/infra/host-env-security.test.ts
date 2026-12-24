@@ -103,15 +103,19 @@ describe("sanitizeHostExecEnv", () => {
   });
 });
 
-it("removes inherited Python layout settings and rejects host overrides", () => {
+it("keeps the node service Python layout and rejects host overrides", () => {
   const baseEnv = { PYTHONPLATLIBDIR: "lib64", PYTHONUNBUFFERED: "1" };
   expectEnv(baseEnv, baseEnv);
+  const serviceEnv = { ...baseEnv, OPENCLAW_SERVICE_KIND: "node" };
+  expect(sanitizeHostExecEnv({ scope: "host-exec", baseEnv: serviceEnv }).PYTHONPLATLIBDIR).toBe(
+    "lib64",
+  );
   const result = sanitizeHostExecEnvWithDiagnostics({
     scope: "host-exec",
-    baseEnv,
+    baseEnv: serviceEnv,
     overrides: { pythonplatlibdir: "lib" },
   });
-  expect(result.env).toEqual({ OPENCLAW_CLI: "1", PYTHONUNBUFFERED: "1" });
+  expect(result.env.PYTHONPLATLIBDIR).toBe("lib64");
   expect(result.rejectedOverrideBlockedKeys).toEqual(["PYTHONPLATLIBDIR"]);
 });
 

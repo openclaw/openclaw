@@ -39,13 +39,7 @@ export function loadHostEnvSecurityPolicy(
   scope = "shared",
 ) {
   const blockedHostExecOnlyKeys = sortUniqueUppercase(rawPolicy.blockedHostExecOnlyKeys ?? []);
-  const derived = derivePolicyArrays({
-    ...rawPolicy,
-    blockedEverywhereKeys: [
-      ...(rawPolicy.blockedEverywhereKeys ?? []),
-      ...(scope === "host-exec" ? blockedHostExecOnlyKeys : []),
-    ],
-  });
+  const derived = derivePolicyArrays(rawPolicy);
   return Object.freeze({
     blockedHostExecOnlyKeys,
     blockedEverywhereKeys: Object.freeze(rawPolicy.blockedEverywhereKeys ?? []),
@@ -58,7 +52,10 @@ export function loadHostEnvSecurityPolicy(
     blockedPrefixes: derived.blockedPrefixes,
     blockedOverridePrefixes: derived.blockedOverridePrefixes,
     blockedKeys: derived.blockedKeys,
-    blockedOverrideKeys: derived.blockedOverrideKeys,
+    blockedOverrideKeys:
+      scope === "host-exec"
+        ? sortUniqueUppercase([...derived.blockedOverrideKeys, ...blockedHostExecOnlyKeys])
+        : derived.blockedOverrideKeys,
   });
 }
 

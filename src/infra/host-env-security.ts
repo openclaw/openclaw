@@ -88,12 +88,8 @@ export function withHostExecInheritedEnvOmitted<T>(keys: Iterable<string>, run: 
 
 type HostEnvScope = "shared" | "host-exec";
 
-function isScopedBlockedHostExecEnvVarName(key: string, scope: HostEnvScope = "shared"): boolean {
-  const upper = key.toUpperCase();
-  return (
-    (scope === "host-exec" && isHostExecOnlyBlockedKey(upper)) ||
-    scopedBlockedInheritedEnvKeys.getStore()?.has(upper) === true
-  );
+function isScopedBlockedHostExecEnvVarName(key: string): boolean {
+  return scopedBlockedInheritedEnvKeys.getStore()?.has(key.toUpperCase()) ?? false;
 }
 
 export function isHostExecOnlyBlockedKey(upperKey: string): boolean {
@@ -251,7 +247,8 @@ function sanitizeHostEnvOverridesWithDiagnostics(params?: HostEnvOverrideOptions
     }
     const upper = normalized.toUpperCase();
     if (
-      isScopedBlockedHostExecEnvVarName(upper, params?.scope) ||
+      isScopedBlockedHostExecEnvVarName(upper) ||
+      (params?.scope === "host-exec" && isHostExecOnlyBlockedKey(upper)) ||
       (blockPathOverrides && upper === "PATH")
     ) {
       rejectedBlocked.push(upper);
@@ -285,10 +282,7 @@ export function sanitizeHostExecEnvWithDiagnostics(
     if (baseEnv.OPENCLAW_SERVICE_KIND === "node" && NODE_SERVICE_ENV_KEYS.has(key.toUpperCase())) {
       continue;
     }
-    if (
-      isScopedBlockedHostExecEnvVarName(key, params?.scope) ||
-      isGatewayCredentialEnvVarName(key)
-    ) {
+    if (isScopedBlockedHostExecEnvVarName(key) || isGatewayCredentialEnvVarName(key)) {
       continue;
     }
     const sanitized = sanitizeHostInheritedEnvValue(key, value);

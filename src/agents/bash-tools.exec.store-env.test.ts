@@ -1,6 +1,7 @@
 import os from "node:os";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { withInstallationTarget } from "../infra/installation-target-context.js";
 import { looksLikeSecretSentinel, resolveSecretSentinel } from "../secrets/sentinel.js";
 import * as secretStore from "../secrets/store/secret-store.js";
@@ -233,14 +234,20 @@ it.each([
   },
 );
 
+it("keeps the saved Gateway startup Python layout without request overrides", async () => {
+  const startup: NodeJS.ProcessEnv = {};
+  applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
+  vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
+  await runGateway({ command: "echo ready" });
+  expect(mocks.spawnInputs[0]?.env?.PYTHONPLATLIBDIR).toBe("lib64");
+});
+
 it.runIf(process.platform !== "win32")(
   "strips dangerous inherited env vars from host execution",
   async () => {
-    vi.stubEnv("PYTHONPLATLIBDIR", "lib64");
     vi.stubEnv("SSLKEYLOGFILE", "/tmp/openclaw-ssl-keys.log");
     await runGateway({ command: "printf '%s' \"${SSLKEYLOGFILE:-}\"" });
     expect(mocks.spawnInputs[0]?.env).not.toHaveProperty("SSLKEYLOGFILE");
-    expect(mocks.spawnInputs[0]?.env).not.toHaveProperty("PYTHONPLATLIBDIR");
   },
 );
 
