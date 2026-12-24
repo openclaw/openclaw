@@ -700,6 +700,22 @@ it("propagates normalized microphone levels and resets them on error", async () 
   expect(read().realtimeTalkInputLevel.value).toBe(0);
 });
 
+it.each(["active", "ended", "replaced"])(
+  "adopts accepted work in Chat while only the active call owns its placement (%s)",
+  async (call) => {
+    const { callbacks } = await start();
+    if (call !== "active") {
+      await state.toggleRealtimeTalk();
+    }
+    if (call === "replaced") {
+      await start();
+    }
+    callbacks.onConsultRun?.({ runId: "consult-1", sessionKey: state.sessionKey });
+    expect(state.chatRunId).toBe("consult-1");
+    expect(read().realtimeTalkConsultRunId).toBe(call === "active" ? "consult-1" : null);
+  },
+);
+
 it.each([
   { kind: "rewrite", partial: "Can you tack", final: "Can you check?" },
   { kind: "new turn", partial: "First request", final: "Second request" },

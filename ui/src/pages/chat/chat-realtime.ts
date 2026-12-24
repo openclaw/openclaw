@@ -105,15 +105,10 @@ export function createInitialChatRealtimeState(): Pick<ChatRealtimeState, "realt
 }
 
 export function adoptTalkConsultRun(
-  host: Parameters<typeof adoptStartedChatRun>[0] &
-    Pick<ChatRealtimeState, "sessionKey" | "realtimeTalk">,
+  host: Parameters<typeof adoptStartedChatRun>[0] & { sessionKey: string },
   run: { runId: string; sessionKey: string },
 ): void {
-  if (host.sessionKey !== run.sessionKey || (host.chatRunId && host.chatRunId !== run.runId)) {
-    return;
-  }
-  host.realtimeTalk.update({ realtimeTalkConsultRunId: run.runId });
-  if (!host.chatRunId) {
+  if (host.sessionKey === run.sessionKey && !host.chatRunId) {
     adoptStartedChatRun(host, run.runId, Date.now());
   }
 }

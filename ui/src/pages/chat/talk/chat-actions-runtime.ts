@@ -236,7 +236,16 @@ export async function startChatRealtimeSession(
     client,
     sessionKey,
     {
-      onConsultRun: forCurrentSession((run) => state.adoptTalkConsultRun?.(run)),
+      onConsultRun: (run) => {
+        // End Talk detaches speech, but accepted work remains stoppable in Chat.
+        if (
+          state.realtimeTalk.snapshot.realtimeTalkSession === session &&
+          state.sessionKey === run.sessionKey
+        ) {
+          state.realtimeTalk.update({ realtimeTalkConsultRunId: run.runId });
+        }
+        state.adoptTalkConsultRun?.(run);
+      },
       onStatus: (status, detail) => {
         const snapshot = state.realtimeTalk.snapshot;
         if (snapshot.realtimeTalkSession !== session) {
