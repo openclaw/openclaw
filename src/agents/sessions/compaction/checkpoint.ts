@@ -1,8 +1,13 @@
+import {
+  markModelPayloadObserver,
+  modelRequestBodyState,
+} from "@openclaw/ai/internal/model-request-body";
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { canReplayCompletionsTools } from "@openclaw/ai/internal/openai-completions-compat";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import {
   matchesContextOverflowMessage,
+  projectProviderError,
   resolveFailedAssistantReplay,
 } from "@openclaw/ai/internal/shared";
 import {
@@ -48,6 +53,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
@@ -124,8 +130,12 @@ export type CheckpointSource = {
   historyDropped?: boolean;
 };
 
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+export type CheckpointReply = Pick<
+  AssistantMessage,
+  "content" | "stopReason" | "errorMessage" | "errorBody" | "errorCode" | "errorType"
+> & {
   api?: AssistantMessage["api"];
+  requestKey?: string;
   usage?: UsageLike;
   historyDropped?: boolean;
 };
@@ -741,6 +751,7 @@ export function createColdCheckpointRequest(params: {
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
+  rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
   const projected = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
@@ -780,6 +791,29 @@ export function createColdCheckpointRequest(params: {
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
     };
+    let requestKey: string | undefined;
+    let requestApi: string | undefined;
+    const { rejectedRequests } = params;
+    if (rejectedRequests) {
+      const onPayload = options.onPayload;
+      options.onPayload = markModelPayloadObserver((payload, target) => {
+        requestApi = target.api;
+        return onPayload?.(payload, target);
+      }, onPayload);
+      modelRequestBodyState(options).onRequestDigest = (digest) => {
+        requestKey = undefined;
+        if (!digest || !requestApi) {
+          return;
+        }
+        signal.throwIfAborted();
+        const key = requestApi + "/" + digest;
+        const rejection = rejectedRequests.get(key);
+        if (rejection) {
+          throw rejection;
+        }
+        requestKey = key;
+      };
+    }
     const response = await consumeAgentCoreStream(
       params.streamFn(
         params.model,
@@ -809,11 +843,19 @@ export function createColdCheckpointRequest(params: {
       );
       retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
     }
-    return dropped || droppedOutput ? { ...response, historyDropped: true } : response;
+    const reply = dropped || droppedOutput ? { ...response, historyDropped: true } : response;
+    return requestKey && response.stopReason === "error" && response.api === requestApi
+      ? { ...reply, requestKey }
+      : reply;
   };
 }
 
-type CheckpointRequestFailure = { message: string; responseApi?: string };
+type CheckpointRequestFailure = ApiRejection & {
+  aborted?: boolean;
+  responseApi?: string;
+  requestKey?: string;
+  errorBody?: string;
+};
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
@@ -845,7 +887,10 @@ async function ask(
   } catch (error) {
     signal.throwIfAborted();
     const failure = formatErrorMessage(error);
-    return { failure, requestFailure: { message: failure } };
+    return {
+      failure,
+      requestFailure: captureApiRejection(failure, error, projectProviderError(error)),
+    };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
@@ -854,7 +899,14 @@ async function ask(
       failure,
       requestFailure:
         reply.stopReason === "error" || reply.stopReason === "aborted"
-          ? { message: reply.errorMessage ?? failure, responseApi: reply.api }
+          ? {
+              ...captureApiRejection(reply.errorMessage ?? failure, reply),
+              ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
+              responseApi: reply.api,
+              ...(reply.requestKey
+                ? { requestKey: reply.requestKey, errorBody: reply.errorBody }
+                : {}),
+            }
           : undefined,
     };
   }
