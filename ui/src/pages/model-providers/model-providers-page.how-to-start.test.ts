@@ -100,7 +100,7 @@ async function answerQuestion(page: ModelProvidersPageTestElement, answer: strin
     [...page.querySelectorAll<HTMLElement>(`${question} button`)].find((button) =>
       button.textContent?.includes(answer),
     );
-  await waitForSolid(() => expect(row()).toBeDefined());
+  await waitForSolid(() => expect(row()?.matches(":enabled")).toBe(true));
   row()!.click();
   await page.updateComplete;
 }
@@ -168,8 +168,9 @@ it("offers a chat with the free model it verified, not the provider's recommende
     available: true,
     recommended,
   });
+  let signedIn = false;
   request.mockImplementation(async (method, ...args) =>
-    method === "models.list"
+    method === "models.list" && signedIn
       ? { models: [model("auto", "Example Auto", true), model("free", "Example Free")] }
       : originalRequest(method, ...args),
   );
@@ -181,6 +182,7 @@ it("offers a chat with the free model it verified, not the provider's recommende
     await answerQuestion(page, "No, start free");
     await waitForSolid(() => expect(page.querySelector(".wizard-step__form")).not.toBeNull());
     await submitCredential(page);
+    signedIn = true;
     answer.resolve({
       done: true,
       status: "done",

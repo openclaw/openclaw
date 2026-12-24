@@ -112,8 +112,14 @@
   background: var(--card);
 }
 
-.settings-row--nav:hover {
+.settings-row--nav:enabled:hover,
+a.settings-row--nav:hover {
   background: var(--surface-hover);
+}
+
+.settings-row--nav:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .settings-row[tabindex="-1"]:focus-visible {

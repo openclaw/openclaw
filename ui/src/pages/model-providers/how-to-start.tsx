@@ -5,6 +5,8 @@ export type HowToStartAnswer = "subscription" | "api-key";
 
 export function HowToStart(props: {
   freeProvider: string;
+  freeDisabled: boolean;
+  discoverDisabled: boolean;
   onAnswer: (answer: HowToStartAnswer) => void;
   onStartFree: () => void;
   onDiscover: () => void;
@@ -20,6 +22,7 @@ export function HowToStart(props: {
         <SettingsNavRow
           title={t("modelProviders.start.free")}
           description={t("modelProviders.start.freeHint", { provider: props.freeProvider })}
+          disabled={props.freeDisabled}
           onClick={() => props.onStartFree()}
         />
         <SettingsNavRow
@@ -30,6 +33,7 @@ export function HowToStart(props: {
         <SettingsNavRow
           title={t("modelProviders.start.local")}
           description={t("modelProviders.start.localHint")}
+          disabled={props.discoverDisabled}
           onClick={() => props.onDiscover()}
         />
       </SettingsSection>

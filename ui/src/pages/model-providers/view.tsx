@@ -254,9 +254,16 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const settingUp = () => first() === true || needsStart();
   const canAskHowToStart = () => needsStart() && !props.error;
   const asksHowToStart = createMemo(() => canAskHowToStart() && startAnswer() === undefined);
+  const connectDisabled = () =>
+    configMutationDisabled(props) ||
+    props.loginBusy ||
+    props.addProviderOpen ||
+    props.firstRunUnresolved === true;
   const howToStart = () => (
     <HowToStart
       freeProvider={props.freeProvider?.label ?? ""}
+      freeDisabled={connectDisabled()}
+      discoverDisabled={props.discoverDisabled}
       onAnswer={(answer) => {
         setStartAnswer(answer);
         onSettled(() => catalogSearch?.focus({ preventScroll: true }));
@@ -288,12 +295,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           : undefined
       }
       agentLabel={props.credentialAgentLabel}
-      disabled={
-        configMutationDisabled(props) ||
-        props.loginBusy ||
-        props.addProviderOpen ||
-        props.firstRunUnresolved === true
-      }
+      disabled={connectDisabled()}
       loading={props.loading}
       providerQuery={props.providerQuery}
       searchRef={(element) => {
