@@ -156,7 +156,7 @@ export function hasDaemonRuntimePinMigrationWork(env: NodeJS.ProcessEnv): boolea
 
 function formatDamagedDaemonRuntimePinStore(error: unknown, env: NodeJS.ProcessEnv): string {
   return [
-    'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then repeat this Doctor command.',
+    'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then run openclaw doctor --fix for the same profile or container.',
     "Read those steps before you restore or replace the file: it also records that a Gateway was turned off on purpose.",
     `Docs: ${OPENCLAW_DATABASE_SCHEMA_DOCS_URL}/layout#damaged-service-database`,
     `The damaged file was left unchanged (${formatErrorMessage(error)}): ${resolveDaemonRuntimePinStorePath(env)}`,

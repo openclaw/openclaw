@@ -166,7 +166,7 @@ describe("runtime pin migration before service resume", () => {
         env,
       );
       expect(fact?.message).toContain(
-        'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then repeat this Doctor command.',
+        'control/services.sqlite is damaged. Stop the Gateway, follow "Damaged service database" in the database layout docs, then run openclaw doctor --fix for the same profile or container.',
       );
       expect(refused.warnings[0]).toContain(
         "https://docs.openclaw.ai/reference/database-schemas/layout#damaged-service-database",
