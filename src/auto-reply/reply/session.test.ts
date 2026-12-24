@@ -2672,51 +2672,65 @@ describe("initSessionState main DM owner pin", () => {
 describe("initSessionState dmScope delivery migration", () => {
   it.each([
     {
+      name: "retires the previous Reef address when friend chats become separate by default",
+      channel: "reef",
+      legacyTo: "reef:alice",
+      expectRetired: true,
+    },
+    {
       name: "retires stale main-session delivery route when dmScope uses per-channel DM keys",
+      channel: "telegram",
       legacyTo: "6101296751",
       expectRetired: true,
     },
     {
       name: "keeps legacy main-session delivery route when current DM target does not match",
+      channel: "telegram",
       legacyTo: "1111",
       expectRetired: false,
     },
-  ])("$name", async ({ legacyTo, expectRetired }) => {
+  ] as const)("$name", async ({ channel, legacyTo, expectRetired }) => {
+    const peer = channel === "reef" ? "alice" : "6101296751";
+    const to = channel === "reef" ? `reef:${peer}` : peer;
+    const sessionKey = `agent:main:${channel}:direct:${peer}`;
     const storePath = await makeStorePath("dm-scope-main-route-");
     await seedSession(storePath, "agent:main:main", {
       sessionId: "legacy-main",
       updatedAt: Date.now(),
-      lastChannel: "telegram",
+      lastChannel: channel,
       lastTo: legacyTo,
       lastAccountId: "default",
-      deliveryContext: { channel: "telegram", to: legacyTo, accountId: "default" },
+      deliveryContext: { channel, to: legacyTo, accountId: "default" },
     });
     const result = await initSessionState({
       ctx: {
         Body: "hello",
-        SessionKey: "agent:main:telegram:direct:6101296751",
-        OriginatingChannel: "telegram",
-        OriginatingTo: "6101296751",
+        SessionKey: sessionKey,
+        OriginatingChannel: channel,
+        OriginatingTo: to,
         AccountId: "default",
       },
       cfg: {
-        session: { store: storePath, dmScope: "per-channel-peer" },
+        session: {
+          store: storePath,
+          ...(channel === "reef" ? {} : { dmScope: "per-channel-peer" }),
+        },
       } as OpenClawConfig,
     });
 
     const persisted = readSessionStoreFast(storePath);
     const legacy = persisted["agent:main:main"];
     if (expectRetired) {
-      expect(result.sessionKey).toBe("agent:main:telegram:direct:6101296751");
+      expect(result.sessionKey).toBe(sessionKey);
       expect(legacy?.sessionId).toBe("legacy-main");
       expect(legacy?.route).toBeUndefined();
       expect(legacy?.deliveryContext).toBeUndefined();
       expect(legacy?.lastChannel).toBeUndefined();
       expect(legacy?.lastTo).toBeUndefined();
-      expect(persisted[result.sessionKey]?.deliveryContext?.to).toBe("6101296751");
+      expect(persisted[result.sessionKey]?.deliveryContext?.to).toBe(to);
     } else {
       expect(legacy?.deliveryContext).toEqual({
-        channel: "telegram",
+        channel,
         to: legacyTo,
         accountId: "default",
       });

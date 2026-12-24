@@ -62,6 +62,7 @@ import { getSessionBindingService } from "../../infra/outbound/session-binding-s
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gateway-work-admission.js";
+import { resolveChannelDmScope } from "../../routing/resolve-route.js";
 import {
   buildAgentMainSessionKey,
   isAcpSessionKey,
@@ -157,6 +158,10 @@ export async function initSessionState(params: InitSessionStateParams): Promise<
   });
 }
 
+function resolveInputDmScope({ cfg, ctx }: InitSessionStateParams) {
+  return resolveChannelDmScope(cfg, ctx.OriginatingChannel ?? "");
+}
+
 async function initSessionStateAttempt(params: InitSessionStateParams): Promise<SessionInitResult> {
   const attemptContext = await measureDiagnosticsTimelineSpan("reply.session.binding", () =>
     resolveInitSessionStateAttemptContext(params, "initialization"),
@@ -173,7 +178,7 @@ async function initSessionStateAttempt(params: InitSessionStateParams): Promise<
   );
   const storeWriterIdentity =
     !parentSessionKey &&
-    ((params.cfg.session?.dmScope ?? "main") === "main" || !attemptContext.inputDeliveryKey)
+    (resolveInputDmScope(params) === "main" || !attemptContext.inputDeliveryKey)
       ? attemptContext.sessionKey
       : undefined;
   const runLockedAttempt = (
@@ -399,7 +404,7 @@ async function initSessionStateAttemptLocked(
     );
   }
   const retiredLegacyMainDelivery = maybeRetireLegacyMainDeliveryRoute({
-    sessionCfg,
+    sessionCfg: { dmScope: resolveInputDmScope(params) },
     sessionKey,
     legacyMain: initializationSnapshot.readEntry(mainSessionKey),
     agentId,
