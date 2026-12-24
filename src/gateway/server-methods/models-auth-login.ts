@@ -8,8 +8,13 @@ import {
   errorShape,
   validateSystemAgentSetupAuthStartParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveNativeModelPrimary } from "../../agents/agent-scope-config.js";
-import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import {
+  resolveAmbientOwnerAgentId,
+  resolveNativeModelPrimary,
+} from "../../agents/agent-scope-config.js";
+import { resolveAgentDir, resolveDefaultAgentId } from "../../agents/agent-scope.js";
+import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../../agents/auth-profiles/store-runtime.js";
+import { hasRejectedSetupSignIn } from "../../agents/auth-profiles/usage-state.js";
 import { runModelsAuthLoginFlowForGateway } from "../../commands/models/auth.js";
 import { normalizeAgentModelRefForConfig } from "../../config/model-input.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
@@ -147,16 +152,10 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               : `${model.provider}/${model.id}`,
           }));
         const recommended = signInModel && normalizeAgentModelRefForConfig(signInModel);
-        const signedInModel = usable.find(
-          ({ ref }) => normalizeAgentModelRefForConfig(ref) === recommended,
-        );
-        if (choice.onboardingFree && !signedInModel) {
-          throw new ProviderCredentialsSavedError(
-            `Your sign-in was saved, but ${choice.groupLabel ?? choice.choiceLabel} has no free model available right now. Try again in a few minutes, or connect another provider.`,
-          );
-        }
         const first =
-          signedInModel ?? usable.find(({ model }) => model.recommended === true) ?? usable[0];
+          usable.find(({ ref }) => normalizeAgentModelRefForConfig(ref) === recommended) ??
+          usable.find(({ model }) => model.recommended === true) ??
+          usable[0];
         if (!first) {
           context.logGateway.info(
             `${choice.choiceLabel}: sign-in saved; the account lists no available model to select`,
@@ -254,6 +253,41 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertCurrent();
                 browser?.assertCurrent();
               };
+              if (choice.onboardingFree) {
+                // Setup keeps this account apart from existing ones and remembers its free model.
+                // Starting again checks that account instead of saving another one.
+                const config = context.getRuntimeConfig();
+                const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(
+                  resolveAgentDir(config, resolveAmbientOwnerAgentId(config, params.agentId)),
+                );
+                const saved = Object.entries(store.profiles).find(
+                  ([profileId, { setup }]) =>
+                    setup?.authChoice === choice.choiceId &&
+                    setup.pluginId === choice.pluginId &&
+                    !hasRejectedSetupSignIn(store, profileId),
+                );
+                try {
+                  await runSetupActivation({
+                    activation: {
+                      ...(saved
+                        ? { kind: toSavedAuthSetupKind(saved[0]) }
+                        : { kind: "provider-auth", authChoice: choice.choiceId }),
+                      agentId: params.agentId,
+                      selectModel: params.selectModel === true,
+                      requireUnconfiguredPrimary: params.selectModel,
+                    },
+                    isLocalClient: client.internal?.isLocalClient === true,
+                    browserAuthorization: browser?.available ? browser.authorize : undefined,
+                    prompter,
+                    signal,
+                    runnerSession: runner,
+                    assertCurrent,
+                  });
+                } finally {
+                  browser?.close();
+                }
+                return;
+              }
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
                 result = await runModelsAuthLoginFlowForGateway(

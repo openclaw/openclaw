@@ -19,17 +19,6 @@ export type ModelSetupPageState =
   | { phase: "ready"; result: SystemAgentSetupDetectResult }
   | { phase: "detect-error" };
 
-/** A free start saves its account as `<provider>:free-setup`; see `onboardingFree` in the docs. */
-export function isFreeStartSignIn(
-  candidate: { kind: string },
-  providerId: string | undefined,
-): boolean {
-  return (
-    providerId !== undefined &&
-    candidate.kind === `saved-auth:${encodeURIComponent(`${providerId}:free-setup`)}`
-  );
-}
-
 export function preparedModelPageState(
   result: SystemAgentSetupDetectResult,
   modelTarget?: "utility",

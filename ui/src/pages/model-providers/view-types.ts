@@ -31,7 +31,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   installedAgents: JSX.Element | typeof undefined;
   modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
-  firstRunSetup?: (asksHowToStart: () => boolean, findingAi: () => boolean) => JSX.Element;
+  firstRunSetup?: (findingAi: () => boolean) => JSX.Element;
   firstRunUnresolved?: boolean;
   providerQuery?: string;
   catalogProviders: LoginProvider[];

@@ -61,9 +61,9 @@ function startHarness() {
             ? [
                 {
                   kind: `saved-auth:${encodeURIComponent(saved)}`,
-                  label: "Saved Example sign-in",
-                  detail: "example/paid",
-                  modelRef: "example/paid",
+                  label: "Saved Example free models sign-in",
+                  detail: "Verify this saved sign-in to use it.",
+                  modelRef: "example/free",
                   recommended: false,
                   credentials: true,
                 },
@@ -98,7 +98,7 @@ function startHarness() {
   return {
     ...harness,
     logins,
-    saveAccount: (profileId = "example:free-setup") => (saved = profileId),
+    saveAccount: () => (saved = "example:setup-1"),
   };
 }
 
@@ -356,44 +356,21 @@ it("does not repeat the free sign-in among the local models", async () => {
   }
 });
 
-it("asks again after a reload, without offering the saved sign-in's paid default first", async () => {
-  const { context, request, saveAccount } = startHarness();
+it("offers a saved sign-in after a reload instead of asking again", async () => {
+  const { context, logins, saveAccount } = startHarness();
   context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
   saveAccount();
   const { container, load, unmount } = mountFirstRunPage(context);
-  const saved = () => container.querySelector('[data-candidate-kind^="saved-auth:"]');
-  try {
-    load();
-    await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
-    await waitForSolid(() =>
-      expect(request.mock.calls.map(([method]) => method)).toContain("openclaw.setup.detect"),
-    );
-    expect(saved()).toBeNull();
-
-    [...container.querySelectorAll<HTMLElement>(`${question} button`)]
-      .find((button) => button.textContent?.includes("Yes, use my subscription"))!
-      .click();
-    await waitForSolid(() =>
-      expect(container.querySelector(catalogProvider("plan"))).not.toBeNull(),
-    );
-    expect(container.textContent).toContain("Claude Code");
-    await waitForSolid(() => expect(saved()).not.toBeNull());
-  } finally {
-    unmount();
-  }
-});
-
-it("offers an account saved earlier instead of asking, even if its provider has free models", async () => {
-  const { context, saveAccount } = startHarness();
-  context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
-  saveAccount("example:default");
-  const { container, load, unmount } = mountFirstRunPage(context);
   try {
     load();
     await waitForSolid(() =>
-      expect(container.querySelector('[data-candidate-kind^="saved-auth:"]')).not.toBeNull(),
+      expect(
+        container.querySelector('[data-candidate-kind^="saved-auth:"]')?.textContent,
+      ).toContain("example/free"),
     );
     expect(container.querySelector(question)).toBeNull();
+    expect(container.querySelector(catalogProvider("plan"))).not.toBeNull();
+    expect(logins()).toEqual([]);
   } finally {
     unmount();
   }

@@ -804,9 +804,10 @@ describe("setup activation credentials and configuration", () => {
     const saved = setup.readProfile();
     assert.ok(saved);
     expect(saved[1]).toMatchObject(credential);
-    expect(onCredentialSaved.mock.calls).toEqual([
-      [{ kind: `saved-auth:${encodeURIComponent(saved[0])}`, modelRef }],
-    ]);
+    const retry = { kind: `saved-auth:${encodeURIComponent(saved[0])}`, modelRef };
+    expect(onCredentialSaved.mock.calls).toEqual([[retry]]);
+    // Later setup offers the account with the model it was saved for, not the provider's default.
+    expect((await setup.detect()).candidates).toEqual([expect.objectContaining(retry)]);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
   });
 

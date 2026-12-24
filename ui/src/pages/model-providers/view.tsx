@@ -341,7 +341,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
-        {props.firstRunSetup?.(asksHowToStart, findingAi)}
+        {props.firstRunSetup?.(findingAi)}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}

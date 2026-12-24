@@ -16,6 +16,7 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ProviderAuthChoiceMetadata } from "../plugins/provider-auth-choices.js";
+import type { ProviderAuthContext } from "../plugins/provider-authentication.types.js";
 import type { SetupRecommendedInstall } from "../plugins/recommended-tool-installs.js";
 import type { ProviderAuthResult } from "../plugins/types.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -167,6 +168,7 @@ export type ActivateSetupInferenceParams = {
   workspace?: string;
   surface: "cli" | "gateway";
   isRemoteProviderAuth?: boolean;
+  browserAuthorization?: ProviderAuthContext["oauth"]["authorize"];
   nativeSessionCatalogsEnabled?: boolean;
   recordSetupAudit?: boolean;
   runtime: RuntimeEnv;

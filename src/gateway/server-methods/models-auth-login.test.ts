@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
+import type * as AuthStore from "../../agents/auth-profiles/store-runtime.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
@@ -25,6 +26,11 @@ const hooks = vi.hoisted(() => ({
   activate: vi.fn<typeof SetupExecution.activateGatewaySetupInference>(),
   admission: vi.fn(),
   catalog: vi.fn(),
+  store: vi.fn<typeof AuthStore.loadAuthProfileStoreWithoutExternalProfilesAsync>(),
+}));
+vi.mock("../../agents/auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof AuthStore>()),
+  loadAuthProfileStoreWithoutExternalProfilesAsync: hooks.store,
 }));
 vi.mock("./models-list-result.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models-list-result.js")>()),
@@ -367,14 +373,46 @@ describe("models.authLogin ownership", () => {
     );
   });
 
-  it("a free start never selects a model its sign-in did not return", async () => {
-    const h = harness();
+  it.each([
+    ["signs in the first time", {}, undefined],
+    ["checks the account it already saved", {}, "fixture-device"],
+    ["signs in again once that account was refused", { signInRejected: true }, "fixture-device"],
+    ["never takes over an account from another sign-in", {}, "fixture-key"],
+  ])("leaves a free start to setup, which %s", async (_case, usage, authChoice) => {
+    const reuses = authChoice === "fixture-device" && !("signInRejected" in usage);
+    hooks.store.mockResolvedValue({
+      version: 1,
+      profiles: {
+        "fixture:setup-1": {
+          type: "api_key",
+          provider: "fixture",
+          key: "fixture-key",
+          ...(authChoice
+            ? {
+                setup: {
+                  replacement: false,
+                  modelRef: "fixture/free",
+                  configJson: "{}",
+                  authChoice,
+                  pluginId: "fixture",
+                },
+              }
+            : {}),
+        },
+      },
+      usageStats: { "fixture:setup-1": usage },
+    });
+    const { h } = browserHarness({
+      origin: publishedOrigin.origin,
+      requestHost: "gateway.example",
+      isLocalClient: true,
+    });
     hooks.choices.mockReturnValue([{ ...choice, onboardingFree: true }]);
-    hooks.login.mockResolvedValueOnce({ ...result, defaultModel: "fixture/gone:free" });
-    hooks.catalog.mockResolvedValue({
-      models: [
-        { provider: "fixture", id: "paid", name: "Paid", available: true, recommended: true },
-      ],
+    hooks.activate.mockResolvedValue({
+      ok: false,
+      status: "rate_limit",
+      error: "Your sign-in is saved. The model check failed.",
+      disposition: "rejected-before-promotion",
     });
     await h.invoke("models.authLogin", {
       sessionId: "login",
@@ -384,9 +422,18 @@ describe("models.authLogin ownership", () => {
     expect(await h.next()).toMatchObject({
       done: true,
       status: "error",
-      error: expect.stringContaining("no free model available right now"),
+      error: "Your sign-in is saved. The model check failed.",
+      activationRejection: { disposition: "rejected-before-promotion", status: "rate_limit" },
     });
-    expect(hooks.activate).not.toHaveBeenCalled();
+    expectPartialCall(hooks.activate, {
+      ...(reuses
+        ? { kind: "saved-auth:fixture%3Asetup-1" }
+        : { kind: "provider-auth", authChoice: "fixture-device" }),
+      selectModel: true,
+      requireUnconfiguredPrimary: true,
+      browserAuthorization: expect.any(Function),
+    });
+    expect(hooks.login).not.toHaveBeenCalled();
   });
 
   it.for(["cancel", "choose another model"] as const)(

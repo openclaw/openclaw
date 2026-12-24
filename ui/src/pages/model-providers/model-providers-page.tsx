@@ -4,7 +4,6 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ModelSetupFirstRunState } from "../model-setup/model-setup-owner.ts";
-import { isFreeStartSignIn } from "../model-setup/state.ts";
 import { modelCatalogRef } from "./data.ts";
 import { buildLoginProviders, findFreeStart } from "./login-providers.ts";
 import { ModelProviderAccountRecovery, ModelProviderLoginView } from "./login-view.tsx";
@@ -64,7 +63,7 @@ export function ModelProvidersContent(props: {
     detected: false,
     candidates: [],
   });
-  const firstRunSetup = (asksHowToStart: () => boolean, findingAi: () => boolean) => {
+  const firstRunSetup = (findingAi: () => boolean) => {
     const resultsBelow = createMemo<boolean | undefined>((placed) => {
       if (placed !== undefined) {
         return placed;
@@ -81,7 +80,6 @@ export function ModelProvidersContent(props: {
           credentialChoices={discoveryData().credentialChoices}
           onFirstRunState={setFirstRunState}
           resultsBelow={resultsBelow() === true}
-          hiddenFreeStartProviderId={asksHowToStart() ? freeStart()?.id : undefined}
           onClose={() => {
             setFirstRunDiscovery(false);
             current().props.onRefresh();
@@ -107,9 +105,7 @@ export function ModelProvidersContent(props: {
     const choice = findFreeStart(props.controller.mutations.authStatus());
     return choice && { id: choice.authProvider, label: choice.groupLabel ?? choice.label, choice };
   });
-  // A saved free sign-in is not a finished setup: its first reply can still fail.
-  const aiFound = () =>
-    firstRunState().candidates.some((candidate) => !isFreeStartSignIn(candidate, freeStart()?.id));
+  const aiFound = () => firstRunState().candidates.length > 0;
   const canConnect = () =>
     current().props.canMutate && !props.controller.login.busy && !firstRunState().unresolved;
   const connectableProviders = createMemo(
@@ -162,7 +158,6 @@ export function ModelProvidersContent(props: {
           freeProvider={freeStart()}
           aiAlreadyFound={props.firstRun && !firstRunState().detected ? undefined : aiFound()}
           onStartFree={() => {
-            // Straight to the sign-in, also when an earlier attempt already saved an account.
             const free = freeStart();
             if (free && canConnect()) {
               props.controller.login.startChoice(free.choice, true);

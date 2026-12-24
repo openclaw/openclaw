@@ -21,6 +21,7 @@ import {
   resolveManifestProviderAuthChoice,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
+import { readProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { runProviderPluginAuthMethodUnpersisted } from "../plugins/provider-auth-method.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
 import { resolveProviderInstallCatalogEntry } from "../plugins/provider-install-catalog.js";
@@ -645,6 +646,7 @@ export async function stageProviderAuthCandidate(
             assertCurrent: () => throwIfSetupInferenceCancelled(params),
             isRemote: params.isRemoteProviderAuth ?? params.surface === "gateway",
             nodes: await loadGatewayProviderAuthNodes(params.surface),
+            browserAuthorization: params.browserAuthorization,
             ...(!interactive
               ? {
                   secretInputMode: "plaintext" as const,
@@ -726,6 +728,10 @@ export async function stageProviderAuthCandidate(
         }
         if (error instanceof SetupInferenceCancelledError || params.signal?.aborted) {
           return { error: "Provider login was cancelled." };
+        }
+        if (params.browserAuthorization && readProviderAuthFailure(error)) {
+          // The browser offers the right next step from the recorded reason.
+          throw error;
         }
         return {
           error: `${loaded.provider.label} could not prepare this ${interactive ? "login" : "credential"} for app-guided setup: ${formatErrorMessage(error)}`,

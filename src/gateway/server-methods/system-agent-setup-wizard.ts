@@ -154,6 +154,9 @@ export async function startSetupActivationWizard(params: {
 export async function runSetupActivation(params: {
   activation: SetupActivation;
   isLocalClient?: boolean;
+  browserAuthorization?: Parameters<
+    typeof activateGatewaySetupInference
+  >[0]["browserAuthorization"];
   prompter: WizardPrompter;
   signal: AbortSignal;
   runnerSession: WizardSession;
@@ -164,6 +167,7 @@ export async function runSetupActivation(params: {
     ...params.activation,
     surface: "gateway",
     isRemoteProviderAuth: params.isLocalClient !== true,
+    browserAuthorization: params.browserAuthorization,
     runtime: createSystemAgentGatewayRuntime(),
     prompter,
     signal,
