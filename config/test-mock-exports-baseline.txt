@@ -2972,7 +2972,6 @@
 ["src/commands/channels.status.command-flow.test.ts","../cli/command-config-resolution.js","708db3b82419528277c753a8ac0865b57f8d5bc8fe972df00486f82520256590",1]
 ["src/commands/channels.status.command-flow.test.ts","../cli/command-secret-targets.js","c6ff732c6589c63f23683357dfa1866c4072e15332c1a9b763ebbccb81a15683",1]
 ["src/commands/channels.status.command-flow.test.ts","../cli/daemon-cli/diagnostic-readiness.js","81a224437c1f3abdfa1877cd5883f0fc6cb7d7b050796136f31c83eae780fdfc",1]
-["src/commands/channels.status.command-flow.test.ts","../gateway/call.js","e074b03235bae7932d23af7e5ceb83ca3aeceb7bc29677f4dac90636f69fbcfd",1]
 ["src/commands/channels.status.command-flow.test.ts","../plugins/channel-plugin-ids.js","115cff1da46f3a5d01187ccdcf91e5b876c9798fce0b1bb9a3e8233ce25afce1",1]
 ["src/commands/channels/add-wizard.owner.test.ts","../../config/io.runtime.js","5b250cdf820d7c104c51e4253cd5f2c6e0612647cd6ebac00f2da5a23be7237c",1]
 ["src/commands/channels/capabilities.test.ts","../../cli/command-secret-gateway.js","a955943c63802b41900b126eeb12d6e19cc18587b1c26747ba9a524595a3fa25",1]
