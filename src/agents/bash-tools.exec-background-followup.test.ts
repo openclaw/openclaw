@@ -59,6 +59,7 @@ import {
   getFinishedSession,
   getSession,
   openExecYieldResume,
+  retireExecExitWakes,
   waitForExecScope,
 } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
@@ -884,12 +885,21 @@ test("wakes a reset conversation by its key", async ({ signal }) => {
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 1), WAKE_WAIT);
 });
 
-async function startQuietCommand(sessionKey: string, callId: string, script: string) {
+async function startQuietCommand(
+  sessionKey: string,
+  callId: string,
+  script: string,
+  overrides: ExecToolDefaults = {},
+) {
   const timers = vi.spyOn(globalThis, "setTimeout");
   try {
     const processId = runningSession(
-      (await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run" })(callId, script))
-        .details,
+      (
+        await backgroundExec(sessionKey, { agentId: "main", runId: "quiet-run", ...overrides })(
+          callId,
+          script,
+        )
+      ).details,
     ).sessionId;
     const [handler] = expectDefined(
       timers.mock.calls.find(([, delay]) => delay === 15 * 60_000),
@@ -944,6 +954,40 @@ test("notices a quiet background command once, and its exit still wakes the chat
   await withinTest(waitForExecScope(sessionKey), signal);
   await vi.waitFor(() => expect(wakes.mock.calls.length).toBe(calls + 2), WAKE_WAIT);
   expect(String(wakes.mock.calls.at(-1)?.[0])).toMatch(/^Exec completed /);
+});
+
+test.for([
+  { wait: "endless", notices: 1 },
+  { wait: "time-limited", timeoutSec: 1_800, notices: 0 },
+  { wait: "stopped", stopped: true, notices: 0 },
+])("sends $notices quiet notices for a yielded $wait wait", async (scenario, { signal }) => {
+  const sessionKey = `agent:main:dashboard:quiet-yield-${scenario.wait}`;
+  await seedOrigin(sessionKey);
+  const release = path.join(state.workspaceDir, `release-quiet-yield-${scenario.wait}`);
+  const { processId, session, check } = await startQuietCommand(
+    sessionKey,
+    "quiet-yield",
+    waitForRelease(release),
+    { timeoutSec: scenario.timeoutSec },
+  );
+  await awaitExecsForYield([session], "quiet-run");
+  if (scenario.stopped) {
+    await Promise.all(retireExecExitWakes([session]));
+  }
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+  try {
+    check();
+    check();
+  } finally {
+    clock.mockRestore();
+  }
+  expect(peekSystemEventEntries(sessionKey).map((event) => event.text)).toEqual(
+    Array.from({ length: scenario.notices }, () =>
+      expect.stringContaining(`Stop: process kill ${processId}.`),
+    ),
+  );
+  await fs.writeFile(release, "release");
+  await withinTest(waitForExecScope(sessionKey), signal);
 });
 
 test("a command exit reclaims its queued stall alert and preserves a quiet sibling", async ({

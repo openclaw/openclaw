@@ -165,7 +165,8 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun !== undefined ||
+      session.resumesYieldedRun === false ||
+      (session.resumesYieldedRun && session.processActivity?.deadlineAtMs !== undefined) ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
