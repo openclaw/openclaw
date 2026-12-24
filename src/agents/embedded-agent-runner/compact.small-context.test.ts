@@ -496,6 +496,32 @@ it.each([
     },
   ],
   [
+    "long proxy history ending in a transient failure",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          { status: 503, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "long proxy history ending in an effort rejection",
+    {
+      second: {
+        message: "All target providers failed.",
+        attempts: [
+          { status: 503, details: { error: { message: "x".repeat(600) } } },
+          { status: 400, details: { error: structuredEffort } },
+        ],
+      },
+      outcome: "blocked",
+    },
+  ],
+  [
     "earlier transient proxy attempt",
     {
       second: {

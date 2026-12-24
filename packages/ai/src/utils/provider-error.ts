@@ -100,6 +100,32 @@ function truncateField(text: string, maxLength: number): string {
   return text.length <= maxLength ? text : `${truncateUtf16Safe(text, maxLength)}... [truncated]`;
 }
 
+function previewErrorBody(body: string): string {
+  const limit = 500;
+  if (body.length <= limit) {
+    return body;
+  }
+  // Clip a redacted proxy history at an attempt boundary when possible.
+  // A prefix alone can hide the final upstream status and rejected field.
+  const payload = safeParseJsonRecord(body);
+  const nested = asOptionalRecord(payload?.error);
+  const error = nested ?? payload;
+  const attempts = error?.attempts;
+  const last = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
+  if (last && asOptionalRecord(last.details)?.error) {
+    const { status, details } = last;
+    const preview = {
+      ...error,
+      attempts: [{ ...(status === undefined ? {} : { status }), details }],
+    };
+    const compact = stableStringify(nested ? { ...payload, error: preview } : preview);
+    if (compact.length <= limit) {
+      return compact;
+    }
+  }
+  return truncateField(body, limit);
+}
+
 function stringifyField(value: unknown, maxLength?: number): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
@@ -193,7 +219,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     errorMessage: stringifyField(errorMessage, 4096) ?? "Unknown provider error",
     ...(errorCode ? { errorCode: truncateUtf16Safe(errorCode, 256) } : {}),
     ...(errorType ? { errorType: truncateUtf16Safe(errorType, 256) } : {}),
-    ...(body ? { errorBody: truncateField(body, 500) } : {}),
+    ...(body ? { errorBody: previewErrorBody(body) } : {}),
   };
 }
 

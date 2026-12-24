@@ -182,6 +182,59 @@ describe("projectProviderError", () => {
       '{"first":{"detail":"safe"},"second":"[Circular]"}',
     );
   });
+  it.each(["sdk", "wrapped", "json", "redacted"] as const)(
+    "bounds proxy previews without losing the selected attempt or overriding redaction (%s)",
+    (shape) => {
+      const message = "All target providers failed.";
+      const last = {
+        status: 503,
+        details: { error: { message: "Invalid value", code: 503, param: "reasoning.effort" } },
+      };
+      const error = {
+        message,
+        attempts: [
+          { status: 400, details: { error: { message: "x".repeat(600) } } },
+          shape === "json"
+            ? last
+            : { ...last, request: { headers: { authorization: "Bearer synthetic-credential" } } },
+        ],
+      };
+      const headers = new Headers({ "retry-after": "7" });
+      const source =
+        shape === "sdk"
+          ? new APIError(400, error, undefined, headers)
+          : {
+              status: 400,
+              message,
+              body: shape === "wrapped" ? { error } : JSON.stringify({ error }),
+              headers,
+            };
+      const projection = projectProviderError(source);
+      expect(projection).toMatchObject({ errorCode: "400", retryAfterMs: 7000 });
+      expect(projection.errorMessage).toContain(message);
+      expect(projection.errorBody?.length).toBeLessThanOrEqual(500);
+      expect(JSON.stringify(projection)).not.toContain("synthetic-credential");
+      if (shape === "redacted") {
+        expect(projection.errorBody).toBe(malformed);
+        return;
+      }
+      const body = JSON.parse(projection.errorBody ?? "null");
+      const preview = { message, attempts: [last] };
+      expect(body).toEqual(shape === "sdk" ? preview : { error: preview });
+    },
+  );
+  it("keeps ordinary truncation when a final proxy attempt alone exceeds the preview", () => {
+    const error = {
+      message: "Proxy failed",
+      attempts: [
+        { status: 400, details: { error: { message: "first" } } },
+        { status: 503, details: { error: { message: "x".repeat(600) } } },
+      ],
+    };
+    const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
+    expect(projected.errorBody).toContain("... [truncated]");
+    expect(projected.errorBody?.length).toBeLessThanOrEqual(515);
+  });
   it("does not split surrogate pairs when truncating response bodies", () => {
     const body = `${"x".repeat(499)}😀tail`;
     const error = Object.assign(new Error("502 status code (no body)"), { status: 502, body });
