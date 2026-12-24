@@ -218,7 +218,7 @@ export class TalkRealtimeRelayOutputOwnership {
   bind(
     provider: RealtimeVoiceProviderPlugin,
     runAgentConsult: RealtimeVoiceAgentConsultRunner | undefined,
-    onResponseEnded?: () => void,
+    onResponseEnded?: (completed: boolean) => void,
   ): RealtimeVoiceProviderPlugin {
     return {
       ...provider,
@@ -247,7 +247,7 @@ export class TalkRealtimeRelayOutputOwnership {
             request.onEvent?.(event);
           },
           onResponseDone: (outcome) => {
-            onResponseEnded?.();
+            onResponseEnded?.(outcome.status === "completed");
             if (this.suppressingOutput) {
               if (this.finish(outcome.responseId) !== "ignore") {
                 this.cancelledTerminal = { responseId: outcome.responseId };
@@ -302,6 +302,7 @@ export type RelaySession = {
   unspokenAnswers?: Map<string, (writer: ClientVoiceSessionWriter) => Promise<void>>;
   spokenSteeredReplies?: Map<string, Set<string>>;
   pendingSteeredReplies?: Map<string, Promise<unknown>>;
+  finalsBeforeReplies?: Map<string, unknown>;
   steeredSpeech?: Promise<unknown>;
   provider: string;
   activeAgentToolCalls: Map<string, RelayAgentRunRegistration>;

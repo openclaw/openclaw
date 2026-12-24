@@ -335,45 +335,45 @@ export function beginSteeredConsultReply(params: {
     if (abortSignal.aborted || settled.kind === "ended") {
       return { kind: "completed" };
     }
-    const submit = async (): Promise<SteeredConsultOutcome> => {
-      if (settled.kind === "text") {
-        const { text } = settled;
-        const accepted = await submitTalkRealtimeRelayRunResult({
-          calls,
-          signal: AbortSignal.any([abortSignal, laterTextStop.signal]),
-          result: { result: text },
-          turn,
-          ...(spokenRunId ? { spoken: { activeRunId: spokenRunId, text } } : {}),
-        });
-        if (abortSignal.aborted || !laterTextStop.signal.aborted) {
-          return accepted
-            ? { kind: "completed" }
-            : { kind: "error", errorMessage: STEERED_CONSULT_DELIVERY_ERROR };
-        }
-      }
-      if (settled.kind === "error") {
-        turn = reserveTalkRealtimeRelaySpeech(calls);
-        await submitTalkRealtimeRelayRunResult({
-          calls,
-          signal: abortSignal,
-          result: { error: settled.errorMessage },
-          turn,
-        });
-        return settled;
-      }
-      await submitTalkRealtimeRelayRunResult({
+    let withdrawn: Promise<unknown> | undefined;
+    if (settled.kind === "text") {
+      const { text } = settled;
+      const signal = AbortSignal.any([abortSignal, laterTextStop.signal]);
+      const submission = submitTalkRealtimeRelayRunResult({
         calls,
-        signal: abortSignal,
-        result: buildRealtimeVoiceAgentCancelProviderResult(),
+        signal,
+        result: { result: text },
+        turn,
+        ...(spokenRunId ? { spoken: { activeRunId: spokenRunId, text } } : {}),
       });
-      return { kind: "aborted" };
-    };
-    return racePromiseWithAbortSignal(submit(), abortSignal).catch((error: unknown) => {
-      if (abortSignal.aborted) {
-        return { kind: "completed" };
+      const accepted = await racePromiseWithAbortSignal(submission, signal).catch(
+        (error: unknown) => {
+          if (!signal.aborted) {
+            throw error;
+          }
+          return true;
+        },
+      );
+      if (abortSignal.aborted || !signal.aborted) {
+        return accepted
+          ? { kind: "completed" }
+          : { kind: "error", errorMessage: STEERED_CONSULT_DELIVERY_ERROR };
       }
-      throw error;
-    });
+      withdrawn = submission.catch(() => {});
+    }
+    const failed = settled.kind === "error" ? settled : undefined;
+    const noticeTurn = failed && reserveTalkRealtimeRelaySpeech(calls);
+    const releaseTurn = () => noticeTurn?.release();
+    void submitTalkRealtimeRelayRunResult({
+      calls,
+      signal: abortSignal,
+      result: failed
+        ? { error: failed.errorMessage }
+        : buildRealtimeVoiceAgentCancelProviderResult(),
+      turn: noticeTurn,
+      notice: { after: withdrawn },
+    }).then(releaseTurn, releaseTurn);
+    return failed ?? { kind: "aborted" };
   };
   return {
     cancel,

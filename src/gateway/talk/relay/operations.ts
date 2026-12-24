@@ -368,11 +368,12 @@ function pendingRepliesBefore(
   if (!runId || session.toolCalls.hasCancelled(callId)) {
     return undefined;
   }
-  const replies = session.pendingSteeredReplies?.get(runId);
-  if (replies || isResultAwaited(session, callId)) {
-    return replies;
+  if (isResultAwaited(session, callId)) {
+    return undefined;
   }
-  return session.playback.waitForRequestedSpeech(signal);
+  return (
+    session.pendingSteeredReplies?.get(runId) ?? session.playback.waitForRequestedSpeech(signal)
+  );
 }
 
 function isResultAwaited(session: RelaySession, callId: string): boolean {
@@ -403,7 +404,7 @@ function submitRelayRunToolResult(
     session.spokenSteeredReplies?.get(runId),
   );
   const forced = isForcedConsultCall(session, params.callId);
-  return submitRelayToolResult(
+  const submission = submitRelayToolResult(
     spoken?.allSpoken
       ? {
           ...params,
@@ -416,6 +417,21 @@ function submitRelayRunToolResult(
         }
       : { ...params, result: spoken?.result ?? params.result },
   );
+  if (!session.pendingSteeredReplies?.has(runId)) {
+    return submission;
+  }
+  const cut = forced && JSON.stringify([params.result]).length > FORCED_CONSULT_RESULT_MAX_CHARS;
+  const rememberFinal = () => {
+    if (!cut && session.toolCalls.isAgentCompleted(params.callId)) {
+      (session.finalsBeforeReplies ??= new Map<string, unknown>()).set(runId, params.result);
+    }
+  };
+  return submission ? submission.then(rememberFinal) : rememberFinal();
+}
+
+function wasInEarlierFinal(session: RelaySession, activeRunId: string, text: string): boolean {
+  const final = session.finalsBeforeReplies?.get(activeRunId);
+  return removeSpokenSteeredReplies(final, [text]) !== undefined;
 }
 
 function isForcedConsultCall(session: RelaySession, callId: string): boolean {
@@ -506,8 +522,9 @@ export async function submitTalkRealtimeRelayRunResult(params: {
   signal: AbortSignal;
   turn?: RelaySpeechTurn;
   spoken?: { activeRunId: string; text: string };
+  notice?: { after?: Promise<unknown> };
 }): Promise<boolean> {
-  const { signal, spoken, turn } = params;
+  const { signal, spoken, turn, notice } = params;
   const submit = async ({ session, callId, registration }: RelayRunCall) => {
     const epoch = session.toolResultEpoch;
     const settled = (): boolean | undefined => {
@@ -531,6 +548,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
       isForcedConsultCall(session, callId) &&
       (spoken?.text.length ?? 0) > FORCED_CONSULT_RESULT_MAX_CHARS;
     for (const wait of [
+      () => notice?.after,
       () => (isResultAwaited(session, callId) ? undefined : turn?.waitForEarlier(session, signal)),
       () => waitForReconnect(isHeld),
       () =>
@@ -551,6 +569,11 @@ export async function submitTalkRealtimeRelayRunResult(params: {
     const awaited = isResultAwaited(session, callId);
     const alreadyResponding = session.outputOwnership.phase === "owned";
     const framesBefore = session.playback.queuedFrames;
+    const repeated =
+      spoken !== undefined && wasInEarlierFinal(session, spoken.activeRunId, spoken.text);
+    if (repeated) {
+      rememberSpokenSteeredReply(session, registration.run.runId, spoken.text);
+    }
     try {
       await submitRelayRunToolResult({
         relaySessionId: session.id,
@@ -571,6 +594,7 @@ export async function submitTalkRealtimeRelayRunResult(params: {
     }
     if (
       !superseded &&
+      !repeated &&
       !signal.aborted &&
       session.toolResultEpoch === epoch &&
       session.toolCalls.isAgentCompleted(callId)
@@ -587,7 +611,12 @@ export async function submitTalkRealtimeRelayRunResult(params: {
     }
     return true;
   };
-  return (await Promise.all(params.calls.map(submit))).every(Boolean);
+  const submissions = params.calls.map((call) => {
+    const { session, callId } = call;
+    const accepted = notice && (session.acceptedToolResults ??= new Set<string>()).add(callId);
+    return submit(call).finally(() => accepted?.delete(callId));
+  });
+  return (await Promise.all(submissions)).every(Boolean);
 }
 
 export async function speakTalkRealtimeRelayLaterText(params: {
@@ -612,7 +641,8 @@ export async function speakTalkRealtimeRelayLaterText(params: {
     }
     const deliverable =
       !activeRunId || confirmsRelaySpeech(session) || session.bridge.bridge.isConnected();
-    if (!isCurrent() || !deliverable) {
+    const repeated = activeRunId !== undefined && wasInEarlierFinal(session, activeRunId, text);
+    if (!isCurrent() || !deliverable || repeated) {
       return;
     }
     const alreadyResponding = session.outputOwnership.phase === "owned";

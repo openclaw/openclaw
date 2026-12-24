@@ -239,7 +239,7 @@ export function createTalkRealtimeRelaySession(
     provider: outputOwnership.bind(
       params.provider,
       params.controlSource === "none" ? undefined : runAgentConsult,
-      () => playback.responseEnded(),
+      (completed) => playback.responseEnded(completed),
     ),
     capabilities: params.capabilities,
     cfg: params.cfg,

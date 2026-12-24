@@ -48,27 +48,27 @@ export class RelayPlaybackBoundary {
     if (signal?.aborted) {
       return;
     }
+    const { estimatedEndMs } = this;
     if (timeoutMs <= 0) {
-      this.heard();
+      this.settleAudio(estimatedEndMs === 0);
       return;
     }
-    const { estimatedEndMs } = this;
     const markName = `relay-playback-${randomUUID()}`;
     return new Promise<void>((resolve) => {
-      const settle = () => {
+      const release = () => settle(false);
+      const settle = (played: boolean) => {
         clearTimeout(timer);
-        signal?.removeEventListener("abort", settle);
+        signal?.removeEventListener("abort", release);
         this.waiting.delete(markName);
         if (!signal?.aborted && this.estimatedEndMs === estimatedEndMs) {
-          this.estimatedEndMs = 0;
-          this.heard();
+          this.settleAudio(played);
         }
         resolve();
       };
-      const timer = setTimeout(settle, timeoutMs);
+      const timer = setTimeout(release, timeoutMs);
       timer.unref?.();
-      signal?.addEventListener("abort", settle, { once: true });
-      this.waiting.set(markName, settle);
+      signal?.addEventListener("abort", release, { once: true });
+      this.waiting.set(markName, () => settle(true));
       this.sendMark(markName);
     });
   }
@@ -109,12 +109,12 @@ export class RelayPlaybackBoundary {
     }
   }
 
-  responseEnded(): void {
+  responseEnded(completed: boolean): void {
     this.openCalls.clear();
     if (!this.response) {
       return;
     }
-    this.endTexts(1);
+    this.endTexts(1, completed);
     if (--this.response.count <= 0) {
       this.closeResponse();
       if (this.unheardTexts.size > 0) {
@@ -123,10 +123,10 @@ export class RelayPlaybackBoundary {
     }
   }
 
-  private endTexts(responses: number): void {
+  private endTexts(responses: number, completed: boolean): void {
     for (const text of this.unheardTexts) {
       text.responsesLeft = Math.max(0, text.responsesLeft - responses);
-      if (text.responsesLeft === 0 && !text.hasAudio) {
+      if (text.responsesLeft === 0 && !(completed && text.hasAudio)) {
         this.unheardTexts.delete(text);
       }
     }
@@ -153,7 +153,7 @@ export class RelayPlaybackBoundary {
           return;
         }
         if (this.response === response) {
-          this.endTexts(response.count);
+          this.endTexts(response.count, false);
           this.closeResponse();
         }
         settle();
@@ -164,7 +164,13 @@ export class RelayPlaybackBoundary {
     });
   }
 
-  private heard(): void {
+  private settleAudio(played: boolean): void {
+    this.estimatedEndMs = 0;
+    for (const text of played ? [] : this.unheardTexts) {
+      if (text.hasAudio) {
+        this.unheardTexts.delete(text);
+      }
+    }
     if (!this.response) {
       this.unheard = false;
       for (const { onSpoken } of this.unheardTexts) {
