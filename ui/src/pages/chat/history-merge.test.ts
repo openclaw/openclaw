@@ -872,3 +872,36 @@ it("keeps the card below an earlier send once a full history response confirms i
 
   expect(indexOfId("srv-2")).toBeLessThan(indexOfId("usage-card-1"));
 });
+
+it("keeps the card below a still-pending send when history adds another client's row", () => {
+  const owner = emptyPane();
+  const scope: SessionProjectionScope = {
+    sessionKey: "agent:main:shared",
+    sessionId: "shared-session",
+  };
+  const card = {
+    role: "system",
+    content: "Usage cost (partial)",
+    timestamp: 1,
+    __openclaw: { id: "usage-card-1", localPresentation: true },
+  };
+  const pendingSend = message("user", "pending-send", { idempotencyKey: "run-8:user" });
+  const indexOfId = (id: string) =>
+    owner.chatMessages.findIndex((msg) => readSessionMessageIdentity(msg)?.id === id);
+
+  snapshot(owner, [persistedMessage("user", "row-one", "srv-1", 1)], { scope });
+  reduceChat(owner, { type: "sendPending", runId: "run-8", message: pendingSend });
+  publishMessages(owner, [...owner.chatMessages, card], { scope });
+  expect(owner.chatMessages.indexOf(pendingSend)).toBeLessThan(indexOfId("usage-card-1"));
+
+  snapshot(
+    owner,
+    [
+      persistedMessage("user", "row-one", "srv-1", 1),
+      persistedMessage("user", "other-client", "srv-2", 2),
+    ],
+    { scope },
+  );
+
+  expect(owner.chatMessages.indexOf(pendingSend)).toBeLessThan(indexOfId("usage-card-1"));
+});

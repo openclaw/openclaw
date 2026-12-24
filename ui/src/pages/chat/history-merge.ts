@@ -797,6 +797,16 @@ function retainLocalPresentationEntryOrder(
       );
       at = firstPendingAfter < 0 ? withoutCard.length : firstPendingAfter;
     }
+    const beforeCard = new Set(previous.entries.slice(0, previousIndex));
+    let pendingFloor = 0;
+    for (const [index, entry] of withoutCard.entries()) {
+      if (entry.pending && beforeCard.has(entry)) {
+        pendingFloor = index + 1;
+      }
+    }
+    if (at < pendingFloor) {
+      at = pendingFloor;
+    }
     const next = [...withoutCard.slice(0, at), cardEntry, ...withoutCard.slice(at)];
     if (next.length === entries.length && next.every((entry, index) => entry === entries[index])) {
       continue;
