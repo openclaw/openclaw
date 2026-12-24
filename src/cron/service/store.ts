@@ -384,7 +384,7 @@ export async function prepareCronJobMutation(
   runtimeAuthorityPending = false,
 ): Promise<CronJobMutationPlan> {
   await ensureLoaded(state, { deferQuarantinePersist: !state.deps.cronEnabled });
-  using _profiles =
+  using _ =
     (mutation.kind === "add" || mutation.kind === "update") &&
     mutation.options.operatorSource &&
     !isUserProfileCatalogReady()

@@ -196,10 +196,11 @@ export function isCronReceivingOwnerSource(
   recipient: string | undefined,
   job: CronStoredJob,
   patch?: CronJobPatch,
+  resolveProfileId?: (profileId: string) => string | undefined,
 ): boolean {
   return (
     source?.kind === "gateway" &&
-    cronOperatorSnapshotMatchesOwner(source.snapshot, recipient) &&
+    cronOperatorSnapshotMatchesOwner(source.snapshot, recipient, resolveProfileId) &&
     operatorScopeSatisfied("operator.write", source.snapshot.scopes) &&
     (!cronJobRequiresHostAdmin(job, patch) ||
       operatorScopeSatisfied("operator.admin", source.snapshot.scopes))

@@ -31,7 +31,10 @@ import {
 } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { cronOperatorSnapshotMatchesOwner } from "../../cron/operator-source-retention.js";
+import {
+  cronOperatorSnapshotMatchesOwner,
+  cronPersonalProfileMatchesOwner,
+} from "../../cron/operator-source-retention.js";
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBinding,
@@ -316,7 +319,13 @@ export const cronHandlers: GatewayRequestHandlers = {
     const transferredCreator =
       personalEdit &&
       Boolean(
-        currentJob.ownerProfileId && currentJob.ownerProfileId !== callerScope?.personalProfileId,
+        currentJob.ownerProfileId &&
+        currentJob.ownerProfileId !== callerScope?.personalProfileId &&
+        !cronPersonalProfileMatchesOwner(
+          callerScope?.personalProfileId,
+          currentJob.ownerProfileId,
+          readResidentUserProfileId,
+        ),
       );
     let needsOwnerConsent = false;
     let keepExecutionSource = passiveHost;
@@ -670,11 +679,19 @@ export const cronHandlers: GatewayRequestHandlers = {
         keepExecutionSource = true;
         expectedRevision ??= resolveCronJobConfigRevision(currentJob);
       }
-      acceptingPendingOwner =
+      const editorIsAssignedOwner =
         currentJob.ownerTransferPending === true &&
+        editorProfileId !== undefined &&
+        (editorProfileId === currentJob.ownerProfileId ||
+          cronPersonalProfileMatchesOwner(
+            editorProfileId,
+            currentJob.ownerProfileId,
+            readResidentUserProfileId,
+          ));
+      acceptingPendingOwner =
+        editorIsAssignedOwner &&
         !changingOwner &&
         !transferredCreator &&
-        editorProfileId === currentJob.ownerProfileId &&
         (authorizeOwnerExecution ||
           patch.enabled === true ||
           executionChanged ||
@@ -701,12 +718,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       if (acceptingPendingOwner) {
         keepExecutionSource = false;
-      } else if (
-        currentJob.ownerTransferPending &&
-        !changingOwner &&
-        !useOwnAccount &&
-        editorProfileId === currentJob.ownerProfileId
-      ) {
+      } else if (editorIsAssignedOwner && !changingOwner && !useOwnAccount) {
         keepExecutionSource = true;
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
@@ -919,6 +931,8 @@ export const cronHandlers: GatewayRequestHandlers = {
               operatorCapture.operatorSource,
               takingOwnership ? transferTo : currentJob.ownerProfileId,
               nextJob,
+              undefined,
+              readResidentUserProfileId,
             )
           ) {
             throw new TypeError("Accept the transfer from the new owner’s signed-in account.");

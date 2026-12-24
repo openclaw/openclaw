@@ -250,7 +250,7 @@ describe("scheduled tool policy provenance", () => {
     expect(saved.operatorSource).toBeUndefined();
   });
 
-  it("accepts a pending recipient's app grant after preliminary validation", async () => {
+  it("accepts a merged pending recipient's app grant after preliminary validation", async () => {
     const { storePath } = await makeStorePath();
     const state = createOkIsolatedCronState({ storePath, now: Date.now() });
     const original = {
@@ -264,12 +264,15 @@ describe("scheduled tool policy provenance", () => {
       { ...jobInput, enabled: false, agentId: "main" },
       { captureRuntimeAuthority: () => original },
     );
+    const recorded = ensureProfileForEmail("pending-old@example.test").id;
+    const recipient = ensureProfileForEmail("pending-recipient@example.test").id;
     const pending = {
       ...created,
-      ownerProfileId: "recipient",
+      ownerProfileId: recorded,
       ownerTransferPending: true as const,
     };
     await writeCronStoreSnapshot({ storePath, jobs: [pending] });
+    await mergeCanonicalUserProfiles(recorded, recipient);
     const replacement = { ...original, payload: { account: "recipient-account" } };
     const captureRuntimeAuthority = vi.fn(() => replacement);
     const options = {
@@ -279,7 +282,7 @@ describe("scheduled tool policy provenance", () => {
         kind: "gateway" as const,
         agentId: "main",
         sourceRunId: "recipient",
-        snapshot: operatorRecoverySnapshotFixture("recipient", "fixture", {
+        snapshot: operatorRecoverySnapshotFixture(recipient, "fixture", {
           scopes: ["operator.write"],
         }),
       },
@@ -293,14 +296,30 @@ describe("scheduled tool policy provenance", () => {
       update(state, created.id, { schedule: { kind: "cron", expr: "0 0 30 2 *" } }, options),
     ).rejects.toThrow(/no upcoming run time/);
     expect(captureRuntimeAuthority).not.toHaveBeenCalled();
+    await expect(
+      update(
+        state,
+        created.id,
+        { enabled: true },
+        {
+          ...options,
+          operatorSource: {
+            ...options.operatorSource,
+            snapshot: { ...options.operatorSource.snapshot, profileId: "other-recipient" },
+          },
+        },
+      ),
+    ).rejects.toThrow(/fresh execution authority|Accept the transfer/);
+    expect(captureRuntimeAuthority).not.toHaveBeenCalled();
     await update(state, created.id, { enabled: true }, options);
     expect(captureRuntimeAuthority).toHaveBeenCalledOnce();
     const saved = (await loadCronStore(storePath)).jobs[0];
     expect(saved).toMatchObject({
       enabled: true,
+      ownerProfileId: recipient,
       useTransferredOwnerAccount: true,
       runtimeAuthority: replacement,
-      operatorSource: { source: { snapshot: { profileId: "recipient" } } },
+      operatorSource: { source: { snapshot: { profileId: recipient } } },
     });
     expect(saved?.ownerTransferPending).toBeUndefined();
   });

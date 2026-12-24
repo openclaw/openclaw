@@ -70,6 +70,7 @@ const chatEditJobId = "legacy-chat-edit";
 const memberRecoveryJobId = "member-account-recovery";
 const endedMemberSignInJobId = "ended-member-sign-in";
 const mergedOwnerJobId = "merged-owner-first-sign-in";
+const mergedRecipientJobId = "merged-recipient-pending-host";
 const chatEditRequest = "Change the morning garden reminder to check the soil first.";
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
@@ -436,6 +437,19 @@ const suite = createControlUiE2eSuite({
               model: "handoff/echo@" + handoffAccounts[1],
               toolsAllow: [],
             },
+          });
+          const formerAdmin = ensureProfileForEmail("former-admin@example.test", {
+            env: instance.env,
+          });
+          mergeProfiles(formerAdmin.id, profiles[0]!, { env: instance.env });
+          jobs.push({
+            ...memberRecovery,
+            id: mergedRecipientJobId,
+            name: "Host command awaiting authorization",
+            ownerProfileId: formerAdmin.id,
+            operatorSource: undefined,
+            ownerTransferPending: true,
+            payload: { kind: "command", argv: [process.execPath, "--version"] },
           });
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
@@ -966,6 +980,50 @@ suite.define(() => {
         return { enabled: saved.enabled, pending: saved.pendingOwnerAuthorization };
       })
       .toEqual({ enabled: false, pending: undefined });
+  });
+
+  it("authorizes and runs a paused host command after the assigned administrator’s profile merges", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const admin = await context.newPage();
+    await admin.goto(new URL("automations?job=" + mergedRecipientJobId, urls[0]).toString());
+    await waitForControlUiGatewayReady(admin);
+    const before = await rpc<CronJob>(admin, "cron.get", { id: mergedRecipientJobId });
+    expect(before.ownerProfileId).not.toBe(profiles[0]);
+    expect(before.pendingOwnerAuthorization).toEqual({ canAuthorize: true });
+    const authorize = admin.locator('[data-test-id="cron-authorize-owner-execution"]');
+    await authorize.waitFor();
+    const notice = admin.locator('[data-test-id="cron-owner-authorization-pending"]');
+    expect(await notice.textContent()).toContain("The owner must authorize future runs");
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const artifacts = createControlUiE2eArtifactDir("automation-owner-after");
+      const header = admin.locator(".cron-detail-header");
+      const frame = await takeControlUiScreenshotFrame(admin, header, [notice, authorize], {
+        viewport: { width: 1440, height: 1000 },
+        scrollTo: header,
+        elements: [header, notice, authorize],
+        animations: "disabled",
+      });
+      await writeFile(path.join(artifacts, "merged-host-authorization.png"), frame.png);
+      await writeFile(
+        path.join(artifacts, "merged-host-authorization.bounds.json"),
+        JSON.stringify(frame.elements.map((element) => element.bounds)),
+      );
+    }
+    await authorize.click();
+    await expect
+      .poll(async () => {
+        const job = await rpc<CronJob>(admin, "cron.get", { id: mergedRecipientJobId });
+        return {
+          owner: job.ownerProfileId,
+          enabled: job.enabled,
+          pending: job.pendingOwnerAuthorization,
+        };
+      })
+      .toEqual({ owner: profiles[0], enabled: false, pending: undefined });
+    await expect.poll(() => authorize.count()).toBe(0);
+    await expect(
+      rpc(admin, "cron.run", { id: mergedRecipientJobId, mode: "force", waitTimeoutMs: 30_000 }),
+    ).resolves.toMatchObject({ run: { status: "ok" } });
   });
 
   it("saves and transfers an owned automation, then denies the former owner", async () => {

@@ -6,6 +6,7 @@ import {
   tryResolveCronJobEffectiveAgentId,
 } from "../../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
+import { cronPersonalProfileMatchesOwner } from "../../cron/operator-source-retention.js";
 import { resolveCronRunAdmissionSource } from "../../cron/run-authority.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import {
@@ -33,6 +34,10 @@ import {
   parseSessionDeliveryRoute,
 } from "../../sessions/session-key-utils.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
+import {
+  isUserProfileCatalogReady,
+  readResidentUserProfileId,
+} from "../../state/user-profile-list.js";
 import {
   consumeCronCreatorAuthorityGrant,
   resolveCronCreatorStreamExecPolicy,
@@ -470,6 +475,15 @@ export function cronCallerRunsJob(
   );
 }
 
+function matchesRecordedOwnerProfile(job: Pick<CronJob, "ownerProfileId">, profileId: string) {
+  return (
+    job.ownerProfileId === profileId ||
+    cronPersonalProfileMatchesOwner(profileId, job.ownerProfileId, (id) =>
+      isUserProfileCatalogReady() ? readResidentUserProfileId(id) : undefined,
+    )
+  );
+}
+
 export function cronPersonalJobMatches(job: CronStoredJob, scope?: CronCallerScope): boolean {
   const profileId = scope?.personalProfileId;
   if (!profileId || scope.currentJobId || isOperatorCommandCronJob(job)) {
@@ -479,7 +493,8 @@ export function cronPersonalJobMatches(job: CronStoredJob, scope?: CronCallerSco
     return matchesSharedCronOwner(job, scope.personalOwner);
   }
   return (
-    job.ownerProfileId === profileId || sessionCreatorProfileId(job.createdActor) === profileId
+    matchesRecordedOwnerProfile(job, profileId) ||
+    sessionCreatorProfileId(job.createdActor) === profileId
   );
 }
 
@@ -517,7 +532,7 @@ export function cronJobMatchesCallerScope(params: {
   if (params.allowPersonalRun && params.callerScope.personalProfileId) {
     return (
       params.callerScope.personalRunsAllowed === true &&
-      params.job.ownerProfileId === params.callerScope.personalProfileId &&
+      matchesRecordedOwnerProfile(params.job, params.callerScope.personalProfileId) &&
       params.job.schedule.kind !== "stream" &&
       cronPersonalJobMatches(params.job, params.callerScope)
     );
@@ -575,7 +590,8 @@ export function cronJobMatchesDeclarationScope(params: {
       return (
         params.job.scheduledToolPolicy?.mode !== "trusted" &&
         (!params.job.ownerProfileId ||
-          params.job.ownerProfileId === params.callerScope.personalProfileId) &&
+          (params.callerScope.personalProfileId !== undefined &&
+            matchesRecordedOwnerProfile(params.job, params.callerScope.personalProfileId))) &&
         cronPersonalJobMatches(params.job, params.callerScope) &&
         cronTrustedJobOwnedByCaller(params.job, params.callerScope, { requireAccount: true })
       );

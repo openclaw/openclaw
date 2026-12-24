@@ -3683,14 +3683,24 @@ it("lets the original requester edit execution while assigning a paused job", as
   });
 });
 
-it.each(["script", "command", "stream"] as const)(
-  "authorizes a paused %s transfer through the receiving owner's permitted Gateway account",
-  async (kind) => {
+it.each([
+  ["script", false],
+  ["command", false],
+  ["stream", false],
+  ["script", true],
+  ["command", true],
+] as const)(
+  "authorizes a paused %s transfer through the receiving owner's permitted Gateway account (merged=%s)",
+  async (kind, merged) => {
     await withSharedOwner(async ({ cron, context, stateDir, source, admin, rpc, readJobs }) => {
       const ownerProfileId = expectDefined(
         profileWriter("recipient").authenticatedUserProfile,
         "recipient",
       ).profileId;
+      const recorded = merged
+        ? expectDefined(profileWriter("former-recipient").authenticatedUserProfile, "old recipient")
+            .profileId
+        : ownerProfileId;
       const job = await cron.add(
         {
           ...jobInput,
@@ -3708,7 +3718,10 @@ it.each(["script", "command", "stream"] as const)(
           ...(kind === "stream" ? { streamOperatorSource: source.snapshot } : {}),
         },
       );
-      await rpc(admin, { id: job.id, patch: { ownerProfileId } });
+      await rpc(admin, { id: job.id, patch: { ownerProfileId: recorded } });
+      if (merged) {
+        await mergeCanonicalUserProfiles(recorded, ownerProfileId);
+      }
       const pending = expectDefined((await readJobs()).jobs[0], "pending job");
       const authorize = {
         id: job.id,
@@ -3740,6 +3753,7 @@ it.each(["script", "command", "stream"] as const)(
       if (kind !== "script") {
         await expect(rpc(writer, authorize)).rejects.toThrow(/admin/i);
       }
+      await expect(rpc(admin, authorize)).rejects.toThrow(/assigned owner/i);
       if (kind === "stream") {
         expect(pending.streamOperatorSource).toBeUndefined();
         expect(pending.operatorSource).toBeUndefined();

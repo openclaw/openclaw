@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
@@ -19,7 +18,10 @@ import {
   resolveCronOwnerTransferRecoveryError,
   retireTransferredCronAuthority,
 } from "../human-owner.js";
-import { retainCronOperatorSource } from "../operator-source-retention.js";
+import {
+  cronPersonalProfileMatchesOwner,
+  retainCronOperatorSource,
+} from "../operator-source-retention.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -438,13 +440,7 @@ export function planCronJobMutation(
         const owner = previousJob.ownerProfileId;
         const canReplaceAccount =
           operatorScopeSatisfied("operator.admin", options.operatorSource?.snapshot.scopes ?? []) ||
-          Boolean(
-            owner &&
-            destination &&
-            owner !== GATEWAY_OWNER_PROFILE_ID &&
-            destination !== GATEWAY_OWNER_PROFILE_ID &&
-            (owner === destination || snapshot.resolveProfileId?.(owner) === destination),
-          );
+          cronPersonalProfileMatchesOwner(destination, owner, snapshot.resolveProfileId);
         if (
           !options.operatorSourceCaptured ||
           !isCronReceivingOwnerSource(
@@ -605,14 +601,22 @@ export function planCronJobMutation(
       changedOwner &&
       previousJob !== undefined &&
       canRetainCronRecipientSource(previousJob, nextJob.ownerProfileId, nextJob);
-    const receivingOwnerCaptured =
+    const receivingOwnerSource =
       options.operatorSourceCaptured === true &&
-      isCronReceivingOwnerSource(options.operatorSource, nextJob.ownerProfileId, nextJob);
+      isCronReceivingOwnerSource(
+        options.operatorSource,
+        nextJob.ownerProfileId,
+        nextJob,
+        undefined,
+        previousJob?.ownerTransferPending && !changedOwner ? snapshot.resolveProfileId : undefined,
+      )
+        ? options.operatorSource
+        : undefined;
     if (
       changedOwner &&
       previousJob?.operatorSource &&
       options.executionAccount !== "self" &&
-      !receivingOwnerCaptured &&
+      !receivingOwnerSource &&
       !sameRecipientGrant &&
       cronPendingAssignmentChangesExecution(previousJob, nextJob, defaultAgentId)
     ) {
@@ -627,7 +631,7 @@ export function planCronJobMutation(
             : undefined,
       });
     }
-    if (previousJob?.ownerTransferPending && options.runtimeAuthority && !receivingOwnerCaptured) {
+    if (previousJob?.ownerTransferPending && options.runtimeAuthority && !receivingOwnerSource) {
       throw new TypeError(
         "Accept the transfer from the new owner’s signed-in account before authorizing app tools.",
       );
@@ -654,7 +658,7 @@ export function planCronJobMutation(
       }
     } else if (!options.requireOwnerReauthorization && !changedOwner) {
       const acceptingPendingOwner =
-        previousJob?.ownerTransferPending === true && receivingOwnerCaptured;
+        previousJob?.ownerTransferPending === true && receivingOwnerSource !== undefined;
       if (acceptingPendingOwner) {
         if (
           previousJob?.runtimeAuthority &&
@@ -665,6 +669,7 @@ export function planCronJobMutation(
             "This automation needs its new owner's app authorization before it can transfer.",
           );
         }
+        nextJob.ownerProfileId = receivingOwnerSource.snapshot.profileId;
         nextJob.useTransferredOwnerAccount = true;
       }
       reconcileCronOperatorSource({
@@ -732,7 +737,7 @@ export function planCronJobMutation(
         delete nextJob.streamOperatorSource;
         delete nextJob.systemEventAccount;
         const recipient = options.operatorSource;
-        if (!options.requireOwnerReauthorization && receivingOwnerCaptured) {
+        if (!options.requireOwnerReauthorization && receivingOwnerSource) {
           if (hasAppAuthority && previousJob?.runtimeAuthority) {
             throw new TypeError(
               "This automation needs its new owner's app authorization before it can transfer.",

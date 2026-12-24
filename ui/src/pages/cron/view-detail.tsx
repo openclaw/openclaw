@@ -235,7 +235,9 @@ function DetailHeader(
         <Show when={props.selectedJob?.pendingOwnerAuthorization}>
           <div class="cron-detail-description" data-test-id="cron-owner-authorization-pending">
             {t(
-              props.selectedJob && !canExecuteCronJob(null, props.selectedJob)
+              props.selectedJob &&
+                !props.selectedJob.pendingOwnerAuthorization?.canAuthorize &&
+                !canExecuteCronJob(null, props.selectedJob)
                 ? "cron.form.pendingOwnerHostAuthorization"
                 : "cron.form.pendingOwnerAuthorization",
             )}

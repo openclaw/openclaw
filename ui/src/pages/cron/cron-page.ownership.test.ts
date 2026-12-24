@@ -114,9 +114,9 @@ it("refreshes account eligibility after a toggle and a same-revision viewer chan
   expect(accountButton()).toBeNull();
 });
 
-it("lets only the assigned viewer authorize future runs and keeps the automation paused", async () => {
+it("lets the assigned viewer authorize future runs after a profile merge and keeps the automation paused", async () => {
   const initial = scheduledJob("recipient", {
-    ownerProfileId: "alice",
+    ownerProfileId: "former-alice",
     enabled: false,
     configRevision: "assigned",
     pendingOwnerAuthorization: { canAuthorize: false },
@@ -133,6 +133,7 @@ it("lets only the assigned viewer authorize future runs and keeps the automation
     "cron.update": () =>
       (current = {
         ...current,
+        ownerProfileId: "alice",
         configRevision: "authorized",
         pendingOwnerAuthorization: undefined,
       }),

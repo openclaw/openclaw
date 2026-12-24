@@ -850,7 +850,6 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
           job?.configRevision &&
           job.pendingOwnerAuthorization?.canAuthorize &&
           identity?.type === "profile" &&
-          identity.id === job.ownerProfileId &&
           cron.cronTransferConflict === undefined,
         );
       };

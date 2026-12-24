@@ -17,6 +17,7 @@ import {
   cronJobRequiresHostAdmin,
   resolveCronOwnerAccountReplacementRefusal,
 } from "../../cron/human-owner.js";
+import { cronPersonalProfileMatchesOwner } from "../../cron/operator-source-retention.js";
 import { cronJobUsesCurrentOwnerAccount } from "../../cron/service/jobs-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
@@ -148,8 +149,13 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
       Boolean(
         directWriter &&
         owner &&
-        job.ownerProfileId === owner.profileId &&
-        (owner.profileId !== GATEWAY_OWNER_PROFILE_ID || admin) &&
+        (owner.profileId === GATEWAY_OWNER_PROFILE_ID
+          ? job.ownerProfileId === owner.profileId && admin
+          : cronPersonalProfileMatchesOwner(
+              owner.profileId,
+              job.ownerProfileId,
+              readResidentUserProfileId,
+            )) &&
         job.ownerTransferPending &&
         !job.requiresOperatorSource &&
         (!cronJobRequiresHostAdmin(job) || admin) &&

@@ -6,6 +6,8 @@ import { createOperationalRunInstanceRef } from "../../agents/admitted-run-conte
 import { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import type { CronStoredJob } from "../../cron/types.js";
+import { mergeCanonicalUserProfiles } from "../../state/user-profile-writes.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
@@ -59,6 +61,44 @@ it.each([
     ).toBe(allowed);
   },
 );
+
+it("recognizes the current personal owner of an unsealed job after a profile merge", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const recorded = ensureProfileForEmail("former-owner@example.test").id;
+    const owner = ensureProfileForEmail("current-owner@example.test").id;
+    const unrelated = ensureProfileForEmail("other-owner@example.test").id;
+    const job = createCronJob({
+      ownerProfileId: recorded,
+      sessionTarget: "main",
+      payload: { kind: "systemEvent", text: "private reminder" },
+    });
+    await mergeCanonicalUserProfiles(recorded, owner);
+    for (const [profileId, allowed] of [
+      [owner, true],
+      [unrelated, false],
+    ] as const) {
+      const callerScope = {
+        kind: "agentTool" as const,
+        agentId: "main",
+        accountId: "default",
+        personalProfileId: profileId,
+        personalRunsAllowed: true,
+      };
+      expect(cronJobMatchesCallerScope({ job, callerScope, defaultAgentId: "main" })).toBe(allowed);
+      expect(
+        cronJobMatchesCallerScope({
+          job,
+          callerScope,
+          allowPersonalRun: true,
+          defaultAgentId: "main",
+        }),
+      ).toBe(allowed);
+      expect(
+        cronJobMatchesDeclarationScope({ job, input: job, callerScope, defaultAgentId: "main" }),
+      ).toBe(allowed);
+    }
+  });
+});
 
 it.each([
   ["recorded conversation", "agent:main:owner", "default", undefined, true],

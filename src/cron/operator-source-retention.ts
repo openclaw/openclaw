@@ -38,6 +38,20 @@ export function cronOperatorSourcesHaveSameRequester(
   );
 }
 
+export function cronPersonalProfileMatchesOwner(
+  profileId: string | undefined,
+  ownerProfileId: string | undefined,
+  resolveProfileId?: (profileId: string) => string | undefined,
+): boolean {
+  return Boolean(
+    profileId &&
+    ownerProfileId &&
+    profileId !== GATEWAY_OWNER_PROFILE_ID &&
+    ownerProfileId !== GATEWAY_OWNER_PROFILE_ID &&
+    (profileId === ownerProfileId || resolveProfileId?.(ownerProfileId) === profileId),
+  );
+}
+
 export function cronOperatorSnapshotMatchesOwner(
   snapshot: OperatorRunRecoverySnapshot | undefined,
   ownerProfileId: string | undefined,
@@ -48,18 +62,14 @@ export function cronOperatorSnapshotMatchesOwner(
   }
   if (ownerProfileId === GATEWAY_OWNER_PROFILE_ID) {
     const principal = snapshot.openclawIdPrincipal;
-    return Boolean(
+    return (
       snapshot.profileId === ownerProfileId &&
       principal?.kind === "owner" &&
-      principal.authority &&
-      operatorScopeSatisfied("operator.admin", snapshot.scopes),
+      Boolean(principal.authority) &&
+      operatorScopeSatisfied("operator.admin", snapshot.scopes)
     );
   }
-  return (
-    snapshot.profileId !== GATEWAY_OWNER_PROFILE_ID &&
-    (snapshot.profileId === ownerProfileId ||
-      resolveProfileId?.(ownerProfileId) === snapshot.profileId)
-  );
+  return cronPersonalProfileMatchesOwner(snapshot.profileId, ownerProfileId, resolveProfileId);
 }
 
 function controlSourceGrant(snapshot: OperatorRunRecoverySnapshot) {
