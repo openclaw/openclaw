@@ -8,7 +8,7 @@ import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-c
 import {
   type DoctorPostgresRetention,
   ensureDoctorPostgresRetention,
-  hasUpdateDoctorMigrationCapture,
+  updateDoctorMigrationContext,
 } from "../infra/update-doctor-migration-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
@@ -28,6 +28,7 @@ import {
 import { isUpdateDoctorLintPass } from "./doctor/shared/update-phase.js";
 
 const DAY_MS = 86_400_000;
+const reportedUpdateDeferrals = new WeakMap<object, Set<string>>();
 
 function retirementDeferral(error: unknown) {
   if (error instanceof PostgresRetirementDeferredError) {
@@ -184,10 +185,9 @@ export async function backupDoctorPostgresMigration(
   const captureId = randomUUID();
   const directory = doctorMigrationBackupPath(sourcePath, captureId, "postgres");
   const config = { database: { engine: "postgres" as const, postgres: input } };
-  const capturedUpdate = hasUpdateDoctorMigrationCapture();
-  const update = capturedUpdate || isUpdateDoctorLintPass(env);
-  const retention =
-    input.serverRecoveryCaptures || update ? ensureDoctorPostgresRetention() : undefined;
+  const context = updateDoctorMigrationContext.getStore();
+  const update = Boolean(context?.capture) || isUpdateDoctorLintPass(env);
+  const retention = input.serverRecoveryCaptures ? ensureDoctorPostgresRetention() : undefined;
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
   let deferred = false;
@@ -199,11 +199,14 @@ export async function backupDoctorPostgresMigration(
     }
     const deferral = retirementDeferral(error);
     deferred ||= deferral !== undefined;
-    if (update && retention && error instanceof PostgresRetirementDeferredError) {
-      if (retention.reportedUpdateDeferrals.has(anchor.storeId)) {
+    if (update && error instanceof PostgresRetirementDeferredError) {
+      const run = context?.capture ?? context?.fullBackups ?? maintenance;
+      const reported = reportedUpdateDeferrals.get(run) ?? new Set<string>();
+      if (reported.has(anchor.storeId)) {
         return;
       }
-      retention.reportedUpdateDeferrals.add(anchor.storeId);
+      reported.add(anchor.storeId);
+      reportedUpdateDeferrals.set(run, reported);
     }
     const retry = update ? "standalone Doctor" : "Doctor";
     cleanupWarnings.push(
@@ -237,7 +240,7 @@ export async function backupDoctorPostgresMigration(
     await assertCurrent();
   };
   await prune();
-  const before = capturedUpdate ? undefined : await fingerprintPostgresBackup(sourcePath, config);
+  const before = context?.capture ? undefined : await fingerprintPostgresBackup(sourcePath, config);
   const manifest = await capturePostgresBackup({
     sourcePath,
     directory,

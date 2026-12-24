@@ -1227,6 +1227,16 @@ it.skipIf(!connection).each(["supervised", "environment"])(
       const interrupted = await capture();
       const marked = await capture();
       const manual = await capture();
+      const replaced = await capture();
+      const unrelated = databaseBackup.retiringPostgresCapturePath(
+        replaced.directory,
+        replaced.schema,
+      );
+      await fs.rename(replaced.directory, unrelated);
+      await seeded.client.query(
+        `UPDATE "${replaced.schema}".openclaw_schema_meta SET store_id = $1`,
+        [randomUUID()],
+      );
       const staged = databaseBackup.retiringPostgresCapturePath(
         interrupted.directory,
         interrupted.schema,
@@ -1262,16 +1272,25 @@ it.skipIf(!connection).each(["supervised", "environment"])(
           ]);
           return first;
         });
-      const saved =
-        mode === "supervised"
-          ? await update.run(captureTwice)
-          : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, captureTwice);
+      await seeded.client.query(
+        `BEGIN; LOCK TABLE "${marked.schema}".openclaw_schema_meta IN ACCESS EXCLUSIVE MODE`,
+      );
+      let saved: Awaited<ReturnType<typeof capture>>;
+      try {
+        saved =
+          mode === "supervised"
+            ? await update.run(captureTwice)
+            : await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, captureTwice);
+      } finally {
+        await seeded.client.query("ROLLBACK");
+      }
       expect(await fs.readdir(staged).then((files) => files.toSorted())).toEqual([
         "anchor.sqlite",
         "manifest.json",
       ]);
       expect(saved.cleanupWarnings).toEqual([expect.stringContaining(staged)]);
       expect(saved.cleanupWarnings[0]).toContain(marked.directory);
+      expect(saved.cleanupWarnings[0]).not.toContain(unrelated);
       expect(saved.cleanupWarnings[0]).toContain("update");
       expect(saved.cleanupWarnings[0]).toContain("standalone Doctor");
       expect(saved.changes).toEqual([
@@ -1288,7 +1307,8 @@ it.skipIf(!connection).each(["supervised", "environment"])(
       for (const copy of [interrupted, marked]) {
         expect(await schemaExists(seeded.client, copy.schema)).toBe(false);
       }
-      for (const schema of [seeded.namespace, saved.schema, retried.schema]) {
+      expect(await present(unrelated)).toBe(true);
+      for (const schema of [seeded.namespace, replaced.schema, saved.schema, retried.schema]) {
         expect(await schemaExists(seeded.client, schema)).toBe(true);
       }
     }),
@@ -1911,24 +1931,29 @@ it.skipIf(!connection)(
         });
         try {
           const warnings: string[] = [];
-          const saved = await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: undefined }, () =>
+          await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: undefined }, () =>
             withDatabaseEngineSelection(selection, () =>
-              maintenance.run(() =>
-                backupDoctorMigrationDatabases({
-                  env,
-                  pendingDatabasePaths: [agentPath],
-                  databasePaths: [agentPath],
-                  onPostgresCleanupWarning: (warning) => warnings.push(warning),
-                }),
-              ),
+              maintenance.run(async () => {
+                for (let i = 0; i < 2; i++) {
+                  const saved = await backupDoctorMigrationDatabases({
+                    env,
+                    pendingDatabasePaths: [agentPath],
+                    databasePaths: [agentPath],
+                    onPostgresCleanupWarning: (warning) => warnings.push(warning),
+                  });
+                  const next = await verifyMatchedPostgresBackup(
+                    savedDirectory(saved.changes),
+                    "exact",
+                  );
+                  assert(next.schema);
+                  namespaces.add(next.schema);
+                  expect(saved.warnings).toEqual([]);
+                }
+              }),
             ),
           );
-          const next = await verifyMatchedPostgresBackup(savedDirectory(saved.changes), "exact");
-          assert(next.schema);
-          namespaces.add(next.schema);
           expect(await present(staged)).toBe(true);
           expect(warnings).toEqual([expect.stringContaining(staged)]);
-          expect(saved.warnings).toEqual([]);
           expect(await schemaExists(client, previous.schema)).toBe(true);
         } finally {
           await maintenance.close();

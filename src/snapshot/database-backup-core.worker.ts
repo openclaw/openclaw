@@ -12,6 +12,7 @@ import {
 } from "../infra/database-engine/port.worker.js";
 import { sha256File, syncDirectory } from "../infra/directory-durability.js";
 import { ignoreMissingPath } from "../infra/errno.js";
+import { extractErrorCode } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { writePostgresExportEnvelope, type PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity } from "./git-backup-codec.js";
@@ -321,6 +322,24 @@ export class PostgresRetirementDeferredError extends Error {
   }
 }
 
+async function belongsToAnotherStore(client: Client, schema: string, storeId: string) {
+  const table = `"${schema}".openclaw_schema_meta`;
+  try {
+    await client.query(`BEGIN READ ONLY; LOCK TABLE ${table} IN ACCESS SHARE MODE NOWAIT`);
+    const { rows } = await client.query<{ store_id: string }>(
+      `SELECT store_id FROM ${table} LIMIT 2`,
+    );
+    return rows.length === 1 && rows[0]!.store_id !== storeId;
+  } catch (error) {
+    if (extractErrorCode(error) === "55P03") {
+      return false;
+    }
+    throw error;
+  } finally {
+    await client.query("ROLLBACK");
+  }
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -403,6 +422,12 @@ export async function pruneOrphanedPostgresCaptures(
       }
       const automatic = Boolean(params.selected || pending) || capture.retiring === true;
       if (params.manualOnly && (existing || automatic)) {
+        if (
+          params.manualOnly === "update" &&
+          (await belongsToAnotherStore(client, schema, params.storeId))
+        ) {
+          continue;
+        }
         deferred.add(existing && params.retained ? path.dirname(directory) : cleanupTarget);
         continue;
       }
