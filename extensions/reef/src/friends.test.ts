@@ -143,7 +143,9 @@ describe("ReefFriendManager pairing", () => {
     });
     await expect(manager.reconcile()).resolves.toEqual([]);
     expect(await store.get("alice")).toBeUndefined();
-    await addApproval(store, pairing, pending);
+    const approved = await addApproval(store, pairing, pending);
+    await manager.remove(pending.peer, vi.fn(), approved);
+    expect(relay.respondFriend).not.toHaveBeenCalled();
     await expect(manager.reconcile()).resolves.toEqual(["alice"]);
     expect(relay.respondFriend).toHaveBeenCalledWith(pending, true, undefined);
     expect(await store.get("alice")).toMatchObject({

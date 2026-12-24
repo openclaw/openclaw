@@ -119,7 +119,8 @@ export class ReefFriendManager {
         if (
           !friend ||
           friend.status === "blocked" ||
-          !(await this.trust.matchesPairingApproval(approval, friend))
+          !(await this.trust.matchesPairingApproval(approval, friend)) ||
+          (await this.pairing.list()).includes(approval)
         ) {
           return;
         }
