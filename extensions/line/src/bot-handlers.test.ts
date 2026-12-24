@@ -462,6 +462,43 @@ describe("handleLineWebhookEvents", () => {
     },
   );
 
+  it("shows the pending code on a private menu tap without pushing on a rejected reply", async () => {
+    const { receive, processMessage, context } = createHarness({ dmPolicy: "pairing" });
+    context.account.accountId = "work";
+    upsertPairingRequestMock.mockResolvedValue({ code: "PEND2345", created: false });
+    pairingDeliveryMocks.replyMessageLine.mockRejectedValueOnce(replyHttpError(400, "Bad Request"));
+    await receive(textEvent("text", "user-one", "text-event", "line.pairing=show"));
+    await receive({ ...postbackEvent("menu", "line.pairing=show"), replyToken: "tap-token" });
+
+    expect(upsertPairingRequestMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ channel: "line", accountId: "work", id: "user-one" }),
+    );
+    expect(pairingDeliveryMocks.replyMessageLine).toHaveBeenCalledExactlyOnceWith(
+      "tap-token",
+      [{ type: "text", text: expect.stringContaining("PEND2345") }],
+      expect.objectContaining({ accountId: "work" }),
+    );
+    expect(pairingDeliveryMocks.pushMessageLine).not.toHaveBeenCalled();
+    expect(processMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pairing menu out of groups, admitted conversations and events without a reply token", async () => {
+    const { receive, processMessage } = createHarness({ dmPolicy: "pairing", groupPolicy: "open" });
+    const action = "line.pairing=show";
+    await receive({ ...postbackEvent("missing", action), replyToken: undefined });
+    await receive(
+      postbackEvent("group", action, { type: "group", groupId: "g", userId: "user-one" }),
+    );
+    readAllowFromStoreMock.mockResolvedValue(["user-one"]);
+    await receive(postbackEvent("admitted", action));
+
+    expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+    expect(pairingDeliveryMocks.replyMessageLine).not.toHaveBeenCalled();
+    expect(pairingDeliveryMocks.pushMessageLine).not.toHaveBeenCalled();
+    expect(buildLinePostbackContextMock).not.toHaveBeenCalled();
+    expect(processMessage).not.toHaveBeenCalled();
+  });
+
   it("does not authorize DM senders from another account's pairing-store entries", async () => {
     const { receive, processMessage, context } = createHarness({ dmPolicy: "pairing" });
     readAllowFromStoreMock.mockImplementation(async (...args: unknown[]) => {

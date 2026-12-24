@@ -113,7 +113,7 @@ async function sendLineHandlerText(params: {
   context: LineHandlerContext;
   text: string;
   replyToken?: string;
-  pushTarget: string;
+  pushTarget?: string;
   logLabel: string;
   authorize?: () => boolean | Promise<boolean>;
 }): Promise<void> {
@@ -138,7 +138,7 @@ async function sendLineHandlerText(params: {
       }
     }
   }
-  if (params.authorize && !(await params.authorize())) {
+  if (!params.pushTarget || (params.authorize && !(await params.authorize()))) {
     return;
   }
   try {
@@ -151,6 +151,7 @@ async function sendLineHandlerText(params: {
 async function sendLinePairingReply(params: {
   senderId: string;
   replyToken?: string;
+  showPendingCode: boolean;
   context: LineHandlerContext;
 }): Promise<void> {
   const { senderId, replyToken, context } = params;
@@ -174,6 +175,7 @@ async function sendLinePairingReply(params: {
   })({
     senderId,
     senderIdLine: `Your ${idLabel}: ${senderId}`,
+    showPendingCode: params.showPendingCode,
     onCreated: () => {
       logVerbose(`line pairing request sender=${senderId}`);
     },
@@ -182,7 +184,7 @@ async function sendLinePairingReply(params: {
         context,
         text,
         replyToken,
-        pushTarget: `line:${senderId}`,
+        pushTarget: params.showPendingCode ? undefined : `line:${senderId}`,
         logLabel: `line pairing reply failed for ${senderId}`,
       }),
   });
@@ -267,6 +269,15 @@ async function resolveLineEventAdmission(
       },
     });
   let access = await resolveAccess();
+  const showPendingCode = event.type === "postback" && event.postback.data === "line.pairing=show";
+  if (
+    showPendingCode &&
+    (event.source?.type !== "user" ||
+      !event.replyToken ||
+      access.senderAccess.decision !== "pairing")
+  ) {
+    return null;
+  }
   if (isGroup && event.type === "message" && isLineEventAdmitted(access)) {
     preparedRoute = await prepareLineInboundRoute({ source: event.source, cfg, account });
     const mentionRegexes = buildMentionRegexes(cfg, preparedRoute.mentionAgentId);
@@ -350,6 +361,7 @@ async function resolveLineEventAdmission(
     }
     await sendLinePairingReply({
       senderId,
+      showPendingCode,
       replyToken: "replyToken" in event ? event.replyToken : undefined,
       context,
     });

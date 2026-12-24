@@ -48,7 +48,7 @@ Shared rules:
 Pairing codes:
 
 - 8 characters, uppercase, no ambiguous chars (`0O1I`).
-- **Expire after 1 hour**. The bot sends a pairing code only when it creates a new request. Repeat DMs from a sender with a pending request get no reply.
+- **Expire after 1 hour**. The bot sends a code when it creates a request. Repeat DMs from a sender with a pending request get no reply. On [LINE](/channels/line#access-control), an optional rich menu button lets the sender request the same code again.
 - Pending DM pairing requests are capped at **3 per channel account**. When the queue is full, new senders are asked to try again later and OpenClaw logs a `queue-full` warning. Approve or dismiss a request to free a slot.
 
 ### Approve from the Control UI

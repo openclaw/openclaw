@@ -93,8 +93,22 @@ openclaw pairing approve line <CODE>
 
 If the connection drops after OpenClaw sends a pairing code or a question notice,
 OpenClaw skips the follow-up push to avoid sending the same message twice.
-If the code never arrives, [dismiss the pending request](/channels/pairing#approve-from-the-control-ui)
-and ask the sender to message the bot again.
+
+If the code never arrives, tap **Show pairing code** in the bot's rich menu if available.
+The bot replies in the same private chat with your pending code. This does not grant
+access or extend the one-hour deadline. Ordinary messages leave the bot silent while
+a request is pending. Without the button, ask the operator to
+[dismiss the request](/channels/pairing#approve-from-the-control-ui) and message the bot again.
+
+To offer the button, add this action to a [LINE rich menu](https://developers.line.biz/en/docs/messaging-api/try-rich-menu/)
+with the Messaging API and label the area **Show pairing code** on the menu image.
+
+```json
+{ "type": "postback", "data": "line.pairing=show" }
+```
+
+The action starts a normal request if none is pending. It uses only the tap's reply
+token. If no reply arrives, tap again. LINE rich menus are available on mobile.
 
 | Key under `channels.line` | Values                                                                                                                                                                  |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

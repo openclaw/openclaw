@@ -50,6 +50,17 @@ it("notifies and replies only when creating a request, preserving metadata and c
   );
 });
 
+it("shows an existing code on explicit request without creating a new challenge", async () => {
+  const handler = vi.fn(async () => {});
+  hooks({ hookName: "channel_pairing_requested", handler });
+  const onCreated = vi.fn();
+  const sendPairingReply = vi.fn(async (_text: string) => {});
+  await issue("PEND2345", { showPendingCode: true, onCreated, sendPairingReply }, false);
+  expect(sendPairingReply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("PEND2345"));
+  expect(onCreated).not.toHaveBeenCalled();
+  expect(handler).not.toHaveBeenCalled();
+});
+
 it.each([true, false])(
   "captures reply errors through onReplyError when created=%s",
   async (created) => {
@@ -61,6 +72,7 @@ it.each([true, false])(
         upsertPairingRequest: async () =>
           created ? { code: "9999", created } : { code: "", created, refused: "queue-full" },
         onReplyError,
+        showPendingCode: true,
         sendPairingReply: () => Promise.reject(error),
       },
       created,
