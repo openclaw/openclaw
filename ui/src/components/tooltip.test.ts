@@ -62,8 +62,26 @@ function interactiveTooltipContent(tooltip: TooltipElement) {
   return tooltip.shadowRoot?.querySelector(".tooltip-rich-content");
 }
 
+const pointerPositionEvents = [
+  "pointerover",
+  "pointerout",
+  "pointerenter",
+  "pointerleave",
+  "pointermove",
+];
+
+// WebKit sends trusted pointer events to whatever renders under a resting cursor.
+function ignoreRestingCursor(event: Event) {
+  if (event.isTrusted) {
+    event.stopImmediatePropagation();
+  }
+}
+
 // Fake timers cannot advance CSS animations; motion contracts live in tooltip.browser.test.ts.
 beforeEach(() => {
+  for (const type of pointerPositionEvents) {
+    window.addEventListener(type, ignoreRestingCursor, true);
+  }
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-show-duration", "0ms");
   document.documentElement.style.setProperty("--openclaw-tooltip-popup-hide-duration", "0ms");
 });
@@ -71,6 +89,9 @@ beforeEach(() => {
 afterEach(() => {
   document.documentElement.style.removeProperty("--openclaw-tooltip-popup-show-duration");
   document.documentElement.style.removeProperty("--openclaw-tooltip-popup-hide-duration");
+  for (const type of pointerPositionEvents) {
+    window.removeEventListener(type, ignoreRestingCursor, true);
+  }
 });
 
 describe("openclaw-tooltip", () => {
