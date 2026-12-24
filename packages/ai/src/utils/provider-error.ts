@@ -128,8 +128,8 @@ function previewErrorBody(body: string): string {
     if (compact.length <= limit) {
       return compact;
     }
-    // A status and a provider code are independent. Keep the final labels
-    // when the upstream message alone exceeds the preview budget.
+    // Drop unrelated metadata before the failure message. Even if the message
+    // alone is too large, a provider code can rule out a retry independently.
     const detail = asOptionalRecord(details);
     const nestedError = asOptionalRecord(detail?.error);
     const source = nestedError ?? detail;
@@ -140,8 +140,15 @@ function previewErrorBody(body: string): string {
           (typeof value === "string" || typeof value === "number"),
       ),
     );
-    if (Object.keys(labels).length) {
-      const labeled = encode(nestedError ? { error: labels } : labels);
+    const candidates =
+      typeof source?.message === "string" && source.message.length <= limit
+        ? [{ ...labels, message: source.message }, labels]
+        : [labels];
+    for (const fields of candidates) {
+      if (!Object.keys(fields).length) {
+        continue;
+      }
+      const labeled = encode(nestedError ? { error: fields } : fields);
       if (labeled.length <= limit) {
         return labeled;
       }

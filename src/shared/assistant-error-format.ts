@@ -421,8 +421,14 @@ export function captureApiRejection(
     const proxy = Array.isArray(outer.attempts);
     const info = apiErrorInfo(proxy ? { error: outer } : body, undefined, "rejection");
     const wrapped = proxy && readStringField(outer, "message");
+    // Responses adds the provider code to error and response.failed events.
+    // Match only that diagnostic's code so a different error cannot supply the field.
+    const detail = info.message && text(info.message);
+    const tagged = detail && info.code && `${info.code}: ${detail}`;
     const matched =
-      (info.message && text(info.message) === actual) || (wrapped && text(wrapped) === actual);
+      (detail && detail === actual) ||
+      (tagged && (tagged === actual || `Error Code ${tagged}` === actual)) ||
+      (wrapped && text(wrapped) === actual);
     if (!matched) {
       continue;
     }

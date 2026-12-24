@@ -46,6 +46,27 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it.each([
+    ["invalid_prompt: ", "low"],
+    ["Error Code invalid_prompt: ", "low"],
+    ["different_code: ", undefined],
+  ] as const)("matches only the diagnostic's own Responses code (%s)", (prefix, expected) => {
+    const message = "Unsupported value. Supported values are: low.";
+    const error = { code: "invalid_prompt", param: "reasoning.effort", message };
+    const failure = captureApiRejection(prefix + message, JSON.stringify(error));
+    expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(expected);
+  });
+
+  it("does not change effort for a code-prefixed summary failure", () => {
+    const message = "Reasoning is required.";
+    const error = { code: "invalid_prompt", param: "reasoning.summary", message };
+    const failure = captureApiRejection("Error Code invalid_prompt: " + message, {
+      errorBody: JSON.stringify(error),
+      errorCode: error.code,
+    });
+    expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["off"]) })).toBeUndefined();
+  });
+
+  it.each([
     { code: "server_error" },
     { code: "rate_limit_exceeded" },
     { type: "overloaded_error" },

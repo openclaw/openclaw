@@ -332,6 +332,7 @@ it.each([
   "changed",
   "cycle",
   "summary",
+  "proxy-offer",
   "proxy-summary",
   "proxy-transient",
   "structured",
@@ -353,20 +354,30 @@ it.each([
     },
   });
   const lowOffer = "Unsupported reasoning_effort. Supported values are: low.";
+  const valueOffer = "Unsupported value. Supported values are: low.";
+  const proxyOffer = {
+    message: valueOffer,
+    param: "reasoning.effort",
+    description: "x".repeat(570),
+  };
   const rejectedSummary = { message: "Reasoning is required.", param: "reasoning.summary" };
   const message = {
     clamped: lowOffer,
     changed: lowOffer,
     cycle: "Unsupported reasoning_effort. Supported values are: medium, low.",
     summary: rejectedSummary.message,
+    "proxy-offer": "Proxy rejected request.",
     "proxy-summary": lowOffer,
     "proxy-transient": lowOffer,
-    structured: "Unsupported value. Supported values are: low.",
+    structured: valueOffer,
   }[scenario];
   const error = {
     message,
     type: "invalid_request_error",
     param: scenario === "summary" ? rejectedSummary.param : "reasoning_effort",
+    ...(scenario === "proxy-offer"
+      ? { attempts: [{ status: 400, details: { error: proxyOffer } }] }
+      : {}),
     ...(scenario === "proxy-summary"
       ? { attempts: [{ details: { error: rejectedSummary } }] }
       : {}),
