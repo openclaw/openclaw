@@ -83,24 +83,24 @@ function expectHistory(messages: unknown[], shown: number[], folded: number[]) {
 }
 beforeEach(() => resetChatThreadState());
 
-it("folds only recorded OpenAI work as consecutive turns and the selected model change", () => {
+it("folds recorded work across providers and model changes as consecutive turns", () => {
   const claude = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
   const gpt = { provider: "clawrouter", model: "openai/gpt-5.5" };
   const imported = { provider: "openai", model: "native-history" };
   const claudeImported = { provider: "claude-cli", model: "native-history" };
   const turns = [
-    { progress: claude, response: claude, fold: false },
-    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5" }, fold: true },
-    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5-2026-08-01" }, fold: true },
-    { progress: gpt, response: { ...gpt, responseModel: "other-2026-08-01" }, fold: false },
-    { progress: gpt, response: { ...gpt, responseModel: claude.model }, fold: false },
-    { progress: gpt, response: { ...gpt, responseModel: "unidentified-upstream" }, fold: false },
-    { progress: gpt, response: { ...claude, responseModel: gpt.model }, fold: true },
-    { progress: claude, response: openAIModel, fold: false },
-    { progress: imported, response: imported, fold: true },
-    { progress: claudeImported, response: claudeImported, fold: false },
-    { progress: {}, response: {}, fold: false },
-  ].map(({ progress, response, fold }, i) => {
+    { progress: claude, response: claude },
+    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5" } },
+    { progress: gpt, response: { ...gpt, responseModel: "gpt-5.5-2026-08-01" } },
+    { progress: gpt, response: { ...gpt, responseModel: "other-2026-08-01" } },
+    { progress: gpt, response: { ...gpt, responseModel: claude.model } },
+    { progress: gpt, response: { ...gpt, responseModel: "unidentified-upstream" } },
+    { progress: gpt, response: { ...claude, responseModel: gpt.model } },
+    { progress: claude, response: openAIModel },
+    { progress: imported, response: imported },
+    { progress: claudeImported, response: claudeImported },
+    { progress: {}, response: {} },
+  ].map(({ progress, response }, i) => {
     const start = 1_000 * (i + 1);
     const prompt = message("user", `Check file ${i}`, start);
     const update = message("assistant", `Inspecting file ${i}`, start + 1, {
@@ -116,9 +116,9 @@ it("folds only recorded OpenAI work as consecutive turns and the selected model 
     const history = [prompt, update, read, answer];
     return {
       history,
-      visible: fold ? [prompt, answer] : [prompt, update, answer],
-      activity: fold ? [] : [read],
-      work: fold ? [update, read] : [],
+      visible: [prompt, answer],
+      activity: [],
+      work: [update, read],
     };
   });
   const groups = cachedGroups(turns.flatMap((turn) => turn.history));
@@ -258,6 +258,22 @@ it.each([
   if (reasoning?.kind === "group") {
     expect(assistantGroupCanOwnActiveRunStatus(reasoning)).toBe(false);
   }
+});
+
+it("folds non-OpenAI reasoning work while keeping a mixed reasoning and answer message visible", () => {
+  const provider = { provider: "clawrouter", model: "anthropic/claude-opus-5-5" };
+  const thinking = { type: "thinking", thinking: "Checking the evidence." };
+  const messages = [
+    message("user", "Check it.", 1_000),
+    message("assistant", [thinking], 2_000, provider),
+    message("assistant", [thinking, textBlock("The layout is fixed.")], 3_000, provider),
+  ];
+  const groups = groupHistory(messages, true);
+  expect(collapseCompletedTurnWork(groups, { sessionKey, runWorking: false })).toMatchObject([
+    { kind: "group", role: "user" },
+    { kind: "work-group", groups: [{ messages: [{ message: messages[1] }] }] },
+    { kind: "group", messages: [{ message: messages[2] }] },
+  ]);
 });
 
 it("preserves malformed user content", () => {

@@ -1,8 +1,6 @@
-import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
-import { isLegacyCodexProviderId } from "../../../../src/config/legacy-codex-provider.js";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
@@ -178,35 +176,7 @@ function isFinalReplyGroup(item: TurnRenderItem): item is MessageGroup {
   );
 }
 
-function isRecordedOpenAIModel(record: Record<string, unknown>): boolean {
-  const model = normalizeLowercaseStringOrEmpty(record.model);
-  const provider = normalizeLowercaseStringOrEmpty(record.provider);
-  if (!provider || !model) {
-    return false;
-  }
-  const served = normalizeLowercaseStringOrEmpty(record.responseModel);
-  const direct = provider === "openai" || isLegacyCodexProviderId(provider);
-  const upstream = (id: string) =>
-    parseProviderModelRef(
-      !direct && id.startsWith(`${provider}/`) ? id.slice(provider.length + 1) : id,
-    );
-  const requested = upstream(model);
-  const actual = upstream(served);
-  if (actual) {
-    return actual.provider === "openai";
-  }
-  if (direct) {
-    return !requested || requested.provider === "openai";
-  }
-  return (
-    requested?.provider === "openai" &&
-    (!served ||
-      served === requested.model ||
-      served.replace(/-\d{4}-\d{2}-\d{2}$/, "") === requested.model)
-  );
-}
-
-function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number): boolean {
+function hasWorkAuthor(turn: TurnRenderItem[], start: number, end: number): boolean {
   let foundAuthor = false;
   for (let index = start; index <= end; index++) {
     const item = turn[index]!;
@@ -223,9 +193,6 @@ function isOpenAIWorkSegment(turn: TurnRenderItem[], start: number, end: number)
         messageSubagentCompletions(record).length > 0
       ) {
         continue;
-      }
-      if (!isRecordedOpenAIModel(record)) {
-        return false;
       }
       foundAuthor = true;
     }
@@ -391,10 +358,8 @@ export function collapseCompletedTurnWork(
     if (
       lastHandoff >= 0 &&
       (lastHandoff >= finalReplyIndex ||
-        !terminalReply.messages.some(
-          ({ message }) =>
-            assistantMessageCanOwnTurnActions(message, true) &&
-            isRecordedOpenAIModel(asRecord(message) ?? {}),
+        !terminalReply.messages.some(({ message }) =>
+          assistantMessageCanOwnTurnActions(message, true),
         ))
     ) {
       const trailing = turn.slice(finalReplyIndex + 1);
@@ -436,7 +401,7 @@ export function collapseCompletedTurnWork(
       }
       segmentEnd += 1;
     }
-    if (!isOpenAIWorkSegment(turn, segmentStart, segmentEnd)) {
+    if (!hasWorkAuthor(turn, segmentStart, segmentEnd)) {
       result.push(...turn);
       continue;
     }
