@@ -34,7 +34,8 @@ import {
   isRetryableChatReadError,
 } from "./chat-history-retry.ts";
 import {
-  type ChatHistoryResponse,
+  type ChatHistoryDeltaResult,
+  type ChatHistoryResult,
   type ObservedChatHistoryResponse,
   type ObservedChatHistoryResult,
   isHistoryCursor,
@@ -120,12 +121,11 @@ function hasCompletedReply(messages: unknown[] | undefined, runId: string, delta
 }
 
 function confirmsCompletedTurn(
-  result: ChatHistoryResponse,
+  result: ChatHistoryResult | ChatHistoryDeltaResult,
   sessionId: string,
   runId: string,
 ): boolean {
   if (
-    (isHistoryCursor(result) && result.kind === "reset") ||
     historySessionId(result) !== sessionId ||
     result.inFlightRun ||
     result.sessionInfo?.hasActiveRun ||
@@ -838,18 +838,17 @@ export async function hydrateChatHistory(
             if (!ownsResult() || !result.observation) {
               return;
             }
-            const cursor = isHistoryCursor(result);
-            const reset = cursor && result.kind === "reset";
+            const page = isHistoryCursor(result) && result.kind === "reset" ? undefined : result;
             if (
-              reset
-                ? !beforeCursorRead || beforeReset
-                : suppressed ||
-                  (beforeReset && cursor) ||
-                  !confirmsCompletedTurn(result, timedOutTurn.sessionId, timedOutTurn.runId)
+              page
+                ? suppressed ||
+                  (beforeReset && isHistoryCursor(page)) ||
+                  !confirmsCompletedTurn(page, timedOutTurn.sessionId, timedOutTurn.runId)
+                : !beforeCursorRead || beforeReset
             ) {
               return;
             }
-            if (active() || ((reset || requiredReset) && settled())) {
+            if (active() || ((!page || requiredReset) && settled())) {
               recover({
                 response: { ...result, observation: result.observation },
                 inputRunIds,
@@ -858,7 +857,7 @@ export async function hydrateChatHistory(
                 beforeReset,
                 beforeCursorRead,
               });
-            } else if (!reset && settled()) {
+            } else if (page && settled()) {
               setChatHistoryLoad(state, { phase: "idle" });
             }
           },
