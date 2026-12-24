@@ -49,6 +49,11 @@ export type InternalRealtimeVoiceBridge = RealtimeVoiceBridge & {
    */
   submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
   /**
+   * Settles once a final tool result that is held for a reconnect was sent, and rejects when the
+   * provider drops it. Returns undefined if the provider does not hold one for this call.
+   */
+  heldToolResultDelivery?: (callId: string) => Promise<void> | undefined;
+  /**
    * Takes back a final tool result that is still held for a reconnect. Returns false once it was
    * sent. The pending submission then resolves and the call accepts another result.
    */

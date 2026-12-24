@@ -128,13 +128,17 @@ describe("Google lazy realtime voice", () => {
     expect(calls().map(([value]) => value)).toEqual(values);
   });
 
-  it("passes a result withdrawal to the loaded provider", async () => {
+  it("passes held results and their withdrawal to the loaded provider", async () => {
+    const delivery = Promise.resolve();
     const withdrawToolResult = vi.fn(() => true);
     loaded.bridge.withdrawToolResult = withdrawToolResult;
+    loaded.bridge.heldToolResultDelivery = vi.fn(() => delivery);
     const bridge: typeof loaded.bridge = createLazyRealtimeBridge().bridge;
 
+    expect(bridge.heldToolResultDelivery?.("call-1")).toBeUndefined();
     expect(bridge.withdrawToolResult?.("call-1")).toBe(false);
     await bridge.connect();
+    expect(bridge.heldToolResultDelivery?.("call-1")).toBe(delivery);
     expect(bridge.withdrawToolResult?.("call-1")).toBe(true);
     expect(withdrawToolResult).toHaveBeenCalledExactlyOnceWith("call-1");
     await bridge.close();

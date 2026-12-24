@@ -722,11 +722,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     throw error;
   }
 
-  submitToolResult(
-    callId: string,
-    result: unknown,
-    options?: GoogleToolResultOptions,
-  ): void | Promise<void> {
+  submitToolResult(callId: string, result: unknown, options?: GoogleToolResultOptions): void {
     const name = this.pendingFunctionNames.get(callId);
     if (!name) {
       if (this.seenFunctionCallIds.has(callId)) {
@@ -783,7 +779,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
 
     const final = options?.willContinue !== true;
-    let queued: Promise<void> | undefined;
     try {
       const session = this.session;
       if (session && (!this.resumingSession || this.sessionConfigured)) {
@@ -792,7 +787,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
         });
       } else {
         const settlement = final ? createDeferred() : undefined;
-        // Callers that ignore the submission still get the failure through onError.
+        // Only callers that ask for the delivery hear about a dropped result.
         settlement?.promise.catch(() => {});
         this.holdForReconnect({
           send: (target) => target.sendToolResponse({ functionResponses: [normalizedResponse] }),
@@ -800,12 +795,10 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
           functionCall: { id: callId, name },
           settlement,
         });
-        queued = settlement?.promise;
       }
       if (final) {
         this.pendingFunctionNames.delete(callId);
       }
-      return queued;
     } catch (error) {
       const sendError =
         error instanceof Error ? error : new Error("Failed to send Google Live function response");
@@ -818,10 +811,18 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     }
   }
 
-  withdrawToolResult(callId: string): boolean {
-    const held = this.heldInputs.find(
+  private findHeldToolResult(callId: string): GoogleHeldInput | undefined {
+    return this.heldInputs.find(
       ({ functionCall, settlement }) => functionCall?.id === callId && settlement,
     );
+  }
+
+  heldToolResultDelivery(callId: string): Promise<void> | undefined {
+    return this.findHeldToolResult(callId)?.settlement?.promise;
+  }
+
+  withdrawToolResult(callId: string): boolean {
+    const held = this.findHeldToolResult(callId);
     if (!held?.functionCall) {
       return false;
     }

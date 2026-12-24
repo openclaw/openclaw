@@ -4,6 +4,7 @@ import { vi, type Mock } from "vitest";
 type MockRealtimeBridge = {
   bridge: RealtimeVoiceBridge & {
     submitUserMessage?: (text: string, options?: { signal?: AbortSignal }) => void | Promise<void>;
+    heldToolResultDelivery?: (callId: string) => Promise<void> | undefined;
     withdrawToolResult?: (callId: string) => boolean;
   };
   connect: Mock<RealtimeVoiceBridge["connect"]>;

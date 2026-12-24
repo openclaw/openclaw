@@ -1,3 +1,4 @@
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ as PCM,
@@ -1146,10 +1147,14 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     { label: "settles when Google cancels the call", end: "cancelled", outcome: "resolved" },
   ])("$label: a final result queued for a reconnect", async ({ end, outcome }) => {
     vi.useFakeTimers();
-    const bridge = await connectBridge({ onToolCall: vi.fn(), onError });
+    const bridge = (await connectBridge({ onToolCall: vi.fn(), onError })) as Awaited<
+      ReturnType<typeof connectBridge>
+    > & { heldToolResultDelivery: (callId: string) => Promise<void> | undefined };
     disconnectWithTools();
     const settled = vi.fn();
-    void Promise.resolve(bridge.submitToolResult("call-1", { result: "ok" })).then(
+    // Voice Call awaits this submission, so it must neither wait for the reconnect nor fail.
+    expect(bridge.submitToolResult("call-1", { result: "ok" })).toBeUndefined();
+    void expectDefined(bridge.heldToolResultDelivery("call-1"), "held result").then(
       () => settled("resolved"),
       () => settled("rejected"),
     );
@@ -1174,6 +1179,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(settled).toHaveBeenCalledExactlyOnceWith(outcome);
+    expect(bridge.heldToolResultDelivery("call-1")).toBeUndefined();
   });
 
   type TextSubmittingBridge = Awaited<ReturnType<typeof connectBridge>> & {
@@ -1261,9 +1267,11 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     const bridge = await connectBridge({ onToolCall: vi.fn() });
     disconnectWithTools();
     const withdrawable = bridge as typeof bridge & {
+      heldToolResultDelivery: (callId: string) => Promise<void> | undefined;
       withdrawToolResult: (callId: string) => boolean;
     };
-    const stale = bridge.submitToolResult("call-1", { result: "stale" });
+    void bridge.submitToolResult("call-1", { result: "stale" });
+    const stale = expectDefined(withdrawable.heldToolResultDelivery("call-1"), "held result");
     expect(withdrawable.withdrawToolResult("call-1")).toBe(true);
     await stale;
     void bridge.submitToolResult("call-1", { status: "cancelled" });

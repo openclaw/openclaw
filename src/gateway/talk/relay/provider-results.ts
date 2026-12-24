@@ -84,6 +84,20 @@ export function trackToolResultCompletion(
   return tracked;
 }
 
+/** Settles once the provider sent the result, even if it holds it for a reconnect first. */
+function submitAndConfirmProviderToolResult(
+  session: RelaySession,
+  providerCallId: string,
+  result: unknown,
+  options?: InternalRealtimeVoiceToolResultOptions,
+): void | Promise<void> {
+  const bridge: InternalRealtimeVoiceBridge = session.bridge.bridge;
+  return (
+    session.bridge.submitToolResult(providerCallId, result, options) ??
+    bridge.heldToolResultDelivery?.(providerCallId)
+  );
+}
+
 /** Submits a result; an abort replaces it with the cancellation while the provider still holds it. */
 function submitReplaceableProviderToolResult(params: {
   session: RelaySession;
@@ -94,7 +108,8 @@ function submitReplaceableProviderToolResult(params: {
 }): void | Promise<void> {
   const { session, providerCallId, signal } = params;
   const submitCancellation = () =>
-    session.bridge.submitToolResult(
+    submitAndConfirmProviderToolResult(
+      session,
       providerCallId,
       buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
       suppressedToolResultOptions(session),
@@ -102,7 +117,12 @@ function submitReplaceableProviderToolResult(params: {
   if (signal?.aborted) {
     return submitCancellation();
   }
-  const submission = session.bridge.submitToolResult(providerCallId, params.result, params.options);
+  const submission = submitAndConfirmProviderToolResult(
+    session,
+    providerCallId,
+    params.result,
+    params.options,
+  );
   if (!submission || !signal) {
     return submission;
   }
@@ -151,7 +171,8 @@ export function submitFinalProviderToolResult(params: {
         return false;
       }
       const cancellationEpoch = params.session.toolResultEpoch;
-      await params.session.bridge.submitToolResult(
+      await submitAndConfirmProviderToolResult(
+        params.session,
         providerCallId,
         buildRealtimeVoiceAgentCancelProviderResult(CANCELLED_CONSULT_MESSAGE),
         suppressedToolResultOptions(params.session),
