@@ -4,6 +4,7 @@ import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { COMPUTER_TOOL_ACTIONS, createComputerToolSchema } from "../tools/computer-tool-schema.js";
 import {
   applySessionForkRequest,
+  applySettledTurnRequest,
   listSessionForkTools,
   selectCompatibleSessionFork,
   type SessionForkPin,
@@ -39,6 +40,22 @@ it("sends the parent's request, then only the fork's own items, in the parent's 
     ...parent,
     input: [...parent.input, user("Review only")],
     tool_choice: "none",
+  });
+});
+
+it("reuses the admitted Messages prefix for tool-free finalization without allowing another search", () => {
+  const tools = [{ name: "web_search", type: "web_search_20250305" }];
+  const messages = [{ role: "user", content: "question" }];
+  const prepared = { system: "Prepared", messages, tools };
+  const payload = {
+    system: "Fresh",
+    messages: [...messages, { role: "user", content: "Give the final answer" }],
+  };
+  applySettledTurnRequest(payload, prepared, "anthropic-messages");
+  expect(payload).toEqual({
+    ...prepared,
+    messages: [...messages, { role: "user", content: "Give the final answer" }],
+    tool_choice: { type: "none" },
   });
 });
 

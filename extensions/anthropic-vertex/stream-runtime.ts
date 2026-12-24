@@ -6,18 +6,22 @@ import {
   type Model,
   type ProviderStreamOptions,
 } from "openclaw/plugin-sdk/llm";
+import { resolveGoogleVertexOrigin } from "openclaw/plugin-sdk/provider-http";
 import {
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
   supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
+import { createAnthropicHostedWebSearchWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   applyAnthropicThinkingOptions,
   clampMaxTokensToModel,
-  copyProviderAcceptanceObserver,
+  copyProviderStreamObservers,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { EnvHttpProxyAgent, fetch as undiciFetch } from "undici";
+import { vertexSearchGrant, vertexModelResource } from "./provider-policy-api.js";
 import { resolveAnthropicVertexClientRegion } from "./region-endpoint.js";
 import { resolveAnthropicVertexAdcCredentials, resolveAnthropicVertexProjectId } from "./region.js";
 
@@ -43,6 +47,9 @@ type AnthropicVertexClientFactory = (options: {
 
 type AnthropicVertexTransportOptions = ProviderStreamOptions &
   Parameters<typeof applyAnthropicThinkingOptions>[1] & {
+    authProfileId?: string;
+    allowHostedSearchReplay: boolean;
+    isHostedSearchDisabledError?: (error: unknown) => boolean;
     createClient: AnthropicVertexClientFactory;
   };
 
@@ -66,6 +73,19 @@ const defaultAnthropicVertexStreamDeps: AnthropicVertexStreamDeps = {
   GoogleAuth,
   streamAnthropic: streamDefault,
 };
+
+function isVertexSearchDisabledError(error: unknown): boolean {
+  const sdk = asOptionalObjectRecord(error);
+  const payload = asOptionalObjectRecord(asOptionalObjectRecord(sdk?.error)?.error);
+  return (
+    sdk?.status === 400 &&
+    payload?.status === "FAILED_PRECONDITION" &&
+    typeof payload.message === "string" &&
+    (payload.message === "The requested model does not serve requests restricted by VPCSC" ||
+      (/\bweb[ _]search(?:_20250305)?\b/i.test(payload.message) &&
+        /allowedPartnerModelFeatures|organization policy|org policy/i.test(payload.message)))
+  );
+}
 
 function defaultVertexReasoning(model: Model<"anthropic-messages">) {
   if (resolveClaudeSonnet5ModelIdentity(model) || resolveClaudeOpus5ModelIdentity(model)) {
@@ -122,26 +142,52 @@ export function createAnthropicVertexStreamFn(
       ...(projectId ? { projectId } : {}),
     });
 
-  return (model, context, options) => {
-    const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
-    const opts: AnthropicVertexTransportOptions = copyProviderAcceptanceObserver(options, {
-      createClient,
-      ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
-      ...reply,
-      signal: options?.signal,
-      cacheRetention: options?.cacheRetention,
-      ...(options?.cacheRetentionDefault !== undefined
-        ? { cacheRetentionDefault: options.cacheRetentionDefault }
-        : {}),
-      sessionId: options?.sessionId,
-      headers: options?.headers,
-      onPayload: options?.onPayload,
-      onResponse: options?.onResponse,
-      maxRetryDelayMs: options?.maxRetryDelayMs,
-      metadata: options?.metadata,
-    });
+  const dispatch =
+    (allowHostedSearchReplay: boolean): StreamFn =>
+    (
+      model,
+      context,
+      options?: NonNullable<Parameters<StreamFn>[2]> & { authProfileId?: string },
+    ) => {
+      const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
+      const opts: AnthropicVertexTransportOptions = copyProviderStreamObservers(options, {
+        createClient,
+        ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+        signal: options?.signal,
+        cacheRetention: options?.cacheRetention,
+        ...(options?.cacheRetentionDefault !== undefined
+          ? { cacheRetentionDefault: options.cacheRetentionDefault }
+          : {}),
+        sessionId: options?.sessionId,
+        headers: options?.headers,
+        onPayload: options?.onPayload,
+        onResponse: options?.onResponse,
+        maxRetryDelayMs: options?.maxRetryDelayMs,
+        metadata: options?.metadata,
+        ...reply,
+        allowHostedSearchReplay,
+        authProfileId: options?.authProfileId,
+        isHostedSearchDisabledError: isVertexSearchDisabledError,
+      });
 
-    return deps.streamAnthropic(transportModel, context, opts);
+      return deps.streamAnthropic(transportModel, context, opts);
+    };
+  const ordinary = dispatch(false);
+  const hosted = createAnthropicHostedWebSearchWrapper(dispatch(true), true, () => true);
+  const canonicalSdkTarget =
+    baseURL?.replace(/\/+$/, "") === resolveGoogleVertexOrigin(region) + "/v1";
+  return (
+    model,
+    context,
+    options?: NonNullable<Parameters<StreamFn>[2]> & { [vertexSearchGrant]?: string },
+  ) => {
+    const grant = options?.[vertexSearchGrant];
+    const target =
+      (grant || model.wireModelId) && canonicalSdkTarget && projectId
+        ? vertexModelResource(projectId, region, model.id)
+        : undefined;
+    const dispatchModel = model.wireModelId === target ? model : { ...model, wireModelId: target };
+    return (grant && grant === target ? hosted : ordinary)(dispatchModel, context, options);
   };
 }
 

@@ -104,8 +104,12 @@ it.each(
     let toolRuns = 0;
     let finalizerRuns = 0;
     const attemptTurns: Array<EmbeddedRunAttemptParams["replyOperation"]> = [];
+    const admissionInstances = new Set<object>();
+    const policySnapshots = new Set<EmbeddedRunAttemptParams["config"]>();
     runAttempt.mockImplementation(async (params: EmbeddedRunAttemptParams) => {
       attemptTurns.push(params.replyOperation);
+      admissionInstances.add(params.admittedRunContext.operationalRunInstance);
+      policySnapshots.add(params.config);
       const handle = runtime.handle({
         runId: params.runId,
         toolAuthorityFingerprint: params.toolAuthorityFingerprint,
@@ -235,6 +239,8 @@ it.each(
       expect(attemptTurns).toHaveLength(finalization === "empty" ? 3 : 2);
       expect(attemptTurns[0]).toBeDefined();
       expect(new Set(attemptTurns).size).toBe(1);
+      expect(admissionInstances.size).toBe(1);
+      expect(policySnapshots.size).toBe(1);
       const transcript = await readMessages(target);
       if (finalization === "answer") {
         expect(result?.payloads).toEqual([

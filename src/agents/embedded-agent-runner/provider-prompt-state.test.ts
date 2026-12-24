@@ -15,6 +15,7 @@ import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
@@ -23,7 +24,7 @@ import {
   markLastProviderPromptContextRejected,
   preparePromptCacheHistory,
   readSessionForkContext,
-  readSettledTurnRequest,
+  captureSettledTurnRequest,
   type PromptPreparationResult,
   type PromptPreparationTask,
   type ProviderPromptState,
@@ -478,6 +479,12 @@ describe("final model request gate", () => {
     "keeps the replayable prefix before in-place policy edits (encoded=%s)",
     async (encoded, { onTestFinished }) => {
       const runId = "in-place-gate-" + encoded;
+      const settledScope = {
+        instance: createOperationalRunInstanceRef(runId),
+        turnSignal: new AbortController().signal,
+        config: { tools: { web: { search: { enabled: true } } } },
+        authProfileId: "profile-a",
+      };
       onTestFinished(() => clearProviderPromptState(runId));
       const handle = new AbortController().signal;
       const item = () => ({ role: "user", content: ["original"] });
@@ -486,6 +493,7 @@ describe("final model request gate", () => {
       const observed = getProviderPromptState(runId);
       const wrapped = wrapStreamFnWithProviderPromptState({
         state: observed,
+        settledScope,
         effectiveContextTokenBudget: 128000,
         transformPayload: async (payload) => {
           deepStrictEqual(payload, prepared);
@@ -515,7 +523,20 @@ describe("final model request gate", () => {
       });
       const saved = live.preparedRequest?.body;
       expect(saved?.input).toEqual([item()]);
-      expect(readSettledTurnRequest({ model, runId })).toBe(saved);
+      const captured = captureSettledTurnRequest({ model, runId }, settledScope);
+      expect(captured?.(model)).toBe(saved);
+      expect(captured?.({ ...model, wireModelId: "other-target" })).toBeUndefined();
+      expect(captured?.({ ...model, baseUrl: "https://other.example" })).toBeUndefined();
+      for (const change of [
+        { instance: createOperationalRunInstanceRef(runId) },
+        { turnSignal: new AbortController().signal },
+        { config: { tools: { deny: ["web_search"] } } },
+        { authProfileId: "profile-b" },
+      ]) {
+        expect(
+          captureSettledTurnRequest({ model, runId }, { ...settledScope, ...change }),
+        ).toBeUndefined();
+      }
       const child = {
         instructions: "fresh",
         input: [item(), { role: "user", content: ["follow up"] }],
@@ -568,7 +589,12 @@ describe("final model request gate", () => {
       refuse = true;
       await expect(wrapped(model, context, {})).rejects.toThrow("policy refused");
       expect(lookup()).toBeUndefined();
-      expect(readSettledTurnRequest({ model, runId })).toBeUndefined();
+      expect(
+        captureSettledTurnRequest(
+          { model, runId },
+          { instance: createOperationalRunInstanceRef(runId) },
+        ),
+      ).toBeUndefined();
     },
   );
 

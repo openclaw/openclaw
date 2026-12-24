@@ -17,6 +17,14 @@ type FirstEventStreamOptions = {
   onFirstEventTimeout?: (reason: Error) => void;
 };
 
+export function copyProviderStreamObservers<T extends object>(
+  source: object | undefined,
+  target: T,
+): T {
+  providerToolResultObserver.copy(source, target);
+  return copyProviderAcceptanceObserver(source, target);
+}
+
 export function buildBaseOptions(
   model: Model,
   options?: SimpleStreamOptions & ProviderStreamOptions,
@@ -56,11 +64,10 @@ export function buildBaseOptions(
     maxRetryDelayMs: options?.maxRetryDelayMs,
     metadata: options?.metadata,
   };
-  providerToolResultObserver.copy(options, baseOptions);
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);
-  return copyProviderAcceptanceObserver(options, baseOptions);
+  return copyProviderStreamObservers(options, baseOptions);
 }
 
 export function clampMaxTokensToModel(model: Model, requestedMaxTokens: number): number;

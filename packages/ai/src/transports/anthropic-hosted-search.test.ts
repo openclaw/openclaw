@@ -5,7 +5,10 @@ import {
   captureAnthropicExchange,
   context as clientToolContext,
 } from "../provider-transport-parity.test-support.js";
-import { restorePausedSearchReplay } from "./anthropic-search-replay.js";
+import {
+  restorePausedSearchReplay,
+  sanitizeAnthropicSearchReplay,
+} from "./anthropic-search-replay.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
 import {
   anthropicContentBlockDelta as delta,
@@ -257,14 +260,125 @@ it("continues a text-only pause only for admitted search on the same session", a
   }
 });
 
-it("reports a successful deferred server result without another server use in this response", async () => {
-  respond([start(0, result), stop(0), start(1, { type: "text", text: "Found it." }), stop(1)]);
-  const observer = vi.fn();
-  await call([question], observer);
-  expect(observer.mock.calls).toEqual([
-    [{ toolName: "web_search", resultContentSource: "network" }],
-  ]);
-});
+it.each([true, false])(
+  "reports a successful deferred result independently of replay tokens (%s)",
+  async (replayable) => {
+    const publicResult = {
+      ...result,
+      content: [{ type: "web_search_result", title: "Docs", url: "https://example.test/docs" }],
+    };
+    const block = replayable ? result : publicResult;
+    const text = { type: "text", text: "Found it." };
+    respond([start(0, block), stop(0), start(1, text), stop(1)]);
+    const observer = vi.fn();
+    const { message } = await call([question], observer);
+    expect(observer.mock.calls).toEqual([
+      [{ toolName: "web_search", resultContentSource: "network" }],
+    ]);
+    expect(message.usage.cost.status).toBe("partial");
+    await call([question, message, question]);
+    expect(sentHistory()).toEqual(replayable ? [result, text] : [text]);
+  },
+);
+
+it.each([true, false])(
+  "does not report an interrupted result before content_block_stop (replayable=%s)",
+  async (replayable) => {
+    const row = replayable
+      ? result
+      : {
+          ...result,
+          content: [{ type: "web_search_result", title: "Docs", url: "https://example.test/docs" }],
+        };
+    fixture.guardedFetchMock.mockResolvedValueOnce(
+      createSseResponse([anthropicMessageStart({ id: "interrupted" }), start(0, row)]),
+    );
+    const observer = vi.fn();
+    const { message } = await call([question], observer);
+    expect(message.stopReason).toBe("error");
+    expect(observer).not.toHaveBeenCalled();
+    expect(message.usage.cost.status).not.toBe("partial");
+  },
+);
+
+it.each([false, true])(
+  "omits only completed tokenless searches during a local-tool continuation (split=%s)",
+  async (split) => {
+    const tool = { type: "tool_use", name: "lookup", id: "toolu_local", input: { query: "docs" } };
+    const partial = {
+      ...result,
+      content: [{ type: "web_search_result", title: "Docs", url: "https://example.test/docs" }],
+    };
+    const stillPending = { ...use, id: "srvtoolu_pending" };
+    const run = async (
+      messages: Context["messages"],
+      blocks: Record<string, unknown>[],
+      reason: string,
+    ) =>
+      captureAnthropicExchange("provider", {
+        context: { ...clientToolContext, messages },
+        sessionId: "scope",
+        cacheRetention: "none",
+        onPayloadPatch: (body) => {
+          body.tools = [
+            { name: "web_search", type: "web_search_20250305" },
+            ...(Array.isArray(body.tools) ? body.tools : []),
+          ];
+        },
+        events: [
+          anthropicMessageStart({ id: "fixture" }),
+          ...blocks.flatMap((block, index) => [start(index, block), stop(index)]),
+          anthropicMessageDelta({ stop_reason: reason }),
+          { type: "message_stop" },
+        ],
+      });
+    const messages: Context["messages"] = [question];
+    if (!split) {
+      const paused = await run(messages, [use, partial], "pause_turn");
+      const continuation = await run([question, paused.terminal], [], "end_turn");
+      expect(continuation.requests).toHaveLength(0);
+      expect(continuation.terminal.errorMessage).toContain("without any content to continue");
+    }
+    if (split) {
+      const { terminal } = await run(messages, [use, stillPending], "pause_turn");
+      messages.push(terminal);
+    }
+    const { terminal } = await run(
+      messages,
+      [...(split ? [] : [use, stillPending]), partial, tool],
+      "tool_use",
+    );
+    const saved = sanitizeAnthropicSearchReplay(structuredClone(terminal.providerReplay), terminal);
+    expect(saved).toBeDefined();
+    messages.push(
+      { ...terminal, providerReplay: saved },
+      {
+        role: "toolResult",
+        toolCallId: tool.id,
+        toolName: tool.name,
+        content: [{ type: "text", text: "local result" }],
+        isError: false,
+        timestamp: 2,
+      },
+    );
+    const { requests } = await run(messages, [{ type: "text", text: "Done" }], "end_turn");
+    expect(requests[0]?.payload.messages).toEqual([
+      { role: "user", content: question.content },
+      ...(split
+        ? [
+            { role: "assistant", content: [stillPending] },
+            { role: "assistant", content: [tool] },
+          ]
+        : [{ role: "assistant", content: [stillPending, tool] }]),
+      {
+        role: "user",
+        content: [
+          { type: "tool_result", tool_use_id: tool.id, content: "local result", is_error: false },
+        ],
+      },
+    ]);
+  },
+);
 
 it.each(["provider", "transport"] as const)(
   "keeps ordinary chat working when the organization disables hosted search (%s)",

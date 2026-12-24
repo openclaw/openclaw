@@ -12,6 +12,7 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
+import type { Model } from "../../../llm/types.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -65,7 +66,7 @@ import type { PromptCacheRequestObservation } from "../prompt-cache-request-obse
 import { resolveCacheRetention } from "../prompt-cache-retention.js";
 import {
   type ProviderPromptState,
-  readSettledTurnRequest,
+  captureSettledTurnRequest,
   wrapStreamFnWithProviderPromptState,
 } from "../provider-prompt-state.js";
 import { applySessionForkRequest, applySettledTurnRequest } from "../session-fork-request.js";
@@ -673,11 +674,20 @@ export async function prepareEmbeddedAttemptTransport(input: {
   };
   const sessionFork = attempt.sessionForkRequest;
   let forkSearchAdmitted = false;
+  const settledScope = {
+    instance: attempt.admittedRunContext.operationalRunInstance,
+    turnSignal: attempt.replyOperation?.abortSignal,
+    config: attempt.config,
+    authProfileId: attempt.authProfileId,
+  };
   const settledRequest =
-    attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
+    attempt.operation === "settled-tool-finalization"
+      ? captureSettledTurnRequest(attempt, settledScope)
+      : undefined;
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
     streamFn: session.agent.streamFn,
     ...input.providerPromptState,
+    settledScope,
     persistent: attempt.thinkLevel === "persistent",
     readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
     transformPayload: createAttemptModelRequestTransformer(
@@ -696,8 +706,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
         }
       : settledRequest
         ? {
-            finalizePayload: (payload: Record<string, unknown>) =>
-              applySettledTurnRequest(payload, settledRequest, attempt.model.api),
+            finalizePayload: (payload: Record<string, unknown>, payloadModel: Model) => {
+              const prepared = settledRequest(payloadModel);
+              if (prepared) {
+                applySettledTurnRequest(payload, prepared, payloadModel.api);
+              }
+            },
           }
         : {}),
   });

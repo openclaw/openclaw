@@ -25,8 +25,9 @@ import {
 } from "./provider-replay-context.js";
 
 type SearchBlock = ServerToolUseBlockParam | WebSearchToolResultBlockParam;
+type OmittedResult = { type: "omitted_web_search_tool_result"; tool_use_id: string };
 type CitedText = TextBlockParam & { citations: CitationWebSearchResultLocationParam[] };
-type Entry = { index: number; block: SearchBlock | CitedText };
+type Entry = { index: number; block: SearchBlock | OmittedResult | CitedText };
 const replayType = "anthropic-web-search";
 const errors = new Set<string>([
   "invalid_tool_input",
@@ -36,20 +37,22 @@ const errors = new Set<string>([
   "query_too_long",
   "request_too_large",
 ] satisfies WebSearchToolResultErrorCode[]);
-function resultRow(value: unknown): value is WebSearchResultBlockParam {
+type PublicSearchResult = Pick<WebSearchResultBlockParam, "type" | "title" | "url"> & {
+  encrypted_content?: unknown;
+  page_age?: unknown;
+};
+function publicResultRow(value: unknown): value is PublicSearchResult {
   return (
     isRecord(value) &&
     value.type === "web_search_result" &&
     typeof value.title === "string" &&
-    typeof value.url === "string" &&
-    typeof value.encrypted_content === "string" &&
-    (value.page_age == null || typeof value.page_age === "string")
+    typeof value.url === "string"
   );
 }
 function errorCode(value: unknown): value is WebSearchToolResultErrorCode {
   return typeof value === "string" && errors.has(value);
 }
-function readSearchBlock(value: unknown): SearchBlock | undefined {
+function readSearchBlock(value: unknown): SearchBlock | OmittedResult | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -80,7 +83,16 @@ function readSearchBlock(value: unknown): SearchBlock | undefined {
     return undefined;
   }
   const { content } = value;
-  if (Array.isArray(content) && content.every(resultRow)) {
+  if (Array.isArray(content) && content.every(publicResultRow)) {
+    if (
+      !content.every(
+        (row): row is WebSearchResultBlockParam =>
+          typeof row.encrypted_content === "string" &&
+          (row.page_age == null || typeof row.page_age === "string"),
+      )
+    ) {
+      return { type: "omitted_web_search_tool_result", tool_use_id: value.tool_use_id };
+    }
     return {
       type: "web_search_tool_result",
       tool_use_id: value.tool_use_id,
@@ -162,9 +174,15 @@ function parseEntries(data: string): Entry[] | undefined {
         return undefined;
       }
       entries.push({ index, block: { type: "text", text: block.text, citations } });
+    } else if (
+      block.type === "omitted_web_search_tool_result" &&
+      typeof block.tool_use_id === "string" &&
+      block.tool_use_id
+    ) {
+      entries.push({ index, block: { type: block.type, tool_use_id: block.tool_use_id } });
     } else {
       const search = readSearchBlock(block);
-      if (!search) {
+      if (!search || search.type === "omitted_web_search_tool_result") {
         return undefined;
       }
       entries.push({ index, block: search });
@@ -197,7 +215,11 @@ export function pendingSearchUses(
   return pending;
 }
 
-type ReplayOptions = { sessionId?: string; authProfileId?: string };
+type ReplayOptions = {
+  sessionId?: string;
+  authProfileId?: string;
+  allowHostedSearchReplay?: boolean;
+};
 function scope(model: Model, options?: ReplayOptions) {
   return {
     ...buildProviderReplayContext(
@@ -279,6 +301,7 @@ export function restoreSearchReplay(
 ) {
   const state = message.providerReplay;
   if (
+    options?.allowHostedSearchReplay === false ||
     state?.type !== replayType ||
     (model.compat && "supportsTools" in model.compat && model.compat.supportsTools === false) ||
     state.v !== 1 ||
@@ -304,6 +327,7 @@ export function restoreSearchReplay(
   }
   const before = new Map<number, SearchBlock[]>();
   const text = new Map<number, CitedText>();
+  let completedWithoutReplay: string[] | undefined;
   for (const { index, block } of entries) {
     if (index > message.content.length) {
       return undefined;
@@ -317,13 +341,15 @@ export function restoreSearchReplay(
         return undefined;
       }
       text.set(index, block);
+    } else if (block.type === "omitted_web_search_tool_result") {
+      (completedWithoutReplay ??= []).push(block.tool_use_id);
     } else {
       const group = before.get(index) ?? [];
       group.push(block);
       before.set(index, group);
     }
   }
-  return { before, text };
+  return { before, text, completedWithoutReplay };
 }
 
 export function restorePausedSearchReplay(
@@ -339,13 +365,26 @@ export function restorePausedSearchReplay(
 
 export function createSearchCollector(onNetworkResult: (() => void) | undefined) {
   const entries: Entry[] = [];
-  const pending = new Map<number, { index: number; block: SearchBlock; json: string }>();
+  const pending = new Map<
+    number,
+    { index: number; block: SearchBlock | OmittedResult; json: string }
+  >();
   const citations = new Map<number, CitationWebSearchResultLocationParam[]>();
   const reportedResults = new Set<string>();
+  const reportResult = (id: string) => {
+    if (!reportedResults.has(id)) {
+      reportedResults.add(id);
+      onNetworkResult?.();
+    }
+  };
   return {
     entries,
     start(wire: number, index: number, value: unknown) {
-      const block = readSearchBlock(value);
+      const block = readSearchBlock(
+        isRecord(value) && value.type === "server_tool_use" && value.input === undefined
+          ? { ...value, input: {} }
+          : value,
+      );
       if (block) {
         pending.set(wire, { index, block, json: "" });
       }
@@ -372,9 +411,8 @@ export function createSearchCollector(onNetworkResult: (() => void) | undefined)
           }
           block.input = input;
         }
-      } else if (Array.isArray(block.content) && !reportedResults.has(block.tool_use_id)) {
-        reportedResults.add(block.tool_use_id);
-        onNetworkResult?.();
+      } else if (block.type === "omitted_web_search_tool_result" || Array.isArray(block.content)) {
+        reportResult(block.tool_use_id);
       }
       entries.push({ index, block });
     },

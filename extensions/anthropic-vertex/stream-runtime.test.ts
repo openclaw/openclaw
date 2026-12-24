@@ -338,12 +338,13 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).not.toHaveProperty("temperature");
   });
 
-  it("preserves temperature for Vertex models that support custom sampling", async () => {
+  it("preserves Vertex sampling without activating previously ignored stop sequences", async () => {
     const payload = await capturePayload(
       { id: "claude-sonnet-4-6", maxTokens: 128000 },
-      { temperature: 0.7 },
+      { temperature: 0.7, stop: ["END"] },
     );
     expect(payload).toHaveProperty("temperature", 0.7);
+    expect(payload).not.toHaveProperty("stop_sequences");
   });
 
   it.each([
