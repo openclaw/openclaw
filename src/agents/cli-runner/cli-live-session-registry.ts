@@ -388,12 +388,6 @@ export async function prepareCliLiveSessionStart(
   }
 }
 
-export function noteCliLiveSessionReady(signal: AbortSignal): void {
-  if (launching.delete(signal)) {
-    admitWaitingStarts();
-  }
-}
-
 export function finishCliLiveSessionTurn(signal: AbortSignal): void {
   starting.delete(signal);
   launching.delete(signal);

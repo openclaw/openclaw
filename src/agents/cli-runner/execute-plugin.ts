@@ -36,7 +36,6 @@ import {
   createCliLiveSessionCapability,
   createSessionLimitError,
   finishCliLiveSessionTurn,
-  noteCliLiveSessionReady,
   prepareCliLiveSessionStart,
 } from "./cli-live-session-registry.js";
 import { createCliAbortError } from "./execute-node-claude.js";
@@ -558,7 +557,6 @@ export async function executePluginOwnedProcess(params: {
           () => turnStatus === registration && !signal.aborted,
         );
         turnStatus = registration;
-        noteCliLiveSessionReady(signal);
       }),
       registerTurnInterrupt: AsyncLocalStorage.bind((interrupt: CliBackendTurnInterrupt) => {
         params.mcpCapture?.registerTurnInterrupt?.({
@@ -594,7 +592,6 @@ export async function executePluginOwnedProcess(params: {
     const executionIterator = execution[Symbol.asyncIterator]();
     iterator = executionIterator;
     let next = await waitForIteratorValue(executionIterator, signal);
-    noteCliLiveSessionReady(signal);
 
     for (;;) {
       if (next.done) {
