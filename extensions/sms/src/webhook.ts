@@ -12,6 +12,7 @@ import {
 import { assertSmsCredentialOwnerAvailable } from "./credential-availability.js";
 import {
   createSmsDeliveryRecorder,
+  isSignalWireDeliveryStatusForm,
   isTwilioDeliveryStatusForm,
   type SmsDeliveryRecorder,
 } from "./delivery-observations.js";
@@ -135,6 +136,17 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
   });
   const deliveryCallbackKey = accountRouteRateLimitKey(params.account);
 
+  function logDeliveryVerdict(verdict: Awaited<ReturnType<SmsDeliveryRecorder["record"]>>) {
+    const messageSid = verdict.record.messageSid;
+    if (verdict.duplicate) {
+      params.log?.info?.(`SMS delivery callback ignored duplicate for message ${messageSid}`);
+    } else {
+      params.log?.info?.(
+        `SMS delivery observation ${verdict.record.status} recorded for message ${messageSid}`,
+      );
+    }
+  }
+
   async function handleSignalWireRequest(request: {
     form: Record<string, string>;
     kind: SignalWireWebhookRoute["kind"];
@@ -152,9 +164,17 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
         respondTwiml(res, 503, "Service unavailable");
         return true;
       }
-      params.log?.info?.(
-        `SMS delivery callback received SignalWire status ${describeSignalWireCallbackStatus(form)}`,
-      );
+      if (!isSignalWireDeliveryStatusForm(form)) {
+        params.log?.warn?.(
+          `SMS delivery callback ignored SignalWire status ${describeSignalWireCallbackStatus(form)}`,
+        );
+        respondTwiml(res, 200);
+        return true;
+      }
+      deliveryRecorder ??= createSmsDeliveryRecorder();
+      const verdict = await deliveryRecorder.record({ account: params.account, form });
+      logDeliveryVerdict(verdict);
+      res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
       respondTwiml(res, 200);
       return true;
     }
@@ -324,13 +344,7 @@ export function createSmsWebhookHandler(params: SmsWebhookHandlerParams) {
       }
       deliveryRecorder ??= createSmsDeliveryRecorder();
       const verdict = await deliveryRecorder.record({ account: params.account, form });
-      if (verdict.duplicate) {
-        params.log?.info?.(`SMS delivery callback ignored duplicate for message ${messageSid}`);
-      } else {
-        params.log?.info?.(
-          `SMS delivery observation ${verdict.record.status} recorded for message ${messageSid}`,
-        );
-      }
+      logDeliveryVerdict(verdict);
       res.setHeader(SMS_WEBHOOK_ACCEPTED_HEADER, SMS_WEBHOOK_ACCEPTED_VALUE);
       respondTwiml(res, 200);
       return true;

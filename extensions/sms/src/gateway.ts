@@ -91,7 +91,7 @@ function collectSignalWireStartupWarnings(account: ResolvedSmsAccount): string[]
   }
   warnings.push(...collectSmsPolicyWarnings(account));
   warnings.push(
-    "- SMS: SignalWire delivery-status history isn't available yet. Inbound MMS accepts JPEG, PNG, GIF, and text attachments; outbound MMS supports one JPEG, PNG, or GIF up to 500,000 bytes including the caption.",
+    "- SMS: SignalWire inbound MMS accepts JPEG, PNG, GIF, and text attachments; outbound MMS supports one JPEG, PNG, or GIF up to 500,000 bytes including the caption.",
   );
   return warnings;
 }

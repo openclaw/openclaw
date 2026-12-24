@@ -223,19 +223,23 @@ async function sendSmsMessages(
   try {
     for (const [index, message] of messages.entries()) {
       const result = await dispatchSmsMessage(params, message);
-      if (params.account.provider === "twilio") {
+      try {
+        await recordInitialSmsDeliveryResult({
+          account: params.account,
+          result,
+          ...(params.account.provider === "signalwire" && message.mediaUrls?.length
+            ? { mms: true }
+            : {}),
+        });
+      } catch (error) {
         try {
-          await recordInitialSmsDeliveryResult({ account: params.account, result });
-        } catch (error) {
-          try {
-            getSmsRuntime()
-              .logging.getChildLogger({ plugin: "sms", feature: "delivery-status" })
-              .warn("SMS delivery initial state could not be persisted.", {
-                messageSid: result.sid,
-                errorType: error instanceof Error ? error.name : typeof error,
-              });
-          } catch {}
-        }
+          getSmsRuntime()
+            .logging.getChildLogger({ plugin: "sms", feature: "delivery-status" })
+            .warn("SMS delivery initial state could not be persisted.", {
+              messageSid: result.sid,
+              errorType: error instanceof Error ? error.name : typeof error,
+            });
+        } catch {}
       }
       results.push(result);
       await params.onDeliveryResult?.(

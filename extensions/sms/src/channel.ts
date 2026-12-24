@@ -483,9 +483,6 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
         };
       },
       probeAccount: async ({ account, timeoutMs }) => {
-        if (account.provider !== "twilio") {
-          return await probeSmsAccount({ account, timeoutMs });
-        }
         const startedAt = Date.now();
         const deliveryRecords = await listRecentSmsDeliveryRecords(account);
         const elapsedMs = Math.max(0, Date.now() - startedAt);

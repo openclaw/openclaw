@@ -481,12 +481,34 @@ describe("createSmsWebhookHandler for SignalWire", () => {
     expect(enqueueSmsIngress).toHaveBeenCalledWith(form);
   });
 
-  it("acknowledges a signed status callback without admitting or recording it", async () => {
+  it("durably records a signed status callback without admitting it", async () => {
     const f = signalWireFixture();
+    const form = signalWireStatusForm();
+    expectDurable(
+      await f.post({
+        form,
+        path: SIGNALWIRE_STATUS_PATH,
+        headers: { "x-signalwire-signature": SIGNALWIRE_STATUS_SIGNATURE },
+        status: 200,
+      }),
+    );
+    expect(enqueueSmsIngress).not.toHaveBeenCalled();
+    expect(f.delivery.record).toHaveBeenCalledExactlyOnceWith({ account: f.account, form });
+  });
+
+  it.each([
+    { name: "an inbound status", fields: { MessageStatus: "received" } },
+    { name: "an unknown status", fields: { MessageStatus: "read" } },
+    { name: "a malformed message ID", fields: { MessageSid: "bad id" } },
+    { name: "another project", fields: { AccountSid: "99999999-2222-4333-8444-555555555555" } },
+  ])("acknowledges a signed callback with $name without recording it", async ({ fields }) => {
+    const f = signalWireFixture();
+    const form = { ...signalWireStatusForm(), ...fields };
+    const statusUrl = `${f.account.publicWebhookUrl}?openclaw_sms_event=status`;
     const res = await f.post({
-      form: signalWireStatusForm(),
+      form,
       path: SIGNALWIRE_STATUS_PATH,
-      headers: { "x-signalwire-signature": SIGNALWIRE_STATUS_SIGNATURE },
+      headers: { "x-signalwire-signature": f.signed(form, statusUrl) },
       status: 200,
     });
     expect(res.setHeaderMock).not.toHaveBeenCalledWith("x-openclaw-delivery-accepted", "durable");

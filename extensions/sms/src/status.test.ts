@@ -3,6 +3,7 @@ import type { SmsDeliveryRecord } from "./delivery-observations.js";
 import { formatSmsProbeLines, probeSmsAccount } from "./status.js";
 import type { ResolvedSmsAccount } from "./types.js";
 import {
+  createSignalWireTestAccount,
   createSmsTestAccount,
   createSmsTestMessage,
   createSmsTestPhoneNumber,
@@ -85,22 +86,168 @@ afterEach(() => {
   fetchWithSsrFGuardMock.mockReset();
 });
 
-describe("SMS status probe", () => {
-  it("reports that SignalWire checks are unavailable without contacting Twilio", async () => {
-    const result = await probe([], { provider: "signalwire" });
-    expect(result).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("SignalWire"),
-      webhook: { status: "skipped" },
+const SIGNALWIRE_NUMBER = "+12505550199";
+const SIGNALWIRE_WEBHOOK = "https://gateway.example.com/webhooks/sms/signalwire";
+
+function signalWireNumber(overrides: Record<string, unknown> = {}) {
+  return {
+    phone_number: SIGNALWIRE_NUMBER,
+    sms_url: SIGNALWIRE_WEBHOOK,
+    sms_method: "POST",
+    sms_application_sid: null,
+    ...overrides,
+  };
+}
+
+function probeSignalWire(params: {
+  numbers?: unknown[] | Response;
+  messages?: unknown[] | Response;
+  deliveryRecords?: SmsDeliveryRecord[];
+}) {
+  const reply = (value: unknown[] | Response | undefined, key: string) =>
+    value instanceof Response ? value : Response.json({ [key]: value ?? [] });
+  const fetchImpl = vi.fn<typeof fetch>(async (input) =>
+    fetchInputUrl(input).includes("/IncomingPhoneNumbers?")
+      ? reply(params.numbers ?? [signalWireNumber()], "incoming_phone_numbers")
+      : reply(params.messages, "messages"),
+  );
+  mockTwilioFetch(fetchImpl);
+  const result = probeSmsAccount({
+    account: createSignalWireTestAccount(),
+    timeoutMs: 1000,
+    options: { deliveryRecords: params.deliveryRecords ?? [] },
+  });
+  return { fetchImpl, result };
+}
+
+function probeText(result: Parameters<typeof formatSmsProbeLines>[0]): string {
+  return formatSmsProbeLines(result)
+    .map(({ text }) => text)
+    .join("\n");
+}
+
+describe("SignalWire status probe", () => {
+  it("checks the number webhook and history read-only and reports MMS sent as complete", async () => {
+    const { fetchImpl, result } = probeSignalWire({
+      messages: [{ sid: "inbound-id", direction: "inbound", status: "received" }],
+      deliveryRecords: [
+        {
+          accountId: "default",
+          accountSidHash: "hash",
+          messageSid: "outbound-id",
+          status: "sent",
+          firstObservedAt: 1,
+          lastObservedAt: 2,
+          mms: true,
+          observations: [],
+        },
+      ],
     });
+    const signalWireProbe = await result;
+
+    expect(signalWireProbe).toMatchObject({
+      ok: true,
+      provider: "signalwire",
+      webhook: { status: "matches", configuredUrl: SIGNALWIRE_WEBHOOK },
+      recentInbound: { sid: "inbound-id", status: "received" },
+      recentOutbound: { messageSid: "outbound-id", status: "sent", mms: true },
+    });
+    expect(formatSmsProbeLines(signalWireProbe)).toEqual([
+      { text: "Check: ok", tone: "success" },
+      { text: `SignalWire SMS webhook: ${SIGNALWIRE_WEBHOOK}` },
+      { text: "Recent inbound: received", tone: "muted" },
+      {
+        text: "Recent outbound: sent (MMS; SignalWire usually doesn't report MMS delivery)",
+        tone: "success",
+      },
+    ]);
+    const requests = fetchWithSsrFGuardMock.mock.calls.map(([request]) => request);
     expect(
-      formatSmsProbeLines(result)
-        .map(({ text }) => text)
-        .join("\n"),
-    ).not.toContain("Twilio");
-    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+      requests.map(({ url }) => url).toSorted((left, right) => left.localeCompare(right)),
+    ).toEqual([
+      `https://sample.signalwire.com/api/laml/2010-04-01/Accounts/${createSignalWireTestAccount().accountSid}/IncomingPhoneNumbers?PhoneNumber=%2B12505550199`,
+      `https://sample.signalwire.com/api/laml/2010-04-01/Accounts/${createSignalWireTestAccount().accountSid}/Messages?To=%2B12505550199&PageSize=3`,
+    ]);
+    expect(requests.map(({ init }) => init.method)).toEqual(["GET", "GET"]);
+    expect(requests.map(({ timeoutMs }) => timeoutMs)).toEqual([900, 900]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    {
+      name: "another webhook URL",
+      numbers: [signalWireNumber({ sms_url: "https://old.example.com/sms" })],
+      error: `SignalWire number ${SIGNALWIRE_NUMBER} sends messages to https://old.example.com/sms; expected ${SIGNALWIRE_WEBHOOK}.`,
+      status: "url-mismatch",
+    },
+    {
+      name: "GET",
+      numbers: [signalWireNumber({ sms_method: "get" })],
+      error: `SignalWire number ${SIGNALWIRE_NUMBER} uses GET for its messaging webhook; use POST.`,
+      status: "method-mismatch",
+    },
+    {
+      name: "no webhook URL",
+      numbers: [signalWireNumber({ sms_url: null })],
+      error: `SignalWire number ${SIGNALWIRE_NUMBER} has no messaging webhook URL.`,
+      status: "missing",
+    },
+    {
+      name: "only a similar number",
+      numbers: [signalWireNumber({ phone_number: "+125055501990" })],
+      error: `SignalWire project doesn't list ${SIGNALWIRE_NUMBER} as a phone number.`,
+      status: "number-not-found",
+    },
+  ])("fails when the number has $name", async ({ numbers, error, status }) => {
+    const signalWireProbe = await probeSignalWire({ numbers }).result;
+    expect(signalWireProbe).toMatchObject({ ok: false, error, webhook: { status } });
+    expect(probeText(signalWireProbe)).not.toContain("Twilio");
+  });
+
+  it.each([
+    {
+      name: "a cXML application handles messages",
+      numbers: [signalWireNumber({ sms_url: null, sms_application_sid: "app-id" })],
+      reason: "sends messages to a cXML application",
+    },
+    {
+      name: "the token lacks the Numbers permission",
+      numbers: new Response("Unauthorized", { status: 401 }),
+      reason: "can't read phone numbers",
+    },
+  ])("reports the webhook as not remotely verified when $name", async ({ numbers, reason }) => {
+    const signalWireProbe = await probeSignalWire({ numbers }).result;
+    expect(signalWireProbe).toMatchObject({
+      ok: true,
+      webhook: { status: "unverified", reason: expect.stringContaining(reason) },
+    });
+    expect(signalWireProbe.hints).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `^SignalWire webhook configuration not remotely verified\\..*Dashboard.*${SIGNALWIRE_WEBHOOK}`,
+        ),
+      ),
+    ]);
+    expect(probeText(signalWireProbe)).toContain("SignalWire SMS webhook: not remotely verified");
+  });
+
+  it("fails without leaking credentials when SignalWire rejects the API token", async () => {
+    const signalWireProbe = await probeSignalWire({
+      numbers: new Response("Unauthorized", { status: 401 }),
+      messages: new Response("Unauthorized", { status: 401 }),
+    }).result;
+    expect(signalWireProbe).toMatchObject({
+      ok: false,
+      webhook: { status: "unavailable" },
+      error:
+        "SignalWire webhook check failed: SignalWire SMS phone number lookup failed: API credentials rejected (HTTP 401). SignalWire message history check failed: SignalWire SMS message lookup failed: API credentials rejected (HTTP 401).",
+    });
+    expect(JSON.stringify(signalWireProbe)).not.toContain("signalwire-api-token");
+    expect(signalWireProbe.hints).toEqual([]);
+  });
+});
+
+describe("SMS status probe", () => {
   it("reports a healthy Twilio SMS webhook", async () => {
     const outbound = { messageSid: "SM-delivered", status: "delivered", lastObservedAt: 2 };
     const result = await probeDelivery(

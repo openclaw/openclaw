@@ -164,7 +164,9 @@ describe("sendSmsMedia", () => {
       }),
     );
     expect(sendSmsViaTwilio).not.toHaveBeenCalled();
-    expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+    expect(recordInitialSmsDeliveryResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ account, mms: true }),
+    );
   });
 
   it("names SignalWire when hosted-media staging fails before dispatch", async () => {

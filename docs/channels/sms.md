@@ -10,9 +10,9 @@ title: "SMS"
 The official SMS plugin receives and sends SMS text and MMS attachments through a Twilio phone number or Messaging Service. It supports direct messages only.
 
 Twilio remains the default. Set `provider: "signalwire"` on an SMS account to
-send and receive SMS and MMS through SignalWire. SignalWire delivery-status
-history isn't available yet. An outbound message ID means
-SignalWire accepted the request, not that the recipient received the message.
+send and receive SMS and MMS through SignalWire. An outbound message ID means
+SignalWire accepted the request, not that the recipient received the message;
+see [Delivery status](#delivery-status).
 
 For Twilio's service policies, see its [privacy notice](https://www.twilio.com/en-us/legal/privacy)
 and [terms of service](https://www.twilio.com/en-us/legal/tos).
@@ -20,7 +20,8 @@ and [terms of service](https://www.twilio.com/en-us/legal/tos).
 ## Use SignalWire
 
 Set `accountSid` to your Project ID, `authToken` to an API token with the
-Messaging scope, `webhookSigningKey` to the project's Signing Key,
+Messaging scope (add the Numbers scope so the status check can verify the
+webhook), `webhookSigningKey` to the project's Signing Key,
 `signalwireSpaceUrl` to the Space hostname (for example
 `my-space.signalwire.com`), and `fromNumber` to your E.164 sender. Use
 [SecretRefs](/gateway/secrets) for the API token and Signing Key. If you also
@@ -267,18 +268,26 @@ redirects produce an unavailable notice.
 
 ### Delivery status
 
-OpenClaw records each outbound message's Twilio status, and updates it from delivery callbacks when `publicWebhookUrl` is valid. Records hold no message bodies or phone numbers and are kept for up to 30 days or 5,000 messages.
+OpenClaw records each outbound message's status from Twilio or SignalWire, and updates it from delivery callbacks when `publicWebhookUrl` is valid. Records hold no message bodies or phone numbers and are kept for up to 30 days or 5,000 messages per provider.
+
+SignalWire usually doesn't report delivery for MMS, so an MMS that reaches `sent` is treated as complete.
 
 ## Verify Setup
 
-1. Check the Twilio webhook URL and method, recent inbound errors, and the latest outbound delivery state:
+1. Check the provider's webhook URL and method, recent inbound activity, and the latest outbound delivery state:
 
 ```bash
 openclaw channels capabilities --channel sms
 openclaw channels status --channel sms --probe --json
 ```
 
-2. Text the Twilio number and approve the pairing code.
+For SignalWire, the check reads the phone number's messaging webhook, which
+needs an API token with the Numbers scope. If the token lacks that scope, or
+the number uses a cXML application instead of a webhook URL, the check reports
+the webhook as not remotely verified. In that case, confirm the number's
+incoming-message webhook in the SignalWire Dashboard.
+
+2. Text your SMS number and approve the pairing code.
 3. Text again and confirm the agent replies.
 
 ### End-to-end test from macOS iMessage/SMS
@@ -314,7 +323,9 @@ Twilio retries `5xx` responses but not 429 by default, within 15 seconds overall
 SignalWire accounts use the same limits. OpenClaw validates
 `X-SignalWire-Signature` with `webhookSigningKey` and ignores
 `X-Twilio-Signature`. SignalWire webhooks must be form encoded without repeated
-fields. Delivery updates are acknowledged but not yet stored.
+fields. Delivery updates are stored as described in
+[Delivery status](#delivery-status); updates with an inbound or unknown status
+are acknowledged without being stored.
 
 <Warning>
 Set `channels.sms.dangerouslyDisableSignatureValidation: true` only for local tunnel testing. Never use it on a public Gateway.
@@ -353,9 +364,9 @@ Check that `publicWebhookUrl` exactly matches the URL configured in Twilio. Prox
 
 ### No pairing request appears
 
-Run `openclaw channels status --channel sms --probe`. It reports mismatched Twilio webhook settings and recent `11200` errors, which mean Twilio could not reach your webhook. Then check:
+Run `openclaw channels status --channel sms --probe`. It reports mismatched webhook settings and, for Twilio, recent `11200` errors, which mean Twilio could not reach your webhook. Then check:
 
-- Twilio **Messaging > A message comes in** points at `publicWebhookUrl` with `POST`.
+- Twilio **Messaging > A message comes in**, or the SignalWire number's incoming-message cXML webhook, points at `publicWebhookUrl` with `POST`.
 - The tunnel or reverse proxy exposes the exact `webhookPath`.
 - If the Gateway log shows a permanent invalid-payload failure, the callback's `AccountSid` and `To` (or `MessagingServiceSid`) match your config.
 

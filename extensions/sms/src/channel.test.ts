@@ -335,7 +335,14 @@ describe("smsPlugin outbound", () => {
         meta: { from: FROM, status: "queued" },
       });
       expect(sendSmsViaTwilio).not.toHaveBeenCalled();
-      expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+      expect(recordInitialSmsDeliveryResult.mock.calls).toEqual(
+        [SIGNALWIRE_MESSAGE, "opaque-second"].map((sid) => [
+          {
+            account: expect.objectContaining({ accountId: "wire", provider: "signalwire" }),
+            result: expect.objectContaining({ sid }),
+          },
+        ]),
+      );
       expect(onPlatformSendDispatch).toHaveBeenCalledTimes(2);
       expect(assertDirectAdapterHandoff).toHaveBeenCalledTimes(2);
       expect(signalWireFetch).toHaveBeenCalledTimes(2);
@@ -385,7 +392,9 @@ describe("smsPlugin outbound", () => {
     );
     expect(signalWireFetch).toHaveBeenCalledTimes(2);
     expect(sendSmsViaTwilio).not.toHaveBeenCalled();
-    expect(recordInitialSmsDeliveryResult).not.toHaveBeenCalled();
+    expect(recordInitialSmsDeliveryResult).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: expect.objectContaining({ sid: SIGNALWIRE_MESSAGE }) }),
+    );
   });
 
   it("reports no thread placement, so core keeps replies in the current conversation", async () => {

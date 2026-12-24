@@ -30,7 +30,20 @@ const SIGNALWIRE_DIRECTIONS = new Set([
   "outbound-reply",
 ]);
 
-class SignalWireApiError extends Error {}
+class SignalWireApiError extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus?: number,
+  ) {
+    super(message);
+  }
+}
+
+export function isSignalWireCredentialsRejected(error: unknown): boolean {
+  return (
+    error instanceof SignalWireApiError && (error.httpStatus === 401 || error.httpStatus === 403)
+  );
+}
 
 export function isSignalWireMessageId(value: unknown): value is string {
   return (
@@ -71,14 +84,17 @@ function signalWireHttpError(
   const unknown = sending && (status >= 500 || (status >= 200 && status < 300));
   return new SignalWireApiError(
     `SignalWire SMS ${operation} failed: ${reason} (HTTP ${status}).${unknown ? " Delivery is unknown." : ""}`,
+    status,
   );
 }
 
-async function requestSignalWireMessages(params: {
+async function requestSignalWireApi(params: {
   account: ResolvedSmsAccount;
+  resource?: "Messages" | "IncomingPhoneNumbers";
   body?: URLSearchParams;
   query?: URLSearchParams;
   signal?: AbortSignal;
+  timeoutMs?: number;
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
 }): Promise<Record<string, unknown>> {
@@ -96,13 +112,17 @@ async function requestSignalWireMessages(params: {
     );
   }
   const endpoint = new URL(
-    `/api/laml/2010-04-01/Accounts/${account.accountSid}/Messages`,
+    `/api/laml/2010-04-01/Accounts/${account.accountSid}/${params.resource ?? "Messages"}`,
     `https://${hostname}`,
   );
   if (query) {
     endpoint.search = query.toString();
   }
-  const operation = body ? "send" : "message lookup";
+  const operation = body
+    ? "send"
+    : params.resource === "IncomingPhoneNumbers"
+      ? "phone number lookup"
+      : "message lookup";
   const init: RequestInit = {
     method: body ? "POST" : "GET",
     headers: {
@@ -125,7 +145,7 @@ async function requestSignalWireMessages(params: {
     const guarded = await fetchWithSsrFGuard({
       url: endpoint.href,
       init,
-      timeoutMs: SIGNALWIRE_API_TIMEOUT_MS,
+      timeoutMs: Math.min(params.timeoutMs ?? SIGNALWIRE_API_TIMEOUT_MS, SIGNALWIRE_API_TIMEOUT_MS),
       signal,
       beforeRequest: () => {
         assertCurrent();
@@ -257,7 +277,7 @@ export async function sendSmsViaSignalWire(params: {
   if (callbackUrl) {
     body.set("StatusCallback", callbackUrl);
   }
-  const response = await requestSignalWireMessages({ ...params, body });
+  const response = await requestSignalWireApi({ ...params, body });
   const { sid, status } = readSignalWireMessage(response, account.accountSid, true);
   return {
     sid,
@@ -271,11 +291,12 @@ export async function listSignalWireMessages(params: {
   account: ResolvedSmsAccount;
   to: string;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }) {
   if (!isSmsE164Number(params.to)) {
     throw noSignalWireDispatch("SignalWire SMS message lookup requires an E.164 recipient.");
   }
-  const response = await requestSignalWireMessages({
+  const response = await requestSignalWireApi({
     ...params,
     query: new URLSearchParams({ To: params.to, PageSize: String(SIGNALWIRE_HISTORY_SIZE) }),
   });
@@ -290,4 +311,54 @@ export async function listSignalWireMessages(params: {
         : undefined;
     return { sid, status, direction };
   });
+}
+
+function nullableString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export type SignalWireIncomingPhoneNumber = {
+  phoneNumber: string;
+  smsUrl: string;
+  smsMethod: string;
+  smsApplicationSid: string;
+};
+
+export async function findSignalWireIncomingPhoneNumber(params: {
+  account: ResolvedSmsAccount;
+  phoneNumber: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<SignalWireIncomingPhoneNumber | undefined> {
+  if (!isSmsE164Number(params.phoneNumber)) {
+    throw noSignalWireDispatch("SignalWire phone number lookup requires an E.164 number.");
+  }
+  const response = await requestSignalWireApi({
+    ...params,
+    resource: "IncomingPhoneNumbers",
+    query: new URLSearchParams({ PhoneNumber: params.phoneNumber }),
+  });
+  if (!Array.isArray(response.incoming_phone_numbers)) {
+    throw new SignalWireApiError(
+      "SignalWire SMS phone number lookup did not return a phone number list.",
+    );
+  }
+  for (const item of response.incoming_phone_numbers) {
+    if (!isRecord(item) || item.phone_number !== params.phoneNumber) {
+      continue;
+    }
+    if (
+      item.account_sid !== undefined &&
+      !isSameSignalWireProject(item.account_sid, params.account.accountSid)
+    ) {
+      throw new SignalWireApiError("SignalWire returned a phone number for a different project.");
+    }
+    return {
+      phoneNumber: item.phone_number,
+      smsUrl: nullableString(item.sms_url),
+      smsMethod: nullableString(item.sms_method).toUpperCase(),
+      smsApplicationSid: nullableString(item.sms_application_sid),
+    };
+  }
+  return undefined;
 }

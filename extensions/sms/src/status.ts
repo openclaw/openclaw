@@ -1,6 +1,12 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { SmsDeliveryRecord } from "./delivery-observations.js";
 import {
+  findSignalWireIncomingPhoneNumber,
+  isSignalWireCredentialsRejected,
+  listSignalWireMessages,
+  type SignalWireIncomingPhoneNumber,
+} from "./signalwire.js";
+import {
   listTwilioIncomingPhoneNumbers,
   listTwilioMessages,
   retrieveTwilioMessagingService,
@@ -27,17 +33,22 @@ type SmsTwilioWebhookProbe = WidenProbeStrings<
   | { status: "unavailable"; reason: string }
 >;
 
+type SmsSignalWireWebhookProbe = WidenProbeStrings<
+  | ReturnType<typeof compareSignalWireWebhook>
+  | { status: "unavailable"; reason: string }
+  | { status: "unverified"; reason: string }
+>;
+
 export type SmsProbe = {
   ok: boolean;
   error?: string;
-  webhook: SmsTwilioWebhookProbe;
-  recentInbound?: Pick<
-    TwilioMessageLogEntry,
-    "sid" | "direction" | "status" | "errorCode" | "dateCreated" | "dateSent"
-  >;
+  provider?: "signalwire";
+  webhook: SmsTwilioWebhookProbe | SmsSignalWireWebhookProbe;
+  recentInbound?: Pick<TwilioMessageLogEntry, "sid" | "direction" | "status"> &
+    Partial<Pick<TwilioMessageLogEntry, "errorCode" | "dateCreated" | "dateSent">>;
   recentOutbound?: Pick<
     SmsDeliveryRecord,
-    "messageSid" | "status" | "lastObservedAt" | "errorCode" | "conflict"
+    "messageSid" | "status" | "lastObservedAt" | "errorCode" | "conflict" | "mms"
   >;
   hints: string[];
 };
@@ -158,6 +169,7 @@ function recentOutboundSummary(
     lastObservedAt: record.lastObservedAt,
     ...(record.errorCode ? { errorCode: record.errorCode } : {}),
     ...(record.conflict ? { conflict: true } : {}),
+    ...(record.mms ? { mms: true } : {}),
   };
 }
 
@@ -188,19 +200,136 @@ function webhookError(probe: SmsTwilioWebhookProbe): string | undefined {
   return undefined;
 }
 
+function compareSignalWireWebhook(
+  account: ResolvedSmsAccount,
+  phoneNumber: SignalWireIncomingPhoneNumber | undefined,
+) {
+  if (!phoneNumber) {
+    return { status: "number-not-found", expectedNumber: account.fromNumber } as const;
+  }
+  if (phoneNumber.smsApplicationSid) {
+    return {
+      status: "unverified",
+      reason: `SignalWire number ${phoneNumber.phoneNumber} sends messages to a cXML application, so OpenClaw can't check its webhook URL.`,
+    } as const;
+  }
+  return compareWebhook(
+    {
+      phoneNumber: phoneNumber.phoneNumber,
+      expectedUrl: account.publicWebhookUrl,
+      configuredMethod: phoneNumber.smsMethod,
+    },
+    phoneNumber.smsUrl,
+    "",
+  );
+}
+
+function signalWireWebhookError(probe: SmsSignalWireWebhookProbe): string | undefined {
+  switch (probe.status) {
+    case "matches":
+    case "unverified":
+      return undefined;
+    case "unavailable":
+      return probe.reason;
+    case "number-not-found":
+      return `SignalWire project doesn't list ${probe.expectedNumber} as a phone number.`;
+    case "missing":
+      return `SignalWire number ${probe.phoneNumber} has no messaging webhook URL.`;
+    case "method-mismatch":
+      return `SignalWire number ${probe.phoneNumber} uses ${probe.configuredMethod || "an unknown method"} for its messaging webhook; use POST.`;
+    case "url-mismatch":
+      return `SignalWire number ${probe.phoneNumber} sends messages to ${probe.configuredUrl}; expected ${probe.expectedUrl}.`;
+  }
+  return undefined;
+}
+
+async function probeSignalWireAccount(params: {
+  account: ResolvedSmsAccount;
+  timeoutMs: number;
+  options?: ProbeOptions;
+}): Promise<SmsProbe> {
+  const { account } = params;
+  const hints: string[] = [];
+  addTailscaleHint(account, hints);
+  const recentOutbound = recentOutboundSummary(params.options?.deliveryRecords ?? []);
+  const remoteTimeoutMs = resolveRemoteProbeTimeoutMs(params.timeoutMs);
+  let webhook: SmsSignalWireWebhookProbe;
+  let messageHistoryError: string | undefined;
+  let recentInbound: SmsProbe["recentInbound"];
+  if (remoteTimeoutMs === 0) {
+    webhook = {
+      status: "unavailable",
+      reason: "SignalWire webhook check skipped because the check timeout is too short.",
+    };
+  } else {
+    const requestOptions = { account, timeoutMs: remoteTimeoutMs };
+    const [numberOutcome, messageOutcome] = await Promise.allSettled([
+      findSignalWireIncomingPhoneNumber({ ...requestOptions, phoneNumber: account.fromNumber }),
+      listSignalWireMessages({ ...requestOptions, to: account.fromNumber }),
+    ]);
+    if (messageOutcome.status === "fulfilled") {
+      const message = messageOutcome.value[0];
+      if (message) {
+        recentInbound = {
+          sid: message.sid,
+          direction: message.direction ?? "",
+          status: message.status ?? "",
+        };
+      }
+    } else {
+      messageHistoryError = formatRemoteProbeFailure(
+        "SignalWire message history check",
+        messageOutcome.reason,
+        remoteTimeoutMs,
+      );
+    }
+    if (numberOutcome.status === "fulfilled") {
+      webhook = compareSignalWireWebhook(account, numberOutcome.value);
+    } else if (
+      messageOutcome.status === "fulfilled" &&
+      isSignalWireCredentialsRejected(numberOutcome.reason)
+    ) {
+      webhook = {
+        status: "unverified",
+        reason: "The SignalWire API token can't read phone numbers.",
+      };
+    } else {
+      webhook = {
+        status: "unavailable",
+        reason: formatRemoteProbeFailure(
+          "SignalWire webhook check",
+          numberOutcome.reason,
+          remoteTimeoutMs,
+        ),
+      };
+    }
+  }
+  if (webhook.status === "unverified") {
+    hints.push(
+      `SignalWire webhook configuration not remotely verified. ${webhook.reason} In the SignalWire Dashboard, check that ${account.fromNumber} handles messages with a cXML webhook to ${account.publicWebhookUrl} using POST.`,
+    );
+  }
+  const error = [signalWireWebhookError(webhook), messageHistoryError]
+    .filter((value): value is string => Boolean(value))
+    .join(" ");
+  return {
+    ok: !error,
+    ...(error ? { error } : {}),
+    provider: "signalwire",
+    webhook,
+    ...(recentInbound ? { recentInbound } : {}),
+    ...(recentOutbound ? { recentOutbound } : {}),
+    hints,
+  };
+}
+
 export async function probeSmsAccount(params: {
   account: ResolvedSmsAccount;
   timeoutMs: number;
   options?: ProbeOptions;
 }): Promise<SmsProbe> {
-  if (params.account.provider !== "twilio") {
-    const reason = "This build does not check SignalWire API credentials or webhook configuration.";
-    return {
-      ok: false,
-      error: reason,
-      webhook: { status: "skipped", reason },
-      hints: [],
-    };
+  if (params.account.provider === "signalwire") {
+    return await probeSignalWireAccount(params);
   }
   const hints: string[] = [];
   addTailscaleHint(params.account, hints);
@@ -300,13 +429,17 @@ export function formatSmsProbeLines(probe: unknown): ChannelCapabilitiesDisplayL
       tone: "error",
     });
   }
+  const webhookLabel =
+    smsProbe.provider === "signalwire" ? "SignalWire SMS webhook" : "Twilio SMS webhook";
   if (
     smsProbe.webhook?.status === "matches" ||
     smsProbe.webhook?.status === "messaging-service-matches"
   ) {
-    lines.push({ text: `Twilio SMS webhook: ${smsProbe.webhook.configuredUrl}` });
+    lines.push({ text: `${webhookLabel}: ${smsProbe.webhook.configuredUrl}` });
+  } else if (smsProbe.webhook?.status === "unverified") {
+    lines.push({ text: `${webhookLabel}: not remotely verified`, tone: "warn" });
   } else if (smsProbe.webhook?.status && smsProbe.webhook.status !== "skipped") {
-    lines.push({ text: `Twilio SMS webhook: ${smsProbe.webhook.status}`, tone: "warn" });
+    lines.push({ text: `${webhookLabel}: ${smsProbe.webhook.status}`, tone: "warn" });
   }
   if (smsProbe.recentInbound?.sid) {
     const error = smsProbe.recentInbound.errorCode
@@ -322,8 +455,9 @@ export function formatSmsProbeLines(probe: unknown): ChannelCapabilitiesDisplayL
       ? ` error=${smsProbe.recentOutbound.errorCode}`
       : "";
     const status = smsProbe.recentOutbound.status || "unknown";
+    const mmsSent = smsProbe.provider === "signalwire" && smsProbe.recentOutbound.mms === true;
     const tone =
-      status === "delivered"
+      status === "delivered" || (mmsSent && status === "sent")
         ? "success"
         : status === "failed" ||
             status === "undelivered" ||
@@ -332,7 +466,7 @@ export function formatSmsProbeLines(probe: unknown): ChannelCapabilitiesDisplayL
           ? "error"
           : "muted";
     lines.push({
-      text: `Recent outbound: ${status}${error}`,
+      text: `Recent outbound: ${status}${error}${mmsSent ? " (MMS; SignalWire usually doesn't report MMS delivery)" : ""}`,
       tone,
     });
   }
