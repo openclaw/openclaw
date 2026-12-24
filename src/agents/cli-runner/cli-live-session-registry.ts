@@ -39,6 +39,7 @@ type CliLiveSessionRecord = {
   owner: PreparedCliRunContext["preparedBackend"];
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
+  exitUnconfirmed?: boolean;
   capture?: {
     token: string;
     key: string;
@@ -47,7 +48,7 @@ type CliLiveSessionRecord = {
 };
 
 const liveSessions = new Map<string, CliLiveSessionRecord>();
-const retiredSessionCleanup = new Map<string, Promise<void>>();
+const retiringSessions = new Map<string, CliLiveSessionRecord>();
 const retiringSessionHandles = new WeakSet<CliBackendLiveSessionHandle>();
 
 const starting = new Set<AbortSignal>();
@@ -75,7 +76,7 @@ function isForegroundStart(context: PreparedCliRunContext): boolean {
 }
 
 function occupiedSlots(): number {
-  return liveSessions.size + starting.size + retiredSessionCleanup.size;
+  return liveSessions.size + starting.size + retiringSessions.size;
 }
 
 function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
@@ -107,7 +108,10 @@ function admitWaitingStarts(): void {
       continue;
     }
     if (!tryReserveSlot(next.signal, next.foreground)) {
-      if (retiredSessionCleanup.size < waiters.length) {
+      const pending = Array.from(retiringSessions.values()).filter(
+        (record) => !record.exitUnconfirmed,
+      );
+      if (pending.length < waiters.length) {
         const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
         idle?.handle.close("idle");
       }
@@ -124,8 +128,12 @@ export async function prepareCliLiveSessionStart(
   onWait?: (waiting: boolean) => void,
 ): Promise<void> {
   signal.throwIfAborted();
-  if (liveSessions.has(buildCliLiveSessionKey(context)) || starting.has(signal)) {
+  const key = buildCliLiveSessionKey(context);
+  if (liveSessions.has(key) || starting.has(signal)) {
     return;
+  }
+  if (retiringSessions.has(key)) {
+    await restartCliLiveSession(context, signal);
   }
   const foreground = isForegroundStart(context);
   if (waiters.length === 0 && tryReserveSlot(signal, foreground)) {
@@ -228,14 +236,16 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
   const key = buildCliLiveSessionKey(context);
   const record = liveSessions.get(key);
-  const pendingCleanup = retiredSessionCleanup.get(key);
+  const retiring = retiringSessions.get(key);
   await runCliCleanup(
     context.params,
     "cli-live-session-close",
     async () => {
       signal?.throwIfAborted();
+      if (retiring) {
+        await settleRetirement(key, retiring);
+      }
       await context.preparedBackend.closeLiveSession?.("restart");
-      await pendingCleanup;
     },
     "required",
   );
@@ -253,6 +263,33 @@ export async function restartCliLiveSession(
   signal?.throwIfAborted();
 }
 
+function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<void> {
+  if (record.cleanupPromise && !record.exitUnconfirmed) {
+    return record.cleanupPromise;
+  }
+  record.exitUnconfirmed = false;
+  record.cleanupPromise = Promise.resolve().then(async () => {
+    try {
+      await record.handle.waitForExit();
+    } catch (error) {
+      record.exitUnconfirmed = true;
+      admitWaitingStarts();
+      throw error;
+    }
+    try {
+      await record.cleanup?.();
+    } finally {
+      retiringSessionHandles.delete(record.handle);
+      retiringSessions.delete(key);
+      admitWaitingStarts();
+    }
+  });
+  void record.cleanupPromise.catch((error: unknown) => {
+    cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
+  });
+  return record.cleanupPromise;
+}
+
 async function closeRecord(
   record: CliLiveSessionRecord,
   reason: CliBackendLiveSessionCloseReason,
@@ -268,7 +305,7 @@ export async function disposeAllCliLiveSessions(): Promise<void> {
     entry.ready.reject(new Error("CLI live sessions are shutting down."));
   }
   const results = await Promise.allSettled([
-    ...retiredSessionCleanup.values(),
+    ...Array.from(retiringSessions, ([key, record]) => settleRetirement(key, record)),
     ...Array.from(liveSessions.values()).map((record) => closeRecord(record, "abort")),
   ]);
   const failure = results.find((result) => result.status === "rejected");
@@ -537,7 +574,7 @@ export function createCliLiveSessionCapability(params: {
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
-      if (retiredSessionCleanup.has(ownerKey)) {
+      if (retiringSessions.has(ownerKey)) {
         throw new Error("Previous CLI live session cleanup has not settled.");
       }
       if (params.requiredGeneration) {
@@ -614,20 +651,8 @@ export function createCliLiveSessionCapability(params: {
       record.capture?.revoke();
       liveSessions.delete(ownerKey);
       retiringSessionHandles.add(handle);
-      record.cleanupPromise = Promise.resolve()
-        .then(() => handle.waitForExit())
-        .then(() => record.cleanup?.())
-        .finally(() => {
-          retiringSessionHandles.delete(handle);
-          if (retiredSessionCleanup.get(ownerKey) === record.cleanupPromise) {
-            retiredSessionCleanup.delete(ownerKey);
-            admitWaitingStarts();
-          }
-        });
-      retiredSessionCleanup.set(ownerKey, record.cleanupPromise);
-      void record.cleanupPromise.catch((error: unknown) => {
-        cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
-      });
+      retiringSessions.set(ownerKey, record);
+      void settleRetirement(ownerKey, record);
     },
   });
 }

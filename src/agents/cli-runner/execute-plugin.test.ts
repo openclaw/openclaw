@@ -18,6 +18,7 @@ import {
   closeCliLiveSession,
   createCliLiveSessionCapability,
   prepareCliLiveSessionStart,
+  restartCliLiveSession,
 } from "./cli-live-session-registry.js";
 import {
   closePluginTestAdmissions,
@@ -563,6 +564,34 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).not.toHaveBeenCalled();
     await runPlugin(retry, execute, { liveSession: true });
     expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an unconfirmed exit charged and admits the waiter only after another idle process exits", async () => {
+    vi.useFakeTimers();
+    const { context: owner } = await createExecution();
+    const [first, second] = await fillLiveSessions(owner);
+    assert(first && second);
+    vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
+    vi.spyOn(first.handle, "waitForExit").mockRejectedValueOnce(new Error("exit unconfirmed"));
+    vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+    const confirmed = createDeferred();
+    vi.spyOn(second.handle, "waitForExit").mockReturnValueOnce(confirmed.promise);
+    const { context } = await createExecution();
+    const started = vi.fn();
+    const waiting = runTurn(context, started, { liveSession: true });
+    try {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.close).toHaveBeenCalledWith("idle");
+      expect(started).not.toHaveBeenCalled();
+      expect(second.close).toHaveBeenCalledWith("idle");
+    } finally {
+      confirmed.resolve();
+      await waiting;
+      const { context: retry } = await createExecution();
+      retry.params.sessionId = "busy-0";
+      await restartCliLiveSession(retry);
+    }
+    expect(started).toHaveBeenCalledOnce();
   });
 
   it("rechecks host memory after a slot opens and releases a failed reservation", async () => {

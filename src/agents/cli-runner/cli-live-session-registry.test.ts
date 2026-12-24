@@ -370,6 +370,24 @@ describe("generic plugin-owned live session registry", () => {
     },
   );
 
+  it("requires fresh exit confirmation for a replacement after process ownership is lost", async () => {
+    const cleanup = vi.fn(async () => {});
+    const original = await registeredOwner({ cleanup });
+    const lost = new Error("process exit unconfirmed");
+    original.waitForExit.mockRejectedValueOnce(lost).mockRejectedValueOnce(lost);
+    original.session.close("idle");
+    await expect(closeCliLiveSession(original.context, "restart")).rejects.toBe(lost);
+    const successor = await createOwner({ sessionId: original.sessionId });
+    await expect(successor.reserve()).rejects.toBe(lost);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(() => successor.register()).toThrow("cleanup has not settled");
+    await successor.reserve();
+    successor.register();
+    expect(original.waitForExit).toHaveBeenCalledTimes(3);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(successor.capability.current()).toBe(successor.session);
+  });
+
   it("joins natural retirement that starts while restart is awaiting the previous owner", async () => {
     const held = createDeferred();
     const cleanup = vi.fn(() => held.promise);
