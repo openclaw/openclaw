@@ -117,7 +117,7 @@ function tryReserveSlot(
   signal: AbortSignal,
   foreground: boolean,
   canWait = true,
-): "capacity" | "memory" | "reserved" {
+): "capacity" | "memory" | "priority" | "reserved" {
   const host = getGatewayResourceProfile();
   const total = host
     ? Math.min(
@@ -130,6 +130,20 @@ function tryReserveSlot(
   const occupied = occupiedSlots();
   if (occupied >= limit) {
     return "capacity";
+  }
+  if (!foreground && retiringSessions.size && waiters.length) {
+    const replacements = new Set<string>();
+    for (const entry of waiters) {
+      if (entry.foreground && !entry.signal.aborted) {
+        const retiring = retiringSessions.get(entry.key);
+        if (retiring && !exitingProcesses.has(retiring)) {
+          replacements.add(entry.key);
+        }
+      }
+    }
+    if (occupied + replacements.size >= Math.max(BASE_LIVE_SESSIONS, total)) {
+      return "priority";
+    }
   }
   const floor = minimumFreeBytes(context);
   if (floor > 0) {

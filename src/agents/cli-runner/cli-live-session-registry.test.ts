@@ -1086,6 +1086,58 @@ describe("generic plugin-owned live session registry", () => {
     expect(original.close).toHaveBeenCalledOnce();
   });
 
+  it.each(["finish", "stop"] as const)(
+    "keeps foreground replacement priority through resource cleanup: %s",
+    async (action) => {
+      const held = createDeferred();
+      const cleanup = vi.fn(() => held.promise);
+      const owner = await registeredOwner({ cleanup });
+      for (let index = 1; index < 16; index++) {
+        await registeredOwner();
+      }
+      const internal = await createOwner();
+      internal.context.params.trigger = "event";
+      const replacement = await createOwner({ sessionId: owner.sessionId });
+      replacement.context.params.trigger = "user";
+      const starts: string[] = [];
+      const waiting = internal.reserve().then(() => starts.push("internal"));
+      const user = prepareCliLiveSessionStart(
+        replacement.context,
+        replacement.controller.signal,
+        undefined,
+        true,
+      ).then(
+        () => starts.push("user"),
+        (error: unknown) => error,
+      );
+      try {
+        await nextTurn();
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(starts).toEqual([]);
+        if (action === "stop") {
+          replacement.controller.abort();
+          expect(await user).toMatchObject({ name: "AbortError" });
+          await waiting;
+          expect(starts).toEqual(["internal"]);
+        } else {
+          held.resolve();
+          await user;
+          expect(starts).toEqual(["user"]);
+          finishCliLiveSessionTurn(replacement.controller.signal);
+          await waiting;
+          expect(starts).toEqual(["user", "internal"]);
+        }
+      } finally {
+        held.resolve();
+        replacement.controller.abort();
+        internal.controller.abort();
+        await Promise.allSettled([user, waiting]);
+        finishCliLiveSessionTurn(replacement.controller.signal);
+        finishCliLiveSessionTurn(internal.controller.signal);
+      }
+    },
+  );
+
   it("releases ordinary capacity at confirmed exit while keeping the owner in cleanup", async () => {
     const held = createDeferred();
     const cleanup = vi.fn(() => held.promise);
