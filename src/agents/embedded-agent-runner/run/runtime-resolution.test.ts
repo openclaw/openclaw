@@ -39,7 +39,7 @@ import {
   resolveThinkingDefault,
   resolveThinkingSelection,
 } from "../../model-thinking-default.js";
-import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
+import { prepareEmbeddedThinking } from "../utils.js";
 import {
   resolveAttemptThinkLevel,
   resolveRequestStreamTransportOverrides,
@@ -117,11 +117,11 @@ describe("resolveAttemptThinkLevel", () => {
           [selected.level, catalogEffort],
           [admitted, standaloneEffort],
         ] as const) {
-          const thinking = mapThinkingLevelForProvider(level, model);
+          const { agentCoreThinkingLevel } = prepareEmbeddedThinking(level, model);
           const { payload } = await captureAnthropicRequest("transport", {
             model,
             context: { messages: [userMessage("Hi")] },
-            reasoning: resolveAgentReasoningOption(model, mapThinkingLevel(thinking)),
+            reasoning: resolveAgentReasoningOption(model, agentCoreThinkingLevel),
           });
           expect(payload).toStrictEqual({
             model: "claude-sonnet-4-6",
@@ -665,8 +665,9 @@ describe("resolveAttemptThinkLevel", () => {
         );
         expect(admitted).toBe(testCase.expectedAdmitted);
 
-        const providerLevel = mapThinkingLevelForProvider(admitted, catalogModel);
-        const coreLevel = mapThinkingLevel(providerLevel);
+        const { providerThinkingLevel: providerLevel, agentCoreThinkingLevel } =
+          prepareEmbeddedThinking(admitted, catalogModel);
+        const coreLevel = agentCoreThinkingLevel;
         const interactionsThinking = buildGoogleInteractionsSimpleThinking(catalogModel, {
           reasoning: coreLevel,
         });

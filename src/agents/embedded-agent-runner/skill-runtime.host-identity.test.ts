@@ -42,7 +42,7 @@ const prepare = (
     sandbox: undefined,
     sessionAgentId: "main",
     includeCodeModeSkills: true,
-    applySkillEnvironment: false,
+    resolveSkillEnvironment: false,
   });
 
 function requireNamedSkill<T extends { name: string }>(skills: T[], name: string): T {
@@ -362,9 +362,7 @@ it.each([
               readCodeModeSkill(requireNamedSkill(next.codeModeSkills, "project-guide")),
             ).resolves.toContain("Gateway project instructions");
             await expect(readCodeModeSkill(node)).rejects.toThrow("stopped or not ready");
-            next.restoreSkillEnv();
           }
-          prepared.restoreSkillEnv();
         }),
       );
     } finally {

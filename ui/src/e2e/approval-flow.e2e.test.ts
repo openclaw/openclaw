@@ -117,8 +117,15 @@ suite.define(() => {
   );
 
   it("returns keyboard focus to the Chat composer when the approval opener expires", async () => {
-    const { page, gateway } = await openChat();
+    const context = await suite.newBrowserContext({
+      viewport: { height: 800, width: 1200 },
+      hasTouch: false,
+    });
+    const page = await context.newPage();
     await page.clock.install();
+    const gateway = await installMockGateway(page);
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, activeSessionKey));
+    await gateway.waitForRequest("sessions.list");
     await pauseVirtualClock(page);
     const now = await page.evaluate(() => Date.now());
     const first = approval("first", "Preview first report", 1_000);

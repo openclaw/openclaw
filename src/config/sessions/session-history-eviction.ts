@@ -25,6 +25,8 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../../state/openclaw-agent-db.paths.js";
 import { preparePersonalSessionPins } from "../../state/user-preferences-session-pins.js";
+import { reclaimExpiredTrajectoryLog } from "../../trajectory/runtime-log-store.js";
+import { trajectoryLogFiles } from "../../trajectory/runtime-log.js";
 import { resolveStateDir } from "../paths.js";
 import {
   hasRetainedSessionTranscriptArchives,
@@ -409,10 +411,59 @@ async function enforceSessionHistoryMaintenanceSerialized(
       storePath: params.storePath,
     }),
   );
-  const physicalPath = assertSessionStoreReadCandidate(resolved.path, source.candidates);
-  const expectedIdentity = source.identities.get(physicalPath);
-  if (!expectedIdentity) {
-    throw new Error("SQLite history cleanup target was not captured before measurement");
+  const capturedIdentity = (path: string) => {
+    const physicalPath = assertSessionStoreReadCandidate(path, source.candidates);
+    const identity = source.identities.get(physicalPath);
+    if (!identity) {
+      throw new Error("SQLite history cleanup target was not captured before measurement");
+    }
+    assertDatabasePathIdentity(path, identity);
+    return identity;
+  };
+  const expectedIdentity = capturedIdentity(resolved.path);
+  const targets = initialUsage.trajectoryDatabases ?? [
+    { path: resolved.path, agentId: toDatabaseOptions(resolved).agentId },
+  ];
+  let usage = initialUsage;
+  let saved = 0;
+  let deferred = 0;
+  for (const target of targets) {
+    if (usage.totalBytes <= maxDiskBytes) {
+      break;
+    }
+    const identity =
+      target.path === resolved.path ? expectedIdentity : capturedIdentity(target.path);
+    for (const file of await trajectoryLogFiles(identity.canonicalPath)) {
+      const result = await reclaimExpiredTrajectoryLog(
+        { agentId: target.agentId, path: identity.canonicalPath, env: params.env },
+        file,
+        () => assertDatabasePathIdentity(target.path, identity),
+      );
+      if (!result) {
+        continue;
+      }
+      saved += result.saved;
+      deferred += result.deferred;
+      if (usage.totalBytes - saved <= maxDiskBytes) {
+        usage = await measureSessionPhysicalDiskUsage(params.storePath);
+        saved = 0;
+        if (usage.totalBytes <= maxDiskBytes) {
+          break;
+        }
+      }
+    }
+  }
+  if (saved || deferred) {
+    usage = await measureSessionPhysicalDiskUsage(params.storePath);
+  }
+  if (usage.totalBytes - deferred <= maxDiskBytes) {
+    return createPhysicalBudgetResult({
+      totalBytesBefore: initialUsage.totalBytes,
+      totalBytesAfter: usage.totalBytes,
+      maxBytes: maxDiskBytes,
+      highWaterBytes,
+      walBytesAfter: usage.databaseWalBytes,
+    });
   }
   assertDatabasePathIdentity(resolved.path, expectedIdentity);
   return await withSqliteTranscriptArchiveSession(toDatabaseOptions(resolved), () =>
@@ -423,6 +474,7 @@ async function enforceSessionHistoryMaintenanceSerialized(
       highWaterBytes,
       maxDiskBytes,
       expectedIdentity,
+      deferred,
     ),
   );
 }
@@ -431,12 +483,14 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   params: SessionHistoryDiskBudgetParams,
   initialUsage: Awaited<ReturnType<typeof measureSessionPhysicalDiskUsage>>,
   resolved: ReturnType<typeof resolveSqliteScope>,
-  highWaterBytes: number,
+  configuredHighWaterBytes: number,
   maxDiskBytes: number,
   expectedIdentity: DatabasePathIdentity,
+  deferred: number,
 ): Promise<SessionDiskBudgetSweepResult> {
   const databaseOptions = toDatabaseOptions(resolved);
   const databasePath = resolveOpenClawAgentSqlitePath(databaseOptions);
+  const highWaterBytes = configuredHighWaterBytes + deferred;
   const budgetState = getBudgetKickState(params.storePath, params.maintenance);
   // Share one delay allowance across all archive removals and evictions in this sweep.
   const checkpointRetry = { remainingMs: 1_000 };
@@ -475,7 +529,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
       removedEntries,
       removedFiles,
       maxBytes: maxDiskBytes,
-      highWaterBytes,
+      highWaterBytes: configuredHighWaterBytes,
       walBytesAfter: usage.databaseWalBytes,
       ...(pruning.checkpointIncomplete
         ? {

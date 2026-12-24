@@ -161,6 +161,8 @@ async function runJson(args: string[], root = "cron"): Promise<void> {
 }
 
 beforeEach(() => {
+  vi.stubEnv("OPENCLAW_PROFILE", undefined);
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
   vi.clearAllMocks();
   rpc
     .mockReset()
@@ -169,6 +171,7 @@ beforeEach(() => {
     );
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (stderrIsTTY) {
     Object.defineProperty(process.stderr, "isTTY", stderrIsTTY);
   } else {
@@ -211,6 +214,28 @@ it.each([true, false])("shows disabled streams, running=%s", async (running) => 
   await runCron(["show", job.id, "--json"]);
   expect(readJson()).toMatchObject(expected);
 });
+
+it.each([
+  { sessionKey: "agent:ops:main", agent: "ops" },
+  { sessionKey: undefined, agent: "main" },
+])(
+  "shows the listed agent for $agent by id and name without changing JSON",
+  async ({ sessionKey, agent }) => {
+    const job = createJob(2, { sessionKey });
+    installGateway([job], {
+      config: {
+        agents: { defaults: { systemAgent: { agentId: "main" } }, entries: { main: {}, ops: {} } },
+      },
+    });
+    for (const key of [job.id, job.name]) {
+      runtime.log.mockClear();
+      await runCron(["show", key]);
+      expect(output("log")).toContain(`agent: ${agent}`);
+    }
+    await runCron(["show", job.id, "--json"]);
+    expect(readJson()).not.toHaveProperty("effectiveAgentId");
+  },
+);
 
 it("lists ownerless jobs and filters by resolved owner", async () => {
   const ownerless = {
@@ -497,6 +522,19 @@ it("does not scan after transport errors", async () => {
   await expectFailure(["show", "job-000", "--json"], "Gateway transport is unavailable");
   expect(listRequests()).toHaveLength(0);
 });
+it("keeps the selected profile in the commands after disabling an automation", async () => {
+  Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+  const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+  await runCron(["disable", "job-1"]);
+  expectIncludes(
+    stderr.mock.calls.flat().join(" "),
+    "'openclaw --profile work cron list'",
+    "openclaw --profile work cron list --all",
+    "openclaw --profile work cron enable <id>",
+  );
+});
+
 it("reports visibility and scheduler hints when toggling jobs", async () => {
   Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);

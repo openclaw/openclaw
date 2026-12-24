@@ -109,6 +109,9 @@ read_when:
   </Accordion>
 
   <Accordion title="Fastest way to get more details when something fails">
-    Start the Gateway with `--verbose`, then check the log.
+    Run `openclaw gateway --verbose` and watch that terminal while you reproduce the problem.
+
+    To see debug entries in the log file and in `openclaw logs`, set [`logging.level`](/gateway/logging#configuration) to `debug` and try again.
+
   </Accordion>
 </AccordionGroup>

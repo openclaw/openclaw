@@ -390,26 +390,6 @@ export async function reconcileWorkspaceAfterTurn(params: {
   return workspaceConflict;
 }
 
-function appendWorkspaceConflict(
-  result: EmbeddedAgentRunResult,
-  workspaceConflict: WorkspaceConflictReport,
-): EmbeddedAgentRunResult {
-  const payloads = result.payloads ? [...result.payloads] : [];
-  const textIndex = payloads.findLastIndex((payload) => typeof payload.text === "string");
-  if (textIndex === -1) {
-    payloads.push({ text: workspaceConflict.summary });
-  } else {
-    const payload = payloads[textIndex]!;
-    payloads[textIndex] = {
-      ...payload,
-      text: payload.text
-        ? `${payload.text}\n\n${workspaceConflict.summary}`
-        : workspaceConflict.summary,
-    };
-  }
-  return { ...result, payloads };
-}
-
 export async function executeRemoteExecTurn(params: {
   environments: Pick<WorkerEnvironmentService, "get" | "startTunnel"> &
     Partial<Pick<WorkerEnvironmentService, "prepareComputer">>;
@@ -697,5 +677,14 @@ export async function executeRemoteExecTurn(params: {
       },
     }),
   ).catch(() => undefined);
-  return appendWorkspaceConflict(result, workspaceConflict);
+  const payloads = result.payloads ?? [];
+  const notice = {
+    text: workspaceConflict.summary,
+    ...(payloads.length > 0 ? { isStatusNotice: true } : {}),
+  };
+  return {
+    ...result,
+    payloads: [notice, ...payloads],
+    meta: { ...result.meta, workspaceConflictNotice: workspaceConflict.summary },
+  };
 }
