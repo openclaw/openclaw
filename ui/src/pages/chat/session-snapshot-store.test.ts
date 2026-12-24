@@ -534,6 +534,36 @@ describe("persistent chat session snapshots", () => {
     expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
   });
 
+  it("recovers a version-19 transcript in order and excludes the usage card from the rebuilt snapshot", async () => {
+    const first = { role: "user", content: "first", __openclaw: { id: "m1", seq: 1 } };
+    const second = { role: "assistant", content: "second", __openclaw: { id: "m2", seq: 2 } };
+    const third = { role: "user", content: "third", __openclaw: { id: "m3", seq: 3 } };
+    await putRawRecord(
+      sessionKey,
+      { ...snapshot(), messages: [first, second, third] },
+      { projectionVersion: 19 },
+    );
+    expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
+    expect(await readRawRecord(sessionKey)).toBeUndefined();
+    expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
+
+    await seed({
+      ...snapshot(),
+      messages: [
+        first,
+        {
+          role: "system",
+          content: "Usage cost (partial)",
+          __openclaw: { id: "usage-card-1", localPresentation: true },
+        },
+        second,
+        third,
+      ],
+    });
+    const restored = await new SessionSnapshotStore().read(sessionKey);
+    expect(restored?.messages).toEqual([first, second, third]);
+  });
+
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {
     const privateKey = "agent:main:dashboard:incognito-old";
     const orphanedKey = "agent:main:subagent:incognito-metadata-only";
