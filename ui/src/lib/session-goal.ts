@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../api/types.ts";
+import { readApprovalTime } from "../components/approval-countdown.tsx";
 import { registerChatGoalsOptionalEnglish } from "../i18n/locales/en-chat-goals-optional.ts";
 import { registerChatProviderReviewEnglish } from "../i18n/locales/en-chat-provider-review.ts";
 import type { ChatComposerProps } from "../pages/chat/components/chat-composer-types.ts";
@@ -28,7 +29,12 @@ export function formatGoalRunStateLabel(
     ) {
       return t("sessionsView.waitingForAnswer");
     }
-    if (props?.waitingApproval || props?.hasOwnApproval) {
+    const participant = props?.participantApproval;
+    if (
+      props?.waitingApproval ||
+      props?.hasOwnApproval ||
+      (participant && participant.expiresAtMs > readApprovalTime(participant.expiresAtMs))
+    ) {
       return t("chat.waitingForApproval");
     }
     if (state === "waiting") {
