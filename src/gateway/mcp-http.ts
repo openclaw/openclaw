@@ -333,7 +333,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     requestContext.cronCreatorCallerOrigin?.kind === "local"
                       ? true
                       : undefined,
-                  turnSourceTo: requestContext.currentChannelId,
+                  turnSourceTo:
+                    requestContext.currentMessagingTarget ?? requestContext.currentChannelId,
                   turnSourceAccountId: requestContext.accountId,
                   turnSourceThreadId: requestContext.currentThreadTs,
                 })
@@ -476,7 +477,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             approvalReviewerDeviceId: requestContext.approvalReviewerDeviceId,
             channelId: requestContext.currentChannelId,
             turnSourceChannel: requestContext.messageProvider,
-            turnSourceTo: requestContext.currentChannelId,
+            turnSourceTo: requestContext.currentMessagingTarget ?? requestContext.currentChannelId,
             turnSourceAccountId: requestContext.accountId,
             turnSourceThreadId: requestContext.currentThreadTs,
           };

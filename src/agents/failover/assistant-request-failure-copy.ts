@@ -15,6 +15,7 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
@@ -409,6 +410,8 @@ export function appendProviderErrorDetail(
   return appendSanitizedErrorDetail(copy, message, shared);
 }
 
+const CLAUDE_USAGE_ADDRESS = " claude.ai/settings/usage ";
+
 function appendSanitizedErrorDetail(
   copy: string,
   message: string | undefined,
@@ -419,7 +422,10 @@ function appendSanitizedErrorDetail(
       ? ""
       : shared
         ? sanitizeSharedErrorMessage(message)
-        : stripIdentifiers(sanitizeProviderErrorMessage(message));
+        : sanitizeProviderErrorMessage(message)
+            .split(CLAUDE_USAGE_ADDRESS)
+            .map(stripIdentifiers)
+            .join(CLAUDE_USAGE_ADDRESS);
   return !detail ||
     copy.includes(ERROR_DETAILS_SEPARATOR) ||
     copy.includes(detail) ||
@@ -447,7 +453,11 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
       ? attempt.error
       : undefined
     : error.rawError;
-  if (raw && formatTransportErrorCopy(raw)) {
+  if (
+    raw &&
+    (formatTransportErrorCopy(raw) ||
+      (selected.reason === "rate_limit" && readStandaloneClaudeLimitReset(raw)))
+  ) {
     return text;
   }
   if (selected.reason === "timeout" && (selected.timeout || selected.cliTimeout)) {

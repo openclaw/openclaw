@@ -487,6 +487,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             provider,
             model,
             modelApi,
+            modelSupportsTools:
+              catalogModel?.compat?.supportsTools ?? configuredModel?.compat?.supportsTools,
             modelBaseUrl:
               catalogModel?.baseUrl ?? configuredModel?.baseUrl ?? configuredProvider?.baseUrl,
             modelParams: catalogModel?.params ?? configuredModel?.params,
@@ -688,9 +690,8 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
             workspaceDir,
             cwd: selectedWorkspace.cwd,
             workspaceLease,
-            commandBody: selectedWorkspace.notice
-              ? `${selectedWorkspace.notice}\n\n${commandBody}`
-              : commandBody,
+            commandBody,
+            workspaceNotice: selectedWorkspace.notice,
             inputProvenance:
               agentPayload && !isExternalHook
                 ? ({

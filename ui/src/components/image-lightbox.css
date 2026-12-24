@@ -363,6 +363,10 @@ openclaw-image-lightbox {
 
   @media (max-width: 768px),
     (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+    .preview-document--text .code-chunk {
+      white-space: pre-wrap;
+    }
+
     .stage {
       padding: calc(68px + var(--safe-area-top, 0px)) calc(12px + var(--safe-area-right, 0px))
         calc(64px + var(--safe-area-bottom, 0px)) calc(12px + var(--safe-area-left, 0px));

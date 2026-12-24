@@ -429,6 +429,7 @@ export function createSessionRowProjectionFixture(params: {
           )
         : consume(),
     needsSelectionPreparation: () => false,
+    needsEntryPreparation: () => false,
     prepareMembership: () => Promise.resolve(),
     needsMembershipPreparation: () => false,
     sessionGroupTargets: () => {
@@ -501,6 +502,7 @@ export function createSessionRowProjectionFixture(params: {
     get disclosureRevision() {
       return disposed ? undefined : revisions.disclosure();
     },
+    selectedSessionStore: () => undefined,
     physicalPaths: (locator) => [locator],
     state: {
       get revision() {

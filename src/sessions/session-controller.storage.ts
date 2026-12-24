@@ -4,6 +4,7 @@ import type {
   ReplyMessageInjectionAttempt,
   ReplyOperation,
   SessionControllerEntry,
+  SessionControllerInput,
   ReplyOperationAdmission,
   ReplyOperationAfterClear,
   ReplyOperationSuccessorBarrierGroup,
@@ -14,6 +15,7 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   entriesByAlias: new Map<string, Set<SessionControllerEntry>>(),
   entriesByStore: new Map<string, Set<SessionControllerEntry>>(),
   protectionReleaseListeners: new Map<string, Set<() => void>>(),
+  protocolInputs: new Map<string, Set<SessionControllerInput>>(),
   rpcSourcesByRunId: new Map<string, Set<RpcSourceRef>>(),
   rpcSourcesByOwner: new Map<SessionControllerEntry, Map<RpcSourceRef, string>>(),
   rpcSourceRemovalByRef: new WeakMap<RpcSourceRef, () => void>(),
@@ -38,6 +40,24 @@ export const sessionControllerEntriesByAlias = controllerState.entriesByAlias;
 export const sessionControllerEntriesByStore = controllerState.entriesByStore;
 export const sessionControllerProtectionReleaseListeners =
   controllerState.protectionReleaseListeners;
+export const protocolInputs = controllerState.protocolInputs;
+export function indexProtocolInput(input: SessionControllerInput): void {
+  const id = input.protocolRunId;
+  if (id !== undefined) {
+    const inputs = protocolInputs.get(id) ?? new Set<SessionControllerInput>();
+    inputs.add(input);
+    protocolInputs.set(id, inputs);
+  }
+}
+export function unindexProtocolInput(input: SessionControllerInput): void {
+  const id = input.protocolRunId;
+  if (id !== undefined) {
+    const inputs = protocolInputs.get(id);
+    if (inputs?.delete(input) && !inputs.size) {
+      protocolInputs.delete(id);
+    }
+  }
+}
 export const rpcSourcesByRunId = controllerState.rpcSourcesByRunId;
 export const rpcSourcesByOwner = controllerState.rpcSourcesByOwner;
 export const rpcSourceRemovalByRef = controllerState.rpcSourceRemovalByRef;
@@ -71,6 +91,7 @@ if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
         controllerState.controllers.clear();
         controllerState.entriesByAlias.clear();
         controllerState.entriesByStore.clear();
+        controllerState.protocolInputs.clear();
         controllerState.rpcSourcesByRunId.clear();
         controllerState.rpcSourcesByOwner.clear();
       },
