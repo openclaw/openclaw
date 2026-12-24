@@ -316,15 +316,16 @@ describe("usesCodexDirectToolEndpoint", () => {
       }),
     ).resolves.toBe(false);
   });
-  it("keeps tools direct when managed requirements override the bundled catalog", async () => {
-    const rpc = vi.fn().mockResolvedValue({
-      config: { model_catalog_json: "/managed/models.json" },
-      origins: {},
-    });
+  it.each([
+    { config: { model_catalog_json: "/managed/models.json" } },
+    { config: { features: { respect_system_proxy: true } } },
+    { config: {}, env: { CODEX_CA_CERTIFICATE: "/managed/ca.pem" } },
+  ])("keeps tools direct for catalog overrides (%j)", async ({ config, env }) => {
+    const rpc = vi.fn().mockResolvedValue({ config, origins: {} });
     await expect(
       usesCodexDirectToolEndpoint({
         endpoints: undefined,
-        requireBundledCatalog: true,
+        requireBundledCatalogFor: { ...appServer.start, env },
         modelProvider: "openai",
         cwd: "/fixture",
         request: rpc,

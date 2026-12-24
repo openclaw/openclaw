@@ -6,6 +6,7 @@ import {
   type CodexAppServerRuntimeOptions,
   resolveCodexAppServerStartOptionsForAgent,
 } from "./config.js";
+import { supportsInferenceEnvironment } from "./inference-environment.js";
 import { readProviderBaseUrl, readProviderField } from "./inference-provider-config.js";
 import { isCodexAppServerProxyLaunch } from "./launch-args.js";
 import {
@@ -31,6 +32,7 @@ import {
   type CodexAppServerClientOptions,
   type CodexAppServerClientFactory,
 } from "./shared-client.js";
+import { resolveCodexAppServerSpawnEnv } from "./transport-stdio.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
 
 export async function supportsCodexCodeModeDiscovery(params: {
@@ -199,14 +201,14 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 
 export async function usesCodexDirectToolEndpoint(params: {
   endpoints: readonly string[] | undefined;
-  requireBundledCatalog?: boolean;
+  requireBundledCatalogFor?: CodexAppServerRuntimeOptions["start"];
   modelProvider: string | undefined;
   preparedAuthKind?: CodexPreparedInferenceAuthKind;
   cwd: string;
   request: CodexAppServerScopedRequest;
 }): Promise<boolean | undefined> {
   if (
-    (!params.endpoints?.length && !params.requireBundledCatalog) ||
+    (!params.endpoints?.length && !params.requireBundledCatalogFor) ||
     params.preparedAuthKind === "host-oauth"
   ) {
     return false;
@@ -216,10 +218,16 @@ export async function usesCodexDirectToolEndpoint(params: {
       method: "config/read",
       requestParams: { cwd: params.cwd, includeLayers: false },
     });
+    const start = params.requireBundledCatalogFor;
+    const features = isJsonObject(config.features) ? config.features : undefined;
     if (
-      params.requireBundledCatalog &&
+      start &&
       (config.model_catalog_json != null ||
         config.code_mode != null ||
+        (config.openai_base_url == null &&
+          features?.api_key_model_discovery !== false &&
+          (features?.respect_system_proxy === true ||
+            !supportsInferenceEnvironment(resolveCodexAppServerSpawnEnv(start)))) ||
         (config.model_provider != null && config.model_provider !== "openai") ||
         (isJsonObject(config.model_providers) && config.model_providers.openai != null))
     ) {
