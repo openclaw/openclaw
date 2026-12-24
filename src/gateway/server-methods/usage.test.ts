@@ -374,6 +374,42 @@ it.each(["main", "all"])(
   },
 );
 
+it.each(["main", "all"])(
+  "returns complete totals retained by another request at the deadline for %s",
+  async (scope) => {
+    const config = agents("main");
+    const params = { ...dates, ...(scope === "all" ? { agentScope: "all" } : { agentId: "main" }) };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const started = createDeferred();
+    const release = createDeferred();
+    loadCost.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return costSummary(10, 1);
+    });
+    const pending = request(params, config);
+    try {
+      await started.promise;
+      const cacheStatus = {
+        status: "fresh" as const,
+        cachedFiles: 1,
+        pendingFiles: 0,
+        staleFiles: 0,
+      };
+      loadCost.mockResolvedValueOnce({ ...costSummary(20, 2), cacheStatus });
+      expectUsage(await request(params, config), { totals: { totalTokens: 20 } });
+      await vi.advanceTimersByTimeAsync(15_000);
+      const reply = await pending;
+      expectUsage(reply, { totals: { totalTokens: 20, totalCost: 2 }, cacheStatus });
+      expect(reply[1]).not.toHaveProperty("partial");
+    } finally {
+      release.resolve();
+      await pending;
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each(["unavailable", "newer"] as const)(
   "drops a cost summary invalidated during the deadline wait: %s",
   async (outcome) => {
