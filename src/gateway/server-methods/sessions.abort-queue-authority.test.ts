@@ -205,10 +205,17 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
   }
 });
 
-it.each(["running", "preparing"] as const)(
-  "Stop without clearQueued ends the %s turn and keeps queued input",
-  async (activeState) => {
+it.each([
+  { activeState: "running", queuedAgent: false },
+  { activeState: "preparing", queuedAgent: false },
+  { activeState: "running", queuedAgent: true },
+] as const)(
+  "Stop without clearQueued ends $activeState work and keeps queued input (agent RPC: $queuedAgent)",
+  async ({ activeState, queuedAgent }) => {
     const fixture = await setup({}, activeState);
+    if (queuedAgent) {
+      fixture.queued.adapter.kind = "agent";
+    }
     const ownFollowup = followup("owned");
     const gate = activeState === "preparing" ? createEnteredGate() : undefined;
     const preparation = gate?.wait();
