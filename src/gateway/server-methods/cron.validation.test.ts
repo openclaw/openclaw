@@ -148,6 +148,7 @@ vi.mock("../../cron/delivery-preview.js", () => ({
 }));
 
 import { cronHandlers } from "./cron.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 function createCronContext(currentJobs?: CronJob | CronJob[]) {
   return createCronTestContext(currentJobs, getRuntimeConfig);
@@ -419,15 +420,11 @@ describe("cron method validation", () => {
                       : {}),
                   }),
                 );
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "UNAVAILABLE",
-            message: `${refusal.reason}\n${refusal.repairHint}`,
-            details: refusal,
-          }),
-        );
+        expectRpcError(respond, {
+          code: "UNAVAILABLE",
+          message: `${refusal.reason}\n${refusal.repairHint}`,
+          details: refusal,
+        });
         expect(resolveCronDeliveryPreview).not.toHaveBeenCalled();
         expect(context.cron.add).not.toHaveBeenCalled();
         expect(context.cron.update).not.toHaveBeenCalled();
@@ -465,11 +462,7 @@ describe("cron method validation", () => {
       const request = invokeCron(method, params, { context, respond });
       try {
         await vi.advanceTimersByTimeAsync(30_000);
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ code: "UNAVAILABLE", retryable: true, details: refusal }),
-        );
+        expectRpcError(respond, { code: "UNAVAILABLE", retryable: true, details: refusal });
         recordAgentDatabaseAdmissions([]);
         preparation.resolve();
         await request;
@@ -1344,11 +1337,9 @@ describe("cron method validation", () => {
       },
       { context, client: siblingClient },
     );
-    expect(siblingUpdate.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: expect.stringContaining("Automation not found: cron-1") }),
-    );
+    expectRpcError(siblingUpdate.respond, {
+      message: expect.stringContaining("Automation not found: cron-1"),
+    });
     expect(context.cron.updateWithPrecondition).not.toHaveBeenCalled();
 
     const ownerList = await invokeCron(
@@ -1546,6 +1537,11 @@ describe("cron method validation", () => {
     { declarationKey: "x".repeat(201) },
     { displayName: "   " },
     { declarationKey: "daily", enabled: null },
+    { trigger: "return {fire:false}" },
+    { trigger: 123 },
+    { trigger: false },
+    { trigger: [] },
+    { trigger: { script: "return {fire:false}", once: "invalid" } },
   ])("rejects invalid authored cron.add fields %j", async (fields) => {
     const { context, respond } = await invokeCronAdd(agentTurnCronParams(fields));
     expect(context.cron.add).not.toHaveBeenCalled();
@@ -1810,6 +1806,16 @@ describe("cron method validation", () => {
     );
     expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "owner.agentId" });
     expect(context.cron.add).not.toHaveBeenCalled();
+  });
+
+  it("rejects the entire cron.update when the trigger is malformed", async () => {
+    const script = "return {fire:false}";
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { name: "renamed", trigger: script } },
+      createCronJob({ trigger: { script } }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "/patch/trigger" });
+    expect(context.cron.updateWithPrecondition).not.toHaveBeenCalled();
   });
 
   it("rejects a blank cron.update display name", async () => {

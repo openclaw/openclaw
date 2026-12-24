@@ -5,6 +5,7 @@ import {
   execRequestMatches,
   readExecRequestOwners,
   type ExecRequestIdentity,
+  type ExecRequestOwner,
   type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
 import {
@@ -144,7 +145,9 @@ async function drainExecSessions(
   try {
     for (const session of sessions) {
       assertCurrent();
-      accepted.push(session);
+      if (!session.mcpTask || !session.exited) {
+        accepted.push(session);
+      }
       session.requestCancelled = true;
       if (!session.exited && !session.finalizing) {
         markCancellationRequested(session);
@@ -249,7 +252,7 @@ export async function stopSessionExecProcesses(
   );
 }
 
-export function captureExecRequestCancellation(
+function collectExecRequestOwners(
   target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
@@ -265,10 +268,19 @@ export function captureExecRequestCancellation(
   );
   const residualOwners = [
     ...initialSessions.flatMap((session) => {
-      if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
+      if (
+        session.adopted &&
+        !session.mcpTask &&
+        !session.requestCancelled &&
+        !options?.includeIndependentServices
+      ) {
         return [];
       }
-      return !session.exited || session.finalizing ? sessionOwners(session) : [];
+      // An exit parked behind a full wake queue has no queued event, so its removal keeps the
+      // request that started it stoppable after that turn ends.
+      return !session.exited || session.finalizing || session.notifyOnExitRemoval
+        ? sessionOwners(session)
+        : [];
     }),
     ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
     ...queued.flatMap(({ events }) =>
@@ -276,6 +288,38 @@ export function captureExecRequestCancellation(
     ),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
+  return { owners, queued, initialSessions, sessionOwners, serviceWakes };
+}
+
+export function captureExecRequestPresence() {
+  const byRun = new Map<string, ExecRequestOwner[]>();
+  for (const owner of collectExecRequestOwners({}).owners) {
+    for (const runId of owner.turnRunIds) {
+      const bucket = byRun.get(runId) ?? [];
+      bucket.push(owner);
+      byRun.set(runId, bucket);
+    }
+  }
+  return (target: ExecRequestIdentity & { runId: string }) => {
+    const candidates = byRun.get(target.runId);
+    return (
+      candidates !== undefined &&
+      (candidates.some((owner) => execRequestMatches(owner, target)) ||
+        activeExecRequestOwners(target, () => true).length > 0)
+    );
+  };
+}
+
+export function captureExecRequestCancellation(
+  target: ExecRequestSelection,
+  accept?: (identity: ExecRequestIdentity) => boolean,
+  options?: { includeIndependentServices?: boolean },
+) {
+  const { owners, queued, initialSessions, sessionOwners, serviceWakes } = collectExecRequestOwners(
+    target,
+    accept,
+    options,
+  );
   const matching = (session: ProcessSession) =>
     sessionOwners(session).some((owner) => owners.has(owner));
   const capturedSessions = initialSessions.filter(matching);

@@ -181,6 +181,28 @@ export function planTargetedDockerLaneGroups({
   };
 
   for (const lane of selectedLanes) {
+    const family = [...BASELINE_SHARDED_LANES].find((name) => lane.startsWith(`${name}-`));
+    if (family && baselineSpecs.length > 0) {
+      const scenarios = parseUpgradeSurvivorScenarios(upgradeSurvivorScenarios || "base");
+      const cell = baselineSpecs
+        .flatMap((baseline) => scenarios.map((scenario) => ({ baseline, scenario })))
+        .find(
+          ({ baseline, scenario }) =>
+            lane ===
+            `${family}-${sanitizeLabel(baseline)}${scenario === "base" ? "" : `-${scenario}`}`,
+        );
+      if (cell) {
+        flushPending();
+        addGroup({
+          docker_lanes: lane,
+          label: lane,
+          published_upgrade_survivor_baselines: cell.baseline,
+          published_upgrade_survivor_scenarios: cell.scenario,
+          ...(hasExpandedSurvivorScenarios ? { timeout_minutes: 90 } : {}),
+        });
+        continue;
+      }
+    }
     if (
       BASELINE_SHARDED_LANES.has(lane) &&
       recoveryScenarios.length > 0 &&
@@ -264,6 +286,18 @@ export function planTargetedDockerLaneGroups({
         }),
       );
     groups.sort((left, right) => priority(left) - priority(right));
+    if (
+      capacity === 64 &&
+      parsedGroupSize === 1 &&
+      groups[capacity]?.docker_lanes.startsWith("update-first-hop-compat-")
+    ) {
+      const survivor = groups.findIndex(
+        (group) => group.docker_lanes === "release-update-survivor",
+      );
+      if (survivor > capacity) {
+        [groups[capacity], groups[survivor]] = [groups[survivor], groups[capacity]];
+      }
+    }
     if (
       capacity === 64 &&
       parsedGroupSize === 1 &&

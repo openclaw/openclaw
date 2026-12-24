@@ -166,7 +166,8 @@ describe("install-cli.sh", () => {
       const expectedWarnings = ["24.22.1", "26.15.0"].includes(version) ? 1 : 0;
       expect(result.stderr.match(/SECURITY WARNING:/g) ?? []).toHaveLength(expectedWarnings);
       if (expectedWarnings) {
-        expect(result.stderr).toContain("JSON.parse memory corruption (CVE-2026-143945)");
+        expect(result.stderr.includes("CVE-2026-143945")).toBe(version === "26.15.0");
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
         expect(result.stderr).toContain("Node 24.24.0+ on the 24.x line or Node 26.15.1+");
       }
     },
@@ -231,17 +232,38 @@ describe("install-cli.sh", () => {
   });
 
   it.each([
-    { id: "T1", args: "", shell: "/bin/bash", pathReady: false },
+    { id: "T1", args: "", shell: "/bin/bash", pathReady: false, profiles: [".bash_profile"] },
     { id: "T2", args: "", shell: "/bin/bash", pathReady: true },
     { id: "T3", args: "--json", shell: "/bin/bash", pathReady: false },
-    { id: "T4", args: "--onboard", shell: "/bin/bash", pathReady: false },
+    { id: "T4", args: "--onboard", shell: "/bin/zsh", pathReady: false },
     { id: "T5", args: "", shell: "/usr/bin/fish", pathReady: false },
-    { id: "T6", args: "--onboard --runtime-only", shell: "/bin/bash", pathReady: false },
-    { id: "T7", args: "--onboard", shell: "/bin/bash", pathReady: false },
+    {
+      id: "T6",
+      args: "--onboard --runtime-only",
+      shell: "/bin/bash",
+      pathReady: false,
+      profiles: [".profile"],
+    },
+    {
+      id: "T7",
+      args: "--onboard",
+      shell: "/bin/bash",
+      pathReady: false,
+      profiles: [".bash_login", ".profile"],
+    },
     { id: "T8", args: "--set-npm-prefix", shell: "/bin/bash", pathReady: false },
-    { id: "T9", args: "--install-method git", shell: "/bin/bash", pathReady: false },
-  ])("$id: verifies the PATH handoff", ({ id, args, shell, pathReady }) => {
+    {
+      id: "T9",
+      args: "--install-method git",
+      shell: "/bin/bash",
+      pathReady: false,
+      profiles: [".bash_profile", ".bash_login", ".profile"],
+    },
+  ])("$id: verifies the PATH handoff", ({ id, args, shell, pathReady, profiles }) => {
     const f = makeFixture(`path-handoff-${id}`);
+    for (const profile of profiles ?? []) {
+      f.write(profile, "");
+    }
     f.shell(
       "cli",
       `
@@ -329,19 +351,22 @@ esac
     expect(lines.at(-1)).toBe("Support: https://community.openclaw.ai/");
     const quotedBinDir = `'${binDir.replaceAll("'", "'\\''")}'`;
     const bashRepair = `    export PATH=${quotedBinDir}:"$PATH"; hash -r`;
-    const futureHint = "  For future shells, check your shell startup file.";
 
     if (id === "T5") {
       expect(pathLines.slice(4, 8)).toEqual([
         "  For this shell, run:",
         `    set -gx PATH "${binDir}" $PATH`,
-        futureHint,
+        "  For future shells, add the same line to ~/.config/fish/config.fish (or $XDG_CONFIG_HOME/fish/config.fish if you set XDG_CONFIG_HOME).",
         expect.stringMatching(/^Run .+ onboard to finish setup\.$/),
       ]);
       expect(result.stdout).not.toContain("export PATH=");
       return;
     }
 
+    const futureHint =
+      id === "T4"
+        ? "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR)."
+        : `  For future shells, add the same line to ~/.bashrc and ~/${profiles?.[0] ?? ".profile"}.`;
     expect(pathLines.slice(4, 7)).toEqual(["  For this shell, run:", bashRepair, futureHint]);
     if (id === "T4") {
       expect(pathLines).toHaveLength(8);
@@ -360,6 +385,20 @@ esac
       });
       expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
       expect(repaired.stdout).toBe(`${join(binDir, "openclaw")}\n2026.11.5\n`);
+      const files = pathLines[6]?.match(/~\/\.\w+/g) ?? [];
+      expect(files, result.stdout).toHaveLength(2);
+      for (const file of files) {
+        writeFileSync(join(f.root, file.slice(2)), `${repair}\n`, { flag: "a" });
+      }
+      for (const mode of ["-ic", "-lic"]) {
+        const fresh = spawnSync("/bin/bash", [mode, "command -v openclaw && openclaw --version"], {
+          cwd: f.root,
+          env: { HOME: f.root, PATH: "/usr/bin:/bin", TERM: "dumb" },
+          encoding: "utf8",
+        });
+        expect(fresh.status, fresh.stdout + fresh.stderr).toBe(0);
+        expect(fresh.stdout.endsWith(repaired.stdout), fresh.stdout).toBe(true);
+      }
       const handoff = result.stdout.match(/Run (.+) onboard to finish setup\./)?.[1];
       expect(handoff, result.stdout).toBeTruthy();
       const onboard = runShell(`${handoff} onboard --help`, {

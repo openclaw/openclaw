@@ -23,6 +23,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -58,6 +59,7 @@ it.for([
   "retained-continuation",
   "native-child",
   "exec-completion",
+  "restart-recovery",
 ] as const)("settles only an unreachable parked lifecycle (%s)", (shape) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const cfg = { agents: { entries: { main: {} } } };
@@ -89,6 +91,9 @@ it.for([
         agentId: "main",
         event: { ...event, runId, sessionId: target.sessionId },
       });
+    }
+    if (shape === "restart-recovery") {
+      await patchSessionEntryCore(target, () => ({ resumeAfterRestart: { sourceRunId: runId } }));
     }
     const entry = loadExactSessionEntry(target)!.entry;
     expect(entry.status).toBeUndefined();
@@ -135,6 +140,19 @@ it.for([
       storePath: target.storePath,
     });
     bindSessionRowProjection(context, () => projection);
+    const lockedMethods = new Set(["chat.send"]);
+    const recovered = createDeferredCore();
+    const accessRetry = Object.assign(async () => {}, { settled: Promise.resolve() });
+    const deferred = new Map<string, typeof accessRetry | (() => Promise<void>)>([
+      [sessionKey, accessRetry],
+    ]);
+    if (shape === "restart-recovery") {
+      context.unavailableGatewayMethods = lockedMethods;
+      context.agentDatabaseStartup = createAgentDatabaseStartupObservation(
+        new Map(),
+        new AbortController().signal,
+      );
+    }
     const execCompletion =
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
@@ -207,9 +225,27 @@ it.for([
         shape === "pending-child" ||
         shape === "retained-continuation" ||
         shape === "native-child" ||
-        shape === "exec-completion"
+        shape === "exec-completion" ||
+        shape === "restart-recovery"
       ) {
         expect(settled.status).toBeUndefined();
+        if (shape === "restart-recovery") {
+          context.agentDatabaseStartup!.registerInputRecovery("main", {
+            sessions: new Map(),
+            completion: recovered.promise,
+            deferred,
+          });
+          lockedMethods.clear();
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBeUndefined();
+          recovered.resolve();
+          await recovered.promise;
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBeUndefined();
+          deferred.set(sessionKey, async () => {});
+          await clock.advanceBy(60_000);
+          expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
+        }
         if (retained) {
           expect(retained).toBeDefined();
           retained!.release();

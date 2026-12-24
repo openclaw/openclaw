@@ -5,6 +5,7 @@ import {
   CODE_MODE_STORE_CUSTOM_TYPE,
   collectCodeModeStoreWrites,
 } from "../../agents/code-mode-session-store-replay.js";
+import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
 import {
   buildSessionPreviewItems,
   projectSessionDisplayMessage,
@@ -16,7 +17,10 @@ import {
 } from "../../gateway/session-transcript-source-pages.js";
 import { hasInterSessionUserProvenance } from "../../sessions/input-provenance.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
-import { resolveSessionTitleSource } from "../../sessions/session-title-source.js";
+import {
+  resolveSessionTitleSource,
+  SESSION_TITLE_OPENING_MAX_CHARS,
+} from "../../sessions/session-title-source.js";
 import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js";
 import {
   createVisibleAssistantResultEventMatcher,
@@ -232,6 +236,7 @@ function maintenance(
           yield { seq: row.rawSeq, facts };
         }
       })(),
+      "custom-branch",
     );
     if (window.events.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
@@ -433,7 +438,12 @@ export function readSessionActorMemoryHistoryFacts(
       let firstUserMessage: string | null = null;
       for (const { event } of navigation.visibleMessages.slice(0, 100)) {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        const projected = projectSessionDisplayMessage(message);
+        if (message?.excludeFromContext === true) {
+          continue;
+        }
+        const projected = projectSessionDisplayMessage(projectChatWorkContextForDisplay(message), {
+          maxChars: SESSION_TITLE_OPENING_MAX_CHARS,
+        });
         if (
           projected?.role === "user" &&
           (query.input.includeInterSession === true || !hasInterSessionUserProvenance(message))

@@ -24,7 +24,10 @@ import type { ReplyPayload } from "../types.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { executeAgentTurn } from "./agent-runner-execution.js";
 import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js";
-import { buildTerminalAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import {
+  markAgentRunFailureReplyPayload,
+  resolveAgentRunFailure,
+} from "./agent-runner-failure-reply.js";
 import { resolveFollowupCurrentMessageId } from "./agent-runner-utils.js";
 import { resolveTurnCommentaryProgressOwner } from "./commentary-progress-owner.js";
 import { requiresDurableToolResultDelivery } from "./dispatch-from-config.payloads.js";
@@ -66,6 +69,7 @@ function buildFollowupTemplateContext(turn: AdmittedFollowupTurn): TemplateConte
     OriginatingChannel: queued.originatingChannel,
     OriginatingTo: queued.originatingTo,
     To: queued.originatingTo,
+    ChatId: queued.originatingChatId,
     ...(queued.originatingDeliveryTo ? { NativeChannelId: queued.originatingChatId } : {}),
     AccountId: queued.originatingAccountId ?? run.agentAccountId,
     ChatType: queued.originatingChatType ?? run.chatType,
@@ -118,6 +122,7 @@ export async function executeFollowupTurn(params: {
   defaults: FollowupRunnerParams;
   onToolResult: (payload: ReplyPayload) => Promise<void>;
   onCompactionNoticePayload: (payload: ReplyPayload) => Promise<void>;
+  onExecRequestOwnersCaptured?: InternalGetReplyOptions["onExecRequestOwnersCaptured"];
 }): Promise<FollowupExecutionResult> {
   const { turn, defaults } = params;
   const sourceOpts = defaults.opts;
@@ -255,6 +260,7 @@ export async function executeFollowupTurn(params: {
     resolveReplyDelivery: turn.queued.runObservers?.resolveReplyDelivery,
     resolveReplyDeliveryFacts: turn.queued.runObservers?.resolveReplyDeliveryFacts,
     onDeliberateSilentTerminalReply: turn.queued.runObservers?.onDeliberateSilentTerminalReply,
+    onExecRequestOwnersCaptured: params.onExecRequestOwnersCaptured,
     commentaryPayloadsEnabled,
     runId: turn.runId,
     onBlockReply: undefined,
@@ -272,6 +278,7 @@ export async function executeFollowupTurn(params: {
             shouldEmitStructuredProgress(),
     ),
     onNarrationUpdate: wrap(sourceOpts?.onNarrationUpdate),
+    progressCardVisibleInChat: progressAllowed() ? sourceOpts?.progressCardVisibleInChat : false,
     onPlanUpdate: wrapVisibility(sourceOpts?.onPlanUpdate),
     onApprovalEvent: wrapVisibility(sourceOpts?.onApprovalEvent, shouldEmitStructuredProgress),
     onPatchSummary: wrapVisibility(sourceOpts?.onPatchSummary, shouldEmitStructuredProgress),
@@ -516,6 +523,12 @@ export async function executeFollowupTurn(params: {
     if (!accepted || (turn.operation.abortSignal.aborted && !ingressTimedOut)) {
       throw error;
     }
+    const { text, ...notice } = resolveAgentRunFailure({
+      inputProvenance: turn.queued.run.inputProvenance,
+      replyExpectation: resolveFollowupReplyExpectation(turn),
+      isGenericRunnerFailure: true,
+      visibleReplyDelivered,
+    });
     if (
       turn.queued.controllerInput?.retirementRequested === true &&
       (turn.queued.controllerClaim?.custody ?? turn.queued.controllerInput.custody).failure ===
@@ -533,7 +546,7 @@ export async function executeFollowupTurn(params: {
             turn.operation.abortSignal,
             turn.operation,
           ),
-      }).emit("error", error);
+      }).emit("error", error, notice);
     }
     turn.operation.fail("run_failed", error);
     execution = {
@@ -541,10 +554,7 @@ export async function executeFollowupTurn(params: {
       outcome: {
         kind: "rejected",
         ...goalUsage,
-        payload: buildTerminalAgentRunFailureReplyPayload({
-          replyExpectation: terminalReplyExpectation,
-          visibleReplyDelivered,
-        }),
+        payload: markAgentRunFailureReplyPayload({ text }, true),
       },
     };
   }

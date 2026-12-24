@@ -82,6 +82,12 @@ export type ProviderPolicySurface = ProviderModelProfilePolicy & {
 };
 
 export type BundledProviderPolicySurface = ProviderPolicySurface & {
+  supportsNativeAudioInput?: (ctx: {
+    provider: string;
+    modelId: string;
+    api: string;
+    baseUrl?: string;
+  }) => boolean;
   projectRealtimeVoicePublicProjection?: (
     ctx: ProviderProjectRealtimeVoicePublicConfigContext,
   ) => RealtimeVoicePublicProjection | null | undefined;

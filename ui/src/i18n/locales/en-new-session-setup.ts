@@ -33,6 +33,8 @@ const enNewSessionSetup = {
     cloudRuntimeUnsupported: "The {runtime} harness doesn’t support cloud devices.",
     cloudProfileRuntimeUnsupported:
       "The {runtime} runtime can’t use this cloud device. Choose a compatible cloud device or run on this computer.",
+    cloudProfileWorkerInferenceUnsupported:
+      "This cloud device runs models on the worker, which OpenClaw sessions no longer support. Ask an operator to switch it to Gateway inference, or choose another destination if one is available.",
     deviceRuntimeUnsupported: "This harness doesn’t support paired devices.",
     placementStartFailed: runtime.placementStartFailed,
     placementCreateFailed:
@@ -96,7 +98,7 @@ const enNewSessionSetup = {
     offlineFor: "Offline for {duration}",
     lastSeen: "Last seen {time}",
     nodeUpdateRequired:
-      "Update this device: run {updateCommand}, then reconnect. For a headless device, run {restartCommand}.",
+      "Update this device: stop its node, run {updateCommand}, then start the node again.",
     nodeCommandPendingApproval:
       "Ask an admin to approve the pending command request, or pick another device.",
     nodeCommandUndeclared:
@@ -157,7 +159,6 @@ const enNewSessionSetup = {
     nativeHostsUnavailable:
       "No devices are listed for this CLI. Install it on the Gateway host or connect a device with CLI access, then reconnect to the Gateway.",
     nativeTerminalPrompt: "What should the CLI agent do first? (optional)",
-    terminalNodeFolder: "Existing absolute folder on this device",
     terminalAttachmentsUnsupported: "Remove any attached files to start in terminal.",
     createOutcomeUnknown:
       "The Gateway changed while this session was starting. Check recent sessions before starting this task again.",
@@ -217,8 +218,17 @@ const enNewSessionSetup = {
     persistentEnvironmentHint: "Reusable device",
     disposableEnvironmentHint: "Disposable device",
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",
-    updateAction: "This device needs an update. Run the following command:",
-    reconnectAction: "Then reconnect the device. For a headless device, run:",
+    updateAction:
+      "This device needs an update. If its node runs as a service, run these in order, the last one even if the update fails:",
+    updateNeeded: "This device needs an update.",
+    updateOlder: "This device runs an older OpenClaw version than the Gateway.",
+    updateDevice: "Update",
+    updatePreparing: "Preparing the update…",
+    updateWaiting: "Waiting for active work on this device to finish…",
+    updateRestarting: "Restarting into {version}…",
+    updateFailed: "Update failed: {reason}",
+    updateDone: "Updated to {version}",
+    reconnectAction: "Installed with npx, running in a terminal, or using the OpenClaw app?",
     runsOnGateway: "Runs on this computer",
     autoDeviceHint: "Chooses the least-busy connected device",
     autoDeviceHintEligible: "Chooses the first eligible connected device",

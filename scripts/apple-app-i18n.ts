@@ -5,6 +5,7 @@ import { decodeXml } from "../src/shared/xml.ts";
 import { selectDeterministicTranslation } from "./android-app-i18n.ts";
 import { compareAscii as compareCodeUnits } from "./lib/canonical-json.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -566,14 +567,33 @@ function buildAppleCatalog(
   };
 }
 
+function isIosCatalogEntry(entry: NativeI18nInventoryEntry): boolean {
+  return isAppleCatalogEntry(entry, IOS_SOURCE_PREFIXES, IOS_CATALOG_EXCLUSIONS);
+}
+
+function isMacosCatalogEntry(entry: NativeI18nInventoryEntry): boolean {
+  return isAppleCatalogEntry(entry, MACOS_SOURCE_PREFIXES, MACOS_CATALOG_EXCLUSIONS);
+}
+
+export function usesAppleTranslation(entry: NativeI18nInventoryEntry): boolean {
+  return (
+    isIosCatalogEntry(entry) ||
+    isMacosCatalogEntry(entry) ||
+    entry.sites.some(
+      (site) =>
+        site.kind === "plist-string" &&
+        (site.path === MACOS_INFO_PLIST_PATH ||
+          IOS_INFO_PLIST_TARGETS.some((target) => site.path === target.sourcePath)),
+    )
+  );
+}
+
 export function buildIosCatalog(
   existingCatalog: Catalog,
   nativeSource: readonly NativeI18nInventoryEntry[],
   translations: readonly NativeTranslationArtifact[],
 ): AppleCatalogBuild {
-  return buildAppleCatalog(existingCatalog, nativeSource, translations, (entry) =>
-    isAppleCatalogEntry(entry, IOS_SOURCE_PREFIXES, IOS_CATALOG_EXCLUSIONS),
-  );
+  return buildAppleCatalog(existingCatalog, nativeSource, translations, isIosCatalogEntry);
 }
 
 export function buildMacosCatalog(
@@ -581,9 +601,7 @@ export function buildMacosCatalog(
   nativeSource: readonly NativeI18nInventoryEntry[],
   translations: readonly NativeTranslationArtifact[],
 ): AppleCatalogBuild {
-  return buildAppleCatalog(existingCatalog, nativeSource, translations, (entry) =>
-    isAppleCatalogEntry(entry, MACOS_SOURCE_PREFIXES, MACOS_CATALOG_EXCLUSIONS),
-  );
+  return buildAppleCatalog(existingCatalog, nativeSource, translations, isMacosCatalogEntry);
 }
 
 async function listSwiftFiles(directory: string): Promise<string[]> {
@@ -659,7 +677,10 @@ async function readNativeTranslations(): Promise<NativeTranslationArtifact[]> {
           `native Apple translation artifact ${locale} declares locale ${artifact.locale}`,
         );
       }
-      return artifact;
+      return {
+        ...artifact,
+        translations: expandNativeTranslations(locale, artifact.version, artifact.translations),
+      };
     }),
   );
 }

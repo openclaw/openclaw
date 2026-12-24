@@ -269,6 +269,7 @@ export function resolveMessageToolDefinitionContext(
 export function resolveMessageToolScheduledAccountScope(
   suppliedPolicy?: ScheduledToolPolicyContext,
   entry?: SessionEntry,
+  scheduledDiscordRead?: () => boolean | undefined,
 ) {
   const continuation = entry?.cronRunContinuation;
   const policy =
@@ -282,10 +283,7 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
-  const dashboard = isDashboardDiscordRead(
-    policy,
-    parseAgentSessionKey(policy.ownerSessionKey)?.rest.startsWith("dashboard:") === true,
-  );
+  const dashboard = scheduledDiscordRead?.() ?? isDashboardDiscordRead(policy);
   const scope = {
     accountId: policy.ownerAccountId,
     ...(dashboard ? { discoverDiscordRead: true } : {}),
@@ -411,6 +409,10 @@ function buildMessageActionDiscoveryInput(
     senderIsOwner: params.senderIsOwner,
     preparedMessageToolCatalog: params.preparedMessageToolCatalog,
   };
+}
+
+function clawHubOffer(channel: string | undefined) {
+  return channel === INTERNAL_MESSAGE_CHANNEL ? "cards" : channel ? "links" : undefined;
 }
 
 function resolveMessageToolDiscoveryChannels(params: MessageToolDiscoveryParams) {
@@ -608,8 +610,7 @@ function* buildMessageToolSchemaSteps(
       : undefined,
   });
   return buildMessageToolSchemaFromActions(schemaActions, {
-    includeClawHub:
-      normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
+    clawHub: clawHubOffer(normalizeMessageChannel(params.currentChannelProvider)),
     includePresentation,
     includeDeliveryPin,
     includeBestEffort,

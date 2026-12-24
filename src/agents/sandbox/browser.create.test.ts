@@ -86,7 +86,8 @@ async function createProfilesMock() {
 }
 
 const scopeKey = "session:test";
-let BROWSER_BRIDGES: Map<string, unknown>;
+let BROWSER_BRIDGES: Map<string | DisposableStack, unknown>;
+let stopCachedBrowserBridgesForContainer: typeof import("./browser-bridges.js").stopCachedBrowserBridgesForContainer;
 let ensureSandboxBrowser: typeof import("./browser.js").ensureSandboxBrowser;
 let prepareSandboxMountPlan: typeof import("./mount-plan.js").prepareSandboxMountPlan;
 let capturedDockerCreateEnvEntries: string[] | undefined;
@@ -113,7 +114,8 @@ beforeAll(async () => {
   vi.doMock("../../runtime.js", () => ({ defaultRuntime: runtimeMocks }));
   vi.doMock("../../plugin-sdk/browser-profiles.js", createProfilesMock);
   ({ prepareSandboxMountPlan } = await import("./mount-plan.js"));
-  ({ BROWSER_BRIDGES } = await import("./browser-bridges.js"));
+  ({ BROWSER_BRIDGES, stopCachedBrowserBridgesForContainer } =
+    await import("./browser-bridges.js"));
   ({ ensureSandboxBrowser } = await import("./browser.js"));
 });
 
@@ -224,7 +226,7 @@ function seedExistingBrowser(
   dockerMocks.dockerContainerState.mockResolvedValue({ exists: true, running: true });
   dockerMocks.readDockerContainerEnvVar.mockResolvedValue(token);
   dockerMocks.readDockerContainerLabel.mockResolvedValue(hash);
-  const bridge = { containerName: browserName, bridge: { server: { listening: true } } };
+  const bridge = { scopeKey, containerName: browserName, bridge: { server: { listening: true } } };
   if (cached) {
     BROWSER_BRIDGES.set(scopeKey, bridge);
   }
@@ -840,22 +842,54 @@ describe("sandbox browser lifecycle", () => {
     expect(entered).toHaveBeenCalledTimes(2);
   });
 
-  it.each([true, false])("replaces guarded restart callbacks (managed=%s)", async (managed) => {
-    let firstCurrent = true;
-    const assertCurrent = () => {
-      if (!firstCurrent) {
-        throw new Error("first turn closed");
-      }
-    };
-    await ensureTestSandboxBrowser(custody(managed, assertCurrent));
-    reuseCreatedBrowser();
-    firstCurrent = false;
-    await ensureTestSandboxBrowser(custody(managed, () => {}));
-    expect(stopBrowserBridgeServer).toHaveBeenCalledOnce();
-    expect(startBrowserBridgeServer).toHaveBeenCalledTimes(2);
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
-    await attach(1);
-  });
+  it.each([true, false])(
+    "retains active bridges and retires finished turns (managed=%s)",
+    async (managed) => {
+      using first = new DisposableStack();
+      using second = new DisposableStack();
+      using third = new DisposableStack();
+      let firstCurrent = true;
+      const assertCurrent = () => {
+        if (!firstCurrent) {
+          throw new Error("first turn closed");
+        }
+      };
+      await ensureTestSandboxBrowser({ ...custody(managed, assertCurrent), lifetime: first });
+      reuseCreatedBrowser();
+      await ensureTestSandboxBrowser({ ...custody(managed, () => {}), lifetime: second });
+      expect(stopBrowserBridgeServer).not.toHaveBeenCalled();
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+      await attach(0);
+      await attach(1);
+
+      first.dispose();
+      firstCurrent = false;
+      const nextConfig = buildConfig(false);
+      nextConfig.browser.containerPrefix = "renamed-";
+      const nextBrowser = await ensureTestSandboxBrowser({
+        ...custody(managed, () => {}),
+        lifetime: third,
+        cfg: nextConfig,
+      });
+      const firstBridge = await expectDefined(
+        startBrowserBridgeServer.mock.results[0],
+        "first browser bridge",
+      ).value;
+      expect(stopBrowserBridgeServer).toHaveBeenCalledExactlyOnceWith(firstBridge.server);
+      await expect(attach(0)).rejects.toThrow("first turn closed");
+      await attach(1);
+      await attach(2);
+      expect(BROWSER_BRIDGES.size).toBe(2);
+
+      await stopCachedBrowserBridgesForContainer(browserName);
+      expect(BROWSER_BRIDGES.size).toBe(1);
+      await stopCachedBrowserBridgesForContainer(
+        expectDefined(nextBrowser, "next browser").containerName,
+      );
+      expect(BROWSER_BRIDGES.size).toBe(0);
+      expect(stopBrowserBridgeServer).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it("awaits durable custody before allocation even when startup fails", async () => {
     dockerMocks.readDockerPort.mockResolvedValue(null);

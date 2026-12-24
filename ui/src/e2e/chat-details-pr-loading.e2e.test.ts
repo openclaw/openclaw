@@ -318,6 +318,7 @@ suite.define(() => {
           const pane = document.querySelector(".chat-pane-cache__pane--active");
           await Reflect.get(pane!, "sessionSnapshotStore").flush();
         });
+        await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
         const module = await holdModuleResponse(
           page,
           controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
@@ -345,6 +346,7 @@ suite.define(() => {
             message: "History is temporarily unavailable",
           });
         } else {
+          await gateway.deferNext("artifacts.list", { messageRole: "assistant" });
           await gateway.resolveDeferred("chat.startup");
         }
         await gateway.waitForRequest("artifacts.list", { match: { messageRole: "assistant" } });
@@ -362,6 +364,9 @@ suite.define(() => {
           .getByRole("paragraph")
           .filter({ hasText: "The review notes were updated." })
           .waitFor();
+        if (!historyError) {
+          await gateway.resolveDeferred("artifacts.list");
+        }
         await nextPaint(page);
         expect(
           await gateway.getRequests("artifacts.list", { messageRole: "assistant" }),

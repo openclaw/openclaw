@@ -147,6 +147,14 @@ export function createAgentTurnService(
       },
       bindDedupeSessionTarget: dedupeLifecycle.bindSessionTarget,
       clearDedupe: dedupeLifecycle.clearUnaccepted,
+      authorizeSession: (loaded) =>
+        authorizeAgentTurnSession({
+          cfg: loaded.cfg,
+          principal,
+          sessionKey: loaded.canonicalKey,
+          agentId: loaded.agentId,
+          entry: loaded.entry,
+        }),
       assertCurrent: assertRequestCurrent,
     }).catch((error: unknown) => {
       dedupeLifecycle.clearUnaccepted();

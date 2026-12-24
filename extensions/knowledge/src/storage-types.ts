@@ -13,11 +13,7 @@ export const canonical = (x: unknown): string =>
       : v,
   );
 export const scopeKey = (scope: Scope) =>
-  scope.visibility === "space"
-    ? `spaces/${scope.spaceId}`
-    : scope.visibility === "conversation"
-      ? `conversations/${scope.sessionId}`
-      : "private";
+  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
 export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",
@@ -118,6 +114,25 @@ export function decodeClaimPlan(serialized: string, members: string[]): Plan {
   return { ...group, record: records[0]!, records, members };
 }
 export type JournalPlan = Plan | DuplicateRememberPlan | ClaimMemberPlan;
+export function isSingleRecordUpdate(
+  plan: JournalPlan,
+  receipt: Pick<Receipt, "operation" | "items">,
+): plan is Plan {
+  return (
+    !("bulk" in plan) &&
+    !("duplicateOnly" in plan) &&
+    !plan.members &&
+    !plan.restored &&
+    !plan.rememberPlan &&
+    !plan.memoryImportRows &&
+    !plan.source &&
+    !plan.conversationWindow &&
+    plan.changes.length === 2 &&
+    plan.records?.length === 1 &&
+    !receipt.operation &&
+    !receipt.items
+  );
+}
 export type Row = {
   scope: string;
   request: string;

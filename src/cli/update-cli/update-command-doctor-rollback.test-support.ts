@@ -244,10 +244,11 @@ export function registerDoctorRestorationRollbackTests(
           }),
         );
       } else {
-        expect(failure?.result.steps.flatMap((step) => step.failureFacts ?? [])).toEqual([
-          ...facts,
-          { check: "update", code: "update-failed" },
-        ]);
+        expect(failure?.result).toMatchObject({
+          status: "error",
+          reason: transport === "child-result" ? "post-core-update-failed" : "post-update-failed",
+        });
+        expect(failure?.result.steps.flatMap((step) => step.failureFacts ?? [])).toEqual(facts);
       }
       const recorded = getUpdateRun(run.runId, { env });
       expect(recorded?.status).toBe("rolled-back");
@@ -269,7 +270,9 @@ export function registerDoctorRestorationRollbackTests(
       } else {
         expect(recorded.steps).toContainEqual(
           expect.objectContaining({
-            failureFacts: expect.arrayContaining(facts),
+            step: "post-update verification",
+            status: "failed",
+            failureFacts: facts,
           }),
         );
       }

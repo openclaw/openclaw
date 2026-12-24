@@ -1,4 +1,5 @@
 import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../../../packages/gateway-protocol/src/session-limits.js";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { isGatewayMethodAdvertised } from "./gateway-methods.ts";
 import { createGatewaySetSyncLifecycle } from "./gateway-set-sync-lifecycle.ts";
@@ -22,6 +23,7 @@ export function sessionViewerPresenceForGateway(
   }
   const watchedByOwner = new Map<object, Set<string>>();
   let knownClient = gateway.snapshot.client;
+  let pending: Promise<boolean> | undefined;
   const isActive = () => watchedByOwner.size > 0;
 
   const visibleSessionKeys = (): string[] => {
@@ -63,6 +65,21 @@ export function sessionViewerPresenceForGateway(
       lifecycle.clearRequest();
       if (!isActive()) {
         lifecycle.detach();
+      }
+      return;
+    }
+    const reply = pendingReconnectReply(client);
+    if (reply && isActive() && lifecycle.requestHello !== snapshot.hello) {
+      if (pending !== reply) {
+        pending = reply;
+        void reply.then((resume) => {
+          if (pending === reply) {
+            pending = undefined;
+            if (resume && gateway.snapshot.hello === snapshot.hello) {
+              lifecycle.schedule();
+            }
+          }
+        });
       }
       return;
     }

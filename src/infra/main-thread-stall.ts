@@ -33,20 +33,53 @@ type TaskObserver = {
   currentName(): string | undefined;
   stop(): void;
 };
-type MainThreadTaskState = { observer?: TaskObserver; context: AsyncLocalStorage<string> };
+type TaskStep = { name: string | undefined; outer: TaskScope | undefined };
+type TaskScope = string | TaskStep;
+type MainThreadTaskState = { observer?: TaskObserver; context: AsyncLocalStorage<TaskScope> };
 
 const taskState = resolveGlobalSingleton<MainThreadTaskState>(
   Symbol.for("openclaw.mainThreadTask"),
-  () => ({ context: new AsyncLocalStorage<string>() }),
+  () => ({ context: new AsyncLocalStorage<TaskScope>() }),
 );
 
+/** Skips ended steps, so work that outlives a step falls back to the scope still running around it. */
+function currentTaskScope(): TaskScope | undefined {
+  let scope = taskState.context.getStore();
+  while (typeof scope === "object" && scope.name === undefined) {
+    scope = scope.outer;
+  }
+  return scope;
+}
+
+function currentTaskScopeName(): string | undefined {
+  const scope = currentTaskScope();
+  return typeof scope === "object" ? scope.name : scope;
+}
+
 export function getMainThreadTaskName(): string | undefined {
-  return taskState.observer?.currentName() ?? taskState.context.getStore();
+  return taskState.observer?.currentName() ?? currentTaskScopeName();
 }
 
 export function runWithMainThreadTask<T>(name: string, run: () => T, phase?: string | null): T {
   const observer = taskState.observer;
   return observer ? observer.run(name, run, phase) : run();
+}
+
+/** Like runWithMainThreadTask, but the name ends with the step instead of following work it leaves running. */
+export async function runWithMainThreadTaskStep<T>(
+  name: string,
+  run: () => Promise<T> | T,
+): Promise<T> {
+  const observer = taskState.observer;
+  if (!observer) {
+    return await run();
+  }
+  const step: TaskStep = { name, outer: currentTaskScope() };
+  try {
+    return await observer.run(name, () => runWithAsyncStore(taskState.context, step, run), null);
+  } finally {
+    step.name = undefined;
+  }
 }
 
 export function createMainThreadStallMonitor(now: () => number = () => performance.now()) {
@@ -229,7 +262,7 @@ export function createMainThreadStallMonitor(now: () => number = () => performan
   const continuations = {
     before(promise: Promise<unknown>) {
       promiseContinuations++;
-      const name = taskState.context.getStore();
+      const name = currentTaskScopeName();
       if (!active && name !== undefined) {
         resumedPromise = promise;
         begin(name, now());

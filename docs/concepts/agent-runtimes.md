@@ -1,5 +1,5 @@
 ---
-summary: "How OpenClaw separates model providers, models, channels, and agent runtimes"
+summary: "Choose what runs your agent's turns: the built-in OpenClaw runtime, Codex, Claude CLI, Copilot, or Muse"
 title: "Agent runtimes"
 read_when:
   - You are choosing between OpenClaw, Codex, ACP, or another native agent runtime
@@ -7,63 +7,41 @@ read_when:
   - You are documenting support parity for a native harness
 ---
 
-An **agent runtime** owns one prepared model loop: it receives the prompt,
-drives model output, handles native tool calls, and returns the finished turn
-to OpenClaw.
+An **agent runtime** runs the model loop for a turn: it sends the prompt, handles
+tool calls, and returns the finished answer to OpenClaw.
 
-Runtimes are easy to confuse with providers because both show up near model
-configuration. They are different layers:
+It is easy to confuse with the provider or the model. They are separate choices:
 
-| Layer         | Examples                                             | Meaning                                                             |
-| ------------- | ---------------------------------------------------- | ------------------------------------------------------------------- |
-| Provider      | `anthropic`, `github-copilot`, `openai`              | How OpenClaw authenticates, discovers models, and names model refs. |
-| Model         | `claude-opus-4-6`, `gpt-6-astra`                     | The model selected for the agent turn.                              |
-| Agent runtime | `claude-cli`, `codex`, `copilot`, `muse`, `openclaw` | The low-level loop or backend that executes the prepared turn.      |
-| Channel       | Discord, Slack, Telegram, WhatsApp                   | Where messages enter and leave OpenClaw.                            |
+| Layer         | Examples                                             | Meaning                                              |
+| ------------- | ---------------------------------------------------- | ---------------------------------------------------- |
+| Provider      | `anthropic`, `github-copilot`, `openai`              | How OpenClaw signs in, finds models, and names them. |
+| Model         | `claude-opus-4-6`, `gpt-6-astra`                     | The model selected for the turn.                     |
+| Agent runtime | `claude-cli`, `codex`, `copilot`, `muse`, `openclaw` | What runs the turn.                                  |
+| Channel       | Discord, Slack, Telegram, WhatsApp                   | Where messages enter and leave OpenClaw.             |
 
-A **harness** is the implementation that provides an agent runtime (code
-term). For example, the bundled Codex harness implements the `codex` runtime.
-Public config uses `agentRuntime.id` on provider or model entries; whole-agent
-runtime keys are legacy and ignored. `openclaw doctor --fix` removes old
-whole-agent runtime pins and rewrites legacy runtime model refs to standard
-provider/model refs plus model-scoped runtime policy where needed.
+There are two kinds of runtime:
 
-Two runtime families:
-
-- **Embedded harnesses** run inside OpenClaw's prepared agent loop: the
-  built-in `openclaw` runtime, plus registered plugin harnesses such as
-  `codex`, `copilot`, and `muse`.
-- **CLI backends** run a local CLI process while keeping the model ref
-  in its standard form. For example, `anthropic/claude-opus-5` with a model-scoped
-  `agentRuntime.id: "claude-cli"` means "select the Anthropic model, execute
-  through Claude CLI." `claude-cli` is not an embedded harness id and must not
-  be passed to AgentHarness selection.
-
-The `copilot` harness is a separate, opt-in external plugin harness for the
-GitHub Copilot CLI; see [GitHub Copilot agent runtime](/plugins/copilot) for
-the user-facing decision between PI, Codex, and GitHub Copilot agent runtime.
+- **Embedded harnesses** run inside OpenClaw's agent loop: the built-in
+  `openclaw` runtime, and plugins such as `codex`, `copilot`, and `muse`.
+- **CLI backends** run a local CLI process, such as `claude-cli`. The model ref
+  stays the same. For example, `anthropic/claude-opus-5` with
+  `agentRuntime.id: "claude-cli"` runs that Anthropic model through Claude CLI.
 
 ## Codex surfaces
 
-Several surfaces share the Codex name:
+Several features share the Codex name:
 
-| Surface                                          | OpenClaw name/config                 | What it does                                                                                                   |
-| ------------------------------------------------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| Native Codex app-server runtime                  | `openai/*` model refs                | Runs OpenAI embedded agent turns through Codex app-server. This is the usual ChatGPT/Codex subscription setup. |
-| Codex OAuth auth profiles                        | `openai` OAuth profiles              | Stores ChatGPT/Codex subscription auth that the Codex app-server harness consumes.                             |
-| Codex ACP adapter                                | `runtime: "acp"`, `agentId: "codex"` | Runs Codex through the external ACP/acpx control plane. Use only when ACP/acpx is explicitly asked for.        |
-| Native Codex chat-control command set            | `/codex ...`                         | Binds, resumes, steers, stops, and inspects Codex app-server threads from chat.                                |
-| OpenAI Platform API route for non-agent surfaces | `openai/*` plus API-key auth         | Direct OpenAI APIs such as images, embeddings, speech, and realtime.                                           |
+| You want...                                                                   | Use...                                                                                            |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| OpenAI agent turns through Codex, the usual subscription setup                | `openai/*` model refs with the `codex` plugin                                                     |
+| Sign-in with a ChatGPT or Codex subscription                                  | An `openai` OAuth profile                                                                         |
+| To bind, resume, steer, or stop Codex threads from chat                       | `/codex bind`, `/codex threads`, `/codex resume`, `/codex steer`, `/codex stop`                   |
+| An OpenAI model on the built-in runtime                                       | `openai/<model>` with `agentRuntime.id: "openclaw"`. This also works with a subscription sign-in. |
+| Codex through the external ACP adapter                                        | `runtime: "acp"`, `agentId: "codex"`. Only when you specifically want ACP.                        |
+| Claude Code, Cursor, Droid, Gemini CLI, OpenCode, or another external harness | [ACP](/tools/acp-agents)                                                                          |
+| OpenAI images, embeddings, speech, or realtime                                | `openai/*` with API-key auth                                                                      |
 
-These surfaces are intentionally independent. Enabling the `codex` plugin
-makes native app-server features available; `openclaw doctor --fix` owns
-legacy Codex route repair and stale session pin cleanup. Automatic Codex
-selection requires a compatible effective route: an exact official HTTPS
-Platform Responses or ChatGPT Responses endpoint without authored request
-overrides. The `openai/*` prefix alone does not select Codex.
-
-The common ChatGPT/Codex subscription setup uses Codex OAuth for auth, but
-keeps the model ref as `openai/*` and selects the `codex` runtime:
+For the subscription setup, only the model ref is needed:
 
 ```json5
 {
@@ -75,134 +53,74 @@ keeps the model ref as `openai/*` and selects the `codex` runtime:
 }
 ```
 
-That means OpenClaw selects an OpenAI model ref, then asks the Codex
-app-server runtime to run the embedded agent turn. It does not mean "use API
-billing," and it does not mean the channel, model provider catalog, or
-OpenClaw session store becomes Codex.
+This does not switch you to API billing.
 
-When the bundled `codex` plugin is enabled, use the native `/codex` command
-surface (`/codex bind`, `/codex threads`, `/codex resume`, `/codex steer`,
-`/codex stop`) for natural-language Codex control instead of ACP. Use ACP for
-Codex only when the user explicitly asks for ACP/acpx or is testing the ACP
-adapter path. Claude Code, Gemini CLI, OpenCode, Cursor, and similar external
-harnesses still use ACP.
+Older `codex-cli/*` and other legacy Codex model refs need
+`openclaw doctor --fix`, which rewrites them to `openai/*` on the Codex runtime.
 
-Decision tree:
-
-1. **Codex bind/control/thread/resume/steer/stop** -> native `/codex` command surface when the bundled `codex` plugin is enabled.
-2. **Codex as the embedded runtime** or the normal subscription-backed Codex agent experience -> `openai/<model>`.
-3. **OpenClaw explicitly chosen for an OpenAI model** -> keep the model ref as `openai/<model>` and set provider/model runtime policy to `agentRuntime.id: "openclaw"`. A selected `openai` OAuth profile is routed internally through OpenClaw's Codex-auth transport.
-4. **Legacy Codex model refs in config** -> repair with `openclaw doctor --fix` to `openai/<model>`; doctor keeps the Codex auth route by adding provider/model-scoped `agentRuntime.id: "codex"` where the old model ref implied it. Legacy **`codex-cli/*`** model refs repair to the same `openai/<model>` Codex app-server route; The bundled Codex CLI backend was removed in v2026.5.14.
-5. **ACP, acpx, or Codex ACP adapter explicitly requested** -> `runtime: "acp"` and `agentId: "codex"`.
-6. **Claude Code, Gemini CLI, OpenCode, Cursor, Droid, or another external harness** -> ACP/acpx, not the native sub-agent runtime.
-
-| You mean...                             | Use...                                       |
-| --------------------------------------- | -------------------------------------------- |
-| Codex app-server chat/thread control    | `/codex ...` from the bundled `codex` plugin |
-| Codex app-server embedded agent runtime | `openai/*` agent model refs                  |
-| OpenAI Codex OAuth                      | `openai` OAuth profiles                      |
-| Claude Code or other external harness   | ACP/acpx                                     |
-
-For the OpenAI-family prefix split, see [OpenAI](/providers/openai) and
-[Model providers](/concepts/model-providers). For the Codex runtime support
-contract, see [Codex harness runtime](/plugins/codex-harness-runtime#v1-support-contract).
+See [OpenAI](/providers/openai) and [Model providers](/concepts/model-providers)
+for model refs, and the
+[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract#v1-support-contract)
+for what Codex supports.
 
 ## Runtime ownership
 
-Different runtimes own different amounts of the loop:
+Runtimes handle different parts of a turn:
 
-| Surface                     | OpenClaw embedded                              | Codex app-server                                                            |
-| --------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------- |
-| Model loop owner            | OpenClaw, through the OpenClaw embedded runner | Codex app-server                                                            |
-| Primary thread state        | OpenClaw transcript                            | Codex thread, plus OpenClaw transcript mirror                               |
-| OpenClaw dynamic tools      | Native OpenClaw tool loop                      | Bridged through the Codex adapter                                           |
-| Native shell and file tools | OpenClaw path                                  | Codex-native tools, bridged through native hooks where supported            |
-| Context engine              | Native OpenClaw context assembly               | OpenClaw projects assembled context into the Codex turn                     |
-| Compaction                  | OpenClaw or selected context engine            | Codex-native compaction, with OpenClaw notifications and mirror maintenance |
-| Channel delivery            | OpenClaw                                       | OpenClaw                                                                    |
+| Surface                     | OpenClaw embedded                   | Codex app-server                                      |
+| --------------------------- | ----------------------------------- | ----------------------------------------------------- |
+| Model loop                  | OpenClaw                            | Codex app-server                                      |
+| Main thread history         | OpenClaw transcript                 | Codex thread, copied to the OpenClaw transcript       |
+| OpenClaw tools              | OpenClaw                            | Available through the Codex adapter                   |
+| Native shell and file tools | OpenClaw                            | Codex tools, with OpenClaw hooks where supported      |
+| Context engine              | OpenClaw                            | OpenClaw adds the assembled context to the Codex turn |
+| Compaction                  | OpenClaw or selected context engine | Codex                                                 |
+| Channel delivery            | OpenClaw                            | OpenClaw                                              |
 
-Design rule: if OpenClaw owns the surface, it can provide normal plugin hook
-behavior. If the native runtime owns the surface, OpenClaw needs runtime
-events or native hooks. If the native runtime owns primary thread state,
-OpenClaw mirrors and projects context rather than rewriting unsupported
-internals.
-
-A **locked concrete model chat** still uses normal model discovery, credential
-selection, and its configured request transport. The lock prevents model
-changes; it does not hand model or authentication ownership to a native
-runtime. Responses parameters and other authored request settings remain part
-of the concrete request. The selected runtime must support them or declare a
-lossless fallback before execution.
-
-A **bound native session** can instead retain its native model and, separately,
-its native connection's authentication. OpenClaw verifies that ownership against
-the exact pinned harness and its private binding, not a previous usage report.
-For Codex, native authentication belongs only to the separate supervision
-connection; preserving a native model on a managed connection still uses host
-auth preparation. Native-auth connections keep their own connection policy and
-do not receive a forwarded host profile. They reject explicit per-run provider
-stream parameters rather than silently dropping them. Use a concrete model chat
-when you need to apply those parameters.
-
-When a native model still uses host authentication, its actual provider/model
-pair controls credential and request preparation, not the outer default. An
-explicit auth profile remains locked. If resume changes that pair after credentials
-were prepared, the turn stops before inference and preserves the newly observed
-native state; it does not retry with stale credentials or replace the thread.
-
-Session rows and events use the native owner's known model pair. A pending native
-branch can show a configured placeholder until its first turn selects a model.
-For native-auth sessions, chat metadata removes the unrelated host-credential gate
-from that rendered row without claiming native credentials are ready. Global model
-availability and concrete-model chats keep their normal host-auth checks. The native
-selection also remains separate from a final response's billing model, including
-when a host finalizer supplies the last answer.
+A chat bound to a native Codex session can use that session's own model and
+sign-in. If it uses native sign-in, it rejects per-run provider parameters. Use an
+ordinary model chat when you need those parameters.
 
 ## Runtime selection
 
-OpenClaw resolves an embedded runtime after provider and model resolution, in
-this order:
+OpenClaw checks these in order:
 
-1. **Model-scoped runtime policy** wins. This lives in a configured provider
-   model entry, or in `agents.defaults.models["provider/model"].agentRuntime`
-   / `agents.entries.*.models["provider/model"].agentRuntime`. A provider
-   wildcard such as `agents.defaults.models["vllm/*"].agentRuntime` applies
-   after exact model policy, so dynamically discovered provider models can
-   share one runtime without overriding exact per-model exceptions.
-2. **Provider-scoped runtime policy**: `models.providers.<provider>.agentRuntime`.
-3. **`auto` mode**: registered plugin runtimes can claim supported provider/model pairs.
-4. If nothing claims the turn in `auto` mode, OpenClaw falls back to
-   `openclaw` as the compatibility runtime. Use an explicit runtime id when
-   the run must be strict.
+1. **Model setting**: `agentRuntime` on a provider model entry, or in
+   `agents.defaults.models["provider/model"]` or
+   `agents.entries.*.models["provider/model"]`. A wildcard such as
+   `agents.defaults.models["vllm/*"]` applies when no exact model matches.
+2. **Provider setting**: `models.providers.<provider>.agentRuntime`.
+3. **`auto`**: an installed runtime plugin can claim the provider and model.
+4. Otherwise, the built-in `openclaw` runtime.
 
-Historical `agentHarnessId` records which runtime produced the transcript; it
-does not pin the next turn. An explicit trusted `pluginOwnerId` remains the
-session's control owner even after another harness reports usage. A model lock
-on that plugin-owned chat does not turn the observation into a native harness
-pin. Locked native transcripts retain their creating harness, and compatible
-explicit session runtime overrides take precedence over configured policy.
-ACP sessions retain their ACP backend. Legacy whole-agent runtime config and
-`OPENCLAW_AGENT_RUNTIME` are ignored; use `openclaw doctor --fix` to remove stale
-config and repair legacy model refs.
+An explicit session runtime override takes precedence over these settings.
+Whole-agent runtime settings and `OPENCLAW_AGENT_RUNTIME` are ignored. Run
+`openclaw doctor --fix` to remove them.
 
-Explicit provider/model plugin runtimes refuse to run when the harness is missing
-or cannot support the route or authentication. There is one selection-time
-exception: a harness may declare that OpenClaw can reproduce the exact request.
-Codex uses this fallback for authored request overrides such as headers, request
-parameters, timeouts, or payload compatibility switches. It preserves those
-settings instead of silently dropping them. Once a harness starts executing,
-its failures are not replayed through another runtime.
+If you name a plugin runtime that is not installed or does not support the model
+or sign-in, the turn fails. OpenClaw does not switch runtimes after one has
+started.
 
-Affirmative `compat.supportsReasoningEffort: true` and a
-`compat.supportedReasoningEfforts` list containing only `none`, `minimal`,
-`low`, `medium`, `high`, `xhigh`, `max`, or `ultra`, with at least one effort
-other than `none`, describe native reasoning capabilities; they do not opt an
-otherwise compatible route out of Codex. Disabling reasoning (including a list
-of only `none`), custom effort labels, and other compatibility switches
-remain request behavior. Model-level runtime controls such as `fastMode` and
-`thinking` also preserve native selection when their values are valid.
+### OpenAI models
 
-CLI backend aliases differ from embedded harness ids. Preferred Claude CLI form:
+With the `codex` plugin enabled, `auto` uses Codex for OpenAI's official Platform
+Responses and ChatGPT Responses endpoints. These stay on the built-in runtime:
+
+- custom endpoints
+- Completions adapters
+- models with custom headers, request parameters, timeouts, or payload
+  compatibility settings
+
+If you select `codex` explicitly for a model with custom request settings, it
+still runs on the built-in runtime, so those settings are not lost.
+
+Valid `fastMode` and `thinking` settings do not prevent Codex. Neither do
+`compat.supportsReasoningEffort: true` or a `compat.supportedReasoningEfforts`
+list of standard levels (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+`max`, `ultra`) with at least one other than `none`. Turning reasoning off, or
+using custom effort names, keeps the model on the built-in runtime.
+
+### Claude CLI
 
 ```json5
 {
@@ -219,39 +137,15 @@ CLI backend aliases differ from embedded harness ids. Preferred Claude CLI form:
 }
 ```
 
-Legacy refs such as `claude-cli/claude-opus-4-7` are accepted as compatibility
-input, but new config should keep the provider/model in its standard form and put the
-execution backend in provider/model runtime policy. Run `openclaw doctor --fix`
-to rewrite persisted legacy model selections, model-map keys, and explicit
-`modelPolicy.allow` entries to that standard shape. Doctor keeps the legacy
-refs, with a warning, when config already routes models of the standard provider
-to a different runtime (for example `anthropic/claude-opus-5` pinned to
-`openclaw` next to `claude-cli/claude-opus-5`). Both routes are then in use, and
-a rewrite could silently move one onto the other.
-
-Legacy `codex-cli/*` refs are different: doctor migrates them to `openai/*` so
-they run through the Codex app-server harness instead of preserving a Codex
-CLI backend.
-
-For OpenAI agent models, unset runtime and `auto` can select Codex when the
-provider-owned effective route declares it compatible. Custom endpoints,
-Completions adapters, and authored request overrides stay on OpenClaw rather
-than losing their transport settings. Explicit `agentRuntime.id: "openclaw"`
-also keeps the built-in runtime available; with a selected `openai` OAuth
-profile, it uses OpenClaw's Codex-auth transport while keeping the public model
-ref as `openai/*`. Stale historical producer fields do not pin the next turn
-and can be cleaned with `openclaw doctor --fix`.
-
-If `openclaw doctor` warns that the `codex` plugin is enabled while legacy
-Codex model refs remain in config, treat that as legacy route state and run
-`openclaw doctor --fix` to rewrite it to `openai/*` with the Codex runtime.
+Older refs such as `claude-cli/claude-opus-4-7` still work. Run
+`openclaw doctor --fix` to rewrite them. Doctor leaves them in place, with a
+warning, if you also use the same provider's models on another runtime.
 
 ## GitHub Copilot agent runtime
 
-The external `@openclaw/copilot` plugin registers an opt-in `copilot` runtime
-backed by the GitHub Copilot CLI through `@microsoft/copilot-sdk`. It claims the
-standard subscription `github-copilot` provider and is **never** selected by
-`auto`. Opt in per-model or per-provider via `agentRuntime.id`:
+The external `@openclaw/copilot` plugin adds a `copilot` runtime for the
+`github-copilot` provider. `auto` never selects it, so set it on a model or
+provider:
 
 ```json5
 {
@@ -268,57 +162,40 @@ standard subscription `github-copilot` provider and is **never** selected by
 }
 ```
 
-The plugin manifest declares the harness provider, runtime, CLI session key,
-and auth profile prefix without requiring `openclaw doctor` to load plugin
-code. For configuration, auth, transcript mirroring, compaction, the
-declarative doctor contract, and the broader PI vs Codex vs Copilot SDK
-decision, see [GitHub Copilot agent runtime](/plugins/copilot).
+See [GitHub Copilot agent runtime](/plugins/copilot).
 
 ## Muse Code agent runtime
 
-The external `@openclaw/muse` plugin registers an opt-in `muse` runtime backed
-by the Muse Code CLI for the standard `meta` provider. It is never selected by
-`auto`; set `agentRuntime.id: "muse"` on a `meta/*` model or provider. See
-[Muse Code agent runtime](/plugins/muse).
+The external `@openclaw/muse` plugin adds a `muse` runtime for the `meta`
+provider. `auto` never selects it. Set `agentRuntime.id: "muse"` on a `meta/*`
+model or provider. See [Muse Code agent runtime](/plugins/muse).
 
 ## Compatibility contract
 
-When a runtime is not OpenClaw, its docs should state which OpenClaw surfaces
-it supports:
+If you write a runtime plugin, document how it handles each of these:
 
-| Question                               | Why it matters                                                                                    |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Who owns the model loop?               | Determines where retries, tool continuation, and final answer decisions happen.                   |
-| Who owns primary thread history?       | Determines whether OpenClaw can edit history or only mirror it.                                   |
-| Do OpenClaw dynamic tools work?        | Messaging, sessions, cron, and OpenClaw-owned tools rely on this.                                 |
-| Do dynamic tool hooks work?            | Plugins expect `before_tool_call`, `after_tool_call`, and middleware around OpenClaw-owned tools. |
-| Do native tool hooks work?             | Shell, patch, and runtime-owned tools need native hook support for policy and observation.        |
-| Does the context engine lifecycle run? | Memory and context plugins depend on assemble, ingest, after-turn, and compaction lifecycle.      |
-| What compaction data is exposed?       | Some plugins only need notifications; others need kept/dropped metadata.                          |
-| What is intentionally unsupported?     | Users should not assume OpenClaw equivalence where the native runtime owns more state.            |
+- the model loop, and who keeps the main thread history
+- OpenClaw tools and their hooks
+- native tool hooks
+- the context engine lifecycle
+- compaction data
+- anything it does not support
 
-The Codex runtime support contract is documented in
-[Codex harness runtime](/plugins/codex-harness-runtime#v1-support-contract).
+See [Agent harness plugins](/plugins/sdk-agent-harness).
 
 ## Status labels
 
-Status output can show both `Execution` and `Runtime` labels. Read them as
-diagnostics, not provider names:
+Status output shows a model ref, such as `openai/gpt-6-astra`, and a runtime, such
+as `codex`. A channel label shows where the conversation takes place.
 
-- A model ref such as `openai/gpt-6-astra` is the selected provider/model.
-- A runtime id such as `codex` is the loop executing the turn.
-- A channel label such as Telegram or Discord is where the conversation is happening.
-
-If a run shows an unexpected runtime, inspect the selected provider/model
-runtime policy first. Next-turn runtime metadata includes declared fallback
-when the registered harness can determine it from the configured route. It does
-not check credentials or start a runtime; final route/auth preparation can still
-reject the turn. The completed result records the runtime that actually ran.
+If the runtime is not what you expect, check the model's and provider's
+`agentRuntime` settings first. Status predicts the runtime for the next turn
+without checking credentials. The finished turn records the runtime that ran.
 
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [GitHub Copilot agent runtime](/plugins/copilot)
 - [Muse Code agent runtime](/plugins/muse)
 - [OpenAI](/providers/openai)
@@ -327,4 +204,4 @@ reject the turn. The completed result records the runtime that actually ran.
 - [Models](/concepts/models)
 - [Status](/cli/status)
 - [Code Mode](/tools/code-mode) — an experimental agent-runtime feature with automatic per-model activation
-- [Agent runtime architecture](/agent-runtime-architecture) — code layout, module boundaries, and how the built-in runtime is selected
+- [Agent runtime architecture](https://github.com/openclaw/openclaw/blob/main/contributing/agent-runtime-architecture.md) — code layout, module boundaries, and how the built-in runtime is selected

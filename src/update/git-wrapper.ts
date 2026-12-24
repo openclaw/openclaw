@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { ignoreMissingPath } from "../infra/errno.js";
+import { isMissingPathError } from "../infra/errno.js";
 import { readRegularFile } from "../infra/fs-safe.js";
 import { GIT_RELEASE_LAUNCHER, resolveGitReleasePrefix } from "../infra/git-release-paths.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
@@ -24,19 +24,19 @@ export async function retireStandaloneGitWrapper(params: {
     ...(process.env.PATH ?? "").split(path.delimiter),
   ];
   const pathApi = platform === "win32" ? path.win32 : path;
-  const checkoutRoot = (
-    await fs.stat(path.join(params.previousRoot, ".git")).catch(() => null)
-  )?.isFile()
-    ? await resolveGitReleaseCheckout(
-        params.previousRoot,
-        params.previousRoot,
-        UPDATE_RUNNER_TIMEOUT_MS,
-      )
-    : params.previousRoot;
+  const { previousRoot, replacementRoot } = params;
+  const git = await fs.stat(path.join(previousRoot, ".git")).catch(() => null);
+  const checkoutRoot = git?.isFile()
+    ? await resolveGitReleaseCheckout(previousRoot, previousRoot, UPDATE_RUNNER_TIMEOUT_MS)
+    : previousRoot;
+  const launcher = pathApi.join(
+    replacementRoot ? pathApi.dirname(replacementRoot) : resolveGitReleasePrefix(),
+    GIT_RELEASE_LAUNCHER,
+  );
   const expectedEntries = [
-    pathApi.join(params.previousRoot, "dist", "entry.js"),
+    pathApi.join(previousRoot, "dist", "entry.js"),
     pathApi.join(checkoutRoot, "dist", "entry.js"),
-    pathApi.join(resolveGitReleasePrefix(), GIT_RELEASE_LAUNCHER),
+    launcher,
   ];
   const wrapperPaths = new Set(
     searchDirs.filter(Boolean).map((directory) => path.resolve(directory, wrapperName)),
@@ -46,11 +46,9 @@ export async function retireStandaloneGitWrapper(params: {
     let stat;
     let contents: string;
     try {
-      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
+      stat = await fs.lstat(wrapperPath, { bigint: true });
       if (
-        !stat ||
         !stat.isFile() ||
-        stat.isSymbolicLink() ||
         stat.size > 4096n ||
         (platform !== "win32" && (stat.mode & 0o111n) === 0n)
       ) {
@@ -58,6 +56,9 @@ export async function retireStandaloneGitWrapper(params: {
       }
       contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);
@@ -110,12 +111,11 @@ export async function retireStandaloneGitWrapper(params: {
     }
     params.assertCurrent?.();
     try {
-      if (params.replacementRoot) {
-        const entry = pathApi.join(pathApi.dirname(params.replacementRoot), GIT_RELEASE_LAUNCHER);
+      if (replacementRoot) {
         if (
           windowsEntry !== undefined
-            ? lines.length === 5 && sameWindowsPath(windowsEntry, entry)
-            : execArgs?.[2] === entry
+            ? lines.length === 5 && sameWindowsPath(windowsEntry, launcher)
+            : execArgs?.[2] === launcher
         ) {
           continue;
         }
@@ -123,8 +123,8 @@ export async function retireStandaloneGitWrapper(params: {
         const pad = "x".repeat(Math.max(0, Buffer.byteLength(contents) - head.length - 2));
         const next =
           platform === "win32"
-            ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${entry}" %*\r\n`
-            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(entry)} "$@"\n`;
+            ? `${head}${pad}\r\n${WINDOWS_WRAPPER_EXIT}\r\n:run\r\n@node "${launcher}" %*\r\n`
+            : `${lines[0]}\n${lines[1]}\nexec ${shellQuote(execArgs![1]!)} ${shellQuote(launcher)} "$@"\n`;
         const temporary = `${wrapperPath}.${process.pid}.tmp`;
         await fs.writeFile(temporary, next, { mode: 0o755 });
         await fs.rename(temporary, wrapperPath);
@@ -133,7 +133,7 @@ export async function retireStandaloneGitWrapper(params: {
       }
     } catch (error) {
       return {
-        error: `Could not ${params.replacementRoot ? "update" : "retire"} ${wrapperPath}: ${String(error)}`,
+        error: `Could not ${replacementRoot ? "update" : "retire"} ${wrapperPath}: ${String(error)}`,
       };
     }
   }

@@ -3,7 +3,7 @@
 import { Buffer } from "node:buffer";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createSignal } from "solid-js";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { notifyBrowserAuthRestored } from "../../../app/browser-http.ts";
 import { createChatSubmissions } from "../../../app/chat-submissions.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
@@ -129,7 +129,7 @@ function mountTranscriptPane(props: ChatThreadProps) {
   renderPane();
   transcript.start();
   flush();
-  return { container, renderPane, setConnected };
+  return { container, renderPane, setConnected, transcript };
 }
 
 type ImageTranscript = Awaited<ReturnType<typeof imageFixture>>;
@@ -165,11 +165,16 @@ async function imageFixture(
   inlineUrls = pngUrls("aW5saW5l"),
   origin: "canonical" | "queued" | "submitted" | "initial receipt" = "canonical",
 ) {
+  const thumbnail: { body?: ReadableStream<Uint8Array>; signal?: AbortSignal | null } = {};
   const requests: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> =
     [];
   vi.stubGlobal(
     "fetch",
-    vi.fn((_source: string, init?: RequestInit) => {
+    vi.fn((url: string, init?: RequestInit) => {
+      if (url.includes("variant=thumbnail")) {
+        thumbnail.signal = init?.signal;
+        return Promise.resolve(new Response(thumbnail.body ?? url));
+      }
       return new Promise<Response>((resolve) => {
         requests.push({ resolve, signal: init?.signal });
       });
@@ -230,7 +235,7 @@ async function imageFixture(
       { ...input, id: input.runId, sendRunId: input.runId, sendState: "sending", sendAttempts: 1 },
     ];
   }
-  const { container, renderPane, setConnected } = mountTranscriptPane(props);
+  const { container, renderPane, setConnected, transcript } = mountTranscriptPane(props);
   await vi.dynamicImportSettled();
   const images = () => [...container.querySelectorAll<HTMLImageElement>(".chat-message-image")];
   await waitForSolid(() => expect(images()).toHaveLength(inlineUrls.length), { interval: 0 });
@@ -289,10 +294,12 @@ async function imageFixture(
     previewUrls,
     media,
     requests,
+    thumbnail,
     images,
     publish,
     renderPane,
     setConnected,
+    transcript,
     expectImages: (expected = displayed) => expectImageNodes(images(), expected),
     receive: async (response = metadataResponse(), index = 0) => {
       const request = await waitForSolid(() => expectDefined(requests[index], "pending metadata"), {
@@ -323,28 +330,30 @@ beforeEach(() => {
   vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
     expect(previewBlobs.delete(url)).toBe(true);
   });
-});
-afterEach(() => {
-  try {
-    releaseChatAttachmentPayloads(ownedAttachments);
-    expect(previewBlobs.size).toBe(0);
-  } finally {
-    ownedAttachments.length = 0;
-    previewBlobs.clear();
-    resetTranscriptTestDom();
-  }
+  onTestFinished(() => {
+    try {
+      releaseChatAttachmentPayloads(ownedAttachments);
+      expect(previewBlobs.size).toBe(0);
+    } finally {
+      ownedAttachments.length = 0;
+      previewBlobs.clear();
+      resetTranscriptTestDom();
+    }
+  });
 });
 
-it.each(["inline", "metadata", "loaded"] as const)(
+it.each(["inline", "metadata", "decoding", "loaded"] as const)(
   "keeps the displayed %s upload when the session workspace arrives",
   async (stage) => {
     const view = await imageFixture(undefined, undefined, "initial receipt");
     if (stage !== "inline") {
       view.publish();
     }
-    if (stage === "loaded") {
+    if (stage === "loaded" || stage === "decoding") {
       await view.receive(metadataResponse(true, "before-workspace"));
-      imageEvent(view.displayed[0]!);
+      if (stage === "loaded") {
+        imageEvent(view.displayed[0]!);
+      }
     }
 
     view.props.selectedSession = {
@@ -455,7 +464,8 @@ it("retains sparse reordered duplicate slots through reversed completion and rem
     view.expectImages(expected);
   }
   for (const [index, factIndex] of [0, 2, 3].entries()) {
-    expect(view.images()[index]?.getAttribute("src")).toContain(
+    const url = expectDefined(view.images()[index]?.getAttribute("src"), "preview URL");
+    expect(await previewBlobs.get(url)?.text()).toContain(
       encodeURIComponent(expectDefined(view.media[factIndex], "canonical media fact").path),
     );
   }
@@ -470,6 +480,7 @@ it.each([
   ["auth", "renew"],
   ["connection epoch", "renew"],
   ["session", "renew"],
+  ["pane move", "native"],
   ["removal", "native"],
   ["auth", "native"],
   ["replacement", "native"],
@@ -482,7 +493,11 @@ it.each([
   const view = await publishedImage(stage === "native" ? metadataResponse() : undefined);
   view.expectImages();
   const old = expectDefined(view.requests[0], "pending metadata");
-  if (change === "disconnect") {
+  if (change === "pane move") {
+    view.transcript.dispose();
+    view.transcript.start();
+    await settleMedia();
+  } else if (change === "disconnect") {
     view.setConnected(false);
     view.container.remove();
     await settleMedia();
@@ -525,6 +540,7 @@ it.each([
     withMediaTimers(async () => {
       const view = await publishedImage(metadataResponse(true, "before-refresh"));
       const displayed = expectDefined(view.displayed[0], "displayed image");
+      const preview = displayed.getAttribute("src");
       imageEvent(displayed);
       await vi.advanceTimersByTimeAsync(1_000);
       await view.receive(response(), 1);
@@ -535,7 +551,7 @@ it.each([
         view.expectEmpty();
       } else {
         view.expectImages();
-        expect(displayed.getAttribute("src")).toContain("mediaTicket=after-refresh");
+        expect(displayed.getAttribute("src")).toBe(preview);
         imageEvent(displayed);
       }
     }),
@@ -553,7 +569,8 @@ it.each([
       await vi.advanceTimersByTimeAsync(0);
       await view.receive(metadataResponse(true, "before-offline"));
       const displayed = expectDefined(view.images()[0], "loaded canonical image");
-      expect(displayed.getAttribute("src")).toContain("mediaTicket=before-offline");
+      const src = expectDefined(displayed.getAttribute("src"), "loaded preview URL");
+      expect((await previewBlobs.get(src)?.text()) ?? src).toContain("mediaTicket=before-offline");
       Object.defineProperty(displayed, "naturalWidth", { value: 1 });
       imageEvent(displayed);
       vi.mocked(fetch).mockImplementation(async () => {
@@ -571,19 +588,24 @@ it.each([
     }),
 );
 
-it.each(["native load error", "display load deadline"] as const)(
+it.each(["decode error", "stalled download"] as const)(
   "ends the retained handoff on %s and recovers only after explicit retry",
   (failure) =>
     withMediaTimers(async () => {
-      const view = await publishedImage(metadataResponse());
-      const displayed = expectDefined(view.displayed[0], "pending native image");
-      if (failure === "native load error") {
+      const view = await publishedImage();
+      if (failure === "stalled download") {
+        view.thumbnail.body = new ReadableStream();
+      }
+      await view.receive();
+      const displayed = expectDefined(view.displayed[0], "pending image");
+      if (failure === "decode error") {
         imageEvent(displayed, "error");
         await vi.advanceTimersByTimeAsync(0);
       } else {
         await vi.advanceTimersByTimeAsync(29_999);
         view.expectImages();
         await vi.advanceTimersByTimeAsync(1);
+        expect(view.thumbnail.signal?.aborted).toBe(true);
       }
       view.expectEmpty();
       const card = expectDefined(
@@ -615,12 +637,49 @@ it.each(["native load error", "display load deadline"] as const)(
     }),
 );
 
-it("keeps a successfully loaded native image after the handoff deadline", () =>
+it("shows a saved thumbnail that continues downloading past 30 seconds", () =>
   withMediaTimers(async () => {
-    const view = await publishedImage(metadataResponse());
-    const displayed = expectDefined(view.displayed[0], "pending native image");
+    const view = await imageFixture();
+    const open = vi.fn<NonNullable<ChatThreadProps["onOpenImage"]>>();
+    view.props.onOpenImage = open;
+    view.publish();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    view.thumbnail.body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        stream = controller;
+      },
+    });
+    await view.receive(metadataResponse(true, "before-refresh"));
+    const displayed = expectDefined(view.displayed[0], "local preview");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await view.receive(metadataResponse(), 1);
+    await vi.advanceTimersByTimeAsync(19_000);
+    stream.enqueue(new Uint8Array([1]));
+    await vi.advanceTimersByTimeAsync(20_000);
+    view.expectImages();
+    const local = previewBlobs.get(displayed.src);
+    releaseChatAttachmentPayloads(ownedAttachments);
+    displayed.click();
+    const pending = expectDefined(open.mock.calls[0]?.[0], "viewer during download");
+    expect(previewBlobs.get(pending.src)).toBe(expectDefined(local, "upload"));
+    pending.release?.();
+    stream.enqueue(new Uint8Array([2]));
+    stream.close();
+    await settleMedia();
+    const url = expectDefined(displayed.getAttribute("src"), "saved preview");
+    expect(await previewBlobs.get(url)?.arrayBuffer()).toEqual(new Uint8Array([1, 2]).buffer);
     imageEvent(displayed);
     await vi.advanceTimersByTimeAsync(30_000);
-    view.expectImages([displayed]);
+    view.expectImages();
     expect(view.container.querySelector('[aria-busy="true"]')).toBeNull();
+
+    displayed.click();
+    const viewer = expectDefined(open.mock.calls[1]?.[0], "open viewer");
+    view.publish({}, []);
+    await settleMedia();
+    expect(previewBlobs.has(url)).toBe(false);
+    expect(await previewBlobs.get(viewer.src)?.arrayBuffer()).toEqual(
+      new Uint8Array([1, 2]).buffer,
+    );
+    viewer.release?.();
   }));

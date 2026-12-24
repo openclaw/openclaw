@@ -66,6 +66,8 @@ const root = __dirname;
 const [kind, ...args] = process.argv.slice(2);
 const command = kind + " " + args.join(" ");
 fs.appendFileSync(path.join(root, "commands.jsonl"), JSON.stringify({ kind, args }) + "\n");
+// The CLI warns on stderr when Node is below the security patch level.
+if (kind === "openclaw") console.error("openclaw: SECURITY WARNING: fixture");
 const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
@@ -141,7 +143,7 @@ describe("install.ps1 failure handling", () => {
     runPowerShell(["-NonInteractive", "-File", SCRIPT_PATH, ...args], {
       env: { ...process.env, ...env },
     });
-  const runPowerShellAsync = (args: string[]) => {
+  const runPowerShellAsync = (args: string[], env?: NodeJS.ProcessEnv) => {
     if (!powershell) {
       throw new Error("PowerShell is not available");
     }
@@ -149,6 +151,7 @@ describe("install.ps1 failure handling", () => {
       (resolve, reject) => {
         const child = spawn(powershell, [...POWERSHELL_ARGS, ...args], {
           stdio: ["ignore", "pipe", "pipe"],
+          env,
         });
         let stdout = "";
         let stderr = "";
@@ -165,13 +168,13 @@ describe("install.ps1 failure handling", () => {
       },
     );
   };
-  async function runFixtureFile(fixture: string) {
+  async function runFixtureFile(fixture: string, env?: NodeJS.ProcessEnv) {
     const tempDir = mkdtempSync(join(tmpdir(), "openclaw-install-ps1-"));
     const scriptPath = join(tempDir, "install.ps1");
     try {
       writeFileSync(scriptPath, fixture);
       chmodSync(scriptPath, 0o755);
-      return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath]);
+      return await runPowerShellAsync(["-ExecutionPolicy", "Bypass", "-File", scriptPath], env);
     } finally {
       rmSync(tempDir, { force: true, recursive: true });
     }
@@ -260,7 +263,7 @@ try {
         $script:ExpectedTask = $scenario.expectedTask
         $script:SelectedTask = $null
         $script:ProbeError = $scenario.probeError
-        $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
+        $script:StartupEntryPaths = @(if ($scenario.startup) { 'C:\Users\fixture\Startup\gateway.cmd' })
         $script:Enabled = $scenario.enabled
         $script:State = $scenario.state
         $script:Installed = $script:Migrated = $script:Ready = $false
@@ -412,7 +415,7 @@ try {
       '  if ($actual -ne $entry.Value) { throw "version=$($entry.Key) actual=$actual" }',
       "}",
       "$script:NpmVersion = '12.0.0'",
-      "$tool = Get-NpmLifecycleAllowArgument -NpmCommand 'npm.cmd' -InstallSpec 'pnpm@12.0.0' -ExactIdentity 'pnpm@12.0.0'",
+      "$tool = Get-NpmLifecycleAllowArgument -NpmCommand 'npm.cmd' -InstallSpec 'pnpm@12.0.0' -NpmCwd (Get-Location).Path -ExactIdentity 'pnpm@12.0.0'",
       'if ($tool -ne "--allow-scripts=pnpm@12.0.0") { throw "tool=$tool" }',
       "$alias = Get-NpmLifecycleAllowArgument -NpmCommand 'npm.cmd' -InstallSpec 'openclaw@npm:@scope/candidate@1.0.0'",
       "if ($alias -ne '--allow-scripts=@scope/candidate') { throw \"alias=$alias\" }",
@@ -558,7 +561,11 @@ $cases = @(
   @('24.21.0', '>=24.16.0 <25 || >=26.1.0', $false),
   @('24.21.0', '', $false),
   @('26.12.0', '', $false),
-  @('26.15.1', '', $false)
+  @('24.24.0', '', $false),
+  @('26.15.0', '', $false),
+  @('26.15.1', '', $false),
+  @('27.0.0-alpha.0.3.0', '', $false),
+  @('27.0.0-alpha.0.4.0', '', $false)
 )
 function Check-ExistingOpenClaw { return $false }
 function Get-Command { return [pscustomobject]@{ Source = 'Invoke-FixtureNode' } }
@@ -588,9 +595,16 @@ foreach ($case in $cases) {
     if ($_.Exception.Message -ne 'package stage reached') { throw }
   }
   if ($script:upgraded -ne $case[2]) { throw "Incorrect upgrade decision for $case" }
-  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '24.22.1', '26.12.0')) { 1 } else { 0 }
+  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '24.22.1', '26.12.0', '26.15.0', '27.0.0-alpha.0.3.0')) { 1 } else { 0 }
   if ([regex]::Matches($warningOutput.ToString(), 'SECURITY WARNING:').Count -ne $expectedWarnings) { throw "Incorrect warning count for $case" }
-  if ($expectedWarnings -and $warningOutput.ToString() -notlike '*JSON.parse memory corruption (CVE-2026-143945)*Node 24.24.0+ on the 24.x line or Node 26.15.1+*') { throw 'Missing risk or upgrade guidance' }
+  if ($expectedWarnings) {
+    $warning = $warningOutput.ToString()
+    if ($case[0] -like '24.*') {
+      if ($warning -notlike '*December 9, 2026*' -or $warning -like '*CVE-2026-143945*') { throw 'Incorrect Node 24 risk' }
+    } elseif ($warning -notlike '*JSON.parse memory corruption (CVE-2026-143945)*') { throw 'Missing JSON.parse risk' }
+    $upgrade = if ($case[0] -like '27.*') { 'Node 27.0.0-alpha.0.4.0+' } else { 'Node 24.24.0+ on the 24.x line or Node 26.15.1+' }
+    if ($warning -notlike "*$upgrade*Restart all affected Node.js processes after upgrading.*") { throw 'Missing upgrade guidance' }
+  }
 }
 [Console]::SetError($originalError)
 $Tag = 'beta'
@@ -1012,7 +1026,7 @@ foreach ($script:portableFailure in @('throw', 'unsupported')) {
       "    Set-Content -LiteralPath (Join-Path $script:ConcurrentRepo 'user.marker') -Value 'keep'",
       "  }",
       "  if ($script:CloneMode -eq 'retarget-alias') {",
-      "    Remove-Item -LiteralPath $script:AliasPath -Force",
+      "    [System.IO.Directory]::Delete($script:AliasPath)",
       "    $linkType = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'Junction' } else { 'SymbolicLink' }",
       "    New-Item -ItemType $linkType -Path $script:AliasPath -Target $script:AliasReplacement | Out-Null",
       "  }",
@@ -1492,21 +1506,22 @@ try {
   });
 
   runIfPowerShell("shows help without starting the installer", () => {
-    const fileResult = runInstallerFile(["-?"]);
-    expect(fileResult.status).toBe(0);
-    expect(`${fileResult.stdout}\n${fileResult.stderr}`).toContain("install.ps1");
-    expect(`${fileResult.stdout}\n${fileResult.stderr}`).not.toContain("[OK] Windows detected");
+    const builtInHelp = runInstallerFile(["-?"]);
+    expect(builtInHelp.status).toBe(0);
+    expect(`${builtInHelp.stdout}\n${builtInHelp.stderr}`).not.toContain("[OK] Windows detected");
 
     const scriptPath = toPowerShellSingleQuotedLiteral(join(process.cwd(), SCRIPT_PATH));
-    const scriptblockResult = runPowerShell([
+    const scriptblockHelp = runPowerShell([
       "-NonInteractive",
       "-Command",
       `& ([scriptblock]::Create((Get-Content -LiteralPath ${scriptPath} -Raw))) -Help`,
     ]);
-    expect(scriptblockResult.status).toBe(0);
-    expect(scriptblockResult.stdout).toContain("Usage:");
-    expect(scriptblockResult.stdout).toContain("-DryRun");
-    expect(scriptblockResult.stdout).not.toContain("[OK] Windows detected");
+    for (const result of [runInstallerFile(["-Help"]), scriptblockHelp]) {
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain("Usage:");
+      expect(result.stdout).toContain("-DryRun");
+      expect(result.stdout).not.toContain("[OK] Windows detected");
+    }
   });
 
   runIfPowerShell("accepts the documented named options", () => {
@@ -1565,15 +1580,14 @@ try {
           "function Install-OpenClaw { return $true }",
           "function Ensure-OpenClawOnPath { return $true }",
           "function Add-ToUserPath { param([string]$Path) }",
-          "function Get-OpenClawCommandPath { return 'cmd.exe' }",
-          "function Start-Process {",
-          "  param([string]$FilePath, [string[]]$ArgumentList, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)",
-          "  [pscustomobject]@{ ExitCode = 17 }",
-          "}",
+          "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'onboard'), 'process.exit(17);')",
+          "function Get-OpenClawCommandPath { return $env:OPENCLAW_TEST_NODE }",
+          "Set-Location -LiteralPath $PSScriptRoot",
           "$InstallMethod = 'npm'",
           "$NoOnboard = $false",
           ...entrypointLines,
         ),
+        { ...process.env, OPENCLAW_TEST_NODE: process.execPath },
       );
       expect(result.status).toBe(1);
       expect(`${result.stdout}\n${result.stderr}`).toContain(
@@ -1694,6 +1708,7 @@ try {
                 expect(result.stderr, label).toContain("npm CLI warning");
                 expect(output, label).toContain("Previous git wrapper retired");
               }
+              expect(output, label).toContain("installed successfully (2026.9.19)");
               expect(output, label).toContain("Upgrade complete.");
               expect(output, label).not.toContain("CAUGHT_CANONICAL_INSTALL_FAILURE");
               expect(cliCalls, label).toEqual([
@@ -1885,6 +1900,7 @@ function Invoke-NpmCommand { return $env:USERPROFILE }
 function Install-OpenClaw { $global:Advanced++; return $true }
 function Ensure-OpenClawOnPath { return $true }
 function Refresh-GatewayServiceIfLoaded { }
+function Write-ExecutionPolicyHint { }
 function Invoke-OpenClawCommand { return 'fixture-version' }
 $NoOnboard = $true
 $env:USERPROFILE = [System.IO.Path]::GetTempPath()

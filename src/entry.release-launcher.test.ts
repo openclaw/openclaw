@@ -1,10 +1,16 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../test/helpers/temp-dir.js";
 import { runCliProcessChild } from "./cli/cli-process-child.test-helpers.js";
 import { createBuiltRuntime } from "./commands/doctor-config-preflight.process.test-support.js";
-import { resolveTestNodeExecPath } from "./test-utils/node-process.js";
+import {
+  collectPackageReleases,
+  PACKAGE_RELEASE_MIN_AGE_MS,
+} from "./infra/package-release-retention.js";
+import { createNodeEvalArgs, resolveTestNodeExecPath } from "./test-utils/node-process.js";
 import { writeLauncher } from "./update/launcher.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -91,4 +97,55 @@ it("holds the release lease while a process started from a prepared release runs
   expect(result.code, result.stderr).toBe(0);
   expect(fs.readFileSync(seen, "utf8")).toBe("1");
   expect(fs.readdirSync(leases)).toEqual([]);
+});
+
+it("keeps the Windows task binding's release across Gateway switches until the launcher exits", async () => {
+  const root = fs.realpathSync.native(dirs.make("task-launcher-lease-"));
+  const prefix = path.join(root, "git-install");
+  const slot = path.join(prefix, "openclaw");
+  const original = path.join(prefix, "releases", "original");
+  const release = path.join(original, "openclaw");
+  fs.mkdirSync(original, { recursive: true });
+  fs.renameSync(createBuiltRuntime(root), release);
+  const binding = path.join(release, "dist", "process");
+  fs.unlinkSync(binding);
+  fs.cpSync(path.resolve("dist", "process"), binding, { recursive: true });
+  fs.symlinkSync(release, slot, "junction");
+  const child = spawn(
+    resolveTestNodeExecPath(),
+    createNodeEvalArgs(`
+    import { bindWindowsTaskLauncher } from "./openclaw/dist/process/supervisor/service-child-windows-task-launcher.js";
+    // The launcher continues even if the native lookup finds no CMD parent.
+    try { bindWindowsTaskLauncher("cmd"); } catch {}
+    process.stdin.resume();
+    process.stdout.write("ready");
+  `),
+    { cwd: prefix, stdio: ["pipe", "pipe", "inherit"], timeout: 30_000 },
+  );
+  const exited = once(child, "exit");
+  const previous = path.join(prefix, "releases", "previous", "openclaw");
+  const collect = () =>
+    collectPackageReleases({
+      prefix,
+      slot,
+      keep: [previous],
+      readOpenRuns: async () => [],
+      now: Date.now() + 2 * PACKAGE_RELEASE_MIN_AGE_MS,
+    });
+  try {
+    const [ready] = await Promise.race([once(child.stdout, "data"), exited]);
+    expect(String(ready)).toBe("ready");
+    const next = path.join(prefix, "releases", "next", "openclaw");
+    for (const target of [previous, next]) {
+      fs.mkdirSync(target, { recursive: true });
+      fs.unlinkSync(slot);
+      fs.symlinkSync(target, slot, "junction");
+    }
+    expect(await collect()).toEqual({ removed: [], warnings: [] });
+    expect(fs.existsSync(binding)).toBe(true);
+  } finally {
+    child.stdin.end();
+    await exited;
+  }
+  expect((await collect()).removed).toEqual([original]);
 });

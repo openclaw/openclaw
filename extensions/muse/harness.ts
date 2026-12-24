@@ -500,9 +500,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               update: {
                 message: committed.message,
                 messageId: committed.messageId,
-                ...(committed.anchor
-                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
-                  : {}),
+                ...(committed.anchor ? { anchor: committed.anchor } : {}),
                 runId: params.runId,
                 ...(committed.message.role === "assistant" ? { assistantItemIds: [itemId] } : {}),
               },

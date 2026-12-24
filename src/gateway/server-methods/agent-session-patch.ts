@@ -139,7 +139,7 @@ export async function buildAgentSessionPatch(params: {
     activeOperation?.sessionId === params.freshEntry?.sessionId;
   const canReuseSession =
     Boolean(params.freshEntry?.sessionId) &&
-    ((freshness?.fresh ?? false) || deferImplicitRollover || recoverableTerminalSession) &&
+    ((freshness?.fresh ?? false) || deferImplicitRollover) &&
     !(failedSession && !metadata?.present) &&
     !terminalMainTranscriptNewerThanRegistry;
   const usableRequestedSessionId =

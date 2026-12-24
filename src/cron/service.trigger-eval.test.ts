@@ -82,6 +82,7 @@ async function createHarness(
     runCommandJob?: CronServiceDeps["runCommandJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
+    sendCronFailureAlert?: CronServiceDeps["sendCronFailureAlert"];
     cronConfig?: CronServiceDeps["cronConfig"];
     storePath?: string;
   } = {},
@@ -364,19 +365,21 @@ describe("cron trigger evaluation", () => {
       }
       resolve(evaluated(true, { state: { owner: "late result" } }));
       await run;
+      await vi.waitFor(() =>
+        expect(h.events.filter((event) => event.action === "finished")).toEqual([
+          expect.objectContaining({
+            status: "error",
+            error:
+              mutation === "remove"
+                ? "Cron job removed by operator."
+                : "Cron job disabled by operator.",
+          }),
+        ]),
+      );
       expect(signal.aborted).toBe(true);
       expect(h.runSessionEvent).not.toHaveBeenCalled();
       expect(h.enqueueSystemEvent).not.toHaveBeenCalled();
       expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
-      expect(h.events.filter((event) => event.action === "finished")).toEqual([
-        expect.objectContaining({
-          status: "error",
-          error:
-            mutation === "remove"
-              ? "Cron job removed by operator."
-              : "Cron job disabled by operator.",
-        }),
-      ]);
       if (mutation === "disable") {
         expect(h.cron.getJob(jobId)).toMatchObject({
           enabled: false,
@@ -504,8 +507,10 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it("backs off evaluator errors without reporting webhook delivery or publishing private failure details", async () => {
+  it("backs off evaluator errors and alerts a shared webhook once without a report or private failure details", async () => {
     const sendCronWebhook = vi.fn();
+    const sendCronFailureAlert = vi.fn(async () => undefined);
+    const webhook = { mode: "webhook", to: "https://example.invalid/hook" } as const;
     const h = await createHarness({
       evaluateCronTrigger: async () => ({
         kind: "error",
@@ -513,9 +518,10 @@ describe("cron trigger evaluation", () => {
         error: "deadline exceeded",
       }),
       sendCronWebhook,
+      sendCronFailureAlert,
     });
     const job = await h.cron.add(
-      watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
+      watcher({ delivery: { ...webhook, failureDestination: webhook } }),
     );
     const dueAt = job.state.nextRunAtMs!;
     h.events.length = 0;
@@ -550,6 +556,10 @@ describe("cron trigger evaluation", () => {
     }
     const persisted = await readStoredJob(h.storePath, job.id);
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+    expect(sendCronWebhook).not.toHaveBeenCalled();
+    expect(sendCronFailureAlert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(webhook));
   });
 
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {
@@ -1370,7 +1380,12 @@ describe("cron trigger save checks", () => {
     [
       "calls a tool the job cannot reach",
       "const page = await fetch_page({ url: 'https://example.com' }); return { fire: !page };",
-      "calls fetch_page(), which is not a built-in tool or a tool in this job's payload.toolsAllow",
+      "calls fetch_page(), which is not in this job's payload.toolsAllow",
+    ],
+    [
+      "calls a built-in tool outside its tool cap",
+      "const page = await web_fetch({ url: 'https://example.com' }); return { fire: !page };",
+      "calls web_fetch(), which is not in this job's payload.toolsAllow",
     ],
     [
       "returns a fire value that is not a boolean",
@@ -1398,6 +1413,62 @@ describe("cron trigger save checks", () => {
       ),
     ).rejects.toThrow(`cron trigger script would fail on every run: it ${reason}`);
     expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+  });
+
+  it.each<[string, Partial<CronJobCreate>]>([
+    [
+      "trigger script",
+      {
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: [] },
+      },
+    ],
+    [
+      "script payload",
+      {
+        trigger: undefined,
+        payload: {
+          kind: "script",
+          script: "await exec({ command: 'true' }); return {};",
+          toolsAllow: [],
+        },
+      },
+    ],
+  ])("refuses creating or editing a %s to exclude a tool it calls", async (subject, overrides) => {
+    const h = await createHarness();
+    const input = watcher(overrides);
+    const error = `cron ${subject} would fail on every run: it calls exec(), which is not in this job's payload.toolsAllow`;
+    await expect(h.cron.add(input)).rejects.toThrow(error);
+    expect((await loadCronStore(h.storePath)).jobs).toEqual([]);
+
+    const job = await h.cron.add({
+      ...input,
+      payload: { ...input.payload, toolsAllow: ["exec"] },
+    });
+    await expect(
+      h.cron.update(job.id, { payload: { kind: job.payload.kind, toolsAllow: [] } }),
+    ).rejects.toThrow(error);
+    expect(h.cron.getJob(job.id)?.payload.toolsAllow).toEqual(["exec"]);
+    expect((await readStoredJob(h.storePath, job.id))?.payload.toolsAllow).toEqual(["exec"]);
+  });
+
+  it("allows compatible tool cap edits while triggers are disabled", async () => {
+    const cronConfig = { triggers: { enabled: true } };
+    const h = await createHarness({ cronConfig });
+    const job = await h.cron.add(
+      watcher({
+        trigger: { script: "await exec({ command: 'true' }); return { fire: false };" },
+        payload: { kind: "agentTurn", message: "check", toolsAllow: ["exec", "read"] },
+      }),
+    );
+
+    cronConfig.triggers.enabled = false;
+    const updated = await h.cron.update(job.id, {
+      payload: { kind: "agentTurn", toolsAllow: ["exec"] },
+    });
+
+    expect(updated.payload.toolsAllow).toEqual(["exec"]);
+    expect((await readStoredJob(h.storePath, job.id))?.payload.toolsAllow).toEqual(["exec"]);
   });
 
   it("saves a trigger whose calls and reads resolve to its own bindings, globals, builtins and tool cap", async () => {
@@ -1461,6 +1532,8 @@ describe("cron trigger save checks", () => {
       "await github__whoami({}); await acme_file_read({});",
     ],
     ["a mixed-case entry", ["exec", "GitHub__List_PRs"], "await github__list_prs({});"],
+    ["a tool group", ["group:web"], "await web_fetch({ url: 'https://example.com' });"],
+    ["the write grant", ["write"], "await apply_patch({ input: '' });"],
   ])(
     "saves a trigger whose tool cap names its tool through %s",
     async (_name, toolsAllow, call) => {

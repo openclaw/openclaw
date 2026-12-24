@@ -166,6 +166,10 @@ export async function confirmAndStartUpdateRuntime(
         working,
         finished,
         failed,
+        failureDetails:
+          current.kind === "failed" && latestProgress?.failure
+            ? latestProgress.failureDetails
+            : undefined,
         statusRead,
         readError,
         showRecovery,
@@ -212,6 +216,16 @@ export async function confirmAndStartUpdateRuntime(
                 onClose={finish}
               />
               <div class="oc-dialog__body">
+                <Show when={view.failureDetails}>
+                  {(output) => (
+                    <details class="update-run-view__diagnostics">
+                      <summary>{t("updates.run.details")}</summary>
+                      <pre class="update-run-view__details" tabindex={0}>
+                        {output()}
+                      </pre>
+                    </details>
+                  )}
+                </Show>
                 <For each={[view.statusRead]}>
                   {(read) => {
                     const statusMessage = (refreshed = false) => (

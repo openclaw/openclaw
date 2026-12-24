@@ -119,6 +119,44 @@ it.each([
   );
 });
 
+it("generates one exact fallback for a shared profile only when every provider agrees", async () => {
+  const providers = [provider, "other"];
+  const shared = {
+    ...thinkingLeaf,
+    appliesTo: { providers, runtimes: ["embedded"], tasks: ["chat"] },
+  };
+  put(thinkingSource, shared);
+  const generate = (owner: string | string[]) =>
+    generateModelProfileModules([
+      [
+        "DEEP",
+        thinkingSource,
+        {
+          provider: owner,
+          canonicalModelId: "chat/model",
+          defaultThinkingLevels: ["high"],
+          fallback: "defaultThinkingLevel",
+        },
+      ],
+    ]);
+  const outputs = await generate(providers);
+  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
+    '["chat/model", "high"]',
+  );
+  expect(outputs.get("src/agents/model-profiles/synthetic-thinking.generated.ts")).toContain(
+    JSON.stringify(shared),
+  );
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+  await expect(generate(provider)).rejects.toThrow("Invalid profile fallback applicability");
+  await expect(generate([provider, provider])).rejects.toThrow(
+    "Invalid profile fallback applicability",
+  );
+  put(manifestSource, { ...manifest, providers: [provider] });
+  await expect(generate(providers)).rejects.toThrow("Invalid plugin profile fallback owner");
+});
+
 it("generates config-only cache policy without adding a selectable model profile", async () => {
   put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
   const outputs = await generateModelProfileModules([
@@ -188,16 +226,20 @@ it.each([
   [
     "extensions/qwen/model-profiles/qwen-4-max.yml",
     { defaults: { reasoning: { level: "high" }, tools: { choice: "auto" } } },
+    "Unsupported profile fallback or non-leaf origin",
   ],
-] as const)("rejects unconsumed built-in chat behavior in %s", async (source, fields) => {
-  files.clear();
-  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-  const chat = { ...profile.spec.common?.behavior?.chat, ...fields };
-  put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
-  await expect(generateModelProfileModules()).rejects.toThrow(
-    "Unsupported built-in chat behavior or ancestry: openclaw/" + profile.metadata.name,
-  );
-});
+] as const)(
+  "rejects unconsumed built-in chat behavior in %s",
+  async (source, fields, error?: string) => {
+    files.clear();
+    const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+    const chat = { ...profile.spec.common?.behavior?.chat, ...fields };
+    put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
+    await expect(generateModelProfileModules()).rejects.toThrow(
+      `${error ?? "Unsupported built-in chat behavior or ancestry"}: openclaw/${profile.metadata.name}`,
+    );
+  },
+);
 
 it("requires compact Tool Search defaults on the built-in base", async () => {
   files.clear();
@@ -260,6 +302,8 @@ it.each([
   ["minimax", "m3", "max"],
   ["mistral", "api-reasoning", "medium"],
   ["ollama", "cloud-thinking", "minimal"],
+  ["qwen", "qwen-4-max", "adaptive"],
+  ["qwen", "token-plan-qwen-4-max", "adaptive"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
   ["zai", "glm-binary", "high"],
@@ -268,6 +312,8 @@ it.each([
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
   ["meta", "muse-spark-standard", "max"],
+  ["meta", "embedded-spark-standard", "max"],
+  ["meta", "embedded-max-capable", "adaptive"],
 ])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
   files.clear();
   setBuiltinLevel(plugin, name, level);
@@ -289,6 +335,17 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
 });
 
 it.each([
+  { providerId: "meta", slug: "embedded-max-capable", ids: ["muse-spark-1.3", "muse-wonder-1.0"] },
+  {
+    providerId: "meta",
+    slug: "embedded-spark-standard",
+    ids: [
+      "muse-spark-1.3-contributor",
+      "muse-spark-1.2",
+      "muse-spark-1.2-contributor",
+      "muse-spark-1.1",
+    ],
+  },
   {
     providerId: "mistral",
     slug: "api-reasoning",
@@ -315,6 +372,12 @@ it.each([
       "nemotron-3-ultra",
     ],
   },
+  { providerId: "qwen", slug: "qwen-3-8-max", ids: ["qwen3.8-max"] },
+  { providerId: "qwen", slug: "qwen-3-8-flash", ids: ["qwen3.8-flash"] },
+  { providerId: "qwen", slug: "token-plan-qwen-3-8-max", ids: ["qwen3.8-max"] },
+  { providerId: "qwen", slug: "token-plan-qwen-3-8-flash", ids: ["qwen3.8-flash"] },
+  { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
   {

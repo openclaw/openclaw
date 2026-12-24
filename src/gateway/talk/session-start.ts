@@ -47,13 +47,13 @@ export async function restoreTalkSessionTarget(
     placementContext: context,
   });
   const restored = await readSessionEntryReadOnlyInWorker(scope, assertCurrent);
-  if (restored?.lifecycleRevision !== entry.lifecycleRevision) {
-    throw createSessionWorkStartChangedError(target.canonicalKey);
-  }
   const blocked = resolveSessionWorkStartBlock(target.canonicalKey, restored, {
     expectedSessionId: entry.sessionId,
   });
   if (blocked) {
     throw blocked;
+  }
+  if (restored?.lifecycleRevision !== entry.lifecycleRevision) {
+    throw createSessionWorkStartChangedError(target.canonicalKey, "session state changed");
   }
 }

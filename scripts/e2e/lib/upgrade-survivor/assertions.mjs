@@ -760,7 +760,7 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute, stage]) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
@@ -814,23 +814,39 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
     );
   }
   const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
-  const archived = fs
+  const targets = fs
     .readdirSync(runsDir)
     .filter((name) => name.endsWith(".json"))
     .map((name) => readJson(path.join(runsDir, name)))
     .filter((run) => run.completedAt && !run.failedAt)
-    .flatMap((run) =>
-      run.targets
-        .filter((target) => target.validationBeforeArchive === "passed")
-        .flatMap((target) => target.completedMoves),
-    )
-    .some(
-      (move) =>
-        move.kind === "legacy-store" &&
-        move.sourcePath === fixture.storePath &&
-        readSessionArchiveBytes(move).toString("utf8") === fixture.original,
+    .flatMap((run) => run.targets)
+    .filter((target) => target.validationBeforeArchive === "passed");
+  const moves = targets
+    .flatMap((target) => target.completedMoves)
+    .filter((move) => move.kind === "legacy-store" && move.sourcePath === fixture.storePath);
+  // A resident launcher imports during the rollback window. Its next startup settles the archive.
+  const retained = resident && stage === "first-hop" && moves.length === 0;
+  if (retained) {
+    assert(
+      targets.some(
+        (target) =>
+          target.agentId === "ops" &&
+          target.storePath === fixture.storePath &&
+          target.plannedMoves.length === 0 &&
+          target.completedMoves.length === 0,
+      ),
+      "missing verified retained legacy session import",
     );
-  assert(archived, "published update did not archive the original legacy session bytes");
+    assertStrict.deepEqual(fs.readFileSync(fixture.storePath), Buffer.from(fixture.original));
+  } else {
+    assert(
+      moves.some((move) => readSessionArchiveBytes(move).equals(Buffer.from(fixture.original))),
+      "published update did not archive the original legacy session bytes",
+    );
+    if (stage === "settled") {
+      assert(!fs.existsSync(fixture.storePath), "legacy session source survived committed restart");
+    }
+  }
   assert(liveRow, "startup removed the imported legacy session");
   assertStrict.equal(liveRow.current_session_id, "legacy-pending-delivery");
   const liveEntry = JSON.parse(liveRow.entry_json);
@@ -845,7 +861,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
     assertStrict.deepEqual(liveEntry.pendingFinalDelivery, expectedDelivery);
   } else {
     assert(
-      recoveredInputs.some((message) => {
+      recoveredInputs.filter((message) => {
         const provenance = message?.provenance;
         const text =
           typeof message?.content === "string"
@@ -861,12 +877,14 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
           provenance.sourceSessionKey === "agent:ops:legacy-pending-delivery" &&
           text.includes('The interrupted final reply was captured: "Saved July reply"')
         );
-      }),
-      "startup replaced the legacy pending delivery without retaining its saved reply in recovery input",
+      }).length === 1,
+      "startup replaced the legacy pending delivery without retaining its saved reply in recovery input exactly once",
     );
   }
   console.log(
-    "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged and retained or verifiably retired.",
+    retained
+      ? "Published updater: legacy pending delivery imported into SQLite; original JSON retained unchanged pending restart."
+      : "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged and retained or verifiably retired.",
   );
 }
 
@@ -1783,7 +1801,72 @@ function assertOptionalConfiguredPluginIndex(
   }
 }
 
-function assertStatusJson([file, candidate, trialFile, updateFile]) {
+// The manual fixture installs this tarball before asking update to process it again.
+// Check that operation and the serving build; do not infer activation from terminal success.
+function assertManualTarballUpdate(receipt, build, tarball) {
+  const { run } = receipt;
+  assertSuccessfulUpdateResult(receipt, build.version);
+  assertTerminalUpdateReceipt(run, "succeeded");
+  assertStrict.equal(receipt.mode, "npm");
+  assertStrict.equal(receipt.runId, run.runId);
+  assertStrict.equal(run.trigger, "cli");
+  assertStrict.equal(run.target?.kind, "package");
+  assert(path.isAbsolute(tarball) && tarball.endsWith(".tgz"), "Expected installed tarball");
+  assertStrict.equal(run.target.tag, tarball);
+  assertStrict.equal(run.target.version, build.version);
+  for (const identity of [receipt.before, receipt.after, run.before, run.after]) {
+    assertStrict.equal(identity?.buildId, build.buildId);
+    assertStrict.equal(identity?.version, build.version);
+  }
+  assert(
+    receipt.steps.some(({ name }) => name === "package-install"),
+    "Missing package install",
+  );
+  assert(
+    run.steps.some(({ step, status }) => step === "restart" && status === "skipped"),
+    "Expected skipped restart",
+  );
+  assert(!run.origin?.packageRelease, "Unexpected package activation");
+  const mutation = /swap|activat|restart|rollback|rolled-back/u;
+  const advice = "advisory:node-restart";
+  const commands = receipt.steps.filter(({ name }) => name === advice);
+  assert(
+    !receipt.failedStep &&
+      commands.length <= 1 &&
+      receipt.steps.every(
+        ({ name, command: stepCommand }) =>
+          typeof name === "string" &&
+          (!mutation.test(name) ||
+            (name === advice && stepCommand === "describe node package activation")),
+      ),
+    "Unexpected package mutation or failure",
+  );
+  // updateRunStepsFromResultStep drops the command when projecting the advisory.
+  assertStrict.deepEqual(
+    run.steps.filter(({ step }) => step === advice),
+    commands.map(({ name, exitCode }) => ({ step: name, status: "completed", exitCode })),
+  );
+  for (const { step, status } of run.steps) {
+    assert(
+      typeof step === "string" &&
+        (status === "skipped" ||
+          (status === "completed" && (step === advice || !mutation.test(step)))),
+      "Unexpected activation or unfinished step",
+    );
+  }
+  for (const { restart, verification } of [receipt, run]) {
+    assert(
+      !restart &&
+        !verification?.booted &&
+        !verification?.serviceRunning &&
+        !verification?.runningBuildId &&
+        !verification?.runningVersion,
+      "Unexpected Gateway activation",
+    );
+  }
+}
+
+function assertStatusJson([file, candidate, trialFile, updateFile, manualTarball]) {
   const status = readJson(file);
   if (candidate) {
     assertStrict.equal(status.rpc?.ok, true, "Updated Gateway must answer RPC");
@@ -1812,7 +1895,9 @@ function assertStatusJson([file, candidate, trialFile, updateFile]) {
               (step.name === "package-swap" || step.name === "global install swap") &&
               step.exitCode === 0,
           );
-        if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
+        if (manualTarball && !hasTrial && !prepared && !inPlaceSwap) {
+          assertManualTarballUpdate(receipt, build, manualTarball);
+        } else if (hasTrial || prepared || (run.phase !== undefined && !inPlaceSwap)) {
           assert(hasTrial, "Update reported activation without a launcher trial");
           trial = readJson(trialFile);
           assert(trial.runId && trial.runId === run.runId, "Launcher settled a different update");
@@ -1945,7 +2030,9 @@ function assertExpectedMissingCodexOutcomes(result, expectedVersion) {
           warning.pluginId === "codex" &&
           warning.reason === outcome.message &&
           warning.guidance?.includes(repairCommand) &&
-          warning.message?.includes(`Run \`${repairCommand}\``),
+          warning.message?.includes(
+            `Stop the Gateway, run \`${repairCommand}\` to retry, then start the Gateway again, even if the update fails.`,
+          ),
       ),
       "missing Codex update omitted matching actionable recovery guidance",
     );

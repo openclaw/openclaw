@@ -15,14 +15,12 @@ import {
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
-import {
-  captureExecRequestCancellation,
-  stopTaskExecProcesses,
-} from "../../bash-process-control.js";
+import { captureExecRequestPresence, stopTaskExecProcesses } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import {
   listExecSessionsForCancellation,
   listRunningSessions,
+  listRunningYieldedCommands,
   type ProcessSession,
 } from "../../bash-process-registry.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runner/runs.js";
@@ -30,6 +28,7 @@ import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js
 import {
   matchesSubagentChildSessionIdentity,
   resolveSubagentChildAuthority,
+  resolveSubagentChildAgentId,
 } from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
 import {
@@ -546,6 +545,21 @@ export function stopEndedSubagentProcesses(event: { runIds: readonly string[] | 
   }
 }
 
+export async function listCommandsAwaitedByReply(
+  entry: SubagentRunRecord,
+  replyEndedAt: number,
+): Promise<ProcessSession[]> {
+  const sessionKey = entry.childSessionKey;
+  const agentId = resolveSubagentChildAgentId(entry);
+  const task = taskCommands(entry, replyEndedAt);
+  const commands =
+    task && agentId ? listRunningYieldedCommands({ agentId, sessionKey }, task.matches) : [];
+  return commands.length > 0 &&
+    (entry.spawnMode !== "session" || (await hasActiveBinding(sessionKey)) === false)
+    ? commands
+    : [];
+}
+
 export function describeReadyEndedSubagentCommands(
   entry: SubagentRunRecord | undefined,
   replyEndedAt?: number,
@@ -557,6 +571,7 @@ export function describeReadyEndedSubagentCommands(
 }
 
 export function captureSubagentRetainedWork() {
+  let hasCommand: ReturnType<typeof captureExecRequestPresence> | undefined;
   const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
     if (visited.has(entry.runId)) {
       return false;
@@ -570,12 +585,12 @@ export function captureSubagentRetainedWork() {
       pendingLateExecRunId(entry) !== undefined ||
       captureSubagentEmbeddedExecution(entry) !== undefined ||
       hasRetainedControllerExecution(entry) ||
-      captureExecRequestCancellation({
+      (hasCommand ??= captureExecRequestPresence())({
         runId: entry.runId,
         sessionKey: entry.childSessionKey,
         sessionId: entry.childSessionIdentity?.sessionId,
         agentId: entry.childAgentId,
-      }).owners.length > 0 ||
+      }) ||
       subagentRuns.readLookup
         .selectControllers(new Set([entry.childSessionKey]))
         .some((id) => hasRetainedWork(subagentRuns.get(id)!, visited))
