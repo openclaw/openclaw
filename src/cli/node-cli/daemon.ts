@@ -38,6 +38,7 @@ import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-as
 import { formatErrorMessage } from "../../infra/errors.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { canReuseNodeHostDeviceToken } from "../../node-host/gateway-auth.js";
+import { retainNodeHostCloudflareAccessEnv } from "../../node-host/gateway-cloudflare-access.js";
 import { defaultRuntime } from "../../runtime.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
@@ -309,6 +310,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
       delete environment.OPENCLAW_GATEWAY_TOKEN;
       delete environment.OPENCLAW_GATEWAY_PASSWORD;
     }
+  }
+  if (cloudflareAccess && existingManagedCommand) {
+    retainNodeHostCloudflareAccessEnv({
+      value: cloudflareAccess,
+      gateway: { host, port },
+      environment,
+      installed: existingManagedCommand,
+    });
   }
   const installationMessage = [
     `OpenClaw ${VERSION}`,

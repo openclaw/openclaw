@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { on } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
@@ -119,6 +120,33 @@ export async function atomicWrite(file: string, data: string, mode = 0o600): Pro
 
 export function readTrial(prefix = resolvePrefix()): Promise<Trial | null> {
   return readJsonIfExists<Trial>(path.join(prefix, "releases", ".trial"));
+}
+
+type TrialWait = { signal: AbortSignal; prefix: string };
+export async function launcherTrial(request: { buildId: string | null } | TrialWait) {
+  const send = new AbortController();
+  const signal = "signal" in request ? request.signal : send.signal;
+  await using frames = on(process, "message", { signal, close: ["disconnect"] });
+  if ("buildId" in request) {
+    const ready = { type: "openclaw.ready", buildId: request.buildId };
+    process.send!(ready, (error) => error && send.abort(error));
+  } else {
+    const current = await readTrial(request.prefix);
+    if (!process.connected || current?.phase !== "trial") {
+      return current;
+    }
+  }
+  for await (const [frame] of frames) {
+    const message = asNullableRecord(frame);
+    if (message?.type === "openclaw.trial" && "trial" in message) {
+      // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
+      return message.trial as Trial | null;
+    }
+    if (message?.type === "openclaw.stop" && "signal" in request) {
+      break;
+    }
+  }
+  return null;
 }
 
 export function writeTrial(trial: Trial, prefix = resolvePrefix()): Promise<void> {
