@@ -1,11 +1,13 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { requireGitCommand } from "../infra/git-exec.js";
+import { executeGitCommand, requireGitCommand } from "../infra/git-exec.js";
+import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import { restoreGitBackupDirectory } from "./git-backup-codec.js";
 import { createGitBackupRowTransform } from "./git-backup-sanitizer.js";
 import { createGitBackup } from "./git-backup.js";
@@ -18,6 +20,11 @@ import {
 import { withDatabase } from "./local-repository.test-support.js";
 
 const roots = createTempDirTracker();
+const iconSlot = {
+  profile_key: "a".repeat(64),
+  device_key: "b".repeat(64),
+  token: "cd".repeat(32),
+};
 afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
@@ -25,7 +32,7 @@ afterEach(async () => {
 });
 
 it.each([true, false])(
-  "redacts plugin credentials before push and preserves nonsecret state (exclude=%s)",
+  "redacts icon links and plugin credentials before push and preserves nonsecret state (exclude=%s)",
   async (excludeSecrets) => {
     const root = roots.make("git-backup-plugin-secrets-");
     const { stateDir, database } = createStateDatabaseFixture(root);
@@ -69,6 +76,10 @@ it.each([true, false])(
     const blobSecret = "synthetic-plugin-blob-secret";
     const publicBlob = "public-custom-plugin-data";
     withDatabase(database.path, (db) => {
+      db.exec(extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "pwa_icon_slots"));
+      db.prepare(
+        "INSERT INTO pwa_icon_slots (profile_key, device_key, token) VALUES (?, ?, ?)",
+      ).run(iconSlot.profile_key, iconSlot.device_key, iconSlot.token);
       const insert = db.prepare(
         "INSERT INTO plugin_state_entries (plugin_id, namespace, entry_key, value_json, created_at) VALUES (?, ?, ?, ?, 1)",
       );
@@ -105,6 +116,18 @@ it.each([true, false])(
       createGitBackup({ ...repository.options, databases: [database], excludeSecrets, push: true }),
     );
     expect(result.pushed).toBe(true);
+    if (!result.commit) {
+      throw new Error("Missing Git backup commit");
+    }
+    const iconMatches = await executeGitCommand(remote, [
+      "grep",
+      "-lF",
+      iconSlot.token,
+      result.commit,
+      "--",
+      "global/",
+    ]);
+    expect(iconMatches.code).toBe(excludeSecrets ? 1 : 0);
     const remoteFile = (file: string) =>
       requireGitCommand(remote, ["show", `${result.commit}:global/${file}`]);
     const stateRows = await remoteFile("tables/plugin_state_entries.jsonl");
@@ -166,12 +189,13 @@ it.each([true, false])(
   },
 );
 
-it("filters plugin credentials before PostgreSQL image materialization with a generic Git identity", () => {
+it("filters icon links and plugin credentials before PostgreSQL image materialization with a generic Git identity", () => {
   const transform = createGitBackupRowTransform(
     { role: "generic" },
     "state",
-    new Set(["plugin_state_entries", "plugin_blob_entries"]),
+    new Set(["pwa_icon_slots", "plugin_state_entries", "plugin_blob_entries"]),
   );
+  expect(transform("pwa_icon_slots", iconSlot)).toBeUndefined();
   const secret = { plugin_id: "matrix", namespace: "credentials", entry_key: "account:default" };
   for (const table of ["plugin_state_entries", "plugin_blob_entries"]) {
     expect(transform(table, secret)).toBeUndefined();

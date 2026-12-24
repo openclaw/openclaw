@@ -17,6 +17,7 @@ export const STATE_MIGRATION_VERSIONS = [
 ] as const;
 export const DOCTOR_OWNED_STATE_TABLES = ["agent_deletion_journal"] as const;
 export const FIRST_USE_STATE_TABLES = [
+  "pwa_icon_slots",
   "durable_background_processes",
   "sandbox_persistent_execs",
   "user_profile_identities",

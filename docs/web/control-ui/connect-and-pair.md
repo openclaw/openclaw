@@ -181,6 +181,21 @@ and choose **Create setup code**.
 See [Pairing](/channels/pairing#pair-from-the-control-ui-recommended) for security details
 and other methods.
 
+## Choose the installed app icon
+
+Open the Gateway directly and sign in with a profile that has write access.
+
+1. In **Settings → Appearance → Installed app icon**, choose **Use preview artwork**, **Use current agent picture** (when no custom preview is active), or **Upload custom picture** (PNG, JPEG or WebP up to 10 MB). The browser crops a centered square.
+2. Select **Open install page**. There, choose **File → Add to Dock** in Safari on Mac, **Share → Add to Home Screen** on iPhone or iPad, or **Install app** in Chrome.
+
+The app opens the normal Control UI. Existing installations and browser tabs stay unchanged. On Mac, click the icon in an installed web app's settings to replace it.
+
+Saving uploads a copy to the Gateway. **Anyone who can reach the Gateway and has the install or image link can view it without signing in.** Signing out or switching profiles does not revoke links.
+
+- To revoke this browser's links, replace the picture or select **Use OpenClaw default**.
+- Lost a device? In any browser, sign in to the same profile and confirm **Revoke all icon links for this profile**. Downloaded copies remain.
+- Database-only backups omit artwork. After a restore without the images, links expire. Choose the picture again in **Settings → Appearance → Installed app icon**.
+
 ## Tailnet access (recommended)
 
 Keep the Gateway on loopback and let Tailscale Serve provide HTTPS:

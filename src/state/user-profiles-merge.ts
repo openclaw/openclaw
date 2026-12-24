@@ -1,6 +1,7 @@
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
+import { retirePwaIconSlots } from "./pwa-icon-slots.worker.js";
 import { mergeUserBackgroundImages } from "./user-background.store.js";
 import { mergeUserGitHubConnection } from "./user-github-connections.kernel.js";
 import { mergeUserModelAccounts } from "./user-model-accounts.js";
@@ -60,6 +61,7 @@ export function mergeUserProfiles(
     );
   }
   mergeUserModelAccounts(db, sourceProfileId, targetProfileId);
+  retirePwaIconSlots(db, sourceProfileIds);
   mergeUserGitHubConnection(
     db,
     sourceProfileId,

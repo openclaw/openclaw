@@ -11,6 +11,7 @@ import {
   classifyControlUiErrorOutcome,
 } from "../../app/interaction-timing.ts";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { bindInstallIconProfile } from "../../app/pwa-install-selection.ts";
 import {
   normalizeCatalogOpenTarget,
   normalizeTextScale,
@@ -685,6 +686,7 @@ export function createConfigPage(
       context.agentSelection,
       context.overlays,
     ].map((source) => source.subscribe(refresh));
+    subscriptions.push(bindInstallIconProfile(context.gateway, context.resourceBasePath));
     subscriptions.push(context.theme.subscribe(refresh));
     let location = context.router.getState().location;
     subscriptions.push(

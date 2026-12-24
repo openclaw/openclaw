@@ -115,7 +115,11 @@ For the Lobster toggles and the Lobsterdex, see [The Lobster](/web/lobster).
 - **Agent avatar**: the selected agent's avatar, with **Favicon shape** set to **Square**, **Rounded square**, or **Circle**.
 - **Lobsterdex**: a lobster already unlocked in this browser.
 
-The choice affects only your tabs. Existing Home Screen shortcuts may keep their old icon until you recreate them. To change an agent's image for everyone, use **Agent settings → Overview → Identity**.
+On iPhone or iPad, choose **Share → Add to Home Screen** from the Control UI. The centered square crop omits the tab shape and activity dot. This publishes no install link. Existing shortcuts may keep their old icon. To change an agent's image for everyone, use **Agent settings → Overview → Identity**.
+
+## Installed app icon
+
+To customize new installations or revoke published links after clearing site data, see [Choose the installed app icon](/web/control-ui/connect-and-pair#choose-the-installed-app-icon).
 
 ## Community invitation
 

@@ -2289,6 +2289,40 @@ const enSettings = {
       importTheme: "Import theme",
       clear: "Clear {name}",
       loaded: "Loaded",
+      installIcon: {
+        title: "Installed app icon",
+        install:
+          "Choose a picture and open the install page. In Safari on Mac, choose File → Add to Dock on that page. This won’t change your tab or existing shortcuts.",
+        openInstallPage: "Open install page",
+        picture: "Icon picture",
+        privacy:
+          "Saving a picture uploads a square copy to your Gateway. Anyone with that link can view it without signing in. Restoring the default revokes only this browser’s link.",
+        preview: "Current app icon for new installs",
+        default: "Use OpenClaw default",
+        revoke: "Revoke all icon links for this profile",
+        confirmRevoke:
+          "Revoke this profile’s install pages and icon links on all devices? This won’t remove downloaded copies or change existing installations.",
+        revoked: "All icon links for this profile revoked.",
+        agent: "Use current agent picture",
+        artwork: "Use preview artwork",
+        custom: "Upload custom picture…",
+        noPicture: "No picture is available for the selected agent.",
+        saving: "Updating icon…",
+        temporaryLink:
+          "Open the install page now. This browser can’t remember the link after you reload.",
+        failed: "Couldn’t update the app icon. Try again.",
+        signIn:
+          "Open this Gateway directly and sign in to your profile to change its install icon.",
+        origin: "Open the Control UI at the Gateway’s own address, then try again.",
+        writeAccess:
+          "This connection needs write access. Ask your Gateway administrator to approve it, then reconnect.",
+        chooseImage: "Choose another PNG, JPEG, or WebP image no larger than 10 MB.",
+        device: "Reload this browser and reconnect before changing the icon.",
+        busy: "The Gateway is busy. Wait a moment, then try again.",
+        full: "No install icon slots are free. Restore the default in another browser or revoke this profile’s links. If other profiles use all the slots, ask your Gateway administrator or a link owner to free one.",
+        httpFailed:
+          "The Gateway couldn’t change the icon (HTTP {status}). Reconnect and try again.",
+      },
       tabIcon: {
         title: "Browser tab icon",
         default: "Default",
