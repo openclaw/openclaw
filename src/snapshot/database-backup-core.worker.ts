@@ -309,6 +309,14 @@ export async function syncPostgresCaptureParent(parent: string) {
   }
 }
 
+export class PostgresRetirementDeferredError extends Error {
+  constructor() {
+    super(
+      "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
+    );
+  }
+}
+
 export async function pruneOrphanedPostgresCaptures(
   client: Client,
   params: {
@@ -319,7 +327,6 @@ export async function pruneOrphanedPostgresCaptures(
     assertCurrent: () => void | Promise<void>;
     manualOnly?: boolean;
     selected?: ReadonlyMap<string, string>;
-    deferred?: Set<string>;
     dropped?: string[];
     retired?: string[];
     retained?: Map<string, string>;
@@ -347,7 +354,7 @@ export async function pruneOrphanedPostgresCaptures(
     "SELECT nspname AS schema, obj_description(oid, 'pg_namespace') AS note FROM pg_namespace WHERE nspname ~ '^restore_[a-f0-9]{32}$' AND pg_has_role(nspowner, 'USAGE') AND obj_description(oid, 'pg_namespace') IS NOT NULL",
   );
   const dropped = params.dropped ?? [];
-  const deferred = params.deferred ?? new Set<string>();
+  const deferred = new Set<string>();
   const prefixHash = createHash("sha256").update(params.directoryPrefix).digest("hex");
   for (const { schema, note } of marked.rows) {
     params.signal?.throwIfAborted();
@@ -456,9 +463,7 @@ export async function pruneOrphanedPostgresCaptures(
     }
   }
   if (deferred.size > 0) {
-    const error = new Error(
-      "Automatic PostgreSQL retirement deferred: a second connection is required for cancellation",
-    );
+    const error = new PostgresRetirementDeferredError();
     if (!params.warn) {
       throw error;
     }

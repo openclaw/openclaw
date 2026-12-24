@@ -14,6 +14,7 @@ import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   capturePostgresBackup,
   fingerprintPostgresBackup,
+  PostgresRetirementDeferredError,
   prunePostgresSchemaCaptures,
   syncPostgresCaptureParent,
   verifyMatchedPostgresBackup,
@@ -104,6 +105,9 @@ async function selectExpiredServerCaptures(params: {
       });
     } catch (error) {
       warn(directory, error);
+      if (error instanceof PostgresRetirementDeferredError) {
+        return undefined;
+      }
     }
   }
   const now = Date.now();
@@ -171,13 +175,14 @@ export async function backupDoctorPostgresMigration(
   const config = { database: { engine: "postgres" as const, postgres: input } };
   const cleanupWarnings: string[] = [];
   const pruned: string[] = [];
-  const deferred = new Set<string>();
+  let deferred = false;
   const retired: string[] = [];
   const warn = (target: string, error: unknown) => {
     signal?.throwIfAborted();
     if (error instanceof CaptureCustodyError) {
       throw error;
     }
+    deferred ||= error instanceof PostgresRetirementDeferredError;
     cleanupWarnings.push(
       `PostgreSQL recovery cleanup pending for ${target}: ${formatErrorMessage(error)}. The next Doctor capture of this store retries it.`,
     );
@@ -199,7 +204,6 @@ export async function backupDoctorPostgresMigration(
       retired,
       retained: selected ? undefined : retained,
       selected,
-      deferred,
       protectedSchemas: protectedCopies && [protectedCopies.schema, protectedCopies.latestSchema],
       warn,
     }).catch((error: unknown) => {
@@ -245,7 +249,7 @@ export async function backupDoctorPostgresMigration(
       latestSchema: verified.schema,
     });
   }
-  if (manifest.carrier === "postgres-schema" && retention && retained && deferred.size === 0) {
+  if (manifest.carrier === "postgres-schema" && retention && retained && !deferred) {
     const selected = await selectExpiredServerCaptures({
       sourcePath,
       newest: directory,

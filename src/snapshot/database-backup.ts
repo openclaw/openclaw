@@ -26,7 +26,10 @@ import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
-import { assertPostgresRestoreVersion } from "./database-backup-core.worker.js";
+import {
+  assertPostgresRestoreVersion,
+  PostgresRetirementDeferredError,
+} from "./database-backup-core.worker.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
@@ -40,7 +43,7 @@ export {
   inspectPostgresUpgrade,
   verifyMatchedPostgresBackup,
 } from "./database-backup.operations.js";
-export { readBackupEngine, readBackupEngineImage };
+export { PostgresRetirementDeferredError, readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
 const offlineBackup = new AsyncLocalStorage<{
@@ -339,7 +342,12 @@ export async function verifyPostgresCaptureRows(
       }
     },
     undefined,
-    { signal },
+    {
+      signal,
+      onSingleConnection() {
+        throw new PostgresRetirementDeferredError();
+      },
+    },
   );
 }
 

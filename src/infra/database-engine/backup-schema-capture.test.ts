@@ -1096,7 +1096,14 @@ it.skipIf(!connection)(
   },
 );
 
-it.skipIf(!connection).each(["initial prune", "after verification"])(
+it
+  .skipIf(!connection)
+  .each([
+    "initial prune",
+    "verification with signal",
+    "verification without signal",
+    "after verification",
+  ])(
   "defers automatic retirement on one connection and retries on the next capture (%s)",
   async (phase) => {
     assert(connection);
@@ -1119,36 +1126,63 @@ it.skipIf(!connection).each(["initial prune", "after verification"])(
         await dateCapture(expired.directory, "2000-01-01T00:00:00.000Z");
         const run = () => withDoctorRetention({ maxAgeDays: 1 }, capture);
         const limit = () => admin.query(`ALTER ROLE "${role}" CONNECTION LIMIT 2`);
-        const interrupted = phase === "initial prune" ? await capture() : undefined;
-        const staged =
-          interrupted &&
-          databaseBackup.retiringPostgresCapturePath(interrupted.directory, interrupted.schema);
+        const older = [expired];
+        let staged: string | undefined;
         const verify = databaseBackup.verifyPostgresCaptureRows;
         const check = vi.spyOn(databaseBackup, "verifyPostgresCaptureRows");
-        if (interrupted && staged) {
-          await fs.rename(interrupted.directory, staged);
-          await limit();
-        } else {
-          check.mockImplementationOnce(async (...args) => {
-            await verify(...args);
+        const scope =
+          phase === "verification with signal" ? createSqliteReadOnlyWorkerScope() : undefined;
+        let saved: Awaited<ReturnType<typeof capture>>;
+        try {
+          if (phase === "initial prune") {
+            const interrupted = await capture();
+            older.push(interrupted);
+            staged = databaseBackup.retiringPostgresCapturePath(
+              interrupted.directory,
+              interrupted.schema,
+            );
+            await fs.rename(interrupted.directory, staged);
             await limit();
-          });
+          } else if (phase === "after verification") {
+            check.mockImplementationOnce(async (...args) => {
+              await verify(...args);
+              await limit();
+            });
+          } else {
+            const another = await capture();
+            older.push(another);
+            await dateCapture(another.directory, "2000-01-01T00:00:00.000Z");
+            check.mockImplementation(async (config, manifest, signal) => {
+              if (check.mock.calls.length === 1) {
+                await limit();
+              }
+              return verify(config, manifest, scope ? signal : undefined);
+            });
+          }
+          saved = await (scope ? scope.run(run) : run());
+          expect(await present(expired.directory)).toBe(true);
+          if (staged) {
+            expect(await present(path.join(staged, "manifest.json"))).toBe(true);
+            expect(await present(path.join(staged, "anchor.sqlite"))).toBe(true);
+          } else {
+            for (const copy of older) {
+              expect(await present(copy.directory)).toBe(true);
+            }
+          }
+          const pending =
+            staged ??
+            (phase === "after verification" ? expired.directory : path.dirname(expired.directory));
+          expect(saved.cleanupWarnings).toEqual([expect.stringContaining(pending)]);
+          expect(check).toHaveBeenCalledTimes(staged ? 0 : 1);
+        } finally {
+          check.mockRestore();
+          await scope?.close();
         }
-        const saved = await run().finally(() => check.mockRestore());
-        expect(await present(expired.directory)).toBe(true);
-        if (staged) {
-          expect(await present(path.join(staged, "manifest.json"))).toBe(true);
-          expect(await present(path.join(staged, "anchor.sqlite"))).toBe(true);
-        }
-        expect(saved.cleanupWarnings).toEqual([
-          expect.stringContaining(staged ?? expired.directory),
-        ]);
         expect(saved.cleanupWarnings[0]).toContain("second connection");
         expect(saved.cleanupWarnings[0]).toContain("next Doctor capture");
         expect(saved.changes).toEqual([
           expect.stringContaining("Saved pre-migration PostgreSQL backup"),
         ]);
-        const older = interrupted ? [expired, interrupted] : [expired];
         for (const copy of [...older, saved]) {
           expect(await schemaExists(admin, copy.schema)).toBe(true);
         }
