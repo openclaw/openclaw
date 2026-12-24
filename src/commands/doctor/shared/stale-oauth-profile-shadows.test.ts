@@ -388,6 +388,97 @@ describe("stale OAuth profile shadow doctor repair", () => {
     });
   });
 
+  it("retires equivalent imported OpenAI copies without user claims while keeping model-scoped local logins and uncertain codex logins", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const equivalentId = "openai:imported-copy";
+    const modelScopedId = "openai:model-scoped";
+    const uncertainCodexId = "openai-codex:uncertain";
+    const importedCopy = oauthCredential({
+      provider: "openai",
+      accountId: "ws-imported",
+      access: "opaque-imported-access",
+      refresh: "opaque-imported-refresh",
+      expires: now + 1_800_000,
+    });
+    const aliceToken = openaiJwt({
+      "https://api.openai.com/auth": {
+        chatgpt_account_id: "ws-shared",
+        chatgpt_user_id: "user-alice",
+      },
+    });
+    const localModelScoped = oauthCredential({
+      provider: "openai",
+      accountId: "ws-shared",
+      access: aliceToken,
+      refresh: "alice-local-refresh",
+      expires: now + 1_800_000,
+    });
+    const localUncertainCodex = oauthCredential({
+      provider: "openai-codex",
+      accountId: "ws-shared",
+      access: "opaque-old-codex",
+      refresh: "opaque-old-refresh",
+      expires: now - 60_000,
+    });
+    writePersistedAuthProfileStoreRaw({
+      version: 1,
+      profiles: {
+        [equivalentId]: importedCopy,
+        [modelScopedId]: oauthCredential({
+          provider: "openai",
+          accountId: "ws-shared",
+          access: aliceToken,
+          refresh: "alice-shared-refresh",
+          expires: now + 3_600_000,
+        }),
+        [uncertainCodexId]: oauthCredential({
+          provider: "openai-codex",
+          accountId: "ws-shared",
+          access: "opaque-new-codex",
+          refresh: "opaque-new-refresh",
+          expires: now + 3_600_000,
+        }),
+      },
+      usageStats: {
+        [modelScopedId]: {
+          blockedUntil: now + 3_600_000,
+          blockedReason: "subscription_limit",
+        },
+      },
+    });
+    writePersistedAuthProfileStoreRaw(
+      {
+        version: 1,
+        profiles: {
+          [equivalentId]: importedCopy,
+          [modelScopedId]: localModelScoped,
+          [uncertainCodexId]: localUncertainCodex,
+        },
+        usageStats: {
+          [modelScopedId]: {
+            blockedUntil: now + 3_600_000,
+            blockedReason: "subscription_limit",
+            blockedModel: "gpt-5.4",
+            blockedScope: "model",
+          },
+        },
+      },
+      mainDir,
+    );
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([expect.objectContaining({ agentDir: mainDir, profileId: equivalentId })]);
+
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result.warnings).toEqual([]);
+    expect(result.changes).toHaveLength(1);
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual({
+      [modelScopedId]: localModelScoped,
+      [uncertainCodexId]: localUncertainCodex,
+    });
+  });
+
   it("repairs shadows against the OPENCLAW_AGENT_DIR shared-main store", async () => {
     const profileId = "anthropic:default";
     const relocatedMainAgentDir = path.join(tempRoot, "relocated-main-agent");
@@ -555,15 +646,22 @@ describe("stale OAuth profile shadow doctor repair", () => {
     "rechecks a %s introduced after the scan before removal",
     async (change) => {
       const profileId = "openai-codex:default";
+      const codexAccess = openaiJwt({
+        "https://api.openai.com/auth": {
+          chatgpt_account_id: "acct-shared",
+          chatgpt_user_id: "user-codex",
+        },
+      });
       const credential = oauthCredential({
         provider: "openai-codex",
+        access: codexAccess,
         expires: now - 60_000,
         accountId: "acct-shared",
       });
       const childStore = storeWith(profileId, credential);
       await writeRawAuthStore(childAgentDir, childStore);
       saveAuthProfileStore(
-        shadowStore(profileId, now, "main", { access: "access", refresh: "refresh" }),
+        shadowStore(profileId, now, "main", { access: codexAccess, refresh: "refresh" }),
       );
       const authPath = resolveAuthStorePath(childAgentDir);
       await fs.writeFile(authPath, "{}");

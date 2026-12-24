@@ -157,7 +157,6 @@ function matchesOpenAISharedAccountIdentity(
     return true;
   }
   const incoming = extractOpenAIAccountSubject(main.access);
-  const incomingId = extractOpenAIAccountSubject(main.idToken);
   const savedAccess = extractOpenAIAccountSubject(local.access);
   const savedId = extractOpenAIAccountSubject(local.idToken);
   const workspaces = [
@@ -166,12 +165,6 @@ function matchesOpenAISharedAccountIdentity(
     normalizeOptionalString(local.accountId),
   ];
   const users = [savedAccess.userId, savedId.userId];
-  const hasAnyUserClaim = Boolean(
-    incoming.userId || incomingId.userId || savedAccess.userId || savedId.userId,
-  );
-  if (local.provider === "openai-codex" && !hasAnyUserClaim) {
-    return true;
-  }
   return Boolean(
     incoming.accountId &&
     incoming.userId &&
@@ -190,16 +183,10 @@ function isProfileUsageUnusable(stats: ProfileUsageStats | undefined, now: numbe
   return unusableUntil !== null && unusableUntil > now;
 }
 
-function canSharedOAuthCredentialReplaceLocal(
-  local: OAuthCredential,
-  main: OAuthCredential,
-): boolean {
+function canSharedOAuthGrantReplaceLocal(local: OAuthCredential, main: OAuthCredential): boolean {
   const localEmail = normalizeOptionalLowercaseString(local.email);
   const mainEmail = normalizeOptionalLowercaseString(main.email);
   if (localEmail !== undefined && mainEmail !== undefined && localEmail !== mainEmail) {
-    return false;
-  }
-  if (!matchesOpenAISharedAccountIdentity(local, main)) {
     return false;
   }
   if (normalizeOptionalString(local.authFlow) !== normalizeOptionalString(main.authFlow)) {
@@ -239,29 +226,29 @@ function shouldRemoveLocalOAuthShadow(params: {
   mainUsageStats?: ProfileUsageStats;
   now: number;
 }): boolean {
-  const { local, main, localUsageStats, mainUsageStats, now } = params;
+  const { local, main, mainUsageStats, now } = params;
   if (
     !main ||
     isLegacyOAuthRef(local.oauthRef) ||
     local.provider !== main.provider ||
-    !canSharedOAuthCredentialReplaceLocal(local, main)
+    !canSharedOAuthGrantReplaceLocal(local, main)
   ) {
     return false;
   }
   if (mainUsageStats?.disabledUntil !== undefined && mainUsageStats.disabledUntil > now) {
     return false;
   }
-  if (
-    hasUsableOAuthCredential(local, { now }) &&
-    isProfileUsageUnusable(mainUsageStats, now) &&
-    !isProfileUsageUnusable(localUsageStats, now)
-  ) {
+  if (hasUsableOAuthCredential(local, { now }) && isProfileUsageUnusable(mainUsageStats, now)) {
     return false;
   }
   if (areOAuthCredentialsEquivalent(local, main)) {
     return isSafeToAdoptMainStoreOAuthIdentity(local, main);
   }
-  if (!hasMatchingOAuthIdentity(local, main) || !hasUsableOAuthCredential(main, { now })) {
+  if (
+    !matchesOpenAISharedAccountIdentity(local, main) ||
+    !hasMatchingOAuthIdentity(local, main) ||
+    !hasUsableOAuthCredential(main, { now })
+  ) {
     return false;
   }
   if (!hasUsableOAuthCredential(local, { now })) {
