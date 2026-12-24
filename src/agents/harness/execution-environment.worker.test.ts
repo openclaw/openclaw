@@ -4,6 +4,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import type { OpenClawConfig } from "../../config/types.js";
 import { expectNoMainThreadSql as withoutMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { resolveAgentHarnessPreflightOwner } from "./errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "./execution-environment.js";
 import type { AgentHarness } from "./types.js";
 
@@ -19,6 +20,17 @@ const harness: AgentHarness = {
 const sandbox = { mode: "all" as const };
 const check = (params: Parameters<typeof assertAgentHarnessExecutionEnvironment>[1]) =>
   expect(assertAgentHarnessExecutionEnvironment(harness, params));
+
+it("keeps the required workspace refusal scoped to the rejecting runtime", async () => {
+  const preflight = assertAgentHarnessExecutionEnvironment(harness, {
+    sessionId: "workspace",
+    requireWorkspaceOnly: true,
+  });
+  await expect(preflight).rejects.toThrow("cannot enforce this run's required workspace boundary");
+  expect(resolveAgentHarnessPreflightOwner(await preflight.catch((error: unknown) => error))).toBe(
+    harness.id,
+  );
+});
 
 async function createSession(
   sessionId: string,

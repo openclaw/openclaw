@@ -37,7 +37,7 @@ import {
   toolPolicyRestrictsTools,
 } from "../tool-policy.js";
 import { resolveWebSearchToolPolicy } from "../web-search-tool-policy.js";
-import { AgentHarnessPreflightError } from "./errors.js";
+import { AgentHarnessPreflightError, recordAgentHarnessPreflightOwner } from "./errors.js";
 import {
   collectHarnessSafeDeniedToolNames,
   policyDeniesAllTools,
@@ -333,10 +333,12 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     remoteExecution: exec.host === "node",
   });
   if (restriction) {
-    throw new AgentHarnessPreflightError(restriction.message, {
+    const error = new AgentHarnessPreflightError(restriction.message, {
       scope: "harness",
       userMessage: restriction.message,
     });
+    recordAgentHarnessPreflightOwner(error, harness.id);
+    throw error;
   }
   return nativeRuntimeConsent === harness.id;
 }
