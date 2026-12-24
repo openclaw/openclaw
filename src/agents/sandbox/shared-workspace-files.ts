@@ -459,12 +459,11 @@ export async function migrateSharedWorkspaceFiles(params: {
           return { recovery };
         }
         if (destinationWasEmpty === undefined) {
-          destinationWasEmpty = true;
-          for await (const _entry of source.entries(destinationRelative, {
-            signal: params.signal,
-          })) {
-            destinationWasEmpty = false;
-            break;
+          const entries = source.entries(destinationRelative, { signal: params.signal });
+          try {
+            destinationWasEmpty = (await entries.next()).done === true;
+          } finally {
+            await entries.return?.();
           }
           if (finish) {
             await recordPending();
