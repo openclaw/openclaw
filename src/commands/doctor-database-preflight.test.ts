@@ -93,6 +93,7 @@ it.skipIf(process.platform === "win32").each(["shared", "separate"] as const)(
       expect(String(failure)).toContain(`chmod go-w '${fs.realpathSync(unsafe)}'`);
       expect(String(failure)).not.toContain("rerun the command; if it repeats");
       expect(String(failure)).not.toContain("OPENCLAW_STATE_DIR");
+      expect(String(failure)).not.toContain("#first-run-workaround");
       expect(fs.readFileSync(source)).toEqual(original);
     });
   },
