@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { formatDoctorRecoveryCommand } from "../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../cli/doctor-recovery-command.js";
 import { resolveFutureConfigActionBlock } from "../config/future-version-guard.js";
 import { createConfigIO } from "../config/io.js";
 import {

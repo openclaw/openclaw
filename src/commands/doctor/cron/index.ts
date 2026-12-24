@@ -1,7 +1,8 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
-import { formatCliCommand, formatDoctorRecoveryCommand } from "../../../cli/command-format.js";
+import { formatCliCommand } from "../../../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../../../cli/doctor-recovery-command.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isJobEnabled } from "../../../cron/service/jobs-scheduling.js";
 import { resolveCronJobsStorePath } from "../../../cron/store.js";

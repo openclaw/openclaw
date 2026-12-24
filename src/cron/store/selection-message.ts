@@ -1,4 +1,4 @@
-import { formatDoctorRecoveryCommand } from "../../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../../cli/doctor-recovery-command.js";
 import type { CronStorePartitionInventory } from "../../state/openclaw-state-db-cron-identity-migration.js";
 
 export const CRON_PARTITION_SELECTION_PROMPT = "Select the default cron partition";

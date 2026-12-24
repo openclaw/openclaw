@@ -1,15 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../../../packages/terminal-core/src/note.js";
-import { formatDoctorRecoveryCommand } from "../../../cli/command-format.js";
+import { formatDoctorRecoveryCommand } from "../../../cli/doctor-recovery-command.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   resolveCronStoreSelectionAsync,
   type CronStoreSelection,
 } from "../../../cron/store/paths.js";
-import {
-  CRON_PARTITION_SELECTION_PROMPT,
-  formatCronPartitionSelectionMessage,
-} from "../../../cron/store/selection-message.js";
+import { CRON_PARTITION_SELECTION_PROMPT } from "../../../cron/store/selection-message.js";
 import { withArtifactPreservingStateReads } from "../../../state/artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
@@ -21,12 +18,9 @@ export async function readCronStoreSelectionForDoctor(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CronStoreSelection> {
   const store = asOptionalRecord(cfg.cron)?.store;
-  const selection = await withArtifactPreservingStateReads(() =>
+  return withArtifactPreservingStateReads(() =>
     resolveCronStoreSelectionAsync(typeof store === "string" ? store : undefined, env),
   );
-  return selection.status === "ready"
-    ? selection
-    : { ...selection, message: formatCronPartitionSelectionMessage(selection.partitions, env) };
 }
 
 export async function maybeRepairCronStoreSelection(params: {

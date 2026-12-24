@@ -2,7 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  formatDoctorRecoveryCommand,
+  withDoctorRecoveryContext,
+} from "./doctor-recovery-command.js";
 import { loadCliDotEnv } from "./dotenv.js";
+import { applyCliProfileEnv } from "./profile.js";
 import { shouldLoadCliDotEnv } from "./run-main-policy.js";
 
 describe("shouldLoadCliDotEnv gateway.env fallback", () => {
@@ -42,6 +47,42 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     writeHomeFile(".openclaw/.env", "OPENCLAW_GATEWAY_PASSWORD=from-state\n");
 
     expect(shouldLoadCliDotEnv(true)).toBe(true);
+  });
+
+  function doctorHint() {
+    return withDoctorRecoveryContext(() => {
+      loadCliDotEnv();
+      return formatDoctorRecoveryCommand("openclaw doctor --fix", { ...process.env });
+    });
+  }
+
+  it("keeps the profile unset when the same .env selects the profile and state", () => {
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    writeHomeFile(".openclaw/.env", "OPENCLAW_PROFILE=work\nOPENCLAW_STATE_DIR=custom-state\n");
+    expect(doctorHint()).toBe(
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE unset)",
+    );
+  });
+
+  it.each([
+    ["work", "OPENCLAW_STATE_DIR", "custom-state"],
+    ["work", "OPENCLAW_CONFIG_PATH", "custom.json"],
+    ["dev", "OPENCLAW_GATEWAY_PORT", "19901"],
+  ])("preserves the %s target when its .env supplies %s", (profile, key, value) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    writeHomeFile(`.openclaw-${profile}/.env`, `${key}=${value}\n`);
+    expect(doctorHint()).toBe(
+      `openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=${profile})`,
+    );
+    expect(process.env[key]).toBe(value);
+
+    expect(doctorHint()).toBe(`openclaw --profile ${profile} doctor --fix`);
+    vi.stubEnv(key, undefined);
+    applyCliProfileEnv({ profile });
+    expect(doctorHint()).toBe(`openclaw --profile ${profile} doctor --fix`);
+    expect(process.env[key]).not.toBe(value);
   });
 
   it("ignores the fallback under an explicit non-default state dir", () => {

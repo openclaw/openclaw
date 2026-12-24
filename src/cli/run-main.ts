@@ -672,6 +672,10 @@ async function withCliStateReadScope<T>(
     return run();
   }
   const { withSqliteSnapshotReuse } = await import("../infra/sqlite-snapshot-reuse.js");
+  if (primary === "doctor") {
+    const { withDoctorRecoveryContext } = await import("./doctor-recovery-command.js");
+    return withDoctorRecoveryContext(() => withSqliteSnapshotReuse(run));
+  }
   return withSqliteSnapshotReuse(run);
 }
 

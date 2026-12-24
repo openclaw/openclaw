@@ -5,6 +5,7 @@ import {
 } from "@openclaw/model-catalog-core/configured-model-refs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentIds } from "../../../agents/agent-scope.js";
+import { formatDoctorRecoveryCommand } from "../../../cli/doctor-recovery-command.js";
 import { scanDoctorSessionEntriesTolerant } from "../../../config/sessions/session-accessor.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -101,7 +102,7 @@ export async function inspectDoctorModelReferences(params: {
     const selection = await readCronStoreSelectionForDoctor(params.cfg, env);
     if (selection.status !== "ready") {
       warnings.push(
-        "Cron model reference scan was incomplete: select a cron partition with openclaw doctor --fix, then rerun Doctor.",
+        `Cron model reference scan was incomplete: select a cron partition with ${formatDoctorRecoveryCommand("openclaw doctor --fix", env)}, then rerun Doctor.`,
       );
     } else {
       const state = await loadLegacyCronRepairState({

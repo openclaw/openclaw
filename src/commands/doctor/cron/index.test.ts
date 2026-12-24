@@ -15,7 +15,10 @@ import {
   saveCronQuarantinedJobs,
   saveCronStore,
 } from "../../../cron/store.js";
-import { resolveCronStoreKeyInDatabase } from "../../../cron/store/paths.js";
+import {
+  resolveCronStoreKeyAsync,
+  resolveCronStoreKeyInDatabase,
+} from "../../../cron/store/paths.js";
 import * as quarantine from "../../../cron/store/quarantine.js";
 import { makeCronStreamSandboxTarget } from "../../../cron/stream-sandbox.test-support.js";
 import * as staging from "../../../infra/sqlite-snapshot-staging.js";
@@ -29,6 +32,7 @@ import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db
 import { admitOpenClawMaintenanceLiveAuthorityReads } from "../../../state/openclaw-state-maintenance-context.js";
 import { prepareDoctorMigrationBackups } from "../../doctor-heartbeat-migration-backup.js";
 import { createDoctorPrompter } from "../../doctor-prompter.js";
+import { inspectDoctorModelReferences } from "../shared/model-reference-inventory.js";
 import { readCronStoreSelectionForDoctor } from "./default-store-selection.js";
 import { collectLegacyCronStoreHealthFindings, maybeRepairLegacyCronStore } from "./index.js";
 import { inspectCronJobsForDoctor } from "./store-repair.js";
@@ -1073,7 +1077,18 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
       }),
     ]);
     expect(findings[0]?.message).toContain(JSON.stringify(retainedKey));
+    await expect(resolveCronStoreKeyAsync(storePath, env)).rejects.toThrow(
+      `Run ${repair} in an interactive terminal`,
+    );
   }
+  const inventory = await inspectDoctorModelReferences({
+    cfg: {},
+    env: { ...process.env, OPENCLAW_PROFILE: "default" },
+    matches: () => false,
+  });
+  expect(inventory.warnings).toContain(
+    "Cron model reference scan was incomplete: select a cron partition with openclaw --profile default doctor --fix, then rerun Doctor.",
+  );
   vi.stubEnv("OPENCLAW_PROFILE", "default");
   const options = { yes: true };
   await maybeRepairLegacyCronStore({
