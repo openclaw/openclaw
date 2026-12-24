@@ -448,7 +448,9 @@ export function cancelTalkRealtimeRelayProviderToolCall(
     .find((handle) =>
       session.harness.forcedConsults.nativeCallIds(handle).includes(providerCallId),
     );
-  const relayCallId = forcedConsult?.id ?? mappedRelayCallId;
+  const relayCallId = session.activeAgentToolCalls.has(mappedRelayCallId)
+    ? mappedRelayCallId
+    : (forcedConsult?.id ?? mappedRelayCallId);
   if (
     session.toolCalls.isAgentCompleted(relayCallId) ||
     session.toolCalls.isAgentCompleted(mappedRelayCallId)

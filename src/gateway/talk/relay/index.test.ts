@@ -1788,13 +1788,14 @@ describe("talk realtime gateway relay", () => {
   });
 
   it.each([
-    { continuation: false, stopped: false },
-    { continuation: true, stopped: false },
-    { continuation: false, stopped: true },
-    { continuation: true, stopped: true },
+    { continuation: false, stop: "none" },
+    { continuation: true, stop: "none" },
+    { continuation: false, stop: "user" },
+    { continuation: true, stop: "provider" },
   ])(
-    "delivers or stops native-started replies (continuation=$continuation, stopped=$stopped)",
-    async ({ continuation, stopped }) => {
+    "delivers or stops native-started replies (continuation=$continuation, stop=$stop)",
+    async ({ continuation, stop }) => {
+      const stopped = stop !== "none";
       const fixture = await createSteeredRunRelay(
         { supportsToolResultSuppression: false, supportsToolResultContinuation: continuation },
         "native",
@@ -1810,7 +1811,10 @@ describe("talk realtime gateway relay", () => {
       } else {
         expect(fixture.bridge.submitToolResult).not.toHaveBeenCalled();
       }
-      const cancellation = stopped ? fixture.cancel("user") : undefined;
+      if (stop === "provider") {
+        providerEvent(fixture.request, "tool.call.cancelled", { itemId: "native-original" });
+      }
+      const cancellation = stop === "user" ? fixture.cancel("user") : undefined;
       const final = fixture.submit({ result: "Original task complete" });
       await fixture.responseDone(stopped ? "cancelled" : "completed");
       await Promise.all([cancellation, final]);
