@@ -27,6 +27,47 @@ function survivorFunctions(start: string, end: string) {
   return source.slice(source.indexOf(`${start}()`), source.indexOf(`\n${end}()`));
 }
 
+it.runIf(process.platform === "linux")(
+  "reads the mounted candidate once and checks alternate targets separately",
+  async () => {
+    const root = tempDirs.make("survivor-mounted-candidate-");
+    const mounted = { version: "2026.12.17", buildId: "mounted" };
+    const alternate = { version: "2026.12.18", buildId: "alternate" };
+    const candidate = await packUpgradeCandidate(root, "candidate.tgz", mounted);
+    const other = await packUpgradeCandidate(root, "other.tgz", alternate);
+    const source = readFileSync("scripts/e2e/lib/upgrade-survivor/run.sh", "utf8");
+    const result = spawnSync(
+      "bash",
+      [
+        "-euc",
+        `
+    ${survivorFunctions("resolve_candidate_version", "resolve_candidate_install_mode")}
+    ${survivorFunctions("prepare_candidate_tarball", "is_extended_stable_release_version")}
+    ${source.slice(source.indexOf("update_candidate() {"), source.indexOf("  local selector_update="))}
+      cp "$candidate_identity" "$ARTIFACT_ROOT/$expected_version.json"
+    }
+    ARTIFACT_ROOT="$1" RUNTIME_ROOT="$1" UPDATE_JSON="" UPDATE_ERR=""
+    CANDIDATE_KIND=tarball CANDIDATE_SPEC="$2" candidate_tarball="" baseline_version=2026.11.34
+    export OPENCLAW_CURRENT_PACKAGE_TGZ="$2" OPENCLAW_DOCKER_E2E_SELECTED_SHA=fixture
+    resolve_candidate_version
+    tar() { if [[ "$*" == *candidate.tgz* ]]; then exit 42; fi; command tar "$@"; }
+    update_candidate 0 "file:$3" 2026.12.18
+    update_candidate
+  `,
+        "mounted",
+        root,
+        candidate,
+        other,
+      ],
+      execOptions,
+    );
+    expect(result.status, result.stderr).toBe(0);
+    for (const build of [mounted, alternate]) {
+      expect(readJson(join(root, `${build.version}.json`))).toEqual(build);
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32").each<[string, SchemaOverrides]>([
   ["base tarball after archive removal", {}],
   ["unmigrated base tarball", { actual: 16, succeeds: false }],
