@@ -410,11 +410,11 @@ Existing v1 setups keep using v1 until you [upgrade remote access](/cli/id#upgra
 Back up the Gateway state and the `openclaw-id/` keys together. Keep the recovery kit somewhere else. If the keys are missing or do not match, remote access stops until you restore the originals.
 </Warning>
 
-Remote access needs `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay. Local sign-in also needs `clientId`. Upgrades require HTTPS, even on localhost.
+Remote access needs `issuerUrl`, `discoveryUrl`, `loaderDomain`, and a relay. Signing in also needs `clientId`. Upgrades require HTTPS, even on localhost.
 
-For first setup, sign in locally, save the kit, and confirm the binding. Clients call `openclawId.authority` with the actions `setup_key`, `setup_prepare`, and `setup_commit`, all on one local admin connection.
+For first setup, sign in, save the kit, and confirm the binding, either locally or as an admin through a [personal sign-in](/concepts/experimental-features#turn-on-remote-access). Upgrades must be local. Clients call `openclawId.authority` with the actions `setup_key`, `setup_prepare`, and `setup_commit`, all on one connection. A personal sign-in sends its `idToken` with each action. If the Gateway answers `account_unconfirmed`, ask the person to confirm the account, then also send its ID as `ownerAccountId`.
 
-While setup is unfinished, `openclawId.status` reports `link.linked: false`. Local owner admins also see `pendingSetup: { hostname, bindingDigest }`. To continue, call `setup_resume` with that digest, a fresh sign-in, and a new code. Upgrades report `upgrade.state` instead.
+While setup is unfinished, `openclawId.status` reports `link.linked: false`. Admins who can run setup also see `pendingSetup: { hostname, bindingDigest }`. To continue, call `setup_resume` with that digest, a fresh sign-in to the same OpenClaw ID, and a new code. Upgrades report `upgrade.state` instead.
 
 Only one Gateway can use a registration at a time. After a crash, another copy may have to wait up to five minutes.
 
