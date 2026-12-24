@@ -304,6 +304,25 @@ describe("llama.cpp managed setup", () => {
     expect(result.defaultModel).toBe("llama-cpp/qwen3.5-9b-q4_k_m");
   });
 
+  it("discloses a retained CPU-only device choice before the Vulkan opt-in", async () => {
+    useRadeon();
+    const ctx = authContext(true);
+    ctx.config.memory = localMemory();
+    const service = { ...localService(), env: { LLAMA_ARG_DEVICE: "none" } };
+    providerFor(ctx.config).localService = service;
+    await runLlamaCppSetup(ctx);
+    expect(ctx.prompter.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(/LLAMA_ARG_DEVICE=none.*CPU.*Vulkan/u),
+      }),
+    );
+    expectPrepared({
+      asset: expect.objectContaining({ backend: "vulkan" }),
+      localService: service,
+    });
+    expect(service.env.LLAMA_ARG_DEVICE).toBe("none");
+  });
+
   it("stops before preparing models if AMD Vulkan initialization fails", async () => {
     useRadeon();
     const ctx = authContext(true);

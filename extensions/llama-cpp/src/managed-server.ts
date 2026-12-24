@@ -847,7 +847,11 @@ export async function prepareManagedLlamaServer(params: {
     if (params.isolated && asset?.backend === "cpu") {
       const preset = await fsp.readFile(presetPath, "utf8");
       const args = params.mediaModels ? params.localService?.args : undefined;
-      for (const { setting, option, value } of resolveCpuTensorChecks(preset, args)) {
+      for (const { setting, option, value } of resolveCpuTensorChecks(
+        preset,
+        args,
+        params.configuredChatModelIds,
+      )) {
         try {
           await runServerCommand(
             command,

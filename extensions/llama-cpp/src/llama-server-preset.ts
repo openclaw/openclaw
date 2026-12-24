@@ -179,7 +179,11 @@ export function assertCpuModelDevices(
 const DEVICE_OPTIONS = new Set(["device", "mmproj-device", "spec-draft-device"]);
 const TENSOR_OPTIONS = new Set(["override-tensor", "spec-draft-override-tensor"]);
 
-export function resolveCpuTensorChecks(preset: string, args: readonly string[] = []) {
+export function resolveCpuTensorChecks(
+  preset: string,
+  args: readonly string[] = [],
+  configuredIds: readonly string[] = [],
+) {
   const checks: { setting: string; option: string; value: string }[] = [];
   function check(setting: string, option: string, value: string) {
     if (DEVICE_OPTIONS.has(option)) {
@@ -202,16 +206,42 @@ export function resolveCpuTensorChecks(preset: string, args: readonly string[] =
     }
   }
   const { header, sections } = readModelSections(preset);
-  for (const [id, section] of [["default", header] as const, ...sections]) {
-    const settings = new Map<string, { key: string; value: string }>();
+  function settingsFor(id: string, section = "") {
+    const settings = new Map<string, { setting: string; value: string }>();
     for (const [, key = "", , value = ""] of section.matchAll(PRESET_SETTING_PATTERN)) {
       const option = PRESET_KEY_ALIASES[key] ?? key;
-      if (!overrides.has(option) && (settings.get(option)?.key ?? "") <= key) {
-        settings.set(option, { key, value });
+      if (overrides.has(option) || (!DEVICE_OPTIONS.has(option) && !TENSOR_OPTIONS.has(option))) {
+        continue;
+      }
+      const setting = `preset [${id}] ${key}`;
+      if ((settings.get(option)?.setting ?? "") <= setting) {
+        settings.set(option, { setting, value });
       }
     }
-    for (const [option, { key, value }] of settings) {
-      check(`preset [${id}] ${key}`, option, value);
+    return settings;
+  }
+  // The router starts workers for model sections, not for the defaults they inherit.
+  const defaults = new Map([
+    ...settingsFor("default", header),
+    ...settingsFor("default", sections.get("default")),
+    ...settingsFor("*", sections.get("*")),
+  ]);
+  // A retained model without a dedicated section still uses the shared settings.
+  for (const id of configuredIds) {
+    if (!sections.has(resolveModelSectionName(sections, id))) {
+      sections.set(id, "");
+    }
+  }
+  const checked = new Set<{ setting: string; value: string }>();
+  for (const [id, section] of sections) {
+    if (id === "default" || id === "*") {
+      continue;
+    }
+    for (const [option, entry] of new Map([...defaults, ...settingsFor(id, section)])) {
+      if (!checked.has(entry)) {
+        check(entry.setting, option, entry.value);
+        checked.add(entry);
+      }
     }
   }
   return checks;

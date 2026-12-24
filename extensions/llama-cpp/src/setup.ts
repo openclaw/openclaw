@@ -356,13 +356,17 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
   const previous = command
     ? findManagedLlamaServerAsset(command, hardware.platform, hardware.arch)
     : undefined;
+  const cpuOnlyDevice =
+    (managedExisting?.localService?.env?.LLAMA_ARG_DEVICE ?? process.env.LLAMA_ARG_DEVICE) ===
+    "none";
   if (ctx.embeddingOnly && previous?.backend === "vulkan") {
     asset = previous;
   } else if (!ctx.embeddingOnly && !mediaModels && asset.backend === "cpu") {
     if (hardware.hasAmdRenderNode) {
       const useVulkan = await ctx.prompter.confirm({
-        message:
-          "Use the verified Vulkan runtime for llama.cpp on this AMD GPU instead of CPU? Requires a working Vulkan driver.",
+        message: cpuOnlyDevice
+          ? "LLAMA_ARG_DEVICE=none keeps workers on CPU unless overridden. Keep this setting and select the Vulkan runtime anyway?"
+          : "Use the verified Vulkan runtime for llama.cpp on this AMD GPU instead of CPU? Requires a working Vulkan driver.",
         initialValue: previous?.backend === "vulkan",
       });
       if (useVulkan) {
@@ -382,7 +386,7 @@ export async function runLlamaCppSetup(input: LlamaCppSetupContext): Promise<Pro
     cpu: "the CPU",
     metal: "Apple Metal",
     cuda: "NVIDIA CUDA",
-    vulkan: "AMD Vulkan",
+    vulkan: cpuOnlyDevice ? "the AMD Vulkan runtime with CPU-only device settings" : "AMD Vulkan",
   }[asset.backend];
   const candidates = await configuredCandidates(ctx.config);
   async function chatPlan(
