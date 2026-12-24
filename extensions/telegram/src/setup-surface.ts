@@ -179,10 +179,16 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       token = replacement.resolvedValue;
       next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
     }
+    const otherTokens = await Promise.all(
+      listTelegramAccountIds(next)
+        .filter((id) => id !== accountId)
+        .map((id) => resolveSavedToken(next, id)),
+    );
     if (
       token &&
       bot?.username &&
       credentialValues.newAccount &&
+      !otherTokens.includes(token) &&
       !account.allowFrom?.length &&
       !Object.keys(account.direct ?? {}).length &&
       (account.dmPolicy ?? "pairing") === "pairing" &&

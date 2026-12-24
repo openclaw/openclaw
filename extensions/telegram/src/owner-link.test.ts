@@ -184,6 +184,27 @@ describe("connecting your own Telegram account during setup", () => {
     expect(telegram?.dmPolicy).not.toBe("allowlist");
   });
 
+  it("does not offer a bot that another account already uses", async () => {
+    const { offsets, questions } = await runSetup({
+      messages: () => [],
+      accounts: { alerts: { botToken: "new-token" } },
+    });
+    expect(offsets).toEqual([]);
+    expect(questions.some((message) => message.startsWith("Connect your own"))).toBe(false);
+  });
+
+  it("points to pairing when waiting messages hide the Start message", async () => {
+    const { telegram, prompter } = await runSetup({
+      messages: () => Array.from({ length: 100 }, () => ({ text: "hello", id: 7 })),
+      skipAfter: 1,
+    });
+    expect(telegram?.allowFrom).toBeUndefined();
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining("Too many messages are already waiting"),
+      "Connect your Telegram account",
+    );
+  });
+
   it("keeps pairing and leaves unrelated messages for the bot when skipped", async () => {
     const { telegram, offsets, prompter } = await runSetup({
       messages: () => [{ text: "hello", id: 7 }],

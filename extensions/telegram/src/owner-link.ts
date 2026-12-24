@@ -14,6 +14,7 @@ import {
 const t = createSetupTranslator();
 const POLL_SECONDS = 5;
 const REQUEST_TIMEOUT_MS = 20_000;
+const UPDATE_BATCH_LIMIT = 100;
 
 type WizardPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
 
@@ -69,7 +70,7 @@ export async function linkTelegramOwner(params: {
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ timeout: POLL_SECONDS }),
+        body: JSON.stringify({ timeout: POLL_SECONDS, limit: UPDATE_BATCH_LIMIT }),
       },
       REQUEST_TIMEOUT_MS,
       fetcher,
@@ -80,6 +81,9 @@ export async function linkTelegramOwner(params: {
       return { problem: reason || `HTTP ${response.status}` };
     }
     const sender = reply.result.map((update) => readLinkedSender(update, code)).find(Boolean);
+    if (!sender && reply.result.length >= UPDATE_BATCH_LIMIT) {
+      return { problem: t("wizard.telegram.linkQueueFull") };
+    }
     return { sender };
   };
 

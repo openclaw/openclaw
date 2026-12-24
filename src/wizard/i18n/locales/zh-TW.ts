@@ -701,6 +701,7 @@ export const zh_TW = {
       linkOffer: "現在將你自己的 Telegram 帳號連接到 @{bot} 嗎？",
       linkOpen: "用手機掃描 QR code，或開啟此連結，然後點按「開始」：\n{url}",
       linkPrompt: "在 Telegram 中開啟 @{bot} 並點按「開始」，然後在此繼續。",
+      linkQueueFull: "此機器人已有太多待處理訊息，因此暫時看不到你的訊息。",
       linkTapped: "我已點按「開始」",
       linkTitle: "連接你的 Telegram 帳號",
       tokenEnvPrompt: "偵測到 TELEGRAM_BOT_TOKEN。使用環境變數？",

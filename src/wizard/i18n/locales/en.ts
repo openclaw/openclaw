@@ -725,6 +725,8 @@ export const en = {
       linkOffer: "Connect your own Telegram account to @{bot} now?",
       linkOpen: "Scan the code with your phone, or open this link, then tap Start:\n{url}",
       linkPrompt: "Open @{bot} in Telegram and tap Start. Then continue here.",
+      linkQueueFull:
+        "Too many messages are already waiting for this bot, so yours can't be seen yet.",
       linkTapped: "I tapped Start",
       linkTitle: "Connect your Telegram account",
       tokenEnvPrompt: "TELEGRAM_BOT_TOKEN detected. Use env var?",
