@@ -264,6 +264,7 @@ export class StorageIngestion extends StorageLifecycle {
         this.resume(access, requestId);
       }
     }
+    this.assertReadable();
     const { plan, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>
@@ -392,6 +393,9 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Knowledge writes are disabled.");
     }
     await this.initialize(access);
+    if (!dryRun) {
+      this.assertReadable();
+    }
     const { plans, nextCursor } = await this.run(access, async (vault) => {
       const data = await vault.scan(),
         withdrawn = this.store.withDatabase((db) =>

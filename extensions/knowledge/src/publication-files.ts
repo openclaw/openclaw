@@ -84,6 +84,18 @@ export class PublicationFiles {
     allowRetainedLink = false,
     role = publicationRole(relative),
   ): string | null {
+    const bytes = this.readBytes(relative, allowRetainedLink, role);
+    return bytes === null ? null : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  }
+  isUntouchedUpdate(change: FileChange): boolean {
+    return (
+      typeof change.before === "string" &&
+      this.readBytes(change.path)?.equals(Buffer.from(change.before)) === true &&
+      this.read(change.stage) === null &&
+      this.read(change.backup) === null
+    );
+  }
+  private readBytes(relative: string, allowRetainedLink = false, role = publicationRole(relative)) {
     const maxBytes = byteLimit(role);
     let filename: string;
     try {
@@ -148,7 +160,7 @@ export class PublicationFiles {
       ) {
         throw new Error("Publication file changed");
       }
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, used));
+      return bytes.subarray(0, used);
     } finally {
       fs.closeSync(fd);
     }

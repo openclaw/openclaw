@@ -326,6 +326,29 @@ it("cross-process publishers fence competing edits and never lose the winner", a
   expect(current!.revision).toBe(2);
 });
 
+it("reads only the untouched published edit while keeping new writes blocked", async () => {
+  const f = await fixture();
+  const created = await f.service.save_page(draft(), f.owner);
+  const original = (await f.service.record_detail({ id: created.id }, f.owner)).record;
+  const input = edit(original, { body: "Pending edit" });
+  const writer = new KnowledgeStorage(f.config, f.store, (stage) => {
+    if (stage === "after-accept") {
+      throw new Error("pause accepted publication");
+    }
+  });
+  await expect(writer.save(input, f.access(), "agent")).rejects.toThrow(
+    "pause accepted publication",
+  );
+  expect((await f.service.record_detail({ id: created.id }, f.owner)).record?.hash).toBe(
+    original!.hash,
+  );
+  expect(() => writer.assertReadable()).toThrow(/publication/);
+  const file = path.join(f.root, "private", created.path);
+  const bytes = await readFile(file);
+  await writeFile(file, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), bytes]));
+  await expect(f.service.record_detail({ id: created.id }, f.owner)).rejects.toThrow(/publication/);
+});
+
 it("a scan overtaken by publication cannot record a false deletion", async () => {
   const f = await fixture();
   const created = await f.service.save_page(draft(), f.owner);

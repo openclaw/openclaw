@@ -23,7 +23,14 @@ import { RealVault, type StoreConfig } from "./real-vault.js";
 import { observeWithdrawals } from "./retrieval.js";
 import { readSourceDescriptor, recordSourceDependencies } from "./source-records.js";
 import type { StorageTables } from "./storage-tables.js";
-import { canonical, scopeKey, blocked, type Row, type PublicationHook } from "./storage-types.js";
+import {
+  canonical,
+  scopeKey,
+  blocked,
+  type Plan,
+  type Row,
+  type PublicationHook,
+} from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
@@ -53,7 +60,7 @@ export class StorageBase {
   }
   async run<T>(access: VaultAccess, operation: (vault: SampleVault) => Promise<T>): Promise<T> {
     access.assertCurrent();
-    this.assertReadable();
+    this.store.withDatabase((db) => this.assertPublishedReadable(db, access));
     return this.real.run(access, operation, true);
   }
   protected retrievalBinding(access: VaultAccess) {
@@ -104,6 +111,79 @@ export class StorageBase {
         throw blocked();
       }
     });
+  }
+  // Reading published bytes never authorizes publishing, rebinding or resuming an edit.
+  private assertPublishedReadable(db: DatabaseSync, access: VaultAccess): boolean {
+    const pending = executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("mutations")
+        .select(["scope", "request", "state", "plan", "receipt"])
+        .where("state", "!=", "published")
+        .limit(2),
+    ).rows;
+    if (!pending.length) {
+      return false;
+    }
+    const row = pending[0]!;
+    if (
+      pending.length !== 1 ||
+      !this.config.writesEnabled ||
+      row.state !== "accepted" ||
+      row.scope !== scopeKey(access.scope) ||
+      !this.recordUpdateNotStarted(row)
+    ) {
+      throw blocked();
+    }
+    return true;
+  }
+  private recordUpdateNotStarted(
+    row: Pick<StorageTables["mutations"], "scope" | "request" | "plan" | "receipt">,
+  ): boolean {
+    try {
+      const plan: Plan = JSON.parse(row.plan);
+      const receipt: Receipt = JSON.parse(row.receipt);
+      if (
+        plan.scope !== row.scope ||
+        receipt.requestId !== row.request ||
+        receipt.state !== "accepted" ||
+        plan.before.vaultId !== this.config.vaultId ||
+        plan.restored ||
+        plan.source ||
+        plan.changes.length !== 2 ||
+        plan.records?.length !== 1 ||
+        receipt.operation ||
+        receipt.items ||
+        plan.record.lifecycle !== "active" ||
+        plan.record.id !== receipt.id ||
+        plan.record.path !== receipt.path ||
+        plan.records[0]?.id !== plan.record.id ||
+        plan.changes[0]?.path !== `${row.scope}/${plan.record.path}` ||
+        plan.changes[1]?.path !== "vault.json"
+      ) {
+        return false;
+      }
+      const files = new PublicationFiles(this.config.root);
+      // A reboot may renumber a device. Do not admit a replacement directory.
+      const [device, inode] = plan.rootIdentity.split(":");
+      if (
+        !/^\d+:\d+$/.test(plan.rootIdentity) ||
+        !device ||
+        inode !== files.identity().split(":")[1]
+      ) {
+        return false;
+      }
+      return plan.changes.every((change, index) => {
+        const prefix = `${row.scope}/.knowledge-history/${row.request}/${index}`;
+        return (
+          change.stage === `${prefix}.stage` &&
+          change.backup === `${prefix}.before` &&
+          files.isUntouchedUpdate(change)
+        );
+      });
+    } catch {
+      return false;
+    }
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
     // SAFETY: mutation rows are written only by this storage layer, with Receipt states.
@@ -366,17 +446,16 @@ export class StorageBase {
   ) {
     const scope = access.scope;
     access.assertCurrent();
-    this.store.withDatabase((db) => {
+    const pending = this.store.withDatabase((db) => {
       const before = this.identity(db, new PublicationFiles(this.config.root));
       // A scan can see a publisher's displaced file before observation starts.
       // Reject that stale scan before it records a false deletion.
       if (canonical(before) !== canonical(manifest)) {
         throw new Error("Knowledge vault identity changed during scan; retry the read.");
       }
-      if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
-        throw blocked();
-      }
+      this.assertPublishedReadable(db, access);
       const key = scopeKey(scope);
+      const changedSources = new Set<string>();
       let changes: GitChange[] = [];
       if (this.config.writesEnabled) {
         const files = new PublicationFiles(this.config.root);
@@ -440,7 +519,7 @@ export class StorageBase {
                 originals.set(relative, file.sha256);
               }
             } catch {
-              /* Validation already reports unsafe/missing evidence. */
+              changedSources.add(r.id);
             }
           }
         }
@@ -533,20 +612,14 @@ export class StorageBase {
             .where("o.id", "in", sqliteStringSet([...idCounts.keys()])),
         ).rows.map((row) => [row.id, row]),
       );
-      const pending = kysely
-        .selectFrom("mutations")
-        .select("request")
-        .where("state", "!=", "published")
-        .limit(1)
-        .compile();
       access.assertCurrent();
-      runSqliteImmediateTransactionSync(
+      const rowsChanged = db.prepare("SELECT total_changes() AS n");
+      return runSqliteImmediateTransactionSync(
         db,
         () => {
           this.assertCheckpoint(db, before);
-          if (executeSqliteQueryTakeFirstSync(db, { compile: () => pending })) {
-            throw blocked();
-          }
+          const editWaiting = this.assertPublishedReadable(db, access);
+          const recorded = editWaiting ? rowsChanged.get()!.n : undefined;
           observeWithdrawals(db, records, this.retrievalBinding(access));
           this.enqueueGit(db, key, changes, "external observation");
           // Share metadata across reconciliation and deletion, retaining tombstone
@@ -624,6 +697,17 @@ export class StorageBase {
                 .where("id", "in", ids),
             );
           }
+          if (
+            editWaiting &&
+            (rowsChanged.get()!.n !== recorded ||
+              changes.length ||
+              records.some(
+                (r) => changedSources.has(r.id) && observations.get(r.id)?.hash === r.hash,
+              ))
+          ) {
+            throw blocked();
+          }
+          return editWaiting;
         },
         { operationLabel: "knowledge.observe" },
       );
@@ -631,6 +715,8 @@ export class StorageBase {
     this.store.withDatabase((db) =>
       applyLifecycleGuards(db, records, this.retrievalBinding(access)),
     );
-    this.flushGit(access);
+    if (!pending) {
+      this.flushGit(access);
+    }
   }
 }
