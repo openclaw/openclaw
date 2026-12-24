@@ -335,6 +335,42 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
   };
 }
 
+export type ApiRejection = {
+  message: string;
+  rejection?: { message: string; param?: string };
+};
+
+// SDKs can put the field in a separate body or on a thrown error. Only
+// associate a diagnostic with its own message, keeping the final attempt's
+// field and text together when a proxy exposes a different outer message.
+export function captureApiRejection(message = "", details?: unknown): ApiRejection {
+  const body = typeof details === "string" ? readDiagnostic(details) : asOptionalRecord(details);
+  if (!body || !message) {
+    return { message };
+  }
+  const outer = asOptionalRecord(body.error) ?? body;
+  const proxy = Array.isArray(outer.attempts);
+  const info = apiErrorInfo(proxy ? { error: outer } : body);
+  const text = (value: string) =>
+    stripRetryTiming(extractLeadingHttpStatus(value)?.rest ?? value.trim());
+  const wrapped = proxy && readStringField(outer, "message");
+  const actual = text(message);
+  if (
+    !info.message ||
+    (!info.param && !proxy) ||
+    (text(info.message) !== actual && (!wrapped || text(wrapped) !== actual))
+  ) {
+    return { message };
+  }
+  return {
+    message,
+    rejection: {
+      message: info.message,
+      ...(info.param ? { param: info.param } : {}),
+    },
+  };
+}
+
 function isSpecificProviderCode(value: unknown): boolean {
   return typeof value === "string" && !/^(?:40[13]|ERR_BAD_REQUEST|ERR_BAD_RESPONSE)?$/.test(value);
 }

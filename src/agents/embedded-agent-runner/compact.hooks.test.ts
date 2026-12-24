@@ -552,39 +552,45 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
-  it("keeps the first effort offer while remembering later cold rejections", async () => {
-    const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
-    resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
-      const resolved = createCompactHooksResolvedModel(provider, modelId);
-      return {
-        ...resolved,
-        model: {
-          ...resolved.model,
-          reasoning: true,
-          compactionThinkingDefault: "high",
-          compat: {
-            thinkingLevels: ["low", "medium", "high"],
-            supportedReasoningEfforts: ["low", "medium", "high"],
+  it.each([false, true])(
+    "keeps the first completed effort offer while remembering cold rejections (aborted=%s)",
+    async (aborted) => {
+      const { CheckpointSummaryError } = await import("../sessions/compaction/checkpoint.js");
+      resolveModelMock.mockImplementationOnce((provider = "openai", modelId = "fake") => {
+        const resolved = createCompactHooksResolvedModel(provider, modelId);
+        return {
+          ...resolved,
+          model: {
+            ...resolved.model,
+            reasoning: true,
+            compactionThinkingDefault: "high",
+            compat: {
+              thinkingLevels: ["low", "medium", "high"],
+              supportedReasoningEfforts: ["low", "medium", "high"],
+            },
           },
+        };
+      });
+      const first = "Unsupported reasoning_effort. Supported values are: medium.";
+      const second = "Unsupported reasoning_effort. Supported values are: low.";
+      sessionCompactImpl
+        .mockRejectedValueOnce(
+          new CheckpointSummaryError(second, [
+            { message: first, aborted },
+            { message: second, requestKey: "cold" },
+          ]),
+        )
+        .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
+      expect(await compactDirect()).toMatchObject(compacted);
+      expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
+        { thinkingLevel: "high" },
+        {
+          thinkingLevel: aborted ? "low" : "medium",
+          rejectedCompactionRequests: new Map([["cold", second]]),
         },
-      };
-    });
-    const first = "Unsupported reasoning_effort. Supported values are: medium.";
-    const second = "Unsupported reasoning_effort. Supported values are: low.";
-    sessionCompactImpl
-      .mockRejectedValueOnce(
-        new CheckpointSummaryError(second, [
-          { message: first },
-          { message: second, requestKey: "cold" },
-        ]),
-      )
-      .mockResolvedValueOnce(compactionSummary("fallback summary", "entry-fallback"));
-    expect(await compactDirect()).toMatchObject(compacted);
-    expect(createAgentSessionMock.mock.calls.map(([input]) => input)).toMatchObject([
-      { thinkingLevel: "high" },
-      { thinkingLevel: "medium", rejectedCompactionRequests: new Map([["cold", second]]) },
-    ]);
-  });
+      ]);
+    },
+  );
 
   it.each(["openai-responses", "openai-completions"])(
     "compares summary retries on the responding %s API",

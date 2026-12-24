@@ -103,6 +103,73 @@ describe("pickFallbackThinkingLevel", () => {
     ).toBe(expected);
   });
 
+  it.each([
+    ["reasoning.summary", "Reasoning is mandatory", undefined],
+    ["service_tier", "Reasoning is required", undefined],
+    ["reasoning", "Reasoning summaries cannot be disabled", undefined],
+    ["thinking", "This endpoint requires reasoning summaries", undefined],
+    ["reasoning", "Reasoning is mandatory", "minimal"],
+    ["reasoning.effort", "Reasoning cannot be disabled", "minimal"],
+    ["reasoning.enabled", "Reasoning is required", "minimal"],
+    ["thinking.type", "Reasoning is mandatory", "minimal"],
+    ["chat_template_kwargs.enable_thinking", "Reasoning cannot be disabled", "minimal"],
+  ] as const)("scopes a mandatory rejection to %s (%s)", (param, message, expected) => {
+    expect(
+      pickFallbackThinkingLevel({
+        message: `400 ${JSON.stringify({ error: { param, message } })}`,
+        attempted: new Set(["off"]),
+      }),
+    ).toBe(expected);
+  });
+
+  it.each(["400 Reasoning summaries cannot be disabled", "This model requires reasoning_summary"])(
+    "leaves effort alone for a summary-only error: %s",
+    (message) => {
+      expect(pickFallbackThinkingLevel({ message, attempted: new Set(["off"]) })).toBeUndefined();
+    },
+  );
+
+  it.each(["Unsupported parameter: 'reasoning_effort'.", "reasoning_effort is not supported"])(
+    "never offers another value for a rejected parameter (%s)",
+    (message) => {
+      expect(pickFallbackThinkingLevel({ message, attempted: new Set(["high"]) })).toBeUndefined();
+    },
+  );
+
+  it.each([
+    "The 'reasoning.effort' parameter is not supported",
+    "Reasoning summaries cannot be disabled for models with reasoning effort enabled",
+    "429 Rate limit exceeded for reasoning effort. Supported values are: low.",
+    "503 Unsupported reasoning_effort. Supported values are: low.",
+    "Rate limit exceeded for reasoning effort. Supported values are: low.",
+    "Request timed out for reasoning effort. Supported values are: low.",
+  ])("ignores unrelated requests to change effort (%s)", (message) => {
+    expect(pickFallbackThinkingLevel({ message, attempted: new Set(["high"]) })).toBeUndefined();
+  });
+
+  it("keeps the supported offer for a template's explicit effort", () => {
+    const error = {
+      param: "chat_template_kwargs.reasoning_effort",
+      message: "Unsupported reasoning effort. Supported values are: low.",
+    };
+    expect(
+      pickFallbackThinkingLevel({
+        message: JSON.stringify({ error }),
+        attempted: new Set(["high"]),
+      }),
+    ).toBe("low");
+  });
+
+  it("retains an effort offer when the message also describes optional summaries", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message:
+          "Unsupported reasoning.effort. Supported values are: low. Reasoning summaries are optional.",
+        attempted: new Set(["high"]),
+      }),
+    ).toBe("low");
+  });
+
   it.each(["", "; Retry-After: 7 seconds"])(
     "takes both fields from the final proxy attempt with suffix %j",
     (suffix) => {

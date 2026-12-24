@@ -88,18 +88,41 @@ describe("checkpoint compaction", () => {
       ...reply("", "error"),
       api: "openai-completions",
       errorMessage: "busy",
+      errorBody: JSON.stringify({ message: "busy", param: "reasoning.summary" }),
     });
     const cold = async () => ({
       ...reply("", "error"),
       api: "openai-responses",
       errorMessage: "try xhigh",
+      errorBody: JSON.stringify({ message: "try xhigh", param: "reasoning.effort" }),
       requestKey: "cold-request",
     });
     await expect(run({ warm, cold })).rejects.toMatchObject({
       hasRequestFailure: true,
       requestFailures: [
-        { message: "busy", responseApi: "openai-completions" },
-        { message: "try xhigh", responseApi: "openai-responses", requestKey: "cold-request" },
+        {
+          message: "busy",
+          responseApi: "openai-completions",
+          rejection: { message: "busy", param: "reasoning.summary" },
+        },
+        {
+          message: "try xhigh",
+          responseApi: "openai-responses",
+          rejection: { message: "try xhigh", param: "reasoning.effort" },
+          requestKey: "cold-request",
+        },
+      ],
+    });
+  });
+
+  it("keeps aborted requests visible without treating their text as a provider rejection", async () => {
+    const message = "Unsupported reasoning effort. Supported values are: low.";
+    const cold = async () => ({ ...reply("", "aborted"), errorMessage: message });
+    await expect(run({ cold })).rejects.toMatchObject({
+      hasRequestFailure: true,
+      requestFailures: [
+        { message, aborted: true },
+        { message, aborted: true },
       ],
     });
   });

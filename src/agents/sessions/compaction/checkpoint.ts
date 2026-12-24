@@ -51,6 +51,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -125,7 +126,10 @@ export type CheckpointSource = {
   historyDropped?: boolean;
 };
 
-export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+export type CheckpointReply = Pick<
+  AssistantMessage,
+  "content" | "stopReason" | "errorMessage" | "errorBody"
+> & {
   api?: AssistantMessage["api"];
   requestKey?: string;
   usage?: UsageLike;
@@ -804,7 +808,11 @@ export function createColdCheckpointRequest(params: {
   };
 }
 
-type CheckpointRequestFailure = { message: string; responseApi?: string; requestKey?: string };
+type CheckpointRequestFailure = ApiRejection & {
+  aborted?: boolean;
+  responseApi?: string;
+  requestKey?: string;
+};
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
@@ -836,7 +844,7 @@ async function ask(
   } catch (error) {
     signal.throwIfAborted();
     const failure = formatErrorMessage(error);
-    return { failure, requestFailure: { message: failure } };
+    return { failure, requestFailure: captureApiRejection(failure, error) };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
@@ -846,7 +854,8 @@ async function ask(
       requestFailure:
         reply.stopReason === "error" || reply.stopReason === "aborted"
           ? {
-              message: reply.errorMessage ?? failure,
+              ...captureApiRejection(reply.errorMessage ?? failure, reply.errorBody),
+              ...(reply.stopReason === "aborted" ? { aborted: true } : {}),
               responseApi: reply.api,
               ...(reply.requestKey ? { requestKey: reply.requestKey } : {}),
             }

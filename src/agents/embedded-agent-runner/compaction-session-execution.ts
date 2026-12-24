@@ -12,6 +12,7 @@ import {
 import { getCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { SESSION_WATCHDOG_MAINTENANCE_GRACE_MS } from "../../sessions/session-controller.watchdog-state.js";
+import { captureApiRejection } from "../../shared/assistant-error-format.js";
 import { persistAccessProgramFallbackNotice } from "../access-program-notice.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
@@ -441,12 +442,15 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       } catch (err) {
         const failure = resolveCompactionFailure({ error: err, abortSignal: params.abortSignal });
         assertActive();
-        const requests =
+        const requests: CheckpointSummaryError["requestFailures"] =
           failure.error instanceof CheckpointSummaryError
             ? failure.error.requestFailures
-            : [{ message: formatErrorMessage(failure.error) }];
+            : [captureApiRejection(formatErrorMessage(failure.error), failure.error)];
         let fallbackThinking: ThinkLevel | undefined;
         for (const request of requests) {
+          if (request.aborted) {
+            continue;
+          }
           const rejection = resolveThinkingRetry({
             ...request,
             model: effectiveModel,

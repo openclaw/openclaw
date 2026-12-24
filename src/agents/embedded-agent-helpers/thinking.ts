@@ -17,13 +17,11 @@ import {
   type ThinkLevel,
 } from "../../auto-reply/thinking.shared.js";
 import type { Model } from "../../llm/types.js";
-import { parseApiErrorInfo } from "../../shared/assistant-error-format.js";
+import type { ApiRejection } from "../../shared/assistant-error-format.js";
 import { mapThinkingLevel } from "../embedded-agent-runner/utils.js";
-import { isReasoningConstraintErrorMessage } from "../failover/context-overflow-tables.js";
-import { isUnsupportedReasoningEffortParameterError } from "../failover/message-patterns.js";
+import { readThinkingRejection } from "./thinking-rejection.js";
 
-type ThinkingRetryInput = {
-  message?: string;
+type ThinkingRetryInput = Partial<ApiRejection> & {
   responseApi?: string;
   thinkingExplicit?: boolean;
   model?: Model;
@@ -39,27 +37,14 @@ export function pickFallbackThinkingLevel(params: ThinkingRetryInput): ThinkLeve
 // A rejected body stays rejected even if the offered alternative is unavailable.
 // Another request from the same compaction may still trigger a retry.
 export function resolveThinkingRetry(params: ThinkingRetryInput) {
-  const envelope = params.message?.trim() ?? "";
-  const error = parseApiErrorInfo(envelope);
-  // Never combine a previous rejection in a proxy envelope with the final
-  // attempt's alternatives. Plain-text errors carry both in the message.
-  const raw = error ? (error.message ?? "") : envelope;
-  if (isUnsupportedReasoningEffortParameterError(raw)) {
+  const rejection = readThinkingRejection(params);
+  if (!rejection) {
     return undefined;
   }
-  const requiresReasoning = isReasoningConstraintErrorMessage(raw);
-  // A provider may name the parent object and put the rejected subfield
-  // in the message. An unrelated parameter still rules out this retry.
-  const param = error?.param;
-  const field = !param || /^(?:reasoning|think(?:ing)?)$/i.test(param) ? raw : param;
-  if (
-    !requiresReasoning &&
-    !/(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
-      field,
-    )
-  ) {
-    return undefined;
+  if (rejection.unsupportedParameter) {
+    return { level: undefined };
   }
+  const { raw, requiresReasoning } = rejection;
   // A provider's quoted effort can contain a period, as in "provider.low".
   const fragment =
     raw.match(/supported values(?: are)?:\s*([^\r\n]+)/i)?.[1]?.split(/\.(?=\s|$)/, 1)[0] ?? "";
@@ -72,7 +57,11 @@ export function resolveThinkingRetry(params: ThinkingRetryInput) {
           .map((entry) => entry.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, "")),
   );
   if (!requiresReasoning && !supported.length && !/not supported/i.test(raw)) {
-    return { level: undefined };
+    // A mere reference to effort is not a rejection. Only block a repeated
+    // request when the provider actually reports a bad value.
+    return /\b(?:unsupported|invalid|unrecognized|not allowed)\b/i.test(raw)
+      ? { level: undefined }
+      : undefined;
   }
   return { level: selectAllowedLevel(params, supported, requiresReasoning) };
 }

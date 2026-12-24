@@ -51,6 +51,16 @@ beforeEach(async () => {
   prepared = await fixture.prepareSession();
 });
 
+type CheckpointFailure = { message: string; param?: string; status?: number };
+type RetryCase = {
+  first?: CheckpointFailure;
+  second: CheckpointFailure;
+  sameBody?: boolean;
+  outcome: "blocked" | "recovered" | "no retry";
+};
+const effortFailure = { message: "Unsupported reasoning_effort. Supported values are: low." };
+const summaryFailure = { message: "Reasoning is required.", param: "reasoning.summary" };
+
 async function compactWithSentTools(
   trigger: "manual" | "overflow",
   {
@@ -64,7 +74,7 @@ async function compactWithSentTools(
   }: {
     checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
-    rejection?: "same" | "distinct" | "unavailable" | "no-offer" | "unrelated";
+    rejection?: RetryCase;
     disableTools?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -151,16 +161,11 @@ async function compactWithSentTools(
   const requests: Request[] = [];
   const captureFetch: typeof fetch = async (input, init) => {
     requests.push(new Request(input, init));
-    if (rejection) {
-      let message = "Unsupported reasoning_effort. Supported values are: low.";
-      if (requests.length === 2 && rejection === "unavailable") {
-        message = "Unsupported reasoning_effort. Supported values are: max.";
-      } else if (requests.length === 2 && rejection === "no-offer") {
-        message = "Unsupported reasoning effort.";
-      } else if (requests.length === 2 && rejection === "unrelated") {
-        message = "busy";
-      }
-      return Response.json({ error: { type: "invalid_request_error", message } }, { status: 400 });
+    if (rejection && requests.length <= 2) {
+      const { status = 400, ...error } =
+        requests.length === 1 ? (rejection.first ?? effortFailure) : rejection.second;
+      const type = status === 429 ? "rate_limit_error" : "invalid_request_error";
+      return Response.json({ error: { type, ...error } }, { status });
     }
     return providerResponse({
       api: "openai-responses",
@@ -176,7 +181,7 @@ async function compactWithSentTools(
     buildModelFetch: () => captureFetch,
   });
   const transport = createOpenAIResponsesTransportStreamFn();
-  const alternateBodies = rejection && rejection !== "same";
+  const alternateBodies = rejection && !rejection.sameBody;
   let coldIndex = 0;
   const summaryStream = vi.fn<StreamFn>((activeModel, context, options) =>
     runWithAiTransportHost(host, () =>
@@ -275,12 +280,17 @@ async function compactWithSentTools(
   });
 
   if (rejection) {
-    expect(result).toMatchObject({ ok: false, compacted: false });
+    const recovered = rejection.outcome === "recovered";
     expect(
       summaryStream.mock.calls.map((call) => call[2]?.reasoning),
       result.reason,
-    ).toEqual(["high", "high", "low", "low"]);
-    expect(requests).toHaveLength(rejection === "unrelated" ? 3 : 2);
+    ).toEqual(rejection.outcome === "no retry" ? ["high", "high"] : ["high", "high", "low", "low"]);
+    if (rejection.first === summaryFailure && rejection.second === effortFailure) {
+      expect(result.reason).toContain("Unsupported reasoning_effort");
+      expect(result.reason).not.toContain("Reasoning is required.");
+    }
+    expect(requests).toHaveLength(recovered ? 3 : 2);
+    expect(result, result.reason).toMatchObject({ ok: recovered, compacted: recovered });
     const [body, second, third] = await Promise.all(
       requests.map(async (request) =>
         requestBody({ headers: request.headers, body: await request.arrayBuffer() }),
@@ -290,13 +300,21 @@ async function compactWithSentTools(
     if (alternateBodies) {
       expect(second).toMatchObject({ reasoning: { effort: "high" } });
       expect(second).not.toEqual(body);
-      if (rejection === "unrelated") {
+      if (recovered) {
         expect(third).toEqual(second);
       }
     } else {
       expect(second).toEqual(body);
     }
-    expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(
+      recovered ? 1 : 0,
+    );
+    if (recovered) {
+      expect(manager.buildSessionContext().messages[0]).toMatchObject({
+        role: "compactionSummary",
+        summary: expect.stringContaining(summary),
+      });
+    }
     return {
       details: result.result?.details,
       messages: manager.buildSessionContext().messages,
@@ -345,9 +363,57 @@ async function compactWithSentTools(
   return { details: result.result?.details, messages, body };
 }
 
-it.each(["same", "distinct", "unavailable", "no-offer", "unrelated"] as const)(
+const structuredEffort = {
+  message: "Unsupported value. Supported values are: low.",
+  param: "reasoning.effort",
+};
+it.each([
+  ["same body", { sameBody: true, second: effortFailure, outcome: "blocked" }],
+  ["distinct bodies", { second: effortFailure, outcome: "blocked" }],
+  [
+    "unavailable offer",
+    {
+      second: { message: "Unsupported reasoning_effort. Supported values are: max." },
+      outcome: "blocked",
+    },
+  ],
+  ["no offer", { second: { message: "Unsupported reasoning effort." }, outcome: "blocked" }],
+  [
+    "unsupported parameter",
+    { second: { message: "Unsupported parameter: 'reasoning_effort'." }, outcome: "blocked" },
+  ],
+  ["structured offer", { first: structuredEffort, second: structuredEffort, outcome: "blocked" }],
+  [
+    "structured invalid effort",
+    { second: { message: "Invalid value", param: "reasoning_effort" }, outcome: "blocked" },
+  ],
+  [
+    "wrong field",
+    { second: { message: "Invalid value", param: "service_tier" }, outcome: "recovered" },
+  ],
+  [
+    "rate limit",
+    {
+      second: { status: 429, message: "Rate limit exceeded for high reasoning effort" },
+      outcome: "recovered",
+    },
+  ],
+  [
+    "rate limit with a field and offer",
+    { second: { status: 429, ...structuredEffort }, outcome: "recovered" },
+  ],
+  ["busy", { second: { message: "busy" }, outcome: "recovered" }],
+  [
+    "summary only",
+    { first: summaryFailure, second: summaryFailure, sameBody: true, outcome: "no retry" },
+  ],
+  [
+    "summary then effort",
+    { first: summaryFailure, second: effortFailure, sameBody: true, outcome: "blocked" },
+  ],
+] satisfies [string, RetryCase][])(
   "retries only cold bodies without an effort rejection (%s)",
-  async (rejection) => {
+  async (_, rejection) => {
     await compactWithSentTools("manual", { rejection });
   },
 );
