@@ -69,22 +69,22 @@ export function ModelProvidersContent(props: {
     const view = current().props;
     return showProviderDetails() && !view.loading ? !firstRunState().detected : undefined;
   });
-  const firstRunSetup = (
-    <Show when={props.firstRun}>
-      <Loading>
-        <FirstRunModelSetup
-          discoveryOpen={firstRunDiscovery()}
-          agentLabel={discoveryData().agentLabel}
-          credentialChoices={discoveryData().credentialChoices}
-          onFirstRunState={setFirstRunState}
-          resultsBelow={resultsBelow() === true}
-          onClose={() => {
-            setFirstRunDiscovery(false);
-            current().props.onRefresh();
-          }}
-        />
-      </Loading>
-    </Show>
+  const firstRunSetup = (asksHowToStart: () => boolean) => (
+    <Loading>
+      <FirstRunModelSetup
+        discoveryOpen={firstRunDiscovery()}
+        agentLabel={discoveryData().agentLabel}
+        credentialChoices={discoveryData().credentialChoices}
+        onFirstRunState={setFirstRunState}
+        resultsBelow={resultsBelow() === true}
+        freeProviderId={freeStart()?.id}
+        hideFreeSignIn={asksHowToStart()}
+        onClose={() => {
+          setFirstRunDiscovery(false);
+          current().props.onRefresh();
+        }}
+      />
+    </Loading>
   );
   const agentFailuresOnly = createMemo(() => {
     const failures = current().cards.filter((card) => card.catalogStatus === "unavailable");
@@ -103,7 +103,7 @@ export function ModelProvidersContent(props: {
     for (const { label, choices } of catalogProviders()) {
       const choice = choices.find((entry) => entry.free);
       if (choice) {
-        return { label, choice };
+        return { id: choice.authProvider, label, choice };
       }
     }
     return undefined;
@@ -136,7 +136,7 @@ export function ModelProvidersContent(props: {
           logoutSaving={props.controller.logoutSaving()}
           providerDetailsReady={showProviderDetails()}
           accountRecovery={<Recovery />}
-          firstRunSetup={firstRunSetup}
+          firstRunSetup={props.firstRun ? firstRunSetup : undefined}
           firstRunUnresolved={firstRunState().unresolved}
           installedAgents={current().installedAgentsAvailable ? installedAgents : undefined}
           modelPull={modelPull}
@@ -157,7 +157,7 @@ export function ModelProvidersContent(props: {
               void login.open(group.authProviders, { select: group.id });
             }
           }}
-          freeProvider={freeStart()?.label}
+          freeProvider={freeStart()}
           aiAlreadyFound={resultsBelow() === false && firstRunState().found}
           onStartFree={() => {
             // Straight to the sign-in, also when an earlier attempt already saved an account.

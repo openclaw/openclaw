@@ -3,6 +3,7 @@
 import { createComponent, createSignal, flush } from "solid-js";
 import { expect, it, vi } from "vitest";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { capability, loginOption } from "../../test-helpers/model-providers.ts";
@@ -50,6 +51,28 @@ function startHarness() {
   request.mockImplementation(async (method, ...args) => {
     if (method === "config.get") {
       return { config: { agents: { defaults: {} } }, hash: "hash", valid: true };
+    }
+    if (method === "openclaw.setup.detect") {
+      return {
+        candidates: saved
+          ? [
+              {
+                kind: "saved-auth:example:default",
+                label: "Saved Example sign-in",
+                detail: "example/paid",
+                modelRef: "example/paid",
+                recommended: false,
+                credentials: true,
+              },
+            ]
+          : [],
+        unavailableCandidates: [],
+        manualProviders: [],
+        authOptions: [],
+        recommendedInstalls: [],
+        workspace: "/tmp/fixture-workspace",
+        setupComplete: false,
+      };
     }
     const response = await originalRequest(method, ...args);
     return method === "models.authStatus" && saved
@@ -134,8 +157,7 @@ it("asks again after a saved free sign-in fails its first reply, and retries dir
   }
 });
 
-it("keeps the first-run page in place when its data arrives", async () => {
-  const { context } = startHarness();
+function mountFirstRunPage(context: ApplicationContext) {
   const previousUrl = window.location.href;
   window.history.replaceState(null, "", "/settings/model-providers?firstRun=1");
   const [routeData, setRouteData] = createSignal<ModelProvidersRouteData>();
@@ -155,17 +177,57 @@ it("keeps the first-run page in place when its data arrives", async () => {
       }),
     { container },
   );
+  return {
+    container,
+    load: () => {
+      setRouteData({ ...createEmptyModelProvidersRouteData(context), firstRun: true });
+      flush();
+    },
+    unmount: () => {
+      view.unmount();
+      window.history.replaceState(null, "", previousUrl);
+    },
+  };
+}
+
+it("keeps the first-run page in place when its data arrives", async () => {
+  const { container, load, unmount } = mountFirstRunPage(startHarness().context);
   try {
     const content = () =>
       container.querySelector("openclaw-model-providers-page")!.firstElementChild;
     await waitForSolid(() => expect(content()).not.toBeNull());
     const before = content();
-    setRouteData({ ...createEmptyModelProvidersRouteData(context), firstRun: true });
-    flush();
+    load();
     await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
     expect(content()).toBe(before);
   } finally {
-    view.unmount();
-    window.history.replaceState(null, "", previousUrl);
+    unmount();
+  }
+});
+
+it("asks again after a reload, without offering the saved sign-in's paid default first", async () => {
+  const { context, request, saveAccount } = startHarness();
+  context.gateway.snapshot.hello!.features!.methods!.push("openclaw.setup.detect");
+  saveAccount();
+  const { container, load, unmount } = mountFirstRunPage(context);
+  const saved = () => container.querySelector('[data-candidate-kind^="saved-auth:"]');
+  try {
+    load();
+    await waitForSolid(() => expect(container.querySelector(question)).not.toBeNull());
+    await waitForSolid(() =>
+      expect(request.mock.calls.map(([method]) => method)).toContain("openclaw.setup.detect"),
+    );
+    expect(saved()).toBeNull();
+
+    [...container.querySelectorAll<HTMLElement>(`${question} button`)]
+      .find((button) => button.textContent?.includes("Yes, use my subscription"))!
+      .click();
+    await waitForSolid(() =>
+      expect(container.querySelector(catalogProvider("plan"))).not.toBeNull(),
+    );
+    expect(container.textContent).toContain("Claude Code");
+    await waitForSolid(() => expect(saved()).not.toBeNull());
+  } finally {
+    unmount();
   }
 });

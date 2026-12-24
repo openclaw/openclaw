@@ -47,6 +47,7 @@ export function ProviderCatalog(props: {
   onDiscover: () => void;
   discoverDisabled: boolean;
   onBack?: () => void;
+  description?: string;
 }) {
   const routeQuery = createMemo(() => props.providerQuery ?? "");
   const [draft, setDraft] = createSignal<string | undefined>(() => {
@@ -81,9 +82,10 @@ export function ProviderCatalog(props: {
           props.first ? "modelProviders.catalog.firstTitle" : "modelProviders.catalog.title",
         )}
         description={
-          props.first
+          props.description ??
+          (props.first
             ? t("modelProviders.catalog.firstDescription")
-            : t("modelProviders.catalog.description", { agent: props.agentLabel })
+            : t("modelProviders.catalog.description", { agent: props.agentLabel }))
         }
         actions={
           <>

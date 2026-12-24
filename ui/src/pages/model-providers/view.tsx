@@ -214,7 +214,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  const defaultsBelow = () => first() === true && !savedDefaults();
+  const defaultsBelow = () => settingUp() && !savedDefaults();
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -237,19 +237,26 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   const [startAnswer, setStartAnswer] = createSignal<HowToStartAnswer>();
   let catalogSearch: HTMLInputElement | undefined;
   // A link to one provider or AI already found on this Gateway skips the question. Once asked, it
-  // stays until a model is selected: a saved sign-in whose first reply failed is not a finished setup.
-  const needsStart = createMemo<boolean>(
-    (asked) =>
-      props.freeProvider !== undefined &&
-      !props.providerQuery &&
-      !props.agentModelRef &&
-      (asked === true || (first() === true && !props.aiAlreadyFound)),
-  );
+  // stays until a model is selected: a saved sign-in whose first reply failed is not a finished
+  // setup, also after a reload.
+  const needsStart = createMemo<boolean>((asked) => {
+    const free = props.freeProvider;
+    if (!free || props.providerQuery || props.agentModelRef) {
+      return false;
+    }
+    const unfinished = () =>
+      first() === true ||
+      (first() === false &&
+        props.firstRunSetup !== undefined &&
+        props.cards.every((card) => card.id === free.id || !isProviderUsable(card)));
+    return asked === true || (!props.aiAlreadyFound && unfinished());
+  });
+  const settingUp = () => first() === true || needsStart();
   const canAskHowToStart = () => needsStart() && !props.error;
   const asksHowToStart = createMemo(() => canAskHowToStart() && startAnswer() === undefined);
   const howToStart = () => (
     <HowToStart
-      freeProvider={props.freeProvider ?? ""}
+      freeProvider={props.freeProvider?.label ?? ""}
       onAnswer={(answer) => {
         setStartAnswer(answer);
         onSettled(() => catalogSearch?.focus({ preventScroll: true }));
@@ -258,20 +265,28 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       onDiscover={() => props.onDiscover()}
     />
   );
-  const catalogProviders = createMemo(() =>
-    needsStart() && startAnswer() === "api-key"
-      ? props.catalogProviders.filter(
-          (provider) =>
-            provider.apiKeyProviders.length > 0 ||
-            provider.choices.some((choice) => choice.kind === "secret"),
+  const listedAnswer = () => (needsStart() ? startAnswer() : undefined);
+  const catalogProviders = createMemo(() => {
+    const answer = listedAnswer();
+    return answer
+      ? props.catalogProviders.filter((provider) =>
+          answer === "api-key"
+            ? provider.apiKeyProviders.length > 0 ||
+              provider.choices.some((choice) => choice.kind === "secret")
+            : provider.choices.some((choice) => choice.kind !== "secret" && !choice.free),
         )
-      : props.catalogProviders,
-  );
+      : props.catalogProviders;
+  });
   const catalog = () => (
     <ProviderCatalog
       providers={catalogProviders()}
       connected={connected()}
-      first={first() === true}
+      first={settingUp()}
+      description={
+        listedAnswer() === "subscription"
+          ? t("modelProviders.start.subscriptionDescription")
+          : undefined
+      }
       agentLabel={props.credentialAgentLabel}
       disabled={
         configMutationDisabled(props) ||
@@ -322,13 +337,13 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
-        {props.firstRunSetup}
+        {props.firstRunSetup?.(asksHowToStart)}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (savedDefaults() || (first() === false && !asksHowToStart()))}>
+        <Show when={hasDefaults() && (savedDefaults() || (first() === false && !needsStart()))}>
           {defaults()}
         </Show>
         <Show
@@ -342,10 +357,8 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           <For
             each={
               asksHowToStart()
-                ? first()
-                  ? [howToStart]
-                  : [howToStart, providerDetails]
-                : first()
+                ? [howToStart]
+                : settingUp()
                   ? [catalog, providerDetails]
                   : [providerDetails, catalog]
             }

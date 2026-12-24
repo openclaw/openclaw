@@ -30,6 +30,7 @@ import { createModelSetupDetectRequest, createModelSetupVerifyRequest } from "./
 import {
   activationTargetId,
   createModelSetupState,
+  isSavedSignIn,
   updateModelSetupWizardDraft,
   type ModelSetupActivationState,
 } from "./state.ts";
@@ -43,6 +44,9 @@ export type ModelSetupPageProps = {
   onClose?: () => void;
   onFirstRunState?: (state: { unresolved: boolean; detected: boolean; found: boolean }) => void;
   resultsBelow?: boolean;
+  /** Provider whose saved sign-in alone does not finish setup: its free start can still fail. */
+  freeProviderId?: string;
+  hideFreeSignIn?: boolean;
 };
 
 export function createModelSetup(
@@ -208,7 +212,11 @@ export function createModelSetup(
       detected:
         reported.detected ||
         (state.detectionRequest === null && state.pageState.phase !== "loading"),
-      found: state.pageState.phase === "ready" && state.pageState.result.candidates.length > 0,
+      found:
+        state.pageState.phase === "ready" &&
+        state.pageState.result.candidates.some(
+          (candidate) => !isSavedSignIn(candidate, props.freeProviderId),
+        ),
     };
     if (
       next.unresolved !== reported.unresolved ||
@@ -548,6 +556,7 @@ export function createModelSetup(
       embedded: routeData()?.firstRun !== true,
       discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
       resultsBelow: props.resultsBelow === true,
+      hiddenSignInProviderId: props.hideFreeSignIn ? props.freeProviderId : undefined,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],
       onClose: props.onClose,

@@ -20,7 +20,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
     : ModelProvidersOwnerProps[Key];
 } & {
   defaultModels: DefaultModelSelection;
-  freeProvider?: string;
+  freeProvider?: { id: string; label: string };
   aiAlreadyFound?: boolean;
   onStartFree?: () => void;
   loading: boolean;
@@ -30,7 +30,7 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   installedAgents: JSX.Element | typeof undefined;
   modelPull?: JSX.Element | typeof undefined;
   accountRecovery?: JSX.Element | typeof undefined;
-  firstRunSetup?: JSX.Element | typeof undefined;
+  firstRunSetup?: (asksHowToStart: () => boolean) => JSX.Element;
   firstRunUnresolved?: boolean;
   providerQuery?: string;
   catalogProviders: LoginProvider[];

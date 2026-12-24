@@ -19,6 +19,17 @@ export type ModelSetupPageState =
   | { phase: "ready"; result: SystemAgentSetupDetectResult }
   | { phase: "detect-error" };
 
+export function isSavedSignIn(
+  candidate: { kind: string; modelRef: string },
+  providerId: string | undefined,
+): boolean {
+  return (
+    providerId !== undefined &&
+    candidate.kind.startsWith("saved-auth:") &&
+    candidate.modelRef.startsWith(`${providerId}/`)
+  );
+}
+
 export function preparedModelPageState(
   result: SystemAgentSetupDetectResult,
   modelTarget?: "utility",

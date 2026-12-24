@@ -1259,6 +1259,8 @@ const enSettings = {
       title: "Do you already pay for an AI subscription?",
       subscription: "Yes, use my subscription",
       subscriptionHint: "ChatGPT, Claude, Copilot and others",
+      subscriptionDescription:
+        "Sign in with the account you pay for. For a Claude plan, sign in to Claude Code on the computer running OpenClaw, then reload this page.",
       free: "No, start free",
       freeHint:
         "Sign in to {provider}, no card needed. Free models have a daily limit, and some may use your messages for training.",
