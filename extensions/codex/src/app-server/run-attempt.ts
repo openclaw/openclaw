@@ -1,4 +1,3 @@
-import { DEFAULT_CONTEXT_TOKENS } from "openclaw/plugin-sdk/provider-model-metadata";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
@@ -23,8 +22,6 @@ import { startCodexAttemptTurn } from "./run-attempt-turn-start.js";
 import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
-import { collectCodexDeferredToolNames } from "./thread-prompt.js";
-import { assertDeferredToolInventoryFits } from "./tool-inventory-budget.js";
 
 export async function runCodexAppServerAttempt(
   params: CodexRunAttemptParams,
@@ -105,20 +102,6 @@ async function runCodexAppServerAttemptOnce(
         const attemptPrompt = await preparation.measure("prompt", () =>
           prepareCodexAttemptPrompt(attemptContext, assembly),
         );
-        // Only restricted turns deferred by connection discovery are admitted here;
-        // other searchable turns keep their existing admission.
-        if (runtime.toolDiscoveryClient?.modelListedOnConnection) {
-          assertDeferredToolInventoryFits({
-            names: collectCodexDeferredToolNames(attemptTools.toolBridge.specs),
-            model: runtime.effectiveRuntimeModelId,
-            contextSource: runtime.effectiveContextWindowInfo?.source,
-            contextTokens:
-              runtime.effectiveContextWindowInfo?.tokens ??
-              runtime.effectiveContextTokenBudget ??
-              params.model.contextWindow ??
-              DEFAULT_CONTEXT_TOKENS,
-          });
-        }
         const resources = prepareCodexAttemptResources(attemptPrompt);
         attemptTools.runtimeYieldCompletionClaim.current = () => {
           if (resources.state.nativeHookRelay?.hasClaimedDirectChild()) {
