@@ -61,7 +61,7 @@ export function prepareLocalWorkspaceFingerprints(
   records: FileRecords,
   treeRef: string,
   blob: Uint8Array | null,
-  judgedAtMs: number,
+  scanStartedAtMs: number,
   capture?: LocalWorkspaceCapture,
 ) {
   const sourceDevice = (dev: bigint) =>
@@ -98,7 +98,7 @@ export function prepareLocalWorkspaceFingerprints(
         stats.ino === decoded.readBigUInt64LE(offset) &&
         stats.ctimeNs === decoded.readBigInt64LE(offset + 8) &&
         previous.size === Number(stats.size) &&
-        workspaceCtimeIsReusable(stats.ctimeNs, judgedAtMs)
+        workspaceCtimeIsReusable(stats.ctimeNs, scanStartedAtMs)
       ) {
         reused.add(entryPath);
         return previous;
@@ -180,7 +180,7 @@ export function prepareLocalWorkspaceFingerprints(
         const ctimeNs = BigInt(fields[5]!);
         bytes.writeBigUInt64LE(BigInt(fields[2]!), targetOffset);
         bytes.writeBigInt64LE(
-          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, judgedAtMs))
+          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, scanStartedAtMs))
             ? ctimeNs
             : RACY_CTIME_NS,
           targetOffset + 8,
