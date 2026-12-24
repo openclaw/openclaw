@@ -504,6 +504,8 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
 
+While your own turn waits for an answer to a [question](/tools/ask-user) in this chat, a message you type steers, even with **Queue**.
+
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
 
 With a **Can send** invitation, messages wait their turn. You can’t steer the running reply.

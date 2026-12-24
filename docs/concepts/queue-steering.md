@@ -77,6 +77,8 @@ Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
 `followup_barrier_wait`, and `successor_barrier_wait` timings under the same prefix.
 
+While your own turn waits for an answer to a [question](/tools/ask-user) in this chat, a message you type steers, even with **Queue**.
+
 A steered channel reply carries that message's quoted or forwarded context into
 the model input. Quoted content stays conversation data; commands and answers to
 pending questions use the literal incoming text. Text-only transcript entries

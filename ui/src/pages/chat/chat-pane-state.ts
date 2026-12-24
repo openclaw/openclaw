@@ -8,6 +8,7 @@ import { isChatControlCommand, isModelIndependentChatCommand } from "../../lib/c
 import {
   resolveControlUiFollowUpMode,
   resolveControlUiServerQueueMode,
+  type ControlUiFollowUpMode,
 } from "../../lib/chat/follow-up-mode.ts";
 import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model.ts";
 import type {
@@ -82,6 +83,7 @@ export function createChatPaneSendActions(
   state: Pick<ChatPageHost, "chatAttachments" | "chatMessage" | "handleSendChat">,
   options: {
     canSend: boolean;
+    followUpMode?: ControlUiFollowUpMode;
     modelRequiredReason?: string | null;
     continueSession?: () => ReturnType<ChatProps["onSend"]>;
     addSuggestion?: () => ReturnType<ChatProps["onSend"]>;
@@ -106,9 +108,10 @@ export function createChatPaneSendActions(
       if (options.addSuggestion) {
         return options.addSuggestion();
       }
+      const followUpMode = followUpModeOverride ?? options.followUpMode;
       return state.handleSendChat(
         undefined,
-        followUpModeOverride ? { followUpMode: followUpModeOverride } : undefined,
+        followUpMode ? { followUpMode } : undefined,
         submissionAction,
       );
     },
@@ -246,4 +249,18 @@ export function resolveChatPaneFollowUpMode(
     getChatPendingInputs(state)?.queuedCount
     ? "followup"
     : mode;
+}
+
+export function waitsBehindQuestion(
+  mode: ControlUiFollowUpMode | undefined,
+  questions: ChatProps["gatewayQuestionPrompts"],
+  runId: string | undefined,
+): boolean {
+  return (
+    mode !== undefined &&
+    mode !== "steer" &&
+    mode !== "interrupt" &&
+    runId !== undefined &&
+    questions?.some((prompt) => prompt.status === "pending" && prompt.runId === runId) === true
+  );
 }
