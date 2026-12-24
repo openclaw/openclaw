@@ -15,7 +15,9 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
     expect(model.maxTokens).toBe(393_216);
     expect(model.contextWindow).toBe(1_000_000);
     expect(model.cost.unpriced).toEqual(["input", "output", "cacheRead", "cacheWrite"]);
-    expect(model.compat?.thinkingLevels).toBeUndefined();
+    expect(model.input).toEqual(["text", "image"]);
+    expect(model.reasoning).toBe(true);
+    expect(model.compat).toBeUndefined();
   });
 
   it("scopes the DeepSeek-Flash thinking ladder to Anthropic Messages discovery", () => {
@@ -31,6 +33,9 @@ describe("DeepSeek-Flash MiniMax catalog", () => {
     }).projectRows?.(rows, fallback);
 
     for (const models of [anthropic, openai]) {
+      const compat = models?.find((model) => model.id === "DeepSeek-Flash")?.compat;
+      expect(compat?.codeMode).toBeUndefined();
+      expect(compat?.supportsTemperature).toBeUndefined();
       expect(models?.find((model) => model.id === "DeepSeek-Flash")?.cost.unpriced).toEqual([
         "input",
         "output",

@@ -55,7 +55,9 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
   },
   [DEEPSEEK_FLASH_MODEL_ID]: {
     name: "DeepSeek Flash",
-    ...MINIMAX_MULTIMODAL_PROFILE,
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 1_000_000,
     maxTokens: 393_216,
   },
   [MINIMAX_M31_PREVIEW_MODEL_ID]: {
