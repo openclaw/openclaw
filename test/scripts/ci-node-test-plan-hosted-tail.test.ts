@@ -58,6 +58,18 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   expect(jobs.length).toBeLessThanOrEqual(full ? 96 : mainValidation ? 90 : 69);
 
   if (full) {
+    const heavyGroups = [
+      "core-runtime-infra-storage-state-hosted-26",
+      "agentic-commands-doctor-hosted-1",
+      "agentic-control-plane-agent-chat-hosted-2",
+    ];
+    const placements = heavyGroups.map((name) => {
+      const matches = jobs.filter((job) => job.groups.some((group) => group.shard_name === name));
+      expect(matches).toHaveLength(1);
+      return matches[0];
+    });
+    expect(new Set(placements).size).toBeGreaterThan(1);
+
     for (const owner of [
       "agentic-gateway-server-isolated",
       "agentic-control-plane-http-plugin-ws",

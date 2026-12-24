@@ -5585,6 +5585,27 @@ function createCompactNodeTestShardBundles(
     }
   }
 
+  // Full hosted runs 51363067407 and 51544129739 timed out with these three
+  // stripes together. Move ~31 minutes after packing so other jobs stay intact.
+  if (options.runnerBackend === "github" && options.includeReleaseOnlyRuntimeTests === true) {
+    for (const bin of packedBins) {
+      const storage = bin.find(
+        (g) => g.shard_name === "core-runtime-infra-storage-state-hosted-26",
+      );
+      const doctor = bin.find((g) => g.shard_name === "agentic-commands-doctor-hosted-1");
+      if (
+        storage &&
+        doctor &&
+        bin.some((g) => g.shard_name === "agentic-control-plane-agent-chat-hosted-2")
+      ) {
+        bin.splice(bin.indexOf(storage), 1);
+        bin.splice(bin.indexOf(doctor), 1);
+        packedBins.push([storage, doctor]);
+        break;
+      }
+    }
+  }
+
   const compactJobs: CompactNodeTestShard[] = [];
   const nextJobIndexByClass = new Map<string, number>();
   for (const bin of packedBins) {
