@@ -322,11 +322,14 @@ function resolvePluginElicitation(params: {
       }
     }
     if (context?.nativeMcp) {
-      if (pluginId !== undefined && !context.nativeMcp.incomplete) {
-        return uniquePluginMatch(
+      if (pluginId !== undefined) {
+        const match = uniquePluginMatch(
           context.nativeMcp.plugins.filter((entry) => entry.pluginId === pluginId),
           "plugin_id",
         );
+        return match.kind === "matched" && !match.entry.mcpServerNames.includes(serverName)
+          ? { kind: "decline", reason: "native_plugin_server_not_enabled" }
+          : match;
       }
       return { kind: "decline", reason: "unverified_native_plugin_policy" };
     }

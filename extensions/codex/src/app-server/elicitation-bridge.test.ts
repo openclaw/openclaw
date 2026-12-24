@@ -302,38 +302,35 @@ describe("Codex app-server elicitation bridge", () => {
     expectApprovalRoundtrip();
   });
 
-  it.each([false, true])(
-    "declines unadmitted native plugin approval and preserves Computer Use consent (incomplete: %s)",
-    async (incomplete) => {
-      const context = createPluginAppPolicyContext({ apps: [] });
-      const policy = {
-        ...context,
-        nativeMcp: { plugins: [], ...(incomplete ? { incomplete: true as const } : {}) },
-      };
-      const item = { id: "active", server: "computer-use", tool: "show", arguments: {} };
-      for (const serverName of ["other", "computer-use"]) {
-        const result = await handleCodexAppServerElicitationRequest({
-          requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
-          pluginAppPolicyContext: policy,
-          computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
-          autoApproveMcpTools: true,
-          getActiveMcpToolCall: () => ({ ...item, server: serverName, pluginId: "other@fixture" }),
-        });
-        expect(result?.action).toBe("decline");
-        expectNoApproval();
-      }
-      mockApprovalDecision("plugin:approved-computer-use", "allow-once");
-      const consent = await handleCodexAppServerElicitationRequest({
-        requestParams: buildComputerUseApprovalElicitation(),
+  it("declines unadmitted native plugin approval and preserves Computer Use consent", async () => {
+    const context = createPluginAppPolicyContext({ apps: [] });
+    const policy = {
+      ...context,
+      nativeMcp: { plugins: [] },
+    };
+    const item = { id: "active", server: "computer-use", tool: "show", arguments: {} };
+    for (const serverName of ["other", "computer-use"]) {
+      const result = await handleCodexAppServerElicitationRequest({
+        requestParams: buildCurrentCodexApprovalElicitation({ serverName }, {}),
         pluginAppPolicyContext: policy,
         computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
         autoApproveMcpTools: true,
-        getActiveMcpToolCall: () => ({ ...item, pluginId: "computer-use@fixture" }),
+        getActiveMcpToolCall: () => ({ ...item, server: serverName, pluginId: "other@fixture" }),
       });
-      expect(consent?.action).toBe("accept");
-      expectApprovalRoundtrip();
-    },
-  );
+      expect(result?.action).toBe("decline");
+      expectNoApproval();
+    }
+    mockApprovalDecision("plugin:approved-computer-use", "allow-once");
+    const consent = await handleCodexAppServerElicitationRequest({
+      requestParams: buildComputerUseApprovalElicitation(),
+      pluginAppPolicyContext: policy,
+      computerUse: { mcpServerName: "computer-use", pluginName: "computer-use" },
+      autoApproveMcpTools: true,
+      getActiveMcpToolCall: () => ({ ...item, pluginId: "computer-use@fixture" }),
+    });
+    expect(consent?.action).toBe("accept");
+    expectApprovalRoundtrip();
+  });
 
   it.each<{
     name: string;
@@ -584,7 +581,7 @@ describe("Codex app-server elicitation bridge", () => {
   });
 
   it.each(["unknown", "projected", "active", "legacy-active", "unresolved-overlap"] as const)(
-    "requires verified ownership for %s MCP approvals during incomplete plugin inventory",
+    "requires verified ownership for %s MCP approvals",
     async (kind) => {
       const serverName = "fixture-mcp";
       const context = createPluginAppPolicyContext({ allowDestructiveActions: true });
@@ -601,7 +598,6 @@ describe("Codex app-server elicitation bridge", () => {
               kind === "unresolved-overlap"
                 ? [{ ...plugin, pluginId: "calendar", mcpServerNames: [serverName] }]
                 : [],
-            incomplete: true,
           },
         },
         projectedMcpServers: kind === "projected" ? { [serverName]: {} } : undefined,
@@ -621,9 +617,9 @@ describe("Codex app-server elicitation bridge", () => {
     },
   );
 
-  it.each([false, true])(
-    "applies the active server's approval policy when a plugin name overlaps (incomplete: %s)",
-    async (incomplete) => {
+  it.each(["admitted", "legacy-incomplete", "unlisted-server", "duplicate-id"] as const)(
+    "applies the active server's approval policy when a plugin name overlaps (%s)",
+    async (nativePolicy) => {
       const serverName = "google-calendar-mcp";
       const context = createPluginAppPolicyContext({ allowDestructiveActions: true });
       const plugin = context.apps["google-calendar-app"]!;
@@ -646,8 +642,17 @@ describe("Codex app-server elicitation bridge", () => {
         pluginAppPolicyContext: {
           ...context,
           nativeMcp: {
-            plugins: [{ ...plugin, pluginId: "calendar@openai-curated" }],
-            ...(incomplete ? { incomplete: true } : {}),
+            ...(nativePolicy === "legacy-incomplete" ? { incomplete: true } : {}),
+            plugins: [
+              {
+                ...plugin,
+                pluginId: "calendar@openai-curated",
+                mcpServerNames: nativePolicy === "unlisted-server" ? [] : [serverName],
+              },
+              ...(nativePolicy === "duplicate-id"
+                ? [{ ...plugin, pluginId: "calendar@openai-curated", mcpServerNames: [] }]
+                : []),
+            ],
           },
         },
       };
@@ -656,7 +661,9 @@ describe("Codex app-server elicitation bridge", () => {
         ...request,
         getActiveMcpToolCall: () => ({ ...item, pluginId: "calendar@openai-curated" }),
       });
-      expect(native?.action).toBe(incomplete ? "decline" : "accept");
+      expect(native?.action).toBe(
+        nativePolicy === "admitted" || nativePolicy === "legacy-incomplete" ? "accept" : "decline",
+      );
       expectNoApproval();
 
       mockApprovalDecision("plugin:overlapping-server", "deny");

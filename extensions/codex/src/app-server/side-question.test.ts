@@ -39,6 +39,7 @@ import * as elicitationBridge from "./elicitation-bridge.js";
 import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
+import { pluginInstalled, pluginSummary } from "./plugin-inventory.test-helpers.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
@@ -655,63 +656,105 @@ describe("runCodexAppServerSideQuestion", () => {
     }
   });
 
-  it("blocks native approvals from a legacy app binding after native policy is disabled", async () => {
-    const { client, turnStarted } = pendingSide();
-    readBinding.mockReturnValue({
-      ...readBinding(),
-      pluginAppPolicyContext: {
-        fingerprint: "legacy-policy",
-        pluginAppIds: { calendar: ["calendar-app"] },
-        apps: {
-          "calendar-app": {
-            configKey: "calendar",
-            pluginName: "calendar",
-            marketplaceName: "openai-curated",
-            allowDestructiveActions: true,
-            mcpServerNames: ["calendar-mcp"],
+  it.each([
+    { state: "admitted", expected: "accept" },
+    { state: "disabled", expected: "decline" },
+    { state: "current-deny", expected: "decline" },
+    { state: "bound-deny", expected: "decline" },
+    { state: "new-server", expected: "decline" },
+    { state: "ambiguous-server", expected: "decline" },
+    { state: "duplicate-id", expected: "decline" },
+    { state: "missing-inventory", expected: "decline" },
+    { state: "inactive", expected: "decline" },
+  ] as const)(
+    "preserves legacy native plugin grants on the first side question ($state)",
+    async ({ state, expected }) => {
+      const { client, turnStarted } = pendingSide();
+      const pluginId = "calendar@openai-curated";
+      const saved = {
+        configKey: "calendar",
+        pluginName: "calendar",
+        marketplaceName: "openai-curated",
+        allowDestructiveActions: state !== "bound-deny",
+        mcpServerNames: ["calendar-mcp"],
+      };
+      readBinding.mockReturnValue({
+        ...readBinding(),
+        pluginAppPolicyContext: {
+          fingerprint: "legacy-policy",
+          pluginAppIds: { calendar: ["calendar-app"] },
+          apps: {
+            "calendar-app": saved,
+            ...(state === "ambiguous-server" ? { "another-app": saved } : {}),
           },
         },
-      },
-    });
-    const run = runSide(
-      {},
-      {
-        pluginConfig: {
-          appServer: { mode: "yolo" },
-          codexPlugins: { enabled: false },
-        },
-      },
-    );
-    await waitForTurn(turnStarted.promise, run);
-    try {
-      emitItem(client, "started", {
-        type: "mcpToolCall",
-        id: "legacy-calendar",
-        server: "calendar-mcp",
-        tool: "write",
-        arguments: {},
-        status: "inProgress",
-        pluginId: "calendar@openai-curated",
       });
-      await expect(
-        client.handleRequest({
-          id: "legacy-calendar-approval",
-          method: "mcpServer/elicitation/request",
-          params: {
-            ...codexTestTurnIds("side-thread"),
-            serverName: "calendar-mcp",
-            mode: "form",
-            message: "Approve this write?",
-            _meta: { codex_approval_kind: "mcp_tool_call" },
-            requestedSchema: { type: "object", properties: {} },
+      scriptRequests(client, {
+        "plugin/installed": () => {
+          if (state === "missing-inventory") {
+            throw new Error("Unreadable installed plugin inventory");
+          }
+          return pluginInstalled([
+            pluginSummary(pluginId, {
+              name: "calendar",
+              installed: true,
+              enabled: state !== "inactive",
+            }),
+          ]);
+        },
+      });
+      const current = {
+        marketplaceName: saved.marketplaceName,
+        pluginName: saved.pluginName,
+        allow_destructive_actions: state !== "current-deny",
+      };
+      const run = runSide(
+        {},
+        {
+          pluginConfig: {
+            appServer: { mode: "yolo" },
+            codexPlugins: {
+              enabled: state !== "disabled",
+              plugins: {
+                calendar: current,
+                ...(state === "duplicate-id" ? { alias: current } : {}),
+              },
+            },
           },
-        }),
-      ).resolves.toMatchObject({ action: "decline" });
-    } finally {
-      completeSide(client);
-      await expect(run).resolves.toEqual({ text: "Side answer." });
-    }
-  });
+        },
+      );
+      await waitForTurn(turnStarted.promise, run);
+      try {
+        const server = state === "new-server" ? "new-calendar-mcp" : "calendar-mcp";
+        emitItem(client, "started", {
+          type: "mcpToolCall",
+          id: "legacy-calendar",
+          server,
+          tool: "write",
+          arguments: {},
+          status: "inProgress",
+          pluginId,
+        });
+        await expect(
+          client.handleRequest({
+            id: "legacy-calendar-approval",
+            method: "mcpServer/elicitation/request",
+            params: {
+              ...codexTestTurnIds("side-thread"),
+              serverName: server,
+              mode: "form",
+              message: "Approve this write?",
+              _meta: { codex_approval_kind: "mcp_tool_call" },
+              requestedSchema: { type: "object", properties: {} },
+            },
+          }),
+        ).resolves.toMatchObject({ action: expected });
+      } finally {
+        completeSide(client);
+        await expect(run).resolves.toEqual({ text: "Side answer." });
+      }
+    },
+  );
 
   it.each([
     { current: "allow", bound: "allow", expected: "accept" },

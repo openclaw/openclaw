@@ -75,17 +75,24 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
-  it.each(["connected", "disconnected", "native-only", "timeout", "inactive-sibling"] as const)(
+  it.each([
+    "connected",
+    "disconnected",
+    "native-only",
+    "timeout",
+    "inactive-sibling",
+    "unreadable-sibling",
+  ] as const)(
     "preserves native plugin MCP approval policy with %s inventory while scheduled hosted apps are disabled",
     async (inventory) => {
       const params = createMcpParams(["*"]);
       params.trigger = "cron";
       params.scheduledToolPolicy = { version: 1, mode: "trusted" };
-      const inactiveSibling = inventory === "inactive-sibling";
+      const hasSibling = inventory === "inactive-sibling" || inventory === "unreadable-sibling";
       const notes = pluginSummary("notes", {
         installed: true,
-        enabled: false,
-        availability: "DISABLED_BY_ADMIN",
+        enabled: inventory === "unreadable-sibling",
+        availability: inventory === "inactive-sibling" ? "DISABLED_BY_ADMIN" : "AVAILABLE",
       });
       const harness = createStartedThreadHarness(async (method, requestParams) => {
         if (method === "plugin/installed") {
@@ -94,11 +101,14 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
           }
           return pluginInstalled([
             pluginSummary("calendar", { installed: true, enabled: true }),
-            ...(inactiveSibling ? [notes] : []),
+            ...(hasSibling ? [notes] : []),
           ]);
         }
         if (method === "plugin/read") {
           if (isJsonObject(requestParams) && requestParams.pluginName === "notes") {
+            if (inventory === "unreadable-sibling") {
+              throw new Error("Fixture plugin details are unreadable");
+            }
             const detail = pluginDetail("notes", [], { mcpServers: ["notes-mcp"] });
             return { plugin: { ...detail.plugin, summary: notes } };
           }
@@ -123,8 +133,8 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
           codexPlugins: {
             enabled: true,
             plugins: {
-              calendar: curatedPlugin("calendar", { allow_destructive_actions: inactiveSibling }),
-              ...(inactiveSibling
+              calendar: curatedPlugin("calendar", { allow_destructive_actions: hasSibling }),
+              ...(hasSibling
                 ? { notes: curatedPlugin("notes", { allow_destructive_actions: true }) }
                 : {}),
             },
@@ -165,9 +175,9 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
           return response;
         };
         await expect(requestApproval("calendar")).resolves.toMatchObject({
-          action: inactiveSibling ? "accept" : "decline",
+          action: hasSibling ? "accept" : "decline",
         });
-        if (inactiveSibling) {
+        if (hasSibling) {
           await expect(requestApproval("notes")).resolves.toMatchObject({ action: "decline" });
         }
         const configured = await harness.handleServerRequest({

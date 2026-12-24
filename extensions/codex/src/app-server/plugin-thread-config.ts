@@ -20,7 +20,9 @@ import {
 import { buildCodexAppApprovalOverrides } from "./plugin-app-approval-overrides.js";
 import { buildCodexAppReadOnlyTools, type CodexAppReadOnlyTools } from "./plugin-app-read-only.js";
 import {
+  findCodexMarketplacePluginSummary,
   readCodexPluginInventory,
+  requestInstalledCodexPlugins,
   toCodexPluginOwnedAccountApp,
   type CodexPluginInventory,
   type CodexPluginInventoryDiagnostic,
@@ -126,16 +128,7 @@ export function buildCodexPluginThreadConfigTimeoutFallback(params: {
     enabled: true,
     inputFingerprint,
     configPatch: buildDisabledAppsConfigPatch(),
-    policyContext: buildPluginAppPolicyContext(
-      {},
-      {},
-      {
-        plugins: [],
-        ...(params.policy.pluginPolicies.some((plugin) => plugin.enabled)
-          ? { incomplete: true }
-          : {}),
-      },
-    ),
+    policyContext: buildPluginAppPolicyContext({}, {}, { plugins: [] }),
     diagnostics: [{ code: "plugin_config_timeout", message: params.message }],
   });
 }
@@ -322,10 +315,7 @@ export async function buildCodexPluginThreadConfig(
         message: `Codex did not confirm activation of ${record.policy.pluginName} in ${record.policy.marketplaceName}.`,
       });
     }
-    if (
-      Array.isArray(record.detail?.mcpServers) &&
-      (active || (record.summary.installed && !record.searchMarketplace))
-    ) {
+    if (active || (record.summary.installed && !record.searchMarketplace)) {
       nativeMcpPlugins.push({
         pluginId: record.summary.id,
         configKey: record.policy.configKey,
@@ -334,7 +324,9 @@ export async function buildCodexPluginThreadConfig(
         allowDestructiveActions: active && record.policy.allowDestructiveActions,
         allowOpenWorld: true,
         destructiveApprovalMode: active ? record.policy.destructiveApprovalMode : "deny",
-        mcpServerNames: [...record.detail.mcpServers].toSorted(),
+        mcpServerNames: Array.isArray(record.detail?.mcpServers)
+          ? [...record.detail.mcpServers].toSorted()
+          : [],
       });
     }
     if (!active || params.hostedAppsEnabled === false || record.appOwnership !== "proven") {
@@ -412,15 +404,7 @@ export async function buildCodexPluginThreadConfig(
     };
   }
 
-  const enabledNativePlugins = policy.pluginPolicies.filter((plugin) => plugin.enabled);
-  const nativeMcp: PluginAppPolicyContext["nativeMcp"] = {
-    plugins: nativeMcpPlugins,
-    ...(enabledNativePlugins.some(
-      (plugin) => !nativeMcpPlugins.some((entry) => entry.configKey === plugin.configKey),
-    )
-      ? { incomplete: true }
-      : {}),
-  };
+  const nativeMcp: PluginAppPolicyContext["nativeMcp"] = { plugins: nativeMcpPlugins };
   if (params.hostedAppsEnabled === false) {
     return finishPluginThreadConfig({
       enabled: true,
@@ -683,24 +667,29 @@ export function stricterApprovalMode(
   return APPROVAL_RANK[left] <= APPROVAL_RANK[right] ? left : right;
 }
 
-export function refreshCodexNativeMcpPolicyContext(
-  context: PluginAppPolicyContext | undefined,
-  policy: ResolvedCodexPluginsPolicy,
-): PluginAppPolicyContext | undefined {
+export async function refreshCodexNativeMcpPolicyContext(params: {
+  context?: PluginAppPolicyContext;
+  policy: ResolvedCodexPluginsPolicy;
+  request: CodexPluginRuntimeRequest;
+  configCwd: string;
+}): Promise<PluginAppPolicyContext | undefined> {
+  const { context, policy } = params;
   const bound = context?.nativeMcp;
   if (!bound && !policy.enabled && !Object.keys(context?.apps ?? {}).length) {
     return context;
   }
-  const plugins = (bound?.plugins ?? []).flatMap((entry) => {
-    const current = policy.enabled
-      ? policy.pluginPolicies.find(
-          (plugin) =>
-            plugin.enabled &&
-            plugin.configKey === entry.configKey &&
-            plugin.pluginName === entry.pluginName &&
-            plugin.marketplaceName === entry.marketplaceName,
-        )
-      : undefined;
+  const enabledPlugins = policy.enabled
+    ? policy.pluginPolicies.filter((plugin) => plugin.enabled)
+    : [];
+  const boundPlugins =
+    bound?.plugins ?? (await recoverLegacyNativeMcpGrants(params, enabledPlugins));
+  const plugins = boundPlugins.flatMap((entry) => {
+    const current = enabledPlugins.find(
+      (plugin) =>
+        plugin.configKey === entry.configKey &&
+        plugin.pluginName === entry.pluginName &&
+        plugin.marketplaceName === entry.marketplaceName,
+    );
     return current
       ? [
           {
@@ -715,11 +704,77 @@ export function refreshCodexNativeMcpPolicyContext(
         ]
       : [];
   });
-  return buildPluginAppPolicyContext(context?.apps ?? {}, context?.pluginAppIds ?? {}, {
-    plugins,
-    ...(bound?.incomplete || (!bound && policy.pluginPolicies.some((plugin) => plugin.enabled))
-      ? { incomplete: true }
-      : {}),
+  return buildPluginAppPolicyContext(context?.apps ?? {}, context?.pluginAppIds ?? {}, { plugins });
+}
+
+async function recoverLegacyNativeMcpGrants(
+  params: {
+    context?: PluginAppPolicyContext;
+    request: CodexPluginRuntimeRequest;
+    configCwd: string;
+  },
+  enabledPlugins: ResolvedCodexPluginPolicy[],
+): Promise<NonNullable<PluginAppPolicyContext["nativeMcp"]>["plugins"]> {
+  const apps = Object.values(params.context?.apps ?? {});
+  if (
+    !enabledPlugins.length ||
+    !apps.some((entry) => entry.source !== "account" && entry.mcpServerNames.length)
+  ) {
+    return [];
+  }
+  const installed = await requestInstalledCodexPlugins(params.request, {
+    cwds: [params.configCwd],
+  }).catch(() => undefined);
+  if (!installed) {
+    return [];
+  }
+  return enabledPlugins.flatMap((plugin) => {
+    const summary = findCodexMarketplacePluginSummary(
+      installed,
+      plugin.marketplaceName,
+      plugin.pluginName,
+    )?.summary;
+    if (!summary?.installed) {
+      return [];
+    }
+    const saved = apps.filter(
+      (entry) =>
+        entry.source !== "account" &&
+        entry.configKey === plugin.configKey &&
+        entry.pluginName === plugin.pluginName &&
+        entry.marketplaceName === plugin.marketplaceName,
+    );
+    const active =
+      summary.enabled &&
+      summary.availability !== "DISABLED_BY_ADMIN" &&
+      summary.installPolicy !== "NOT_AVAILABLE";
+    const mcpServerNames = active
+      ? saved.flatMap((entry) =>
+          entry.mcpServerNames.filter(
+            (name) =>
+              apps.filter((candidate) => candidate.mcpServerNames.includes(name)).length === 1,
+          ),
+        )
+      : [];
+    return [
+      {
+        pluginId: summary.id,
+        configKey: plugin.configKey,
+        marketplaceName: plugin.marketplaceName,
+        pluginName: plugin.pluginName,
+        allowDestructiveActions:
+          saved.length > 0 && saved.every((entry) => entry.allowDestructiveActions),
+        destructiveApprovalMode: saved.reduce<CodexPluginDestructiveApprovalMode>(
+          (mode, entry) =>
+            stricterApprovalMode(
+              mode,
+              entry.destructiveApprovalMode ?? (entry.allowDestructiveActions ? "allow" : "deny"),
+            ),
+          saved.length ? "allow" : "deny",
+        ),
+        mcpServerNames,
+      },
+    ];
   });
 }
 

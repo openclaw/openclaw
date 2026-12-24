@@ -376,14 +376,14 @@ when `appServer.approvalPolicy` is `"never"`. This does not enable shell approva
 Requests with a missing or ambiguous plugin identity, a missing or mismatched turn
 id, or an unsafe schema are declined under every value.
 
-Native MCP approvals use the active call’s plugin identity. OpenClaw declines
-unlisted or inactive plugins and unverified origins under native plugin policy.
+OpenClaw verifies each native MCP call’s plugin and server independently.
+Unlisted, inactive, or unidentified plugins and undeclared servers are declined.
 Other unverified requests require one-time consent. Their custom forms must offer
 an explicit single-use choice. One-time responses omit unrelated fields and decline
 forms with incompatible required fields.
-Same-named configured MCP servers keep their own policy. Computer Use keeps its
-separate consent flow. `/btw` uses permissions allowed by both the parent thread
-and current plugin settings. Start a normal turn for newly granted access.
+Configured MCP servers keep their own policy, including with overlapping names.
+Computer Use keeps separate consent. `/btw` retains only permissions from both the
+saved parent and current settings. Use a normal turn for new access.
 
 Set `read_only: true` on a plugin entry to limit its connected apps to actions
 that both `app/read` and the hosted MCP server mark read-only. Missing or

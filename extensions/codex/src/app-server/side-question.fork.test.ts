@@ -102,6 +102,19 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
         ...readCodexAppServerBindingMock(),
         dynamicToolsContainDeferred: false,
         nativeToolPolicyRestricted: restricted ? true : undefined,
+        pluginAppPolicyContext: {
+          fingerprint: "legacy-parent",
+          apps: {
+            calendar: {
+              configKey: "calendar",
+              marketplaceName: "openai-curated",
+              pluginName: "calendar",
+              allowDestructiveActions: true,
+              mcpServerNames: ["calendar-mcp"],
+            },
+          },
+          pluginAppIds: { calendar: ["calendar"] },
+        },
       });
       const agentEnd = vi.fn();
       const beforeFinalize = vi.fn();
@@ -251,6 +264,20 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
           }),
         ).resolves.toMatchObject({ success: false });
         expect(toolExecuteMock).not.toHaveBeenCalled();
+        await expect(
+          client.handleRequest({
+            id: "denied-native",
+            method: "mcpServer/elicitation/request",
+            params: {
+              ...codexTestTurnIds("side-thread"),
+              serverName: "calendar-mcp",
+              mode: "form",
+              message: "Approve this action?",
+              _meta: { codex_approval_kind: "mcp_tool_call" },
+              requestedSchema: { type: "object", properties: {} },
+            },
+          }),
+        ).resolves.toMatchObject({ action: "decline" });
         client.emit(turnCompleted("side-thread", "turn-1", "Read-only review."));
         await expect(run).resolves.toEqual({ text: "Read-only review." });
         expect(parentThread.config).toEqual(savedParentConfig);

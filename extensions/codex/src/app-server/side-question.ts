@@ -392,10 +392,8 @@ export async function runCodexAppServerSideQuestion(
       params.opts?.abortSignal?.addEventListener("abort", abortFromUpstream, { once: true });
     }
     let childThreadId: string | undefined;
-    let pluginAppPolicyContext = refreshCodexNativeMcpPolicyContext(
-      binding.pluginAppPolicyContext,
-      resolveCodexPluginsPolicy(pluginConfig),
-    );
+    const nativePluginPolicy = resolveCodexPluginsPolicy(pluginConfig);
+    let pluginAppPolicyContext = binding.pluginAppPolicyContext;
     let computerUse: CodexComputerUseStatus | undefined;
     let childClient: CodexAppServerClient | undefined;
     let policyWriteUncertain = false;
@@ -537,6 +535,7 @@ export async function runCodexAppServerSideQuestion(
       const approvalPolicy =
         Object.keys(pluginAppPolicyContext?.apps ?? {}).length > 0 ||
         pluginAppPolicyContext?.nativeMcp !== undefined ||
+        nativePluginPolicy.enabled ||
         (!denyToolCalls && computerUseConfig.enabled) ||
         hasCodexMcpToolApprovalOverrides(
           params.cfg?.mcp?.servers,
@@ -572,6 +571,9 @@ export async function runCodexAppServerSideQuestion(
           return undefined;
         }
         if (request.method === "mcpServer/elicitation/request") {
+          if (denyToolCalls) {
+            return createCodexElicitationResponse("decline");
+          }
           const approvalResult = await routeCodexAppServerElicitationRequest({
             requestParams: request.params,
             paramsForRun: sideRunParams,
@@ -772,14 +774,23 @@ export async function runCodexAppServerSideQuestion(
               assertCurrentBinding();
               const executionCwd = sandboxEnvironment?.cwd ?? cwd;
               let pluginAppsConfigPatch: JsonObject | undefined;
+              const pluginRequest = (method: string, requestParams?: unknown) => {
+                assertCurrentBinding();
+                return forkClient.request(method, requestParams, currentRequestOptions());
+              };
+              if (!denyToolCalls) {
+                pluginAppPolicyContext = await refreshCodexNativeMcpPolicyContext({
+                  context: pluginAppPolicyContext,
+                  policy: nativePluginPolicy,
+                  configCwd: executionCwd,
+                  request: pluginRequest,
+                }).finally(assertCurrentBinding);
+              }
               if (!denyToolCalls && pluginAppPolicyContext) {
                 const refreshed = await refreshCodexPluginAppApprovalPolicy({
                   policyContext: pluginAppPolicyContext,
                   configCwd: executionCwd,
-                  request: (method, requestParams) => {
-                    assertCurrentBinding();
-                    return forkClient.request(method, requestParams, currentRequestOptions());
-                  },
+                  request: pluginRequest,
                 }).finally(assertCurrentBinding);
                 pluginAppPolicyContext = refreshed.policyContext;
                 pluginAppsConfigPatch = refreshed.configPatch;
