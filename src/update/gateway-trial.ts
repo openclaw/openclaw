@@ -24,6 +24,7 @@ import { retireStandaloneGitWrapper } from "./git-wrapper.js";
 import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   collectReleases,
+  launcherTrial,
   readTrial,
   readUpdateLock,
   retireDeadUpdateLock,
@@ -262,34 +263,14 @@ export async function announceReady(buildId: string | null): Promise<void> {
   if (process.env.OPENCLAW_LAUNCHER_IPC !== "1" || !process.send || !process.connected) {
     return await settleRunFromTrial(await readTrial());
   }
-  const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
-  const onMessage = (message: unknown) => {
-    if (isRecord(message) && message.type === "openclaw.trial" && "trial" in message) {
-      // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
-      resolve(message.trial as Trial | null);
+  const confirmed = await launcherTrial({ buildId });
+  if (confirmed?.phase === "committed" && confirmed.outcome?.status === "succeeded") {
+    try {
+      const { recordCommittedTrialConvergence } = await import("../state/state-upgrade.js");
+      await recordCommittedTrialConvergence();
+    } catch (error) {
+      log.warn(`Could not record committed startup convergence: ${String(error)}`);
     }
-  };
-  const onDisconnect = () => resolve(null);
-  process.on("message", onMessage);
-  process.once("disconnect", onDisconnect);
-  try {
-    process.send({ type: "openclaw.ready", buildId }, (error) => {
-      if (error) {
-        reject(error);
-      }
-    });
-    const confirmed = await promise;
-    if (confirmed?.phase === "committed" && confirmed.outcome?.status === "succeeded") {
-      try {
-        const { recordCommittedTrialConvergence } = await import("../state/state-upgrade.js");
-        await recordCommittedTrialConvergence();
-      } catch (error) {
-        log.warn(`Could not record committed startup convergence: ${String(error)}`);
-      }
-    }
-    await settleRunFromTrial(confirmed ?? (await readTrial()));
-  } finally {
-    process.off("message", onMessage);
-    process.off("disconnect", onDisconnect);
   }
+  await settleRunFromTrial(confirmed ?? (await readTrial()));
 }

@@ -5,6 +5,7 @@ import {
   openEngineWorkerStore,
   runEngineStoreOperation,
 } from "openclaw/plugin-sdk/database-engine-runtime";
+import { pendingReleaseTrial } from "openclaw/plugin-sdk/process-runtime";
 import { readSqliteDatabaseWriteTokenForPath } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import type { WorkboardPersistence, WorkboardWriteAuthority } from "./persistence-types.js";
@@ -30,6 +31,8 @@ export function createWorkboardSqliteStores(options: {
     options.dbPath ?? path.join(resolveStateDir(), "plugins", "workboard", "workboard.sqlite"),
   );
   const selectedDatabase = getDatabaseEngineInput("workboard");
+  const activation = new AbortController();
+  const trial = options.lazy ? undefined : pendingReleaseTrial(activation.signal);
   const openWorker = () =>
     openEngineWorkerStore<WorkboardSqliteWorkerOperations>(
       {
@@ -39,12 +42,24 @@ export function createWorkboardSqliteStores(options: {
       },
       selectedDatabase,
     );
-  let worker = options.lazy ? undefined : openWorker();
+  let worker = options.lazy || trial ? undefined : openWorker();
+  const initialize = async () => {
+    const pending = await (trial ?? pendingReleaseTrial(activation.signal));
+    if (pending) {
+      await pending.committed;
+    }
+    activation.signal.throwIfAborted();
+    return openWorker();
+  };
   let sealed = false;
   let closing: Promise<void> | undefined;
   const operations = new Set<Promise<unknown>>();
   const writeAuthority = new AsyncLocalStorage<{ active: boolean; assertCurrent?: () => void }>();
-  const ready = worker ? worker.then(() => undefined) : Promise.resolve();
+  const ready = (async () => {
+    if (!options.lazy && !(await trial) && !sealed) {
+      await (worker ??= openWorker());
+    }
+  })();
   void ready.catch(() => {});
   async function execute<K extends keyof WorkboardSqliteOperations>(
     type: K,
@@ -52,7 +67,7 @@ export function createWorkboardSqliteStores(options: {
     writes = false,
   ): Promise<WorkboardSqliteOperations[K]["output"]> {
     const authority = writes ? writeAuthority.getStore() : undefined;
-    const store = await (worker ??= openWorker());
+    const store = await (worker ??= initialize());
     const result = unwrapWorkboardSqliteResult(
       await runEngineStoreOperation(
         store,
@@ -147,6 +162,7 @@ export function createWorkboardSqliteStores(options: {
     },
     close() {
       sealed = true;
+      activation.abort();
       closing ??= Promise.resolve()
         .then(async () => {
           while (operations.size) {

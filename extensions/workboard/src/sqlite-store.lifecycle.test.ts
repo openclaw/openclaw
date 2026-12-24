@@ -1,6 +1,9 @@
+import fs from "node:fs";
+import path from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   encodeWorkboardSqliteFailure,
   unwrapWorkboardSqliteResult,
@@ -20,6 +23,39 @@ const storeOptions = { dbPath: "/unused-workboard-lifecycle.sqlite", workerModul
 beforeEach(() => {
   openEngineWorkerStore.mockReset();
 });
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+function launcher(active: boolean) {
+  const state = tempDirs.make("workboard-trial-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
+  const keys = ["send", "connected"] as const;
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(process, key);
+    Object.defineProperty(process, key, {
+      configurable: true,
+      value: key === "send" ? vi.fn() : true,
+    });
+    onTestFinished(() => {
+      if (descriptor) {
+        Object.defineProperty(process, key, descriptor);
+      } else {
+        Reflect.deleteProperty(process, key);
+      }
+    });
+  }
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  if (active) {
+    const dir = path.join(state, "git-install", "releases");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, ".trial"),
+      JSON.stringify({ v: 2, runId: "test-run", phase: "trial" }),
+    );
+  }
+}
 
 function workerFixture() {
   const execute = vi.fn<() => Promise<WorkboardSqliteResult<unknown>>>();
@@ -82,15 +118,57 @@ describe("Workboard SQLite facade cleanup", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  it("preserves initial admission failure without inventing a lease to release", async () => {
-    const failure = new Error("store initialization failed");
-    openEngineWorkerStore.mockRejectedValue(failure);
-    const stores = createWorkboardSqliteStores(storeOptions);
-    await expect(stores.ready).rejects.toBe(failure);
-    await expect(stores.cards.entries()).rejects.toBe(failure);
-    await stores.close();
-    expect(openEngineWorkerStore).toHaveBeenCalledOnce();
-  });
+  it.each(["commit", "stop", "other"] as const)(
+    "defers trial admission until the matching launcher commits (%s)",
+    async (outcome) => {
+      launcher(true);
+      const { stores, execute } = workerFixture();
+      execute.mockResolvedValue({ ok: true, value: [] });
+      try {
+        await stores.ready;
+        const read = stores.cards.entries();
+        expect(openEngineWorkerStore).not.toHaveBeenCalled();
+        process.emit(
+          "message",
+          outcome === "stop"
+            ? { type: "openclaw.stop" }
+            : {
+                type: "openclaw.trial",
+                trial: {
+                  runId: outcome === "commit" ? "test-run" : "other",
+                  phase: "committed",
+                  outcome: { status: "succeeded" },
+                },
+              },
+        );
+        if (outcome === "commit") {
+          await expect(read).resolves.toEqual([]);
+          expect(openEngineWorkerStore).toHaveBeenCalledOnce();
+        } else {
+          await expect(read).rejects.toThrow("did not commit");
+          expect(openEngineWorkerStore).not.toHaveBeenCalled();
+        }
+      } finally {
+        await stores.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "preserves initial admission failure outside a trial (launcher: %s)",
+    async (managed) => {
+      if (managed) {
+        launcher(false);
+      }
+      const failure = new Error("store initialization failed");
+      openEngineWorkerStore.mockRejectedValue(failure);
+      const stores = createWorkboardSqliteStores(storeOptions);
+      await expect(stores.ready).rejects.toBe(failure);
+      await expect(stores.cards.entries()).rejects.toBe(failure);
+      await stores.close();
+      expect(openEngineWorkerStore).toHaveBeenCalledOnce();
+    },
+  );
 
   it("preserves aggregate error order, cause, and SQLite fields through V8 serialization", () => {
     const sqliteFields = {

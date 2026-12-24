@@ -47,7 +47,7 @@ function ensureWorkboardSchema(db: DatabaseSync): void {
   const version = getAdmittedSqliteSchemaFacts(db)?.userVersion;
   if (version === undefined || version > SCHEMA_VERSION) {
     throw new Error(
-      `Cannot open Workboard SQLite schema ${version ?? "unknown"}; this build supports ${SCHEMA_VERSION}.`,
+      `Cannot open Workboard SQLite schema ${version ?? "unknown"}; this build supports ${SCHEMA_VERSION}. Reopen with a compatible build or restore the matching pre-upgrade backup before downgrading.`,
     );
   }
   db.exec(WORKBOARD_SCHEMA_V4);
