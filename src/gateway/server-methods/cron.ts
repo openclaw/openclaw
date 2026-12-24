@@ -539,11 +539,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
       }
       if (
-        (callerScope || keepsRequester) &&
+        (callerScope || (keepsRequester && singleField)) &&
         currentJob.displayName &&
         patch.name !== undefined &&
-        definitionPatch.displayName === undefined &&
-        (singleField || nextJob.name !== currentJob.name)
+        definitionPatch.displayName === undefined
       ) {
         definitionPatch.displayName = null;
       }

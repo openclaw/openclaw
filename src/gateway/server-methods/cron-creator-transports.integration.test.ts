@@ -389,7 +389,7 @@ it("edits the requester’s personal automations from any conversation without b
     [byAlice, undefined, { enabled: true }],
     [byAlice, undefined, { schedule: { kind: "every", everyMs: 120_000 } }],
     [byAlice, admin, { name: "Bob's label" }],
-    [byAlice, undefined, { name: original.name, enabled: false }],
+    [byAlice, undefined, { enabled: false }],
     [byBob, admin, { schedule: { kind: "every", everyMs: 180_000 } }],
   ] as const) {
     await edit(bob, session, job, scopes && [...scopes]);
@@ -407,7 +407,7 @@ it("edits the requester’s personal automations from any conversation without b
     sourceConversation: original.sourceConversation,
   });
   const requester = async () => (await stored()).operatorSource?.source.snapshot.profileId;
-  await edit(bob, byAlice, { name: original.name });
+  await edit(bob, byAlice, { name: original.name, enabled: true });
   expect((await stored()).displayName).toBeUndefined();
   await edit(bob, byAlice, {
     displayName: "Bob's label",
