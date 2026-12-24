@@ -294,6 +294,7 @@ it("keeps a saved subscription only for eligible models and accounts", () => {
 
   expect(attempts({})).toEqual([profileId]);
   expect(attempts({ modelId: "chat-latest" })).toEqual([key]);
+  expect(attempts({ config: openAIConfig({ apiKey: "fallback-key" }) })).toEqual([profileId]);
   expect(attempts({ config: openAIConfig({ apiKey: key }) })).toEqual([key]);
   expect(attempts({ config: openAIConfig({ auth: "api-key" }) })).toEqual([key]);
   const config: OpenClawConfig = {
@@ -315,7 +316,10 @@ it("keeps a saved subscription only for eligible models and accounts", () => {
   const withSaved = (credential: AuthProfileCredential) =>
     attempts({ profiles: { [key]: apiKey(), [profileId]: credential } });
   expect(withSaved(pending)).toEqual([profileId]);
-  expect(withSaved(createFailedOAuthRefreshFence(pending))).toEqual([key]);
+  expect(() => withSaved(createFailedOAuthRefreshFence(pending))).toThrow(
+    expect.objectContaining({ code: "selected_auth_profile_unavailable", profileId }),
+  );
+  expect(attempts({ profiles: { [key]: apiKey() } })).toEqual([key]);
   expect(withSaved(apiKey())[0]).toBe(key);
 });
 

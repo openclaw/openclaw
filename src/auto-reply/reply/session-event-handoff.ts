@@ -20,7 +20,7 @@ import { SessionWorkStartError } from "../../config/sessions/session-work-start.
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import { SessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
-import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
+import { cronSignInMessage, resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
@@ -521,7 +521,6 @@ export function enqueueSessionEventForHost(
       if (
         options.scheduledAutomation &&
         status === "failed" &&
-        (errorReason === "auth" || errorReason === "auth_permanent") &&
         terminalOutcome.stopReason !== "auth-revoked" &&
         readmission.failure === undefined &&
         operation?.result?.kind === "failed"
@@ -530,10 +529,18 @@ export function enqueueSessionEventForHost(
           isFailoverError(candidate) ? candidate : undefined,
         );
         if (failover) {
-          automationResult = {
-            ...automationResult,
-            terminalAuthRecovery: resolveCronAuthRecovery(failover),
-          };
+          const terminalAuthRecovery = resolveCronAuthRecovery(
+            failover,
+            options.scheduledAutomation.job.inferenceBinding,
+          );
+          const signIn = cronSignInMessage(terminalAuthRecovery);
+          if (signIn) {
+            errorReason = "auth_permanent";
+            failure = signIn;
+          }
+          if (errorReason === "auth" || errorReason === "auth_permanent") {
+            automationResult = { ...automationResult, terminalAuthRecovery };
+          }
         }
       }
       resolve({

@@ -284,7 +284,15 @@ it("keeps typed terminal auth recovery through session-bound Cron dispatches", (
         if (delivery) {
           expect(sendCronFailureAlert).toHaveBeenCalledOnce();
           expect(enqueueSessionEvent).not.toHaveBeenCalled();
-          const { payload, mode, to, channel, runAtMs } = alertCallArg(sendCronFailureAlert);
+          const alert = alertCallArg(sendCronFailureAlert);
+          if (spec.id === "aggregate_oauth_routed") {
+            await alert.onDeliverySettled({ delivered: false, status: "not-delivered" });
+            expect(enqueueSessionEvent).toHaveBeenCalledWith(
+              expect.any(String),
+              expect.objectContaining({ plainOnly: true }),
+            );
+          }
+          const { payload, mode, to, channel, runAtMs } = alert;
           notice = { text: payload.text, payload, mode, to, channel, runAtMs };
         } else {
           expect(sendCronFailureAlert).not.toHaveBeenCalled();

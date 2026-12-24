@@ -39,6 +39,7 @@ export type CronRunnerStartedInfo = {
 export type CronCompletedPromptRun = {
   runResult: EmbeddedAgentRunResult;
   currentContextSnapshot?: CompactionAccountingFact["currentContextSnapshot"];
+  authProfileId?: string;
   fallbackProvider: string;
   fallbackModel: string;
   runStartedAt: number;

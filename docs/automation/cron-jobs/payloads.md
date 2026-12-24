@@ -98,13 +98,13 @@ If a job needs fresh authorization, `openclaw automations status` shows a `reaut
 
 ### Inference account continuity
 
-Scheduled runs follow chat account order and fallbacks. Older jobs prefer their saved ChatGPT sign-in. At a usage limit, they can try another subscription. Choosing a key, losing access or switching to an API-only model can incur API charges.
+Older jobs keep their saved ChatGPT sign-in. If it fails, sign in again in Models. At a usage limit, jobs can try another subscription. Removing the account, choosing a key or switching to an API-only model can incur API charges.
 
 Main-session events use the session model. Tool and delivery accounts are separate.
 
 To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 
-- A `model@profile` pin requires that account. If it's missing, the job stops before inference. Change or clear the pin with `--model <provider/model>`.
+- If the pinned account is missing, the job fails. Replace the pin with `--model <provider/model>@<profile>` or clear it with `--model <provider/model>`.
 - Sign-in failures leave the job enabled.
 
 Model precedence for isolated jobs, highest first:

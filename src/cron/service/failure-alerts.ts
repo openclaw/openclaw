@@ -34,7 +34,7 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
-import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
+import { cronSignInMessage, resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
@@ -995,6 +995,9 @@ function maybeEmitFailureAlert(
   const authRunEnded =
     terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
   const alertConfig = params.alertConfig;
+  const sessionNotice = cronSignInMessage(params.terminalAuthRecovery)
+    ? { plainSessionNotice: true as const }
+    : {};
   if (!alertConfig) {
     if (
       params.status === "error" &&
@@ -1024,6 +1027,7 @@ function maybeEmitFailureAlert(
       const accessHint = keyHint ?? accountHint ?? login?.hint;
       params.deferredNotifications.push({
         kind: "auto-disabled",
+        ...sessionNotice,
         skipRepairAfterPost: true,
         job: cronNotificationJob(params.job),
         text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
@@ -1085,6 +1089,7 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
+    ...sessionNotice,
     ...(plainOnly ? { plainOnly: true as const } : {}),
     ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
     ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
@@ -1128,6 +1133,7 @@ function maybeEmitFailureAlert(
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
+      ...sessionNotice,
       skipRepairAfterPost: true,
       job,
       text: alert.payload.text ?? "",

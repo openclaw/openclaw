@@ -17,6 +17,8 @@ export type CronCompletedRun = {
   agentSessionKey: string;
   /** Key the run history records this run under. */
   runSessionKey: string;
+  provider?: string;
+  authProfileId?: string;
   operatorAuthority: AdmittedRunOperatorAuthority | undefined;
   release: () => void;
 };

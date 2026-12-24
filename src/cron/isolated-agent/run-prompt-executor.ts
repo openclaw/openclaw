@@ -160,6 +160,7 @@ export function createCronPromptExecutor(
     runStartedAt: number,
     workspaceNotice?: string,
   ): Promise<CronCompletedPromptRun> => {
+    let successfulProfileId: string | undefined;
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
@@ -295,6 +296,7 @@ export function createCronPromptExecutor(
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
       runCandidate: async (providerOverride, modelOverride, runOptions) => {
+        successfulProfileId = undefined;
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
@@ -579,6 +581,9 @@ export function createCronPromptExecutor(
           verboseLevel: params.resolvedVerboseLevel,
           runTimeoutOverrideMs: params.runTimeoutOverrideMs,
           toolsAllow: params.agentPayload?.toolsAllow,
+          onSuccessfulAuthProfile: (profileId) => {
+            successfulProfileId = profileId;
+          },
           savedSubscriptionProfileId: resolveCronSavedSubscriptionId(params.job, providerOverride),
           scheduledRuntimeAuthority: params.job.runtimeAuthority,
           scheduledRuntimeAuthorityRecoveryRequired:
@@ -657,6 +662,7 @@ export function createCronPromptExecutor(
     const completed = {
       runResult: fallbackResult.result,
       currentContextSnapshot,
+      authProfileId: successfulProfileId,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,
       runStartedAt,

@@ -54,7 +54,7 @@ import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
 import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
-import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
+import { cronSignInMessage, resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import {
@@ -570,6 +570,8 @@ async function runCronIsolatedAgentTurnInTrace(
                     agentId: prepared.context.agentId,
                     agentSessionKey: prepared.context.agentSessionKey,
                     runSessionKey: prepared.context.runSessionKey,
+                    provider: execution.fallbackProvider,
+                    authProfileId: execution.authProfileId,
                     operatorAuthority,
                     release: operatorAuthority?.retain?.() ?? (() => {}),
                   });
@@ -627,6 +629,15 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
+              const recovery = resolveCronAuthRecovery(
+                !isCronLaneTimeout &&
+                  !recoveryClassification?.trim() &&
+                  terminalOutcome.stopReason !== "auth-revoked"
+                  ? failover
+                  : undefined,
+                params.job.inferenceBinding,
+              );
+              const signIn = cronSignInMessage(recovery);
               const errorClassification: CronRunErrorClassification | undefined =
                 err instanceof CronOperatorSourceError
                   ? { kind: "permanent" }
@@ -634,22 +645,19 @@ async function runCronIsolatedAgentTurnInTrace(
                     ? { kind: "session-conflict" }
                     : interruptedByRestart || lifecycleAbortController.signal.aborted
                       ? { kind: "aborted" }
-                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+                      : resolveCronAgentErrorClassification(
+                          terminalOutcome,
+                          signIn ? "auth_permanent" : failover?.reason,
+                        );
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||
                   errorClassification.reason === "auth_permanent")
-                  ? resolveCronAuthRecovery(
-                      !isCronLaneTimeout &&
-                        !recoveryClassification?.trim() &&
-                        terminalOutcome.stopReason !== "auth-revoked"
-                        ? failover
-                        : undefined,
-                    )
+                  ? recovery
                   : undefined;
               return prepared.context.withRunSession({
                 status: "error",
-                error,
+                error: terminalAuthRecovery && signIn ? signIn : error,
                 failureNotificationDetail: interruptedByRestart
                   ? undefined
                   : resolveCronRecoveryFailureDetail(recoveryClassification),

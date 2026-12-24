@@ -685,18 +685,30 @@ export function prepareAgentRuntimeAuth(
     !lockedProfileId &&
     harnessAllowsAuthProfileForwarding &&
     sourcePlan.kind === "automatic" &&
-    selectedConfiguredAuthMode !== "api-key" &&
-    resolution.routes.some((route) => route.authRequirement === "subscription")
+    automaticRouteAuthMode !== "api-key"
   ) {
+    const eligibility = profileEligibility(savedId);
+    if (eligibility.reasonCode === "refresh_failed") {
+      throw createSelectedAuthProfileUnavailableError({
+        provider: params.provider,
+        modelId: params.modelId,
+        profileId: savedId,
+      });
+    }
     const saved =
       sourcePlan.orderedProfiles.find((profile) => profile.profileId === savedId) ??
-      (!sourcePlan.profiles.explicitOrder && profileEligibility(savedId).eligible
+      (!sourcePlan.profiles.explicitOrder && eligibility.eligible
         ? resolveProfile(params, savedId)
         : undefined);
     const isSubscription = (profile: ProviderModelAuthProfileSource) =>
       resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement) ===
       "subscription";
-    if (saved && saved.readiness !== "unavailable" && isSubscription(saved)) {
+    if (
+      saved &&
+      saved.readiness !== "unavailable" &&
+      isSubscription(saved) &&
+      resolution.routes.some((route) => route.authRequirement === "subscription")
+    ) {
       sourcePlan = buildProviderModelAuthSourcePlan({
         profiles: [
           saved,

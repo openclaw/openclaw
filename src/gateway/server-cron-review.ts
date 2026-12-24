@@ -122,9 +122,10 @@ async function reviewCronRun(
   const { toolsAllow } = job.payload;
   const allowed = (tool: string) => isRuntimeToolAllowed(tool, toolsAllow);
   const model = resolveDefaultModelForAgent({ cfg, agentId });
-  const { profile } = splitTrailingAuthProfile(
+  const { profile: pinned } = splitTrailingAuthProfile(
     resolveAgentEffectiveModelPrimary(cfg, agentId) ?? "",
   );
+  const profile = pinned ?? (model?.provider === run.provider ? run.authProfileId : undefined);
   const prompt = buildCronReviewPrompt(job, runs);
   const reviewedAtMs = Date.now();
   attempts.set(agentId, reviewedAtMs);
