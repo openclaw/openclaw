@@ -36,8 +36,11 @@ const setupFailures = {
 };
 
 export class OpenClawIdSetupError extends Error {
-  constructor(readonly code: keyof typeof setupFailures) {
-    super(setupFailures[code]);
+  constructor(
+    readonly code: keyof typeof setupFailures,
+    detail: string = setupFailures[code],
+  ) {
+    super(detail);
   }
 }
 

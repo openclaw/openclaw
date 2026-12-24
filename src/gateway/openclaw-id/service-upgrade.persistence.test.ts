@@ -1611,6 +1611,7 @@ it.for([
       }
       expect((await rpc(begin))[2]).toMatchObject({
         details: { code: "upgrade_gateway_key_unavailable" },
+        message: expect.stringContaining(scenario.reason),
       });
       expect((await readStoredClaw())?.upgrade).toBeUndefined();
       const staged = keyfile.stagedKeyPath(file);
@@ -1631,6 +1632,30 @@ it.for([
       } finally {
         await restarted.stop();
       }
+    } finally {
+      await owner.stop();
+    }
+  },
+);
+
+it.for([undefined, "w".repeat(32)])(
+  "never installs a staged key this claw isn't bound to when an upgrade starts (active key: %s)",
+  async (active, { state: _state }) => {
+    const { owner, rpc, stateDir, begin } = await start();
+    try {
+      const file = gatewayKeyPath(stateDir);
+      const staged = keyfile.stagedKeyPath(file);
+      await fs.rm(file);
+      if (active) {
+        await fs.writeFile(file, active, { mode: 0o600 });
+      }
+      await fs.writeFile(staged, "u".repeat(32), { mode: 0o600 });
+      expect((await rpc(begin))[2]).toMatchObject({
+        details: { code: "upgrade_gateway_key_unavailable" },
+      });
+      expect(await fs.readFile(staged, "utf8")).toBe("u".repeat(32));
+      expect(await fs.readFile(file, "utf8").catch(() => undefined)).toBe(active);
+      expect((await readStoredClaw())?.upgrade).toBeUndefined();
     } finally {
       await owner.stop();
     }

@@ -14,6 +14,7 @@ import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/ope
 import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import {
   DISCOVERY_V2_UNSUPPORTED,
+  OpenClawIdSetupError,
   OpenClawIdStartError,
   SIGN_IN_CLIENT_MISSING,
   UPGRADE_REQUIRES_HTTPS,
@@ -1450,7 +1451,10 @@ export function createOpenClawIdService(params: {
               params.log.warn(
                 `openclaw-id: can't upgrade without the Gateway key: ${String(error)}`,
               );
-              throw error;
+              throw new OpenClawIdSetupError(
+                "upgrade_gateway_key_unavailable",
+                authorityFailureStatus(gatewayKey.failure()).reason,
+              );
             }
           },
           setHold(reason) {

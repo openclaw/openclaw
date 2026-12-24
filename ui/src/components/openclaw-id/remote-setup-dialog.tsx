@@ -663,7 +663,8 @@ export function showRemoteSetupDialog(options: Options) {
           );
         } catch (error) {
           if (openClawIdErrorCode(error) === "upgrade_gateway_key_unavailable") {
-            await reconcile(await readStatus(), true, upgradeFailure(error));
+            setMessage(error instanceof Error ? error.message : t("openclawId.remoteError"));
+            setStep("failed");
             return;
           }
           if (openClawIdErrorCode(error) !== "account_unconfirmed" || ownerAccountId) {

@@ -847,12 +847,13 @@ it("returns to the first step when setup_key reports an insecure address", async
 
 it("shows the exact key problem when setup_key can't use the Gateway key", async () => {
   const reason = "Let only the Gateway's user read it, then restart the Gateway.";
-  const latest = upgrade("unavailable");
-  latest.upgrade!.reason = reason;
-  const { request } = open(upgrade("available"), latest);
-  request.mockRejectedValueOnce(refusal("upgrade_gateway_key_unavailable"));
+  const { request } = open(upgrade("available"));
+  request.mockRejectedValueOnce(
+    Object.assign(new Error(reason), { details: { code: "upgrade_gateway_key_unavailable" } }),
+  );
   await click("Sign in to continue");
   await shows(reason);
+  expect(request).toHaveBeenCalledOnce();
   expect(document.body.textContent).not.toContain("Restore the original Gateway key");
 });
 

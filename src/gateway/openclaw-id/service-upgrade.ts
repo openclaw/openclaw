@@ -198,11 +198,7 @@ export async function stageUpgrade(params: {
         guard();
       });
     },
-    async checkKey() {
-      await params.loadKey().catch(() => {
-        throw new OpenClawIdSetupError("upgrade_gateway_key_unavailable");
-      });
-    },
+    checkKey: params.loadKey,
     async cancel(attemptId, guard) {
       const cancelled = await owner.transitionPreparation("cancel", attemptId, () => {
         params.lifetime.throwIfAborted();
