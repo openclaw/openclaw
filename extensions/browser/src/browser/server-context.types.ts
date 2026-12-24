@@ -2,6 +2,7 @@ import type { Server } from "node:http";
 import type { OperatorBrowserPagesOption } from "./cdp-target-filter.js";
 import type { CdpFailureClassification } from "./cdp.helpers.js";
 import type { ChromeMcpPageProbe } from "./chrome-mcp-contracts.js";
+import type { ChromeCdpDiagnostic } from "./chrome.diagnostics.js";
 import type { RunningChrome } from "./chrome.js";
 import type {
   BrowserOpenResult,
@@ -23,7 +24,6 @@ export type ProfileRuntimeState = {
   profile: ResolvedBrowserProfile;
   running: RunningChrome | null;
   cdpFailure?: CdpFailureClassification;
-  cdpFailureObservedAt?: number;
   externalBrowserMode?: {
     browserWebSocketUrl: string;
     headless: Promise<boolean | undefined>;
@@ -70,7 +70,11 @@ export type ProfileContext = {
     targetId?: string,
     options?: EnsureTabAvailableOptions,
   ) => Promise<BrowserTab>;
-  isHttpReachable: (timeoutMs?: number, signal?: AbortSignal) => Promise<boolean>;
+  isHttpReachable: (
+    timeoutMs?: number,
+    signal?: AbortSignal,
+    onDiagnostic?: (diagnostic: ChromeCdpDiagnostic) => void,
+  ) => Promise<boolean>;
   isTransportAvailable: (
     timeoutMs?: number,
     signal?: AbortSignal,

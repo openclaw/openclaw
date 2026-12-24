@@ -480,6 +480,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
         timeout,
         { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
         expect.any(AbortSignal),
+        { onDiagnostic: expect.any(Function) },
       ]),
     );
     expectNoProcessChanges();
@@ -541,6 +542,7 @@ describe("browser server-context ensureBrowserAvailable", () => {
       state.resolved.remoteCdpTimeoutMs,
       { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       expect.any(AbortSignal),
+      { onDiagnostic: expect.any(Function) },
     );
     expect(chrome.ready).toHaveBeenCalledWith(
       "ws://127.0.0.1:9222",
@@ -608,15 +610,20 @@ describe("browser server-context ensureBrowserAvailable", () => {
       }),
       resolvedOverrides: { ssrfPolicy: {} },
     });
-    chrome.reachable.mockResolvedValue(false);
-    const { diagnoseChromeCdp } = await import("./chrome.diagnostics.js");
-    vi.mocked(diagnoseChromeCdp).mockResolvedValue({
-      ok: false,
-      code: "ssrf_blocked",
-      cdpUrl: "http://100.64.250.4:9223",
-      message: "Blocked hostname or private/internal/special-use IP address",
-      elapsedMs: 1,
+    chrome.reachable.mockImplementation(async (...args) => {
+      const onDiagnostic = (args[4] as { onDiagnostic?: (diagnostic: unknown) => void } | undefined)
+        ?.onDiagnostic;
+      onDiagnostic?.({
+        ok: false,
+        code: "ssrf_blocked",
+        cdpUrl: "http://100.64.250.4:9223",
+        message: "Blocked hostname or private/internal/special-use IP address",
+        elapsedMs: 1,
+        policyReason: "private",
+      });
+      return false;
     });
+    const { diagnoseChromeCdp } = await import("./chrome.diagnostics.js");
 
     const promise = profile.ensureBrowserAvailable();
     await expect(promise).rejects.toThrow(BrowserProfileUnavailableError);
@@ -625,6 +632,8 @@ describe("browser server-context ensureBrowserAvailable", () => {
     );
     await expect(promise).rejects.toThrow("browser.ssrfPolicy.allowedHostnames");
 
+    // The classification comes from the reachability probe's own diagnostic — no second probe.
+    expect(diagnoseChromeCdp).not.toHaveBeenCalled();
     expectNoProcessChanges();
   });
 
@@ -639,15 +648,20 @@ describe("browser server-context ensureBrowserAvailable", () => {
       }),
       resolvedOverrides: { ssrfPolicy: {} },
     });
-    chrome.reachable.mockResolvedValue(false);
-    const { diagnoseChromeCdp } = await import("./chrome.diagnostics.js");
-    vi.mocked(diagnoseChromeCdp).mockResolvedValue({
-      ok: false,
-      code: "dns_resolution_failed",
-      cdpUrl: "http://missing-cdp.invalid:9222",
-      message: "getaddrinfo ENOTFOUND missing-cdp.invalid",
-      elapsedMs: 1,
+    chrome.reachable.mockImplementation(async (...args) => {
+      const onDiagnostic = (args[4] as { onDiagnostic?: (diagnostic: unknown) => void } | undefined)
+        ?.onDiagnostic;
+      onDiagnostic?.({
+        ok: false,
+        code: "dns_resolution_failed",
+        cdpUrl: "http://missing-cdp.invalid:9222",
+        message: "getaddrinfo ENOTFOUND missing-cdp.invalid",
+        elapsedMs: 1,
+        dnsTerminal: true,
+      });
+      return false;
     });
+    const { diagnoseChromeCdp } = await import("./chrome.diagnostics.js");
 
     const promise = profile.ensureBrowserAvailable();
     await expect(promise).rejects.toThrow(
@@ -655,6 +669,86 @@ describe("browser server-context ensureBrowserAvailable", () => {
     );
     const error = await promise.catch((err: unknown) => err as Error);
     expect(error.message).not.toContain("browser.ssrfPolicy.allowedHostnames");
+
+    expect(diagnoseChromeCdp).not.toHaveBeenCalled();
+    expectNoProcessChanges();
+  });
+
+  it("reports an explicit blocklist denial with the blocklist remedy, not a private-network grant", async () => {
+    const { profile } = setupEnsureBrowserAvailableHarness({
+      profile: makeBrowserProfile({
+        name: "blocklisted",
+        cdpUrl: "http://blocked.example:9222",
+        cdpHost: "blocked.example",
+        cdpIsLoopback: false,
+        cdpPort: 9222,
+      }),
+      resolvedOverrides: {
+        ssrfPolicy: { blockedHostnames: ["blocked.example"] },
+      },
+    });
+    chrome.reachable.mockImplementation(async (...args) => {
+      const onDiagnostic = (args[4] as { onDiagnostic?: (diagnostic: unknown) => void } | undefined)
+        ?.onDiagnostic;
+      onDiagnostic?.({
+        ok: false,
+        code: "ssrf_blocked",
+        cdpUrl: "http://blocked.example:9222",
+        message:
+          "Domain policy: Blocked hostname (configured blocklist): blocked.example. Try a URL on a different domain or ask the operator to review blockedHostnames.",
+        elapsedMs: 1,
+        policyReason: "blocklist",
+      });
+      return false;
+    });
+
+    const promise = profile.ensureBrowserAvailable();
+    await expect(promise).rejects.toThrow(
+      'Remote CDP for profile "blocklisted" is blocked by the browser SSRF policy',
+    );
+    await expect(promise).rejects.toThrow("browser.ssrfPolicy.blockedHostnames");
+    const error = await promise.catch((err: unknown) => err as Error);
+    expect(error.message).not.toContain("browser.ssrfPolicy.allowedHostnames");
+    expect(error.message).not.toContain("dangerouslyAllowPrivateNetwork");
+
+    expectNoProcessChanges();
+  });
+
+  it("reports a denied advertised debugger endpoint with its own phase and remedy", async () => {
+    const { profile } = setupEnsureBrowserAvailableHarness({
+      profile: makeBrowserProfile({
+        name: "advertised",
+        cdpUrl: "http://browser.example:9222",
+        cdpHost: "browser.example",
+        cdpIsLoopback: false,
+        cdpPort: 9222,
+      }),
+      resolvedOverrides: { ssrfPolicy: { allowedHostnames: ["browser.example"] } },
+    });
+    chrome.reachable.mockImplementation(async (...args) => {
+      const onDiagnostic = (args[4] as { onDiagnostic?: (diagnostic: unknown) => void } | undefined)
+        ?.onDiagnostic;
+      onDiagnostic?.({
+        ok: false,
+        code: "websocket_ssrf_blocked",
+        cdpUrl: "http://browser.example:9222",
+        wsUrl: "ws://other-host.example:9333/devtools/browser/x",
+        message:
+          "browser endpoint blocked by policy: discovered CDP endpoint changed configured authority",
+        elapsedMs: 1,
+        policyReason: "authority-change",
+      });
+      return false;
+    });
+
+    const promise = profile.ensureBrowserAvailable();
+    await expect(promise).rejects.toThrow(
+      'Remote CDP for profile "advertised" is blocked by the browser SSRF policy',
+    );
+    await expect(promise).rejects.toThrow(
+      "Chrome advertised a debugger endpoint that the browser SSRF policy rejected",
+    );
+    await expect(promise).rejects.toThrow("Point browser.profiles.advertised.cdpUrl");
 
     expectNoProcessChanges();
   });

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
+import { collectErrorGraphCandidates, extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import {
@@ -398,16 +399,27 @@ export async function closeTrackedCdpTarget(
   }
 }
 
+export type CdpBlockReason = "private" | "blocklist" | "allowlist" | "authority-change";
+
 export type CdpFailureClassification =
-  | { kind: "policy-blocked"; reason: "private" | "blocklist" | "authority-change" }
+  | { kind: "policy-blocked"; reason: CdpBlockReason }
   | { kind: "dns"; terminal: boolean }
   | { kind: "other" };
 
 export function classifyCdpFailure(error: unknown): CdpFailureClassification {
   if (error instanceof BrowserCdpEndpointBlockedError) {
+    // A resolver failure wrapped by the CDP guard is still a DNS failure, not a
+    // policy denial — the guard wraps every rejected endpoint, including
+    // unresolvable hostnames.
+    if (isCdpDnsResolutionError(error)) {
+      return { kind: "dns", terminal: !containsEaiAgainCandidate(error) };
+    }
     const cause = error.cause instanceof SsrFBlockedError ? error.cause.message : undefined;
-    if (cause?.includes("not in allowlist")) {
+    if (cause?.includes("configured blocklist")) {
       return { kind: "policy-blocked", reason: "blocklist" };
+    }
+    if (cause?.includes("not in allowlist")) {
+      return { kind: "policy-blocked", reason: "allowlist" };
     }
     if (cause?.includes("changed configured authority")) {
       return { kind: "policy-blocked", reason: "authority-change" };
@@ -416,10 +428,20 @@ export function classifyCdpFailure(error: unknown): CdpFailureClassification {
   }
   const dnsError = isCdpDnsResolutionError(error);
   if (dnsError) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { kind: "dns", terminal: !message.includes("EAI_AGAIN") };
+    return { kind: "dns", terminal: !containsEaiAgainCandidate(error) };
   }
   return { kind: "other" };
+}
+
+function containsEaiAgainCandidate(error: unknown): boolean {
+  return collectErrorGraphCandidates(error, ({ cause, errors }) => [
+    cause,
+    ...(Array.isArray(errors) ? errors : []),
+  ]).some(
+    (candidate) =>
+      extractErrorCode(candidate) === "EAI_AGAIN" ||
+      (candidate instanceof Error && candidate.message.includes("EAI_AGAIN")),
+  );
 }
 
 type CdpFetchResult = {

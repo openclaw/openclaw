@@ -39,9 +39,9 @@ import {
 } from "./cdp.helpers.js";
 import {
   type ChromeCdpDiagnostic,
+  chromeReachabilityFailureDiagnostic,
   diagnoseChromeCdp,
   formatChromeCdpDiagnostic,
-  isTerminalDnsResolutionMessage,
   type ChromeVersion,
   readChromeVersionWithCredentialFallback,
   safeChromeCdpErrorMessage,
@@ -404,8 +404,10 @@ export async function isChromeReachable(
   timeoutMs = CHROME_REACHABILITY_TIMEOUT_MS,
   ssrfPolicy?: SsrFPolicy,
   signal?: AbortSignal,
+  options?: { onDiagnostic?: (diagnostic: ChromeCdpDiagnostic) => void },
 ): Promise<boolean> {
   signal?.throwIfAborted();
+  const startedAt = Date.now();
   try {
     const configuredPin = await assertCdpEndpointAllowed(cdpUrl, ssrfPolicy);
     signal?.throwIfAborted();
@@ -423,7 +425,8 @@ export async function isChromeReachable(
       return await canOpenWebSocket(cdpUrl, timeoutMs, configuredPin?.lookup, signal);
     }
     return false;
-  } catch {
+  } catch (error) {
+    options?.onDiagnostic?.(chromeReachabilityFailureDiagnostic(cdpUrl, startedAt, error));
     signal?.throwIfAborted();
     return false;
   }
@@ -794,9 +797,7 @@ async function launchOpenClawChromeLocked(
         (finalDiagnostic.ok ||
           !["ssrf_blocked", "http_unreachable", "http_status_failed", "invalid_json"].includes(
             finalDiagnostic.code,
-          ) ||
-          (finalDiagnostic.code === "dns_resolution_failed" &&
-            isTerminalDnsResolutionMessage(finalDiagnostic.message)));
+          ));
       if (launchHttpReachable) {
         const cdpDeadline = performance.now() + resolved.localCdpReadyTimeoutMs;
         while (!finalDiagnostic?.ok && !hasExited() && performance.now() < cdpDeadline) {

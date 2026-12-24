@@ -2,12 +2,15 @@ import http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
-import { diagnoseChromeCdp } from "./chrome.diagnostics.js";
+import * as cdpHelpers from "./cdp.helpers.js";
+import { diagnoseChromeCdp, renderCdpResolverCause } from "./chrome.diagnostics.js";
 import * as chrome from "./chrome.js";
+import { BrowserCdpEndpointBlockedError } from "./errors.js";
 import { createBrowserRouteContext } from "./server-context.js";
 import { makeBrowserProfile, makeBrowserServerState } from "./server-context.test-harness.js";
 
@@ -255,6 +258,62 @@ describe("Chrome CDP diagnostic transport", () => {
     } finally {
       await fixture.close();
       await stopping;
+    }
+  });
+
+  it("renders a resolver cause without the blocked-by-policy wrapper", () => {
+    const dnsCause = Object.assign(new Error("getaddrinfo ENOTFOUND missing-cdp.invalid"), {
+      code: "ENOTFOUND",
+    });
+    const blocked = new BrowserCdpEndpointBlockedError({ cause: dnsCause });
+    expect(renderCdpResolverCause(blocked)).toBe("getaddrinfo ENOTFOUND missing-cdp.invalid");
+
+    const noAddresses = new BrowserCdpEndpointBlockedError({
+      cause: new Error("Unable to resolve hostname: missing-cdp.invalid"),
+    });
+    expect(renderCdpResolverCause(noAddresses)).toBe(
+      "Unable to resolve hostname: missing-cdp.invalid",
+    );
+
+    expect(renderCdpResolverCause(new Error("totally unrelated"))).toBe("totally unrelated");
+  });
+
+  it("carries the policy reason and terminal DNS flag on a failed diagnostic", async () => {
+    const blockedUrl = "http://100.64.250.4:9222";
+    const privateBlock = Object.assign(
+      new BrowserCdpEndpointBlockedError({
+        cause: new SsrFBlockedError("Blocked hostname or private/internal/special-use IP address"),
+      }),
+      {},
+    );
+    vi.spyOn(cdpHelpers, "assertCdpEndpointAllowed").mockRejectedValue(privateBlock);
+    try {
+      await expect(diagnoseChromeCdp(blockedUrl, 1_000, 1_000, {})).resolves.toMatchObject({
+        ok: false,
+        code: "ssrf_blocked",
+        policyReason: "private",
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    const dnsCause = Object.assign(new Error("getaddrinfo EAI_AGAIN slow.test"), {
+      code: "EAI_AGAIN",
+    });
+    vi.spyOn(cdpHelpers, "assertCdpEndpointAllowed").mockRejectedValue(
+      new BrowserCdpEndpointBlockedError({ cause: dnsCause }),
+    );
+    try {
+      await expect(
+        diagnoseChromeCdp("http://slow.test:9222", 1_000, 1_000, {}),
+      ).resolves.toMatchObject({
+        ok: false,
+        code: "dns_resolution_failed",
+        dnsTerminal: false,
+        message: "getaddrinfo EAI_AGAIN slow.test",
+      });
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 });

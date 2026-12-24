@@ -18,6 +18,8 @@ import {
   fetchJson,
   normalizeCdpHttpBaseForJsonEndpoints,
   redactCdpUrl,
+  type CdpBlockReason,
+  type CdpFailureClassification,
 } from "./cdp.helpers.js";
 import { getChromeMcpModule } from "./chrome-mcp.runtime.js";
 import {
@@ -191,11 +193,17 @@ export function createProfileAvailability({
       signal,
     );
   };
-  const formatPolicyRemedy = (reason: "private" | "blocklist" | "authority-change"): string => {
+  const formatPolicyRemedy = (reason: CdpBlockReason): string => {
     if (reason === "blocklist") {
       return (
         `The hostname matches browser.ssrfPolicy.blockedHostnames. Remove it from that list ` +
         "if this endpoint is trusted."
+      );
+    }
+    if (reason === "allowlist") {
+      return (
+        "The hostname is denied by a hostname allowlist on this OpenClaw install. " +
+        "Review the gateway hostname allowlist policy for this endpoint."
       );
     }
     if (reason === "authority-change") {
@@ -211,36 +219,60 @@ export function createProfileAvailability({
       "See https://docs.openclaw.ai/tools/browser/configuration#ssrf-policy."
     );
   };
-  const throwRemoteCdpHttpUnavailable = async (signal?: AbortSignal): Promise<never> => {
-    const diagnostic = await describeCdpDiagnostic(undefined, signal);
-    if (isCdpBlockedByPolicyDiagnostic(diagnostic)) {
+  const policyPhaseText = (diagnostic: ChromeCdpDiagnostic): string =>
+    !diagnostic.ok && diagnostic.code === "websocket_ssrf_blocked"
+      ? "Chrome advertised a debugger endpoint that the browser SSRF policy rejected " +
+        "before any debugger connection. "
+      : "The endpoint was not contacted. ";
+  const throwRemoteCdpHttpUnavailable = (
+    recorded?: ChromeCdpDiagnostic,
+  ): BrowserProfileUnavailableError => {
+    const diagnostic = recorded;
+    if (diagnostic && !diagnostic.ok && isCdpBlockedByPolicyDiagnostic(diagnostic)) {
       const reason =
-        runtime.cdpFailure?.kind === "policy-blocked" ? runtime.cdpFailure.reason : "private";
-      throw new BrowserProfileUnavailableError(
+        diagnostic.policyReason ??
+        (runtime.cdpFailure?.kind === "policy-blocked" ? runtime.cdpFailure.reason : "private");
+      return new BrowserProfileUnavailableError(
         `Remote CDP for profile "${profile.name}" is blocked by the browser SSRF policy at ${redactedProfileCdpUrl}. ` +
-          `The endpoint was not contacted. ${formatPolicyRemedy(reason)}`,
+          policyPhaseText(diagnostic) +
+          formatPolicyRemedy(reason),
       );
     }
-    if (!diagnostic.ok && diagnostic.code === "dns_resolution_failed") {
-      throw new BrowserProfileUnavailableError(
+    if (diagnostic && !diagnostic.ok && diagnostic.code === "dns_resolution_failed") {
+      return new BrowserProfileUnavailableError(
         `Remote CDP for profile "${profile.name}" could not resolve its CDP hostname: ${redactedProfileCdpUrl}. ` +
           `Check DNS for the CDP host. ${formatChromeCdpDiagnostic(diagnostic)}`,
       );
     }
-    throw new BrowserProfileUnavailableError(
-      `Remote CDP for profile "${profile.name}" is not reachable at ${redactedProfileCdpUrl}. ` +
-        `${formatChromeCdpDiagnostic(diagnostic)}`,
+    return new BrowserProfileUnavailableError(
+      `Remote CDP for profile "${profile.name}" is not reachable at ${redactedProfileCdpUrl}.` +
+        (diagnostic && !diagnostic.ok ? ` ${formatChromeCdpDiagnostic(diagnostic)}` : ""),
     );
   };
-  const recordCdpFailure = (error: unknown): void => {
-    const classification = classifyCdpFailure(error);
+  const recordCdpFailureClassification = (classification: CdpFailureClassification): void => {
     if (classification.kind === "other") {
       runtime.cdpFailure = undefined;
-      runtime.cdpFailureObservedAt = undefined;
       return;
     }
     runtime.cdpFailure = classification;
-    runtime.cdpFailureObservedAt = performance.now();
+  };
+  const recordCdpFailureDiagnostic = (diagnostic: ChromeCdpDiagnostic): void => {
+    if (diagnostic.ok) {
+      runtime.cdpFailure = undefined;
+      return;
+    }
+    if (diagnostic.policyReason) {
+      runtime.cdpFailure = { kind: "policy-blocked", reason: diagnostic.policyReason };
+      return;
+    }
+    if (diagnostic.code === "dns_resolution_failed") {
+      runtime.cdpFailure = {
+        kind: "dns",
+        terminal: diagnostic.dnsTerminal ?? isTerminalDnsResolutionMessage(diagnostic.message),
+      };
+      return;
+    }
+    runtime.cdpFailure = undefined;
   };
   const readCdpPages = async (timeoutMs: number | undefined, signal?: AbortSignal) => {
     let targets: { type: string; url: string }[];
@@ -252,11 +284,11 @@ export function createProfileAvailability({
         getCdpReachabilityPolicy(),
       );
     } catch (err) {
-      recordCdpFailure(err);
+      const classification = classifyCdpFailure(err);
+      recordCdpFailureClassification(classification);
       throw err;
     }
     runtime.cdpFailure = undefined;
-    runtime.cdpFailureObservedAt = undefined;
     return targets.filter((target) => target.type === "page");
   };
   const observeExternalBrowserMode = async (
@@ -379,7 +411,7 @@ export function createProfileAvailability({
     return tabs !== null;
   };
 
-  const isHttpReachable: AvailabilityOps["isHttpReachable"] = (timeoutMs, signal) =>
+  const isHttpReachable: AvailabilityOps["isHttpReachable"] = (timeoutMs, signal, onDiagnostic) =>
     capabilities.usesChromeMcp || capabilities.mode === "local-extension"
       ? isTransportAvailable(timeoutMs, signal)
       : isChromeReachable(
@@ -387,6 +419,7 @@ export function createProfileAvailability({
           resolveTimeouts(timeoutMs).httpTimeoutMs,
           getCdpReachabilityPolicy(),
           signal,
+          onDiagnostic ? { onDiagnostic } : undefined,
         );
 
   const describeCdpFailure = async (timeoutMs?: number, signal?: AbortSignal): Promise<string> => {
@@ -494,7 +527,7 @@ export function createProfileAvailability({
               diagnostic.code === "ssrf_blocked" ||
               diagnostic.code === "websocket_ssrf_blocked" ||
               (diagnostic.code === "dns_resolution_failed" &&
-                isTerminalDnsResolutionMessage(diagnostic.message)));
+                (diagnostic.dnsTerminal ?? isTerminalDnsResolutionMessage(diagnostic.message))));
         },
       });
       if (ready) {
@@ -571,6 +604,13 @@ export function createProfileAvailability({
       throw new ProfileRestartRequiredError();
     }
     let httpReachable: boolean;
+    let httpFailureDiagnostic: ChromeCdpDiagnostic | undefined;
+    const recordHttpFailureDiagnostic = (diagnostic: ChromeCdpDiagnostic): void => {
+      if (!diagnostic.ok) {
+        httpFailureDiagnostic = diagnostic;
+      }
+      recordCdpFailureDiagnostic(diagnostic);
+    };
     if (capabilities.mode === "local-extension") {
       const { ensureExtensionRelayForProfile } = await getExtensionRelayModule();
       const relay = await ensureExtensionRelayForProfile(current, profile, signal);
@@ -592,14 +632,20 @@ export function createProfileAvailability({
         current.extensionRelays?.get(profile.name) === relay &&
         (await isHttpReachable(undefined, signal));
     } else {
-      httpReachable = await isHttpReachable(undefined, signal);
+      httpReachable = await isHttpReachable(undefined, signal, recordHttpFailureDiagnostic);
     }
     if (!httpReachable) {
       if ((attachOnly || remoteCdp) && opts.onEnsureAttachTarget) {
         noteBrowserPageAccess("startedOrOpened");
         await waitForProfileOperation(opts.onEnsureAttachTarget(profile), signal);
         signal.throwIfAborted();
-        if (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) {
+        if (
+          await isHttpReachable(
+            PROFILE_ATTACH_RETRY_TIMEOUT_MS,
+            signal,
+            recordHttpFailureDiagnostic,
+          )
+        ) {
           return;
         }
       }
@@ -608,7 +654,11 @@ export function createProfileAvailability({
       }
       if (!attachOnly && !remoteCdp && profile.cdpIsLoopback) {
         if (
-          (await isHttpReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal)) &&
+          (await isHttpReachable(
+            PROFILE_ATTACH_RETRY_TIMEOUT_MS,
+            signal,
+            recordHttpFailureDiagnostic,
+          )) &&
           (await isReachable(PROFILE_ATTACH_RETRY_TIMEOUT_MS, { signal }))
         ) {
           runtime.managedLaunchFailure = undefined;
@@ -624,7 +674,7 @@ export function createProfileAvailability({
           );
         }
         throw remoteCdp
-          ? await throwRemoteCdpHttpUnavailable(signal)
+          ? throwRemoteCdpHttpUnavailable(httpFailureDiagnostic)
           : new BrowserProfileUnavailableError(
               `Browser attachOnly is enabled and profile "${profile.name}" is not running.`,
             );
@@ -694,15 +744,18 @@ export function createProfileAvailability({
       }
       const diagnostic = await describeCdpDiagnostic(PROFILE_ATTACH_RETRY_TIMEOUT_MS, signal);
       const dnsFailed = !diagnostic.ok && diagnostic.code === "dns_resolution_failed";
+      const policyReason =
+        !diagnostic.ok && diagnostic.policyReason
+          ? diagnostic.policyReason
+          : runtime.cdpFailure?.kind === "policy-blocked"
+            ? runtime.cdpFailure.reason
+            : "private";
       throw new BrowserProfileUnavailableError(
         remoteCdp
           ? isCdpBlockedByPolicyDiagnostic(diagnostic)
             ? `Remote CDP websocket for profile "${profile.name}" is blocked by the browser SSRF policy. ` +
-              formatPolicyRemedy(
-                runtime.cdpFailure?.kind === "policy-blocked"
-                  ? runtime.cdpFailure.reason
-                  : "private",
-              )
+              policyPhaseText(diagnostic) +
+              formatPolicyRemedy(policyReason)
             : dnsFailed
               ? `Remote CDP websocket for profile "${profile.name}" could not resolve its CDP hostname. ` +
                 `Check DNS for the CDP host. ${formatChromeCdpDiagnostic(diagnostic)}`

@@ -665,12 +665,22 @@ it("keeps WebSocket credentials out of the URL and managed-proxy bypass", async 
 });
 
 it("classifies CDP failures by kind and block reason", () => {
-  const blocked = new BrowserCdpEndpointBlockedError({
+  const blocklist = new BrowserCdpEndpointBlockedError({
+    cause: new SsrFBlockedError(
+      "Domain policy: Blocked hostname (configured blocklist): example.test. Try a URL on a different domain or ask the operator to review blockedHostnames.",
+    ),
+  });
+  expect(classifyCdpFailure(blocklist)).toEqual({ kind: "policy-blocked", reason: "blocklist" });
+
+  const allowlistMiss = new BrowserCdpEndpointBlockedError({
     cause: new SsrFBlockedError(
       "Domain policy: Blocked hostname (not in allowlist): example.test. Permitted hostname patterns: . Try a URL on a permitted domain.",
     ),
   });
-  expect(classifyCdpFailure(blocked)).toEqual({ kind: "policy-blocked", reason: "blocklist" });
+  expect(classifyCdpFailure(allowlistMiss)).toEqual({
+    kind: "policy-blocked",
+    reason: "allowlist",
+  });
 
   const authority = new BrowserCdpEndpointBlockedError({
     cause: new SsrFBlockedError("discovered CDP endpoint changed configured authority"),
@@ -684,6 +694,11 @@ it("classifies CDP failures by kind and block reason", () => {
     cause: new SsrFBlockedError("Blocked hostname or private/internal/special-use IP address"),
   });
   expect(classifyCdpFailure(privateBlock)).toEqual({ kind: "policy-blocked", reason: "private" });
+
+  const wrappedDns = new BrowserCdpEndpointBlockedError({
+    cause: Object.assign(new Error("getaddrinfo ENOTFOUND missing.test"), { code: "ENOTFOUND" }),
+  });
+  expect(classifyCdpFailure(wrappedDns)).toEqual({ kind: "dns", terminal: true });
 
   const dns = Object.assign(new Error("getaddrinfo ENOTFOUND missing.test"), { code: "ENOTFOUND" });
   expect(classifyCdpFailure(dns)).toEqual({ kind: "dns", terminal: true });
