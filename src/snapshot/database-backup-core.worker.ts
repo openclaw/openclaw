@@ -317,6 +317,7 @@ export async function pruneOrphanedPostgresCaptures(
     directoryPrefix: string;
     signal?: AbortSignal;
     assertCurrent: () => void | Promise<void>;
+    manualOnly?: boolean;
     dropped?: string[];
     retired?: string[];
     retained?: Map<string, string>;
@@ -399,6 +400,11 @@ export async function pruneOrphanedPostgresCaptures(
         }
         const parent = path.dirname(directory);
         const automatic = Boolean(pending) || capture.retiring === true;
+        if (automatic && params.manualOnly) {
+          throw new Error(
+            "Automatic PostgreSQL retirement requires a second connection for cancellation.",
+          );
+        }
         if (pending) {
           if (!pending.isDirectory()) {
             throw new Error(`Unexpected PostgreSQL retirement path: ${retired}`);

@@ -7,6 +7,7 @@ import path from "node:path";
 import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import "./backup-worker.test-support.js";
 import { updateCleanupCommand } from "../../cli/update-cli/cleanup.js";
 import {
@@ -1483,14 +1484,27 @@ it.skipIf(!connection)("never drops the schema a store's anchor points at", asyn
 });
 
 it.skipIf(!connection)(
-  "leaves another role's capture alone under the same directory prefix",
-  async () => {
+  "limits one-slot cleanup to manual orphans and leaves another role's capture alone",
+  async ({ onTestFinished }) => {
     assert(connection);
     const admin = new Client({ connectionString: connection });
     const id = () => randomUUID().replaceAll("-", "");
     const [runtime, foreign] = [`oc_runtime_${id()}`, `oc_foreign_${id()}`];
-    const schemas = { [runtime]: `restore_${id()}`, [foreign]: `restore_${id()}` };
-    const prefix = `/missing-${id()}/state/openclaw.sqlite.pre-startup-migration-`;
+    const schemas = {
+      manual: `restore_${id()}`,
+      foreign: `restore_${id()}`,
+      staged: `restore_${id()}`,
+      marked: `restore_${id()}`,
+    };
+    const prefix = path.join(
+      useAutoCleanupTempDirTracker(onTestFinished).make("pg-prune-"),
+      "openclaw.sqlite.pre-startup-migration-",
+    );
+    const stagedId = randomUUID();
+    const staged = databaseBackup.retiringPostgresCapturePath(
+      `${prefix}${stagedId}.postgres.bak`,
+      schemas.staged,
+    );
     const storeId = randomUUID();
     await admin.connect();
     const url = new URL(connection);
@@ -1501,11 +1515,13 @@ it.skipIf(!connection)(
       await admin.query(
         `CREATE ROLE "${runtime}" LOGIN CONNECTION LIMIT 1; CREATE ROLE "${foreign}" NOLOGIN`,
       );
-      for (const [owner, schema] of Object.entries(schemas)) {
+      for (const [kind, schema] of Object.entries(schemas)) {
+        const owner = kind === "foreign" ? foreign : runtime;
         const marker = JSON.stringify({
           openclawCapture: {
             prefixHash: createHash("sha256").update(prefix).digest("hex"),
-            captureId: randomUUID(),
+            captureId: kind === "staged" ? stagedId : randomUUID(),
+            ...(kind === "marked" ? { retiring: true } : {}),
           },
         });
         await admin.query(`CREATE SCHEMA "${schema}" AUTHORIZATION "${owner}";
@@ -1514,6 +1530,10 @@ it.skipIf(!connection)(
         INSERT INTO "${schema}".openclaw_schema_meta VALUES ('${storeId}');
         COMMENT ON SCHEMA "${schema}" IS '${marker}'`);
       }
+      await fs.mkdir(staged);
+      const manifest = path.join(staged, "manifest.json");
+      await fs.writeFile(manifest, "retained");
+      const warn = vi.fn();
       const prune = {
         storeId,
         namespace: `openclaw_${id()}`,
@@ -1523,12 +1543,13 @@ it.skipIf(!connection)(
       const reclaim = (signal: AbortSignal) =>
         prunePostgresSchemaCaptures(
           { database: { engine: "postgres", postgres: { connection: url.toString() } } },
-          { ...prune, signal },
+          { ...prune, signal, warn },
         );
       await client.connect();
       await expect(reclaim(new AbortController().signal)).rejects.toMatchObject({ code: "53300" });
-      expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
+      expect(await schemaExists(admin, schemas.manual)).toBe(true);
       await client.end();
+      const onSingleConnection = vi.fn();
       await withPostgresConnection(
         { connection: url.toString(), schemaPrefix: "openclaw" },
         async (db) => {
@@ -1537,9 +1558,10 @@ it.skipIf(!connection)(
           );
           expect(rows).toEqual([{ lock_wait: "1s", statement: "1h" }]);
         },
-        { signal: new AbortController().signal, allowSingleConnection: true },
+        { signal: new AbortController().signal, onSingleConnection },
       );
-      const table = `"${schemas[runtime]}".openclaw_schema_meta`;
+      expect(onSingleConnection).toHaveBeenCalledOnce();
+      const table = `"${schemas.manual}".openclaw_schema_meta`;
       await admin.query(`BEGIN; LOCK TABLE ${table} IN ACCESS SHARE MODE`);
       const controller = new AbortController();
       const interrupted = new Error("Doctor interrupted");
@@ -1553,10 +1575,22 @@ it.skipIf(!connection)(
         await admin.query("ROLLBACK");
         await pending;
       }
-      expect(await schemaExists(admin, schemas[runtime]!)).toBe(true);
-      await expect(reclaim(new AbortController().signal)).resolves.toEqual([schemas[runtime]]);
-      expect(await schemaExists(admin, schemas[runtime]!)).toBe(false);
-      expect(await schemaExists(admin, schemas[foreign]!)).toBe(true);
+      expect(await schemaExists(admin, schemas.manual)).toBe(true);
+      warn.mockClear();
+      await expect(reclaim(new AbortController().signal)).resolves.toEqual([schemas.manual]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(await fs.readFile(manifest, "utf8")).toBe("retained");
+      expect(await schemaExists(admin, schemas.staged)).toBe(true);
+      expect(await schemaExists(admin, schemas.marked)).toBe(true);
+      await admin.query(`ALTER ROLE "${runtime}" CONNECTION LIMIT 2`);
+      warn.mockClear();
+      expect((await reclaim(new AbortController().signal)).toSorted()).toEqual(
+        [schemas.staged, schemas.marked].toSorted(),
+      );
+      expect(warn).not.toHaveBeenCalled();
+      expect(await present(staged)).toBe(false);
+      expect(await schemaExists(admin, schemas.manual)).toBe(false);
+      expect(await schemaExists(admin, schemas.foreign)).toBe(true);
     } finally {
       await client.end().catch(() => {});
       for (const schema of Object.values(schemas)) {

@@ -15,11 +15,11 @@ export async function withPostgresConnection<T>(
     connectionTimeoutMillis?: number;
     query_timeout?: number;
     signal?: AbortSignal;
-    allowSingleConnection?: boolean;
+    onSingleConnection?: () => void;
   },
 ): Promise<T> {
   const { Client } = await import("pg");
-  const { signal, allowSingleConnection, ...connectionOptions } = options ?? {};
+  const { signal, onSingleConnection, ...connectionOptions } = options ?? {};
   signal?.throwIfAborted();
   const client = new Client({
     connectionString: input.connection,
@@ -90,11 +90,12 @@ export async function withPostgresConnection<T>(
         backend = work;
       } catch (error) {
         signal.throwIfAborted();
-        if (!allowSingleConnection) {
+        if (!onSingleConnection) {
           throw error;
         }
         await client.query("SET lock_timeout = '1s'");
         singleConnection = true;
+        onSingleConnection();
       }
       signal.throwIfAborted();
     }

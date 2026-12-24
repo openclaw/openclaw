@@ -351,11 +351,17 @@ export async function prunePostgresSchemaCaptures(
 ) {
   const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
   const { pruneOrphanedPostgresCaptures } = await import("./database-backup-core.worker.js");
+  const cleanup = { ...params, manualOnly: false };
   return withDatabasePortConnection(
     config,
-    (client) => pruneOrphanedPostgresCaptures(client, params),
+    (client) => pruneOrphanedPostgresCaptures(client, cleanup),
     undefined,
-    { signal: params.signal, allowSingleConnection: true },
+    {
+      signal: params.signal,
+      onSingleConnection() {
+        cleanup.manualOnly = true;
+      },
+    },
   );
 }
 
