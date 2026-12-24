@@ -19,6 +19,7 @@ import {
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { listExistingAgentDatabaseTargets } from "../infra/session-sqlite-migration-readers.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -140,6 +141,41 @@ describe("Doctor pending heartbeat context", () => {
     expect(historical.prepare("SELECT session_key FROM heartbeat_outcomes").all()).toEqual([
       { session_key: former.key },
     ]);
+  });
+
+  it("keeps an outcome pending when its former agent directory database is the configured store", async () => {
+    const f = await fixture();
+    vi.stubEnv("OPENCLAW_STATE_DIR", f.env.OPENCLAW_STATE_DIR);
+    const databasePath = path.join(
+      f.env.OPENCLAW_STATE_DIR,
+      "agents",
+      "former",
+      "agent",
+      "openclaw-agent.sqlite",
+    );
+    const key = "agent:main:retained";
+    seedClaim({
+      databaseAgentId: "main",
+      databasePath,
+      key,
+      entry: { sessionId: "retained", updatedAt: f.now },
+    });
+    const { db } = openOpenClawAgentDatabase({ agentId: "main", env: f.env, path: databasePath });
+    executeSqliteQuerySync(
+      db,
+      getNodeSqliteKysely<Pick<DB, "heartbeat_outcomes">>(db)
+        .insertInto("heartbeat_outcomes")
+        .values({ ...f.row, session_key: key, run_session_key: key }),
+    );
+    const databases = [{ agentId: "main", storePath: databasePath, sqlitePath: databasePath }];
+    const configured = { ...f.cfg, session: { store: databasePath } };
+    expect(await hasPendingHeartbeatOutcomes(f.cfg, databases, f.env)).toBe(false);
+    expect(await hasPendingHeartbeatOutcomes(configured, databases, f.env)).toBe(true);
+    expect(
+      listExistingAgentDatabaseTargets(configured, f.env).filter(
+        (target) => target.sqlitePath === databasePath,
+      ),
+    ).toEqual([{ agentId: "main", sqlitePath: databasePath, storePath: databasePath }]);
   });
 
   it("imports each logical agent's outcome from one shared physical store", async () => {

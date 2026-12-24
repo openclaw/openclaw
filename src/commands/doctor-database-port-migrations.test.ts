@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import type { OpenClawConfig } from "../config/types.js";
+import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import { runPluginDoctorStateMigrationPlans } from "../infra/state-migrations.plugin-doctor.js";
 import type {
   PluginDoctorStateMigration,
@@ -22,7 +23,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { assertDatabasePortPluginMigrationsComplete } from "./doctor-database-port-migrations.js";
+import {
+  assertDatabasePortPluginMigrationsComplete,
+  inspectDatabasePortSources,
+} from "./doctor-database-port-migrations.js";
 import { doctorDatabasePort } from "./doctor-database-port.js";
 import { repairReservedIncognitoSessionKeys } from "./doctor-session-incognito-key-repair.js";
 
@@ -235,14 +239,32 @@ describe("database port legacy import preflight", () => {
           await closeOpenClawAgentDatabasesAsync();
           await closeOpenClawStateDatabaseAsync();
         };
-        const port = async () => {
+        const port = async (source = config) => {
           await close();
-          return doctorDatabasePort({ family, to: "postgres", dryRun: true }).then(
+          return inspectDatabasePortSources(
+            {
+              family,
+              stateDir: state.stateDir,
+              configPath: state.configPath,
+              env: state.env,
+              engineSelection: { effectiveEngines: createSqliteFamilyEngines() },
+              assertCurrent: () => undefined,
+              phase: "preflight",
+              target: state.stateDir,
+              directory: "",
+              prepared: [],
+            },
+            source,
+            "sqlite",
+            "postgres",
+          ).then(
             () => "ready",
-            (error: unknown) =>
-              (error as { code?: string }).code === "RESERVED_INCOGNITO_SESSION_KEYS"
-                ? String(error)
-                : "ready",
+            (error: unknown) => {
+              if ((error as { code?: string }).code !== "RESERVED_INCOGNITO_SESSION_KEYS") {
+                throw error;
+              }
+              return String(error);
+            },
           );
         };
         const doctor = () =>
@@ -270,6 +292,10 @@ describe("database port legacy import preflight", () => {
         expect(await port()).toContain(
           family === "agent" ? await fs.realpath(former.databasePath) : "found unrepaired",
         );
+
+        const configured = await port({ ...config, session: { store: former.databasePath } });
+        expect(configured).toContain("found unrepaired");
+        expect(configured).not.toContain("move it out of the state directory");
       });
     },
   );
