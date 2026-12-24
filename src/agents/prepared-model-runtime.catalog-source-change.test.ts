@@ -6,6 +6,7 @@ import { handleDirectiveOnly } from "../auto-reply/reply/directive-handling.impl
 import { parseInlineSessionDirectives } from "../auto-reply/reply/directive-handling.parse.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as hostMemory from "../infra/host-memory.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import { createGatewayUpdateCheck } from "../infra/update-startup-scheduler.js";
 import * as pricing from "../model-catalog/pricing.js";
@@ -316,6 +317,7 @@ describe("catalog source change on a running Gateway", () => {
   };
 
   async function changeSourceDuringReload() {
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     await startGateway();
     const metadata = await pluginMetadata.resolvePluginMetadataSnapshotAsync({ config });
     vi.spyOn(pluginMetadata, "resolvePluginMetadataSnapshotAsync").mockImplementation(async () => {

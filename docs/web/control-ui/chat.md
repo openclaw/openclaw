@@ -74,7 +74,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 Select **+** beside the composer to attach images, videos, and other files.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
-- A paste longer than 1,000 characters into a draft that already has text becomes a card. Its text is added to your message when you send. **Show in text field** puts it back in the draft; **X** discards it.
+- Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
 - Drag a session from the sidebar into the composer to reference it as a [session link](#session-links-in-messages). This does not grant access: the agent can read it only if its session tools already allow it.
 
 #### Compress to fit
@@ -373,9 +373,9 @@ For files that cannot be previewed, use **Source** and **Download**.
 
 ## ClawHub recommendation cards
 
-Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
+For plugin or skill requests, the agent should offer up to three ClawHub cards or send Control UI links on other channels. The `plugins` tool cannot install plugins. Shell permissions are separate. With the `coding` profile, add `"message"` to `tools.alsoAllow`. See [Tool access configuration](/gateway/config-tools).
 
-Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
+Community matches appear only without an official one, or by name. Official plugins install in chat. Community plugins and skills install from the card's overview page. Read any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** does not always mean enabled or configured. A ready plugin becomes the default for the tools it serves; the agent says what it replaced and can switch back.
 
 The agent requests cards through `message`:
 
@@ -386,11 +386,12 @@ The agent requests cards through `message`:
 }
 ```
 
-| Field    | Description                                                                                                                                                                      |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`  | Required search text, unless `plugin` is set.                                                                                                                                    |
-| `kind`   | `app`, `plugin`, or `skill`. Omit to check plugins, then skills. `app` matches only official plugins whose title names the app (for example **Gmail for OpenClaw**).             |
-| `plugin` | Exact ClawHub package name, such as `@expediagroup/expedia-openclaw`. Cannot be combined with `query` or `kind`. Community plugins show **View details** instead of **Install**. |
+| Field    | Description                                                                                |
+| -------- | ------------------------------------------------------------------------------------------ |
+| `query`  | Search text. Give one of `query`, `plugin` or `skill`.                                     |
+| `kind`   | `app`, `plugin`, or `skill`. Omit to check plugins, then skills. `app` matches app titles. |
+| `plugin` | Exact ClawHub package name, such as `@expediagroup/expedia-openclaw`.                      |
+| `skill`  | Exact skill reference, such as `@owner/slug`.                                              |
 
 Omit `channel` and `target` to reply to the current conversation.
 
@@ -398,11 +399,11 @@ Omit `channel` and `target` to reply to the current conversation.
 
 ## Side chat
 
-Side chat lets you ask a question beside the current conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in Side chat.
+Side chat lets you ask a question beside the conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question to send it in Side chat.
 
-Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and doesn't receive your question or the reply. Select **Show context** to read the earlier messages.
+Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and never sees the side exchange. Select **Show context** to read the earlier messages.
 
-Closing the pane leaves the side chat in the sidebar. Archive it when you're done.
+Sent side chats stay in the sidebar after closing. Empty ones from wide, non-incognito chats start on first send.
 
 ### Session headline
 
@@ -540,7 +541,7 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 - **Stop** and `/stop` end the current turn and its sub-agents. Your draft and queued messages are kept. Plain text `stop` is a normal message.
 - You can stop your own work from any browser or device. Owning or joining a conversation does not let you stop another person's work.
-- After a stop, **Queue paused** offers **Resume** and **Clear paused**.
+- **Queue paused** covers this pane’s unsent queue (**Resume** or **Clear paused**). Messages the Gateway accepted can run next.
 - If Stop could not end every sub-agent, check `/subagents list`. See [Sub-agent stopping](/tools/subagents#stopping).
 
 ### Follow-ups while the agent is working

@@ -504,6 +504,7 @@ src/infra/database-engine/postgres-search.ts
 src/infra/database-engine/postgres-store-metadata.ts
 src/infra/database-engine/postgres-vector.ts
 src/infra/database-engine/registry.ts
+src/infra/database-engine/row-limit.ts
 src/infra/database-engine/scalar.ts
 src/infra/database-engine/schema-floor.ts
 src/infra/database-engine/search-admission.ts
@@ -768,6 +769,7 @@ src/config/legacy.shared.ts
 src/config/legacy.ts
 src/config/materialize.ts
 src/config/mcp-config-normalize.ts
+src/config/mcp-traceparent-origin.ts
 src/config/merge-missing.ts
 src/config/merge-patch.ts
 src/config/model-config-vocabulary.ts
@@ -1209,6 +1211,7 @@ src/infra/gateway-state-owner.ts
 src/infra/gateway-process-argv.ts
 src/infra/gateway-scheduler.ts
 src/infra/gateway-supervision.ts
+src/infra/git-commit-ref.ts
 src/infra/git-commit.ts
 src/infra/git-content-budget.ts
 src/infra/git-exec.ts
@@ -2244,6 +2247,7 @@ src/shared/run-failure-notice.ts
 src/shared/sandbox-workspace-paths.ts
 src/shared/search-case.ts
 src/shared/settle-within.ts
+src/shared/shell-quote.ts
 src/shared/store-writer-acquisitions.ts
 src/shared/store-writer-queue.ts
 src/shared/subagent-completion.ts
@@ -3038,6 +3042,7 @@ src/config/sessions/session-actor-storage-binding.ts
 src/config/sessions/session-background-result-dependencies.ts
 src/config/sessions/session-bounded-context-selection.ts
 src/config/sessions/session-cache-ttl-prefix-values.ts
+src/config/sessions/session-cache-ttl-prefix.ts
 src/config/sessions/session-entry-key-selection.ts
 src/config/sessions/session-entry-lineage.ts
 src/config/sessions/session-entry-patch-operation.ts
@@ -3065,6 +3070,7 @@ src/config/sessions/session-transcript-report-policy.ts
 src/config/sessions/session-transcript-replay.types.ts
 src/config/sessions/session-transcript-rewrite-effects.ts
 src/config/sessions/session-transcript-search-policy.ts
+src/config/sessions/session-transcript-search-sqlite.ts
 src/config/sessions/session-transcript-search-tokens.ts
 src/config/sessions/session-transcript-turn-state.ts
 src/config/sessions/session-window-created-at.ts
@@ -3104,6 +3110,7 @@ src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
+src/shared/claude-cli-usage-limit.ts
 src/shared/failure-causes.ts
 src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
