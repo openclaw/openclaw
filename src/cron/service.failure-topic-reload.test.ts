@@ -489,6 +489,19 @@ it.each([
     88,
   ],
   [
+    "an alert returning to the report chat with a topic in its address",
+    {
+      delivery: { ...moved, failureDestination: { mode: "announce", channel: "telegram", to: a } },
+      failureAlert: topic,
+    },
+    {
+      ...moved,
+      failureDestination: { mode: "announce", channel: "telegram", to: `${b}:topic:88` },
+    },
+    {},
+    undefined,
+  ],
+  [
     "the same recipient with an unresolved previous channel",
     { delivery: { ...moved, channel: "last" }, failureAlert: topic },
     moved,
@@ -536,7 +549,9 @@ it.each([
       const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
       expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
       expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
-      const expectDirectAlert = async (to = b, threadId = expected) => {
+      const destination = "failureDestination" in delivery ? delivery.failureDestination : {};
+      const alertChat = "to" in destination ? destination.to : b;
+      const expectDirectAlert = async (to: string = alertChat, threadId = expected) => {
         await cron.run(job.id, "force");
         expect(repair).not.toHaveBeenCalled();
         expect(send).toHaveBeenCalledTimes(1);

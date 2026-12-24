@@ -68,6 +68,7 @@ const primaryDelivery = { ...failureDestination, mode: "announce" as const, thre
 const alternateRoute = { ...failureDestination, threadId: undefined, alternateRoute: true };
 const b = "-1002222222222";
 const c = "-1003333333333";
+const tg = "telegram";
 
 function testPlugin(id: string, aliases: string[], targetPrefixes: string[], outputPrefix = "") {
   const plugin = createChannelTestPluginBase({ id });
@@ -482,13 +483,14 @@ it("clears a retained alert account when a declaration moves the report", async 
 });
 
 it.each([
-  ["the report topic back in its last-channel chat", "last", "telegram:", c, "telegram", 77],
-  ["the report topic back in its inferred-channel chat", undefined, "tg:", c, "telegram", 77],
-  ["its topic in the same chat on the last channel", "telegram", "", b, "last", 41],
-  ["its topic in the same topic address", "telegram", "", `${b}:topic:41`, "last", 41],
+  ["the report topic back in its last-channel chat", "last", "telegram:", tg, c, tg, 77],
+  ["the report topic back in its inferred-channel chat", undefined, "tg:", tg, c, tg, 77],
+  ["its topic in the same chat on the last channel", tg, "", tg, b, "last", 41],
+  ["its topic in the same topic address", tg, "", tg, `${b}:topic:41`, "last", 41],
+  ["its topic when neither address names a channel", tg, "", "last", `${b}:topic:41`, "last", 41],
 ] as const)(
   "a re-declared alert uses %s",
-  async (_name, channel, prefix, firstChat, alertChannel, threadId) => {
+  async (_name, channel, prefix, firstChannel, firstChat, alertChannel, threadId) => {
     await withCronGatewayState(async (fixture) => {
       const report = { mode: "announce" as const, channel, to: `${prefix}${b}`, threadId: 77 };
       const alertTo = (alert: { channel: string; to: string }) => ({
@@ -498,7 +500,7 @@ it.each([
       const input = makeCronJob({
         id: crypto.randomUUID(),
         declarationKey: crypto.randomUUID(),
-        delivery: alertTo({ channel: "telegram", to: firstChat }),
+        delivery: alertTo({ channel: firstChannel, to: firstChat }),
         failureAlert: { after: 1, threadId: 41 },
       });
       const job = await fixture.cron.add(input);

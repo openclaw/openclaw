@@ -390,6 +390,11 @@ function resolveReportRoute(state: Parameters<typeof resolveFailureAlert>[0], jo
   return resolveCronDeliveryPlan(job, defaults);
 }
 
+/** Telegram addresses can carry their topic, such as "-1001234567890:topic:42". */
+function hasTelegramTopic(to: string) {
+  return /^(?:(?:telegram|tg|group):)*(?:-?\d+|@\w+):(?:(?:direct-)?topic:)?\d+$/i.test(to);
+}
+
 export function prepareDeclaredFailureAlert(
   state: Parameters<typeof resolveFailureAlert>[0],
   previous: CronStoredJob,
@@ -406,8 +411,12 @@ export function prepareDeclaredFailureAlert(
     const after = resolveFailureAlert(state, announcement);
     if (after?.mode === "announce" && after.to) {
       // "last" does not name a channel, so compare the chats on the channel that is known.
-      const from = before.channel === "last" ? after.channel : before.channel;
-      const channel = after.channel === "last" ? from : after.channel;
+      const known = [before, after].some(({ to = "" }) => hasTelegramTopic(to))
+        ? "telegram"
+        : "last";
+      const named = [before.channel, after.channel].find((id) => id !== "last") ?? known;
+      const from = before.channel === "last" ? named : before.channel;
+      const channel = after.channel === "last" ? named : after.channel;
       const sameChat = sameFailureAlertRecipient(
         { channel: from, to: before.to },
         { channel, to: after.to },
@@ -422,7 +431,8 @@ export function prepareDeclaredFailureAlert(
         destination &&
         ("threadId" in destination ||
           (destination.to &&
-            !sameFailureAlertRecipient(resolveReportRoute(state, announcement), after)))
+            ((channel === "telegram" && hasTelegramTopic(destination.to)) ||
+              !sameFailureAlertRecipient(resolveReportRoute(state, announcement), after))))
       ) {
         delete candidate.failureAlert.threadId;
       }
