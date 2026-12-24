@@ -111,11 +111,17 @@ async function grantStarts(): Promise<void> {
         (work.preparation && preparations >= MAX_CONCURRENT_PREPARATIONS) ||
         (!work.independentRead &&
           blockedBy &&
-          !work.browserStart?.scopedWrite &&
+          !(
+            work.browserStart?.scoped &&
+            (!work.browserStart.effect || blockedBy === "preparation")
+          ) &&
           !(work.interrupt && (work.browserStart || blockedBy === "preparation")))
       ) {
         if (!work.independentRead && blockedBy !== "mutation") {
-          blockedConnections.set(work.connection.id, work.preparation ? "preparation" : "mutation");
+          blockedConnections.set(
+            work.connection.id,
+            work.preparation || work.browserStart?.effect ? "preparation" : "mutation",
+          );
         }
         return false;
       }
@@ -239,7 +245,8 @@ function classifyRequestStart(
 
 type BrowserRequestStart = {
   policy: ReturnType<typeof classifyRequestStart>;
-  scopedWrite?: boolean;
+  scoped?: boolean;
+  effect?: BrowserReceipt["effect"];
   waiting?: () => boolean;
   dependsOnExact?: boolean;
   release?: () => void;
@@ -317,11 +324,11 @@ function canonicalQueueKey(
 
 function browserQueueReceipt(
   method: string,
+  rawKey: string | undefined,
   params: Record<string, unknown> | undefined,
   getConfig: () => OpenClawConfig,
   resolveGatewayContext?: GatewayContextResolver,
 ): BrowserReceipt {
-  const rawKey = singleSessionQueueTargetKey(method, params);
   const sessionAbort = method === "sessions.abort";
   const exactRun =
     (sessionAbort || (method === "chat.abort" && rawKey && params?.discardPendingInput !== true)) &&
@@ -404,10 +411,23 @@ export function createBrowserStopOrder() {
       return null;
     }
     const stop = request.method === "sessions.abort" || request.method === "chat.abort";
-    const before = orderedFamily || (stop && !policy.interrupt) ? pendingStarts : mutations;
-    const receipt: BrowserReceipt = effect
-      ? { effect, independentRead: policy.independentRead }
-      : browserQueueReceipt(request.method, params, getConfig, resolveGatewayContext);
+    const receipt: BrowserReceipt =
+      !effect || effect === "messages"
+        ? browserQueueReceipt(
+            request.method,
+            effect === "messages"
+              ? normalizeOptionalString(params?.key)
+              : singleSessionQueueTargetKey(request.method, params),
+            params,
+            getConfig,
+            resolveGatewayContext,
+          )
+        : {};
+    receipt.effect = effect;
+    receipt.independentRead = policy.independentRead;
+    const scopedWrite = !stop && !effect && receipt.keys !== undefined;
+    const ordinaryStop = stop && !policy.interrupt;
+    const before = orderedFamily || ordinaryStop || scopedWrite ? pendingStarts : mutations;
     const removesQueuedInput =
       (request.method === "sessions.abort" &&
         typeof params?.key === "string" &&
@@ -416,25 +436,37 @@ export function createBrowserStopOrder() {
       (request.method === "chat.abort" &&
         typeof params?.sessionKey === "string" &&
         (params.runId === undefined || params.discardPendingInput === true));
-    const overlaps = (earlier: BrowserReceipt) =>
-      !(
-        (!stop || policy.interrupt) &&
+    const overlaps = (earlier: BrowserReceipt) => {
+      if (ordinaryStop && earlier.effect === "messages") {
+        return true;
+      }
+      if (
+        !ordinaryStop &&
         (receipt.keys || receipt.scopedStop) &&
         earlier.effect === "start-only"
-      ) &&
-      (!earlier.keys ||
+      ) {
+        return false;
+      }
+      return (
+        !earlier.keys ||
         !receipt.keys ||
         earlier.config !== receipt.config ||
-        earlier.keys.some((key) => receipt.keys?.includes(key)));
+        earlier.keys.some((key) => receipt.keys?.includes(key))
+      );
+    };
     const dependencies =
       effect === "read"
         ? []
-        : Array.from(before).filter((earlier) =>
-            orderedFamily
-              ? earlier.effect === effect
-              : !earlier.independentRead &&
-                (earlier.refreshExact || receipt.refreshExact || overlaps(earlier)),
-          );
+        : Array.from(before).filter((earlier) => {
+            if (orderedFamily) {
+              return earlier.effect === effect && (effect !== "messages" || overlaps(earlier));
+            }
+            return (
+              (!scopedWrite || mutations.has(earlier) || earlier.effect === "messages") &&
+              !earlier.independentRead &&
+              (earlier.refreshExact || receipt.refreshExact || overlaps(earlier))
+            );
+          });
     const dependsOnExact =
       !orderedFamily &&
       dependencies.length > 0 &&
@@ -458,7 +490,8 @@ export function createBrowserStopOrder() {
     };
     return {
       policy,
-      scopedWrite: !stop && receipt.keys !== undefined,
+      scoped: !stop && receipt.keys !== undefined,
+      effect,
       dependsOnExact,
       waiting: dependencies.length
         ? () => {

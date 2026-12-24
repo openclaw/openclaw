@@ -710,6 +710,16 @@ it.each([
     "sessions.setInvolvement",
     { key: "beta", expectedSessionId: "current", hidden: true },
   ],
+  [
+    "an ambiguous message subscription",
+    "sessions.messages.subscribe",
+    { key: "beta", includeApprovals: true },
+  ],
+  [
+    "an aliased message unsubscribe",
+    "sessions.messages.unsubscribe",
+    { key: "main", agentId: "main" },
+  ],
   ["a personal pin", "sessions.patch", { key: beta, pinned: true }],
   [
     "a mirrored reaction",
@@ -849,6 +859,60 @@ async function saturatePreparations(requests: Promise<void>[]) {
     await owner.awaitResponseFrame(id);
   }
 }
+
+it("orders writes after their chat's message subscription starts, not after it settles", async () => {
+  const dispatch = browser("viewer", {
+    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+  });
+  const held = createEnteredGate();
+  const replay = createEnteredGate();
+  const starts: string[] = [];
+  handle.mockImplementation(async ({ req, respond }) => {
+    if (req.id.startsWith("hold-")) {
+      respond(true);
+      await held.hold();
+    } else {
+      starts.push(req.id);
+      if (req.id === "subscribe") {
+        await replay.hold();
+      }
+    }
+  });
+  const observer = { key: "main", agentId: "main", subscriptionId: "panel" };
+  const requests: Promise<void>[] = [];
+  try {
+    await saturatePreparations(requests);
+    requests.push(
+      dispatch("subscribe", "sessions.messages.subscribe", { ...observer, includeApprovals: true }),
+      dispatch("send", "chat.send", send),
+      dispatch("replace", "sessions.messages.subscribe", { key, subscriptionId: "panel" }),
+      dispatch("leave", "sessions.messages.unsubscribe", observer),
+      dispatch("patch", "sessions.patch", { key, label: "updated" }),
+      dispatch("view", "sessions.viewers.set", { sessionKeys: [key] }),
+      dispatch("watch-beta", "sessions.messages.subscribe", { key: beta, subscriptionId: "panel" }),
+      dispatch("send-beta", "chat.send", { ...send, sessionKey: beta }),
+      dispatch("stop-beta", "sessions.abort", { key: beta }),
+    );
+    await dispatch("marker", "health");
+    expect([...starts]).toEqual(["watch-beta", "send-beta", "stop-beta", "marker"]);
+    held.release();
+    await replay.entered;
+    await dispatch("replay-marker", "health");
+    expect(starts.slice(4)).toEqual([
+      "subscribe",
+      "send",
+      "replace",
+      "leave",
+      "patch",
+      "view",
+      "replay-marker",
+    ]);
+  } finally {
+    held.release();
+    replay.release();
+    await Promise.all(requests);
+  }
+});
 
 it("starts scoped writes and Stop past a parked roster but not an overlapping mutation", async () => {
   bookRun("run", key);
