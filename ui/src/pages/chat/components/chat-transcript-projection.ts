@@ -202,6 +202,19 @@ export function projectChatTranscript(
   } = projectTranscriptActivity(chatItems, props, pendingSteerForMessage);
   const expandedToolCards = getExpandedToolCards(props.sessionKey);
   const expandedUserMessages = getExpandedUserMessages(props.sessionKey);
+  const statusRunId =
+    props.runActive || props.runWorking
+      ? (props.runId ?? chatItemsInput.soleActiveRunId)
+      : undefined;
+  if (
+    state.standaloneTalkStatusRun?.sessionKey !== props.sessionKey ||
+    state.standaloneTalkStatusRun.runId !== statusRunId
+  ) {
+    state.standaloneTalkStatusRun = undefined;
+  }
+  if (statusRunId && realtimeConversation.hasConversation()) {
+    state.standaloneTalkStatusRun ??= { sessionKey: props.sessionKey, runId: statusRunId };
+  }
   const transcriptChainOptions = {
     sessionKey: props.sessionKey,
     messages: props.messages,
@@ -211,7 +224,7 @@ export function projectChatTranscript(
     searchActive: searchFiltering,
     showToolCalls: props.showToolCalls,
     bubbleMode: props.chatBubbleMode === true,
-    liveCaptions: realtimeConversation.hasConversation(),
+    standaloneStatusRunId: state.standaloneTalkStatusRun?.runId,
     session: props.transcriptMetadata ?? activeSession,
   };
   const transcriptChain = projectTranscriptChain(chatItems, transcriptChainOptions);
@@ -536,7 +549,7 @@ export function projectChatTranscript(
     props.queuedMessageAction?.onDiscard,
     props.replyMessageAccess?.navigationId ?? "",
   ]);
-  transcript.entryAnimations.project(chatItems, realtimeConversation.captionIds);
+  transcript.entryAnimations.project(chatItems, realtimeConversation.captionIds());
   transcript.syncMessageRows(messageRowKeysById, transcriptMessageKeys, {
     messages: props.messages,
     search: search.open ? { query: search.query.trim(), empty: noSearchHistoryRows } : null,

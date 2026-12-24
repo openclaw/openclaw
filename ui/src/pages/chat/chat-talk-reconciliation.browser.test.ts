@@ -74,7 +74,7 @@ it("reconciles persisted voice while preserving the live tail", async () => {
   );
 });
 
-it("keeps a run's working status in its own row after the last caption is saved", async () => {
+it("keeps the active run's separate working row after captions save and Talk ends", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:900px;width:100%";
@@ -122,6 +122,10 @@ it("keeps a run's working status in its own row after the last caption is saved"
   renderChatPropsInto(fixture, props);
   await expect.poll(() => fixture!.querySelectorAll(".chat-text").length).toBe(2);
   expect(fixture.querySelectorAll(".chat-group.assistant")).toHaveLength(2);
+  props.realtimeTalkActive = false;
+  props.readRealtimeTalkConversation = () => [];
+  renderChatPropsInto(fixture, props);
+  await expect.poll(() => fixture!.querySelectorAll(".chat-group.assistant").length).toBe(2);
 });
 
 it("keeps a saved voice turn above the live captions that followed it", async () => {
@@ -222,7 +226,7 @@ it("keeps an interrupting voice caption below the reply it interrupted", async (
   ]);
 });
 
-it("keeps an unsaved voice caption below consult output saved after it", async () => {
+it("keeps an unsaved voice caption above unrelated agent output saved after it", async () => {
   await page.viewport(1440, 900);
   fixture = createComposerContainer();
   fixture.style.cssText = "display:block;height:900px;width:100%";
@@ -258,8 +262,8 @@ it("keeps an unsaved voice caption below consult output saved after it", async (
     ...saved,
     {
       role: "assistant",
-      content: "Consult result.",
-      __openclaw: { id: "c-1", runId: "talk-realtime-consult-1" },
+      content: "Unrelated typed reply.",
+      __openclaw: { id: "c-1", runId: "typed-run-1" },
     },
   ];
   renderChatPropsInto(fixture, props);
@@ -267,8 +271,8 @@ it("keeps an unsaved voice caption below consult output saved after it", async (
   expect(order()).toEqual([
     "Typed answer.",
     "Spoken question.",
-    "Consult result.",
     "Sure, I will look.",
+    "Unrelated typed reply.",
   ]);
 });
 

@@ -1,4 +1,3 @@
-import { untrack } from "solid-js";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
@@ -22,13 +21,11 @@ export class ChatMessageEntryAnimations {
   // A message that replaces a live Talk caption was already on screen, so it does not enter.
   project(
     items: ReturnType<typeof buildCachedChatItems>,
-    readCaptionIds?: () => ReadonlySet<string>,
+    captionIds?: ReadonlySet<string>,
   ): ReadonlyMap<string, string | null> {
     if (this.input === items) {
       return this.projected;
     }
-    // Read untracked: a replacing message changes the items, which already reruns this.
-    const captionIds = readCaptionIds && untrack(readCaptionIds);
     const entries = new Map<string, string | null>();
     for (const item of items) {
       if (

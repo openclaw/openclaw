@@ -31,7 +31,8 @@ it("keeps a run's working status out of the previous reply while live captions f
   };
 
   expect(projectTranscriptChain(items, options).continuations.size).toBe(1);
-  expect(projectTranscriptChain(items, { ...options, liveCaptions: true }).continuations.size).toBe(
-    0,
-  );
+  expect(
+    projectTranscriptChain(items, { ...options, standaloneStatusRunId: "consult-run" })
+      .continuations.size,
+  ).toBe(0);
 });
