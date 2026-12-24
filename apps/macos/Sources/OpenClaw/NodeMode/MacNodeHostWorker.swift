@@ -815,7 +815,7 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                         try? JSONSerialization.jsonObject(with: $0)
                     }
                 } ?? [:]
-                let error = Self.nativeDesktopError(command: request.command, error: result.error)
+                let error = Self.nativeDesktopError(closesExecution ? nil : result.error)
                 try? self.enqueueWriteLocked([
                     "type": "native-desktop-response", "generation": parent.gatewayGeneration,
                     "id": id, "ok": result.ok, "result": result.ok ? payload : [:], "error": error,
@@ -826,8 +826,8 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
         admitted = true
     }
 
-    static func nativeDesktopError(command: String, error: OpenClawNodeError?) -> [String: String] {
-        guard command == "screen.snapshot", error?.code == .permissionMissing else {
+    static func nativeDesktopError(_ error: OpenClawNodeError?) -> [String: String] {
+        guard error?.code == .permissionMissing else {
             return ["code": "UNAVAILABLE", "message": "Native desktop unavailable"]
         }
         let capabilities = error?.details?.capabilities ?? []
