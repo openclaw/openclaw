@@ -15,6 +15,7 @@ import {
   DISCOVERY_V2_UNSUPPORTED,
   OpenClawIdStartError,
   SIGN_IN_CLIENT_MISSING,
+  UPGRADE_REQUIRES_GATEWAY_KEY,
   UPGRADE_REQUIRES_HTTPS,
   type AuthorityAccepted,
   type AuthorityRefusal,
@@ -899,8 +900,8 @@ export function createOpenClawIdService(params: {
           params.log.warn(`openclaw-id: publication failed: ${String(error)}`),
         );
     } catch (error) {
-      status = { state: "failed", reason: error instanceof Error ? error.message : String(error) };
-      params.log.warn(`openclaw-id: could not start remote access: ${status.reason}`);
+      status = authorityFailureStatus(error);
+      params.log.warn(`openclaw-id: could not start remote access: ${String(error)}`);
     }
   };
 
@@ -1364,6 +1365,15 @@ export function createOpenClawIdService(params: {
                 const [label, ...domain] = (record.hostname ?? "").split(".");
                 if (!label || domain.join(".") !== config.loaderDomain) {
                   return "This claw's address doesn't match the OpenClaw ID loader domain in Settings. Restore the original domain to upgrade.";
+                }
+                try {
+                  if (await gatewayKey.refusal()) {
+                    return UPGRADE_REQUIRES_GATEWAY_KEY;
+                  }
+                } catch (error) {
+                  return error instanceof KeyFileRefusedError
+                    ? error.guidance
+                    : UPGRADE_REQUIRES_GATEWAY_KEY;
                 }
               }
               transportProblem ??= import("./tunnel-runtime.js").then((runtimeModule) =>

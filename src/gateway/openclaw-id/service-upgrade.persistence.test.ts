@@ -38,6 +38,7 @@ import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { notificationPersonClient } from "../web-push-authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
+import { gatewayKeyPath } from "./gateway-key.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { resolveOpenClawIdOwnerAccount, resolveOpenClawIdOwnerProfile } from "./owner-account.js";
 import type { OwnerAttention } from "./owner-attention.js";
@@ -323,6 +324,7 @@ async function start(
     alerts,
     rpc,
     setup,
+    stateDir,
     log: gateway.logGateway,
   };
 }
@@ -1588,6 +1590,34 @@ it("offers first setup over a prepared v1 record without losing pending unlinks"
     await fresh.stop();
   }
 });
+
+it.for([
+  { key: "missing", contents: undefined, reason: "Restore the original Gateway key" },
+  { key: "wrong", contents: "k".repeat(32), reason: "Restore the original Gateway key" },
+  { key: "damaged", contents: "damaged", reason: "key is damaged. Restore it from a backup" },
+])(
+  "doesn't offer an upgrade while the Gateway key is $key",
+  async (scenario, { state: _state }) => {
+    const { owner, rpc, stateDir } = await start();
+    try {
+      vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+      const file = gatewayKeyPath(stateDir);
+      const original = await fs.readFile(file);
+      await fs.rm(file);
+      if (scenario.contents) {
+        await fs.writeFile(file, scenario.contents, { mode: 0o600 });
+      }
+      expect((await rpc({}, "openclawId.status"))[1].upgrade).toMatchObject({
+        state: "unavailable",
+        reason: expect.stringContaining(scenario.reason),
+      });
+      await fs.writeFile(file, original, { mode: 0o600 });
+      expect((await rpc({}, "openclawId.status"))[1].upgrade.state).toBe("available");
+    } finally {
+      await owner.stop();
+    }
+  },
+);
 
 it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions", async ({
   state: _state,

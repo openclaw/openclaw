@@ -233,18 +233,20 @@ it("reports a committed move when the real service records a tunnel startup fail
     },
     claw.root,
   );
-  const { service } = serviceFor(claw.authority, config);
+  const { service, log } = serviceFor(claw.authority, config);
+  const reason = expect.stringContaining("Check the Gateway log");
   try {
     await expect(service.rebind("commit", "local_operator", { binding })).resolves.toMatchObject({
       ok: true,
       moved: true,
       bindingSeq: 2,
       published: null,
-      followUpError: "tunnel startup failed",
+      followUpError: reason,
       nextStep: "openclaw id status",
     });
     expect(start).toHaveBeenCalledOnce();
-    expect(service.status()).toEqual({ state: "failed", reason: "tunnel startup failed" });
+    expect(service.status()).toEqual({ state: "failed", reason });
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("tunnel startup failed"));
     expect((await claw.store.read())?.binding).toEqual(binding);
     expect(publicationPending(await claw.store.read())).toBe(true);
   } finally {
