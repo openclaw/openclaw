@@ -723,8 +723,8 @@ describe("idle WAL checkpoint ticks", () => {
     const fullStarted = createDeferredCore();
     const fullDone = createDeferredCore();
     const budgets: number[] = [];
-    const scan = vi.fn((full: boolean) => {
-      if (!full) {
+    const scan = vi.fn((mode: string) => {
+      if (mode === "short") {
         return inspected.promise;
       }
       fullStarted.resolve();
@@ -751,7 +751,7 @@ describe("idle WAL checkpoint ticks", () => {
     inspected.resolve();
     await Promise.race([fullStarted.promise, periodic]);
     try {
-      expect(scan.mock.calls).toEqual([[false], [true]]);
+      expect(scan.mock.calls).toEqual([["short"], ["full"]]);
       expect(budgets).toEqual([]);
     } finally {
       fullDone.resolve();
@@ -790,7 +790,7 @@ describe("idle WAL checkpoint ticks", () => {
     await run(512);
     await run(512);
     expect(budgets).toEqual([]);
-    expect(scan).toHaveBeenCalledTimes(2);
+    expect(scan.mock.calls).toEqual([["deferred"], ["deferred"]]);
     flush(vi.fn());
     await Promise.race([queued.promise, short]);
     expect(budgets).toEqual([0]);

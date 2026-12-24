@@ -54,6 +54,7 @@ import {
   setSqliteWalAutoCheckpoint,
   type SqliteWalPeriodicRequest,
   type SqliteWalPeriodicResult,
+  type SqliteWalScan,
 } from "./sqlite-wal-write-admission.js";
 
 export type { SqliteWalHealth } from "./sqlite-wal-checkpoint.js";
@@ -319,7 +320,7 @@ export function guardSqliteWalWriteback(
       ? fs.realpathSync.native(options.databasePath)
       : undefined;
   let scheduledScanEnabled = Boolean(databasePath);
-  let inspecting = false;
+  let fullScan: Exclude<SqliteWalScan, "short"> | undefined;
   let invalidated = false;
   const handleScanFailure = (error: unknown, mode: "scheduled" | "sync") => {
     const restricted = mode === "scheduled" && isSqliteWalProcfsRestricted(error);
@@ -343,9 +344,6 @@ export function guardSqliteWalWriteback(
     }
   };
   const check = () => {
-    if (inspecting) {
-      throw new Error("SQLite WAL inspection is pending; await maintenance.stop() before close");
-    }
     // A denied periodic scan cannot tell us whether procfs is readable at close.
     if (!databasePath || invalidated || !db.isOpen) {
       return;
@@ -354,33 +352,46 @@ export function guardSqliteWalWriteback(
     try {
       event = detectSqliteWalSplitBrainSync(databasePath);
     } catch (error) {
+      // A lease can arrive mid-scan. If its fresh probe fails, the outstanding
+      // observation must settle before SQLite may write back.
+      if (fullScan) {
+        throw error;
+      }
       handleScanFailure(error, "sync");
     }
     contain(event);
   };
   if (databasePath) {
     // Native close may checkpoint after maintenance stops, even on a delegated handle.
-    registerNodeSqliteDisposeGuard(db, check);
+    registerNodeSqliteDisposeGuard(db, () => {
+      if (fullScan) {
+        throw new Error("SQLite WAL inspection is pending; await maintenance.stop() before close");
+      }
+      check();
+    });
   }
   return {
     check,
     get scheduledScanEnabled() {
       return scheduledScanEnabled;
     },
-    get inspecting() {
-      return inspecting;
+    get closeBlocked() {
+      return fullScan !== undefined;
+    },
+    get maintenancePaused() {
+      return fullScan === "full";
     },
     get invalidated() {
       return invalidated;
     },
-    inspect: async (exclusive: boolean) => {
+    inspect: async (scan: SqliteWalScan) => {
       if (!scheduledScanEnabled || !databasePath || invalidated || !db.isOpen) {
         return;
       }
-      // Only a full local pass reserves the connection. Short ticks and idle
-      // worker scans must allow retirement, which rechecks identity synchronously.
-      if (exclusive) {
-        inspecting = true;
+      // Both full scans protect native close. A worker may still flush under
+      // its write lease after a fresh check. Short ticks never block retirement.
+      if (scan !== "short") {
+        fullScan = scan;
       }
       try {
         let event: SqliteWalSplitBrainEvent | undefined;
@@ -393,8 +404,8 @@ export function guardSqliteWalWriteback(
           contain(event);
         }
       } finally {
-        if (exclusive) {
-          inspecting = false;
+        if (scan !== "short") {
+          fullScan = undefined;
         }
       }
     },
@@ -484,7 +495,7 @@ function configureSqliteWalMaintenanceInternal(
   };
 
   const runMaintenance = (operation: () => boolean): boolean => {
-    if (sidecars.invalidated || sidecars.inspecting) {
+    if (sidecars.invalidated || sidecars.maintenancePaused) {
       return false;
     }
     try {
@@ -518,7 +529,7 @@ function configureSqliteWalMaintenanceInternal(
           "SQLite page reclamation is blocked by a sidecar mismatch; a new database connection is required.",
         );
       }
-      if (sidecars.inspecting) {
+      if (sidecars.maintenancePaused) {
         throw new Error(
           "SQLite page reclamation is paused while WAL sidecars are being inspected; retry after inspection finishes.",
         );
@@ -718,7 +729,7 @@ function configureSqliteWalMaintenanceInternal(
       timerIntervalMs > 0 &&
       !scope.signal.aborted &&
       !sidecars.invalidated &&
-      !sidecars.inspecting &&
+      !sidecars.maintenancePaused &&
       !options.isScheduledMaintenanceSuspended?.()
         ? {
             maxPages,
@@ -880,7 +891,7 @@ function configureSqliteWalMaintenanceInternal(
     },
     close: (closeOptions) => {
       void beginClose();
-      if (!db.isOpen || sidecars.invalidated || sidecars.inspecting) {
+      if (!db.isOpen || sidecars.invalidated || sidecars.closeBlocked) {
         return false;
       }
       if (isSqliteWalWorkerMaintained(db)) {

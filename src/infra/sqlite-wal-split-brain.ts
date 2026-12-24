@@ -96,6 +96,15 @@ function identity(pathname: string): BigIntStats | undefined {
   return fs.statSync(pathname, { bigint: true, throwIfNoEntry: false });
 }
 
+function unavailableTarget(descriptor: BigIntStats, error: unknown): undefined {
+  // A zero link count already proves the unlink. Keep target metadata when
+  // readable, but do not lose that evidence if the parent is inaccessible.
+  if (descriptor.nlink === 0n || hasErrnoCode(error, "ENOENT")) {
+    return undefined;
+  }
+  throw error;
+}
+
 export function detectSqliteWalSplitBrainSync(
   databasePath: string,
 ): SqliteWalSplitBrainEvent | undefined {
@@ -115,7 +124,12 @@ export function detectSqliteWalSplitBrainSync(
     if (!descriptor || readLink() !== link) {
       continue;
     }
-    const target = identity(sidecar);
+    let target: BigIntStats | undefined;
+    try {
+      target = identity(sidecar);
+    } catch (error) {
+      target = unavailableTarget(descriptor, error);
+    }
     if (
       isSqliteWalSidecarSplitBrain(descriptor, target) &&
       sameFile(descriptor, identity(fd)) &&
@@ -152,7 +166,9 @@ export async function detectSqliteWalSplitBrain(
     ) {
       continue;
     }
-    const target = await readUnlessMissing(() => fs.promises.stat(sidecarPath, { bigint: true }));
+    const target = await fs.promises
+      .stat(sidecarPath, { bigint: true })
+      .catch((error: unknown) => unavailableTarget(descriptor, error));
     if (!isSqliteWalSidecarSplitBrain(descriptor, target)) {
       continue;
     }

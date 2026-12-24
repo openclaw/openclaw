@@ -24,6 +24,7 @@ import {
 } from "./sqlite-wal-split-brain.js";
 import {
   createSqliteWalMaintenanceScheduler,
+  registerDeferredSqliteWalWriteAdmission,
   registerSqliteWalWorkerMaintenance,
 } from "./sqlite-wal-write-admission.js";
 import {
@@ -593,6 +594,92 @@ describe("sqlite WAL maintenance", () => {
       } finally {
         fs.closeSync(fd);
       }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["scheduled", "synchronous"])(
+    "retains evidence of an unlink when the %s target lookup is denied",
+    async (mode) => {
+      const databasePath = resources.file();
+      const sidecarPath = `${databasePath}-wal`;
+      const fd = fs.openSync(sidecarPath, "wx");
+      try {
+        fs.unlinkSync(sidecarPath);
+        fs.writeFileSync(sidecarPath, "replacement");
+        const stale = fs.fstatSync(fd, { bigint: true });
+        const replacement = fs.statSync(sidecarPath, { bigint: true });
+        const detect =
+          mode === "scheduled" ? detectSqliteWalSplitBrain : detectSqliteWalSplitBrainSync;
+        const denied = Object.assign(new Error("access denied"), {
+          code: "EACCES",
+          path: sidecarPath,
+        });
+        const stat = fs.statSync;
+        const probe =
+          mode === "scheduled"
+            ? vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(denied)
+            : vi.spyOn(fs, "statSync").mockImplementation((file, options) => {
+                if (file === sidecarPath) {
+                  throw denied;
+                }
+                return stat(file, options);
+              });
+        const event = await detect(databasePath);
+        probe.mockRestore();
+        expect(event).toEqual({
+          event: "sqlite_wal_sidecar_identity_mismatch",
+          databasePath,
+          sidecarPath,
+          descriptorDevice: stale.dev.toString(),
+          descriptorInode: stale.ino.toString(),
+        });
+        expect(await detect(databasePath)).toMatchObject({
+          targetDevice: replacement.dev.toString(),
+          targetInode: replacement.ino.toString(),
+        });
+      } finally {
+        fs.closeSync(fd);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux").each(["healthy", "denied"])(
+    "holds native close through a deferred scan with a %s lease-time probe",
+    async (probe) => {
+      const clock = sqliteSchedulerClock();
+      const { writer, maintenance } = resources.wal({ checkpointIntervalMs: 100 });
+      writer.exec("CREATE TABLE events (value TEXT NOT NULL);");
+      const flush = registerDeferredSqliteWalWriteAdmission(writer);
+      const inspection = createDeferredCore<string[]>();
+      const read = vi.spyOn(directoryFs, "readdir").mockReturnValueOnce(inspection.promise);
+      const running = clock.advanceBy(100);
+      try {
+        expect(read).toHaveBeenCalledWith("/proc/self/fd");
+        const check = vi.spyOn(fs, "readdirSync");
+        if (probe === "denied") {
+          check.mockImplementationOnce(() => {
+            throw Object.assign(new Error("descriptor lookup failed"), { code: "EMFILE" });
+          });
+        }
+        expect(() => writer.close()).toThrow("SQLite WAL inspection is pending");
+        expect(check).not.toHaveBeenCalledWith("/proc/self/fd");
+        expect(writer.isOpen).toBe(true);
+        const prepare = vi.spyOn(writer, "prepare");
+        const admitted = vi.fn();
+        flush(admitted);
+        expect(admitted).toHaveBeenCalledOnce();
+        expect(check).toHaveBeenCalledWith("/proc/self/fd");
+        const checkpoints = prepare.mock.calls.filter(([sql]) =>
+          sql.startsWith("PRAGMA wal_checkpoint("),
+        );
+        expect(checkpoints).toHaveLength(probe === "healthy" ? 1 : 0);
+        expect(maintenance.close()).toBe(false);
+      } finally {
+        inspection.resolve([]);
+        await running;
+      }
+      writer.close();
+      expect(writer.isOpen).toBe(false);
     },
   );
 
