@@ -326,7 +326,7 @@ it("consumes aborted ownership before starting the pending replacement", async (
   });
 });
 
-it("does not bind the original run to a steered delegation", async () => {
+it("binds a completed answer to the delegation that received it after steering", async () => {
   const steerAgentConsult = vi
     .fn<NonNullable<ConsultRunner["steer"]>>()
     .mockResolvedValue({ text: "" });
@@ -342,14 +342,23 @@ it("does not bind the original run to a steered delegation", async () => {
   result.resolve({ text: "Consult answer", runId: "original-run", messageId: "original-answer" });
 
   await waitForAppend(socket, "delegation-steered", "Consult answer");
-  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
+  expect(readAppends(socket, "delegation-original")).toEqual([]);
+  expect(onDelegationConsultDelivery).toHaveBeenCalledExactlyOnceWith({
+    delegationItemId: "delegation-steered",
+    runId: "original-run",
+    messageId: "original-answer",
+  });
 });
 
 it("sends each yielded result once to the latest steered delegation", async () => {
   const steerAgentConsult = vi
     .fn<NonNullable<ConsultRunner["steer"]>>()
     .mockResolvedValue({ text: "" });
-  const { controller, socket, result, runAgentConsult } = pendingHarness({ steerAgentConsult });
+  const onDelegationConsultDelivery = vi.fn();
+  const { controller, socket, result, runAgentConsult } = pendingHarness({
+    steerAgentConsult,
+    onDelegationConsultDelivery,
+  });
 
   delegate(controller, "delegation-first", "first task");
   delegate(controller, "delegation-second", "second task");
@@ -362,8 +371,14 @@ it("sends each yielded result once to the latest steered delegation", async () =
   expect(steerAgentConsult.mock.calls[0]?.[0].prompt).toContain("latest task");
   expect(steerAgentConsult.mock.calls[0]?.[0].prompt).not.toContain("second task");
 
-  result.resolve({ text: "work continues", yielded: true });
+  result.resolve({
+    text: "work continues",
+    yielded: true,
+    runId: "pending-run",
+    messageId: "progress",
+  });
   await waitForAppend(socket, "delegation-latest", "work continues");
+  expect(onDelegationConsultDelivery).not.toHaveBeenCalled();
   expect(request?.requesterFinal?.append("first result", true)).toBe(true);
   expect(appendFinal(runAgentConsult, 0, "latest result")).toBe(true);
   expect(appendFinal(runAgentConsult, 0, "duplicate result")).toBe(false);
