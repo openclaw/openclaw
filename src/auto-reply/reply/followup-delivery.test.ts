@@ -248,9 +248,9 @@ describe("resolveFollowupDeliveryDecision", () => {
       media: ["https://example.com/a.jpg"],
       text: "Album",
       partial: true,
-      outcome: "missing",
+      outcome: "reply",
     },
-    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "missing" },
+    { name: "partly sent text", text: "Long answer.", partial: true, outcome: "reply" },
     { name: "the answer to an earlier message", text: "Done.", steer: true, outcome: "missing" },
     {
       name: "an earlier answer without a delivery state",
@@ -297,7 +297,10 @@ describe("resolveFollowupDeliveryDecision", () => {
         outcome === "deduped"
           ? silent
           : outcome === "reply"
-            ? { kind: "deliver", payloads: [{ mediaUrls: media }] }
+            ? {
+                kind: "deliver",
+                payloads: [{ ...(text ? { text } : {}), ...(media ? { mediaUrls: media } : {}) }],
+              }
             : { kind: "deliver", payloads: [{ isError: true, text: expect.any(String) }] },
       );
     },
