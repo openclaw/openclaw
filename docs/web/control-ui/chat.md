@@ -149,40 +149,25 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-In a local workspace, choose a model marked **Audio input** and drop a WAV or MP3 into
-Chat or New session. The badge describes the model. Remote workspaces, worker inference
-and required cloud worker profiles prevent direct audio input.
+In local workspaces, drop WAV or MP3 files into **Chat** or **New session** with an **Audio input** model. Labs optional. Direct audio requires account and connection support. Remote workspaces, worker inference and required cloud worker profiles prevent it.
 
-Start sessions in existing device folders without attachments. Once open, these chats accept
-only images the model can read. Refer to recordings by their path in the folder instead.
+If shared Codex can’t verify your account, select a verifiable ChatGPT account or use a local Codex process. Check the model and account before resending after changes.
 
-Normal upload limits apply. Only recognized WAV and MP3 audio counts toward the 16 MiB
-limit per message. Above it, Chat rejects the whole message if it includes a microphone
-clip. Uploads alone use [ordinary file handling](/nodes/audio) above the limit, for other
-formats or when direct audio input is unavailable.
+Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
-To record with the microphone, turn on **Settings → Labs → Audio recordings** (off by
-default):
+Provider and upload limits apply. Above 16 MiB of recognized WAV and MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-- **Record audio** starts a clip. **Send** it while recording, stop to review it first, or press **Escape** to discard it.
-- If the model does not support audio, you get **Dictation** instead, which turns speech into text you can edit.
+Enable **Settings → Labs → Audio recordings** (default off). Choose **Record audio** and allow microphone access. **Send** while recording, stop to preview or press **Escape** to discard.
 
-With audio input, the model gets the sound and your typed text, not the captions. Choose who creates captions
-in **Settings → Talk → Voice notes**. **Automatic** can use a local transcriber.
+Models receive direct audio and optional text, not captions. Choose a captioner under **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
 
-Providers can set lower audio limits.
-Older clips may be left out of later requests. If a clip may not have been sent, it stays playable but is
-not included with later messages; send it again if you need it.
+Later requests may omit older clips. Unconfirmed clips remain playable but won’t accompany later requests.
 
 ### Voice dictation
 
-With **Audio recordings** off, the microphone always dictates. Click it to start, click
-again to keep the text, or press **Escape** to discard it. Choose the input under
-**+ → Microphone options**. Mobile browsers may stop recording in the background.
+When recordings are off or direct audio or uploads are unavailable, use **Dictation** or **Dictate** with browser support and microphone permission. Choose your input under **+ → Microphone options**. Click the microphone to start, again to keep editable text or press **Escape** to discard. Mobile browsers may stop background recording.
 
-If the connection drops while you dictate in an existing chat, reopen the chat in the same
-browser and account within 30 minutes to get the text back. It does not survive a Gateway
-restart.
+After disconnection, reopen the existing chat within 30 minutes using the same browser and account to recover dictation. Gateway restarts erase it.
 
 <a id="talk-mode-browser-realtime" />
 
