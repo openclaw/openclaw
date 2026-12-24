@@ -71,8 +71,8 @@ These work for the default account only:
 
 ## History context
 
-- `channels.msteams.historyLimit` sets how many recent channel or group messages the agent sees. It falls back to `messages.groupChat.historyLimit`, then 50. `0` turns it off.
-- With Graph access: first post and newest 50 thread replies. Replies need a full set and, above 50, valid timestamps.
+- `channels.msteams.historyLimit` caps recent channel or group messages. Default: `messages.groupChat.historyLimit`, then 50. `0` disables it.
+- With Graph access, channel threads include the first post and up to the newest 50 replies. Replies require all pages and, above 50, valid timestamps.
 - `channels.msteams.contextVisibility` filters thread and quoted messages by sender. See [Context visibility](/channels/groups#context-visibility-and-allowlists).
 - `channels.msteams.dmHistoryLimit` limits DM history in user turns. Override it for one user with `channels.msteams.dms["<user_id>"].historyLimit`.
 
