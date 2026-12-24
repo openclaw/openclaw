@@ -1,16 +1,16 @@
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { inspectTelegramAccount } from "./account-inspect.js";
+import { readTelegramAccount } from "./account-inspect.js";
 import { releaseAccountThrottler } from "./account-throttler.js";
-import { listTelegramAccountIds } from "./accounts.js";
+import { listTelegramAccountIds, resolveTelegramAccount } from "./accounts.js";
 import { releaseStoppedTelegramPollingLease } from "./polling-lease.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
 
-function readAvailableTelegramToken(cfg: OpenClawConfig, accountId: string): string {
-  return inspectTelegramAccount({ cfg, accountId }).token.trim();
+function readSourceToken(cfg: OpenClawConfig, accountId: string): string {
+  return readTelegramAccount({ cfg, accountId }).token.trim();
 }
 
-function telegramTokenMayBeInUse(
+function sourceTokenMayBeInUse(
   cfg: OpenClawConfig,
   token: string,
   excludeAccountId?: string,
@@ -21,7 +21,7 @@ function telegramTokenMayBeInUse(
     if (accountId === excluded) {
       return false;
     }
-    const account = inspectTelegramAccount({ cfg, accountId });
+    const account = readTelegramAccount({ cfg, accountId });
     return (
       account.token.trim() === token ||
       (account.enabled && account.tokenStatus === "configured_unavailable")
@@ -29,19 +29,27 @@ function telegramTokenMayBeInUse(
   });
 }
 
-async function releaseRetiredTelegramAccountThrottler(
+async function releaseSourceAccountThrottler(
   token: string,
-  cfg?: OpenClawConfig,
+  cfg: OpenClawConfig,
   excludeAccountId?: string,
 ): Promise<boolean> {
-  const resolvedCfg =
-    cfg ??
-    // SAFETY: the runtime snapshot is a read-only view of the same config shape.
-    (getOptionalTelegramRuntime()?.config.current?.() as OpenClawConfig);
-  if (!token || !resolvedCfg) {
+  if (!token || sourceTokenMayBeInUse(cfg, token, excludeAccountId)) {
     return false;
   }
-  if (telegramTokenMayBeInUse(resolvedCfg, token, excludeAccountId)) {
+  return releaseAccountThrottler(token);
+}
+
+async function releaseRetiredTelegramAccountThrottler(token: string): Promise<boolean> {
+  // SAFETY: the runtime snapshot is a read-only view of the same config shape.
+  const cfg = getOptionalTelegramRuntime()?.config.current?.() as OpenClawConfig;
+  if (
+    !token ||
+    !cfg ||
+    listTelegramAccountIds(cfg).some(
+      (accountId) => resolveTelegramAccount({ cfg, accountId }).token.trim() === token,
+    )
+  ) {
     return false;
   }
   return releaseAccountThrottler(token);
@@ -52,12 +60,12 @@ export async function releaseRotatedTelegramAccountThrottler(
   nextCfg: OpenClawConfig,
   accountId: string,
 ): Promise<boolean> {
-  const previousToken = readAvailableTelegramToken(prevCfg, accountId);
-  const nextToken = readAvailableTelegramToken(nextCfg, accountId);
+  const previousToken = readSourceToken(prevCfg, accountId);
+  const nextToken = readSourceToken(nextCfg, accountId);
   if (previousToken === nextToken) {
     return false;
   }
-  await releaseRetiredTelegramAccountThrottler(previousToken, nextCfg);
+  await releaseSourceAccountThrottler(previousToken, nextCfg);
   return true;
 }
 
@@ -65,8 +73,8 @@ export async function releaseRemovedTelegramAccountThrottler(
   prevCfg: OpenClawConfig,
   accountId: string,
 ): Promise<boolean> {
-  const token = readAvailableTelegramToken(prevCfg, accountId);
-  return releaseRetiredTelegramAccountThrottler(token, prevCfg, accountId);
+  const token = readSourceToken(prevCfg, accountId);
+  return releaseSourceAccountThrottler(token, prevCfg, accountId);
 }
 
 export async function releaseStoppedTelegramAccountResources(params: {
