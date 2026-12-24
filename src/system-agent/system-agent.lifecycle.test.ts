@@ -7,7 +7,10 @@ import { readConfigFileSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
+import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { SystemAgentChatEngine } from "./chat-engine.js";
@@ -100,6 +103,7 @@ it.each([false, true])(
           return await withPluginCache(cache, async () => {
             const registry = loadAgentRuntimePluginRegistryHandle({
               basePluginIds: [],
+              preferBuiltPluginArtifacts: true,
               getConfiguredHarnessRuntimes: () => [],
               config,
               workspaceDir: state.workspaceDir,
@@ -142,7 +146,23 @@ it.each([false, true])(
           verifiedInference: binding,
         });
         try {
-          expect((await engine.loadOverview()).defaultModel).toBe(route.modelLabel);
+          const gateway = createEmptyPluginRegistry();
+          setPluginRuntimeLoadContext(
+            gateway,
+            resolvePluginRuntimeLoadContext({ config, preferBuiltPluginArtifacts: true }),
+          );
+          const loader = vi.spyOn(
+            await import("../agents/runtime-plugins.js"),
+            "loadAgentRuntimePluginRegistryHandle",
+          );
+          onTestFinished(() => loader.mockRestore());
+          const overview = await withPluginRuntimeRegistryScope(gateway, () =>
+            engine.loadOverview(),
+          );
+          expect(overview.defaultModel).toBe(route.modelLabel);
+          expect(loader).toHaveBeenCalledWith(
+            expect.objectContaining({ preferBuiltPluginArtifacts: true, basePluginIds: [] }),
+          );
         } finally {
           await engine.dispose();
           process.off(observationEvent, observe);

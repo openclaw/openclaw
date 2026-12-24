@@ -690,8 +690,12 @@ export async function withSystemAgentHarness<T>(
   const { loadAgentRuntimePluginRegistryHandle } = await import("../agents/runtime-plugins.js");
   const { withPluginLifecycleLeaseAsync } = await import("../plugins/plugin-lifecycle-lease.js");
   const { createPluginCache, withPluginCache } = await import("../plugins/plugin-cache.js");
-  const { withPluginRuntimeRegistryScope } =
+  const { getPluginRegistryForContext, withPluginRuntimeRegistryScope } =
     await import("../plugins/runtime/gateway-request-scope.js");
+  const { getPluginRuntimeLoadContext } = await import("../plugins/runtime/load-context.js");
+  const preferBuiltPluginArtifacts = getPluginRuntimeLoadContext(
+    getPluginRegistryForContext() ?? undefined,
+  )?.preferBuiltPluginArtifacts;
   await using cache = createPluginCache();
   const { readConfigFileSnapshot } = await import("../config/config.js");
   const registry = await withPluginLifecycleLeaseAsync({}, async (lease) => {
@@ -706,6 +710,7 @@ export async function withSystemAgentHarness<T>(
     return withPluginCache(cache, () =>
       loadAgentRuntimePluginRegistryHandle({
         basePluginIds: [],
+        preferBuiltPluginArtifacts,
         getConfiguredHarnessRuntimes: () => [],
         config,
         workspaceDir,
