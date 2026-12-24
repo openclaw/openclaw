@@ -257,7 +257,9 @@ it("packs distinct self-update targets without changing the candidate artifact",
     const input = sequence === 0 ? candidate : path.join(root, `future-${sequence - 1}.tgz`);
     const receipt = pack(input, output, sequence);
     if (process.platform === "linux") {
-      expect(fs.readFileSync(output)[8], "gzip XFL must indicate fastest compression").toBe(4);
+      const gzip = fs.readFileSync(output);
+      expect(gzip[8], "gzip XFL must indicate fastest compression").toBe(4);
+      expect(gzip.readUInt32LE(gzip.length - 4) % (256 * 1024), "partial tar record").toBe(0);
     }
     const unpacked = path.join(root, `unpacked-${sequence}`);
     fs.mkdirSync(unpacked);
