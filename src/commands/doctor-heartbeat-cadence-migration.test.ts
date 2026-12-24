@@ -272,7 +272,7 @@ describe("heartbeat cadence Doctor cutover", () => {
       "dev",
       undefined,
       undefined,
-      "openclaw doctor --fix (only in a shell with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unset)",
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unchanged)",
     ],
     ["dev", "19001", undefined, "openclaw --profile dev doctor --fix"],
     ["dev", undefined, "claw-work", "openclaw --container claw-work doctor --fix"],

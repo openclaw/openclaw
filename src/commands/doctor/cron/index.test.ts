@@ -1055,7 +1055,7 @@ it("reports a moved partition, refuses --yes guessing, and binds only an explici
     [
       "dev",
       undefined,
-      "openclaw doctor --fix (only in a shell with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unset)",
+      "openclaw doctor --fix (only in the same shell and directory with OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unchanged)",
     ],
     ["default", undefined, "openclaw --profile default doctor --fix"],
     ["work", "claw-work", "openclaw --container claw-work doctor --fix"],

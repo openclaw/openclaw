@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveStateDir } from "../config/state-dir.js";
+import { resolveGatewayPort, resolveStateDir } from "../config/paths.js";
 import {
   formatDoctorRecoveryCommand,
   withDoctorRecoveryContext,
@@ -81,6 +81,19 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     applyCliProfileEnv({ profile: "work" });
     expect(doctorHint()).toBe("openclaw --profile work doctor --fix");
     expect(resolveStateDir()).toBe(path.join(root, "home", ".openclaw-work"));
+  });
+
+  it("keeps a blank dev port that blocks the profile's .env override", () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", "");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    writeHomeFile(".openclaw-dev/.env", "OPENCLAW_GATEWAY_PORT=19902\n");
+    expect(doctorHint()).toContain("OPENCLAW_PROFILE=dev and OPENCLAW_GATEWAY_PORT unchanged");
+    const config = { gateway: { port: 19901 } };
+    expect(resolveGatewayPort(config, process.env)).toBe(19901);
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    loadCliDotEnv();
+    expect(resolveGatewayPort(config, process.env)).toBe(19902);
   });
 
   it.each([

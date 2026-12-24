@@ -52,8 +52,7 @@ export function formatDoctorRecoveryCommand(
   if (targeted !== command) {
     return targeted;
   }
-  const port = inheritedDev ? " and OPENCLAW_GATEWAY_PORT unset" : "";
-  const shell = fromDotEnv ? "the same shell and directory" : "a shell";
+  const port = inheritedDev ? " and OPENCLAW_GATEWAY_PORT unchanged" : "";
   const selection = fromDotEnv && current?.profileFromFile ? " unset" : `=${profile}`;
-  return `${command} (only in ${shell} with OPENCLAW_PROFILE${selection}${port})`;
+  return `${command} (only in the same shell and directory with OPENCLAW_PROFILE${selection}${port})`;
 }
