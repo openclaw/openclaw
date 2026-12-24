@@ -88,42 +88,40 @@ describe("Codex app-server attempt context", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("carries a shared AGENTS.md as thread instructions and leaves the workspace one native", async () => {
+  it("keeps shared AGENTS.md rules out of the saved workspace snapshot", async () => {
     const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
     const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
     await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Workspace rules.");
     await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
-    const context = await workspaceContext(
-      workspaceDir,
-      {},
-      { config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } } },
-    );
-    expect(context.threadDeveloperInstructions).toContain("Shared rules.");
-    expect(context.threadDeveloperInstructions).not.toContain("Workspace rules.");
-    expect(context.promptContext ?? "").not.toContain("Shared rules.");
-    const optedOut = await workspaceContext(workspaceDir, {
-      agentWorkspaceDeveloperInstructions: context.threadDeveloperInstructions,
-    });
-    expect(optedOut.threadDeveloperInstructions).toBe("");
-  });
+    const load = (
+      options: Partial<Omit<WorkspaceOptions, "params">> = {},
+      params: Partial<EmbeddedRunAttemptParams> = {},
+    ) =>
+      workspaceContext(workspaceDir, options, {
+        config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } },
+        ...params,
+      });
 
-  it("does not restore removed shared rules when the agent workspace has no AGENTS.md", async () => {
-    const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
-    const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
-    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
-    const executionWorkspace = tempDirs.make("codex-shared-agents-execution-");
-    const shared = await workspaceContext(
-      workspaceDir,
-      { executionWorkspace },
-      { config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } } },
-    );
-    expect(shared.threadDeveloperInstructions).toContain("Shared rules.");
-    const resume = (agentWorkspaceDeveloperInstructions?: string) =>
-      workspaceContext(workspaceDir, { executionWorkspace, agentWorkspaceDeveloperInstructions });
-    expect((await resume(shared.threadDeveloperInstructions)).threadDeveloperInstructions).toBe("");
-    expect((await resume("Saved workspace rules.")).threadDeveloperInstructions).toBe(
-      "Saved workspace rules.",
-    );
+    const native = await load();
+    expect(native.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(native.sharedAgentsInstructions).not.toContain("Workspace rules.");
+    expect(native.threadDeveloperInstructions).toBeUndefined();
+    expect(native.promptContext ?? "").not.toContain("Shared rules.");
+
+    const inherited = await load({
+      executionWorkspace: tempDirs.make("codex-shared-agents-execution-"),
+    });
+    expect(inherited.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(inherited.threadDeveloperInstructions).toContain("Workspace rules.");
+    expect(inherited.threadDeveloperInstructions).not.toContain("Shared rules.");
+
+    const excluded = [
+      await load({ ringZeroActive: true }),
+      await load({}, { pluginHarnessToolPolicyRestricted: true, disableTools: true }),
+    ];
+    for (const context of excluded) {
+      expect(context.sharedAgentsInstructions).toBeUndefined();
+    }
   });
 
   it("reports native AGENTS.md status without reading deferred Codex tool schemas", () => {

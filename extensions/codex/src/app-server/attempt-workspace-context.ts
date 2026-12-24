@@ -19,9 +19,6 @@ import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./p
 export const CODEX_NATIVE_PROJECT_DOC_BASENAMES = new Set(["agents.md"]);
 export const CODEX_MEMORY_CONTEXT_BASENAME = "memory.md";
 const CODEX_MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
-// Matches the notice core puts at the top of a shared AGENTS.md.
-const SHARED_AGENTS_NOTICE = "These instructions are shared by several agents.";
-
 const CODEX_BOOTSTRAP_CONTEXT_ORDER = new Map<string, number>([
   ["soul.md", 10],
   ["identity.md", 20],
@@ -46,6 +43,7 @@ export type CodexWorkspaceBootstrapContext = {
   memoryToolRouted?: boolean;
   promptContext?: string;
   threadDeveloperInstructions?: string;
+  sharedAgentsInstructions?: string;
   sharedPersonaInstructions?: string;
   personalPersonaInstructions?: string;
   memoryInstructions?: string;
@@ -60,17 +58,18 @@ export async function prepareCodexWorkspaceDeveloperInstructions(params: {
   workspaceDir: string;
   cwd: string;
 }): Promise<string | undefined> {
-  const nativeWorkspace = path.resolve(params.workspaceDir) === path.resolve(params.cwd);
+  if (path.resolve(params.workspaceDir) === path.resolve(params.cwd)) {
+    return undefined;
+  }
   const files = await resolveBootstrapFilesForPreparation(params);
   const contextFiles = buildBootstrapContextForFiles(files, {
     config: params.config,
     agentId: params.agentId,
   });
-  const { instructions } = buildAgentWorkspaceInstructionSnapshot(
-    nativeWorkspace ? contextFiles.filter((file) => file.sharedAgents) : contextFiles,
+  return buildAgentWorkspaceInstructionSnapshot(
+    contextFiles.filter((file) => !file.sharedAgents),
     params.workspaceDir,
-  );
-  return nativeWorkspace ? instructions || undefined : instructions;
+  ).instructions;
 }
 
 export async function buildCodexWorkspaceBootstrapContext(params: {
@@ -99,12 +98,17 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
     !params.params.disableTools &&
     !isMessageOnlyCodexSourceReply(params.params) &&
     params.params.bootstrapContextMode !== "lightweight";
-  const carryInstructions = injectOpenClawContext && !params.ringZeroActive;
   const includeAgentWorkspaceInstructions =
-    carryInstructions && (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
-  const savedInstructions = params.agentWorkspaceDeveloperInstructions;
-  const savedSharedAgents =
-    carryInstructions && savedInstructions?.includes(SHARED_AGENTS_NOTICE) === true;
+    injectOpenClawContext &&
+    !params.ringZeroActive &&
+    (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
+  // Turns that leave out the workspace AGENTS.md leave out the shared one too.
+  const includeSharedAgents =
+    injectOpenClawContext &&
+    !params.ringZeroActive &&
+    (inheritsAgentWorkspace ||
+      (!isMessageOnlyCodexSourceReply(params.params) &&
+        !(params.params.pluginHarnessToolPolicyRestricted && params.params.disableTools)));
   try {
     const promptWorkspace = inheritsAgentWorkspace
       ? params.resolvedWorkspace
@@ -153,16 +157,21 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       promptContextFiles,
       memoryReferenceFiles,
       memoryToolRoutedBootstrapFiles,
-      instructionSnapshot,
     } = prepared;
-    // Codex loads its workspace AGENTS.md natively but cannot discover the shared one.
-    const threadInstructions = includeAgentWorkspaceInstructions
-      ? instructionSnapshot
-      : buildAgentWorkspaceInstructionSnapshot(
-          carryInstructions ? instructionSnapshot.files.filter((file) => file.sharedAgents) : [],
-          params.resolvedWorkspace,
-        );
-    const threadDeveloperInstructionFiles = threadInstructions.files;
+    const instructionFiles = prepared.instructionSnapshot.files;
+    const instructionSnapshot = buildAgentWorkspaceInstructionSnapshot(
+      instructionFiles.filter((file) => !file.sharedAgents),
+      promptWorkspace,
+    );
+    // Codex cannot discover the shared file, so it refreshes with the persona files.
+    const sharedAgents = buildAgentWorkspaceInstructionSnapshot(
+      includeSharedAgents ? instructionFiles.filter((file) => file.sharedAgents) : [],
+      promptWorkspace,
+    );
+    const threadDeveloperInstructionFiles = [
+      ...sharedAgents.files,
+      ...(includeAgentWorkspaceInstructions ? instructionSnapshot.files : []),
+    ];
     const personaFiles = injectOpenClawContext ? prepared.personaFiles : [];
     return {
       bootstrapFiles,
@@ -176,14 +185,10 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       memoryToolNames,
       memoryToolRouted,
       promptContext: renderCodexWorkspaceBootstrapPromptContext(promptContextFiles),
-      // An empty workspace file keeps the saved text; a removed shared file must not come back.
-      threadDeveloperInstructions:
-        threadInstructions.instructions ||
-        (savedSharedAgents
-          ? ""
-          : includeAgentWorkspaceInstructions
-            ? (savedInstructions ?? "")
-            : undefined),
+      threadDeveloperInstructions: includeAgentWorkspaceInstructions
+        ? instructionSnapshot.instructions || params.agentWorkspaceDeveloperInstructions || ""
+        : undefined,
+      sharedAgentsInstructions: sharedAgents.instructions || undefined,
       sessionProjectGuidance:
         injectOpenClawContext && availableToolNames.has("session_project")
           ? await params.params.prepareSessionProjectGuidance?.(
@@ -209,8 +214,9 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
     return {
       bootstrapFiles: [],
       contextFiles: [],
-      threadDeveloperInstructions:
-        includeAgentWorkspaceInstructions || savedSharedAgents ? savedInstructions : undefined,
+      threadDeveloperInstructions: includeAgentWorkspaceInstructions
+        ? params.agentWorkspaceDeveloperInstructions
+        : undefined,
     };
   }
 }
