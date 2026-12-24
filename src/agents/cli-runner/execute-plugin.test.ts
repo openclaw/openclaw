@@ -566,33 +566,47 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(execute).toHaveBeenCalledOnce();
   });
 
-  it("keeps an unconfirmed exit charged and admits the waiter only after another idle process exits", async () => {
-    vi.useFakeTimers();
-    const { context: owner } = await createExecution();
-    const [first, second] = await fillLiveSessions(owner);
-    assert(first && second);
-    vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
-    vi.spyOn(first.handle, "waitForExit").mockRejectedValueOnce(new Error("exit unconfirmed"));
-    vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
-    const confirmed = createDeferred();
-    vi.spyOn(second.handle, "waitForExit").mockReturnValueOnce(confirmed.promise);
-    const { context } = await createExecution();
-    const started = vi.fn();
-    const waiting = runTurn(context, started, { liveSession: true });
-    try {
-      await vi.advanceTimersByTimeAsync(1);
-      expect(first.close).toHaveBeenCalledWith("idle");
-      expect(started).not.toHaveBeenCalled();
-      expect(second.close).toHaveBeenCalledWith("idle");
-    } finally {
-      confirmed.resolve();
-      await waiting;
-      const { context: retry } = await createExecution();
-      retry.params.sessionId = "busy-0";
-      await restartCliLiveSession(retry);
-    }
-    expect(started).toHaveBeenCalledOnce();
-  });
+  it.each(["unconfirmed", "stalled"] as const)(
+    "keeps a %s exit charged and admits the waiter only after another idle process exits",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { context: owner } = await createExecution();
+      const [first, second] = await fillLiveSessions(owner);
+      assert(first && second);
+      vi.spyOn(first.handle, "isIdle").mockReturnValue(true);
+      const stalled = createDeferred();
+      const exit = vi.spyOn(first.handle, "waitForExit");
+      if (outcome === "stalled") {
+        exit.mockReturnValueOnce(stalled.promise);
+      } else {
+        exit.mockRejectedValueOnce(new Error("exit unconfirmed"));
+      }
+      vi.spyOn(second.handle, "isIdle").mockReturnValue(true);
+      const confirmed = createDeferred();
+      vi.spyOn(second.handle, "waitForExit").mockReturnValueOnce(confirmed.promise);
+      const { context } = await createExecution();
+      const started = vi.fn();
+      const waiting = runTurn(context, started, { liveSession: true });
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        expect(first.close).toHaveBeenCalledWith("idle");
+        if (outcome === "stalled") {
+          expect(second.close).not.toHaveBeenCalled();
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        expect(started).not.toHaveBeenCalled();
+        expect(second.close).toHaveBeenCalledWith("idle");
+      } finally {
+        confirmed.resolve();
+        await waiting;
+        stalled.resolve();
+        const { context: retry } = await createExecution();
+        retry.params.sessionId = "busy-0";
+        await restartCliLiveSession(retry);
+      }
+      expect(started).toHaveBeenCalledOnce();
+    },
+  );
 
   it("rechecks a one-off process exit once for a waiting conversation without overbooking", async () => {
     vi.useFakeTimers();

@@ -25,6 +25,7 @@ const BASE_LIVE_SESSIONS = 16;
 const MAX_LIVE_SESSIONS = 64;
 const BYTES_PER_LIVE_SESSION = 2 * 1024 ** 3;
 const INTERNAL_SLOT_WAIT_MS = 10_000;
+const IDLE_RETIREMENT_GRACE_MS = 1_000;
 const DEFAULT_MIN_FREE_MEMORY_MIB = 1024;
 
 type CliLiveSessionOwner = {
@@ -40,6 +41,7 @@ type CliLiveSessionRecord = {
   cleanup?: () => Promise<void>;
   cleanupPromise?: Promise<void>;
   exitUnconfirmed?: boolean;
+  slowRetirement?: boolean;
   capture?: {
     token: string;
     key: string;
@@ -99,8 +101,11 @@ function tryReserveSlot(signal: AbortSignal, foreground: boolean): boolean {
 }
 
 function makeRoomForWaiters(): void {
-  const uncertain = Array.from(retiringSessions).filter(([, record]) => record.exitUnconfirmed);
-  if (retiringSessions.size - uncertain.length >= waiters.length) {
+  const retiring = Array.from(retiringSessions);
+  const pending = retiring.filter(
+    ([, record]) => !record.exitUnconfirmed && !record.slowRetirement,
+  );
+  if (pending.length >= waiters.length) {
     return;
   }
   const idle = Array.from(liveSessions.values()).find(({ handle }) => handle.isIdle());
@@ -108,6 +113,7 @@ function makeRoomForWaiters(): void {
     idle.handle.close("idle");
     return;
   }
+  const uncertain = retiring.filter(([, record]) => record.exitUnconfirmed);
   if (uncertain.length === 0) {
     return;
   }
@@ -146,15 +152,14 @@ export async function prepareCliLiveSessionStart(
 ): Promise<void> {
   signal.throwIfAborted();
   const key = buildCliLiveSessionKey(context);
-  if (forceNewSession && !retiringSessions.has(key)) {
-    await restartCliLiveSession(context, signal);
-  }
-  if (liveSessions.has(key) || starting.has(signal)) {
+  const live = liveSessions.has(key);
+  if ((live && !forceNewSession) || starting.has(signal)) {
     return;
   }
   const retiring = retiringSessions.get(key);
+  const restart = forceNewSession && (live || retiring || context.preparedBackend.closeLiveSession);
   const foreground = isForegroundStart(context);
-  if (!retiring && waiters.length === 0 && tryReserveSlot(signal, foreground)) {
+  if (!restart && !retiring && waiters.length === 0 && tryReserveSlot(signal, foreground)) {
     return ensureCliLiveSessionMemory(context, signal);
   }
   const instance = context.params.admittedRunContext.operationalRunInstance;
@@ -163,15 +168,20 @@ export async function prepareCliLiveSessionStart(
   if (!foreground && deadline <= now) {
     throw createSessionLimitError(context);
   }
+  const cleanup = restart
+    ? restartCliLiveSession(context, signal)
+    : retiring
+      ? settleRetirement(key, retiring)
+      : undefined;
   const entry = {
     signal,
     foreground,
-    waitingForExit: Boolean(retiring),
+    waitingForExit: Boolean(cleanup),
     ready: createDeferredCore(),
   };
   waiters.push(entry);
-  if (retiring) {
-    void settleRetirement(key, retiring).then(() => {
+  if (cleanup) {
+    void cleanup.then(() => {
       entry.waitingForExit = false;
       admitWaitingStarts();
     }, entry.ready.reject);
@@ -298,22 +308,30 @@ function settleRetirement(key: string, record: CliLiveSessionRecord): Promise<vo
     return record.cleanupPromise;
   }
   record.exitUnconfirmed = false;
-  record.cleanupPromise = Promise.resolve().then(async () => {
-    try {
-      await record.handle.waitForExit();
-    } catch (error) {
-      record.exitUnconfirmed = true;
-      admitWaitingStarts();
-      throw error;
-    }
-    try {
-      await record.cleanup?.();
-    } finally {
-      retiringSessionHandles.delete(record.handle);
-      retiringSessions.delete(key);
-      admitWaitingStarts();
-    }
-  });
+  record.slowRetirement = false;
+  const grace = setTimeout(() => {
+    record.slowRetirement = true;
+    admitWaitingStarts();
+  }, IDLE_RETIREMENT_GRACE_MS);
+  grace.unref();
+  record.cleanupPromise = Promise.resolve()
+    .then(async () => {
+      try {
+        await record.handle.waitForExit();
+      } catch (error) {
+        record.exitUnconfirmed = true;
+        admitWaitingStarts();
+        throw error;
+      }
+      try {
+        await record.cleanup?.();
+      } finally {
+        retiringSessionHandles.delete(record.handle);
+        retiringSessions.delete(key);
+        admitWaitingStarts();
+      }
+    })
+    .finally(() => clearTimeout(grace));
   void record.cleanupPromise.catch((error: unknown) => {
     cliBackendLog.warn(`cli live session cleanup failed: ${String(error)}`);
   });
@@ -599,8 +617,7 @@ export function createCliLiveSessionCapability(params: {
       if (params.requiredGeneration) {
         throw requiredSessionError("cli_live_session_changed");
       }
-      await restartCliLiveSession(params.context, params.abortSignal);
-      await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait);
+      await prepareCliLiveSessionStart(context, params.abortSignal, params.onSlotWait, true);
     },
     register: (handle) => {
       params.abortSignal?.throwIfAborted();
