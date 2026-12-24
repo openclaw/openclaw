@@ -187,6 +187,17 @@ it.each([
   },
 );
 
+it("skips retries for a China-region Z.AI enterprise expiry over HTTP", async () => {
+  const { assistant, provider } = await fetchRateLimit("zai", {
+    code: "1314",
+    message: "您的企业套餐已失效，请联系企业管理员。",
+  });
+  expect(assistant.errorType).toBe("usage_limit_reached");
+  const fixture = await recoverRateLimit({ assistant, providerOwner: provider });
+  expect(fixture.recovery.action).toBe("proceed");
+  expect(sleepWithAbort).not.toHaveBeenCalled();
+});
+
 it.each([
   { message: "", type: "insufficient_quota" },
   { message: "", detail: "Insufficient balance" },
@@ -214,6 +225,7 @@ it.each([
 
 it.each([
   ["1113", "Insufficient balance or no resource package. Please recharge."],
+  ["1113", "您的账户已欠费，请充值后重试"],
   [
     "1113",
     "Insufficient balance or no resource package. Please recharge.; Retry-After: 30 seconds",

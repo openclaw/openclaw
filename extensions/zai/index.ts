@@ -59,12 +59,14 @@ const PLAN_WINDOW_CODES = new Set([
   "1321",
 ]);
 
-const EXPIRED_ENTERPRISE_PLAN =
-  "Your enterprise package has expired. Please contact your enterprise administrator.";
+const EXPIRED_ENTERPRISE_PLAN_MESSAGES = new Set([
+  "Your enterprise package has expired. Please contact your enterprise administrator.",
+  "您的企业套餐已失效，请联系企业管理员。",
+]);
 
 function isPlanWindowDetail(detail: string, code: string): boolean {
-  const expiry = code === "1314" ? EXPIRED_ENTERPRISE_PLAN : undefined;
-  if (!detail || detail === "status code (no body)" || detail === expiry) {
+  const expiry = code === "1314" ? EXPIRED_ENTERPRISE_PLAN_MESSAGES : undefined;
+  if (!detail || detail === "status code (no body)" || expiry?.has(detail)) {
     return true;
   }
   if (!detail.startsWith("{")) {
@@ -80,7 +82,7 @@ function isPlanWindowDetail(detail: string, code: string): boolean {
           key === "code" ||
           value == null ||
           (typeof value === "string" && !value.trim()) ||
-          (key === "message" && value === expiry),
+          (key === "message" && typeof value === "string" && expiry?.has(value)),
       )
     );
   } catch {
