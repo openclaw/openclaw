@@ -453,6 +453,10 @@ depend on it). Invalid keys and dangerous host override keys such as `LD_*`,
 in Gateway approval/audit metadata and forwarded to node-host execution
 requests.
 
+For Gateway and node commands, OpenClaw also drops `DOCKER_CONFIG` from hook
+results. Set it in the execution host's launcher environment instead. Sandbox
+commands can still use a hook-provided `DOCKER_CONFIG` inside the container.
+
 ### Tool result persistence
 
 `tool_result_persist` and `before_message_write` are synchronous hooks. Do not

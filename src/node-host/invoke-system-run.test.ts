@@ -1800,6 +1800,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectApprovalRequired(sendNodeEvent, sendInvokeResult);
   });
 
+  it("rejects a Docker config request override before node dispatch", async () => {
+    const { runCommand, sendInvokeResult } = await runLocal({ env: { DOCKER_CONFIG: "/request" } });
+    expect(runCommand).not.toHaveBeenCalled();
+    expectError(sendInvokeResult, "SYSTEM_RUN_DENIED: environment override rejected");
+    expectError(sendInvokeResult, "DOCKER_CONFIG");
+  });
+
   it("rejects unsafe environment inputs before execution", async () => {
     const shellCommand =
       process.platform === "win32"
