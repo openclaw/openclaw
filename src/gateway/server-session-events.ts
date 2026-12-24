@@ -687,7 +687,10 @@ async function handleTranscriptUpdateBroadcast(
           phase: "message",
           ts: Date.now(),
           // A known message can change in place without advancing the append cursor.
-          ...(completeTarget && update.message === undefined && update.messageId
+          ...(completeTarget &&
+          update.singleMessageRewrite &&
+          update.message === undefined &&
+          update.messageId
             ? { reason: "message.refresh", messageId: update.messageId }
             : {}),
           ...(!historyReset && typeof update.messageId === "string"

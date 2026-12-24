@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { collectTextContentBlocks } from "../agents/content-blocks.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
@@ -20,6 +20,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { projectChatDisplayMessage } from "../gateway/chat-display-projection.core.js";
 import { readSessionMessageByIdAsync } from "../gateway/session-transcript-readers.js";
 import { findTalkConsultReply } from "../gateway/talk/client-transcript.js";
+import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
@@ -266,6 +267,14 @@ describe("spoken copy of a consult reply", () => {
   ] as const)(
     "keeps the consult reply once for %s store and reports the spoken copy as a duplicate",
     async (label, consultDelivery, agentStore) => {
+      const refreshed: string[] = [];
+      onTestFinished(
+        onInternalSessionTranscriptUpdate((update) => {
+          if (update.singleMessageRewrite && update.messageId) {
+            refreshed.push(update.messageId);
+          }
+        }),
+      );
       const { scope, replyId, result, messages } = await speakAfterConsultReply(
         `voice-consult-${label.replaceAll(" ", "-")}`,
         { role: "assistant", text: spoken, consultDelivery },
@@ -273,6 +282,7 @@ describe("spoken copy of a consult reply", () => {
       );
 
       expect(result).toEqual({ duplicateOf: replyId });
+      expect(refreshed).toEqual([replyId]);
       expect(messages).toEqual(["earlier question", QUESTION, reply]);
       const { message } = await readSessionMessageByIdAsync(scope, replyId!, {
         currentOnly: true,

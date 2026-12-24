@@ -27,6 +27,8 @@ export type InternalSessionTranscriptUpdate = {
   anchor?: TranscriptEntryAnchor;
   runId?: string;
   assistantItemIds?: readonly string[];
+  /** A bare messageId may identify only the last edit in a batch. */
+  singleMessageRewrite?: true;
   modelPromptProjectionOnly?: true;
 };
 
@@ -36,6 +38,7 @@ export type SessionTranscriptUpdate = Omit<
   | "lifecycleRevision"
   | "target"
   | "assistantItemIds"
+  | "singleMessageRewrite"
   | "anchor"
   | "modelPromptProjectionOnly"
 > & {
@@ -184,6 +187,7 @@ function normalizeSessionTranscriptUpdate(
     ...(anchor ? { anchor } : {}),
     ...(runId ? { runId } : {}),
     ...(update.assistantItemIds ? { assistantItemIds: update.assistantItemIds } : {}),
+    ...(messageId && update.singleMessageRewrite ? { singleMessageRewrite: true } : {}),
     ...(update.modelPromptProjectionOnly ? { modelPromptProjectionOnly: true } : {}),
   };
 }

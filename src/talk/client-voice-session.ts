@@ -329,7 +329,10 @@ async function attachSpokenResponse(
     },
   );
   if (updated) {
-    await publishTranscriptUpdate(scope, { messageId: params.messageId });
+    await publishTranscriptUpdate(scope, {
+      messageId: params.messageId,
+      singleMessageRewrite: true,
+    });
   }
   return Boolean(updated) || alreadySaved;
 }
