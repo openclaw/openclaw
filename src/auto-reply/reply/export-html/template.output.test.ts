@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import * as html from "../../../../test/helpers/export-html-template.js";
 
-function render(messages: unknown[]) {
+function render(messages: unknown[], parents: Record<number, string> = {}) {
   return html.renderTemplate({
     header: { id: "session", timestamp: html.now() },
     entries: messages.map((message, index) => ({
       id: String(index),
-      parentId: index ? String(index - 1) : null,
+      parentId: parents[index] ?? (index ? String(index - 1) : null),
       timestamp: html.now(),
       type: "message",
       message,
@@ -48,6 +48,42 @@ it("keeps typed autolink labels literal and renders explicit link labels as Mark
     [url, url],
     ["©", url],
   ]);
+});
+
+function read(path: string) {
+  return {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "call", name: "read", arguments: { path } }],
+  };
+}
+
+function result(content: string, isError = false) {
+  return { role: "toolResult", toolCallId: "call", content, isError };
+}
+
+it("keeps outputs and tree labels with their own calls when IDs repeat", async () => {
+  const { document } = await render([
+    read("budget.txt"),
+    result("Budget: 200"),
+    { role: "user", content: "Read the next file" },
+    read("missing.txt"),
+    result("File not found", true),
+    read("pending.txt"),
+  ]);
+
+  expect(textOf(document, ".tool-execution.success .tool-output")).toBe("Budget: 200");
+  expect(textOf(document, ".tool-execution.error .tool-output")).toBe("File not found");
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("pending.txt");
+  expect(textOf(document, ".tree-role-tool")).toBe("[read: budget.txt]\n[read: missing.txt]");
+});
+
+it("uses the selected branch's result for a shared call", async () => {
+  const { document } = await render([read("a.txt"), result("first"), result("second")], { 2: "0" });
+  expect(textOf(document, ".tool-output")).toBe("second");
+  html
+    .requireElement(document.querySelector<HTMLElement>('.tree-node[data-id="1"]'), "first branch")
+    .click();
+  expect(textOf(document, ".tool-output")).toBe("first");
 });
 
 it.each([
