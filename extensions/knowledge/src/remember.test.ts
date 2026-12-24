@@ -105,12 +105,17 @@ it("keeps independent lessons when a date fails and checkpoints only after repai
   const excerpt = "Check the labels by March 21, 2027. Always use grams.";
   const task = { kind: "fact" as const, text: "Check the labels.", due_at: "2027-03-21", excerpt };
   const preference = { kind: "preference" as const, text: "Always use grams.", excerpt };
-  const finish = (kind: "fact" | "commitment") =>
-    f.service.finish_conversation(
-      { sessionKey, through, lessons: [{ ...task, kind }, preference] },
-      f.owner,
-    );
-  await expect(finish("fact")).rejects.toThrow("invalid-temporal");
+  const window = (kind: "fact" | "commitment") => ({
+    sessionKey,
+    through,
+    lessons: [{ ...task, kind }, preference],
+  });
+  await expect(
+    f.stopAt("after-accept").finishConversation(window("fact"), accessFor(f.owner, true), through),
+  ).rejects.toThrow("interrupted");
+  await expect(f.service.finish_conversation(window("fact"), f.owner)).rejects.toThrow(
+    "invalid-temporal",
+  );
   const claims = await f.service.records_detail({ kind: "claim" }, f.owner);
   expect(claims.total).toBe(1);
   expect((await f.record(claims.records[0]!.id)).record?.body).toBe(preference.text);
@@ -119,7 +124,7 @@ it("keeps independent lessons when a date fails and checkpoints only after repai
     f.owner,
   );
   expect(plan.pending).toEqual([sessionKey]);
-  const repaired = await finish("commitment");
+  const repaired = await f.service.finish_conversation(window("commitment"), f.owner);
   expect(repaired.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
   expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
 });

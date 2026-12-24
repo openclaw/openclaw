@@ -16,7 +16,7 @@ import {
   FinishConversationInput,
   REMEMBER_EXCERPT_MAX_BYTES,
 } from "./remember-contract.js";
-import { planRemember, claimPayload } from "./remember.js";
+import { planRemember, claimPayload, type ClaimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
 import { InvalidBatchRecords, StorageIngestion } from "./storage-ingestion.js";
 import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
@@ -359,6 +359,15 @@ export class StorageConversations extends StorageIngestion {
       this.checkReplay(prior, intent);
       return this.resume(access, requestId);
     }
+    const partial = publicationRequestId(canonical(["conversation-partial", requestId, intent]));
+    const previousSave = this.store.withDatabase((db) => this.row(db, scope, partial));
+    if (previousSave && previousSave.state !== "published") {
+      this.checkReplay(previousSave, intent);
+      const receipt = this.resume(access, partial);
+      if (receipt.state !== "published") {
+        throw new Error(`Recover the lesson save ${partial} before retrying this window.`);
+      }
+    }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
     const { parts, excerpts, fingerprint, corrections } = await this.run(access, async (vault) => {
@@ -406,22 +415,31 @@ export class StorageConversations extends StorageIngestion {
           if (duplicate && !pending) {
             return [];
           }
-          let lesson = input.lessons[n]!;
-          if (!lesson.about && !duplicate && plannedCorrections.length) {
-            const hints = new Set<string>();
-            for (const { by, target } of plannedCorrections) {
-              if (by === "@lesson" + n) {
-                const old = data.records.find((record) => record.id === target.id);
-                if (old?.metadata.subject_hint) {
-                  hints.add(old.metadata.subject_hint);
-                }
+          const lesson = input.lessons[n]!;
+          const inherited: Partial<ClaimPayload> = {};
+          const priorClaims = plannedCorrections
+            .filter(({ by }) => by === "@lesson" + n)
+            .map(({ target }) => data.records.find((record) => record.id === target.id)?.metadata);
+          if (priorClaims.length) {
+            for (const key of [
+              "entities",
+              "subject_hint",
+              "valid_from",
+              "valid_until",
+              "expires_at",
+              "owner",
+              "record_class",
+            ] as const) {
+              if (key === "owner" && lesson.kind !== "commitment") {
+                continue;
+              }
+              const values = priorClaims.map((claim) => claim?.[key]).filter((v) => v !== undefined);
+              if (values.length && values.every((v) => canonical(v) === canonical(values[0]))) {
+                Object.assign(inherited, { [key]: values[0] });
               }
             }
-            if (hints.size === 1) {
-              lesson = { ...lesson, about: [...hints][0]! };
-            }
           }
-          return [{ id, pending, lesson, item: duplicate ? undefined : item, n }];
+          return [{ id, pending, lesson, inherited, item: duplicate ? undefined : item, n }];
         });
         return {
           parts: checkpointParts(data, withdrawn),
@@ -524,7 +542,7 @@ export class StorageConversations extends StorageIngestion {
       access,
       new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
     );
-    for (const [index, { lesson, item, n }] of excerpts.entries()) {
+    for (const [index, { lesson, inherited, item, n }] of excerpts.entries()) {
       if (!item) {
         continue;
       }
@@ -535,12 +553,15 @@ export class StorageConversations extends StorageIngestion {
       items.push({
         key: "lesson" + n,
         kind: "claim",
-        input: claimPayload(
-          lesson,
-          item,
-          { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
-          attribution,
-        ),
+        input: {
+          ...inherited,
+          ...claimPayload(
+            lesson,
+            item,
+            { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
+            attribution,
+          ),
+        },
       });
     }
     const batch = {
@@ -568,7 +589,6 @@ export class StorageConversations extends StorageIngestion {
       if (!independent.length) {
         throw error;
       }
-      const partial = publicationRequestId(canonical(["conversation-partial", requestId, intent]));
       const receipt = await this.batch(
         { ...batch, requestId: partial, items: independent },
         access,

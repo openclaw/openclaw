@@ -802,6 +802,45 @@ it("binds a correction reference to the selected active record and its search sc
   expect(current.correctionRef).not.toBe(hit.correctionRef);
 });
 
+it("keeps a promise linked through rescheduling and delivery", async () => {
+  const s = await seeded();
+  const fields = { entities: [s.project.id], valid_until: "2099-01-01T00:00:00Z" };
+  const owner = s.person.id;
+  await s.saveClaim({
+    ...fields,
+    title: "Delivery",
+    body: "Delivery by May 15.",
+    claim_kind: "commitment",
+    due_at: "2027-05-15",
+    owner,
+  });
+  s.context.toolBindings = {
+    knowledge_scribe: "conversations",
+    knowledge_finish_conversation: () => 2000,
+  };
+  const update = async (through: number, text: string, change: Record<string, string>) => {
+    const [hit] = (await s.tool("knowledge_grep", { query: "Delivery", kind: "claim" })).hits;
+    const quote = (await s.detail(hit.id)).body;
+    await s.tool("knowledge_finish_conversation", {
+      sessionKey: "agent:main:delivery",
+      through,
+      lessons: [
+        { ...change, text, excerpt: text, replaces: [{ correctionRef: hit.correctionRef, quote }] },
+      ],
+    });
+    return (await s.detail((await s.detail(hit.id)).metadata.superseded_by)).metadata;
+  };
+  const moved = await update(1001, "Delivery by May 22.", {
+    kind: "commitment",
+    due_at: "2027-05-22",
+  });
+  expect(moved).toMatchObject({ ...fields, owner, due_at: "2027-05-22" });
+  const sent = await update(2000, "Delivery completed.", { kind: "event" });
+  expect(sent).toMatchObject(fields);
+  expect(sent.owner).toBeUndefined();
+  expect(sent.due_at).toBeUndefined();
+});
+
 it("corrects a deadline from retained source lines and replays the generated receipt", async () => {
   const s = await seeded();
   const validUntil = "2099-01-01T00:00:00Z";

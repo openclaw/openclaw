@@ -621,6 +621,7 @@ export class StorageIngestion extends StorageLifecycle {
       };
       const remaining = corrections.length ? activeIds(data) : new Set<string>();
       const problems: string[] = [];
+      const redirects = corrections.length ? mergeRedirects(data.records) : new Map<string, string>();
       const changes = corrections.flatMap(({ target, quote, by, byHash }) => {
         let before: LoadedRecord;
         try {
@@ -641,7 +642,6 @@ export class StorageIngestion extends StorageLifecycle {
         if (!quote.trim() || before.body.trim() !== quote.trim()) {
           problems.push("The quote does not match the full old claim. Check its correctionRef.");
         }
-        const redirects = mergeRedirects(data.records);
         const previous = claimSubjects(before, redirects);
         const next = claimSubjects(replacement, redirects);
         const oldKind = before.metadata.claim_kind;
@@ -653,11 +653,13 @@ export class StorageIngestion extends StorageLifecycle {
         ) {
           problems.push("The claims appear unrelated. Check the subject and claim kind.");
         }
-        if (!fulfilled) {
-          const missing = missingClaimFields(before.metadata, replacement.metadata);
-          if (missing.size) {
-            problems.push(`Missing replacement fields: ${[...missing].join(", ")}.`);
-          }
+        const missing = missingClaimFields(before.metadata, replacement.metadata);
+        if (fulfilled) {
+          missing.delete("owner");
+          missing.delete("due_at");
+        }
+        if (missing.size) {
+          problems.push(`Missing replacement fields: ${[...missing].join(", ")}.`);
         }
         return { before, after: lifecycleRecord(before, "superseded", target, actor, by) };
       });
