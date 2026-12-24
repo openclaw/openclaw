@@ -14,6 +14,7 @@ import { resolveInternalSessionEffectsIdentity } from "../config/sessions/intern
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import * as sessionEntryRuntime from "../config/sessions/session-accessor.sqlite-entry.js";
 import { reduceSessionEntryPatch } from "../config/sessions/session-entry-patch-operation.js";
+import { createAgentRunModelSelectionHandler } from "../gateway/server-methods/agent-run-model-selection.js";
 import { withInstallationTarget } from "../infra/installation-target-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -58,6 +59,7 @@ import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import type { ModelFallbackRunOptions } from "./model-fallback-attempt.js";
 import type { ModelFallbackStepFields } from "./model-fallback-observation.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
+import { hasVerifiedRequesterCompletionHandoff } from "./requester-tool-policy.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -1532,7 +1534,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           ? { provider: "claude-cli", model: "claude" }
           : { provider: "openai", model: "gpt-5.4" };
       const fallbacks = ["anthropic/claude"];
-      state.runtimeConfigMock = {
+      const cfg = {
         agents: {
           defaults: {
             models: {
@@ -1543,6 +1545,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
           },
         },
       };
+      state.runtimeConfigMock = cfg;
       state.resolvedSessionKeyMock = sessionKey;
       const selection = {
         providerOverride: selected.provider,
@@ -1577,26 +1580,56 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         handoff.internalEvents = undefined;
       }
       const eligible = kind === "announce" || kind === "settle";
+      const runId = `completion-${kind}`;
+      const trustedInternalHandoff =
+        kind === "untrusted" ? undefined : handoff.trustedInternalHandoff;
+      const verifiedRoutes: string[] = [];
       const { runWithModelFallback } = await vi.importActual<
         typeof import("./model-fallback-runner.js")
       >("./model-fallback-runner.js");
       state.runWithModelFallbackMock.mockImplementation(runWithModelFallback);
-      state.runAgentAttemptMock.mockImplementation(
-        async ({ providerOverride, modelOverride }: AgentAttemptParams) => {
-          if ((eligible || kind === "disabled") && providerOverride === selected.provider) {
-            throw new FailoverError("Sign in again.", { ...selected, reason: "auth", status: 401 });
-          }
-          return makeSuccessResult(providerOverride, modelOverride);
-        },
-      );
+      state.runAgentAttemptMock.mockImplementation(async (attempt: AgentAttemptParams) => {
+        const { providerOverride, modelOverride, opts } = attempt;
+        if (
+          eligible &&
+          hasVerifiedRequesterCompletionHandoff({
+            config: attempt.cfg,
+            sessionKey: attempt.sessionKey,
+            sessionId: attempt.sessionId,
+            inputProvenance: opts.inputProvenance,
+            trustedInternalHandoff: opts.trustedInternalHandoff,
+            modelProvider: providerOverride,
+            modelId: modelOverride,
+            preparedSessionCapabilityStore: {
+              [sourceSessionKey]: {
+                spawnedBy: sessionKey,
+                spawnDepth: 1,
+                inheritedToolPolicyVersion: 1,
+                inheritedToolAllow: ["message"],
+              },
+            },
+          })
+        ) {
+          verifiedRoutes.push(`${providerOverride}/${modelOverride}`);
+        }
+        if ((eligible || kind === "disabled") && providerOverride === selected.provider) {
+          throw new FailoverError("Sign in again.", { ...selected, reason: "auth", status: 401 });
+        }
+        return makeSuccessResult(providerOverride, modelOverride);
+      });
       const { agentCommandFromGatewayIngress } = await import("./agent-command.js");
       const result = await agentCommandFromGatewayIngress(
         {
           ...handoff,
-          trustedInternalHandoff: kind === "untrusted" ? undefined : handoff.trustedInternalHandoff,
+          trustedInternalHandoff,
+          onActiveModelSelected: createAgentRunModelSelectionHandler({
+            runId,
+            cfg,
+            trustedInternalHandoff,
+          }),
           sessionKey,
           sessionId: entry.sessionId,
-          runId: `completion-${kind}`,
+          runId,
           message: "Continue the task.",
           channel: "discord",
           to: "channel:room",
@@ -1626,10 +1659,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(eligible ? 2 : 1);
       if (eligible) {
         expect(state.deliverAgentCommandResultMock).toHaveBeenCalledOnce();
-        expectRecordFields(mockCallArg(state.runAgentAttemptMock, 1), {
-          providerOverride: "anthropic",
-          modelOverride: "claude",
-        });
+        expect(verifiedRoutes).toEqual(["openai/gpt-5.4", "anthropic/claude"]);
       }
       expect(store[sessionKey]).toMatchObject(selection);
     },
