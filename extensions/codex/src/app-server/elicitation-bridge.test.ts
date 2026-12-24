@@ -369,6 +369,21 @@ describe("Codex app-server elicitation bridge", () => {
       content: undefined,
     },
     {
+      name: "future tool calls require separate consent",
+      schema: objectSchema(
+        {
+          approve: {
+            type: "boolean",
+            title: "Approve this tool call",
+            description:
+              "This approval applies to this call only. Future tool calls require separate consent.",
+          },
+        },
+        ["approve"],
+      ),
+      content: { approve: true },
+    },
+    {
       name: "explicit one-time choice in a mixed-scope field",
       schema: objectSchema(
         {

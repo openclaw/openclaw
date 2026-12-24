@@ -841,8 +841,13 @@ function isApprovalField(property: ApprovalPropertyContext): boolean {
 
 function isPersistField(property: ApprovalPropertyContext): boolean {
   const haystack = propertyText(property).toLowerCase();
-  return /\b(persist|persistent|permanent|permanently|remember|session|always|scope|future|subsequent|ongoing|forever|unlimited|duration|later)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/.test(
-    haystack,
+  return (
+    /\b(persist|persistent|permanent|permanently|remember|session|always|scope|ongoing|forever|unlimited|duration)\b|\b(?:all|every) (?:tool )?(?:calls?|requests?|actions?|operations?|time)\b|\bdon't ask (?:me )?again\b/.test(
+      haystack,
+    ) ||
+    /\b(?:allow|approve|authorize|permit|grant(?: access)?(?: to)?|applies to|apply to|for|covers?) (?:all |any )?(?:future|subsequent|later) (?:tool )?(?:calls|requests|actions|operations)\b/.test(
+      haystack,
+    )
   );
 }
 
