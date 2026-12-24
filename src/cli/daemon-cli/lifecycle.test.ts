@@ -629,6 +629,25 @@ describe("runDaemonRestart health checks", () => {
     expectNoCalls(waitForGatewayHealthyRestart, terminateStaleGatewayPids, service.restart);
   });
 
+  it("names the replacement port when an unmanaged restart times out", async () => {
+    const { defaultRuntime } = await import("../../runtime.js");
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    findVerifiedGatewayListenerPidsOnPortSync.mockReturnValue([4200]);
+    mockUnmanagedRestart({ runPostRestartCheck: true });
+    callGatewayCli.mockResolvedValue({ pid: 4200 });
+    waitForGatewayHealthyListener.mockResolvedValue({
+      healthy: false,
+      portUsage: { port: 19_773, status: "free", listeners: [], hints: [] },
+    });
+    const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+
+    await expect(runDaemonRestart()).rejects.toThrow("Gateway restart timed out");
+
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining("waiting for gateway port 19773 to become healthy"),
+    );
+  });
+
   it("rejects denied Darwin recovery when no unmanaged listener exists", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
     process.env.OPENCLAW_STATE_DIR = "/tmp/openclaw-non-default-service-state";

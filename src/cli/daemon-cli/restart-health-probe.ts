@@ -37,7 +37,10 @@ import type {
   GatewayPortHealthSnapshot,
   UnavailablePluginHealthSummary,
 } from "./restart-health.types.js";
-import { allListenersOwnedByRuntimePid } from "./restart-port-ownership.js";
+import {
+  allListenersOwnedByRuntimePid,
+  listenerOwnedByRuntimePid,
+} from "./restart-port-ownership.js";
 
 export const GATEWAY_RESTART_PROBE_TIMEOUT_MS = 3_000;
 
@@ -553,6 +556,14 @@ export async function inspectGatewayPortHealth(params: {
   const listenerOwnershipVerified =
     expectedListenerPid !== undefined &&
     allListenersOwnedByRuntimePid(portUsage.listeners, expectedListenerPid);
+  const heldByAnotherProcess =
+    expectedListenerPid !== undefined &&
+    portUsage.listeners.length > 0 &&
+    portUsage.listeners.every(
+      (listener) =>
+        listener.pid !== undefined &&
+        !listenerOwnedByRuntimePid({ listener, runtimePid: expectedListenerPid }),
+    );
   const { reachable, probeError } = await confirmGatewayReachable({
     port: params.port,
     auth: params.auth,
@@ -562,5 +573,9 @@ export async function inspectGatewayPortHealth(params: {
     allowDeviceIdentityRequired: listenerOwnershipVerified,
     signal: params.signal,
   });
-  return { portUsage, healthy: reachable, ...(probeError ? { probeError } : {}) };
+  return {
+    portUsage,
+    healthy: reachable && !heldByAnotherProcess,
+    ...(probeError ? { probeError } : {}),
+  };
 }

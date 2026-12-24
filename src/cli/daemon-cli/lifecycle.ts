@@ -633,7 +633,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
 
         const diagnostics = renderGatewayPortHealthDiagnostics(health);
         const waitSeconds = unmanagedRestartWait?.timeoutSeconds ?? restartWaitSeconds;
-        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${unmanagedPort} to become healthy.`;
+        const timeoutLine = `Timed out after ${waitSeconds}s waiting for gateway port ${health.portUsage.port} to become healthy.`;
         reportHealthFailure([timeoutLine], diagnostics);
 
         fail(
