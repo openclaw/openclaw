@@ -223,7 +223,7 @@ describe("projectProviderError", () => {
       expect(body).toEqual(shape === "sdk" ? preview : { error: preview });
     },
   );
-  it("keeps ordinary truncation when a final proxy attempt alone exceeds the preview", () => {
+  it("retains the upstream status when the last detail alone exceeds the preview", () => {
     const error = {
       message: "Proxy failed",
       attempts: [
@@ -232,8 +232,15 @@ describe("projectProviderError", () => {
       ],
     };
     const projected = projectProviderError(new APIError(400, error, undefined, new Headers()));
-    expect(projected.errorBody).toContain("... [truncated]");
-    expect(projected.errorBody?.length).toBeLessThanOrEqual(515);
+    expect(projected.errorBody?.length).toBeLessThanOrEqual(500);
+    expect(JSON.parse(projected.errorBody ?? "null")).toEqual({
+      message: error.message,
+      attempts: [{ status: 503 }],
+    });
+    const long = { ...error, message: "y".repeat(600) };
+    const clipped = projectProviderError(new APIError(400, long, undefined, new Headers()));
+    expect(clipped.errorBody).toContain("... [truncated]");
+    expect(clipped.errorBody?.length).toBeLessThanOrEqual(515);
   });
   it("does not split surrogate pairs when truncating response bodies", () => {
     const body = `${"x".repeat(499)}😀tail`;

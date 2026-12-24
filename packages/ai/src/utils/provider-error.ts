@@ -115,23 +115,32 @@ function previewErrorBody(body: string): string {
   const detail = asOptionalRecord(last?.details);
   if (
     last &&
-    (detail?.error || typeof detail?.message === "string" || typeof last.status === "number")
+    (detail?.error ||
+      typeof detail?.message === "string" ||
+      typeof last.details === "string" ||
+      typeof last.status === "number")
   ) {
     const { status, details } = last;
-    const preview = {
-      ...error,
-      // stableStringify emits literal undefined for an absent field, which
-      // would make a status-only diagnostic impossible to parse as JSON.
-      attempts: [
-        {
-          ...(status === undefined ? {} : { status }),
-          ...(details === undefined ? {} : { details }),
-        },
-      ],
+    const encode = (attempt: { status?: unknown; details?: unknown }) => {
+      const preview = { ...error, attempts: [attempt] };
+      return stableStringify(nested ? { ...payload, error: preview } : preview);
     };
-    const compact = stableStringify(nested ? { ...payload, error: preview } : preview);
+    // stableStringify emits a literal undefined for a missing field. Leave
+    // absent fields out so a status-only response remains valid JSON.
+    const compact = encode({
+      ...(status === undefined ? {} : { status }),
+      ...(details === undefined ? {} : { details }),
+    });
     if (compact.length <= limit) {
       return compact;
+    }
+    // Even a single upstream detail may exceed the preview. The status
+    // alone can rule out a deterministic rejection of the request.
+    if (typeof status === "number" && details !== undefined) {
+      const statusOnly = encode({ status });
+      if (statusOnly.length <= limit) {
+        return statusOnly;
+      }
     }
   }
   return truncateField(body, limit);

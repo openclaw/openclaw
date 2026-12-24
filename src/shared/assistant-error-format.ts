@@ -317,7 +317,9 @@ function apiErrorInfo(
       break;
     }
     attemptStatus = finalAttempt.status;
-    payload = asOptionalRecord(finalAttempt.details) ?? {};
+    const { details } = finalAttempt;
+    payload =
+      typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
   }
 
   const error = asOptionalRecord(payload.error);

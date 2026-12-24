@@ -269,6 +269,25 @@ describe("pickFallbackThinkingLevel", () => {
     }
   });
 
+  it.each([
+    [400, "low"],
+    [503, undefined],
+  ] as const)(
+    "uses the final plain-text offer only after a validation status (%s)",
+    (status, expected) => {
+      const message = "Unsupported reasoning effort. Supported values are: low.";
+      const error = { message, attempts: [{ status, details: message }] };
+      for (const failure of [
+        { message: JSON.stringify({ error }) },
+        captureApiRejection(message, JSON.stringify(error)),
+      ]) {
+        expect(pickFallbackThinkingLevel({ ...failure, attempted: new Set(["high"]) })).toBe(
+          expected,
+        );
+      }
+    },
+  );
+
   it.each(["", "; Retry-After: 7 seconds"])(
     "takes both fields from the final proxy attempt with suffix %j",
     (suffix) => {

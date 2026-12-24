@@ -214,8 +214,9 @@ it.each([undefined, "Unavailable", { error: { code: "server_error" } }])(
     const outer = { message, attempts: [{ status: 503, details }] };
     const raw = apiError(outer, "400 ");
     const rejection = captureApiRejection("400 " + message, JSON.stringify(outer));
-    expect(rejection.rejection).toMatchObject({ upstreamStatus: 503, message: "" });
-    expect(parseError(raw, "rejection")).toMatchObject({ upstreamStatus: 503, message: undefined });
+    const upstream = typeof details === "string" ? details : undefined;
+    expect(rejection.rejection).toMatchObject({ upstreamStatus: 503, message: upstream ?? "" });
+    expect(parseError(raw, "rejection")).toMatchObject({ upstreamStatus: 503, message: upstream });
     if (!details || typeof details === "string") {
       expect(formatError(raw)).toBe("HTTP 400: " + message);
     }

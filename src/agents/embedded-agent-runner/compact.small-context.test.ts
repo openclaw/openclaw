@@ -527,6 +527,16 @@ it.each([
     },
   ],
   [
+    "upstream failure larger than the preview",
+    {
+      second: {
+        ...effortFailure,
+        attempts: [{ status: 503, details: { error: { message: "x".repeat(600) } } }],
+      },
+      outcome: "recovered",
+    },
+  ],
+  [
     "final proxy status with plain text",
     {
       second: {
