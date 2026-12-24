@@ -18,6 +18,14 @@ import {
   prepareWorkspaceStateDeletion,
 } from "../agents/workspace-state-store.js";
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
+import {
+  patchConfigHealthEntryToStore,
+  readConfigHealthStateFromStore,
+} from "../config/io.health-state.js";
+import {
+  createConfigHealthFingerprint,
+  readConfigHealthEntry,
+} from "../config/io.observe-state.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
@@ -213,6 +221,44 @@ export async function removePath(
   opts?: RemovalOptions,
 ): Promise<RemovalResult> {
   return removePathPreserving(target, [], runtime, opts);
+}
+
+export async function recordConfigReset(
+  configPath: string,
+  runtime: RuntimeEnv,
+  env = process.env,
+): Promise<boolean> {
+  if (await pathExists(configPath)) {
+    return true;
+  }
+  const deps = { env, homedir: os.homedir, logger: console };
+  let reason = "the config health record could not be saved";
+  try {
+    const sources = [
+      resolveOpenClawStateSqlitePath(env),
+      `${configPath}.last-good`,
+      `${configPath}.bak`,
+    ];
+    if ((await existingPaths(sources)).length === 0) {
+      return true;
+    }
+    patchConfigHealthEntryToStore(deps, configPath, {
+      lastKnownGood: createConfigHealthFingerprint({ raw: null, parsed: {}, stat: null }),
+      lastPromotedGood: null,
+      lastObservedSuspiciousSignature: null,
+    });
+    // The store logs write failures instead of throwing, so read the record back.
+    const state = readConfigHealthStateFromStore(deps);
+    if (readConfigHealthEntry(state, configPath).lastKnownGood?.bytes === 0) {
+      return true;
+    }
+  } catch (error) {
+    reason = formatErrorMessage(error);
+  }
+  runtime.error(
+    `Config was removed, but the reset could not be recorded: ${reason}. "openclaw doctor --fix" may restore the previous config.`,
+  );
+  return false;
 }
 
 async function existingPaths(paths: readonly string[]): Promise<string[]> {

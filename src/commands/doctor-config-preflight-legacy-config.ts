@@ -1,6 +1,8 @@
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { formatUnparseableConfigNextSteps } from "../cli/config-recovery-hints.js";
 import {
   getDeferredPluginMigrationConfigFacts,
@@ -25,6 +27,7 @@ import { findLegacyConfigRuleIssues } from "../config/legacy.shared.js";
 import { resolveCanonicalConfigPath, resolveIsConfigReadOnly } from "../config/paths.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { resolveCronJobsStorePathFromConfig } from "../cron/store/paths.js";
+import { isTruthyEnvValue } from "../infra/env.js";
 import { listRetiredCronStateFiles } from "../infra/state-migrations.retired-cron-files.js";
 import { assertNoRetiredStateFiles } from "../infra/state-migrations.retired-files.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
@@ -134,7 +137,13 @@ export async function prepareDoctorConfigRecovery(params: {
   let activeConfigRepair: Awaited<ReturnType<typeof planAutomaticConfigRepair>> = null;
   const recoveryEnabled =
     params.enabled && !resolveFutureConfigActionBlock({ action: "recover config", snapshot });
-  if (recoveryEnabled && snapshot.valid && params.databaseAccess !== "none") {
+  const missing = !snapshot.exists;
+  if (
+    recoveryEnabled &&
+    snapshot.valid &&
+    params.databaseAccess !== "none" &&
+    (!missing || !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS))
+  ) {
     const recovery = await prepareConfigRecoveryFromContext(
       createConfigIoContext(
         {
@@ -146,8 +155,19 @@ export async function prepareDoctorConfigRecovery(params: {
       snapshot,
       "doctor-repair",
     );
-    if (recovery) {
+    if (
+      recovery &&
+      (!missing ||
+        !resolveFutureConfigActionBlock({ action: "recover config", snapshot: recovery.snapshot }))
+    ) {
       await recovery.apply();
+      if (missing) {
+        const command = formatRecoveryCommand("openclaw reset --scope config");
+        note(
+          terminalText`The config file was missing and was recovered from ${recovery.backupPath}. Recent changes may be missing from this copy. To start over, run ${command}.`,
+          "Config",
+        );
+      }
       snapshotRead = await params.readSnapshot();
       snapshot = snapshotRead.snapshot;
     }

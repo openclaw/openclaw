@@ -26,11 +26,22 @@ export async function commitConfigRecoveryFile(params: {
 
 export function createConfigRecoverySourceGuard(
   deps: Pick<NormalizedConfigIoDeps, "fs">,
-  sources: ReadonlyArray<readonly [pathname: string, raw: string, stat: fs.Stats | null]>,
+  sources: ReadonlyArray<readonly [pathname: string, raw: string | null, stat: fs.Stats | null]>,
   requireIdentity = false,
 ): () => void {
   return () => {
     for (const [pathname, expectedRaw, expectedStat] of sources) {
+      if (expectedRaw === null) {
+        if (deps.fs.lstatSync(pathname, { throwIfNoEntry: false })) {
+          throw new ConfigMutationConflictError(
+            "config recovery target appeared since preparation",
+            {
+              retryable: false,
+            },
+          );
+        }
+        continue;
+      }
       const actualRaw = createConfigBackupReadEffect(deps, pathname).sync();
       const actualStat = createConfigRecoveryStatEffect(deps, pathname, requireIdentity).sync();
       if (

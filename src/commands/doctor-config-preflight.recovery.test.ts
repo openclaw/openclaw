@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
+import { listConfigAuditRecordsForTests } from "../config/io.audit.test-support.js";
+import * as configHealthState from "../config/io.health-state.js";
 import {
   patchConfigHealthEntryToStore,
   readConfigHealthStateFromStore,
@@ -11,14 +13,19 @@ import {
   readDeferredPluginMigrations,
   recordDeferredPluginMigrations,
 } from "../infra/deferred-plugin-migrations.js";
+import * as fsSafe from "../infra/fs-safe.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { writeArtifacts } from "../plugins/public-surface.test-support.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import { createNonExitingRuntime } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import * as cleanupService from "./cleanup-service.js";
 import { runDoctorConfigPreflight } from "./doctor-config-preflight.js";
 import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-support.js";
 import type { DoctorConfigPreflightOptions } from "./doctor/shared/config-migration-result.js";
+import { handleReset } from "./onboard-helpers.js";
+import { resetCommand } from "./reset.js";
 
 const note = vi.hoisted(() => vi.fn());
 vi.mock("../../packages/terminal-core/src/note.js", async (importOriginal) => ({
@@ -51,6 +58,210 @@ async function expectClobbered(configPath: string, original?: string) {
     await expectFiles({ [path.join(stateDir, files[0]!)]: original });
   }
 }
+
+const missingConfigBackup = {
+  gateway: { mode: "local", port: 19201 },
+  plugins: { enabled: false },
+};
+
+it.for([
+  { scenario: "matching .last-good", suffix: ".last-good", restore: true },
+  { scenario: "matching .bak", suffix: ".bak", restore: true },
+  { scenario: "no health record", suffix: ".bak", noHealth: true },
+  { scenario: "a .bak hash mismatch", suffix: ".bak", tampered: true },
+  { scenario: "a .last-good hash mismatch", suffix: ".last-good", tampered: true },
+  { scenario: "a redacted .bak", suffix: ".bak", redacted: true },
+  { scenario: "a redacted .last-good", suffix: ".last-good", redacted: true },
+  { scenario: "a newer writer", suffix: ".bak", newer: true },
+  { scenario: "an update in progress", suffix: ".bak", updating: true },
+])("handles a missing config with $scenario", async (row, { configPath, home }) => {
+  const { suffix, restore, noHealth, tampered, redacted, newer, updating } = row;
+  const backupPath = `${configPath}${suffix}`;
+  const config = {
+    ...missingConfigBackup,
+    ...(redacted ? { gateway: { ...missingConfigBackup.gateway, auth: { token: "***" } } } : {}),
+    ...(newer ? { meta: { lastTouchedVersion: "9999.1.1" } } : {}),
+  };
+  const raw = `// Authored config\n${JSON.stringify(config, null, 2)}\n`;
+  const backup = tampered ? raw.replace("19201", "19202") : raw;
+  await fs.writeFile(backupPath, backup);
+  if (!noHealth) {
+    const fingerprint = createConfigHealthFingerprint({ raw, parsed: config, stat: null });
+    patchConfigHealthEntryToStore(
+      { env: process.env, homedir: () => home, logger: console },
+      configPath,
+      { lastKnownGood: fingerprint, lastPromotedGood: fingerprint },
+    );
+  }
+  note.mockClear();
+  const result = await withEnvAsync(
+    {
+      OPENCLAW_UPDATE_IN_PROGRESS: updating ? "true" : undefined,
+      OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: undefined,
+    },
+    () => runDoctorConfigPreflight(repairOptions),
+  );
+  expect(result.snapshot.exists).toBe(Boolean(restore));
+  await expectFiles({ [backupPath]: backup });
+  await expectClobbered(configPath);
+  if (!restore) {
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    return;
+  }
+  await expectFiles({ [configPath]: backup });
+  const notes = note.mock.calls.map(([message]) => String(message)).join("\n");
+  expect(notes).toContain(`The config file was missing and was recovered from ${backupPath}.`);
+  expect(notes).toContain("reset --scope config");
+  expect(listConfigAuditRecordsForTests({ env: process.env, homedir: () => home })).toContainEqual(
+    expect.objectContaining({
+      event: "config.observe",
+      exists: false,
+      clobberedPath: null,
+      restoredFromBackup: true,
+      restoredBackupPath: backupPath,
+    }),
+  );
+});
+
+it.for([
+  { reset: "config", scope: "config" },
+  { reset: "config+creds+sessions", scope: "config+creds+sessions" },
+  {
+    reset: "config+creds+sessions with a credentials failure",
+    scope: "config+creds+sessions",
+    failCredentials: true,
+  },
+  { reset: "onboard", scope: "onboard" },
+] as const)(
+  "keeps the previous config deleted after $reset reset and repeated Doctor repair",
+  async (row, { configPath, home }) => {
+    const raw = `${JSON.stringify(missingConfigBackup, null, 2)}\n`;
+    const lastGood = `${configPath}.last-good`;
+    const rotating = `${configPath}.bak`;
+    await fs.writeFile(configPath, raw);
+    await fs.writeFile(rotating, raw);
+    const io = createConfigIO({ configPath });
+    const snapshot = await io.readConfigFileSnapshot();
+    expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(true);
+    const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+    if (row.scope === "onboard") {
+      const trash = vi.spyOn(fsSafe, "movePathToTrash").mockImplementationOnce(async (source) => {
+        const trashed = path.join(home, "trashed-config.json");
+        await fs.rename(source, trashed);
+        return trashed;
+      });
+      try {
+        await handleReset("config", path.join(home, "workspace"), runtime);
+      } finally {
+        trash.mockRestore();
+      }
+    } else {
+      const stop = vi.spyOn(cleanupService, "stopGatewayForCleanup").mockResolvedValue(true);
+      try {
+        const options = { scope: row.scope, yes: true, nonInteractive: true };
+        await resetCommand(runtime, { ...options, dryRun: true });
+        await expectFiles({ [configPath]: raw });
+        expect(
+          readConfigHealthStateFromStore({ env: process.env, homedir: () => home, logger: console })
+            .entries?.[configPath]?.lastPromotedGood?.hash,
+        ).toBe(snapshot.hash);
+        if ("failCredentials" in row) {
+          const credentials = path.join(await fs.realpath(path.dirname(configPath)), "credentials");
+          await fs.mkdir(credentials, { recursive: true });
+          const rm = fs.rm;
+          const remove = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+            if (target === credentials) {
+              throw new Error("credentials cleanup failed");
+            }
+            return await rm(target, opts);
+          });
+          try {
+            await withEnvAsync({ OPENCLAW_OAUTH_DIR: credentials }, async () => {
+              await expect(resetCommand(runtime, options)).rejects.toMatchObject({ code: 1 });
+            });
+            expect(runtime.error).toHaveBeenCalledWith(
+              expect.stringContaining("credentials cleanup failed"),
+            );
+          } finally {
+            remove.mockRestore();
+          }
+        } else {
+          await resetCommand(runtime, options);
+        }
+      } finally {
+        stop.mockRestore();
+      }
+    }
+    await expect(fs.lstat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expectFiles({ [lastGood]: raw, [rotating]: raw });
+    const first = await runDoctorConfigPreflight(repairOptions);
+    expect(first.snapshot.exists).toBe(false);
+    await io.writeConfigFile({ plugins: { enabled: false } }, { baseSnapshot: first.snapshot });
+    const written = await fs.readFile(configPath, "utf8");
+    await io.readConfigFileSnapshot({ recoverSuspicious: true });
+    await expectFiles({ [configPath]: written });
+    const second = await runDoctorConfigPreflight(repairOptions);
+    expect(second.snapshot.sourceConfig.gateway?.mode).toBeUndefined();
+    await expectFiles({ [configPath]: written, [lastGood]: raw, [rotating]: raw });
+    await expectClobbered(configPath);
+  },
+);
+
+it("keeps the previous config deleted when reset runs without a state database", async ({
+  configPath,
+  home,
+}) => {
+  const raw = JSON.stringify(missingConfigBackup);
+  await fs.writeFile(configPath, raw);
+  await fs.writeFile(`${configPath}.last-good`, raw);
+  await fs.writeFile(`${configPath}.bak`, raw);
+  const deps = { env: process.env, homedir: () => home, logger: console };
+  expect(readConfigHealthStateFromStore(deps).entries).toBeUndefined();
+  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+  await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
+  expect(runtime.error).not.toHaveBeenCalled();
+  const io = createConfigIO({ configPath });
+  const first = await runDoctorConfigPreflight(repairOptions);
+  await io.writeConfigFile({ plugins: { enabled: false } }, { baseSnapshot: first.snapshot });
+  const second = await runDoctorConfigPreflight(repairOptions);
+  expect(second.snapshot.sourceConfig.gateway?.mode).toBeUndefined();
+});
+
+it("reports a reset that could not be recorded", async ({ configPath }) => {
+  await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
+  await fs.writeFile(`${configPath}.last-good`, JSON.stringify(missingConfigBackup));
+  const patch = vi
+    .spyOn(configHealthState, "patchConfigHealthEntryToStore")
+    .mockImplementationOnce(() => undefined);
+  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+  try {
+    await expect(
+      resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true }),
+    ).rejects.toMatchObject({ code: 1 });
+  } finally {
+    patch.mockRestore();
+  }
+  expect(runtime.error).toHaveBeenCalledWith(
+    expect.stringContaining("the reset could not be recorded"),
+  );
+});
+
+it("promotes the first config written after a reset", async ({ configPath }) => {
+  await fs.writeFile(configPath, JSON.stringify(missingConfigBackup));
+  const io = createConfigIO({ configPath });
+  expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
+    true,
+  );
+  const runtime = { ...createNonExitingRuntime(), log: vi.fn(), error: vi.fn() };
+  await resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true });
+  await io.writeConfigFile(
+    { gateway: { mode: "local", port: 19203 }, plugins: { enabled: false } },
+    { baseSnapshot: await io.readConfigFileSnapshot() },
+  );
+  const written = await io.readConfigFileSnapshot();
+  expect(await io.promoteConfigSnapshotToLastKnownGood(written)).toBe(true);
+  await expectFiles({ [`${configPath}.last-good`]: written.raw ?? "" });
+});
 
 it.for(["valid-truncation", "invalid-live-config"] as const)(
   "recovers a cold deferred plugin backup after %s",

@@ -474,12 +474,10 @@ export async function prepareConfigRecoveryFromContext(
   intent?: "doctor-repair",
 ): Promise<PreparedConfigRecovery | null> {
   return await withArtifactPreservingStateReads(async () => {
-    if (
-      !current.exists ||
-      !current.valid ||
-      typeof current.raw !== "string" ||
-      containsConfigIncludeDirective(current.parsed)
-    ) {
+    const recoverableSource = current.exists
+      ? current.raw !== null
+      : intent === "doctor-repair" && current.raw === null;
+    if (!current.valid || !recoverableSource || containsConfigIncludeDirective(current.parsed)) {
       return null;
     }
     if (current.path !== context.configPath) {
@@ -523,6 +521,7 @@ export async function prepareConfigRecoveryFromContext(
         ? {
             snapshot,
             pluginMetadataSnapshot,
+            backupPath: plan.backupPath,
             assertBackupUnchanged: plan.assertBackupUnchanged,
             apply: plan.apply,
           }

@@ -152,6 +152,7 @@ export type ConfigExternalChangeAuditRecord = {
 
 export function createConfigObserveAuditRecord(params: {
   configPath: string;
+  exists?: boolean;
   valid: boolean;
   current: ConfigHealthFingerprint;
   suspicious: string[];
@@ -171,7 +172,7 @@ export function createConfigObserveAuditRecord(params: {
     phase: "read" as const,
     configPath: params.configPath,
     ...resolveConfigAuditProcessInfo(),
-    exists: true,
+    exists: params.exists ?? true,
     valid: params.valid,
     hash: current.hash,
     bytes: current.bytes,

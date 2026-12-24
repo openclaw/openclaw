@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareLegacyConfigMigrationRuntime } from "../commands/doctor/shared/legacy-config-migrate.test-support.js";
+import * as directoryDurability from "../infra/directory-durability.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -12,6 +13,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import * as configAudit from "./io.audit.js";
 import { listConfigAuditRecordsForTests } from "./io.audit.test-support.js";
+import { createConfigIoContext } from "./io.context.js";
 import {
   readConfigHealthStateFromStore,
   patchConfigHealthEntryToStore,
@@ -37,6 +39,7 @@ import {
   writeConfigRaw,
 } from "./io.observe-recovery.test-support.js";
 import * as configObserveState from "./io.observe-state.js";
+import { prepareConfigRecoveryFromContext } from "./io.snapshot.js";
 import { createConfigIoWorkerFixture } from "./io.worker.test-support.js";
 import type { ConfigFileSnapshot } from "./types.js";
 
@@ -722,6 +725,49 @@ ${snapshot.raw}`;
     await expectRaw(configPath, clobbered.raw);
     expect(await listClobberFiles(configPath)).toEqual([]);
   });
+
+  it.each(["before the source guard", "during publication"] as const)(
+    "preserves a config created %s while restoring a missing file",
+    async (timing) => {
+      const { io, ioOptions, configPath, warn } = createTestConfigIO(home);
+      await seedConfigBackup(configPath, recoverableCoreConfig);
+      const healthy = await io.readConfigFileSnapshot();
+      expect(await io.promoteConfigSnapshotToLastKnownGood(healthy)).toBe(true);
+      await fsp.unlink(configPath);
+      const missing = await io.readConfigFileSnapshot();
+      const recovery = await prepareConfigRecoveryFromContext(
+        createConfigIoContext(ioOptions),
+        missing,
+        "doctor-repair",
+      );
+      expect(recovery).not.toBeNull();
+      const replacement = '{"gateway":{"mode":"remote"}}\n';
+      const publish = directoryDurability.publishFileNoClobber;
+      const publication = vi.spyOn(directoryDurability, "publishFileNoClobber");
+      try {
+        if (timing === "before the source guard") {
+          await fsp.writeFile(configPath, replacement);
+        } else {
+          publication.mockImplementationOnce(async (...args) => {
+            await fsp.writeFile(configPath, replacement);
+            return await publish(...args);
+          });
+        }
+        await expect(recovery?.apply()).rejects.toMatchObject({
+          name: "ConfigMutationConflictError",
+          message: expect.stringContaining("config recovery target appeared"),
+          retryable: false,
+        });
+        expect(publication).toHaveBeenCalledTimes(timing === "during publication" ? 1 : 0);
+        await expectRaw(configPath, replacement);
+        await expectRaw(`${configPath}.bak`, healthy.raw);
+        expect(await listClobberFiles(configPath)).toEqual([]);
+        expectWarnNotContaining(warn, "Original config kept at");
+      } finally {
+        publication.mockRestore();
+      }
+    },
+  );
 
   it.each(["config", "backup"] as const)(
     "does not overwrite an ordinary recovery source changed during archival: %s",

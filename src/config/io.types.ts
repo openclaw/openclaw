@@ -132,6 +132,7 @@ export type ReadConfigFileSnapshotWithPluginMetadataResult = Pick<
 >;
 
 export type PreparedConfigRecovery = ReadConfigFileSnapshotWithPluginMetadataResult & {
+  backupPath: string;
   assertBackupUnchanged: () => void;
   apply: (beforeCommit?: () => void) => Promise<void>;
 };

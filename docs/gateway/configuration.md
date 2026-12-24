@@ -88,6 +88,8 @@ The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file
 
 When a changed file is missing `gateway.mode`, OpenClaw restores the `.bak` copy by itself if it is usable. `openclaw doctor --fix` can also restore one when the file has invalid values it cannot repair. The replaced file is saved as `.clobbered.*`.
 
+If the config file is missing, `openclaw doctor --fix` can restore it from a verified `.bak` or `.last-good` copy and tells you which copy it used. Run it before you create a new config or set `gateway.mode`. Recent changes may be missing from that copy. To start over, run `openclaw reset --scope config`.
+
 If the file has a syntax error, `openclaw doctor --fix` can only remove extra text before an otherwise valid config. It does not restore a copy. For any other syntax error, save a copy of the broken file, then fix it or copy `.last-good` or `.bak` over it.
 
 ## Configuration pages
