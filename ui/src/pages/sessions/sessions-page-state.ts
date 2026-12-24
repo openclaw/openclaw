@@ -650,10 +650,17 @@ export function createSessionsPage(
           (row) => state.selectedSessions.get(row.key)?.sessionId === row.sessionId,
         );
         const outcome = await archiveActions.archiveMany(rows);
-        if (outcome === "completed") {
-          state.selectedSessions = new Map();
+        if (outcome !== "completed") {
+          return outcome;
         }
-        return outcome;
+        const remaining = new Map(state.selectedSessions);
+        for (const row of rows) {
+          if (remaining.get(row.key)?.sessionId === row.sessionId) {
+            remaining.delete(row.key);
+          }
+        }
+        state.selectedSessions = remaining;
+        return remaining.size ? "stale" : "completed";
       },
       onNavigateToMessage: (options: ApplicationNavigationOptions) =>
         application.navigate("chat", options),
