@@ -1,5 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import { resolveDefaultSessionStorePath } from "../../../config/sessions/paths.js";
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-context-binding.js";
@@ -1125,88 +1125,144 @@ it.each([
   },
 );
 
+async function registerObservedRun(
+  state:
+    | "running"
+    | "preparing"
+    | "queued"
+    | "embedded"
+    | "idle"
+    | "other-store"
+    | "other-gateway" = "running",
+) {
+  const storeScope = resolveDefaultSessionStorePath(state === "other-store" ? "research" : "main");
+  if (state === "idle") {
+    return;
+  }
+  if (state === "embedded") {
+    const { clearTestEmbeddedRun, createEmbeddedRunHandle, registerTestEmbeddedRun } =
+      await import("../../../agents/embedded-agent-runner/runs.test-support.js");
+    const embedded = createEmbeddedRunHandle({ runId: "embedded" });
+    registerTestEmbeddedRun("embedded-session", embedded, key, undefined, "main");
+    onTestFinished(() => clearTestEmbeddedRun("embedded-session", embedded));
+    return;
+  }
+  const source = createRpcSourceForTest(
+    {},
+    {
+      runId: "running",
+      sessionKey: key,
+      storeScope,
+      ...(state === "queued" ? { phase: "waiting" } : {}),
+    },
+  );
+  if (state === "other-gateway") {
+    bindGatewayContextResolver(source.input, () => undefined);
+  }
+  registerRpcSource("running", source);
+  if (state !== "queued") {
+    await claimRpcSourceForTest(source, { executionStarted: state !== "preparing" });
+  }
+}
+
 it.each([
   ["chat.abort", { sessionKey: "main", agentId: "main", runId: "running" }, true],
   ["sessions.abort", { key, runId: "running" }, true],
   ["sessions.abort", { runId: "running" }, true],
   ["sessions.abort", { key, userInitiated: true }, true],
   ["sessions.abort", { key: "main", agentId: "main", userInitiated: true }, true],
+  ["sessions.abort", { key }, true, "embedded"],
+  ["sessions.abort", { key }, false, "idle"],
+  ["sessions.abort", { key }, false, "queued"],
+  ["sessions.abort", { key }, false, "preparing"],
+  ["sessions.abort", { key }, false, "other-store"],
+  ["sessions.abort", { key }, false, "other-gateway"],
   ["chat.abort", { sessionKey: key, runId: "queued" }, false],
   ["sessions.abort", { runId: "queued" }, false],
   ["sessions.abort", { key, runId: "unknown" }, false],
   ["sessions.abort", { key: "beta", userInitiated: true }, false],
   ["sessions.abort", clear, false],
   ["chat.abort", withdraw, false],
-] as const)("orders observed writes and %s %j by what can start", async (method, params, live) => {
-  const running = createRpcSourceForTest({}, { runId: "running", sessionKey: key });
-  registerRpcSource("running", running);
-  await claimRpcSourceForTest(running);
-  registerRpcSource(
-    "queued",
-    createRpcSourceForTest({}, { runId: "queued", sessionKey: key, phase: "waiting" }),
-  );
-  const dispatch = browser("viewer", {
-    buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
-  });
-  const held = createEnteredGate();
-  const replay = createEnteredGate();
-  const starts: string[] = [];
-  handle.mockImplementation(async ({ req, respond }) => {
-    if (req.id.startsWith("hold-")) {
-      respond(true);
-      await held.hold();
-    } else {
-      starts.push(req.id);
-      if (req.id === "subscribe") {
-        await replay.hold();
-      }
+] as const)(
+  "orders %s %j (%s/%s)",
+  async (method, params, live, run?: Parameters<typeof registerObservedRun>[0]) => {
+    await registerObservedRun(run);
+    if ("runId" in params && params.runId === "queued") {
+      registerRpcSource(
+        "queued",
+        createRpcSourceForTest({}, { runId: "queued", sessionKey: key, phase: "waiting" }),
+      );
     }
-  });
-  const observer = { key: "main", agentId: "main", subscriptionId: "panel" };
-  const requests: Promise<void>[] = [];
-  try {
-    await saturatePreparations(requests);
-    requests.push(
-      dispatch("subscribe", "sessions.messages.subscribe", { ...observer, includeApprovals: true }),
-      dispatch("send", "chat.send", send),
-      dispatch("replace", "sessions.messages.subscribe", { key, subscriptionId: "panel" }),
-      dispatch("leave", "sessions.messages.unsubscribe", observer),
-      dispatch("patch", "sessions.patch", { key, label: "updated" }),
-      dispatch("view", "sessions.viewers.set", { sessionKeys: [key] }),
-      dispatch("watch-beta", "sessions.messages.subscribe", { key: beta, subscriptionId: "panel" }),
-      dispatch("send-beta", "chat.send", { ...send, sessionKey: beta }),
-      dispatch("stop-beta", "sessions.abort", { key: beta }),
-      dispatch("stop", method, params),
-    );
-    await dispatch("marker", "health");
-    expect([...starts]).toEqual([
-      "watch-beta",
-      "send-beta",
-      "stop-beta",
-      ...(live ? ["stop"] : []),
-      "marker",
-    ]);
-    held.release();
-    await replay.entered;
-    await dispatch("replay-marker", "health");
-    expect(starts.slice(starts.indexOf("marker") + 1)).toEqual([
-      "subscribe",
-      "send",
-      "replace",
-      "leave",
-      "patch",
-      "view",
-      ...(live ? [] : ["stop"]),
-      "replay-marker",
-    ]);
-  } finally {
-    held.release();
-    replay.release();
-    await Promise.all(requests);
-  }
-});
+    const dispatch = browser("viewer", {
+      buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
+    });
+    const held = createEnteredGate();
+    const replay = createEnteredGate();
+    const starts: string[] = [];
+    handle.mockImplementation(async ({ req, respond }) => {
+      if (req.id.startsWith("hold-")) {
+        respond(true);
+        await held.hold();
+      } else {
+        starts.push(req.id);
+        if (req.id === "subscribe") {
+          await replay.hold();
+        }
+      }
+    });
+    const observer = { key: "main", agentId: "main", subscriptionId: "panel" };
+    const requests: Promise<void>[] = [];
+    try {
+      await saturatePreparations(requests);
+      requests.push(
+        dispatch("subscribe", "sessions.messages.subscribe", {
+          ...observer,
+          includeApprovals: true,
+        }),
+        dispatch("send", "chat.send", send),
+        dispatch("replace", "sessions.messages.subscribe", { key, subscriptionId: "panel" }),
+        dispatch("leave", "sessions.messages.unsubscribe", observer),
+        dispatch("patch", "sessions.patch", { key, label: "updated" }),
+        dispatch("view", "sessions.viewers.set", { sessionKeys: [key] }),
+        dispatch("watch-beta", "sessions.messages.subscribe", {
+          key: beta,
+          subscriptionId: "panel",
+        }),
+        dispatch("send-beta", "chat.send", { ...send, sessionKey: beta }),
+        dispatch("stop-beta", "sessions.abort", { key: beta }),
+        dispatch("stop", method, params),
+      );
+      await dispatch("marker", "health");
+      expect([...starts]).toEqual([
+        "watch-beta",
+        "send-beta",
+        "stop-beta",
+        ...(live ? ["stop"] : []),
+        "marker",
+      ]);
+      held.release();
+      await replay.entered;
+      await dispatch("replay-marker", "health");
+      expect(starts.slice(starts.indexOf("marker") + 1)).toEqual([
+        "subscribe",
+        "send",
+        "replace",
+        "leave",
+        "patch",
+        "view",
+        ...(live ? [] : ["stop"]),
+        "replay-marker",
+      ]);
+    } finally {
+      held.release();
+      replay.release();
+      await Promise.all(requests);
+    }
+  },
+);
 
 it("keeps Stop behind a clear until it applies even when writes wait for an observer", async () => {
+  await registerObservedRun();
   const dispatch = browser("viewer", {
     buildRequestContext: () => ({ getRuntimeConfig: () => twoAgentConfig }),
   });

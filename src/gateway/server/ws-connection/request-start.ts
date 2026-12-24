@@ -23,6 +23,11 @@ import {
   isEnqueuedRpcSource,
   isRpcSourceExecuting,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import {
+  findSessionControllerEntry,
+  hasReplyOperationExecutionStarted,
+} from "../../../sessions/session-controller.state.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { SESSION_PATCH_ADDRESS_KEYS } from "../../server-methods/session-unread-ack.js";
 import { resolveScopedAbortKey } from "../../server-methods/sessions-abort-target.js";
@@ -37,6 +42,7 @@ import {
   selectRequestedSessionAgentId,
 } from "../../session-request-agent.js";
 import { getSessionRowProjection } from "../../session-row-projection-access.js";
+import { captureGatewayScopeMatcher } from "../../session-runtime-scope.js";
 import { resolveSessionStoreKey } from "../../session-store-key.js";
 import { resolveSessionSubscriptionKey } from "../../session-subscription-keys.js";
 
@@ -84,6 +90,7 @@ const controlBudget: StartBudget = {
 const pending: RequestStart[] = [];
 const MAX_CONTROL_FRAME_BYTES = 4096;
 const MAX_STARTS_PER_TURN = 64;
+const MAX_LIVE_STOP_OWNER_CANDIDATES = 32;
 const START_WORK_BUDGET_MS = 12;
 const MAX_CONCURRENT_PREPARATIONS = 4;
 const MAX_QUEUE_WAIT_MS = 30_000;
@@ -318,6 +325,7 @@ function singleSessionQueueTargetKey(
 }
 
 type BrowserQueueTarget = {
+  agentId: string;
   key: string;
   observerKey: string;
   store?: string;
@@ -359,6 +367,7 @@ function browserQueueTarget(
     return undefined;
   }
   const target: BrowserQueueTarget = {
+    agentId: selected.agentId,
     key: canonicalKey,
     observerKey: resolveSessionSubscriptionKey(canonicalKey, selected.agentId),
   };
@@ -383,6 +392,34 @@ function browserQueueTarget(
     }
   }
   return target;
+}
+
+function hasExecutingSessionTurn(
+  cfg: OpenClawConfig,
+  target: BrowserQueueTarget,
+  resolveGatewayContext: GatewayContextResolver | undefined,
+): boolean {
+  try {
+    const projection = getSessionRowProjection(resolveGatewayContext?.());
+    const scope = captureSessionTarget({
+      storeScope: resolveSessionStorePathCore(cfg.session?.store, target),
+      physicalPaths: projection?.physicalPaths,
+      sessionKey: target.key,
+      agentId: target.agentId,
+    });
+    const owner = findSessionControllerEntry(target.key, scope, MAX_LIVE_STOP_OWNER_CANDIDATES);
+    const operation = owner?.active;
+    return Boolean(
+      owner?.target?.agentId === target.agentId &&
+      operation &&
+      !operation.result &&
+      !operation.abortSignal.aborted &&
+      captureGatewayScopeMatcher(resolveGatewayContext)(operation) &&
+      hasReplyOperationExecutionStarted(operation),
+    );
+  } catch {
+    return false;
+  }
 }
 
 function browserQueueReceipt(
@@ -644,7 +681,11 @@ export function createBrowserStopOrder() {
               !policy.interrupt ||
               removesQueuedInput ||
               !target ||
-              (receipt.refreshExact ? !receipt.executingExact : params?.runId !== undefined)
+              (receipt.refreshExact
+                ? !receipt.executingExact
+                : params?.runId !== undefined ||
+                  !receipt.config ||
+                  !hasExecutingSessionTurn(receipt.config, target, resolveGatewayContext))
             ) {
               return waiting();
             }
