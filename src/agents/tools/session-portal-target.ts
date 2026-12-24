@@ -1,3 +1,4 @@
+import { readScheduledToolTargets } from "../../cron/execution-context-registry.js";
 import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { captureSessionPortalTarget } from "../../gateway/worker-environments/session-portal-target.js";
 import {
@@ -11,6 +12,7 @@ import {
   bindCronManagementGrant,
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
+import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { participationAllowsTool } from "../participation-ceiling.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
@@ -31,6 +33,7 @@ export function prepareSessionPortalToolAccess(input: {
   isTurnTainted?: () => boolean;
   sandboxed: boolean;
   runId?: string;
+  operationalRunInstance?: OperationalRunInstanceRef;
   cronSelfRemoveOnlyJobId?: string;
 }) {
   const cronCreatorAuthorityResolver = bindActiveCronCreatorAuthorityResolver(input.runId);
@@ -45,6 +48,8 @@ export function prepareSessionPortalToolAccess(input: {
       ? prepareSessionPortalToolTarget(input)
       : undefined;
   const operatorAuthority = input.pluginExecutionAuthority;
+  const scheduledOwner =
+    input.senderIsOwner === undefined && readScheduledToolTargets(input)?.jobOwnerSource === true;
   const hasIndependentAuthority = (name: string) =>
     (operatorAuthority?.participationCeiling &&
       participationAllowsTool(operatorAuthority.participationCeiling, name)) ||
@@ -56,6 +61,7 @@ export function prepareSessionPortalToolAccess(input: {
       input.senderIsOwner,
       operatorAuthority,
       input.isTurnTainted?.(),
+      scheduledOwner,
     ),
     ...resolveOperatorScopedToolDenylist(input.senderIsOwner, operatorAuthority),
   ].filter((name) => !hasIndependentAuthority(name));
@@ -72,6 +78,7 @@ export function prepareSessionPortalToolAccess(input: {
                   input.senderIsOwner,
                   operatorAuthority,
                   input.isTurnTainted?.(),
+                  scheduledOwner,
                 )
       : undefined,
     cronCreatorAuthorityResolver,

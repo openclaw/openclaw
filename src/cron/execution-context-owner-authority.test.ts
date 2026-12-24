@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
@@ -12,6 +14,7 @@ import type {
   ScheduledExecutionContextResult,
   ScheduledExecutionFacts,
 } from "./execution-context.js";
+import { createTestCronOperatorSource } from "./execution-context.test-support.js";
 import type { CronStoredJob } from "./types.js";
 
 const intentTools = vi.hoisted(() => () => [
@@ -80,6 +83,18 @@ const accountPolicy = {
   },
 } as Partial<CronStoredJob>;
 
+function savedSignInJob(profileId: string) {
+  const operatorSource = createTestCronOperatorSource(PARENT_KEY);
+  const { source } = operatorSource;
+  return job({
+    operatorSource: {
+      ...operatorSource,
+      source: { ...source, snapshot: { ...source.snapshot, profileId } },
+    },
+    ownerProfileId: memberProfileId,
+  });
+}
+
 const PRINCIPALS = [
   {
     name: "operator job (trusted policy)",
@@ -112,6 +127,18 @@ const PRINCIPALS = [
       job({ ...linked, scheduledToolPolicy: { mode: "trusted" } } as Partial<CronStoredJob>),
     senderIsOwner: undefined,
   },
+  {
+    name: "saved operator sign-in with admin",
+    job: () => savedSignInJob(memberProfileId),
+    scopes: ["operator.admin"],
+    senderIsOwner: undefined,
+  },
+  {
+    name: "saved admin sign-in whose person now has only write",
+    job: () => savedSignInJob(memberProfileId),
+    scopes: ["operator.write"],
+    senderIsOwner: false,
+  },
 ] as const;
 
 useWidgetHarness();
@@ -127,12 +154,18 @@ afterEach(() => {
   releaseProfiles = undefined;
 });
 
-async function admitRun(stored: CronStoredJob) {
+async function admitRun(stored: CronStoredJob, scopes?: readonly string[]) {
   const { occurrence, scheduledExecution, admission } = await prepareScheduledTestRun({
     cfg: CFG,
     job: stored,
     sessionKey: RUN_KEY,
     toolsAllow: TOOLS_ALLOW,
+    operatorAuthority:
+      scopes &&
+      createTestOperatorAuthority({
+        profileId: stored.operatorSource?.source.snapshot.profileId ?? "",
+        scopes,
+      }),
   });
   const admitted = await admission.preparedRunAdmission.admit("embedded");
   const result = scheduledExecution.result;
@@ -163,6 +196,7 @@ async function embeddedTools(run: Run) {
     trigger: "cron",
     jobId: "job-1",
     operationalRunInstance: run.admitted.operationalRunInstance,
+    pluginExecutionAuthority: readAdmittedRunOperatorAuthority(run.admitted),
     ...(run.senderIsOwner !== undefined ? { senderIsOwner: run.senderIsOwner } : {}),
     toolConstructionPlan: {
       includeBaseCodingTools: false,
@@ -244,7 +278,10 @@ describe("scheduled owner authority", () => {
     "$name gets the same owner-only tools on embedded, Codex and CLI runs",
     async (principal) => {
       seedScheduledSessions();
-      const run = await admitRun(principal.job());
+      const run = await admitRun(
+        principal.job(),
+        "scopes" in principal ? principal.scopes : undefined,
+      );
       expect(run.senderIsOwner).toBe(principal.senderIsOwner);
       const embedded = await callableOwnerOnly(await embeddedTools(run));
       const codex = await codexOwnerOnly(run);
@@ -260,6 +297,19 @@ describe("scheduled owner authority", () => {
       run.settle();
     },
   );
+
+  it("does not extend an admin's saved sign-in to a job owned by someone else", async () => {
+    seedScheduledSessions();
+    const run = await admitRun(savedSignInJob("another-admin"), ["operator.admin"]);
+    expect(run.senderIsOwner).toBeUndefined();
+    const embedded = await callableOwnerOnly(await embeddedTools(run));
+    expect(await codexOwnerOnly(run)).toEqual(embedded);
+    expect(await callableOwnerOnly(await cliTools(run))).toEqual(embedded);
+    for (const name of ["computer", "nodes", "portal", "screen", "terminal"]) {
+      expect(embedded).not.toContain(name);
+    }
+    run.settle();
+  });
 
   it("offers the intent stand-in only to an explicit owner identity", async () => {
     seedScheduledSessions();
