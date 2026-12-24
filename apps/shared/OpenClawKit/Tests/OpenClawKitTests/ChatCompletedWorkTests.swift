@@ -149,13 +149,13 @@ struct ChatCompletedWorkTests {
         #expect(Self.visibleIDs(rows) == [final.id, unfinished.id, unfinished.id])
     }
 
-    @Test func `stopped reply still closes its turn and failed output after an answer stays put`() {
+    @Test func `interrupted reply stays inline and failed output after an answer stays put`() {
         let user = Self.message("user", "Check the layout", at: 1000)
         let tool = Self.toolCall(at: 2000)
         let stopped = testChatText(role: "assistant", text: "Partial answer", at: 3000, stopReason: "aborted")
         let rows = Self.collapse([user, tool, stopped])
-        #expect(Self.work(in: rows).map { $0.messages.map(\.id) } == [[tool.id]])
-        #expect(Self.visibleIDs(rows) == [user.id, stopped.id])
+        #expect(Self.work(in: rows).isEmpty)
+        #expect(Self.visibleIDs(rows) == [user.id, tool.id, stopped.id])
 
         let answer = Self.message("assistant", "Layout checked", at: 3000, phase: "final_answer")
         let timedOut = OpenClawChatMessage(
@@ -454,10 +454,11 @@ struct ChatCompletedWorkTests {
             case .systemNotice, .historyDivider, .delegatedActivity: nil
             }
         }
+        // Unlabelled narration in a mixed tool message stays visible with the answers.
         #expect(projected == [
             "a1", "Both problems will be fixed here.",
             "b1", "I hit a snag.",
-            "c1,c2", "The PR is not merged yet.",
+            "c1,c2", "This failure comes from the test.", "The PR is not merged yet.",
         ])
     }
 
