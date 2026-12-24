@@ -11,4 +11,6 @@ export function selectManagedNodeRuntime(
   runtimeDirectory: string,
   packageVersion: string,
   compareVersions: (left: string, right: string) => number | null,
-): { manifest: { version: string } } | undefined;
+):
+  | { manifest: { version: string; openclaw?: { schemaVersions?: { state?: number } } } }
+  | undefined;

@@ -34,6 +34,7 @@ import {
 } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
+import { previewNodeRuntime } from "../../node-host/installed-version-selection.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -47,7 +48,6 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import {
   gitPinDowngradeRisk,
   isNodeOnlyUpdateInstallation,
-  previewNodeRuntime,
   readGitPinInstallation,
   readNodeOnlyPendingTrial,
 } from "../../update/installation-identity.js";
@@ -214,8 +214,15 @@ export async function previewUpdateCommand(params: {
     const nodeOnly = owned
       ? exactTarget && (await readNodeOnlyPendingTrial(target.root, env))
       : (canConvert || exactTarget) && (await isNodeOnlyUpdateInstallation(env));
-    if (nodeOnly && exactTarget) {
-      preflight.preflightNotes.push(await previewNodeRuntime(target.root, env, exactTarget));
+    if (nodeOnly && exactTarget && !preflight.preflightFailures.length) {
+      preflight.preflightNotes.push(
+        await previewNodeRuntime(
+          target.root,
+          env,
+          exactTarget,
+          target.packageTargetSchemaVersions?.state,
+        ),
+      );
     }
     const releaseConversion = canConvert && !nodeOnly;
     const firstRelease = releaseConversion && packageUpdate;

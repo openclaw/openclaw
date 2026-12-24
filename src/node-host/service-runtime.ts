@@ -58,10 +58,7 @@ export async function readNodeServiceRuntime(
   if (!stateDir) {
     return undefined;
   }
-  const managed = selectManagedNodeRuntime(
-    path.join(stateDir, "node-runtime"),
-    version,
-    compareOpenClawReleaseVersions,
-  );
-  return { version: managed?.manifest.version ?? version, managed: Boolean(managed) };
+  const directory = path.join(stateDir, "node-runtime");
+  const managed = selectManagedNodeRuntime(directory, version, compareOpenClawReleaseVersions);
+  return { directory, selected: managed?.manifest };
 }

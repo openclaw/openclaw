@@ -137,19 +137,6 @@ export async function isNodeOnlyUpdateInstallation(
   );
 }
 
-export async function previewNodeRuntime(root: string, env: NodeJS.ProcessEnv, version: string) {
-  const { readNodeServiceRuntime } = await import("../node-host/service-runtime.js");
-  const runtime = await readNodeServiceRuntime(root, env, version).catch(
-    ignoreNonCleanupCommandError,
-  );
-  if (!runtime) {
-    return "Next node start: unknown (could not verify the node service or its runtime).";
-  }
-  return runtime.managed
-    ? `Next node start: ${runtime.version} (managed). An equal or newer managed release takes precedence; --tag changes only the package.`
-    : `Next node start: ${runtime.version} (package).`;
-}
-
 export async function readNodeOnlyPendingTrial(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
