@@ -746,12 +746,23 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   });
   const unsubscribeProcesses = onBackgroundProcessesChanged((target) => {
     if (!params.signal.aborted) {
-      const automationKey = parseCronRunScopeSuffix(target.sessionKey).baseSessionKey;
-      for (const sessionKey of new Set([target.sessionKey, automationKey ?? target.sessionKey])) {
+      const { sessionKey: key, agentId } = target;
+      params.broadcast("sessions.processes.changed", target, {
+        sessionKeys: [key],
+        agentId,
+        dropIfSlow: true,
+      });
+      const { baseSessionKey, runId } = parseCronRunScopeSuffix(key);
+      if (baseSessionKey && runId) {
+        const unrecorded = params.getSessionRowProjection?.()?.isConfirmedAbsent({ key, agentId });
         params.broadcast(
           "sessions.processes.changed",
-          { ...target, sessionKey },
-          { sessionKeys: [sessionKey], agentId: target.agentId, dropIfSlow: true },
+          { ...target, sessionKey: baseSessionKey },
+          {
+            sessionKeys: unrecorded ? [baseSessionKey] : [key, baseSessionKey],
+            agentId,
+            dropIfSlow: true,
+          },
         );
       }
       const dispatch = dispatchEventHandler({
