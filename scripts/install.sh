@@ -2970,8 +2970,21 @@ warn_shell_path_missing_dir() {
     fi
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"
+    local bash_login_rc=".profile"
+    if [[ -r "$HOME/.bash_profile" ]]; then
+        bash_login_rc=".bash_profile"
+    elif [[ -r "$HOME/.bash_login" ]]; then
+        bash_login_rc=".bash_login"
+    fi
+    local -a startup_files
+    case "$shell_name" in
+        bash) startup_files=("$HOME/.bashrc" "$HOME/$bash_login_rc") ;;
+        zsh) startup_files=("$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile") ;;
+        fish) startup_files=("$HOME/.config/fish/conf.d/openclaw.fish") ;;
+        *) startup_files=("$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "$HOME/.config/fish/conf.d/openclaw.fish") ;;
+    esac
     local rc
-    for rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile" "$zsh_rc_dir/.zshrc" "$zsh_rc_dir/.zprofile" "$HOME/.config/fish/conf.d/openclaw.fish"; do
+    for rc in "${startup_files[@]}"; do
         if [[ -f "$rc" ]] && {
             grep -Fq "$dir" "$rc" || grep -Fq "$dir_home_form" "$rc" ||
                 { [[ -n "$managed_node_bin" ]] && { grep -Fq "$managed_node_bin" "$rc" || grep -Fq "$managed_node_home_form" "$rc"; }; }
@@ -2987,12 +3000,6 @@ warn_shell_path_missing_dir() {
             echo "  For future shells, add the same line to ~/.zshrc (or \$ZDOTDIR/.zshrc if you set ZDOTDIR)."
             ;;
         bash)
-            local bash_login_rc=".profile"
-            if [[ -r "$HOME/.bash_profile" ]]; then
-                bash_login_rc=".bash_profile"
-            elif [[ -r "$HOME/.bash_login" ]]; then
-                bash_login_rc=".bash_login"
-            fi
             echo "  For future shells, add the same line to ~/.bashrc and ~/${bash_login_rc}."
             ;;
         fish)

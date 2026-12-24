@@ -4295,7 +4295,6 @@ SH
     {
       name: "inactive zsh profile",
       profiles: { ".zshrc": 'export PATH="$HOME/npm-prefix/bin:$PATH"\n' },
-      hint: ".zshrc",
     },
     {
       name: "shadowed login profile",
@@ -4303,7 +4302,6 @@ SH
         ".bash_profile": "# active\n",
         ".profile": 'export PATH="$HOME/npm-prefix/bin:$PATH"\n',
       },
-      hint: ".profile",
     },
     {
       name: "later PATH reset",
@@ -4403,7 +4401,11 @@ SH
       });
       expect(direct.status, direct.stdout + direct.stderr).toBe(0);
       expect(direct.stdout).toBe(`${join(bin, "openclaw")}\nfixture-openclaw\n`);
+      for (const [name, content] of Object.entries(profiles)) {
+        expect(readFileSync(join(home, name), "utf8")).toBe(content);
+      }
       if (!hint) {
+        expect(existsSync(join(home, ".bashrc"))).toBe(false);
         for (const file of [".bashrc", loginProfile]) {
           writeFileSync(join(home, file), `${command}\n`, { flag: "a" });
         }
@@ -4478,6 +4480,22 @@ SH
       expect(direct.status, direct.stdout + direct.stderr).toBe(0);
       expect(direct.stdout).toBe(`${join(bin, "openclaw")}\nfixture-openclaw\n`);
     }
+  });
+
+  it("names the zsh startup file when only a Bash profile mentions the directory", () => {
+    const result = runSuccessfulInstall(
+      [
+        `source "${SCRIPT_PATH}"`,
+        'mkdir -p "$HOME/.local/bin"',
+        'printf \'export PATH="$HOME/.local/bin:$PATH"\\n\' > "$HOME/.bashrc"',
+        'warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"',
+      ].join("\n"),
+      { PATH: "/usr/bin:/bin", SHELL: "/bin/zsh", NVM_DIR: "" },
+    );
+    expect(result.stdout).toContain(
+      "  For future shells, add the same line to ~/.zshrc (or $ZDOTDIR/.zshrc if you set ZDOTDIR).",
+    );
+    expect(result.stdout).not.toContain("reloading it may help");
   });
 
   it("keeps empty and original PATH warnings quiet and preserves nvm guidance", () => {
